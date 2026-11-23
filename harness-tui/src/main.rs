@@ -17,7 +17,7 @@ mod theme;
 mod traces;
 mod ui;
 
-use std::io::{self, Stdout};
+use std::io::{self, Stdout, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -72,7 +72,16 @@ struct Args {
     /// Esc stops the turn.
     #[arg(long)]
     no_vim: bool,
+    /// Leave the mouse to the terminal: native text selection, but the
+    /// wheel no longer scrolls the transcript.
+    #[arg(long)]
+    no_mouse: bool,
 }
+
+/// Button presses and the wheel, in SGR encoding; no motion tracking, so
+/// moving the pointer does not redraw the screen.
+const MOUSE_ON: &[u8] = b"\x1b[?1000h\x1b[?1006h";
+const MOUSE_OFF: &[u8] = b"\x1b[?1006l\x1b[?1000l";
 
 /// `engine.url` from a worker-compose.yaml in `dir` or one of its parents.
 fn compose_engine_url(dir: &Path) -> Option<String> {
@@ -109,10 +118,11 @@ fn engine_url(args: &Args, cwd: &Path) -> String {
 
 struct TerminalGuard {
     enhanced: bool,
+    mouse: bool,
 }
 
 impl TerminalGuard {
-    fn enter() -> Result<(Self, Terminal<CrosstermBackend<Stdout>>)> {
+    fn enter(mouse: bool) -> Result<(Self, Terminal<CrosstermBackend<Stdout>>)> {
         enable_raw_mode().context("could not switch the terminal to raw mode")?;
         let mut stdout = io::stdout();
         execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
@@ -123,12 +133,20 @@ impl TerminalGuard {
                 PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
             )?;
         }
+        if mouse {
+            stdout.write_all(MOUSE_ON)?;
+            stdout.flush()?;
+        }
         let terminal = Terminal::new(CrosstermBackend::new(stdout))?;
-        Ok((Self { enhanced }, terminal))
+        Ok((Self { enhanced, mouse }, terminal))
     }
 
-    fn restore(enhanced: bool) {
+    fn restore(enhanced: bool, mouse: bool) {
         let mut stdout = io::stdout();
+        if mouse {
+            let _ = stdout.write_all(MOUSE_OFF);
+            let _ = stdout.flush();
+        }
         if enhanced {
             let _ = execute!(stdout, PopKeyboardEnhancementFlags);
         }
@@ -144,7 +162,7 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        Self::restore(self.enhanced);
+        Self::restore(self.enhanced, self.mouse);
     }
 }
 
@@ -197,10 +215,10 @@ async fn main() -> Result<()> {
 
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        TerminalGuard::restore(true);
+        TerminalGuard::restore(true, true);
         hook(info);
     }));
-    let (guard, mut terminal) = TerminalGuard::enter()?;
+    let (guard, mut terminal) = TerminalGuard::enter(!args.no_mouse)?;
     spawn_input(tx);
     app.start(config.session);
 

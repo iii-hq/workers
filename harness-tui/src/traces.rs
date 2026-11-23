@@ -266,6 +266,11 @@ impl TracesState {
         }
     }
 
+    /// Move the focused list's selection (the mouse wheel).
+    pub fn scroll(&mut self, delta: isize) {
+        self.step(delta);
+    }
+
     fn step(&mut self, delta: isize) {
         if self.focus_tree {
             Self::move_selection(&mut self.tree_state, self.rows.len(), delta);

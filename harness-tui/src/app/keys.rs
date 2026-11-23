@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use serde_json::json;
 
 use super::{
@@ -95,6 +95,49 @@ impl App {
                 self.update_suggest();
             }
             None => {}
+        }
+    }
+
+    /// The wheel scrolls the transcript, or moves the selection of an open
+    /// list. Without this the terminal turns the wheel into arrow keys,
+    /// which recall sent messages into the field.
+    pub(crate) fn on_mouse(&mut self, mouse: MouseEvent) {
+        const LINES: usize = 3;
+        let up = match mouse.kind {
+            MouseEventKind::ScrollUp => true,
+            MouseEventKind::ScrollDown => false,
+            _ => return,
+        };
+        match self.popup.as_mut() {
+            Some(Popup::Picker(picker)) => {
+                let last = picker.filtered().len().saturating_sub(1);
+                picker.sel = if up {
+                    picker.sel.saturating_sub(1)
+                } else {
+                    (picker.sel + 1).min(last)
+                };
+                return;
+            }
+            Some(_) => return,
+            None => {}
+        }
+        if let Some(suggest) = self.suggest.as_mut() {
+            let last = suggest.items.len().saturating_sub(1);
+            suggest.sel = if up {
+                suggest.sel.saturating_sub(1)
+            } else {
+                (suggest.sel + 1).min(last)
+            };
+            return;
+        }
+        match self.view {
+            View::Traces => self.traces.scroll(if up {
+                -(LINES as isize)
+            } else {
+                LINES as isize
+            }),
+            View::Chat if up => self.scroll += LINES,
+            View::Chat => self.scroll = self.scroll.saturating_sub(LINES),
         }
     }
 

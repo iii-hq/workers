@@ -1752,6 +1752,7 @@ impl App {
         match event {
             AppEvent::Input(Event::Key(key)) => self.on_key(key),
             AppEvent::Input(Event::Paste(text)) => self.on_paste(&text),
+            AppEvent::Input(Event::Mouse(mouse)) => self.on_mouse(mouse),
             AppEvent::Input(_) => {}
             AppEvent::Tick => self.on_tick(),
             AppEvent::Engine(topic, value) => self.on_engine(topic, &value),

@@ -30,6 +30,7 @@ The harness stack must be up (for example `iii compose --up` in
 | `--model`, `-m` | the agent profile's model | `provider::model` for the next sends |
 | `--agent`, `-a` | `default` | Agent profile of new conversations |
 | `--no-vim` | off | Plain editing keys instead of the vim bindings |
+| `--no-mouse` | off | Leave the mouse to the terminal: native selection, no wheel scrolling |
 
 ## Keys
 
