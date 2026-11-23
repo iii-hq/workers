@@ -36,12 +36,6 @@ impl SessionMeta {
         self.metadata.get("model").and_then(Value::as_str)
     }
 
-    pub fn agent_name(&self) -> Option<&str> {
-        self.metadata
-            .pointer("/agent_profile/name")
-            .and_then(Value::as_str)
-    }
-
     pub fn display_title(&self) -> &str {
         let title = self.title.trim();
         if !title.is_empty() {
@@ -264,6 +258,12 @@ pub enum Item {
         text: String,
     },
     Call(Box<CallView>),
+    /// Back-to-back lookups (reads, searches, contract fetches) folded into
+    /// one "Explored" block.
+    Group {
+        key: String,
+        calls: Vec<CallView>,
+    },
     Notice {
         key: String,
         text: String,
@@ -277,14 +277,27 @@ impl Item {
             Self::User { key, .. }
             | Self::Text { key, .. }
             | Self::Thinking { key, .. }
-            | Self::Notice { key, .. } => key,
+            | Self::Notice { key, .. }
+            | Self::Group { key, .. } => key,
             Self::Call(call) => &call.key,
         }
     }
 
     /// Whether Enter on it toggles a detail view.
     pub fn expandable(&self) -> bool {
-        matches!(self, Self::Thinking { .. } | Self::Call(_))
+        matches!(
+            self,
+            Self::Thinking { .. } | Self::Call(_) | Self::Group { .. }
+        )
+    }
+
+    /// Entries a tail page elided that the details need.
+    pub fn elided_entries(&self) -> Vec<String> {
+        match self {
+            Self::Call(call) => call.elided_entries(),
+            Self::Group { calls, .. } => calls.iter().flat_map(CallView::elided_entries).collect(),
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -475,7 +488,36 @@ pub fn build_items(entries: &[Entry]) -> Vec<Item> {
             _ => {}
         }
     }
-    items
+    group_explorations(items)
+}
+
+/// Fold runs of two or more lookups into `Item::Group`.
+fn group_explorations(items: Vec<Item>) -> Vec<Item> {
+    fn flush(run: &mut Vec<CallView>, out: &mut Vec<Item>) {
+        match run.len() {
+            0 => {}
+            1 => out.extend(run.drain(..).map(|call| Item::Call(Box::new(call)))),
+            _ => out.push(Item::Group {
+                key: format!("group:{}", run[0].key),
+                calls: std::mem::take(run),
+            }),
+        }
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut run = Vec::new();
+    for item in items {
+        match item {
+            Item::Call(call) if crate::present::is_exploration(&call.function_id) => {
+                run.push(*call)
+            }
+            other => {
+                flush(&mut run, &mut out);
+                out.push(other);
+            }
+        }
+    }
+    flush(&mut run, &mut out);
+    out
 }
 
 fn join_label(label: &str, text: &str) -> String {
@@ -863,6 +905,17 @@ mod tests {
             json!({"role": "user", "content": [{"type": "text", "text": "Stack: Rust"}]}),
         ));
         assert_eq!(pending_ask(&build_items(&entries)), None);
+    }
+
+    #[test]
+    fn back_to_back_lookups_fold_into_one_group() {
+        let read = |id: &str| json!({"type": "function_call", "id": id, "function_id": "coder::read-file", "arguments": {"path": "a"}});
+        let entries = vec![entry(
+            "a1",
+            json!({"role": "assistant", "stop_reason": "end", "content": [read("c1"), read("c2"), read("c3")]}),
+        )];
+        let items = build_items(&entries);
+        assert!(matches!(&items[..], [Item::Group { calls, .. }] if calls.len() == 3));
     }
 
     #[test]

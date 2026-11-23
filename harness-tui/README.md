@@ -38,15 +38,24 @@ stops the turn. `F1` or `:help` lists every shortcut.
 
 | Where | Keys |
 | --- | --- |
-| Everywhere | `:` command line (`:q`, `:new`, `:model`, `:e <session>`, `:compact`, `:rename <title>`, `:traces this`, Tab completes) · `Ctrl-K` palette · `Ctrl-N` new conversation · `Ctrl-P` model · `Ctrl-G` sub-agents · `Ctrl-T` traces · `Ctrl-W h/j/k/l` panes, `Ctrl-W o` toggles the list · `Ctrl-C` clears the field, stops the turn, twice quits |
+| Everywhere | `Ctrl-S` sessions · `Ctrl-O` expand every call and thought · `Shift-Tab` permission mode (ask · auto · full) · `:` command line (`:q`, `:new`, `:model`, `:e <session>`, `:compact`, `:rename <title>`, `:traces this`, Tab completes) · `Ctrl-K` palette · `Ctrl-N` new conversation · `Ctrl-P` model · `Ctrl-G` sub-agents · `Ctrl-T` traces · `Ctrl-W h/j/k/l` panes, `Ctrl-W o` toggles the list · `Ctrl-C` clears the field, stops the turn, twice quits |
 | Message, INSERT | `Enter` sends (queued while a turn runs) · `Alt-Enter`/`Ctrl-J` new line · `Esc` NORMAL · `@` file mention (`#file(path)`) · `/` commands and `/skill:<id>` · `Ctrl-N`/`Ctrl-P` move in suggestions · `Ctrl-W`/`Ctrl-U` delete |
 | Message, NORMAL | `i a I A o O` · `h l w b e W B E 0 ^ $ gg G` · `j`/`k` lines, past the edge the sent history · `x X s S D C` · `d c y` with a motion, `dd cc yy`, counts · `p P` · `u Ctrl-R` · `r ~ J` · `Enter` sends |
 | Transcript | `j k` blocks · `{ }` previous/next message · `gg G` · `Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y` scroll · `Enter`/`za`/`l`/`h` toggle, open, close a call or thought · `zR zM` all · `o`/`gd` open the sub-agent of a `harness::spawn` · `t` traces of the conversation · `i`/`Esc` back to the message |
 | Conversation list | `j k gg G` · `Enter`/`l` open · `o`/`n` new · `r`/`cw` rename · `dd` delete · `R` reload |
 | Traces | `j k gg G Ctrl-D Ctrl-U` · `/` filter by name · `e` errors only · `Enter` open a trace, then span details · `h l Tab` list and span tree · `r` reload · `q` back |
+| Approval card | `1`/`y` allow once · `2`/`a` allow the function for this session · `3`/`n` deny, then tell the agent what to do · `j k Enter` |
 | Pickers | type to filter · `Ctrl-J`/`Ctrl-K` or arrows · `Enter` · `Esc` |
 
 The cursor is a block in NORMAL mode and a bar while typing.
+
+The layout is a single column, in the style of Claude Code: each function
+call is a `⏺ Verb(target)` block with its outcome under `⎿`, edits show
+their diff, back-to-back lookups fold into one "Explored" block, and an
+approval holds the run as a card above the message field. A status line
+carries the mode, the permission mode, running sub-agents, observers,
+queued messages and context use; the hint line below it changes with the
+focus.
 
 ## What it covers
 
@@ -57,7 +66,8 @@ The cursor is a block in NORMAL mode and a bar while typing.
 | Conversation list | `session::list` and the `session::on-*` lifecycle events |
 | Rename, fork, delete | `session::set-meta`, `session::fork`, `harness::delete-session-tree` |
 | Questions from the agent | `harness::ask` cards, answered as `Header: answer` lines |
-| Approvals | `approval::on-pending-created`, `approval::list-pending`, `approval::resolve` (needs approval-gate) |
+| Approvals and permission modes | `approval::on-pending-created`, `approval::list-pending`, `approval::resolve`, `approval::approve-always`, `approval::get-settings`, `approval::set-mode` (need approval-gate) |
+| Queued message edits, observers | `harness::edit_queued`, `harness::observers::list`, `harness::on-observers-changed` |
 | Compaction | `harness::compact` |
 | Models, effort, agent profiles, skills | `router::models::list`, `router::provider::list`, `directory::agents::list`, `directory::skills::*` |
 | File mentions | `coder::search` |

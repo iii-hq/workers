@@ -34,6 +34,16 @@ pub fn code() -> Style {
     Style::new().fg(Color::Indexed(223)).bg(CODE_BG)
 }
 
+/// An added line of a diff.
+pub fn added() -> Style {
+    Style::new().fg(Color::Indexed(157)).bg(Color::Indexed(22))
+}
+
+/// A removed line of a diff.
+pub fn removed() -> Style {
+    Style::new().fg(Color::Indexed(217)).bg(Color::Indexed(52))
+}
+
 pub fn selected() -> Style {
     Style::new().bg(SELECTED_BG)
 }

@@ -11,6 +11,7 @@ mod engine;
 mod event;
 mod markdown;
 mod model;
+mod present;
 mod text;
 mod theme;
 mod traces;

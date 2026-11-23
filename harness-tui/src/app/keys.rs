@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde_json::json;
 
-use super::{App, ConfirmAction, EFFORTS, Focus, Mode, Popup, Purpose, View, alt, ctrl};
+use super::{
+    App, ConfirmAction, EFFORTS, Focus, Mode, PERMISSION_MODES, Popup, Purpose, View, alt, ctrl,
+};
 use crate::composer::Composer;
 use crate::model::{Item, Tone};
 use crate::traces;
@@ -30,10 +32,12 @@ const EX_COMMANDS: &[&str] = &[
     "new",
     "palette",
     "parent",
+    "permissions",
     "quit",
     "queue",
     "reload",
     "rename",
+    "sessions",
     "sidebar",
     "stop",
     "traces",
@@ -122,6 +126,12 @@ impl App {
             self.traces_key(key);
             return;
         }
+        // The approval card is modal, as in Claude Code: the run is held
+        // until the person answers it.
+        if !self.current_approvals().is_empty() {
+            self.approval_key(&key);
+            return;
+        }
         match (self.focus, self.mode) {
             (Focus::Composer, Mode::Insert) => self.insert_key(&key),
             (Focus::Composer, Mode::Normal) => self.normal_key(&key),
@@ -141,6 +151,7 @@ impl App {
             self.composer.snapshot();
             self.composer.clear();
             self.suggest = None;
+            self.editing_queued = None;
             return;
         }
         if self.is_working() {
@@ -238,6 +249,11 @@ impl App {
                 }
                 // In INSERT, Ctrl-w deletes a word, as in vim.
                 KeyCode::Char('w') if !typing => self.pending = WINDOW_PREFIX.to_string(),
+                KeyCode::Char('s') => self.open_sessions(),
+                KeyCode::Char('o') => {
+                    self.verbose = !self.verbose;
+                    self.view_version += 1;
+                }
                 _ => return false,
             }
             return true;
@@ -246,7 +262,7 @@ impl App {
         match key.code {
             KeyCode::F(1) => self.popup = Some(Popup::Help),
             KeyCode::Tab if chat && !suggesting => self.cycle_focus(true),
-            KeyCode::BackTab if chat => self.cycle_focus(false),
+            KeyCode::BackTab => self.cycle_permission(),
             KeyCode::PageUp if chat => self.scroll += self.cache.page.max(1),
             KeyCode::PageDown if chat => {
                 self.scroll = self.scroll.saturating_sub(self.cache.page.max(1));
@@ -351,6 +367,10 @@ impl App {
                 return;
             }
             KeyCode::Up => {
+                if self.composer.is_empty() && self.history_pos.is_none() && self.edit_last_queued()
+                {
+                    return;
+                }
                 if self.composer.on_first_line()
                     && (self.composer.is_empty() || self.history_pos.is_some())
                 {
@@ -411,6 +431,39 @@ impl App {
             _ => return,
         }
         self.update_suggest();
+    }
+
+    /// The approval card: 1/y allow once, 2/a allow for the session, 3/n
+    /// deny and tell the agent what to do instead; j/k and Enter too.
+    fn approval_key(&mut self, key: &KeyEvent) {
+        match key.code {
+            KeyCode::Char('1' | 'y') => self.resolve_approval(0),
+            KeyCode::Char('2' | 'a') => self.resolve_approval(1),
+            KeyCode::Char('3' | 'n') => self.resolve_approval(2),
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.approval_sel = self.approval_sel.saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.approval_sel = (self.approval_sel + 1).min(2)
+            }
+            KeyCode::Enter => self.resolve_approval(self.approval_sel),
+            _ => {}
+        }
+    }
+
+    /// ↑ on an empty field rewrites the last message waiting in the queue.
+    fn edit_last_queued(&mut self) -> bool {
+        let Some(queued) = self.queued.iter().rev().find(|q| q.is_direct()) else {
+            return false;
+        };
+        let (entry_id, text) = (queued.entry_id.clone(), queued.text());
+        self.editing_queued = Some(entry_id);
+        self.composer.set(&text);
+        self.notify(
+            "Editing the queued message · Enter saves · Ctrl-C cancels",
+            Tone::Info,
+        );
+        true
     }
 
     fn history_back(&mut self) {
@@ -885,9 +938,21 @@ impl App {
         match name {
             "q" | "q!" | "qa" | "qa!" | "quit" | "exit" | "wq" | "x" => self.should_quit = true,
             "new" | "enew" => self.new_chat(),
+            "sessions" | "ls" => self.open_sessions(),
+            "permissions" | "perm" => match PERMISSION_MODES.iter().find(|m| **m == rest) {
+                Some(&"full") => {
+                    self.popup = Some(Popup::Confirm {
+                        message: "Full mode runs every call without asking. Turn it on?"
+                            .to_string(),
+                        action: ConfirmAction::FullMode,
+                    });
+                }
+                Some(mode) => self.set_permission(mode),
+                None => self.cycle_permission(),
+            },
             "e" | "edit" | "open" => {
                 if rest.is_empty() {
-                    self.focus_to(Focus::Sidebar);
+                    self.open_sessions();
                 } else {
                     self.open_session(rest.to_string());
                 }
@@ -975,10 +1040,7 @@ impl App {
             return;
         }
         let key = item.key().to_string();
-        let elided = match item {
-            Item::Call(call) => call.elided_entries(),
-            _ => Vec::new(),
-        };
+        let elided = item.elided_entries();
         let expand = open.unwrap_or(!self.expanded.contains(&key));
         if expand {
             self.expanded.insert(key);
@@ -1001,9 +1063,7 @@ impl App {
             if item.expandable() {
                 self.expanded.insert(item.key().to_string());
             }
-            if let Item::Call(call) = item {
-                elided.extend(call.elided_entries());
-            }
+            elided.extend(item.elided_entries());
         }
         self.fetch_entries(elided);
     }
@@ -1306,6 +1366,7 @@ impl App {
             }
             Popup::Confirm { message, action } => match key.code {
                 KeyCode::Char('y') | KeyCode::Enter => match action {
+                    ConfirmAction::FullMode => self.set_permission("full"),
                     ConfirmAction::Delete(session_id) => {
                         self.act(
                             "harness::delete-session-tree",

@@ -18,6 +18,7 @@ pub enum Topic {
     MessageAdded,
     MessageUpdated,
     MessageQueued,
+    ObserversChanged,
     ApprovalCreated,
     ApprovalResolved,
 }
@@ -68,6 +69,16 @@ pub enum Reply {
         result: Outcome<Vec<SpanNode>>,
     },
     Functions(Outcome<Vec<String>>),
+    /// How many observers the current session owns.
+    Observers {
+        session_id: String,
+        result: Outcome<usize>,
+    },
+    /// The session's approval-gate permission mode.
+    Settings {
+        session_id: String,
+        result: Outcome<String>,
+    },
     /// `session::fork` answered with the new session's id.
     Forked(Outcome<String>),
     /// A one-off action finished; `Ok` carries the notice to show.

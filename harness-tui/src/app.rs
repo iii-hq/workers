@@ -34,6 +34,8 @@ const FUNCTION_DENY: &[&str] = &[
     "shell::workspace::*",
 ];
 
+pub const PERMISSION_MODES: [&str; 3] = ["manual", "auto", "full"];
+
 pub const EFFORTS: &[&str] = &[
     "default", "off", "minimal", "low", "medium", "high", "xhigh",
 ];
@@ -126,6 +128,7 @@ pub enum Purpose {
     Agent,
     Tree,
     Queue,
+    Session,
 }
 
 pub struct Picker {
@@ -174,6 +177,8 @@ impl Picker {
 
 pub enum ConfirmAction {
     Delete(String),
+    /// Turn on approval-gate's full mode for the current conversation.
+    FullMode,
 }
 
 pub enum Popup {
@@ -245,6 +250,16 @@ pub struct App {
     pub view: View,
     pub focus: Focus,
     pub show_sidebar: bool,
+    /// Every call and thought drawn expanded (Ctrl-O).
+    pub verbose: bool,
+    /// The approval-gate mode of the current session: manual, auto or full.
+    pub permission_mode: Option<String>,
+    /// A mode chosen before the session existed, applied once it does.
+    pending_mode: Option<String>,
+    pub observer_count: usize,
+    /// The queued message the composer is rewriting.
+    pub editing_queued: Option<String>,
+    pub approval_sel: usize,
 
     pub sessions: Vec<SessionMeta>,
     pub sessions_loaded: bool,
@@ -354,7 +369,13 @@ impl App {
             should_quit: false,
             view: View::Chat,
             focus: Focus::Composer,
-            show_sidebar: true,
+            show_sidebar: false,
+            verbose: false,
+            permission_mode: None,
+            pending_mode: None,
+            observer_count: 0,
+            editing_queued: None,
+            approval_sel: 0,
             sessions: Vec::new(),
             sessions_loaded: false,
             sidebar_sel: 0,
@@ -455,6 +476,11 @@ impl App {
             tone,
             at: Instant::now(),
         });
+    }
+
+    /// Whether approval-gate runs on this engine.
+    pub fn approval_gate(&self) -> bool {
+        self.approval_gate
     }
 
     pub fn current_meta(&self) -> Option<&SessionMeta> {
@@ -651,6 +677,186 @@ impl App {
         });
     }
 
+    fn load_observers(&self) {
+        let Some(session_id) = self.current.clone() else {
+            return;
+        };
+        let engine = self.engine.clone();
+        self.spawn(async move {
+            let result = engine
+                .call(
+                    "harness::observers::list",
+                    json!({ "session_id": session_id }),
+                )
+                .await
+                .map(|v| {
+                    v.get("observers")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len)
+                })
+                .map_err(err);
+            Reply::Observers { session_id, result }
+        });
+    }
+
+    fn load_settings(&self) {
+        if !self.approval_gate {
+            return;
+        }
+        let Some(session_id) = self.current.clone() else {
+            return;
+        };
+        let engine = self.engine.clone();
+        self.spawn(async move {
+            let result = engine
+                .call(
+                    "approval::get-settings",
+                    json!({ "session_id": session_id }),
+                )
+                .await
+                .map(|v| {
+                    v.get("mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("manual")
+                        .to_string()
+                })
+                .map_err(err);
+            Reply::Settings { session_id, result }
+        });
+    }
+
+    /// Approvals waiting on the current conversation or one of its
+    /// sub-agents.
+    pub fn current_approvals(&self) -> Vec<&Approval> {
+        let Some(current) = self.current.as_deref() else {
+            return Vec::new();
+        };
+        self.approvals
+            .iter()
+            .filter(|a| {
+                a.session_id == current || self.tree.iter().any(|n| n.session_id == a.session_id)
+            })
+            .collect()
+    }
+
+    /// Answer the approval card: 0 allows once, 1 allows the function for
+    /// the rest of the session, 2 denies it.
+    pub(crate) fn resolve_approval(&mut self, choice: usize) {
+        let pending = self.current_approvals();
+        let Some(approval) = pending.first().map(|a| (*a).clone()) else {
+            return;
+        };
+        self.approvals.retain(|a| {
+            !(a.session_id == approval.session_id
+                && a.function_call_id == approval.function_call_id)
+        });
+        self.approval_sel = 0;
+        let resolve = json!({
+            "session_id": approval.session_id,
+            "function_call_id": approval.function_call_id,
+            "decision": if choice == 2 { "deny" } else { "allow" },
+        });
+        let always = (choice == 1).then(
+            || json!({ "session_id": approval.session_id, "function_id": approval.function_id }),
+        );
+        let function_id = approval.function_id.clone();
+        let engine = self.engine.clone();
+        self.spawn(async move {
+            if let Some(payload) = always
+                && let Err(e) = engine.call("approval::approve-always", payload).await
+            {
+                return Reply::Done(Err(err(e)));
+            }
+            let result = engine
+                .call("approval::resolve", resolve)
+                .await
+                .map(|_| match choice {
+                    0 => format!("Allowed {function_id}"),
+                    1 => format!("Allowed {function_id} for this session"),
+                    _ => "Denied: tell the agent what to do instead".to_string(),
+                })
+                .map_err(err);
+            Reply::Done(result)
+        });
+        if choice == 2 {
+            self.focus = Focus::Composer;
+            self.enter_insert();
+        }
+    }
+
+    /// Shift-Tab: the next approval-gate mode for this conversation.
+    pub(crate) fn cycle_permission(&mut self) {
+        if !self.approval_gate {
+            self.notify("Permission modes need the approval-gate worker", Tone::Warn);
+            return;
+        }
+        let current = self
+            .permission_mode
+            .clone()
+            .or_else(|| self.pending_mode.clone())
+            .unwrap_or_else(|| "manual".to_string());
+        let at = PERMISSION_MODES
+            .iter()
+            .position(|m| *m == current)
+            .unwrap_or(0);
+        let next = PERMISSION_MODES[(at + 1) % PERMISSION_MODES.len()];
+        if next == "full" {
+            self.popup = Some(Popup::Confirm {
+                message: "Full mode runs every call without asking, destructive ones included. Turn it on for this conversation?".to_string(),
+                action: ConfirmAction::FullMode,
+            });
+            return;
+        }
+        self.set_permission(next);
+    }
+
+    pub(crate) fn set_permission(&mut self, mode: &str) {
+        self.permission_mode = Some(mode.to_string());
+        self.notify(format!("Permissions: {mode}"), Tone::Info);
+        match self.current.clone() {
+            Some(session_id) => self.act(
+                "approval::set-mode",
+                json!({ "session_id": session_id, "mode": mode }),
+                "",
+                None,
+            ),
+            None => self.pending_mode = Some(mode.to_string()),
+        }
+    }
+
+    /// Ctrl-S: every conversation, filtered as you type.
+    pub(crate) fn open_sessions(&mut self) {
+        let now = now_ms();
+        let items = self
+            .sessions
+            .iter()
+            .filter(|s| s.parent_id().is_none())
+            .map(|s| {
+                let glyph = match s.status.as_str() {
+                    "working" => "◐",
+                    "error" => "✖",
+                    _ => "○",
+                };
+                let project = s
+                    .metadata
+                    .pointer("/fs_scope/root")
+                    .and_then(Value::as_str)
+                    .and_then(|p| p.rsplit('/').next())
+                    .unwrap_or("");
+                PickItem {
+                    label: format!("{glyph} {}", s.display_title()),
+                    detail: format!("{project} · {}", text::ago(s.updated_at, now)),
+                    value: s.session_id.clone(),
+                }
+            })
+            .collect();
+        self.popup = Some(Popup::Picker(Picker::new(
+            "Sessions",
+            Purpose::Session,
+            items,
+        )));
+    }
+
     fn load_approvals(&self) {
         if !self.approval_gate {
             return;
@@ -766,6 +972,10 @@ impl App {
         self.ask = None;
         self.suggest = None;
         self.tree.clear();
+        self.observer_count = 0;
+        self.permission_mode = None;
+        self.editing_queued = None;
+        self.approval_sel = 0;
         if let Some(id) = session_id {
             self.transcript_subs = vec![
                 self.engine.subscribe(
@@ -776,6 +986,11 @@ impl App {
                 self.engine.subscribe(
                     Topic::MessageUpdated,
                     "session::on-message-updated",
+                    Some(session_filter(id)),
+                ),
+                self.engine.subscribe(
+                    Topic::ObserversChanged,
+                    "harness::on-observers-changed",
                     Some(session_filter(id)),
                 ),
             ];
@@ -795,6 +1010,8 @@ impl App {
         self.load_tail(false);
         self.load_status();
         self.load_tree();
+        self.load_observers();
+        self.load_settings();
     }
 
     pub fn new_chat(&mut self) {
@@ -810,6 +1027,21 @@ impl App {
     fn submit(&mut self) {
         let text = self.composer.text();
         if text.trim().is_empty() {
+            return;
+        }
+        if let (Some(entry_id), Some(session_id)) =
+            (self.editing_queued.take(), self.current.clone())
+        {
+            if let Some(queued) = self.queued.iter_mut().find(|q| q.entry_id == entry_id) {
+                queued.message = Value::String(text.clone());
+            }
+            self.composer.clear();
+            self.act(
+                "harness::edit_queued",
+                json!({ "session_id": session_id, "entry_id": entry_id, "message": text }),
+                "Queued message updated",
+                None,
+            );
             return;
         }
         if self.ask.as_ref().is_some_and(|a| a.typing_other) {
@@ -1263,7 +1495,7 @@ impl App {
                     );
                 }
             }
-            Purpose::Tree => self.open_session(value),
+            Purpose::Tree | Purpose::Session => self.open_session(value),
             Purpose::Queue => {
                 if let Some(session_id) = self.current.clone() {
                     self.queued.retain(|q| q.entry_id != value);
@@ -1643,6 +1875,11 @@ impl App {
                     self.transcript.upsert(entry);
                 }
             }
+            Topic::ObserversChanged => {
+                if is_current {
+                    self.load_observers();
+                }
+            }
             Topic::MessageQueued => {
                 if is_current {
                     self.load_status();
@@ -1694,6 +1931,18 @@ impl App {
                 match result {
                     Ok(page) => {
                         self.transcript.load_page(page, older);
+                        // Tail pages collapse activity runs; fetch them whole so
+                        // calls show their files, commands and diffs.
+                        let elided: Vec<String> = self
+                            .transcript
+                            .entries()
+                            .iter()
+                            .filter(|e| e.elided)
+                            .map(|e| e.entry_id.clone())
+                            .collect();
+                        for chunk in elided.chunks(50) {
+                            self.fetch_entries(chunk.to_vec());
+                        }
                         if older {
                             self.cache.at_top = false;
                         }
@@ -1717,6 +1966,17 @@ impl App {
             }
             Reply::Sent { session_id, result } => match result {
                 Ok(()) => {
+                    if let Some(mode) = self.pending_mode.take()
+                        && self.approval_gate
+                        && self.current.as_deref() == Some(session_id.as_str())
+                    {
+                        self.act(
+                            "approval::set-mode",
+                            json!({ "session_id": session_id, "mode": mode }),
+                            "",
+                            None,
+                        );
+                    }
                     if let Some((id, title)) = self.title_for.take() {
                         if id == session_id {
                             self.act(
@@ -1760,6 +2020,7 @@ impl App {
             Reply::Functions(Ok(functions)) => {
                 self.approval_gate = functions.iter().any(|f| f == "approval::list-pending");
                 self.load_approvals();
+                self.load_settings();
             }
             Reply::Approvals(Ok(approvals)) => self.approvals = approvals,
             Reply::Tree { root, result } => {
@@ -1812,6 +2073,20 @@ impl App {
                     self.traces.tree_error = Some(e);
                 }
             },
+            Reply::Observers { session_id, result } => {
+                if let (true, Ok(count)) =
+                    (self.current.as_deref() == Some(session_id.as_str()), result)
+                {
+                    self.observer_count = count;
+                }
+            }
+            Reply::Settings { session_id, result } => {
+                if let (true, Ok(mode)) =
+                    (self.current.as_deref() == Some(session_id.as_str()), result)
+                {
+                    self.permission_mode = Some(mode);
+                }
+            }
             Reply::Forked(result) => match result {
                 Ok(id) => {
                     self.refresh_sessions_soon();
