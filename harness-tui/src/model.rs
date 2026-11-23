@@ -1,0 +1,904 @@
+//! Wire types for what the TUI reads from the engine, and the transcript:
+//! session-manager entries reconciled by revision, then folded into the
+//! display items the chat view draws.
+
+use std::collections::HashMap;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+// ------------------------------------------------------------------ sessions
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SessionMeta {
+    pub session_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub status_reason: Option<String>,
+    #[serde(default)]
+    pub metadata: Value,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+impl SessionMeta {
+    pub fn parent_id(&self) -> Option<&str> {
+        self.metadata
+            .get("parent_session_id")
+            .and_then(Value::as_str)
+    }
+
+    /// The model the session's last turn ran, as `provider::model`.
+    pub fn model_key(&self) -> Option<&str> {
+        self.metadata.get("model").and_then(Value::as_str)
+    }
+
+    pub fn agent_name(&self) -> Option<&str> {
+        self.metadata
+            .pointer("/agent_profile/name")
+            .and_then(Value::as_str)
+    }
+
+    pub fn display_title(&self) -> &str {
+        let title = self.title.trim();
+        if !title.is_empty() {
+            return title;
+        }
+        self.metadata
+            .pointer("/subagent_display/name")
+            .and_then(Value::as_str)
+            .unwrap_or(&self.session_id)
+    }
+
+    pub fn is_working(&self) -> bool {
+        self.status == "working"
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct SessionList {
+    #[serde(default)]
+    pub sessions: Vec<SessionMeta>,
+}
+
+// ------------------------------------------------------------------- entries
+
+/// One row of the session's active path: exactly one of `message` / `custom`.
+/// `elided` marks a placeholder inside a collapsed activity run of a tail
+/// page; `session::messages-range` returns the full entry.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Entry {
+    pub entry_id: String,
+    #[serde(default)]
+    pub message: Option<Value>,
+    #[serde(default)]
+    pub custom: Option<Value>,
+    #[serde(default)]
+    pub elided: bool,
+    #[serde(skip)]
+    pub revision: u64,
+}
+
+impl Entry {
+    /// A `session::on-message-added` / `-updated` event as an entry.
+    pub fn from_event(event: &Value) -> Option<Self> {
+        Some(Self {
+            entry_id: event.get("entry_id")?.as_str()?.to_string(),
+            message: event.get("message").filter(|m| !m.is_null()).cloned(),
+            custom: event.get("custom").filter(|c| !c.is_null()).cloned(),
+            elided: false,
+            revision: event.get("revision").and_then(Value::as_u64).unwrap_or(0),
+        })
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct TailPage {
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub messages: Vec<Entry>,
+}
+
+/// Entries from a `session::messages-range` answer, whatever the list is
+/// called.
+pub fn entries_from(value: &Value) -> Vec<Entry> {
+    ["messages", "entries", "items"]
+        .iter()
+        .find_map(|key| value.get(*key))
+        .and_then(|list| serde_json::from_value(list.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// The conversation as session-manager holds it. Delivery is at-least-once
+/// and unordered, so updates reconcile by keeping the highest revision.
+#[derive(Debug, Default)]
+pub struct Transcript {
+    pub session_id: String,
+    entries: Vec<Entry>,
+    index: HashMap<String, usize>,
+    pub has_more: bool,
+    pub loaded: bool,
+    pub loading_older: bool,
+    /// Bumped on every change, so views can cache what they draw.
+    pub version: u64,
+}
+
+impl Transcript {
+    pub fn new(session_id: &str) -> Self {
+        Self {
+            session_id: session_id.to_string(),
+            ..Self::default()
+        }
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    pub fn oldest_id(&self) -> Option<&str> {
+        self.entries.first().map(|e| e.entry_id.as_str())
+    }
+
+    /// The newest page (`older: false`) or an older one, prepended.
+    pub fn load_page(&mut self, page: TailPage, older: bool) {
+        if older {
+            let mut fresh: Vec<Entry> = page
+                .messages
+                .into_iter()
+                .filter(|e| !self.index.contains_key(&e.entry_id))
+                .collect();
+            fresh.append(&mut self.entries);
+            self.entries = fresh;
+        } else {
+            // Live events can land before the page; keep the ones it lacks.
+            let in_page: std::collections::HashSet<String> =
+                page.messages.iter().map(|e| e.entry_id.clone()).collect();
+            let live: Vec<Entry> = self
+                .entries
+                .drain(..)
+                .filter(|e| !in_page.contains(&e.entry_id))
+                .collect();
+            self.entries = page.messages;
+            self.entries.extend(live);
+        }
+        self.has_more = page.has_more;
+        self.loaded = true;
+        self.loading_older = false;
+        self.reindex();
+    }
+
+    /// Full copies of entries a tail page elided.
+    pub fn replace_entries(&mut self, entries: Vec<Entry>) {
+        for entry in entries {
+            if let Some(&i) = self.index.get(&entry.entry_id) {
+                let revision = self.entries[i].revision;
+                self.entries[i] = Entry { revision, ..entry };
+            }
+        }
+        self.version += 1;
+    }
+
+    /// Apply a live `message-added` / `message-updated` event.
+    pub fn upsert(&mut self, entry: Entry) {
+        match self.index.get(&entry.entry_id) {
+            Some(&i) => {
+                if entry.revision < self.entries[i].revision {
+                    return;
+                }
+                self.entries[i] = entry;
+            }
+            None => {
+                self.index
+                    .insert(entry.entry_id.clone(), self.entries.len());
+                self.entries.push(entry);
+            }
+        }
+        self.version += 1;
+    }
+
+    fn reindex(&mut self) {
+        self.index = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.entry_id.clone(), i))
+            .collect();
+        self.version += 1;
+    }
+}
+
+// --------------------------------------------------------- message helpers
+
+pub fn role(message: &Value) -> &str {
+    message.get("role").and_then(Value::as_str).unwrap_or("")
+}
+
+pub fn blocks(message: &Value) -> &[Value] {
+    message
+        .get("content")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Every text block of a content list, joined.
+pub fn content_text(content: &[Value]) -> String {
+    content
+        .iter()
+        .filter(|b| str_of(b, "type") == "text")
+        .map(|b| str_of(b, "text"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// --------------------------------------------------------------- display
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub enum Item {
+    User {
+        key: String,
+        text: String,
+        chips: Vec<String>,
+    },
+    Text {
+        key: String,
+        text: String,
+    },
+    Thinking {
+        key: String,
+        text: String,
+    },
+    Call(Box<CallView>),
+    Notice {
+        key: String,
+        text: String,
+        tone: Tone,
+    },
+}
+
+impl Item {
+    pub fn key(&self) -> &str {
+        match self {
+            Self::User { key, .. }
+            | Self::Text { key, .. }
+            | Self::Thinking { key, .. }
+            | Self::Notice { key, .. } => key,
+            Self::Call(call) => &call.key,
+        }
+    }
+
+    /// Whether Enter on it toggles a detail view.
+    pub fn expandable(&self) -> bool {
+        matches!(self, Self::Thinking { .. } | Self::Call(_))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallStatus {
+    Running,
+    Ok,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct CallView {
+    /// The function_call id.
+    pub key: String,
+    /// The assistant entry that holds the call.
+    pub entry_id: String,
+    /// The function actually called: `agent_call` is unwrapped.
+    pub function_id: String,
+    pub description: Option<String>,
+    pub arguments: Value,
+    pub elided: bool,
+    pub result: Option<CallResult>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CallResult {
+    pub entry_id: String,
+    pub is_error: bool,
+    pub text: String,
+    pub details: Value,
+    pub elided: bool,
+}
+
+impl CallView {
+    fn new(entry_id: &str, block: &Value, elided: bool) -> Self {
+        let raw_id = str_of(block, "function_id");
+        let arguments = block.get("arguments").cloned().unwrap_or(Value::Null);
+        let (function_id, description, arguments) = if raw_id == "agent_call" {
+            (
+                str_of(&arguments, "function").to_string(),
+                arguments
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                arguments.get("payload").cloned().unwrap_or(Value::Null),
+            )
+        } else {
+            (raw_id.to_string(), None, arguments)
+        };
+        Self {
+            key: str_of(block, "id").to_string(),
+            entry_id: entry_id.to_string(),
+            function_id,
+            description,
+            arguments,
+            elided,
+            result: None,
+        }
+    }
+
+    pub fn status(&self) -> CallStatus {
+        match &self.result {
+            None => CallStatus::Running,
+            Some(r) if r.is_error => CallStatus::Error,
+            Some(_) => CallStatus::Ok,
+        }
+    }
+
+    /// Entries to fetch whole before the details can be shown.
+    pub fn elided_entries(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        if self.elided {
+            ids.push(self.entry_id.clone());
+        }
+        if let Some(result) = self.result.as_ref().filter(|r| r.elided) {
+            ids.push(result.entry_id.clone());
+        }
+        ids
+    }
+
+    /// The child session a `harness::spawn` call started.
+    pub fn child_session(&self) -> Option<String> {
+        if self.function_id != "harness::spawn" {
+            return None;
+        }
+        let result = self.result.as_ref()?;
+        let from_details = result
+            .details
+            .get("child_session_id")
+            .and_then(Value::as_str);
+        if let Some(id) = from_details {
+            return Some(id.to_string());
+        }
+        serde_json::from_str::<Value>(&result.text)
+            .ok()
+            .and_then(|v| {
+                v.get("child_session_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+    }
+}
+
+/// Fold entries into display items: results attach to their calls, custom
+/// entries become notices.
+pub fn build_items(entries: &[Entry]) -> Vec<Item> {
+    let mut results: HashMap<&str, CallResult> = HashMap::new();
+    for entry in entries {
+        let Some(message) = &entry.message else {
+            continue;
+        };
+        if role(message) == "function_result" {
+            let content = blocks(message);
+            results.insert(
+                str_of(message, "function_call_id"),
+                CallResult {
+                    entry_id: entry.entry_id.clone(),
+                    is_error: message
+                        .get("is_error")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    text: content_text(content),
+                    details: message.get("details").cloned().unwrap_or(Value::Null),
+                    elided: entry.elided,
+                },
+            );
+        }
+    }
+
+    let mut items = Vec::new();
+    for entry in entries {
+        if let Some(custom) = &entry.custom {
+            let data = custom.get("data").unwrap_or(&Value::Null);
+            items.extend(custom_item(
+                &entry.entry_id,
+                str_of(custom, "custom_type"),
+                data,
+                "",
+            ));
+            continue;
+        }
+        let Some(message) = &entry.message else {
+            continue;
+        };
+        match role(message) {
+            "user" => items.push(user_item(&entry.entry_id, message)),
+            "assistant" => {
+                for (i, block) in blocks(message).iter().enumerate() {
+                    let key = format!("{}#{i}", entry.entry_id);
+                    match str_of(block, "type") {
+                        "text" if !str_of(block, "text").trim().is_empty() => {
+                            items.push(Item::Text {
+                                key,
+                                text: str_of(block, "text").to_string(),
+                            });
+                        }
+                        "thinking" if !str_of(block, "text").trim().is_empty() => {
+                            items.push(Item::Thinking {
+                                key,
+                                text: str_of(block, "text").to_string(),
+                            });
+                        }
+                        "function_call" => {
+                            let mut call = CallView::new(&entry.entry_id, block, entry.elided);
+                            call.result = results.get(call.key.as_str()).cloned();
+                            items.push(Item::Call(Box::new(call)));
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(notice) = stop_notice(&entry.entry_id, message) {
+                    items.push(notice);
+                }
+            }
+            "custom" => {
+                let fallback = message
+                    .get("display")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| content_text(blocks(message)), str::to_string);
+                let data = message.get("details").unwrap_or(&Value::Null);
+                items.extend(custom_item(
+                    &entry.entry_id,
+                    str_of(message, "custom_type"),
+                    data,
+                    &fallback,
+                ));
+            }
+            _ => {}
+        }
+    }
+    items
+}
+
+fn join_label(label: &str, text: &str) -> String {
+    let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    match (label.is_empty(), first.is_empty()) {
+        (false, false) => format!("{label}: {first}"),
+        (false, true) => label.to_string(),
+        (true, _) => first.to_string(),
+    }
+}
+
+fn user_item(entry_id: &str, message: &Value) -> Item {
+    if let Some(text) = message.get("content").and_then(Value::as_str) {
+        return Item::User {
+            key: entry_id.to_string(),
+            text: text.to_string(),
+            chips: Vec::new(),
+        };
+    }
+    let mut text = String::new();
+    let mut chips = Vec::new();
+    for block in blocks(message) {
+        match str_of(block, "type") {
+            "text" => {
+                let body = str_of(block, "text");
+                if text.is_empty() {
+                    text = body.to_string();
+                } else if let Some(id) = skill_block_id(body) {
+                    chips.push(format!("/skill:{id}"));
+                } else {
+                    chips.push("anexo".to_string());
+                }
+            }
+            "file" => chips.push(str_of(block, "name").to_string()),
+            "image" => chips.push("imagem".to_string()),
+            _ => {}
+        }
+    }
+    Item::User {
+        key: entry_id.to_string(),
+        text,
+        chips,
+    }
+}
+
+fn skill_block_id(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("<skill id=\"")?;
+    rest.split('"').next()
+}
+
+/// A typed custom record as a notice, the way the console maps them:
+/// harness bookkeeping renders nothing, model notes render one quiet line.
+fn custom_item(entry_id: &str, kind: &str, data: &Value, fallback: &str) -> Option<Item> {
+    let field = |key: &str| data.get(key).and_then(Value::as_str).unwrap_or("");
+    let detail = ["message", "reason", "text", "summary"]
+        .iter()
+        .map(|k| field(k))
+        .find(|s| !s.trim().is_empty())
+        .unwrap_or(fallback);
+    let (text, tone) = match kind {
+        "message_order" | "runtime_context" => return None,
+        "model_notice" => {
+            let note = field("text").trim_start();
+            let hidden = note.is_empty()
+                || data.get("kind").and_then(Value::as_str) == Some("registry-changed")
+                || note.starts_with("<mention_providers>")
+                || note.starts_with("<mentions>");
+            if hidden {
+                return None;
+            }
+            let label = note
+                .strip_prefix('<')
+                .and_then(|rest| rest.split(|c: char| c == '>' || c.is_whitespace()).next())
+                .filter(|tag| !tag.is_empty())
+                .map(|tag| tag.replace(['-', '_'], " "))
+                .or_else(|| data.get("kind").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| "nota".to_string());
+            (format!("nota ao modelo · {label}"), Tone::Info)
+        }
+        "compaction" => ("conversa compactada".to_string(), Tone::Info),
+        "error" => (join_label("o turno falhou", detail), Tone::Error),
+        "notice" => (join_label("aviso", detail), Tone::Warn),
+        other => (join_label(other, detail), Tone::Info),
+    };
+    Some(Item::Notice {
+        key: entry_id.to_string(),
+        text,
+        tone,
+    })
+}
+
+fn stop_notice(entry_id: &str, message: &Value) -> Option<Item> {
+    let (text, tone) = match str_of(message, "stop_reason") {
+        "error" => {
+            let why = str_of(message, "error_message");
+            let text = if why.is_empty() {
+                "a geração falhou".to_string()
+            } else {
+                format!("a geração falhou: {why}")
+            };
+            (text, Tone::Error)
+        }
+        "aborted" => ("turno interrompido".to_string(), Tone::Warn),
+        "length" => (
+            "resposta cortada no limite de tokens".to_string(),
+            Tone::Warn,
+        ),
+        _ => return None,
+    };
+    Some(Item::Notice {
+        key: format!("{entry_id}#stop"),
+        text,
+        tone,
+    })
+}
+
+// ------------------------------------------------------------- harness::ask
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskOption {
+    pub label: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskQuestion {
+    pub header: String,
+    pub question: String,
+    pub multi_select: bool,
+    pub options: Vec<AskOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskLookup {
+    Ready {
+        call_id: String,
+        questions: Vec<AskQuestion>,
+    },
+    /// The call was elided from the tail page: fetch these entries first.
+    NeedsFetch(Vec<String>),
+}
+
+/// The `harness::ask` card still waiting for the person: the last ask call
+/// with no user message after it.
+pub fn pending_ask(items: &[Item]) -> Option<AskLookup> {
+    let (index, call) = items
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, item)| match item {
+            Item::Call(call) if call.function_id == "harness::ask" => Some((i, call)),
+            _ => None,
+        })?;
+    if items[index..]
+        .iter()
+        .any(|item| matches!(item, Item::User { .. }))
+    {
+        return None;
+    }
+    if call.elided {
+        return Some(AskLookup::NeedsFetch(call.elided_entries()));
+    }
+    let questions = parse_questions(&call.arguments);
+    if questions.is_empty() {
+        return None;
+    }
+    Some(AskLookup::Ready {
+        call_id: call.key.clone(),
+        questions,
+    })
+}
+
+fn parse_questions(arguments: &Value) -> Vec<AskQuestion> {
+    let Some(list) = arguments.get("questions").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    list.iter()
+        .map(|q| AskQuestion {
+            header: str_of(q, "header").to_string(),
+            question: str_of(q, "question").to_string(),
+            multi_select: q
+                .get("multi_select")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            options: q
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|options| {
+                    options
+                        .iter()
+                        .map(|o| AskOption {
+                            label: str_of(o, "label").to_string(),
+                            description: o
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------- catalogs
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    pub provider: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
+}
+
+impl ModelInfo {
+    pub fn key(&self) -> String {
+        format!("{}::{}", self.provider, self.id)
+    }
+
+    pub fn label(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.id)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProviderInfo {
+    pub id: String,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub default_model: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AgentInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub logo: Option<String>,
+}
+
+impl AgentInfo {
+    pub fn label(&self) -> &str {
+        if self.name.trim().is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SkillInfo {
+    pub id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TreeNode {
+    pub session_id: String,
+    #[serde(default)]
+    pub depth: usize,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct StatusReport {
+    #[serde(default)]
+    pub queued: Vec<QueuedMessage>,
+    #[serde(default)]
+    pub context: Option<ContextReport>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct QueuedMessage {
+    #[serde(default)]
+    pub entry_id: String,
+    #[serde(default)]
+    pub message: Value,
+    #[serde(default)]
+    pub channel: Option<String>,
+}
+
+impl QueuedMessage {
+    pub fn text(&self) -> String {
+        if let Some(text) = self.message.as_str() {
+            return text.to_string();
+        }
+        content_text(blocks(&self.message))
+    }
+
+    /// Typed by a person (or a client acting as one), so removable.
+    pub fn is_direct(&self) -> bool {
+        self.channel.as_deref().is_none_or(|c| c == "direct")
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub struct ContextReport {
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub usable: u64,
+}
+
+/// A function call held by approval-gate until a person decides.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Approval {
+    pub session_id: String,
+    pub function_call_id: String,
+    #[serde(default)]
+    pub function_id: String,
+    #[serde(default, alias = "args")]
+    pub arguments: Value,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn entry(id: &str, message: Value) -> Entry {
+        Entry {
+            entry_id: id.to_string(),
+            message: Some(message),
+            custom: None,
+            elided: false,
+            revision: 0,
+        }
+    }
+
+    fn ask_entries() -> Vec<Entry> {
+        vec![
+            entry(
+                "u1",
+                json!({"role": "user", "content": [{"type": "text", "text": "oi"}]}),
+            ),
+            entry(
+                "a1",
+                json!({"role": "assistant", "stop_reason": "end", "content": [
+                    {"type": "function_call", "id": "c1", "function_id": "agent_call", "arguments": {
+                        "function": "harness::ask", "description": "Perguntar",
+                        "payload": {"questions": [{"header": "Stack", "question": "Qual?",
+                            "options": [{"label": "Rust"}, {"label": "TS"}]}]}
+                    }}
+                ]}),
+            ),
+            entry(
+                "r1",
+                json!({"role": "function_result", "function_call_id": "c1", "function_id": "harness::ask",
+                    "content": [{"type": "text", "text": "shown"}], "is_error": false}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn agent_call_is_unwrapped_and_paired_with_its_result() {
+        let items = build_items(&ask_entries());
+        let Item::Call(call) = &items[1] else {
+            panic!("expected a call, got {:?}", items[1]);
+        };
+        assert_eq!(
+            (call.function_id.as_str(), call.status()),
+            ("harness::ask", CallStatus::Ok)
+        );
+    }
+
+    #[test]
+    fn pending_ask_is_found_until_the_user_answers() {
+        let mut entries = ask_entries();
+        assert!(matches!(
+            pending_ask(&build_items(&entries)),
+            Some(AskLookup::Ready { .. })
+        ));
+        entries.push(entry(
+            "u2",
+            json!({"role": "user", "content": [{"type": "text", "text": "Stack: Rust"}]}),
+        ));
+        assert_eq!(pending_ask(&build_items(&entries)), None);
+    }
+
+    #[test]
+    fn an_older_revision_never_overwrites_a_newer_one() {
+        let mut transcript = Transcript::new("s");
+        let mut newer = entry("a", json!({"role": "assistant", "content": []}));
+        newer.revision = 3;
+        let mut older = entry("a", json!({"role": "user", "content": []}));
+        older.revision = 2;
+        transcript.upsert(newer);
+        transcript.upsert(older);
+        assert_eq!(
+            role(transcript.entries()[0].message.as_ref().unwrap()),
+            "assistant"
+        );
+    }
+
+    #[test]
+    fn a_newest_page_keeps_live_entries_it_does_not_contain() {
+        let mut transcript = Transcript::new("s");
+        transcript.upsert(entry("live", json!({"role": "user", "content": []})));
+        transcript.load_page(
+            TailPage {
+                has_more: false,
+                messages: vec![entry("old", json!({"role": "user", "content": []}))],
+            },
+            false,
+        );
+        let ids: Vec<&str> = transcript
+            .entries()
+            .iter()
+            .map(|e| e.entry_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["old", "live"]);
+    }
+}
