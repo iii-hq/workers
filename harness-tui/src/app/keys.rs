@@ -1,0 +1,1389 @@
+//! Key handling. Vim bindings by default: the message field has INSERT and
+//! NORMAL modes, panes are switched with `Ctrl-w h/j/k/l`, lists move with
+//! `j`/`k`/`gg`/`G`, and `:` opens a command line. With `--no-vim` the
+//! message field stays a plain editor and Esc stops the turn.
+
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use serde_json::json;
+
+use super::{App, ConfirmAction, EFFORTS, Focus, Mode, Popup, Purpose, View, alt, ctrl};
+use crate::composer::Composer;
+use crate::model::{Item, Tone};
+use crate::traces;
+
+/// What `pending` holds after `Ctrl-w`, until the window key arrives.
+const WINDOW_PREFIX: &str = "^W";
+
+/// Names `:` completes with Tab.
+const EX_COMMANDS: &[&str] = &[
+    "agent",
+    "approvals",
+    "compact",
+    "delete",
+    "edit",
+    "effort",
+    "fork",
+    "help",
+    "model",
+    "new",
+    "palette",
+    "parent",
+    "quit",
+    "queue",
+    "reload",
+    "rename",
+    "sidebar",
+    "stop",
+    "traces",
+    "tree",
+];
+
+/// A normal-mode key as the character vim would read for it.
+fn normal_char(key: &KeyEvent) -> Option<char> {
+    match key.code {
+        KeyCode::Char(c) if !ctrl(key) && !alt(key) => Some(c),
+        KeyCode::Left | KeyCode::Backspace => Some('h'),
+        KeyCode::Right => Some('l'),
+        KeyCode::Up => Some('k'),
+        KeyCode::Down => Some('j'),
+        KeyCode::Home => Some('0'),
+        KeyCode::End => Some('$'),
+        KeyCode::Delete => Some('x'),
+        KeyCode::Enter => Some('\n'),
+        _ => None,
+    }
+}
+
+/// Split `pending` + the new key into a count and a command sequence. None
+/// while the key only extends the count.
+fn parse_pending(pending: &mut String, c: char) -> Option<(usize, String)> {
+    let digits = pending.chars().take_while(char::is_ascii_digit).count();
+    let command = &pending[digits..];
+    if command.is_empty() && c.is_ascii_digit() && (c != '0' || digits > 0) {
+        pending.push(c);
+        return None;
+    }
+    let count = pending[..digits]
+        .parse::<usize>()
+        .unwrap_or(1)
+        .clamp(1, 999);
+    let sequence = format!("{command}{c}");
+    Some((count, sequence))
+}
+
+impl App {
+    pub(crate) fn on_paste(&mut self, text: &str) {
+        if let Some(input) = self.command_line.as_mut() {
+            input.insert_str(text.lines().next().unwrap_or(""));
+            return;
+        }
+        match self.popup.as_mut() {
+            Some(Popup::Picker(picker)) => picker.query.push_str(text.trim()),
+            Some(Popup::Rename { input, .. }) => input.insert_str(text),
+            Some(_) => {}
+            None if self.view == View::Chat => {
+                self.focus_to(Focus::Composer);
+                self.enter_insert();
+                self.begin_edit();
+                self.composer.insert_str(text);
+                self.update_suggest();
+            }
+            None => {}
+        }
+    }
+
+    pub(crate) fn on_key(&mut self, key: KeyEvent) {
+        if key.kind == KeyEventKind::Release {
+            return;
+        }
+        if ctrl(&key) && key.code == KeyCode::Char('c') {
+            self.interrupt();
+            return;
+        }
+        if self.command_line.is_some() {
+            self.command_line_key(&key);
+            return;
+        }
+        if let Some(popup) = self.popup.take() {
+            self.popup_key(popup, &key);
+            return;
+        }
+        if self.pending == WINDOW_PREFIX {
+            self.pending.clear();
+            self.window_key(&key);
+            return;
+        }
+        if self.global_key(&key) {
+            return;
+        }
+        if self.view == View::Traces {
+            self.traces_key(key);
+            return;
+        }
+        match (self.focus, self.mode) {
+            (Focus::Composer, Mode::Insert) => self.insert_key(&key),
+            (Focus::Composer, Mode::Normal) => self.normal_key(&key),
+            (Focus::Transcript, _) => self.transcript_key(&key),
+            (Focus::Sidebar, _) => self.sidebar_key(&key),
+        }
+    }
+
+    /// Ctrl-C: close what is open, clear the field, stop the turn, and only
+    /// then quit, on a second press.
+    fn interrupt(&mut self) {
+        self.pending.clear();
+        if self.command_line.take().is_some() || self.popup.take().is_some() {
+            return;
+        }
+        if !self.composer.is_empty() {
+            self.composer.snapshot();
+            self.composer.clear();
+            self.suggest = None;
+            return;
+        }
+        if self.is_working() {
+            self.stop();
+            return;
+        }
+        if self
+            .quit_armed
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+        {
+            self.should_quit = true;
+        } else {
+            self.quit_armed = Some(Instant::now());
+            self.notify("Press Ctrl-C again to quit", Tone::Warn);
+        }
+    }
+
+    // ------------------------------------------------------------ modes
+
+    pub(crate) fn enter_insert(&mut self) {
+        self.mode = Mode::Insert;
+        self.insert_snap = false;
+        self.pending.clear();
+    }
+
+    fn enter_normal(&mut self) {
+        self.mode = Mode::Normal;
+        self.suggest = None;
+        self.insert_snap = false;
+        let at = self.composer.cursor();
+        if at > self.composer.line_start(at) {
+            self.composer.left();
+        }
+        self.composer.clamp_normal();
+    }
+
+    /// One undo point per insert session, taken before its first change.
+    fn begin_edit(&mut self) {
+        if !self.insert_snap {
+            self.composer.snapshot();
+            self.insert_snap = true;
+        }
+    }
+
+    pub(crate) fn focus_to(&mut self, focus: Focus) {
+        if focus == Focus::Sidebar && !self.show_sidebar {
+            return;
+        }
+        self.focus = focus;
+        if focus == Focus::Transcript && self.sel_item.is_none() {
+            self.select_last();
+        }
+        self.view_version += 1;
+    }
+
+    fn cycle_focus(&mut self, forward: bool) {
+        let order = if self.show_sidebar {
+            vec![Focus::Composer, Focus::Transcript, Focus::Sidebar]
+        } else {
+            vec![Focus::Composer, Focus::Transcript]
+        };
+        let at = order.iter().position(|f| *f == self.focus).unwrap_or(0);
+        let next = if forward {
+            (at + 1) % order.len()
+        } else {
+            (at + order.len() - 1) % order.len()
+        };
+        self.focus_to(order[next]);
+    }
+
+    fn open_command_line(&mut self) {
+        self.pending.clear();
+        self.command_line = Some(Composer::default());
+    }
+
+    // ---------------------------------------------------------- global
+
+    /// Keys that work from any pane and mode. True when consumed.
+    fn global_key(&mut self, key: &KeyEvent) -> bool {
+        let typing =
+            self.focus == Focus::Composer && self.mode == Mode::Insert && self.view == View::Chat;
+        let suggesting = typing && self.suggest.is_some();
+        if ctrl(key) {
+            match key.code {
+                KeyCode::Char('k') => self.open_palette(),
+                KeyCode::Char('n') if !suggesting => self.new_chat(),
+                KeyCode::Char('p') if !suggesting => self.open_models(),
+                KeyCode::Char('g') => self.open_tree(),
+                KeyCode::Char('t') => {
+                    if self.view == View::Traces {
+                        self.view = View::Chat;
+                    } else {
+                        self.open_traces(None);
+                    }
+                }
+                // In INSERT, Ctrl-w deletes a word, as in vim.
+                KeyCode::Char('w') if !typing => self.pending = WINDOW_PREFIX.to_string(),
+                _ => return false,
+            }
+            return true;
+        }
+        let chat = self.view == View::Chat;
+        match key.code {
+            KeyCode::F(1) => self.popup = Some(Popup::Help),
+            KeyCode::Tab if chat && !suggesting => self.cycle_focus(true),
+            KeyCode::BackTab if chat => self.cycle_focus(false),
+            KeyCode::PageUp if chat => self.scroll += self.cache.page.max(1),
+            KeyCode::PageDown if chat => {
+                self.scroll = self.scroll.saturating_sub(self.cache.page.max(1));
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// `Ctrl-w` then a direction: sidebar left, transcript up, message
+    /// field down; `o` shows or hides the sidebar.
+    fn window_key(&mut self, key: &KeyEvent) {
+        if self.view == View::Traces {
+            match key.code {
+                KeyCode::Char('h') | KeyCode::Left => self.traces.focus_tree = false,
+                KeyCode::Char('l') | KeyCode::Right if !self.traces.rows.is_empty() => {
+                    self.traces.focus_tree = true;
+                }
+                _ => {}
+            }
+            return;
+        }
+        match key.code {
+            KeyCode::Char('h') | KeyCode::Left => self.focus_to(Focus::Sidebar),
+            KeyCode::Char('l') | KeyCode::Right if self.focus == Focus::Sidebar => {
+                self.focus_to(Focus::Transcript);
+            }
+            KeyCode::Char('k') | KeyCode::Up => self.focus_to(Focus::Transcript),
+            KeyCode::Char('j') | KeyCode::Down => self.focus_to(Focus::Composer),
+            KeyCode::Char('w') | KeyCode::Char('W') => {
+                self.cycle_focus(!key.modifiers.contains(KeyModifiers::SHIFT))
+            }
+            KeyCode::Char('o') => {
+                self.show_sidebar = !self.show_sidebar;
+                if !self.show_sidebar && self.focus == Focus::Sidebar {
+                    self.focus_to(Focus::Composer);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---------------------------------------------------------- insert
+
+    fn insert_key(&mut self, key: &KeyEvent) {
+        if self.ask_key(key) {
+            return;
+        }
+        if let Some(suggest) = self.suggest.as_mut() {
+            let last = suggest.items.len().saturating_sub(1);
+            match key.code {
+                KeyCode::Up => {
+                    suggest.sel = suggest.sel.saturating_sub(1);
+                    return;
+                }
+                KeyCode::Char('p') if ctrl(key) => {
+                    suggest.sel = suggest.sel.saturating_sub(1);
+                    return;
+                }
+                KeyCode::Down => {
+                    suggest.sel = (suggest.sel + 1).min(last);
+                    return;
+                }
+                KeyCode::Char('n') if ctrl(key) => {
+                    suggest.sel = (suggest.sel + 1).min(last);
+                    return;
+                }
+                KeyCode::Tab | KeyCode::Enter if !suggest.items.is_empty() => {
+                    self.begin_edit();
+                    self.accept_suggest();
+                    return;
+                }
+                KeyCode::Esc => {
+                    self.suggest = None;
+                    if !self.vim {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if key.code == KeyCode::Esc {
+            if self.vim {
+                self.enter_normal();
+            } else if self.is_working() {
+                self.stop();
+            }
+            return;
+        }
+        let newline = (key.code == KeyCode::Enter
+            && (alt(key) || key.modifiers.contains(KeyModifiers::SHIFT)))
+            || (ctrl(key) && key.code == KeyCode::Char('j'));
+        if newline {
+            self.begin_edit();
+            self.composer.insert('\n');
+            return;
+        }
+        match key.code {
+            KeyCode::Enter => {
+                self.submit();
+                self.insert_snap = false;
+                return;
+            }
+            KeyCode::Up => {
+                if self.composer.on_first_line()
+                    && (self.composer.is_empty() || self.history_pos.is_some())
+                {
+                    self.history_back();
+                } else {
+                    self.composer.up();
+                }
+            }
+            KeyCode::Down => {
+                if self.history_pos.is_some() && self.composer.on_last_line() {
+                    self.history_forward();
+                } else {
+                    self.composer.down();
+                }
+            }
+            KeyCode::Left if ctrl(key) || alt(key) => {
+                let to = self.composer.prev_word_start(self.composer.cursor(), false);
+                self.composer.set_cursor(to);
+            }
+            KeyCode::Right if ctrl(key) || alt(key) => {
+                let to = self.composer.next_word_start(self.composer.cursor(), false);
+                self.composer.set_cursor(to);
+            }
+            KeyCode::Left => self.composer.left(),
+            KeyCode::Right => self.composer.right(),
+            KeyCode::Home => self.composer.home(),
+            KeyCode::End => self.composer.end(),
+            KeyCode::Char('a') if ctrl(key) => self.composer.home(),
+            KeyCode::Char('e') if ctrl(key) => self.composer.end(),
+            KeyCode::Char('w') if ctrl(key) => {
+                self.begin_edit();
+                self.composer.delete_word_back();
+            }
+            KeyCode::Char('u') if ctrl(key) => {
+                self.begin_edit();
+                self.composer.delete_to_line_start();
+            }
+            KeyCode::Char('h') if ctrl(key) => {
+                self.begin_edit();
+                self.composer.backspace();
+            }
+            KeyCode::Backspace if alt(key) => {
+                self.begin_edit();
+                self.composer.delete_word_back();
+            }
+            KeyCode::Backspace => {
+                self.begin_edit();
+                self.composer.backspace();
+            }
+            KeyCode::Delete => {
+                self.begin_edit();
+                self.composer.delete();
+            }
+            KeyCode::Char(c) if !ctrl(key) && !alt(key) => {
+                self.begin_edit();
+                self.composer.insert(c);
+            }
+            _ => return,
+        }
+        self.update_suggest();
+    }
+
+    fn history_back(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        let pos = match self.history_pos {
+            Some(0) => 0,
+            Some(p) => p - 1,
+            None => self.history.len() - 1,
+        };
+        self.history_pos = Some(pos);
+        self.composer.set(&self.history[pos]);
+    }
+
+    fn history_forward(&mut self) {
+        match self.history_pos {
+            Some(p) if p + 1 < self.history.len() => {
+                self.history_pos = Some(p + 1);
+                self.composer.set(&self.history[p + 1]);
+            }
+            _ => {
+                self.history_pos = None;
+                self.composer.clear();
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- normal
+
+    fn normal_key(&mut self, key: &KeyEvent) {
+        if self.ask_key(key) {
+            return;
+        }
+        if ctrl(key) {
+            match key.code {
+                KeyCode::Char('r') => {
+                    self.composer.redo();
+                    self.composer.clamp_normal();
+                }
+                KeyCode::Char('d') => self.scroll = self.scroll.saturating_sub(self.cache.page / 2),
+                KeyCode::Char('u') => self.scroll += self.cache.page / 2,
+                _ => {}
+            }
+            self.pending.clear();
+            return;
+        }
+        if key.code == KeyCode::Esc {
+            self.pending.clear();
+            return;
+        }
+        let Some(c) = normal_char(key) else {
+            return;
+        };
+        let Some((count, sequence)) = parse_pending(&mut self.pending, c) else {
+            return;
+        };
+        if self.normal_command(&sequence, count) {
+            self.pending = sequence;
+            if count > 1 {
+                self.pending.insert_str(0, &count.to_string());
+            }
+        } else {
+            self.pending.clear();
+        }
+    }
+
+    /// Run one normal-mode command. True when it waits for more keys.
+    fn normal_command(&mut self, sequence: &str, count: usize) -> bool {
+        let mut chars = sequence.chars();
+        let first = chars.next().unwrap_or(' ');
+        let second = chars.next();
+        match (first, second) {
+            ('d' | 'c' | 'y' | 'g' | 'r', None) => return true,
+            ('i', None) => self.enter_insert(),
+            ('a', None) => {
+                let at = self.composer.cursor();
+                if at < self.composer.line_end(at) {
+                    self.composer.right();
+                }
+                self.enter_insert();
+            }
+            ('I', None) => {
+                let to = self.composer.first_non_blank(self.composer.cursor());
+                self.composer.set_cursor(to);
+                self.enter_insert();
+            }
+            ('A', None) => {
+                self.composer.end();
+                self.enter_insert();
+            }
+            ('o' | 'O', None) => {
+                self.composer.snapshot();
+                let at = self.composer.cursor();
+                if first == 'o' {
+                    let end = self.composer.line_end(at);
+                    self.composer.insert_at(end, "\n");
+                } else {
+                    let start = self.composer.line_start(at);
+                    self.composer.insert_at(start, "\n");
+                    self.composer.set_cursor(start);
+                }
+                self.enter_insert();
+                self.insert_snap = true;
+            }
+            ('h', None) => {
+                let at = self.composer.cursor();
+                let start = self.composer.line_start(at);
+                self.composer
+                    .set_cursor(at.saturating_sub(count).max(start));
+            }
+            ('l', None) => {
+                let at = self.composer.cursor();
+                self.composer.set_cursor(at + count);
+                if self.composer.line_start(self.composer.cursor()) != self.composer.line_start(at)
+                {
+                    self.composer.set_cursor(self.composer.line_end(at));
+                }
+                self.composer.clamp_normal();
+            }
+            ('j', None) => {
+                for _ in 0..count {
+                    if self.composer.on_last_line() {
+                        if self.history_pos.is_some() {
+                            self.history_forward();
+                        }
+                        break;
+                    }
+                    self.composer.down();
+                }
+                self.composer.clamp_normal();
+            }
+            ('k', None) => {
+                for _ in 0..count {
+                    if self.composer.on_first_line() {
+                        self.history_back();
+                        break;
+                    }
+                    self.composer.up();
+                }
+                self.composer.clamp_normal();
+            }
+            ('w' | 'W' | 'b' | 'B' | 'e' | 'E', None) => {
+                let big = first.is_ascii_uppercase();
+                for _ in 0..count {
+                    let at = self.composer.cursor();
+                    let to = match first.to_ascii_lowercase() {
+                        'w' => self.composer.next_word_start(at, big),
+                        'b' => self.composer.prev_word_start(at, big),
+                        _ => self.composer.word_end(at, big),
+                    };
+                    self.composer
+                        .set_cursor(to.min(self.composer.len().saturating_sub(1)));
+                }
+            }
+            ('0', None) => self.composer.home(),
+            ('^', None) => {
+                let to = self.composer.first_non_blank(self.composer.cursor());
+                self.composer.set_cursor(to);
+            }
+            ('$', None) => {
+                self.composer.end();
+                self.composer.clamp_normal();
+            }
+            ('G', None) => {
+                self.composer.set_cursor(self.composer.len());
+                self.composer.clamp_normal();
+            }
+            ('g', Some('g')) => self.composer.set_cursor(0),
+            ('x' | 'X' | 's', None) => {
+                let at = self.composer.cursor();
+                let (start, end) = if first == 'X' {
+                    (
+                        at.saturating_sub(count).max(self.composer.line_start(at)),
+                        at,
+                    )
+                } else {
+                    (at, (at + count).min(self.composer.line_end(at)))
+                };
+                if start < end {
+                    self.composer.snapshot();
+                    self.register = self.composer.delete_range(start, end);
+                    self.register_linewise = false;
+                }
+                if first == 's' {
+                    self.enter_insert();
+                    self.insert_snap = true;
+                } else {
+                    self.composer.clamp_normal();
+                }
+            }
+            ('D' | 'C', None) => {
+                self.composer.snapshot();
+                let at = self.composer.cursor();
+                let end = self.composer.line_end(at);
+                self.register = self.composer.delete_range(at, end);
+                self.register_linewise = false;
+                if first == 'C' {
+                    self.enter_insert();
+                    self.insert_snap = true;
+                } else {
+                    self.composer.clamp_normal();
+                }
+            }
+            ('S', None) | ('c', Some('c')) => {
+                self.composer.snapshot();
+                let at = self.composer.cursor();
+                let start = self.composer.line_start(at);
+                let end = self.composer.line_end(at);
+                self.register = self.composer.delete_range(start, end);
+                self.register_linewise = true;
+                self.enter_insert();
+                self.insert_snap = true;
+            }
+            ('d', Some('d')) => self.delete_lines(count),
+            ('y', Some('y')) | ('Y', None) => self.yank_lines(count),
+            ('d' | 'c' | 'y', Some(motion)) => {
+                self.operate(first, motion, count);
+            }
+            ('p' | 'P', None) => self.paste(first == 'p', count),
+            ('u', None) => {
+                for _ in 0..count {
+                    if !self.composer.undo() {
+                        break;
+                    }
+                }
+                self.composer.clamp_normal();
+            }
+            ('r', Some(with)) if with != '\n' => {
+                if self
+                    .composer
+                    .char_at(self.composer.cursor())
+                    .is_some_and(|c| c != '\n')
+                {
+                    self.composer.snapshot();
+                    self.composer.replace_char(with);
+                }
+            }
+            ('~', None) => {
+                let at = self.composer.cursor();
+                if let Some(c) = self.composer.char_at(at).filter(|c| *c != '\n') {
+                    self.composer.snapshot();
+                    let flipped: String = if c.is_uppercase() {
+                        c.to_lowercase().collect()
+                    } else {
+                        c.to_uppercase().collect()
+                    };
+                    self.composer.delete_range(at, at + 1);
+                    self.composer.insert_at(at, &flipped);
+                    self.composer.clamp_normal();
+                }
+            }
+            ('J', None) => {
+                let end = self.composer.line_end(self.composer.cursor());
+                if end < self.composer.len() {
+                    self.composer.snapshot();
+                    self.composer.delete_range(end, end + 1);
+                    self.composer.insert_at(end, " ");
+                    self.composer.set_cursor(end);
+                }
+            }
+            ('\n', None) => {
+                self.submit();
+                self.enter_insert();
+            }
+            (':', None) => self.open_command_line(),
+            ('?', None) => self.popup = Some(Popup::Help),
+            _ => {}
+        }
+        false
+    }
+
+    /// `d`, `c` or `y` over a motion.
+    fn operate(&mut self, op: char, motion: char, count: usize) {
+        let at = self.composer.cursor();
+        let big = motion.is_ascii_uppercase();
+        let line_start = self.composer.line_start(at);
+        let line_end = self.composer.line_end(at);
+        let on_blank = self.composer.char_at(at).is_none_or(char::is_whitespace);
+        let (start, end) = match motion {
+            // `cw` changes to the end of the word, like `ce`.
+            'w' | 'W' if op == 'c' && !on_blank => {
+                let mut end = if self.composer.at_word_end(at, big) {
+                    at
+                } else {
+                    self.composer.word_end(at, big)
+                };
+                for _ in 1..count {
+                    end = self.composer.word_end(end, big);
+                }
+                (at, end + 1)
+            }
+            'w' | 'W' => {
+                let mut to = at;
+                for _ in 0..count {
+                    to = self.composer.next_word_start(to, big);
+                }
+                (at, to.min(line_end.max(at + 1)))
+            }
+            'b' | 'B' => {
+                let mut to = at;
+                for _ in 0..count {
+                    to = self.composer.prev_word_start(to, big);
+                }
+                (to, at)
+            }
+            'e' | 'E' => {
+                let mut to = at;
+                for _ in 0..count {
+                    to = self.composer.word_end(to, big);
+                }
+                (at, to + 1)
+            }
+            '$' => (at, line_end),
+            '0' => (line_start, at),
+            '^' => {
+                let first = self.composer.first_non_blank(at);
+                (first.min(at), first.max(at))
+            }
+            'h' => (at.saturating_sub(count).max(line_start), at),
+            'l' => (at, (at + count).min(line_end)),
+            _ => return,
+        };
+        match op {
+            'y' => {
+                self.register = self.composer.slice(start, end);
+                self.register_linewise = false;
+                self.composer.set_cursor(start);
+            }
+            _ => {
+                self.composer.snapshot();
+                self.register = self.composer.delete_range(start, end);
+                self.register_linewise = false;
+                if op == 'c' {
+                    self.enter_insert();
+                    self.insert_snap = true;
+                } else {
+                    self.composer.clamp_normal();
+                }
+            }
+        }
+    }
+
+    fn delete_lines(&mut self, count: usize) {
+        if self.composer.is_empty() {
+            return;
+        }
+        self.composer.snapshot();
+        let mut removed = Vec::new();
+        for _ in 0..count {
+            if self.composer.is_empty() {
+                break;
+            }
+            let at = self.composer.cursor();
+            let start = self.composer.line_start(at);
+            let end = self.composer.line_end(at);
+            removed.push(self.composer.slice(start, end));
+            let (from, to) = if end < self.composer.len() {
+                (start, end + 1)
+            } else if start > 0 {
+                (start - 1, end)
+            } else {
+                (start, end)
+            };
+            self.composer.delete_range(from, to);
+        }
+        self.register = removed.join("\n");
+        self.register_linewise = true;
+        let to = self.composer.first_non_blank(self.composer.cursor());
+        self.composer.set_cursor(to);
+        self.composer.clamp_normal();
+    }
+
+    fn yank_lines(&mut self, count: usize) {
+        let mut at = self.composer.cursor();
+        let mut lines = Vec::new();
+        for _ in 0..count {
+            let start = self.composer.line_start(at);
+            let end = self.composer.line_end(at);
+            lines.push(self.composer.slice(start, end));
+            if end >= self.composer.len() {
+                break;
+            }
+            at = end + 1;
+        }
+        self.register = lines.join("\n");
+        self.register_linewise = true;
+    }
+
+    fn paste(&mut self, after: bool, count: usize) {
+        if self.register.is_empty() {
+            return;
+        }
+        self.composer.snapshot();
+        let at = self.composer.cursor();
+        if self.register_linewise {
+            let block = vec![self.register.clone(); count].join("\n");
+            if self.composer.is_empty() {
+                self.composer.insert_at(0, &block);
+                self.composer.set_cursor(0);
+            } else if after {
+                let end = self.composer.line_end(at);
+                self.composer.insert_at(end, &format!("\n{block}"));
+                self.composer.set_cursor(end + 1);
+            } else {
+                let start = self.composer.line_start(at);
+                self.composer.insert_at(start, &format!("{block}\n"));
+                self.composer.set_cursor(start);
+            }
+        } else {
+            let block = self.register.repeat(count);
+            let position = if after && at < self.composer.line_end(at) {
+                at + 1
+            } else {
+                at
+            };
+            self.composer.insert_at(position, &block);
+            let last = position + block.chars().count();
+            self.composer.set_cursor(last.saturating_sub(1));
+        }
+        self.composer.clamp_normal();
+    }
+
+    // ------------------------------------------------------ command line
+
+    fn command_line_key(&mut self, key: &KeyEvent) {
+        let Some(input) = self.command_line.as_mut() else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => self.command_line = None,
+            KeyCode::Enter => {
+                let line = input.text();
+                self.command_line = None;
+                self.run_ex(&line);
+            }
+            KeyCode::Backspace if input.is_empty() => self.command_line = None,
+            KeyCode::Backspace => input.backspace(),
+            KeyCode::Tab => {
+                let text = input.text();
+                if !text.contains(' ')
+                    && let Some(name) = EX_COMMANDS.iter().find(|c| c.starts_with(text.as_str()))
+                {
+                    input.set(&format!("{name} "));
+                }
+            }
+            KeyCode::Left => input.left(),
+            KeyCode::Right => input.right(),
+            KeyCode::Home => input.home(),
+            KeyCode::End => input.end(),
+            KeyCode::Char('u') if ctrl(key) => input.delete_to_line_start(),
+            KeyCode::Char('w') if ctrl(key) => input.delete_word_back(),
+            KeyCode::Char(c) if !ctrl(key) => input.insert(c),
+            _ => {}
+        }
+    }
+
+    fn run_ex(&mut self, line: &str) {
+        let line = line.trim().trim_start_matches(':').trim();
+        if line.is_empty() {
+            return;
+        }
+        let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        if !self.ex_command(name, rest.trim()) {
+            self.notify(format!("Not a command: :{name}"), Tone::Error);
+        }
+    }
+
+    /// `:commands` and the `/commands` typed in the message field. False
+    /// when the name is not one.
+    pub(crate) fn ex_command(&mut self, name: &str, rest: &str) -> bool {
+        match name {
+            "q" | "q!" | "qa" | "qa!" | "quit" | "exit" | "wq" | "x" => self.should_quit = true,
+            "new" | "enew" => self.new_chat(),
+            "e" | "edit" | "open" => {
+                if rest.is_empty() {
+                    self.focus_to(Focus::Sidebar);
+                } else {
+                    self.open_session(rest.to_string());
+                }
+            }
+            "model" | "m" => {
+                self.open_models();
+                self.prefill_picker(rest);
+            }
+            "effort" => match EFFORTS.iter().find(|e| **e == rest) {
+                Some(effort) => self.choose(Purpose::Effort, (*effort).to_string()),
+                None => self.open_efforts(),
+            },
+            "agent" => {
+                if self.agents.iter().any(|a| a.id == rest) {
+                    self.choose(Purpose::Agent, rest.to_string());
+                } else {
+                    self.open_agents();
+                    self.prefill_picker(rest);
+                }
+            }
+            "compact" => self.compact(rest),
+            "rename" => {
+                if rest.is_empty() {
+                    self.open_rename();
+                } else {
+                    self.rename_current(rest);
+                }
+            }
+            "tree" => self.open_tree(),
+            "traces" if rest == "session" || rest == "this" => self.run_command("session-traces"),
+            "traces" => self.open_traces(None),
+            "palette" => self.open_palette(),
+            "h" | "help" => self.popup = Some(Popup::Help),
+            "fork" | "approvals" | "queue" | "parent" | "reload" | "sidebar" | "stop"
+            | "delete" => {
+                self.run_command(name);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn prefill_picker(&mut self, query: &str) {
+        if let Some(Popup::Picker(picker)) = self.popup.as_mut() {
+            picker.query = query.to_string();
+        }
+    }
+
+    fn rename_current(&mut self, title: &str) {
+        let Some(session_id) = self.current.clone() else {
+            self.notify("No conversation to rename", Tone::Warn);
+            return;
+        };
+        if let Some(meta) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.session_id == session_id)
+        {
+            meta.title = title.to_string();
+        }
+        self.act(
+            "session::set-meta",
+            json!({ "session_id": session_id, "title": title }),
+            "Conversation renamed",
+            None,
+        );
+    }
+
+    // ------------------------------------------------------ transcript
+
+    pub(crate) fn select_last(&mut self) {
+        self.sel_item = self.items.len().checked_sub(1);
+        self.reveal_selection = true;
+    }
+
+    fn selected_item(&self) -> Option<&Item> {
+        self.sel_item.and_then(|i| self.items.get(i))
+    }
+
+    fn toggle_selected(&mut self, open: Option<bool>) {
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        if !item.expandable() {
+            return;
+        }
+        let key = item.key().to_string();
+        let elided = match item {
+            Item::Call(call) => call.elided_entries(),
+            _ => Vec::new(),
+        };
+        let expand = open.unwrap_or(!self.expanded.contains(&key));
+        if expand {
+            self.expanded.insert(key);
+            if !elided.is_empty() {
+                self.fetch_entries(elided);
+            }
+        } else {
+            self.expanded.remove(&key);
+        }
+        self.reveal_selection = true;
+    }
+
+    fn expand_all(&mut self, open: bool) {
+        if !open {
+            self.expanded.clear();
+            return;
+        }
+        let mut elided = Vec::new();
+        for item in &self.items {
+            if item.expandable() {
+                self.expanded.insert(item.key().to_string());
+            }
+            if let Item::Call(call) = item {
+                elided.extend(call.elided_entries());
+            }
+        }
+        self.fetch_entries(elided);
+    }
+
+    /// Move the selection to the previous (`-1`) or next user message.
+    fn jump_turn(&mut self, direction: isize) {
+        let len = self.items.len() as isize;
+        let mut i = self.sel_item.map_or(len, |s| s as isize) + direction;
+        while (0..len).contains(&i) {
+            if matches!(self.items[i as usize], Item::User { .. }) {
+                self.sel_item = Some(i as usize);
+                self.reveal_selection = true;
+                return;
+            }
+            i += direction;
+        }
+    }
+
+    fn transcript_key(&mut self, key: &KeyEvent) {
+        let page = self.cache.page.max(2);
+        if ctrl(key) {
+            match key.code {
+                KeyCode::Char('d') => self.scroll = self.scroll.saturating_sub(page / 2),
+                KeyCode::Char('u') => self.scroll += page / 2,
+                KeyCode::Char('f') => self.scroll = self.scroll.saturating_sub(page),
+                KeyCode::Char('b') => self.scroll += page,
+                KeyCode::Char('e') => self.scroll = self.scroll.saturating_sub(1),
+                KeyCode::Char('y') => self.scroll += 1,
+                _ => {}
+            }
+            self.pending.clear();
+            return;
+        }
+        if matches!(key.code, KeyCode::Esc) {
+            self.pending.clear();
+            self.focus_to(Focus::Composer);
+            return;
+        }
+        let c = match key.code {
+            KeyCode::Char(' ') => '\n',
+            _ => match normal_char(key) {
+                Some(c) => c,
+                None => return,
+            },
+        };
+        let Some((count, sequence)) = parse_pending(&mut self.pending, c) else {
+            return;
+        };
+        let len = self.items.len();
+        let last = len.saturating_sub(1);
+        let mut chars = sequence.chars();
+        let first = chars.next().unwrap_or(' ');
+        match (first, chars.next()) {
+            ('g' | 'z', None) => {
+                self.pending = sequence;
+                return;
+            }
+            ('j', None) => {
+                self.sel_item = Some(self.sel_item.map_or(last, |i| (i + count).min(last)));
+                self.reveal_selection = true;
+            }
+            ('k', None) => {
+                self.sel_item = Some(self.sel_item.map_or(last, |i| i.saturating_sub(count)));
+                self.reveal_selection = true;
+            }
+            ('g', Some('g')) | ('0', None) => {
+                self.sel_item = (len > 0).then_some(0);
+                self.reveal_selection = true;
+                if self.transcript.has_more && !self.transcript.loading_older {
+                    self.load_tail(true);
+                }
+            }
+            ('G', None) | ('$', None) => {
+                self.select_last();
+                self.scroll = 0;
+            }
+            ('{', None) => self.jump_turn(-1),
+            ('}', None) => self.jump_turn(1),
+            ('\n', None) | ('z', Some('a')) => self.toggle_selected(None),
+            ('l', None) | ('z', Some('o')) => self.toggle_selected(Some(true)),
+            ('h', None) | ('z', Some('c')) => self.toggle_selected(Some(false)),
+            ('z', Some('R')) => self.expand_all(true),
+            ('z', Some('M')) => self.expand_all(false),
+            ('o', None) | ('g', Some('d')) => {
+                let child = self.selected_item().and_then(|item| match item {
+                    Item::Call(call) => call.child_session(),
+                    _ => None,
+                });
+                match child {
+                    Some(id) => self.open_session(id),
+                    None => self.notify(
+                        "Select a harness::spawn call to open its sub-agent",
+                        Tone::Info,
+                    ),
+                }
+            }
+            ('t', None) => {
+                if let Some(id) = self.current.clone() {
+                    self.open_traces(Some(id));
+                }
+            }
+            ('i' | 'a' | 'I' | 'A', None) => {
+                self.focus_to(Focus::Composer);
+                if first == 'A' {
+                    self.composer.set_cursor(self.composer.len());
+                }
+                self.enter_insert();
+            }
+            ('q', None) => self.focus_to(Focus::Composer),
+            (':', None) => self.open_command_line(),
+            ('?', None) => self.popup = Some(Popup::Help),
+            _ => {}
+        }
+        self.pending.clear();
+        self.view_version += 1;
+    }
+
+    // --------------------------------------------------------- sidebar
+
+    fn sidebar_id(&self) -> Option<String> {
+        self.sidebar_sessions()
+            .get(self.sidebar_sel)
+            .map(|s| s.session_id.clone())
+    }
+
+    fn sidebar_key(&mut self, key: &KeyEvent) {
+        let last = self.sidebar_sessions().len().saturating_sub(1);
+        if ctrl(key) {
+            let half = (self.cache.page / 2).max(1);
+            match key.code {
+                KeyCode::Char('d') => self.sidebar_sel = (self.sidebar_sel + half).min(last),
+                KeyCode::Char('u') => self.sidebar_sel = self.sidebar_sel.saturating_sub(half),
+                _ => {}
+            }
+            self.pending.clear();
+            return;
+        }
+        if key.code == KeyCode::Esc {
+            self.pending.clear();
+            self.focus_to(Focus::Composer);
+            return;
+        }
+        let Some(c) = normal_char(key) else {
+            return;
+        };
+        let Some((count, sequence)) = parse_pending(&mut self.pending, c) else {
+            return;
+        };
+        let mut chars = sequence.chars();
+        let first = chars.next().unwrap_or(' ');
+        match (first, chars.next()) {
+            ('g' | 'd' | 'c', None) => {
+                self.pending = sequence;
+                return;
+            }
+            ('j', None) => self.sidebar_sel = (self.sidebar_sel + count).min(last),
+            ('k', None) => self.sidebar_sel = self.sidebar_sel.saturating_sub(count),
+            ('g', Some('g')) => self.sidebar_sel = 0,
+            ('G', None) => self.sidebar_sel = last,
+            ('\n' | 'l', None) => {
+                if let Some(id) = self.sidebar_id() {
+                    self.open_session(id);
+                }
+            }
+            ('n' | 'o', None) => self.new_chat(),
+            ('r', None) | ('c', Some('w')) => {
+                if let Some(session_id) = self.sidebar_id() {
+                    let mut input = Composer::default();
+                    input.set(&self.session_title(&session_id));
+                    self.popup = Some(Popup::Rename { input, session_id });
+                }
+            }
+            ('d', Some('d')) | ('x', None) => {
+                if let Some(id) = self.sidebar_id() {
+                    self.confirm_delete(id);
+                }
+            }
+            ('R', None) => self.run_command("reload"),
+            ('i' | 'a' | 'q', None) => {
+                self.focus_to(Focus::Composer);
+                self.enter_insert();
+            }
+            (':', None) => self.open_command_line(),
+            ('?', None) => self.popup = Some(Popup::Help),
+            _ => {}
+        }
+        self.pending.clear();
+    }
+
+    // ---------------------------------------------------------- traces
+
+    fn traces_key(&mut self, key: KeyEvent) {
+        if !self.traces.editing_filter && !ctrl(&key) {
+            match key.code {
+                KeyCode::Char(':') => return self.open_command_line(),
+                KeyCode::Char('?') => {
+                    self.popup = Some(Popup::Help);
+                    return;
+                }
+                KeyCode::Char('g') => {
+                    if self.pending == "g" {
+                        self.pending.clear();
+                        self.traces.jump(true);
+                    } else {
+                        self.pending = "g".to_string();
+                    }
+                    return;
+                }
+                _ => self.pending.clear(),
+            }
+        }
+        match self.traces.on_key(key) {
+            traces::Action::None => {}
+            traces::Action::Reload => self.load_traces(),
+            traces::Action::LoadTree(id) => self.load_trace_tree(id),
+            traces::Action::Close => self.view = View::Chat,
+        }
+    }
+
+    // ---------------------------------------------------------- popups
+
+    fn popup_key(&mut self, popup: Popup, key: &KeyEvent) {
+        match popup {
+            Popup::Help => {}
+            Popup::Picker(mut picker) => {
+                let up = matches!(key.code, KeyCode::Up)
+                    || (ctrl(key) && matches!(key.code, KeyCode::Char('k' | 'p')));
+                let down = matches!(key.code, KeyCode::Down)
+                    || (ctrl(key) && matches!(key.code, KeyCode::Char('j' | 'n')));
+                if up {
+                    picker.sel = picker.sel.saturating_sub(1);
+                } else if down {
+                    let len = picker.filtered().len();
+                    picker.sel = (picker.sel + 1).min(len.saturating_sub(1));
+                } else {
+                    match key.code {
+                        KeyCode::Esc => return,
+                        KeyCode::Enter => {
+                            if let Some(item) = picker.chosen() {
+                                let value = item.value.clone();
+                                self.choose(picker.purpose, value);
+                            }
+                            return;
+                        }
+                        KeyCode::Backspace => {
+                            picker.query.pop();
+                            picker.sel = 0;
+                        }
+                        KeyCode::Char('u') if ctrl(key) => {
+                            picker.query.clear();
+                            picker.sel = 0;
+                        }
+                        KeyCode::Char(c) if !ctrl(key) => {
+                            picker.query.push(c);
+                            picker.sel = 0;
+                        }
+                        _ => {}
+                    }
+                }
+                self.popup = Some(Popup::Picker(picker));
+            }
+            Popup::Approvals { mut sel } => {
+                let decision = match key.code {
+                    KeyCode::Char('y') | KeyCode::Char('a') | KeyCode::Enter => Some("allow"),
+                    KeyCode::Char('n') | KeyCode::Char('d') => Some("deny"),
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        sel = sel.saturating_sub(1);
+                        None
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        sel = (sel + 1).min(self.approvals.len().saturating_sub(1));
+                        None
+                    }
+                    KeyCode::Esc | KeyCode::Char('q') => return,
+                    _ => None,
+                };
+                if let (Some(decision), Some(approval)) =
+                    (decision, self.approvals.get(sel).cloned())
+                {
+                    self.approvals.remove(sel);
+                    self.act(
+                        "approval::resolve",
+                        json!({
+                            "session_id": approval.session_id,
+                            "function_call_id": approval.function_call_id,
+                            "decision": decision,
+                        }),
+                        if decision == "allow" {
+                            "Call approved"
+                        } else {
+                            "Call denied"
+                        },
+                        None,
+                    );
+                }
+                if !self.approvals.is_empty() {
+                    let sel = sel.min(self.approvals.len() - 1);
+                    self.popup = Some(Popup::Approvals { sel });
+                }
+            }
+            Popup::Confirm { message, action } => match key.code {
+                KeyCode::Char('y') | KeyCode::Enter => match action {
+                    ConfirmAction::Delete(session_id) => {
+                        self.act(
+                            "harness::delete-session-tree",
+                            json!({ "session_id": session_id }),
+                            "Conversation deleted",
+                            None,
+                        );
+                    }
+                },
+                KeyCode::Char('n') | KeyCode::Char('q') | KeyCode::Esc => {}
+                _ => self.popup = Some(Popup::Confirm { message, action }),
+            },
+            Popup::Rename {
+                mut input,
+                session_id,
+            } => match key.code {
+                KeyCode::Esc => {}
+                KeyCode::Enter => {
+                    let title = input.text().trim().to_string();
+                    if !title.is_empty() {
+                        if let Some(meta) = self
+                            .sessions
+                            .iter_mut()
+                            .find(|s| s.session_id == session_id)
+                        {
+                            meta.title = title.clone();
+                        }
+                        self.act(
+                            "session::set-meta",
+                            json!({ "session_id": session_id, "title": title }),
+                            "Conversation renamed",
+                            None,
+                        );
+                    }
+                }
+                code => {
+                    match code {
+                        KeyCode::Char('u') if ctrl(key) => input.delete_to_line_start(),
+                        KeyCode::Char('w') if ctrl(key) => input.delete_word_back(),
+                        KeyCode::Char(c) if !ctrl(key) => input.insert(c),
+                        KeyCode::Backspace => input.backspace(),
+                        KeyCode::Delete => input.delete(),
+                        KeyCode::Left => input.left(),
+                        KeyCode::Right => input.right(),
+                        KeyCode::Home => input.home(),
+                        KeyCode::End => input.end(),
+                        _ => {}
+                    }
+                    self.popup = Some(Popup::Rename { input, session_id });
+                }
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_pending;
+
+    #[test]
+    fn a_count_prefixes_the_command() {
+        let mut pending = String::new();
+        assert_eq!(parse_pending(&mut pending, '3'), None);
+        assert_eq!(parse_pending(&mut pending, 'j'), Some((3, "j".to_string())));
+    }
+
+    #[test]
+    fn zero_is_a_motion_without_a_count() {
+        let mut pending = String::new();
+        assert_eq!(parse_pending(&mut pending, '0'), Some((1, "0".to_string())));
+    }
+
+    #[test]
+    fn an_operator_waits_for_its_motion() {
+        let mut pending = "2d".to_string();
+        assert_eq!(
+            parse_pending(&mut pending, 'w'),
+            Some((2, "dw".to_string()))
+        );
+    }
+}

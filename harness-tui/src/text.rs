@@ -229,7 +229,7 @@ pub fn now_ms() -> u64 {
 pub fn ago(then_ms: u64, now_ms: u64) -> String {
     let secs = now_ms.saturating_sub(then_ms) / 1000;
     match secs {
-        0..=9 => "agora".to_string(),
+        0..=9 => "now".to_string(),
         10..=59 => format!("{secs}s"),
         60..=3599 => format!("{}min", secs / 60),
         3600..=86_399 => format!("{}h", secs / 3600),

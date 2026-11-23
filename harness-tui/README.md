@@ -29,30 +29,24 @@ The harness stack must be up (for example `iii compose --up` in
 | `--cwd` | the current directory | The agent's filesystem scope (`fs_scope.root`) |
 | `--model`, `-m` | the agent profile's model | `provider::model` for the next sends |
 | `--agent`, `-a` | `default` | Agent profile of new conversations |
+| `--no-vim` | off | Plain editing keys instead of the vim bindings |
 
 ## Keys
 
-| Key | Action |
-| --- | --- |
-| `Enter` | Send (queued when a turn is running) |
-| `Alt-Enter`, `Ctrl-J` | New line |
-| `@` | Mention a file of the working directory (`#file(path)`) |
-| `/` | Commands and skills: `/compact`, `/model`, `/tree`, `/skill:<id>`, ... |
-| `Esc` | Stop the running turn, or back to the message field |
-| `Tab` | Message field, then transcript, then conversation list |
-| `Ctrl-K` | Command palette |
-| `Ctrl-N` | New conversation |
-| `Ctrl-P` / `Ctrl-E` | Model / reasoning effort |
-| `Ctrl-G` | Sub-agent tree of the conversation |
-| `Ctrl-T` | Trace explorer |
-| `Ctrl-Y` | Pending approvals |
-| `Ctrl-B` | Show or hide the conversation list |
-| `F1` | Every shortcut |
-| `Ctrl-C` twice | Quit |
+Vim bindings are on by default; `--no-vim` keeps a plain editor where `Esc`
+stops the turn. `F1` or `:help` lists every shortcut.
 
-In the transcript: `j`/`k` move between blocks, `Enter` expands a function
-call (arguments and result) or a thought, `o` opens the sub-agent a
-`harness::spawn` started, `t` opens the traces of the conversation.
+| Where | Keys |
+| --- | --- |
+| Everywhere | `:` command line (`:q`, `:new`, `:model`, `:e <session>`, `:compact`, `:rename <title>`, `:traces this`, Tab completes) · `Ctrl-K` palette · `Ctrl-N` new conversation · `Ctrl-P` model · `Ctrl-G` sub-agents · `Ctrl-T` traces · `Ctrl-W h/j/k/l` panes, `Ctrl-W o` toggles the list · `Ctrl-C` clears the field, stops the turn, twice quits |
+| Message, INSERT | `Enter` sends (queued while a turn runs) · `Alt-Enter`/`Ctrl-J` new line · `Esc` NORMAL · `@` file mention (`#file(path)`) · `/` commands and `/skill:<id>` · `Ctrl-N`/`Ctrl-P` move in suggestions · `Ctrl-W`/`Ctrl-U` delete |
+| Message, NORMAL | `i a I A o O` · `h l w b e W B E 0 ^ $ gg G` · `j`/`k` lines, past the edge the sent history · `x X s S D C` · `d c y` with a motion, `dd cc yy`, counts · `p P` · `u Ctrl-R` · `r ~ J` · `Enter` sends |
+| Transcript | `j k` blocks · `{ }` previous/next message · `gg G` · `Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y` scroll · `Enter`/`za`/`l`/`h` toggle, open, close a call or thought · `zR zM` all · `o`/`gd` open the sub-agent of a `harness::spawn` · `t` traces of the conversation · `i`/`Esc` back to the message |
+| Conversation list | `j k gg G` · `Enter`/`l` open · `o`/`n` new · `r`/`cw` rename · `dd` delete · `R` reload |
+| Traces | `j k gg G Ctrl-D Ctrl-U` · `/` filter by name · `e` errors only · `Enter` open a trace, then span details · `h l Tab` list and span tree · `r` reload · `q` back |
+| Pickers | type to filter · `Ctrl-J`/`Ctrl-K` or arrows · `Enter` · `Esc` |
+
+The cursor is a block in NORMAL mode and a bar while typing.
 
 ## What it covers
 
@@ -84,10 +78,11 @@ console, images, provider configuration forms and voice.
 | --- | --- |
 | `src/engine.rs` | The iii connection; observers forward events into the app channel |
 | `src/model.rs` | Wire types and the transcript: entries reconciled by revision, folded into display items |
-| `src/app.rs` | State, keys, live events and background calls |
+| `src/app.rs` | State, live events and background calls |
+| `src/app/keys.rs` | Key handling: vim modes, operators, panes, the `:` command line |
 | `src/ui.rs` | Drawing, with a per-width line cache for the transcript |
 | `src/markdown.rs`, `src/text.rs` | Markdown rendering and word wrap |
-| `src/composer.rs` | The multi-line message editor |
+| `src/composer.rs` | The multi-line message editor: vim motions and undo |
 | `src/traces.rs` | The trace explorer |
 
 ```bash

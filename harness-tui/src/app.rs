@@ -1,11 +1,13 @@
 //! Application state and everything that changes it: keys, live engine
 //! events and the answers to background calls. Drawing lives in `ui`.
 
+mod keys;
+
 use std::collections::HashSet;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
@@ -20,7 +22,7 @@ use crate::model::{
     Transcript, TreeNode, build_items, entries_from, pending_ask,
 };
 use crate::text::{self, now_ms};
-use crate::traces::{self, SpanNode, TraceSummary, TracesState};
+use crate::traces::{SpanNode, TraceSummary, TracesState};
 use crate::ui::TranscriptCache;
 
 /// The structural floor the console sends too: everything through
@@ -37,39 +39,43 @@ pub const EFFORTS: &[&str] = &[
 ];
 
 const SLASH_COMMANDS: &[(&str, &str)] = &[
-    ("/compact", "resumir a conversa e liberar contexto"),
-    ("/new", "nova conversa"),
-    ("/model", "trocar o modelo"),
-    ("/effort", "nível de raciocínio"),
-    ("/agent", "perfil de agente da próxima conversa"),
-    ("/tree", "sub-agentes desta conversa"),
-    ("/traces", "explorador de traces"),
-    ("/rename", "renomear a conversa"),
-    ("/fork", "bifurcar a conversa"),
-    ("/help", "atalhos de teclado"),
-    ("/quit", "sair"),
+    ("/compact", "summarise the conversation and free context"),
+    ("/new", "new conversation"),
+    ("/model", "switch model"),
+    ("/effort", "reasoning effort"),
+    ("/agent", "agent profile of the next conversation"),
+    ("/tree", "sub-agents of this conversation"),
+    ("/traces", "trace explorer"),
+    ("/rename", "rename the conversation"),
+    ("/fork", "fork the conversation"),
+    ("/help", "keyboard shortcuts"),
+    ("/quit", "quit"),
 ];
 
 const COMMANDS: &[(&str, &str, &str)] = &[
-    ("new", "Nova conversa", "Ctrl-N"),
-    ("model", "Trocar modelo", "Ctrl-P"),
-    ("effort", "Nível de raciocínio", "Ctrl-E"),
-    ("agent", "Perfil de agente (próxima conversa)", ""),
-    ("compact", "Compactar conversa", "/compact"),
-    ("tree", "Sub-agentes desta conversa", "Ctrl-G"),
-    ("parent", "Ir para a sessão pai", ""),
-    ("traces", "Traces", "Ctrl-T"),
-    ("session-traces", "Traces desta conversa", ""),
-    ("approvals", "Aprovações pendentes", "Ctrl-Y"),
-    ("queue", "Remover mensagem da fila", ""),
-    ("rename", "Renomear conversa", ""),
-    ("fork", "Bifurcar conversa", ""),
-    ("delete", "Apagar conversa", ""),
-    ("stop", "Parar turno", "Esc"),
-    ("reload", "Recarregar", ""),
-    ("sidebar", "Mostrar/ocultar conversas", "Ctrl-B"),
-    ("help", "Atalhos de teclado", "F1"),
-    ("quit", "Sair", "Ctrl-C"),
+    ("new", "New conversation", "Ctrl-N  :new"),
+    ("model", "Switch model", "Ctrl-P  :model"),
+    ("effort", "Reasoning effort", ":effort"),
+    ("agent", "Agent profile (next conversation)", ":agent"),
+    ("compact", "Compact the conversation", ":compact"),
+    ("tree", "Sub-agents of this conversation", "Ctrl-G  :tree"),
+    ("parent", "Go to the parent session", ":parent"),
+    ("traces", "Traces", "Ctrl-T  :traces"),
+    (
+        "session-traces",
+        "Traces of this conversation",
+        ":traces this",
+    ),
+    ("approvals", "Pending approvals", ":approvals"),
+    ("queue", "Remove a queued message", ":queue"),
+    ("rename", "Rename the conversation", ":rename"),
+    ("fork", "Fork the conversation", ":fork"),
+    ("delete", "Delete the conversation", ":delete"),
+    ("stop", "Stop the turn", "Ctrl-C  :stop"),
+    ("reload", "Reload", ":reload"),
+    ("sidebar", "Show or hide the conversation list", "Ctrl-W o"),
+    ("help", "Keyboard shortcuts", "F1  :help"),
+    ("quit", "Quit", ":q"),
 ];
 
 pub struct Config {
@@ -77,6 +83,7 @@ pub struct Config {
     pub session: Option<String>,
     pub model: Option<String>,
     pub agent: String,
+    pub vim: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +91,12 @@ pub enum Focus {
     Composer,
     Transcript,
     Sidebar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Insert,
+    Normal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,6 +296,15 @@ pub struct App {
 
     pub notice: Option<Notice>,
     pub spinner: usize,
+    pub mode: Mode,
+    pub vim: bool,
+    /// Keys of a command still being typed: a count, an operator, a `g`/`z`
+    /// prefix or `Ctrl-w`.
+    pub pending: String,
+    pub command_line: Option<Composer>,
+    register: String,
+    register_linewise: bool,
+    insert_snap: bool,
     /// A conversation this TUI started, titled from its first message once
     /// `harness::send` has created it.
     title_for: Option<(String, String)>,
@@ -373,6 +395,13 @@ impl App {
             traces: TracesState::default(),
             notice: None,
             spinner: 0,
+            mode: Mode::Insert,
+            vim: config.vim,
+            pending: String::new(),
+            command_line: None,
+            register: String::new(),
+            register_linewise: false,
+            insert_snap: false,
             quit_armed: None,
             title_for: None,
             _global_subs: Vec::new(),
@@ -463,7 +492,7 @@ impl App {
             return short_model(model).to_string();
         }
         self.default_model()
-            .map_or_else(|| "modelo padrão".to_string(), |(_, m)| m)
+            .map_or_else(|| "default model".to_string(), |(_, m)| m)
     }
 
     fn agent_info(&self) -> Option<&AgentInfo> {
@@ -792,7 +821,7 @@ impl App {
             let (name, rest) = command
                 .split_once(char::is_whitespace)
                 .unwrap_or((command, ""));
-            if self.slash_command(name, rest.trim()) {
+            if self.ex_command(name, rest.trim()) {
                 self.composer.clear();
                 return;
             }
@@ -801,25 +830,6 @@ impl App {
         self.history.push(text.clone());
         self.history_pos = None;
         self.send_text(text);
-    }
-
-    /// TUI-local `/commands`; false when the text is a message after all.
-    fn slash_command(&mut self, name: &str, rest: &str) -> bool {
-        match name {
-            "compact" => self.compact(rest),
-            "new" => self.new_chat(),
-            "model" => self.open_models(),
-            "effort" => self.open_efforts(),
-            "agent" => self.open_agents(),
-            "tree" => self.open_tree(),
-            "traces" => self.open_traces(None),
-            "rename" => self.open_rename(),
-            "fork" => self.fork(),
-            "help" => self.popup = Some(Popup::Help),
-            "quit" | "exit" => self.should_quit = true,
-            _ => return false,
-        }
-        true
     }
 
     fn send_text(&mut self, text: String) {
@@ -933,25 +943,25 @@ impl App {
         self.act(
             "harness::stop",
             json!({ "session_id": session_id, "quiet_deadlines": true }),
-            "parando o turno…",
+            "Stopping the turn…",
             None,
         );
     }
 
     fn compact(&mut self, instructions: &str) {
         let Some(session_id) = self.current.clone() else {
-            self.notify("não há conversa para compactar", Tone::Warn);
+            self.notify("No conversation to compact", Tone::Warn);
             return;
         };
         let mut payload = json!({ "session_id": session_id });
         if !instructions.is_empty() {
             payload["instructions"] = json!(instructions);
         }
-        self.notify("compactando a conversa…", Tone::Info);
+        self.notify("Compacting the conversation…", Tone::Info);
         self.act(
             "harness::compact",
             payload,
-            "conversa compactada",
+            "Conversation compacted",
             Some(SLOW_CALL_TIMEOUT_MS),
         );
     }
@@ -961,7 +971,7 @@ impl App {
             self.current.clone(),
             self.transcript.entries().last().map(|e| e.entry_id.clone()),
         ) else {
-            self.notify("não há conversa para bifurcar", Tone::Warn);
+            self.notify("No conversation to fork", Tone::Warn);
             return;
         };
         let title = format!("{} (fork)", self.session_title(&session_id));
@@ -979,7 +989,7 @@ impl App {
                         .or_else(|| v.pointer("/session/session_id"))
                         .and_then(Value::as_str)
                         .map(str::to_string)
-                        .ok_or_else(|| "session::fork não devolveu a nova sessão".to_string())
+                        .ok_or_else(|| "session::fork returned no session id".to_string())
                 });
             Reply::Forked(result)
         });
@@ -997,7 +1007,7 @@ impl App {
             })
             .collect();
         self.popup = Some(Popup::Picker(Picker::new(
-            "Comandos",
+            "Commands",
             Purpose::Command,
             items,
         )));
@@ -1006,7 +1016,7 @@ impl App {
     fn open_models(&mut self) {
         if self.models.is_empty() {
             self.notify(
-                "catálogo de modelos vazio (router::models::list)",
+                "The model catalog is empty (router::models::list)",
                 Tone::Warn,
             );
             return;
@@ -1038,7 +1048,7 @@ impl App {
                 value: m.key(),
             })
             .collect();
-        self.popup = Some(Popup::Picker(Picker::new("Modelo", Purpose::Model, items)));
+        self.popup = Some(Popup::Picker(Picker::new("Model", Purpose::Model, items)));
     }
 
     fn open_efforts(&mut self) {
@@ -1047,7 +1057,7 @@ impl App {
             .map(|e| PickItem {
                 label: (*e).to_string(),
                 detail: if *e == "default" {
-                    "o provider decide".to_string()
+                    "the provider decides".to_string()
                 } else {
                     String::new()
                 },
@@ -1055,7 +1065,7 @@ impl App {
             })
             .collect();
         self.popup = Some(Popup::Picker(Picker::new(
-            "Nível de raciocínio",
+            "Reasoning effort",
             Purpose::Effort,
             items,
         )));
@@ -1077,7 +1087,7 @@ impl App {
             })
             .collect();
         self.popup = Some(Popup::Picker(Picker::new(
-            "Perfil de agente",
+            "Agent profile",
             Purpose::Agent,
             items,
         )));
@@ -1085,13 +1095,13 @@ impl App {
 
     fn open_tree(&mut self) {
         if self.current.is_none() {
-            self.notify("abra uma conversa para ver os sub-agentes", Tone::Warn);
+            self.notify("Open a conversation to see its sub-agents", Tone::Warn);
             return;
         }
         self.load_tree();
         let items = self.tree_items();
         self.popup = Some(Popup::Picker(Picker::new(
-            "Sub-agentes",
+            "Sub-agents",
             Purpose::Tree,
             items,
         )));
@@ -1136,11 +1146,11 @@ impl App {
             })
             .collect();
         if items.is_empty() {
-            self.notify("a fila está vazia", Tone::Info);
+            self.notify("The queue is empty", Tone::Info);
             return;
         }
         self.popup = Some(Popup::Picker(Picker::new(
-            "Remover da fila",
+            "Remove from the queue",
             Purpose::Queue,
             items,
         )));
@@ -1148,7 +1158,7 @@ impl App {
 
     fn open_rename(&mut self) {
         let Some(session_id) = self.current.clone() else {
-            self.notify("não há conversa para renomear", Tone::Warn);
+            self.notify("No conversation to rename", Tone::Warn);
             return;
         };
         let mut input = Composer::default();
@@ -1179,13 +1189,13 @@ impl App {
                     .map(str::to_string)
                 {
                     Some(parent) => self.open_session(parent),
-                    None => self.notify("esta conversa não tem sessão pai", Tone::Info),
+                    None => self.notify("This conversation has no parent session", Tone::Info),
                 }
             }
             "traces" => self.open_traces(None),
             "session-traces" => match self.current.clone() {
                 Some(id) => self.open_traces(Some(id)),
-                None => self.notify("abra uma conversa primeiro", Tone::Warn),
+                None => self.notify("Open a conversation first", Tone::Warn),
             },
             "approvals" => self.open_approvals(),
             "queue" => self.open_queue(),
@@ -1213,7 +1223,7 @@ impl App {
 
     fn open_approvals(&mut self) {
         if self.approvals.is_empty() {
-            self.notify("nenhuma aprovação pendente", Tone::Info);
+            self.notify("No pending approvals", Tone::Info);
         } else {
             self.popup = Some(Popup::Approvals { sel: 0 });
         }
@@ -1222,7 +1232,7 @@ impl App {
     fn confirm_delete(&mut self, session_id: String) {
         let title = self.session_title(&session_id);
         self.popup = Some(Popup::Confirm {
-            message: format!("Apagar “{title}” e os sub-agentes dela?"),
+            message: format!("Delete “{title}” and its sub-agents?"),
             action: ConfirmAction::Delete(session_id),
         });
     }
@@ -1231,22 +1241,22 @@ impl App {
         match purpose {
             Purpose::Command => self.run_command(&value),
             Purpose::Model => {
-                self.notify(format!("modelo: {}", short_model(&value)), Tone::Info);
+                self.notify(format!("Model: {}", short_model(&value)), Tone::Info);
                 self.model = Some(value);
             }
             Purpose::Effort => {
-                self.notify(format!("raciocínio: {value}"), Tone::Info);
+                self.notify(format!("Reasoning effort: {value}"), Tone::Info);
                 self.effort = Some(value);
             }
             Purpose::Agent => {
                 let applies_now = self.current.is_none() || self.fresh;
                 self.agent = value;
                 if applies_now {
-                    self.notify(format!("perfil: {}", self.agent), Tone::Info);
+                    self.notify(format!("Agent profile: {}", self.agent), Tone::Info);
                 } else {
                     self.notify(
                         format!(
-                            "perfil {} vale a partir da próxima conversa (Ctrl-N)",
+                            "Agent profile {} applies from the next conversation (Ctrl-N)",
                             self.agent
                         ),
                         Tone::Info,
@@ -1260,7 +1270,7 @@ impl App {
                     self.act(
                         "harness::unqueue",
                         json!({ "session_id": session_id, "entry_id": value }),
-                        "mensagem removida da fila",
+                        "Message removed from the queue",
                         None,
                     );
                 }
@@ -1370,7 +1380,7 @@ impl App {
                 self.dismissed_asks.insert(ask.call_id.clone());
                 self.ask = None;
                 self.notify(
-                    "pergunta dispensada: responda no texto, se quiser",
+                    "Question dismissed: answer in a message if you want",
                     Tone::Info,
                 );
             }
@@ -1504,489 +1514,6 @@ impl App {
         self.composer.replace_token(suggest.start, &replacement);
     }
 
-    // --------------------------------------------------------------- keys
-
-    fn on_paste(&mut self, text: &str) {
-        match self.popup.as_mut() {
-            Some(Popup::Picker(picker)) => picker.query.push_str(text.trim()),
-            Some(Popup::Rename { input, .. }) => input.insert_str(text),
-            Some(_) => {}
-            None if self.view == View::Chat => {
-                self.focus = Focus::Composer;
-                self.composer.insert_str(text);
-                self.update_suggest();
-            }
-            None => {}
-        }
-    }
-
-    fn on_key(&mut self, key: KeyEvent) {
-        if key.kind == KeyEventKind::Release {
-            return;
-        }
-        if ctrl(&key) && key.code == KeyCode::Char('c') {
-            if self.popup.take().is_some() {
-                return;
-            }
-            if !self.composer.is_empty() {
-                self.composer.clear();
-                self.suggest = None;
-                return;
-            }
-            if self
-                .quit_armed
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
-            {
-                self.should_quit = true;
-            } else {
-                self.quit_armed = Some(Instant::now());
-                self.notify("Ctrl-C de novo para sair", Tone::Warn);
-            }
-            return;
-        }
-        if let Some(popup) = self.popup.take() {
-            self.popup_key(popup, &key);
-            return;
-        }
-        if self.global_key(&key) {
-            return;
-        }
-        if self.view == View::Traces {
-            match self.traces.on_key(key) {
-                traces::Action::None => {}
-                traces::Action::Reload => self.load_traces(),
-                traces::Action::LoadTree(id) => self.load_trace_tree(id),
-                traces::Action::Close => self.view = View::Chat,
-            }
-            return;
-        }
-        match self.focus {
-            Focus::Composer => self.composer_key(&key),
-            Focus::Transcript => self.transcript_key(&key),
-            Focus::Sidebar => self.sidebar_key(&key),
-        }
-    }
-
-    /// Keys that work from any focus. True when consumed.
-    fn global_key(&mut self, key: &KeyEvent) -> bool {
-        if ctrl(key) {
-            match key.code {
-                KeyCode::Char('k') => self.open_palette(),
-                KeyCode::Char('n') => self.new_chat(),
-                KeyCode::Char('t') => {
-                    if self.view == View::Traces {
-                        self.view = View::Chat;
-                    } else {
-                        self.open_traces(None);
-                    }
-                }
-                KeyCode::Char('b') => self.show_sidebar = !self.show_sidebar,
-                KeyCode::Char('p') => self.open_models(),
-                KeyCode::Char('e') if self.focus != Focus::Composer || self.composer.is_empty() => {
-                    self.open_efforts();
-                }
-                KeyCode::Char('g') => self.open_tree(),
-                KeyCode::Char('y') => self.open_approvals(),
-                KeyCode::Char('d') if self.composer.is_empty() => self.should_quit = true,
-                _ => return false,
-            }
-            return true;
-        }
-        match key.code {
-            KeyCode::F(1) => self.popup = Some(Popup::Help),
-            KeyCode::Tab if self.view == View::Chat && self.suggest.is_none() => {
-                self.focus = match self.focus {
-                    Focus::Composer => Focus::Transcript,
-                    Focus::Transcript if self.show_sidebar => Focus::Sidebar,
-                    _ => Focus::Composer,
-                };
-                if self.focus == Focus::Transcript && self.sel_item.is_none() {
-                    self.select_last();
-                }
-                self.view_version += 1;
-            }
-            KeyCode::BackTab if self.view == View::Chat => {
-                self.focus = match self.focus {
-                    Focus::Composer if self.show_sidebar => Focus::Sidebar,
-                    Focus::Composer | Focus::Sidebar => Focus::Transcript,
-                    Focus::Transcript => Focus::Composer,
-                };
-                if self.focus == Focus::Transcript && self.sel_item.is_none() {
-                    self.select_last();
-                }
-                self.view_version += 1;
-            }
-            KeyCode::PageUp if self.view == View::Chat => {
-                self.scroll += self.cache.page.max(1);
-            }
-            KeyCode::PageDown if self.view == View::Chat => {
-                self.scroll = self.scroll.saturating_sub(self.cache.page.max(1));
-            }
-            KeyCode::Esc if self.view == View::Chat => {
-                if self.suggest.take().is_some() || self.ask.is_some() {
-                    return false;
-                }
-                if self.focus != Focus::Composer {
-                    self.focus = Focus::Composer;
-                    self.view_version += 1;
-                } else if self.is_working() {
-                    self.stop();
-                }
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    fn composer_key(&mut self, key: &KeyEvent) {
-        if self.ask_key(key) {
-            return;
-        }
-        if let Some(suggest) = self.suggest.as_mut() {
-            match key.code {
-                KeyCode::Up => {
-                    suggest.sel = suggest.sel.saturating_sub(1);
-                    return;
-                }
-                KeyCode::Down => {
-                    suggest.sel = (suggest.sel + 1).min(suggest.items.len().saturating_sub(1));
-                    return;
-                }
-                KeyCode::Tab | KeyCode::Enter if !suggest.items.is_empty() => {
-                    self.accept_suggest();
-                    return;
-                }
-                KeyCode::Esc => {
-                    self.suggest = None;
-                    return;
-                }
-                _ => {}
-            }
-        }
-        let newline = matches!(key.code, KeyCode::Enter)
-            && (alt(key) || key.modifiers.contains(KeyModifiers::SHIFT))
-            || (ctrl(key) && key.code == KeyCode::Char('j'));
-        if newline {
-            self.composer.insert('\n');
-            return;
-        }
-        match key.code {
-            KeyCode::Enter => self.submit(),
-            KeyCode::Char('a') if ctrl(key) => self.composer.home(),
-            KeyCode::Char('e') if ctrl(key) => self.composer.end(),
-            KeyCode::Char('w') if ctrl(key) => self.composer.delete_word_back(),
-            KeyCode::Char('u') if ctrl(key) => self.composer.delete_to_line_start(),
-            KeyCode::Char('l') if ctrl(key) => self.composer.delete_to_line_end(),
-            KeyCode::Char('b') if alt(key) => self.composer.word_left(),
-            KeyCode::Char('f') if alt(key) => self.composer.word_right(),
-            KeyCode::Left if ctrl(key) || alt(key) => self.composer.word_left(),
-            KeyCode::Right if ctrl(key) || alt(key) => self.composer.word_right(),
-            KeyCode::Char(c) if !ctrl(key) && !alt(key) => self.composer.insert(c),
-            KeyCode::Backspace if alt(key) => self.composer.delete_word_back(),
-            KeyCode::Backspace => self.composer.backspace(),
-            KeyCode::Delete => self.composer.delete(),
-            KeyCode::Left => self.composer.left(),
-            KeyCode::Right => self.composer.right(),
-            KeyCode::Home => self.composer.home(),
-            KeyCode::End => self.composer.end(),
-            KeyCode::Up => {
-                if self.composer.on_first_line()
-                    && (self.composer.is_empty() || self.history_pos.is_some())
-                {
-                    self.history_back();
-                } else {
-                    self.composer.up();
-                }
-            }
-            KeyCode::Down => {
-                if self.history_pos.is_some() && self.composer.on_last_line() {
-                    self.history_forward();
-                } else {
-                    self.composer.down();
-                }
-            }
-            _ => return,
-        }
-        self.update_suggest();
-    }
-
-    fn history_back(&mut self) {
-        if self.history.is_empty() {
-            return;
-        }
-        let pos = match self.history_pos {
-            Some(0) => 0,
-            Some(p) => p - 1,
-            None => self.history.len() - 1,
-        };
-        self.history_pos = Some(pos);
-        self.composer.set(&self.history[pos]);
-    }
-
-    fn history_forward(&mut self) {
-        match self.history_pos {
-            Some(p) if p + 1 < self.history.len() => {
-                self.history_pos = Some(p + 1);
-                self.composer.set(&self.history[p + 1]);
-            }
-            _ => {
-                self.history_pos = None;
-                self.composer.clear();
-            }
-        }
-    }
-
-    fn select_last(&mut self) {
-        self.sel_item = self.items.len().checked_sub(1);
-        self.reveal_selection = true;
-    }
-
-    fn transcript_key(&mut self, key: &KeyEvent) {
-        let len = self.items.len();
-        match key.code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.sel_item = Some(
-                    self.sel_item
-                        .map_or(len.saturating_sub(1), |i| i.saturating_sub(1)),
-                );
-                self.reveal_selection = true;
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.sel_item = Some(self.sel_item.map_or(len.saturating_sub(1), |i| {
-                    (i + 1).min(len.saturating_sub(1))
-                }));
-                self.reveal_selection = true;
-            }
-            KeyCode::Char('g') | KeyCode::Home => {
-                self.sel_item = (len > 0).then_some(0);
-                self.reveal_selection = true;
-                if self.transcript.has_more && !self.transcript.loading_older {
-                    self.load_tail(true);
-                }
-            }
-            KeyCode::Char('G') | KeyCode::End => {
-                self.select_last();
-                self.scroll = 0;
-            }
-            KeyCode::Enter | KeyCode::Char(' ') => self.toggle_selected(),
-            KeyCode::Char('o') => {
-                let child = self.selected_item().and_then(|item| match item {
-                    Item::Call(call) => call.child_session(),
-                    _ => None,
-                });
-                match child {
-                    Some(id) => self.open_session(id),
-                    None => self.notify(
-                        "selecione um harness::spawn para abrir o sub-agente",
-                        Tone::Info,
-                    ),
-                }
-            }
-            KeyCode::Char('t') => {
-                if let Some(id) = self.current.clone() {
-                    self.open_traces(Some(id));
-                }
-            }
-            KeyCode::Char('i') | KeyCode::Char('a') => self.focus = Focus::Composer,
-            _ => return,
-        }
-        self.view_version += 1;
-    }
-
-    pub fn selected_item(&self) -> Option<&Item> {
-        self.sel_item.and_then(|i| self.items.get(i))
-    }
-
-    fn toggle_selected(&mut self) {
-        let Some(item) = self.selected_item() else {
-            return;
-        };
-        if !item.expandable() {
-            return;
-        }
-        let key = item.key().to_string();
-        let elided = match item {
-            Item::Call(call) => call.elided_entries(),
-            _ => Vec::new(),
-        };
-        if !self.expanded.remove(&key) {
-            self.expanded.insert(key);
-            if !elided.is_empty() {
-                self.fetch_entries(elided);
-            }
-        }
-        self.reveal_selection = true;
-    }
-
-    fn sidebar_key(&mut self, key: &KeyEvent) {
-        let count = self.sidebar_sessions().len();
-        match key.code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.sidebar_sel = self.sidebar_sel.saturating_sub(1)
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.sidebar_sel = (self.sidebar_sel + 1).min(count.saturating_sub(1));
-            }
-            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => {
-                let id = self
-                    .sidebar_sessions()
-                    .get(self.sidebar_sel)
-                    .map(|s| s.session_id.clone());
-                if let Some(id) = id {
-                    self.open_session(id);
-                }
-            }
-            KeyCode::Char('n') => self.new_chat(),
-            KeyCode::Char('r') => {
-                let id = self
-                    .sidebar_sessions()
-                    .get(self.sidebar_sel)
-                    .map(|s| s.session_id.clone());
-                if let Some(session_id) = id {
-                    let mut input = Composer::default();
-                    input.set(&self.session_title(&session_id));
-                    self.popup = Some(Popup::Rename { input, session_id });
-                }
-            }
-            KeyCode::Char('d') | KeyCode::Delete => {
-                let id = self
-                    .sidebar_sessions()
-                    .get(self.sidebar_sel)
-                    .map(|s| s.session_id.clone());
-                if let Some(id) = id {
-                    self.confirm_delete(id);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn popup_key(&mut self, popup: Popup, key: &KeyEvent) {
-        match popup {
-            Popup::Help => {}
-            Popup::Picker(mut picker) => match key.code {
-                KeyCode::Esc => {}
-                KeyCode::Enter => {
-                    if let Some(item) = picker.chosen() {
-                        let value = item.value.clone();
-                        self.choose(picker.purpose, value);
-                    }
-                }
-                KeyCode::Up => {
-                    picker.sel = picker.sel.saturating_sub(1);
-                    self.popup = Some(Popup::Picker(picker));
-                }
-                KeyCode::Down => {
-                    let len = picker.filtered().len();
-                    picker.sel = (picker.sel + 1).min(len.saturating_sub(1));
-                    self.popup = Some(Popup::Picker(picker));
-                }
-                KeyCode::Backspace => {
-                    picker.query.pop();
-                    picker.sel = 0;
-                    self.popup = Some(Popup::Picker(picker));
-                }
-                KeyCode::Char(c) if !ctrl(key) => {
-                    picker.query.push(c);
-                    picker.sel = 0;
-                    self.popup = Some(Popup::Picker(picker));
-                }
-                _ => self.popup = Some(Popup::Picker(picker)),
-            },
-            Popup::Approvals { mut sel } => {
-                let decision = match key.code {
-                    KeyCode::Char('y') | KeyCode::Char('a') | KeyCode::Enter => Some("allow"),
-                    KeyCode::Char('n') | KeyCode::Char('d') => Some("deny"),
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        sel = sel.saturating_sub(1);
-                        None
-                    }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        sel = (sel + 1).min(self.approvals.len().saturating_sub(1));
-                        None
-                    }
-                    KeyCode::Esc => return,
-                    _ => None,
-                };
-                if let (Some(decision), Some(approval)) =
-                    (decision, self.approvals.get(sel).cloned())
-                {
-                    self.approvals.remove(sel);
-                    self.act(
-                        "approval::resolve",
-                        json!({
-                            "session_id": approval.session_id,
-                            "function_call_id": approval.function_call_id,
-                            "decision": decision,
-                        }),
-                        if decision == "allow" {
-                            "chamada aprovada"
-                        } else {
-                            "chamada negada"
-                        },
-                        None,
-                    );
-                }
-                if !self.approvals.is_empty() {
-                    let sel = sel.min(self.approvals.len() - 1);
-                    self.popup = Some(Popup::Approvals { sel });
-                }
-            }
-            Popup::Confirm { message, action } => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('s') | KeyCode::Enter => match action {
-                    ConfirmAction::Delete(session_id) => {
-                        self.act(
-                            "harness::delete-session-tree",
-                            json!({ "session_id": session_id }),
-                            "conversa apagada",
-                            None,
-                        );
-                    }
-                },
-                KeyCode::Char('n') | KeyCode::Esc => {}
-                _ => self.popup = Some(Popup::Confirm { message, action }),
-            },
-            Popup::Rename {
-                mut input,
-                session_id,
-            } => match key.code {
-                KeyCode::Esc => {}
-                KeyCode::Enter => {
-                    let title = input.text().trim().to_string();
-                    if !title.is_empty() {
-                        if let Some(meta) = self
-                            .sessions
-                            .iter_mut()
-                            .find(|s| s.session_id == session_id)
-                        {
-                            meta.title = title.clone();
-                        }
-                        self.act(
-                            "session::set-meta",
-                            json!({ "session_id": session_id, "title": title }),
-                            "conversa renomeada",
-                            None,
-                        );
-                    }
-                }
-                code => {
-                    match code {
-                        KeyCode::Char(c) if !ctrl(key) => input.insert(c),
-                        KeyCode::Backspace => input.backspace(),
-                        KeyCode::Delete => input.delete(),
-                        KeyCode::Left => input.left(),
-                        KeyCode::Right => input.right(),
-                        KeyCode::Home => input.home(),
-                        KeyCode::End => input.end(),
-                        KeyCode::Char('u') if ctrl(key) => input.delete_to_line_start(),
-                        _ => {}
-                    }
-                    self.popup = Some(Popup::Rename { input, session_id });
-                }
-            },
-        }
-    }
-
     // ------------------------------------------------------------- events
 
     pub fn handle(&mut self, event: AppEvent) {
@@ -2098,7 +1625,7 @@ impl App {
                 self.sessions.retain(|s| s.session_id != session_id);
                 if is_current {
                     self.new_chat();
-                    self.notify("a conversa foi apagada", Tone::Warn);
+                    self.notify("The conversation was deleted", Tone::Warn);
                 }
             }
             Topic::MessageAdded | Topic::MessageUpdated => {
@@ -2289,7 +1816,7 @@ impl App {
                 Ok(id) => {
                     self.refresh_sessions_soon();
                     self.open_session(id);
-                    self.notify("conversa bifurcada", Tone::Info);
+                    self.notify("Conversation forked", Tone::Info);
                 }
                 Err(e) => self.notify(e, Tone::Error),
             },

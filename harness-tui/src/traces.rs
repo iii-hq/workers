@@ -231,6 +231,13 @@ impl TracesState {
             }
             KeyCode::Up | KeyCode::Char('k') => self.step(-1),
             KeyCode::Down | KeyCode::Char('j') => self.step(1),
+            KeyCode::Char('G') => self.jump(false),
+            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.step(page / 2)
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.step(-page / 2)
+            }
             KeyCode::PageUp => self.step(-page),
             KeyCode::PageDown => self.step(page),
             KeyCode::Enter if self.focus_tree => self.detail = !self.detail,
@@ -245,6 +252,18 @@ impl TracesState {
             _ => {}
         }
         Action::None
+    }
+
+    /// First (`top`) or last row of the focused list.
+    pub fn jump(&mut self, top: bool) {
+        let (state, len) = if self.focus_tree {
+            (&mut self.tree_state, self.rows.len())
+        } else {
+            (&mut self.list_state, self.list.len())
+        };
+        if len > 0 {
+            state.select(Some(if top { 0 } else { len - 1 }));
+        }
     }
 
     fn step(&mut self, delta: isize) {
@@ -279,11 +298,11 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &TracesState) {
         theme::accent().add_modifier(Modifier::BOLD),
     )];
     let filter = if state.editing_filter {
-        format!("filtro: {}█", state.filter)
+        format!("filter: {}█", state.filter)
     } else if state.filter.is_empty() {
-        "/ filtrar".to_string()
+        "/ filter".to_string()
     } else {
-        format!("filtro: {}", state.filter)
+        format!("filter: {}", state.filter)
     };
     spans.push(Span::styled(
         filter,
@@ -296,9 +315,9 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &TracesState) {
     spans.push(Span::styled("  ·  ", theme::faint()));
     spans.push(Span::styled(
         if state.errors_only {
-            "e: só erros"
+            "e: errors only"
         } else {
-            "e: todos"
+            "e: all"
         },
         if state.errors_only {
             Style::new().fg(theme::ERROR)
@@ -309,12 +328,12 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &TracesState) {
     if let Some(session) = &state.session {
         spans.push(Span::styled("  ·  ", theme::faint()));
         spans.push(Span::styled(
-            format!("sessão {} (s remove)", truncate(session, 24)),
+            format!("session {} (s clears)", truncate(session, 24)),
             Style::new().fg(theme::INFO),
         ));
     }
     spans.push(Span::styled(
-        "  ·  Enter abre  Tab árvore  r recarrega  Esc volta",
+        "  ·  Enter opens  Tab tree  r reloads  q back",
         theme::faint(),
     ));
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -333,7 +352,7 @@ fn status_style(status: &str, errors: u64) -> (char, Style) {
 fn draw_list(frame: &mut Frame<'_>, area: Rect, state: &mut TracesState, now_ms: u64) {
     let focused = !state.focus_tree;
     let title = if state.loading {
-        " carregando… ".to_string()
+        " loading… ".to_string()
     } else {
         format!(" {} traces ", state.list.len())
     };
@@ -385,9 +404,9 @@ fn draw_list(frame: &mut Frame<'_>, area: Rect, state: &mut TracesState, now_ms:
 fn draw_tree(frame: &mut Frame<'_>, area: Rect, state: &mut TracesState) {
     let focused = state.focus_tree;
     let title = match (&state.tree_for, state.tree_loading) {
-        (_, true) => " carregando spans… ".to_string(),
+        (_, true) => " loading spans… ".to_string(),
         (Some(id), false) => format!(" {} · {} spans ", truncate(id, 12), state.rows.len()),
-        (None, false) => " spans (Enter num trace) ".to_string(),
+        (None, false) => " spans (Enter on a trace) ".to_string(),
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -508,8 +527,8 @@ fn draw_detail(frame: &mut Frame<'_>, area: Rect, state: &TracesState) {
     }
     for event in &span.events {
         let label = match event.name.as_str() {
-            "iii.invocation.input" => "entrada",
-            "iii.invocation.output" => "saída",
+            "iii.invocation.input" => "input",
+            "iii.invocation.output" => "output",
             other => other,
         };
         lines.push(Line::from(Span::styled(
@@ -536,7 +555,7 @@ fn draw_detail(frame: &mut Frame<'_>, area: Rect, state: &TracesState) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme::border(true))
-        .title(" detalhes (Enter fecha) ");
+        .title(" details (Enter closes) ");
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)

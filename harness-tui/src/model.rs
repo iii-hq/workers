@@ -506,11 +506,11 @@ fn user_item(entry_id: &str, message: &Value) -> Item {
                 } else if let Some(id) = skill_block_id(body) {
                     chips.push(format!("/skill:{id}"));
                 } else {
-                    chips.push("anexo".to_string());
+                    chips.push("attachment".to_string());
                 }
             }
             "file" => chips.push(str_of(block, "name").to_string()),
-            "image" => chips.push("imagem".to_string()),
+            "image" => chips.push("image".to_string()),
             _ => {}
         }
     }
@@ -552,12 +552,12 @@ fn custom_item(entry_id: &str, kind: &str, data: &Value, fallback: &str) -> Opti
                 .filter(|tag| !tag.is_empty())
                 .map(|tag| tag.replace(['-', '_'], " "))
                 .or_else(|| data.get("kind").and_then(Value::as_str).map(str::to_string))
-                .unwrap_or_else(|| "nota".to_string());
-            (format!("nota ao modelo · {label}"), Tone::Info)
+                .unwrap_or_else(|| "note".to_string());
+            (format!("note to the model · {label}"), Tone::Info)
         }
-        "compaction" => ("conversa compactada".to_string(), Tone::Info),
-        "error" => (join_label("o turno falhou", detail), Tone::Error),
-        "notice" => (join_label("aviso", detail), Tone::Warn),
+        "compaction" => ("conversation compacted".to_string(), Tone::Info),
+        "error" => (join_label("the turn failed", detail), Tone::Error),
+        "notice" => (join_label("notice", detail), Tone::Warn),
         other => (join_label(other, detail), Tone::Info),
     };
     Some(Item::Notice {
@@ -572,17 +572,14 @@ fn stop_notice(entry_id: &str, message: &Value) -> Option<Item> {
         "error" => {
             let why = str_of(message, "error_message");
             let text = if why.is_empty() {
-                "a geração falhou".to_string()
+                "generation failed".to_string()
             } else {
-                format!("a geração falhou: {why}")
+                format!("generation failed: {why}")
             };
             (text, Tone::Error)
         }
-        "aborted" => ("turno interrompido".to_string(), Tone::Warn),
-        "length" => (
-            "resposta cortada no limite de tokens".to_string(),
-            Tone::Warn,
-        ),
+        "aborted" => ("turn interrupted".to_string(), Tone::Warn),
+        "length" => ("response cut at the token limit".to_string(), Tone::Warn),
         _ => return None,
     };
     Some(Item::Notice {

@@ -202,7 +202,7 @@ impl Renderer {
                 self.push_style(|s| s.fg(theme::INFO).add_modifier(Modifier::UNDERLINED));
             }
             Tag::Image { .. } => {
-                self.runs.push(("[imagem] ".to_string(), theme::muted()));
+                self.runs.push(("[image] ".to_string(), theme::muted()));
                 self.push_style(|s| s.patch(theme::muted()));
             }
             Tag::Table { .. } => {

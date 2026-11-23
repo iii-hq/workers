@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use crossterm::cursor::SetCursorStyle;
 use crossterm::event::{
     DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
@@ -35,7 +36,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
 
-use crate::app::{App, Config};
+use crate::app::{App, Config, Focus, Mode, View};
 use crate::engine::Engine;
 use crate::event::AppEvent;
 
@@ -66,6 +67,10 @@ struct Args {
     /// Agent profile for new conversations.
     #[arg(long, short, default_value = "default")]
     agent: String,
+    /// Plain editing keys instead of the vim bindings: no NORMAL mode, and
+    /// Esc stops the turn.
+    #[arg(long)]
+    no_vim: bool,
 }
 
 /// `engine.url` from a worker-compose.yaml in `dir` or one of its parents.
@@ -128,7 +133,11 @@ impl TerminalGuard {
         }
         let _ = execute!(stdout, DisableBracketedPaste, LeaveAlternateScreen);
         let _ = disable_raw_mode();
-        let _ = execute!(stdout, crossterm::cursor::Show);
+        let _ = execute!(
+            stdout,
+            SetCursorStyle::DefaultUserShape,
+            crossterm::cursor::Show
+        );
     }
 }
 
@@ -181,6 +190,7 @@ async fn main() -> Result<()> {
         session: args.session.clone(),
         model: args.model.clone(),
         agent: args.agent.clone(),
+        vim: !args.no_vim,
     };
     let mut app = App::new(engine.clone(), tx.clone(), &config);
 
@@ -194,10 +204,27 @@ async fn main() -> Result<()> {
     app.start(config.session);
 
     let mut tick = tokio::time::interval(TICK);
+    let mut block_cursor: Option<bool> = None;
     let result: Result<()> = async {
         loop {
             app.sync();
             terminal.draw(|frame| ui::draw(frame, &mut app))?;
+            // A block cursor in NORMAL mode, a bar while typing, as in vim.
+            let block = app.vim
+                && app.view == View::Chat
+                && app.focus == Focus::Composer
+                && app.mode == Mode::Normal
+                && app.command_line.is_none()
+                && app.popup.is_none();
+            if block_cursor != Some(block) {
+                let style = if block {
+                    SetCursorStyle::SteadyBlock
+                } else {
+                    SetCursorStyle::SteadyBar
+                };
+                execute!(terminal.backend_mut(), style)?;
+                block_cursor = Some(block);
+            }
             tokio::select! {
                 event = rx.recv() => match event {
                     Some(event) => app.handle(event),
@@ -220,7 +247,7 @@ async fn main() -> Result<()> {
     drop(guard);
     engine.shutdown();
     if let Some(id) = &app.current {
-        println!("harness-tui: conversa {id}");
+        println!("harness-tui: session {id}");
     }
     result
 }
