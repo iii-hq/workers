@@ -17,6 +17,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::claude::{self, ClaudeTarget, FolderOwner};
 use super::compose::{DeclaredWorker, declared_workers};
 use super::kitref::{bump_kind, is_major_jump, satisfies};
 use super::lock::{FileState, KitsLock, LockedKit, local_sha, sha256_hex};
@@ -45,6 +46,8 @@ pub struct KitsEnv {
     /// Lower-precedence agent roots (`~/.iii/agents`).
     pub global_agent_roots: Vec<PathBuf>,
     pub skills_folder: PathBuf,
+    /// Where Claude Code skills install; `None` when the target is disabled.
+    pub claude_skills_folder: Option<PathBuf>,
     pub lock_path: PathBuf,
     pub compose_file: PathBuf,
     pub plans_dir: PathBuf,
@@ -55,6 +58,17 @@ pub struct KitsEnv {
     pub ci: bool,
 }
 
+/// The configured Claude Code skills folder. Unit tests never get the real
+/// `~/.claude` one: a test that does not set its own folder runs with the
+/// target disabled.
+fn claude_folder_for(cfg: &SkillsConfig) -> Option<PathBuf> {
+    let folder = cfg.resolved_claude_skills_folder()?;
+    if cfg!(test) && claude::is_in_real_claude_home(&folder) {
+        return None;
+    }
+    Some(folder)
+}
+
 impl KitsEnv {
     pub fn from_config(cfg: &SkillsConfig) -> Self {
         let roots = cfg.resolved_agents_roots();
@@ -62,6 +76,7 @@ impl KitsEnv {
             agents_folder: cfg.resolved_agents_folder(),
             global_agent_roots: roots.into_iter().skip(1).collect(),
             skills_folder: cfg.resolved_skills_folder(),
+            claude_skills_folder: claude_folder_for(cfg),
             lock_path: super::paths::kits_lock(),
             compose_file: super::paths::compose_file(),
             plans_dir: super::paths::plans_dir(),
@@ -79,6 +94,20 @@ impl KitsEnv {
                 Some(self.agents_folder.join(format!("{id}.md")))
             }
             super::paths::InstallTarget::Skill { rest } => Some(self.skills_folder.join(rest)),
+            super::paths::InstallTarget::ClaudeSkill { name, rest } => {
+                Some(self.claude_skills_folder.as_ref()?.join(name).join(rest))
+            }
+        }
+    }
+
+    /// The root a logical install path lives under (where pruning stops).
+    pub fn root_of(&self, install_path: &str) -> Option<&Path> {
+        if claude::is_claude_path(install_path) {
+            self.claude_skills_folder.as_deref()
+        } else if install_path.starts_with("agents/") {
+            Some(&self.agents_folder)
+        } else {
+            Some(&self.skills_folder)
         }
     }
 
@@ -108,6 +137,14 @@ pub enum PlanKind {
 pub enum FileKind {
     Agent,
     Skill,
+}
+
+/// Where a file installs besides the project: only Claude Code skills say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FileTarget {
+    /// A native Claude Code skill (`claude-skills/<name>/…`).
+    ClaudeCode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -171,6 +208,10 @@ pub struct Collision {
     /// The owner's copy was edited locally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modified: Option<bool>,
+    /// The other project (absolute folder) that installed a shared Claude
+    /// Code skill folder through the same kit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 /// Changed frontmatter of a profile between two kit versions.
@@ -206,7 +247,14 @@ pub struct PlanFile {
     /// Path inside the kit (`agents/<id>.md`, `skills/…`).
     pub source: String,
     pub kind: FileKind,
-    /// Agent profile id, or skill id.
+    /// `claude_code` for a Claude Code skill's file; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<FileTarget>,
+    /// The Claude Code skill (folder name) the file belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_skill: Option<String>,
+    /// Agent profile id, or skill id (a Claude Code file: `<name>` for its
+    /// `SKILL.md`, `<name>/<rest>` otherwise).
     pub id: String,
     pub change: Change,
     pub local: LocalState,
@@ -312,7 +360,14 @@ pub struct Issue {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PlanCounts {
     pub agents: usize,
+    /// iii skill files (Claude Code copies are counted in `claude_files`).
     pub skills: usize,
+    /// Claude Code skill folders.
+    #[serde(default)]
+    pub claude_skills: usize,
+    /// Claude Code skill files.
+    #[serde(default)]
+    pub claude_files: usize,
     pub workers: usize,
     pub functions: usize,
     pub added: usize,
@@ -364,6 +419,9 @@ pub struct Plan {
     pub warnings: Vec<Issue>,
     pub blocking: Vec<Issue>,
     pub counts: PlanCounts,
+    /// The Claude Code target when the plan was made.
+    #[serde(default)]
+    pub claude_code: ClaudeTarget,
     pub created_at: String,
     pub expires_at: String,
     /// Where a human reviews it.
@@ -403,6 +461,7 @@ pub struct LocalView<'a> {
     pub declared: BTreeMap<String, DeclaredWorker>,
     /// `compose::status` answered.
     pub compose_available: bool,
+    pub claude: ClaudeTarget,
 }
 
 impl<'a> LocalView<'a> {
@@ -413,6 +472,7 @@ impl<'a> LocalView<'a> {
             origins: OriginIndex::load(lock.clone(), &env.skills_folder),
             declared: declared_workers(&env.compose_file),
             compose_available,
+            claude: ClaudeTarget::of(env),
         }
     }
 
@@ -424,11 +484,18 @@ impl<'a> LocalView<'a> {
 }
 
 /// The kit's files at one version: install path → (source, sha, content).
-fn index_files(
+pub(crate) type FileIndex = BTreeMap<String, (String, String, String)>;
+
+/// The kit's files at one version, as a [`FileIndex`].
+/// With the Claude Code target on, each valid skill folder under
+/// `skills/claude-code/` appears twice: at its iii skill path and at
+/// `claude-skills/<name>/…`. The issues are `claude_skill_invalid` warnings.
+pub(crate) fn index_files(
     kit: &str,
     files: &super::registry::KitFiles,
-) -> BTreeMap<String, (String, String, String)> {
-    let mut out = BTreeMap::new();
+    claude: &ClaudeTarget,
+) -> (FileIndex, Vec<Issue>) {
+    let mut out = FileIndex::new();
     for file in &files.files {
         let Some(path) = install_path_for_source(kit, &file.path) else {
             continue;
@@ -439,7 +506,29 @@ fn index_files(
         let sha = sha256_hex(file.content.as_bytes());
         out.insert(path, (file.path.clone(), sha, file.content.clone()));
     }
-    out
+    if !claude.enabled {
+        return (out, Vec::new());
+    }
+    let (valid, issues) = claude::skill_groups(
+        files
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.content.as_str())),
+        claude,
+    );
+    for file in &files.files {
+        let Some(path) = claude::path_for_source(&file.path) else {
+            continue;
+        };
+        if !claude::skill_of(&path).is_some_and(|name| valid.contains(name))
+            || super::paths::classify_install_path(&path).is_none()
+        {
+            continue;
+        }
+        let sha = sha256_hex(file.content.as_bytes());
+        out.insert(path, (file.path.clone(), sha, file.content.clone()));
+    }
+    (out, issues)
 }
 
 fn kind_of(path: &str) -> FileKind {
@@ -452,6 +541,7 @@ fn kind_of(path: &str) -> FileKind {
 
 fn id_of(kit: &str, path: &str, source: &str) -> String {
     agent_id_for_path(path)
+        .or_else(|| claude::id_for_path(path))
         .or_else(|| skill_id_for_source(kit, source))
         .unwrap_or_else(|| path.to_string())
 }
@@ -493,6 +583,7 @@ fn collision_for(
                         version: source.version,
                         sha256: local.clone(),
                         modified: source.modified,
+                        project: None,
                     }),
                 }
             }
@@ -503,6 +594,7 @@ fn collision_for(
                 version: None,
                 sha256: local.clone(),
                 modified: None,
+                project: None,
             }),
         };
         return (LocalState::Occupied, local, collision);
@@ -523,6 +615,7 @@ fn collision_for(
                         version: None,
                         sha256: Some(sha),
                         modified: None,
+                        project: None,
                     }),
                 );
             }
@@ -538,6 +631,7 @@ fn collision_for(
                     version: None,
                     sha256: None,
                     modified: None,
+                    project: None,
                 }),
             );
         }
@@ -650,6 +744,8 @@ fn added_file(
         path: path.to_string(),
         source: source.to_string(),
         kind: kind_of(path),
+        target: None,
+        claude_skill: None,
         id: id_of(kit, path, source),
         change: Change::Added,
         local,
@@ -668,6 +764,517 @@ fn added_file(
         body_changed: None,
         skill: skill_entry(detail, source),
     }
+}
+
+// ───────────────────────── Claude Code skill folders ─────────────────
+
+/// One kit file of a Claude Code skill folder: install path, source, sha,
+/// content.
+type ClaudeEntry = (String, String, String, String);
+
+/// sha256 of a Claude Code file on disk: `Ok(None)` only when nothing is
+/// there; a link, a folder in its place or a read error is an `Err`.
+fn claude_local(view: &LocalView<'_>, path: &str) -> Result<Option<String>, String> {
+    let root = view
+        .env
+        .claude_skills_folder
+        .as_deref()
+        .ok_or_else(|| "the Claude Code target is disabled".to_string())?;
+    let abs = view
+        .env
+        .abs(path)
+        .ok_or_else(|| format!("{path} is not a Claude Code install path"))?;
+    claude::read_sha(root, &abs)
+}
+
+fn claude_text(view: &LocalView<'_>, path: &str) -> Option<String> {
+    let root = view.env.claude_skills_folder.as_deref()?;
+    let abs = view.env.abs(path)?;
+    let bytes = claude::read_text(root, &abs).ok()??;
+    String::from_utf8(bytes).ok()
+}
+
+/// `~/.claude/skills/<name>` for notes and messages.
+fn claude_folder_display(view: &LocalView<'_>, name: &str) -> String {
+    format!("{}/{name}", view.claude.display_or_default())
+}
+
+fn claude_issue(code: &str, name: &str, message: String) -> Issue {
+    Issue {
+        code: code.to_string(),
+        path: Some(format!("{}{name}/", claude::PATH_PREFIX)),
+        message,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn claude_file(
+    kit: &str,
+    detail: &KitDetail,
+    path: &str,
+    source: &str,
+    change: Change,
+    local: LocalState,
+    theirs: Option<&str>,
+    ours: Option<String>,
+    collision: Option<Collision>,
+    default: Option<Decision>,
+    options: Vec<Decision>,
+    note: Option<String>,
+) -> PlanFile {
+    PlanFile {
+        path: path.to_string(),
+        source: source.to_string(),
+        kind: FileKind::Skill,
+        target: Some(FileTarget::ClaudeCode),
+        claude_skill: claude::skill_of(path).map(str::to_string),
+        id: id_of(kit, path, source),
+        change,
+        local,
+        base: None,
+        theirs: theirs.map(str::to_string),
+        ours,
+        collision,
+        merge: None,
+        conflicts: None,
+        default,
+        options,
+        skipped: false,
+        note,
+        agent: None,
+        agent_changes: None,
+        body_changed: None,
+        skill: skill_entry(detail, source),
+    }
+}
+
+fn local_collision(sha: Option<String>) -> Collision {
+    Collision {
+        owner: SourceKind::Local,
+        kit: None,
+        worker: None,
+        version: None,
+        sha256: sha,
+        modified: None,
+        project: None,
+    }
+}
+
+/// A Claude Code file the plan must leave alone (a link below the Claude
+/// Code folder, a folder in its place, a file it cannot read): `keep` is
+/// the only choice.
+fn blocked_claude_file(
+    kit: &str,
+    detail: &KitDetail,
+    path: &str,
+    source: &str,
+    change: Change,
+    theirs: Option<&str>,
+    reason: &str,
+) -> PlanFile {
+    claude_file(
+        kit,
+        detail,
+        path,
+        source,
+        change,
+        LocalState::Occupied,
+        theirs,
+        None,
+        Some(local_collision(None)),
+        Some(Decision::Keep),
+        vec![Decision::Keep],
+        Some(format!("left as it is: {reason}")),
+    )
+}
+
+fn blocked_issue(view: &LocalView<'_>, name: &str, reason: &str) -> Issue {
+    claude_issue(
+        "claude_skill_blocked",
+        name,
+        format!(
+            "{} cannot be installed for Claude Code: {reason}. It is left as it is; fix it, \
+             then remove and install the kit again.",
+            claude_folder_display(view, name)
+        ),
+    )
+}
+
+/// Is the folder empty but for an ownership marker this kit may take?
+fn folder_is_free(folder: &Path) -> bool {
+    match std::fs::read_dir(folder) {
+        Ok(entries) => entries.flatten().all(|e| {
+            let name = e.file_name();
+            name == claude::MARKER_FILE || name == format!("{}.lock", claude::MARKER_FILE).as_str()
+        }),
+        Err(_) => false,
+    }
+}
+
+/// Plan entries for a Claude Code skill folder the kit adds (an install, or
+/// a folder new in an update), classified once for the whole folder:
+///
+/// * free (no folder, or an empty one) — every file is added;
+/// * adopted — its marker names this kit and every file of ours already
+///   there is byte-identical (`SKILL.md` included): no decision;
+/// * shared — another project installed it through this kit: files that
+///   project wrote and nobody edited are replaced by default (a newer
+///   version), kept by default (an older one); an edited file, or an owner
+///   whose `kits.lock` cannot be read, makes it a decision;
+/// * someone else's — no marker, another kit's, an unreadable one, or one
+///   left by an earlier install whose files differ: a decision;
+/// * blocked — a link below the Claude Code folder, a folder in a file's
+///   place, a file that cannot be read: kept, never written.
+fn claude_group_files(
+    view: &LocalView<'_>,
+    kit: &str,
+    detail: &KitDetail,
+    name: &str,
+    entries: &[ClaudeEntry],
+    contents: &mut PlanContents,
+) -> (Vec<PlanFile>, Option<Issue>) {
+    let Some(root) = view.env.claude_skills_folder.as_deref() else {
+        return (Vec::new(), None);
+    };
+    let folder_disp = claude_folder_display(view, name);
+    let mut locals = Vec::with_capacity(entries.len());
+    for (path, ..) in entries {
+        match claude_local(view, path) {
+            Ok(local) => locals.push(local),
+            Err(reason) => {
+                let files = entries
+                    .iter()
+                    .map(|(p, source, sha, _)| {
+                        blocked_claude_file(
+                            kit,
+                            detail,
+                            p,
+                            source,
+                            Change::Added,
+                            Some(sha),
+                            &reason,
+                        )
+                    })
+                    .collect();
+                return (files, Some(blocked_issue(view, name, &reason)));
+            }
+        }
+    }
+    let folder = root.join(name);
+    let added = |(path, source, sha, _): &ClaudeEntry| {
+        claude_file(
+            kit,
+            detail,
+            path,
+            source,
+            Change::Added,
+            LocalState::Absent,
+            Some(sha),
+            None,
+            None,
+            Some(Decision::Overwrite),
+            vec![Decision::Overwrite],
+            None,
+        )
+    };
+    let owner = claude::folder_owner(root, name, kit, &view.env.lock_path);
+    let ours_or_none = matches!(owner, FolderOwner::Unknown | FolderOwner::ThisKit { .. });
+    if !folder.exists() || (ours_or_none && folder_is_free(&folder)) {
+        return (entries.iter().map(added).collect(), None);
+    }
+
+    let identical = |i: usize| locals[i].as_deref() == Some(entries[i].2.as_str());
+    let skill_md = entries.iter().position(|(p, ..)| {
+        claude::split_path(p).is_some_and(|(_, rest)| rest == claude::SKILL_FILE)
+    });
+    let all_ours_or_absent = (0..entries.len()).all(|i| locals[i].is_none() || identical(i));
+    let intact_file = |i: usize| {
+        let (path, source, sha, _) = &entries[i];
+        claude_file(
+            kit,
+            detail,
+            path,
+            source,
+            Change::Added,
+            LocalState::Intact,
+            Some(sha),
+            locals[i].clone(),
+            None,
+            Some(Decision::Overwrite),
+            vec![Decision::Overwrite],
+            Some("already identical on disk".into()),
+        )
+    };
+    let keep_ours_text = |contents: &mut PlanContents, i: usize| {
+        if locals[i].is_some()
+            && let Some(text) = claude_text(view, &entries[i].0)
+        {
+            contents.ours.insert(entries[i].0.clone(), text);
+        }
+    };
+
+    // Adopted: this kit's marker, and our files already there.
+    if matches!(owner, FolderOwner::ThisKit { .. })
+        && skill_md.is_some_and(identical)
+        && all_ours_or_absent
+    {
+        let files = (0..entries.len())
+            .map(|i| {
+                if identical(i) {
+                    intact_file(i)
+                } else {
+                    added(&entries[i])
+                }
+            })
+            .collect();
+        return (files, None);
+    }
+
+    // Shared with another project through this kit.
+    if let FolderOwner::ThisKit { others } = &owner
+        && !others.is_empty()
+    {
+        let ours_v = semver::Version::parse(&detail.version).ok();
+        let newest = others
+            .iter()
+            .filter(|o| !o.unknown())
+            .max_by_key(|o| {
+                o.version
+                    .as_deref()
+                    .and_then(|v| semver::Version::parse(v).ok())
+            })
+            .or_else(|| others.first())
+            .expect("others is not empty");
+        let unknown = others.iter().find(|o| o.unknown());
+        let downgrade = others.iter().any(|o| {
+            match (
+                &ours_v,
+                o.version
+                    .as_deref()
+                    .and_then(|v| semver::Version::parse(v).ok()),
+            ) {
+                (Some(ours), Some(theirs)) => *ours < theirs,
+                _ => false,
+            }
+        });
+        // A file someone edited after that project installed it.
+        let edited: Vec<usize> = (0..entries.len())
+            .filter(|&i| {
+                let Some(local) = &locals[i] else {
+                    return false;
+                };
+                !identical(i)
+                    && !others
+                        .iter()
+                        .any(|o| o.files.get(&entries[i].0) == Some(local))
+            })
+            .collect();
+        let (default, issue) = if let Some(o) = unknown {
+            (
+                None,
+                Some(claude_issue(
+                    "claude_skill_shared",
+                    name,
+                    format!(
+                        "{folder_disp} was installed by another project ({}) whose kits.lock cannot \
+                         be read, so its files may hold edits. Choose overwrite (replace it with \
+                         this version; the current files are saved under .iii/directory/ in this \
+                         project) or keep.",
+                        o.display()
+                    ),
+                )),
+            )
+        } else if !edited.is_empty() {
+            (
+                None,
+                Some(claude_issue(
+                    "claude_skill_edited",
+                    name,
+                    format!(
+                        "{folder_disp} holds changes nobody's kits.lock records (edited by hand?). \
+                         Choose overwrite (replace them; the current files are saved under \
+                         .iii/directory/ in this project) or keep."
+                    ),
+                )),
+            )
+        } else if downgrade {
+            (
+                Some(Decision::Keep),
+                Some(claude_issue(
+                    "claude_skill_downgrade",
+                    name,
+                    format!(
+                        "{folder_disp} holds {kit} {} from another project ({}); this plan's {} is \
+                         older, so the folder is kept unless you choose overwrite.",
+                        newest.version.as_deref().unwrap_or("?"),
+                        newest.display(),
+                        detail.version
+                    ),
+                )),
+            )
+        } else {
+            (Some(Decision::Overwrite), None)
+        };
+        let mut files = Vec::with_capacity(entries.len());
+        for i in 0..entries.len() {
+            if identical(i) {
+                files.push(intact_file(i));
+                continue;
+            }
+            keep_ours_text(contents, i);
+            let (path, source, sha, _) = &entries[i];
+            files.push(claude_file(
+                kit,
+                detail,
+                path,
+                source,
+                Change::Added,
+                if locals[i].is_some() {
+                    LocalState::Occupied
+                } else {
+                    LocalState::Absent
+                },
+                Some(sha),
+                locals[i].clone(),
+                Some(Collision {
+                    owner: SourceKind::Kit,
+                    kit: Some(kit.to_string()),
+                    worker: None,
+                    version: newest.version.clone(),
+                    sha256: locals[i].clone(),
+                    modified: Some(edited.contains(&i) || unknown.is_some()),
+                    project: Some(newest.project.display().to_string()),
+                }),
+                default,
+                vec![Decision::Overwrite, Decision::Keep],
+                Some(format!(
+                    "installed by another project ({}, {})",
+                    newest.display(),
+                    newest.version.as_deref().unwrap_or("unknown version")
+                )),
+            ));
+        }
+        return (files, issue);
+    }
+
+    // Someone else's folder: a decision for the whole folder.
+    let (collision, note, message) = match &owner {
+        FolderOwner::OtherKit(other) => (
+            Collision {
+                owner: SourceKind::Kit,
+                kit: Some(other.clone()),
+                ..local_collision(None)
+            },
+            format!("belongs to kit {other}"),
+            format!("{folder_disp} was installed by kit {other}."),
+        ),
+        FolderOwner::ThisKit { .. } => (
+            Collision {
+                owner: SourceKind::Kit,
+                kit: Some(kit.to_string()),
+                ..local_collision(None)
+            },
+            format!("left by an earlier install of {kit}"),
+            format!(
+                "{folder_disp} was left by an earlier install of {kit} that no project records \
+                 any more, and it differs from this version (it may hold edits)."
+            ),
+        ),
+        FolderOwner::Unreadable(reason) => (
+            local_collision(None),
+            "its ownership marker cannot be read".to_string(),
+            format!(
+                "{folder_disp} already exists and its ownership marker cannot be read ({reason})."
+            ),
+        ),
+        FolderOwner::Unknown => (
+            local_collision(None),
+            format!(
+                "a Claude Code skill named {name} already exists in {}",
+                view.claude.display_or_default()
+            ),
+            format!("{folder_disp} already exists and was not installed by {kit}."),
+        ),
+    };
+    let mut files = Vec::with_capacity(entries.len());
+    for i in 0..entries.len() {
+        keep_ours_text(contents, i);
+        let (path, source, sha, _) = &entries[i];
+        files.push(claude_file(
+            kit,
+            detail,
+            path,
+            source,
+            Change::Added,
+            if locals[i].is_some() {
+                LocalState::Occupied
+            } else {
+                LocalState::Absent
+            },
+            Some(sha),
+            locals[i].clone(),
+            Some(Collision {
+                sha256: locals[i].clone(),
+                ..collision.clone()
+            }),
+            None,
+            vec![Decision::Overwrite, Decision::Keep],
+            Some(note.clone()),
+        ));
+    }
+    let issue = claude_issue(
+        "claude_skill_exists",
+        name,
+        format!(
+            "{message} Choose overwrite (replace the folder's files with the kit's skill; the \
+             current files are saved under .iii/directory/ in this project) or keep (leave it; \
+             the kit's version is not installed)."
+        ),
+    );
+    (files, Some(issue))
+}
+
+/// Why a Claude Code file this project lets go of must stay on disk:
+/// another project still records it, or the folder's owners cannot be
+/// known. `None` when this project is the only owner.
+fn claude_still_used(
+    view: &LocalView<'_>,
+    kit: &str,
+    path: &str,
+    owners: &mut BTreeMap<String, FolderOwner>,
+) -> Option<String> {
+    let root = view.env.claude_skills_folder.as_deref()?;
+    let name = claude::skill_of(path)?;
+    let owner = owners
+        .entry(name.to_string())
+        .or_insert_with(|| claude::folder_owner(root, name, kit, &view.env.lock_path));
+    match owner {
+        FolderOwner::Unreadable(reason) => Some(format!(
+            "its ownership marker cannot be read ({reason}), so another project may use it"
+        )),
+        FolderOwner::ThisKit { others } => others
+            .iter()
+            .find(|o| o.unknown() || o.files.contains_key(path))
+            .map(|o| match &o.version {
+                Some(v) => format!("also installed by {} ({v})", o.display()),
+                None => format!(
+                    "also installed by {} (its kits.lock cannot be read)",
+                    o.display()
+                ),
+            }),
+        _ => None,
+    }
+}
+
+fn shared_remove_issue(view: &LocalView<'_>, name: &str, why: &str) -> Issue {
+    claude_issue(
+        "claude_skill_shared_remove",
+        name,
+        format!(
+            "{} is kept: {why}. Choosing remove deletes it for that project too.",
+            claude_folder_display(view, name)
+        ),
+    )
 }
 
 /// Workers the kit declares, against what Compose has.
@@ -867,6 +1474,19 @@ fn capabilities(old: Option<&KitDetail>, new: &KitDetail, workers: &[PlanWorker]
 }
 
 fn finish(mut plan: Plan) -> Plan {
+    for f in &mut plan.files {
+        if claude::is_claude_path(&f.path) {
+            f.target = Some(FileTarget::ClaudeCode);
+            f.claude_skill = claude::skill_of(&f.path).map(str::to_string);
+        }
+    }
+    let kept = |f: &&PlanFile| f.change != Change::Removed;
+    let claude_names: BTreeSet<&str> = plan
+        .files
+        .iter()
+        .filter(kept)
+        .filter_map(|f| f.claude_skill.as_deref())
+        .collect();
     let mut counts = PlanCounts {
         agents: plan
             .files
@@ -876,7 +1496,16 @@ fn finish(mut plan: Plan) -> Plan {
         skills: plan
             .files
             .iter()
-            .filter(|f| f.kind == FileKind::Skill && f.change != Change::Removed)
+            .filter(|f| {
+                f.kind == FileKind::Skill && f.target.is_none() && f.change != Change::Removed
+            })
+            .count(),
+        claude_skills: claude_names.len(),
+        claude_files: plan
+            .files
+            .iter()
+            .filter(kept)
+            .filter(|f| f.target.is_some())
             .count(),
         workers: plan.workers.iter().filter(|w| w.range.is_some()).count(),
         functions: plan.functions.len(),
@@ -903,6 +1532,8 @@ fn finish(mut plan: Plan) -> Plan {
         // Update counts describe the target version, not only what moves.
         counts.agents = plan.counts.agents;
         counts.skills = plan.counts.skills;
+        counts.claude_skills = plan.counts.claude_skills;
+        counts.claude_files = plan.counts.claude_files;
     }
     plan.counts = counts;
     plan.review = REVIEW_HINT.replace("<plan_id>", &plan.plan_id);
@@ -925,14 +1556,27 @@ pub async fn build_install_plan(
         .unwrap_or_default();
     let mut contents = PlanContents::default();
     let mut plan_files = Vec::new();
-    let mut warnings = Vec::new();
-    for (path, (source, sha, content)) in index_files(&kit, &files) {
-        contents.blobs.insert(sha.clone(), content);
+    let (index, mut warnings) = index_files(&kit, &files, &view.claude);
+    let mut groups: BTreeMap<String, Vec<ClaudeEntry>> = BTreeMap::new();
+    for (path, (source, sha, content)) in index {
+        contents.blobs.insert(sha.clone(), content.clone());
+        if let Some(name) = claude::skill_of(&path) {
+            groups
+                .entry(name.to_string())
+                .or_default()
+                .push((path, source, sha, content));
+            continue;
+        }
         let file = added_file(view, &kit, detail, &path, &source, &sha, &mut contents);
         if let Some(c) = &file.collision {
             warnings.push(collision_issue(&path, c));
         }
         plan_files.push(file);
+    }
+    for (name, entries) in &groups {
+        let (files, issue) = claude_group_files(view, &kit, detail, name, entries, &mut contents);
+        plan_files.extend(files);
+        warnings.extend(issue);
     }
     sort_files(&mut plan_files);
     let workers = plan_workers(view, &kit, detail, None);
@@ -968,6 +1612,7 @@ pub async fn build_install_plan(
         warnings,
         blocking,
         counts: PlanCounts::default(),
+        claude_code: view.claude.clone(),
         created_at: now_rfc3339(now),
         expires_at: now_rfc3339(now + chrono::Duration::hours(PLAN_TTL_HOURS)),
         review: String::new(),
@@ -991,22 +1636,117 @@ pub async fn build_update_plan(
         .await
         .unwrap_or_default();
     let old_detail = registry.detail(&kit, &locked.version).await.ok().flatten();
-    let new_files = index_files(&kit, &files);
+    let (new_files, mut warnings) = index_files(&kit, &files, &view.claude);
     let mut contents = PlanContents::default();
     let mut plan_files = Vec::new();
-    let mut warnings = Vec::new();
     let mut unchanged = 0usize;
+    // A same-version plan is a repair: it also restores deleted Claude Code files.
+    let repair = locked.version == detail.version;
+
+    // Claude Code folders this project installed: name → every file kept
+    // (the user kept their own folder at install).
+    let mut installed_groups: BTreeMap<String, bool> = BTreeMap::new();
+    for (path, f) in &locked.files {
+        if let Some(name) = claude::skill_of(path) {
+            let all_kept = installed_groups.entry(name.to_string()).or_insert(true);
+            *all_kept &= f.skipped;
+        }
+    }
+    let mut new_groups: BTreeMap<String, Vec<ClaudeEntry>> = BTreeMap::new();
+    let mut blocked: BTreeMap<String, String> = BTreeMap::new();
+    let mut shared: BTreeMap<String, String> = BTreeMap::new();
+    let mut owners: BTreeMap<String, FolderOwner> = BTreeMap::new();
 
     let paths: BTreeSet<String> = new_files
         .keys()
         .cloned()
-        .chain(locked.files.keys().cloned())
+        // With the target off, this project's Claude Code entries are left
+        // as they are (the apply carries them over).
+        .chain(
+            locked
+                .files
+                .keys()
+                .filter(|p| view.claude.enabled || !claude::is_claude_path(p))
+                .cloned(),
+        )
         .collect();
     for path in paths {
         let new = new_files.get(&path);
         let old = locked.files.get(&path);
-        let abs = view.env.abs(&path);
-        let local = abs.as_deref().and_then(local_sha);
+        let claude_name = claude::skill_of(&path).map(str::to_string);
+        // A Claude Code folder new in this version is classified as a whole.
+        if let (None, Some((source, sha, content)), Some(name)) = (old, new, &claude_name)
+            && !installed_groups.contains_key(name)
+        {
+            contents.blobs.insert(sha.clone(), content.clone());
+            new_groups.entry(name.clone()).or_default().push((
+                path.clone(),
+                source.clone(),
+                sha.clone(),
+                content.clone(),
+            ));
+            continue;
+        }
+        let local = match &claude_name {
+            None => view.env.abs(&path).as_deref().and_then(local_sha),
+            Some(name) => match claude_local(view, &path) {
+                Ok(local) => local,
+                Err(reason) => {
+                    if let (Some(old), Some((_, sha, _))) = (old, new)
+                        && &old.sha256 == sha
+                    {
+                        unchanged += 1;
+                        continue;
+                    }
+                    if old.is_some_and(|o| o.skipped) && new.is_none() {
+                        continue;
+                    }
+                    let source = new
+                        .map(|(source, ..)| source.clone())
+                        .or_else(|| source_for_install_path(&kit, &path))
+                        .unwrap_or_else(|| path.clone());
+                    let change = match (old, new) {
+                        (None, _) => Change::Added,
+                        (Some(_), Some(_)) => Change::Modified,
+                        (Some(_), None) => Change::Removed,
+                    };
+                    let theirs = new.map(|(_, sha, _)| sha.as_str());
+                    plan_files.push(blocked_claude_file(
+                        &kit, detail, &path, &source, change, theirs, &reason,
+                    ));
+                    blocked.entry(name.clone()).or_insert(reason);
+                    continue;
+                }
+            },
+        };
+        // A file new in a folder whose files the user kept at install.
+        if let (None, Some((source, sha, content)), Some(name)) = (old, new, &claude_name)
+            && installed_groups.get(name) == Some(&true)
+        {
+            contents.blobs.insert(sha.clone(), content.clone());
+            plan_files.push(claude_file(
+                &kit,
+                detail,
+                &path,
+                source,
+                Change::Added,
+                if local.is_some() {
+                    LocalState::Occupied
+                } else {
+                    LocalState::Absent
+                },
+                Some(sha),
+                local.clone(),
+                Some(local_collision(local.clone())),
+                Some(Decision::Keep),
+                vec![Decision::Keep, Decision::Overwrite],
+                Some(format!(
+                    "you kept your own {} at install",
+                    claude_folder_display(view, name)
+                )),
+            ));
+            continue;
+        }
         match (old, new) {
             (None, Some((source, sha, content))) => {
                 contents.blobs.insert(sha.clone(), content.clone());
@@ -1018,6 +1758,27 @@ pub async fn build_update_plan(
             }
             (Some(old), Some((source, sha, content))) => {
                 if &old.sha256 == sha {
+                    if repair && claude_name.is_some() && !old.skipped && local.is_none() {
+                        contents.blobs.insert(sha.clone(), content.clone());
+                        plan_files.push(claude_file(
+                            &kit,
+                            detail,
+                            &path,
+                            source,
+                            Change::Added,
+                            LocalState::Missing,
+                            Some(sha),
+                            None,
+                            None,
+                            Some(Decision::Kit),
+                            vec![Decision::Kit, Decision::Mine],
+                            Some(
+                                "deleted from the Claude Code skills folder; reinstalling restores it"
+                                    .into(),
+                            ),
+                        ));
+                        continue;
+                    }
                     unchanged += 1;
                     continue;
                 }
@@ -1030,6 +1791,8 @@ pub async fn build_update_plan(
                     path: path.clone(),
                     source: source.clone(),
                     kind: kind_of(&path),
+                    target: None,
+                    claude_skill: None,
                     id: id_of(&kit, &path, source),
                     change: Change::Modified,
                     local: LocalState::Intact,
@@ -1077,6 +1840,11 @@ pub async fn build_update_plan(
                     }
                 }
                 match file_state_of(old, local.as_deref()) {
+                    // Already the kit's new version (another project wrote
+                    // it, or the user did): nothing to merge.
+                    FileState::Edited if local.as_deref() == Some(sha.as_str()) => {
+                        file.note = Some("already identical on disk".into());
+                    }
                     FileState::Missing => {
                         file.local = LocalState::Missing;
                         file.options = vec![Decision::Kit, Decision::Mine];
@@ -1166,10 +1934,22 @@ pub async fn build_update_plan(
                 if edited && let Some(text) = view.read(&path) {
                     contents.ours.insert(path.clone(), text);
                 }
+                let in_use = match &claude_name {
+                    Some(name) if !edited => {
+                        let why = claude_still_used(view, &kit, &path, &mut owners);
+                        if let Some(why) = &why {
+                            shared.entry(name.clone()).or_insert_with(|| why.clone());
+                        }
+                        why
+                    }
+                    _ => None,
+                };
                 plan_files.push(PlanFile {
                     path: path.clone(),
                     source: source.clone(),
                     kind: kind_of(&path),
+                    target: None,
+                    claude_skill: None,
                     id: id_of(&kit, &path, &source),
                     change: Change::Removed,
                     local: if edited {
@@ -1183,7 +1963,7 @@ pub async fn build_update_plan(
                     collision: None,
                     merge: None,
                     conflicts: None,
-                    default: Some(if edited {
+                    default: Some(if edited || in_use.is_some() {
                         Decision::Keep
                     } else {
                         Decision::Remove
@@ -1192,6 +1972,8 @@ pub async fn build_update_plan(
                     skipped: false,
                     note: Some(if edited {
                         "removed from the kit; you edited it, so it stays as a local file unless you remove it".into()
+                    } else if let Some(why) = &in_use {
+                        format!("removed from the kit; kept because it is {why}")
                     } else {
                         "removed from the kit".into()
                     }),
@@ -1203,6 +1985,17 @@ pub async fn build_update_plan(
             }
             (None, None) => {}
         }
+    }
+    for (name, entries) in &new_groups {
+        let (files, issue) = claude_group_files(view, &kit, detail, name, entries, &mut contents);
+        plan_files.extend(files);
+        warnings.extend(issue);
+    }
+    for (name, reason) in &blocked {
+        warnings.push(blocked_issue(view, name, reason));
+    }
+    for (name, why) in &shared {
+        warnings.push(shared_remove_issue(view, name, why));
     }
     sort_files(&mut plan_files);
 
@@ -1262,8 +2055,18 @@ pub async fn build_update_plan(
                 .keys()
                 .filter(|p| p.starts_with("skills/"))
                 .count(),
+            claude_skills: new_files
+                .keys()
+                .filter_map(|p| claude::skill_of(p))
+                .collect::<BTreeSet<_>>()
+                .len(),
+            claude_files: new_files
+                .keys()
+                .filter(|p| claude::is_claude_path(p))
+                .count(),
             ..Default::default()
         },
+        claude_code: view.claude.clone(),
         created_at: now_rfc3339(now),
         expires_at: now_rfc3339(now + chrono::Duration::hours(PLAN_TTL_HOURS)),
         review: String::new(),
@@ -1282,20 +2085,58 @@ pub fn build_remove_plan(
     let mut contents = PlanContents::default();
     let mut files = Vec::new();
     let mut warnings = Vec::new();
+    let mut blocked: BTreeMap<String, String> = BTreeMap::new();
+    let mut shared: BTreeMap<String, String> = BTreeMap::new();
+    let mut owners: BTreeMap<String, FolderOwner> = BTreeMap::new();
     for (path, entry) in &locked.files {
         if entry.skipped {
             continue;
         }
-        let local = view.env.abs(path).as_deref().and_then(local_sha);
+        let claude_name = claude::skill_of(path).map(str::to_string);
+        let source = source_for_install_path(kit, path).unwrap_or_else(|| path.clone());
+        let local = match &claude_name {
+            None => view.env.abs(path).as_deref().and_then(local_sha),
+            // With the target off the folder is unknown: the lock forgets
+            // these entries and no file is touched.
+            Some(_) if !view.claude.enabled => continue,
+            Some(name) => match claude_local(view, path) {
+                Ok(local) => local,
+                Err(reason) => {
+                    let detail = KitDetail::default();
+                    let mut file = blocked_claude_file(
+                        kit,
+                        &detail,
+                        path,
+                        &source,
+                        Change::Removed,
+                        None,
+                        &reason,
+                    );
+                    file.base = Some(entry.sha256.clone());
+                    files.push(file);
+                    blocked.entry(name.clone()).or_insert(reason);
+                    continue;
+                }
+            },
+        };
         let state = file_state_of(entry, local.as_deref());
         if state == FileState::Missing {
             continue;
         }
         let edited = state == FileState::Edited;
-        let source = source_for_install_path(kit, path).unwrap_or_else(|| path.clone());
         if let Some(text) = view.read(path) {
             contents.ours.insert(path.clone(), text);
         }
+        let in_use = match &claude_name {
+            Some(name) if !edited => {
+                let why = claude_still_used(view, kit, path, &mut owners);
+                if let Some(why) = &why {
+                    shared.entry(name.clone()).or_insert_with(|| why.clone());
+                }
+                why
+            }
+            _ => None,
+        };
         if edited {
             warnings.push(Issue {
                 code: "edited_file_kept".into(),
@@ -1309,6 +2150,8 @@ pub fn build_remove_plan(
             path: path.clone(),
             source: source.clone(),
             kind: kind_of(path),
+            target: None,
+            claude_skill: None,
             id: id_of(kit, path, &source),
             change: Change::Removed,
             local: if edited {
@@ -1322,19 +2165,29 @@ pub fn build_remove_plan(
             collision: None,
             merge: None,
             conflicts: None,
-            default: Some(if edited {
+            default: Some(if edited || in_use.is_some() {
                 Decision::Keep
             } else {
                 Decision::Remove
             }),
             options: vec![Decision::Remove, Decision::Keep],
             skipped: false,
-            note: edited.then(|| "edited by you".to_string()),
+            note: if edited {
+                Some("edited by you".to_string())
+            } else {
+                in_use.map(|why| format!("kept: {why}"))
+            },
             agent: None,
             agent_changes: None,
             body_changed: None,
             skill: None,
         });
+    }
+    for (name, reason) in &blocked {
+        warnings.push(blocked_issue(view, name, reason));
+    }
+    for (name, why) in &shared {
+        warnings.push(shared_remove_issue(view, name, why));
     }
     sort_files(&mut files);
     let others = |name: &str| -> Vec<String> {
@@ -1395,6 +2248,7 @@ pub fn build_remove_plan(
         warnings,
         blocking: Vec::new(),
         counts: PlanCounts::default(),
+        claude_code: view.claude.clone(),
         created_at: now_rfc3339(now),
         expires_at: now_rfc3339(now + chrono::Duration::hours(PLAN_TTL_HOURS)),
         review: String::new(),
@@ -1410,10 +2264,16 @@ fn file_state_of(entry: &super::lock::LockedFile, local: Option<&str>) -> FileSt
     super::lock::file_state(&unskipped, local)
 }
 
-/// Review order: profiles before skills, then by path.
+/// Review order: profiles, skills, then Claude Code skills, each by path.
 fn sort_files(files: &mut [PlanFile]) {
     files.sort_by(|a, b| {
-        let rank = |f: &PlanFile| (f.kind == FileKind::Skill) as u8;
+        let rank = |f: &PlanFile| {
+            if claude::is_claude_path(&f.path) {
+                2u8
+            } else {
+                (f.kind == FileKind::Skill) as u8
+            }
+        };
         rank(a).cmp(&rank(b)).then_with(|| a.path.cmp(&b.path))
     });
 }

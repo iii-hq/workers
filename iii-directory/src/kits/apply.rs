@@ -25,6 +25,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::claude;
 use super::compose::{ComposeControl, OperationOutcome, wait_operation};
 use super::lock::{KitsLock, LockedFile, LockedKit, local_sha, sha256_hex};
 use super::merge::has_conflict_markers;
@@ -73,9 +74,23 @@ pub struct ApplyReport {
     pub workers_removed: Vec<String>,
     /// Agent profile ids this kit now provides.
     pub agents: Vec<String>,
+    /// iii skill files changed (Claude Code copies: `claude_skills_changed`).
     pub skills_changed: bool,
     pub agents_changed: bool,
     pub lock_path: String,
+    /// Claude Code skill folders written, updated or removed.
+    #[serde(default)]
+    pub claude_skills: Vec<String>,
+    #[serde(default)]
+    pub claude_skills_changed: bool,
+    /// The absolute Claude Code skills folder; `null` when the target is off.
+    #[serde(default)]
+    pub claude_skills_folder: Option<String>,
+    /// Claude Code files the apply replaced while they held other content
+    /// (someone else's skill, local edits): install path → the copy kept
+    /// under `<project>/.iii/directory/claude-replaced/<plan_id>/`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub backups: BTreeMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -191,8 +206,28 @@ pub fn revalidate(
         .as_ref()
         .map(|p| p.written.clone())
         .unwrap_or_default();
+    let touches_claude = plan.files.iter().any(|f| claude::is_claude_path(&f.path));
+    let claude_root = env.claude_skills_folder.as_deref();
+    if touches_claude && claude_root.map(|p| p.display().to_string()) != plan.claude_code.folder {
+        return Err(ApplyError::Stale(
+            "the Claude Code skills folder changed after the plan was made".into(),
+        ));
+    }
     for file in &plan.files {
-        let current = env.abs(&file.path).as_deref().and_then(local_sha);
+        let current = match (
+            claude::is_claude_path(&file.path),
+            claude_root,
+            env.abs(&file.path),
+        ) {
+            (true, Some(root), Some(abs)) => match claude::read_sha(root, &abs) {
+                Ok(sha) => sha,
+                // Still blocked (a link, a folder in its place, unreadable):
+                // the plan only keeps it, so nothing changed for this file.
+                Err(_) if file.options == [Decision::Keep] => continue,
+                Err(e) => return Err(ApplyError::Stale(e)),
+            },
+            (_, _, abs) => abs.as_deref().and_then(local_sha),
+        };
         if current == file.ours {
             continue;
         }
@@ -230,6 +265,8 @@ fn resolve_decisions(
 ) -> Result<BTreeMap<String, FileAction>, String> {
     let plan = &record.plan;
     let mut problems = Vec::new();
+    let decisions = expand_folder_keys(plan, decisions, &mut problems);
+    let decisions = &decisions;
     for path in decisions.keys() {
         if !plan.files.iter().any(|f| &f.path == path) {
             problems.push(format!("{path} is not part of plan {}", plan.plan_id));
@@ -315,6 +352,31 @@ fn resolve_decisions(
         }
         out.insert(file.path.clone(), action);
     }
+    // One decision per Claude Code skill folder: never half the kit's
+    // files in someone else's folder.
+    let mut folders: BTreeMap<&str, BTreeSet<&'static str>> = BTreeMap::new();
+    for file in &plan.files {
+        let (Some(name), Some(action)) = (file.claude_skill.as_deref(), out.get(&file.path)) else {
+            continue;
+        };
+        if file.options.contains(&Decision::Overwrite) && file.options.contains(&Decision::Keep) {
+            folders
+                .entry(name)
+                .or_default()
+                .insert(decision_word(action.decision));
+        }
+    }
+    for (name, words) in folders {
+        if words.len() > 1 {
+            problems.push(format!(
+                "every file of the Claude Code skill folder {}{name}/ takes the same decision (got {}); \
+                 decide the folder with the key \"{}{name}/\"",
+                claude::PATH_PREFIX,
+                words.into_iter().collect::<Vec<_>>().join(" and "),
+                claude::PATH_PREFIX,
+            ));
+        }
+    }
     if problems.is_empty() {
         Ok(out)
     } else {
@@ -324,6 +386,51 @@ fn resolve_decisions(
             plan.plan_id
         ))
     }
+}
+
+/// `claude-skills/<name>/` (trailing slash) decides every file of that
+/// Claude Code skill folder; a per-file key for one of them must agree.
+fn expand_folder_keys(
+    plan: &Plan,
+    decisions: &BTreeMap<String, DecisionInput>,
+    problems: &mut Vec<String>,
+) -> BTreeMap<String, DecisionInput> {
+    let mut out: BTreeMap<String, DecisionInput> = decisions
+        .iter()
+        .filter(|(k, _)| !is_folder_key(k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (key, input) in decisions.iter().filter(|(k, _)| is_folder_key(k)) {
+        let name = &key[claude::PATH_PREFIX.len()..key.len() - 1];
+        let files: Vec<&PlanFile> = plan
+            .files
+            .iter()
+            .filter(|f| f.claude_skill.as_deref() == Some(name))
+            .collect();
+        if files.is_empty() {
+            problems.push(format!("{key} is not part of plan {}", plan.plan_id));
+            continue;
+        }
+        for f in files {
+            match out.get(&f.path) {
+                Some(existing) if existing.parts().0 != input.parts().0 => problems.push(format!(
+                    "{} has its own decision, which differs from {key}'s",
+                    f.path
+                )),
+                Some(_) => {}
+                None => {
+                    out.insert(f.path.clone(), input.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_folder_key(key: &str) -> bool {
+    key.starts_with(claude::PATH_PREFIX)
+        && key.ends_with('/')
+        && key.len() > claude::PATH_PREFIX.len() + 1
 }
 
 fn decision_word(d: Decision) -> &'static str {
@@ -408,11 +515,12 @@ pub async fn apply_plan(
     let mut downloaded: BTreeMap<String, String> = BTreeMap::new();
     if let Some(to) = &plan.to {
         let files = registry.download(&plan.kit, to, env.ci).await?;
+        let (index, _) = super::plan::index_files(&plan.kit, &files, &plan.claude_code);
+        for (path, (_, sha, _)) in index {
+            downloaded.insert(path, sha);
+        }
         for file in files.files {
             let sha = sha256_hex(file.content.as_bytes());
-            if let Some(path) = super::paths::install_path_for_source(&plan.kit, &file.path) {
-                downloaded.insert(path, sha.clone());
-            }
             bodies.insert(sha, file.content);
         }
         for file in &plan.files {
@@ -459,8 +567,20 @@ pub async fn apply_plan(
         from: plan.from.clone(),
         to: plan.to.clone(),
         lock_path: env.lock_path.display().to_string(),
+        claude_skills_folder: plan
+            .claude_code
+            .enabled
+            .then(|| plan.claude_code.folder.clone())
+            .flatten(),
         ..Default::default()
     };
+    let backup_root = env
+        .plans_dir
+        .parent()
+        .unwrap_or(&env.plans_dir)
+        .join("claude-replaced")
+        .join(&plan.plan_id);
+    let mut claude_changed: BTreeSet<String> = BTreeSet::new();
 
     // Step 3: workers.
     let to_add: Vec<Value> = plan
@@ -535,8 +655,21 @@ pub async fn apply_plan(
         let abs = env
             .abs(&file.path)
             .ok_or_else(|| ApplyError::Failed(format!("invalid install path {}", file.path)))?;
+        let claude_root = claude::is_claude_path(&file.path)
+            .then_some(env.claude_skills_folder.as_deref())
+            .flatten();
         if let Some(text) = &action.write {
-            if let Err(e) = crate::sources::write_file_atomic(&abs, text.as_bytes()) {
+            let written = match claude_root {
+                Some(root) => back_up_replaced(root, &abs, file, &plan.kit, text, &backup_root)
+                    .and_then(|backup| {
+                        if let Some(copy) = backup {
+                            report.backups.insert(file.path.clone(), copy);
+                        }
+                        claude::write_file(root, &abs, text.as_bytes())
+                    }),
+                None => crate::sources::write_file_atomic(&abs, text.as_bytes()),
+            };
+            if let Err(e) = written {
                 set_step(&mut progress, "files", StepState::Failed, Some(e.clone()));
                 progress.error = Some(e.clone());
                 save_progress(env, &mut record, &progress, on_progress);
@@ -551,7 +684,17 @@ pub async fn apply_plan(
                 report.files_written.push(file.path.clone());
             }
         } else if action.delete {
-            if abs.exists() {
+            if let Some(root) = claude_root {
+                if let Err(e) = claude::remove_file(root, &abs) {
+                    set_step(&mut progress, "files", StepState::Failed, Some(e.clone()));
+                    progress.error = Some(e.clone());
+                    save_progress(env, &mut record, &progress, on_progress);
+                    return Err(ApplyError::Failed(e));
+                }
+                if let Some(parent) = abs.parent() {
+                    claude::prune_empty(parent, root);
+                }
+            } else if abs.exists() {
                 crate::sources::mark_self_write(&abs);
                 if let Err(e) = std::fs::remove_file(&abs) {
                     let e = format!("delete {}: {e}", abs.display());
@@ -568,9 +711,12 @@ pub async fn apply_plan(
             report.files_kept.push(file.path.clone());
         }
         if action.write.is_some() || action.delete {
-            match file.kind {
-                FileKind::Agent => report.agents_changed = true,
-                FileKind::Skill => report.skills_changed = true,
+            match (file.kind, claude::skill_of(&file.path)) {
+                (_, Some(name)) => {
+                    claude_changed.insert(name.to_string());
+                }
+                (FileKind::Agent, None) => report.agents_changed = true,
+                (FileKind::Skill, None) => report.skills_changed = true,
             }
         }
         set_step(
@@ -583,6 +729,8 @@ pub async fn apply_plan(
             save_progress(env, &mut record, &progress, on_progress);
         }
     }
+    report.claude_skills_changed = !claude_changed.is_empty();
+    report.claude_skills = claude_changed.into_iter().collect();
     let changed =
         report.files_written.len() + report.files_merged.len() + report.files_removed.len();
     set_step(
@@ -616,7 +764,9 @@ pub async fn apply_plan(
             // A path this kit took over from another kit is skipped there.
             for file in &plan.files {
                 let Some(c) = &file.collision else { continue };
-                if c.owner != SourceKind::Kit || actions[&file.path].decision != Decision::Overwrite
+                if c.owner != SourceKind::Kit
+                    || c.kit.as_deref() == Some(plan.kit.as_str())
+                    || actions[&file.path].decision != Decision::Overwrite
                 {
                     continue;
                 }
@@ -635,6 +785,17 @@ pub async fn apply_plan(
         return Err(ApplyError::Failed(e));
     }
     set_step(&mut progress, "lock", StepState::Done, None);
+    if plan.claude_code.enabled
+        && let Some(root) = env.claude_skills_folder.as_deref()
+    {
+        update_claude_markers(
+            env,
+            root,
+            &plan,
+            previous.as_ref(),
+            lock.kits.get(&plan.kit),
+        );
+    }
     on_progress(&progress);
     report.steps = progress.steps.clone();
     let _ = store::delete(&env.plans_dir, &plan.plan_id);
@@ -779,6 +940,17 @@ fn next_lock_entry(
         };
         files.insert(path.clone(), entry);
     }
+    // With the Claude Code target off, this project's Claude Code entries
+    // are carried over untouched.
+    if !plan.claude_code.enabled
+        && let Some(previous) = previous
+    {
+        for (path, entry) in &previous.files {
+            if claude::is_claude_path(path) {
+                files.entry(path.clone()).or_insert_with(|| entry.clone());
+            }
+        }
+    }
     let workers = plan
         .workers
         .iter()
@@ -793,6 +965,69 @@ fn next_lock_entry(
         ignored_versions: previous
             .map(|p| p.ignored_versions.clone())
             .unwrap_or_default(),
+    }
+}
+
+/// Before writing kit content over a Claude Code file that holds something
+/// else (someone else's skill, local edits, a file nobody records), copy it
+/// out of the Claude Code folder. Pristine content — the kit's previous
+/// version, or another project's unedited copy of this kit — is not copied.
+fn back_up_replaced(
+    root: &std::path::Path,
+    abs: &std::path::Path,
+    file: &PlanFile,
+    kit: &str,
+    text: &str,
+    backup_root: &std::path::Path,
+) -> Result<Option<String>, String> {
+    let Some(current) = claude::read_text(root, abs)? else {
+        return Ok(None);
+    };
+    let sha = sha256_hex(&current);
+    let pristine_other = file.collision.as_ref().is_some_and(|c| {
+        c.owner == SourceKind::Kit && c.kit.as_deref() == Some(kit) && c.modified == Some(false)
+    });
+    if sha == sha256_hex(text.as_bytes())
+        || file.base.as_deref() == Some(sha.as_str())
+        || pristine_other
+    {
+        return Ok(None);
+    }
+    claude::back_up(backup_root, &file.path, &current).map(|p| Some(p.display().to_string()))
+}
+
+/// Record this project as an owner of every Claude Code skill folder its lock
+/// entry now holds a file of, and drop it from the folders it let go of
+/// (pruning those left empty).
+fn update_claude_markers(
+    env: &KitsEnv,
+    root: &std::path::Path,
+    plan: &Plan,
+    previous: Option<&LockedKit>,
+    current: Option<&LockedKit>,
+) {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for entry in [previous, current].into_iter().flatten() {
+        names.extend(
+            entry
+                .files
+                .keys()
+                .filter_map(|p| claude::skill_of(p).map(str::to_string)),
+        );
+    }
+    names.extend(plan.files.iter().filter_map(|f| f.claude_skill.clone()));
+    for name in names {
+        let prefix = format!("{}{name}/", claude::PATH_PREFIX);
+        let owns = current.is_some_and(|c| {
+            c.files
+                .iter()
+                .any(|(p, f)| p.starts_with(&prefix) && !f.skipped)
+        });
+        let folder = root.join(&name);
+        claude::update_marker(root, &folder, &plan.kit, &env.lock_path, owns);
+        if !owns {
+            claude::prune_empty(&folder, root);
+        }
     }
 }
 

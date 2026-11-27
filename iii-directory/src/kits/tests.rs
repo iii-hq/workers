@@ -11,10 +11,11 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::apply::{ApplyTiming, DecisionInput};
+use super::claude;
 use super::compose::ComposeControl;
 use super::lock::{FileState, KitsLock, sha256_hex};
 use super::origin::SourceKind;
-use super::plan::{Change, Decision, KitsEnv, LocalState, PlanKind, WorkerAction};
+use super::plan::{Change, Decision, FileTarget, KitsEnv, LocalState, PlanKind, WorkerAction};
 use super::registry::{
     AgentEntry, Author, Deprecation, KitDetail, KitFile, KitFiles, KitFunction, KitRegistry,
     KitVersion, KitVersions, KitWorker, SkillEntry, UpdateAnswer, UpdateQuery,
@@ -351,6 +352,7 @@ fn project() -> Project {
         agents_folder: root.join("agents"),
         global_agent_roots: vec![root.join("home-agents")],
         skills_folder: root.join("skills"),
+        claude_skills_folder: Some(root.join("home/.claude/skills")),
         lock_path: root.join("kits.lock"),
         compose_file: root.join("worker-compose.yaml"),
         plans_dir: root.join(".iii/directory/kit-plans"),
@@ -1306,4 +1308,746 @@ async fn origins_from_the_lock_feed_agent_sources() {
     write(&p.env.agents_folder.join("planner.md"), "edited");
     let planner = index.classify_project_agent("planner", &p.env.agents_folder.join("planner.md"));
     assert_eq!(planner.modified, Some(true));
+}
+
+// ───────────────────────── Claude Code target ────────────────────────
+
+const STORAGE_V1: &str = "---\nname: iii-storage\ndescription: Uploads files to the engine's storage.\n---\n# Storage\n\nStep one.\nStep two.\nStep three.\n";
+const STORAGE_V2: &str = "---\nname: iii-storage\ndescription: Uploads files to the engine's storage.\n---\n# Storage\n\nStep one.\nStep two (v2).\nStep three.\n";
+const STORAGE_REF: &str = "# Reference\n\nBuckets come from the engine.\n";
+const UPLOAD: &str = "# Upload\n\ncurl -T\n";
+const DATABASE: &str =
+    "---\nname: iii-database\ndescription: Queries the engine's database.\n---\n# Database\n";
+
+fn publish_claude_v1(p: &Project) {
+    p.registry.publish(
+        "1.0.0",
+        &[
+            ("skills/claude-code/iii-storage/SKILL.md", STORAGE_V1),
+            ("skills/claude-code/iii-storage/reference.md", STORAGE_REF),
+            ("skills/claude-code/iii-database/SKILL.md", DATABASE),
+        ],
+        &[],
+    );
+}
+
+fn publish_claude_v2(p: &Project) {
+    p.registry.publish(
+        "1.1.0",
+        &[
+            ("skills/claude-code/iii-storage/SKILL.md", STORAGE_V2),
+            ("skills/claude-code/iii-storage/reference.md", STORAGE_REF),
+            ("skills/claude-code/iii-storage/examples/upload.md", UPLOAD),
+            ("skills/claude-code/iii-database/SKILL.md", DATABASE),
+        ],
+        &[],
+    );
+}
+
+fn claude_root(p: &Project) -> PathBuf {
+    p.env.claude_skills_folder.clone().unwrap()
+}
+
+/// Another project on the same machine: same Claude Code folder, own lock.
+fn neighbour(p: &Project) -> Project {
+    let mut other = project();
+    other.env.claude_skills_folder = p.env.claude_skills_folder.clone();
+    other
+}
+
+async fn download(p: &Project, kit: &str, apply: bool) -> super::service::KitPlanResponse {
+    service::download_kit(&p.env, &p.registry, &p.compose, kit, apply, timing(), &noop)
+        .await
+        .unwrap()
+}
+
+fn claude_files(plan: &super::plan::Plan) -> Vec<&super::plan::PlanFile> {
+    plan.files
+        .iter()
+        .filter(|f| f.target == Some(FileTarget::ClaudeCode))
+        .collect()
+}
+
+fn marker_owners(p: &Project, name: &str) -> Vec<String> {
+    match claude::read_marker(&claude_root(p).join(name)) {
+        claude::MarkerRead::Found(m) => m.owners,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn folder_key(name: &str, d: Decision) -> BTreeMap<String, DecisionInput> {
+    [(format!("claude-skills/{name}/"), DecisionInput::Choice(d))].into()
+}
+
+#[tokio::test]
+async fn claude_install_writes_both_copies_and_records_them() {
+    let p = project();
+    publish_claude_v1(&p);
+    let root = claude_root(&p);
+
+    let planned = download(&p, KIT, false).await;
+    let plan = planned.plan.unwrap();
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    assert!(plan.claude_code.enabled);
+    assert_eq!(plan.counts.claude_skills, 2);
+    assert_eq!(plan.counts.claude_files, 3);
+    assert_eq!(plan.counts.skills, 3, "iii copies only");
+    let storage = plan
+        .files
+        .iter()
+        .find(|f| f.path == "claude-skills/iii-storage/SKILL.md")
+        .unwrap();
+    assert_eq!(storage.claude_skill.as_deref(), Some("iii-storage"));
+    assert_eq!(storage.id, "iii-storage");
+    assert_eq!(storage.source, "skills/claude-code/iii-storage/SKILL.md");
+    assert_eq!(storage.default, Some(Decision::Overwrite));
+    let json = serde_json::to_value(storage).unwrap();
+    assert_eq!(json["target"], "claude_code");
+    assert_eq!(json["kind"], "skill");
+    let reference = plan
+        .files
+        .iter()
+        .find(|f| f.path == "claude-skills/iii-storage/reference.md")
+        .unwrap();
+    assert_eq!(reference.id, "iii-storage/reference");
+    // Review order: iii skills before Claude Code skills.
+    assert!(plan.files.last().unwrap().target.is_some());
+    assert!(plan.files.iter().any(|f| f.path
+        == "skills/acme/team/claude-code/iii-storage/SKILL.md"
+        && f.target.is_none()));
+
+    let out = download(&p, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    let report = out.report.unwrap();
+    assert_eq!(report.claude_skills, vec!["iii-database", "iii-storage"]);
+    assert!(report.claude_skills_changed && report.skills_changed);
+    assert_eq!(
+        report.claude_skills_folder.as_deref(),
+        Some(root.display().to_string().as_str())
+    );
+    assert!(report.backups.is_empty());
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+    assert_eq!(read(&root.join("iii-storage/reference.md")), STORAGE_REF);
+    assert_eq!(read(&root.join("iii-database/SKILL.md")), DATABASE);
+    assert_eq!(
+        read(
+            &p.env
+                .skills_folder
+                .join("acme/team/claude-code/iii-storage/SKILL.md")
+        ),
+        STORAGE_V1
+    );
+    let lock = KitsLock::read(&p.env.lock_path).unwrap();
+    assert_eq!(
+        lock.kits[KIT].files["claude-skills/iii-storage/SKILL.md"].sha256,
+        sha256_hex(STORAGE_V1.as_bytes())
+    );
+    assert_eq!(
+        marker_owners(&p, "iii-storage"),
+        vec![claude::owner_key(&p.env.lock_path)]
+    );
+
+    let listing = service::list(&p.env).unwrap();
+    assert!(listing.claude_code.enabled && listing.claude_code.detected);
+    let files = &listing.kits[0].files;
+    assert_eq!(
+        (
+            files.skills,
+            files.claude_skills,
+            files.claude_files,
+            files.claude_missing
+        ),
+        (3, 2, 3, 0)
+    );
+    assert_eq!(files.intact, 6);
+    let info = service::get(&p.env, &p.registry, KIT, false).await.unwrap();
+    let f = info
+        .file_list
+        .iter()
+        .find(|f| f.path == "claude-skills/iii-storage/SKILL.md")
+        .unwrap();
+    assert_eq!(f.target, Some(FileTarget::ClaudeCode));
+    assert_eq!(f.id, "iii-storage");
+    assert_eq!(f.state, FileState::Intact);
+    let iii_copy = info
+        .file_list
+        .iter()
+        .find(|f| f.path == "skills/acme/team/claude-code/iii-storage/SKILL.md")
+        .unwrap();
+    assert_eq!(iii_copy.id, "acme/team/claude-code/iii-storage/index");
+    assert!(info.claude_code.enabled);
+
+    assert_eq!(download(&p, KIT, true).await.status, PlanStatus::UpToDate);
+}
+
+#[tokio::test]
+async fn claude_target_off_installs_iii_copies_then_repairs_when_on() {
+    let mut p = project();
+    publish_claude_v1(&p);
+    let root = claude_root(&p);
+    p.env.claude_skills_folder = None;
+
+    let out = download(&p, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    let lock = KitsLock::read(&p.env.lock_path).unwrap();
+    assert!(
+        lock.kits[KIT]
+            .files
+            .keys()
+            .all(|k| !k.starts_with("claude-skills/"))
+    );
+    assert!(!root.exists());
+    let listing = service::list(&p.env).unwrap();
+    assert!(!listing.claude_code.enabled && !listing.claude_code.detected);
+    assert_eq!(listing.claude_code.folder, None);
+
+    // Turned on later: the same version is repaired, not "up to date".
+    p.env.claude_skills_folder = Some(root.clone());
+    let planned = download(&p, KIT, false).await;
+    assert_eq!(planned.status, PlanStatus::Planned);
+    assert!(
+        planned.message.starts_with("Repair acme/team 1.0.0"),
+        "{}",
+        planned.message
+    );
+    let out = download(&p, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert!(
+        out.message.starts_with("Repaired acme/team 1.0.0"),
+        "{}",
+        out.message
+    );
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+    assert_eq!(download(&p, KIT, true).await.status, PlanStatus::UpToDate);
+
+    // Off again: an update leaves the Claude Code entries and files alone.
+    publish_claude_v2(&p);
+    p.env.claude_skills_folder = None;
+    let out = download(&p, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    let lock = KitsLock::read(&p.env.lock_path).unwrap();
+    assert_eq!(lock.kits[KIT].version, "1.1.0");
+    assert_eq!(
+        lock.kits[KIT].files["claude-skills/iii-storage/SKILL.md"].sha256,
+        sha256_hex(STORAGE_V1.as_bytes())
+    );
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+}
+
+#[tokio::test]
+async fn claude_repair_restores_a_deleted_folder() {
+    let p = project();
+    publish_claude_v1(&p);
+    download(&p, KIT, true).await;
+    let root = claude_root(&p);
+    std::fs::remove_dir_all(root.join("iii-storage")).unwrap();
+    let files = service::list(&p.env).unwrap().kits[0].files.clone();
+    assert_eq!((files.claude_files, files.claude_missing), (3, 2));
+    let out = download(&p, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+    assert_eq!(read(&root.join("iii-storage/reference.md")), STORAGE_REF);
+    assert_eq!(
+        service::list(&p.env).unwrap().kits[0].files.claude_missing,
+        0
+    );
+}
+
+#[tokio::test]
+async fn claude_adopts_what_another_project_installed() {
+    let a = project();
+    publish_claude_v1(&a);
+    download(&a, KIT, true).await;
+    let b = neighbour(&a);
+    publish_claude_v1(&b);
+    let planned = download(&b, KIT, false).await.plan.unwrap();
+    assert!(planned.warnings.is_empty(), "{:?}", planned.warnings);
+    assert!(
+        claude_files(&planned)
+            .iter()
+            .all(|f| f.local == LocalState::Intact && f.collision.is_none())
+    );
+    let out = download(&b, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    let mut owners = vec![
+        claude::owner_key(&a.env.lock_path),
+        claude::owner_key(&b.env.lock_path),
+    ];
+    owners.sort();
+    assert_eq!(marker_owners(&a, "iii-storage"), owners);
+}
+
+#[tokio::test]
+async fn claude_shared_folder_newer_wins_older_keeps() {
+    let a = project();
+    publish_claude_v1(&a);
+    download(&a, KIT, true).await;
+    let root = claude_root(&a);
+
+    let b = neighbour(&a);
+    publish_claude_v1(&b);
+    publish_claude_v2(&b);
+    let plan = download(&b, KIT, false).await.plan.unwrap();
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    let storage = plan
+        .files
+        .iter()
+        .find(|f| f.path == "claude-skills/iii-storage/SKILL.md")
+        .unwrap();
+    let c = storage.collision.as_ref().unwrap();
+    assert_eq!(c.owner, SourceKind::Kit);
+    assert_eq!(c.version.as_deref(), Some("1.0.0"));
+    assert_eq!(
+        c.project.as_deref(),
+        Some(a.root.display().to_string().as_str())
+    );
+    assert_eq!(c.modified, Some(false));
+    assert_eq!(storage.default, Some(Decision::Overwrite));
+    let out = download(&b, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert!(
+        out.report.unwrap().backups.is_empty(),
+        "pristine kit files need no copy"
+    );
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V2);
+
+    // A sees who changed its file…
+    let info = service::get(&a.env, &a.registry, KIT, false).await.unwrap();
+    let f = info
+        .file_list
+        .iter()
+        .find(|f| f.path == "claude-skills/iii-storage/SKILL.md")
+        .unwrap();
+    assert_eq!(f.state, FileState::Edited);
+    let by = f.written_by.as_ref().unwrap();
+    assert_eq!(by.project, b.root.display().to_string());
+    assert_eq!(by.version.as_deref(), Some("1.1.0"));
+    // …and its own update finds the new version already there.
+    publish_claude_v2(&a);
+    let out = download(&a, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+
+    // An older install elsewhere keeps the newer folder by default.
+    let c = neighbour(&a);
+    publish_claude_v1(&c);
+    publish_claude_v2(&c);
+    let out = download(&c, "acme/team@1.0.0", true).await;
+    assert_eq!(out.status, PlanStatus::Planned);
+    let plan = out.plan.unwrap();
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.code == "claude_skill_downgrade")
+    );
+    let storage = plan
+        .files
+        .iter()
+        .find(|f| f.path == "claude-skills/iii-storage/SKILL.md")
+        .unwrap();
+    assert_eq!(storage.default, Some(Decision::Keep));
+    let out = apply(&c, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied);
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V2);
+}
+
+#[tokio::test]
+async fn claude_edited_shared_file_is_a_decision_and_is_backed_up() {
+    let a = project();
+    publish_claude_v1(&a);
+    download(&a, KIT, true).await;
+    let root = claude_root(&a);
+    write(
+        &root.join("iii-storage/reference.md"),
+        "# Reference\n\nmy notes\n",
+    );
+
+    let b = neighbour(&a);
+    publish_claude_v1(&b);
+    publish_claude_v2(&b);
+    let out = download(&b, KIT, true).await;
+    assert_eq!(
+        out.status,
+        PlanStatus::Planned,
+        "an edit is never replaced without review"
+    );
+    let plan = out.plan.unwrap();
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.code == "claude_skill_edited")
+    );
+    let storage: Vec<_> = claude_files(&plan)
+        .into_iter()
+        .filter(|f| f.claude_skill.as_deref() == Some("iii-storage"))
+        .collect();
+    assert!(
+        storage.iter().all(|f| f.default.is_none()),
+        "one decision for the folder"
+    );
+    assert!(plan.counts.decisions_required >= 3);
+
+    let out = apply(
+        &b,
+        &plan.plan_id,
+        folder_key("iii-storage", Decision::Overwrite),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    let report = out.report.unwrap();
+    let copy = PathBuf::from(&report.backups["claude-skills/iii-storage/reference.md"]);
+    assert!(copy.starts_with(b.root.join(".iii/directory/claude-replaced")));
+    assert_eq!(read(&copy), "# Reference\n\nmy notes\n");
+    assert!(
+        !report
+            .backups
+            .contains_key("claude-skills/iii-storage/SKILL.md")
+    );
+    assert_eq!(read(&root.join("iii-storage/reference.md")), STORAGE_REF);
+}
+
+#[tokio::test]
+async fn claude_foreign_folder_takes_one_decision_for_all_its_files() {
+    let p = project();
+    publish_claude_v1(&p);
+    let root = claude_root(&p);
+    write(&root.join("iii-storage/SKILL.md"), "my own skill\n");
+
+    let out = download(&p, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Planned);
+    let plan = out.plan.unwrap();
+    let warning = plan
+        .warnings
+        .iter()
+        .find(|w| w.code == "claude_skill_exists")
+        .unwrap();
+    assert_eq!(warning.path.as_deref(), Some("claude-skills/iii-storage/"));
+    let storage: Vec<_> = claude_files(&plan)
+        .into_iter()
+        .filter(|f| f.claude_skill.as_deref() == Some("iii-storage"))
+        .collect();
+    assert_eq!(storage.len(), 2);
+    for f in &storage {
+        assert_eq!(f.default, None, "{}", f.path);
+        assert_eq!(f.options, vec![Decision::Overwrite, Decision::Keep]);
+        assert_eq!(f.collision.as_ref().unwrap().owner, SourceKind::Local);
+    }
+    assert_eq!(storage[0].local, LocalState::Occupied);
+    assert_eq!(storage[1].local, LocalState::Absent);
+    let database = plan
+        .files
+        .iter()
+        .find(|f| f.path == "claude-skills/iii-database/SKILL.md")
+        .unwrap();
+    assert_eq!(database.default, Some(Decision::Overwrite));
+
+    // Half the folder is refused.
+    let mixed: BTreeMap<String, DecisionInput> = [
+        (
+            "claude-skills/iii-storage/SKILL.md".to_string(),
+            DecisionInput::Choice(Decision::Keep),
+        ),
+        (
+            "claude-skills/iii-storage/reference.md".to_string(),
+            DecisionInput::Choice(Decision::Overwrite),
+        ),
+    ]
+    .into();
+    let err = apply(&p, &plan.plan_id, mixed).await.unwrap_err();
+    assert!(
+        err.starts_with("D513") && err.contains("same decision"),
+        "{err}"
+    );
+
+    let out = apply(&p, &plan.plan_id, folder_key("iii-storage", Decision::Keep))
+        .await
+        .unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), "my own skill\n");
+    assert!(!root.join("iii-storage/reference.md").exists());
+    assert!(!claude::marker_path(&root.join("iii-storage")).exists());
+    assert_eq!(read(&root.join("iii-database/SKILL.md")), DATABASE);
+    let lock = KitsLock::read(&p.env.lock_path).unwrap();
+    assert!(lock.kits[KIT].files["claude-skills/iii-storage/SKILL.md"].skipped);
+    assert!(lock.kits[KIT].files["claude-skills/iii-storage/reference.md"].skipped);
+    let files = service::list(&p.env).unwrap().kits[0].files.clone();
+    assert_eq!(
+        (files.claude_files, files.skipped, files.claude_missing),
+        (3, 2, 0)
+    );
+}
+
+#[tokio::test]
+async fn claude_overwrite_keeps_a_copy_outside_the_claude_folder() {
+    let p = project();
+    publish_claude_v1(&p);
+    let root = claude_root(&p);
+    write(&root.join("iii-storage/SKILL.md"), "my own skill\n");
+    let plan = download(&p, KIT, false).await.plan.unwrap();
+    let out = apply(
+        &p,
+        &plan.plan_id,
+        folder_key("iii-storage", Decision::Overwrite),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    let report = out.report.unwrap();
+    let copy = PathBuf::from(&report.backups["claude-skills/iii-storage/SKILL.md"]);
+    assert!(!copy.starts_with(&root));
+    assert_eq!(read(&copy), "my own skill\n");
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+    assert_eq!(
+        marker_owners(&p, "iii-storage"),
+        vec![claude::owner_key(&p.env.lock_path)]
+    );
+}
+
+#[tokio::test]
+async fn claude_folder_rule_holds_for_a_lone_identical_file() {
+    let p = project();
+    publish_claude_v1(&p);
+    let root = claude_root(&p);
+    write(&root.join("iii-storage/reference.md"), STORAGE_REF);
+    let out = download(&p, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Planned);
+    let plan = out.plan.unwrap();
+    for f in claude_files(&plan)
+        .into_iter()
+        .filter(|f| f.claude_skill.as_deref() == Some("iii-storage"))
+    {
+        assert_eq!(f.default, None, "{}", f.path);
+    }
+}
+
+#[tokio::test]
+async fn claude_another_kits_folder_is_never_adopted() {
+    let p = project();
+    publish_claude_v1(&p);
+    let root = claude_root(&p);
+    write(&root.join("iii-storage/SKILL.md"), STORAGE_V1);
+    write(&root.join("iii-storage/reference.md"), STORAGE_REF);
+    write(
+        &root.join("iii-storage/.iii-kit.json"),
+        r#"{"kit":"acme/other","owners":["/nowhere/kits.lock"]}"#,
+    );
+    let plan = download(&p, KIT, false).await.plan.unwrap();
+    let f = plan
+        .files
+        .iter()
+        .find(|f| f.path == "claude-skills/iii-storage/SKILL.md")
+        .unwrap();
+    assert_eq!(f.default, None);
+    assert_eq!(
+        f.collision.as_ref().unwrap().kit.as_deref(),
+        Some("acme/other")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_links_and_folders_in_the_way_are_never_touched() {
+    let p = project();
+    publish_claude_v1(&p);
+    let root = claude_root(&p);
+    let personal = p.root.join("personal-skill");
+    write(&personal.join("SKILL.md"), "personal\n");
+    std::fs::create_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(&personal, root.join("iii-storage")).unwrap();
+    std::fs::create_dir_all(root.join("iii-database/SKILL.md")).unwrap();
+
+    let out = download(&p, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Planned);
+    let plan = out.plan.unwrap();
+    let blocked: Vec<_> = plan
+        .warnings
+        .iter()
+        .filter(|w| w.code == "claude_skill_blocked")
+        .collect();
+    assert_eq!(blocked.len(), 2, "{:?}", plan.warnings);
+    for f in claude_files(&plan) {
+        assert_eq!(f.options, vec![Decision::Keep], "{}", f.path);
+        assert_eq!(f.default, Some(Decision::Keep));
+    }
+    let out = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&personal.join("SKILL.md")), "personal\n");
+    assert!(!personal.join("reference.md").exists());
+    assert!(!personal.join(".iii-kit.json").exists());
+    assert!(root.join("iii-database/SKILL.md").is_dir());
+
+    // A link that appears after the plan makes the apply re-plan.
+    let q = project();
+    publish_claude_v1(&q);
+    let plan = download(&q, KIT, false).await.plan.unwrap();
+    let qroot = claude_root(&q);
+    std::fs::create_dir_all(&qroot).unwrap();
+    std::os::unix::fs::symlink(&personal, qroot.join("iii-storage")).unwrap();
+    let out = apply(&q, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Replanned, "{}", out.message);
+    assert_eq!(read(&personal.join("SKILL.md")), "personal\n");
+}
+
+#[tokio::test]
+async fn claude_remove_keeps_what_another_project_uses() {
+    let a = project();
+    publish_claude_v1(&a);
+    download(&a, KIT, true).await;
+    let b = neighbour(&a);
+    publish_claude_v1(&b);
+    download(&b, KIT, true).await;
+    let root = claude_root(&a);
+
+    let out = service::plan_remove(&a.env, &a.compose, KIT).await.unwrap();
+    let plan = out.plan.unwrap();
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.code == "claude_skill_shared_remove")
+    );
+    for f in claude_files(&plan) {
+        assert_eq!(f.default, Some(Decision::Keep), "{}", f.path);
+        assert!(
+            f.note.as_deref().unwrap().contains("also installed by"),
+            "{:?}",
+            f.note
+        );
+    }
+    let out = apply(&a, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+    assert_eq!(
+        marker_owners(&a, "iii-storage"),
+        vec![claude::owner_key(&b.env.lock_path)]
+    );
+
+    // The last owner's removal deletes the files, the marker and the folders.
+    let out = service::plan_remove(&b.env, &b.compose, KIT).await.unwrap();
+    let plan = out.plan.unwrap();
+    assert!(
+        claude_files(&plan)
+            .iter()
+            .all(|f| f.default == Some(Decision::Remove))
+    );
+    let out = apply(&b, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert!(!root.join("iii-storage").exists());
+    assert!(!root.join("iii-database").exists());
+    assert!(root.is_dir(), "the Claude Code folder itself stays");
+}
+
+#[tokio::test]
+async fn claude_unreadable_marker_keeps_files_on_remove() {
+    let p = project();
+    publish_claude_v1(&p);
+    download(&p, KIT, true).await;
+    let root = claude_root(&p);
+    write(&root.join("iii-storage/.iii-kit.json"), "{broken");
+    let plan = service::plan_remove(&p.env, &p.compose, KIT)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    for f in claude_files(&plan)
+        .into_iter()
+        .filter(|f| f.claude_skill.as_deref() == Some("iii-storage"))
+    {
+        assert_eq!(f.default, Some(Decision::Keep), "{}", f.path);
+    }
+    let out = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+    assert_eq!(read(&root.join("iii-storage/.iii-kit.json")), "{broken");
+    assert!(!root.join("iii-database").exists());
+}
+
+#[tokio::test]
+async fn claude_edits_merge_on_update_like_any_kit_file() {
+    let p = project();
+    publish_claude_v1(&p);
+    download(&p, KIT, true).await;
+    let root = claude_root(&p);
+    let skill = root.join("iii-storage/SKILL.md");
+    write(&skill, &format!("{STORAGE_V1}My note.\n"));
+    let info = service::get(&p.env, &p.registry, KIT, false).await.unwrap();
+    let f = info
+        .file_list
+        .iter()
+        .find(|f| f.path == "claude-skills/iii-storage/SKILL.md")
+        .unwrap();
+    assert_eq!(f.state, FileState::Edited);
+    assert!(f.written_by.is_none());
+
+    publish_claude_v2(&p);
+    let out = download(&p, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Planned);
+    let plan = out.plan.unwrap();
+    let f = plan
+        .files
+        .iter()
+        .find(|f| f.path == "claude-skills/iii-storage/SKILL.md")
+        .unwrap();
+    assert_eq!(f.local, LocalState::Edited);
+    assert_eq!(f.default, Some(Decision::Merged));
+    let upload = plan
+        .files
+        .iter()
+        .find(|f| f.path == "claude-skills/iii-storage/examples/upload.md")
+        .unwrap();
+    assert_eq!(upload.change, Change::Added);
+    let out = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    let merged = read(&skill);
+    assert!(
+        merged.contains("Step two (v2).") && merged.contains("My note."),
+        "{merged}"
+    );
+    assert_eq!(read(&root.join("iii-storage/examples/upload.md")), UPLOAD);
+}
+
+#[tokio::test]
+async fn claude_invalid_folders_stay_iii_skills_with_a_warning() {
+    let p = project();
+    p.registry.publish(
+        "1.0.0",
+        &[
+            ("skills/claude-code/iii-storage/SKILL.md", STORAGE_V1),
+            ("skills/claude-code/wrong/SKILL.md", STORAGE_V1),
+        ],
+        &[],
+    );
+    let plan = download(&p, KIT, false).await.plan.unwrap();
+    let w: Vec<_> = plan
+        .warnings
+        .iter()
+        .filter(|w| w.code == "claude_skill_invalid")
+        .collect();
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0].path.as_deref(), Some("claude-skills/wrong/"));
+    assert!(
+        plan.files
+            .iter()
+            .all(|f| f.path != "claude-skills/wrong/SKILL.md")
+    );
+    assert!(
+        plan.files
+            .iter()
+            .any(|f| f.path == "skills/acme/team/claude-code/wrong/SKILL.md")
+    );
+    assert_eq!(plan.counts.claude_skills, 1);
+}
+
+#[tokio::test]
+async fn claude_folder_change_after_planning_replans() {
+    let mut p = project();
+    publish_claude_v1(&p);
+    let plan = download(&p, KIT, false).await.plan.unwrap();
+    let moved = p.root.join("elsewhere/skills");
+    p.env.claude_skills_folder = Some(moved.clone());
+    let out = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Replanned, "{}", out.message);
+    assert_eq!(
+        out.plan.unwrap().claude_code.folder.as_deref(),
+        Some(moved.display().to_string().as_str())
+    );
 }

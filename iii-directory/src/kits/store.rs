@@ -168,6 +168,7 @@ mod tests {
             warnings: vec![],
             blocking: vec![],
             counts: PlanCounts::default(),
+            claude_code: Default::default(),
             created_at: created.to_rfc3339(),
             expires_at: (created + chrono::Duration::hours(24)).to_rfc3339(),
             review: String::new(),
