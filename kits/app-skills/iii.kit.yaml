@@ -1,0 +1,12 @@
+iii: v1
+name: iii/app-skills
+version: 0.1.0
+iii_engine_version: ">=0.26.0"
+description: "Claude Code skills that bring an agent's work to the iii app. iii-storage uploads a file to the engine's storage and gives the user an iii://storage link that opens it in the app's Storage, from the app's terminal or chat, with a signed download link beside it. Works on any engine: the skills find it and its buckets at run time."
+license: Apache-2.0
+repo: https://github.com/iii-hq/workers/tree/main/kits/app-skills
+tags: [claude-code, skills, storage, app]
+# None, on purpose. The skills call workers the engine already runs (storage) and tell the agent
+# what to do when one is missing; listing one here would add it to the compose file of every
+# project that installs the kit.
+workers: {}
