@@ -139,18 +139,33 @@ pub fn back_up(path: &Path, contents: &[u8]) -> Result<PathBuf, String> {
     Ok(backup)
 }
 
-/// Atomically write `contents` to `dest` by writing to `dest.tmp` first
-/// and then renaming. Creates the parent directory if missing.
+/// Atomically write `contents` to `dest` through a temporary file with a
+/// unique name (`.<file>.<pid>.<uuid>.tmp`, created exclusively, so two
+/// writers never share one) and a rename. Creates the parent directory if
+/// missing.
 pub fn write_file_atomic(dest: &Path, contents: &[u8]) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
     }
-    let tmp = dest.with_extension(match dest.extension() {
-        Some(ext) => format!("{}.tmp", ext.to_string_lossy()),
-        None => "tmp".to_string(),
-    });
-    std::fs::write(&tmp, contents).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    let tmp = dest.with_file_name(format!(
+        ".{}.{}.{}.tmp",
+        dest.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(contents)
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("write {}: {e}", tmp.display()));
+    }
     // Mark BEFORE the rename, not after: the kernel queues `IN_MOVED_TO`
     // inside `rename(2)`, so the watcher thread can observe the event
     // before this one resumes — marking afterwards races, and losing that
@@ -158,8 +173,10 @@ pub fn write_file_atomic(dest: &Path, contents: &[u8]) -> Result<(), String> {
     // that swallows the next genuine edit. A rename that then fails leaves
     // a stale mark for at most `SELF_WRITE_TTL`, and already returns Err.
     mark_self_write(dest);
-    std::fs::rename(&tmp, dest)
-        .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), dest.display()))?;
+    std::fs::rename(&tmp, dest).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("rename {} -> {}: {e}", tmp.display(), dest.display())
+    })?;
     Ok(())
 }
 
@@ -260,6 +277,23 @@ mod tests {
         write_file_atomic(&dest, b"new").unwrap();
         let read = std::fs::read_to_string(&dest).unwrap();
         assert_eq!(read, "new");
+    }
+
+    #[test]
+    fn write_file_atomic_stages_under_a_unique_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("SKILL.md");
+        // A stale staging file from the old fixed name is never reused.
+        std::fs::write(tmp.path().join("SKILL.md.tmp"), "stale").unwrap();
+        write_file_atomic(&dest, b"one").unwrap();
+        write_file_atomic(&dest, b"two").unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "two");
+        let mut names: Vec<String> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["SKILL.md", "SKILL.md.tmp"]);
     }
 
     #[test]
