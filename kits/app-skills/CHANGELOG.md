@@ -9,3 +9,12 @@
   (asking when there are several, stopping when there are none), never overwrites a key (`-2`, `-3`…), checks the
   stored size (a short copy is reported by key, never deleted on its own), and refuses obvious secret files and key-
   or token-shaped text, also inside archives and in a folder before it is packed.
+- **`iii-database`**: the agent works with the engine's databases through the `database` worker, so the iii app's
+  Database shows it (an open table's "Table changed", the connection's Logs). It lists the connections and asks
+  which one when several qualify, reads the schema and runs read-only queries with a row limit, runs writes as one
+  transaction (asking before anything destructive), and saves a query as a formatted `.sql` file in the
+  connection's queries folder, which the app lists under Queries. It never manages connections or passwords.
+- **`iii-native-ui`**: the agent gives a worker its own native screen in the iii app. It copies the native UI SDK
+  from the public workers repository into the worker, writes the app from templates (TSX, tests in the SDK's test
+  host), serves it with an internal `<ns>::native-ui` function (descriptor and bundle, hot reload with
+  `NATIVE_UI_WATCH=1`), and checks the descriptor and the bundle's sha256 the way the app does.

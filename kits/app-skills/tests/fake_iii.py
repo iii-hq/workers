@@ -9,7 +9,13 @@ The scenario is the JSON file named by FAKE_III:
 
     {"ps": [...],                       # what `iii ps --json` prints
      "engines": {"49134": {"storage": {"buckets": [...]}}, "49200": {}},
-                                        # engines by port; a "storage" entry means the storage worker runs there
+                                        # engines by port; a "storage" entry means the storage worker runs there,
+                                        # a "database" entry the database worker: {"databases": [...],
+                                        # "answers": {"<fn>": <result>}, "errors": {"<fn>": {<body>}},
+                                        # "missing": ["<fn>"]}; formatSql upper-cases by default; "functions":
+                                        # what engine::functions::list returns (every engine answers it), and
+                                        # "serve": {"<ns>": {"content": "..."}} what <ns>::native-ui serves
+                                        # (its hash and size computed, unless the entry gives them)
      "store": "/tmp/x",                 # where objects live: <store>/<bucket>/<key>
      "size_delta": 0,                   # added to every headObject size (to fake a short upload)
      "style": "0.26",                   # "0.27": errors on one compact line, as iii 0.27 prints them
@@ -19,6 +25,7 @@ The scenario is the JSON file named by FAKE_III:
 
 Every call is appended to <scenario>.calls, one JSON line each.
 """
+import hashlib
 import json
 import os
 import pathlib
@@ -77,9 +84,27 @@ def main() -> None:
               "Is the engine running at the given address and port?", file=sys.stderr)
         sys.exit(1)
     workers = scenario["engines"][port]
-    if not function.startswith("storage::") or "storage" not in workers:
-        fail({"code": "function_not_found", "message": f"Function {function} not found in namespace default.",
-              "stacktrace": None})
+    worker = function.split("::", 1)[0]
+    if function == "engine::functions::list":
+        print(json.dumps({"functions": workers.get("functions", [])}, indent=2))
+        return
+    if function == f"{worker}::native-ui" and worker in workers.get("serve", {}):
+        served = workers["serve"][worker]
+        path = json.loads(opts.get("--json", "{}")).get("path")
+        if path != f"{worker}/native.js":
+            fail({"code": "invocation_failed", "message": f"UNKNOWN_NATIVE_UI_ASSET: {path}", "stacktrace": None})
+        content = served["content"]
+        print(json.dumps({"content": content,
+                          "hash": served.get("hash", hashlib.sha256(content.encode()).hexdigest()),
+                          "size": served.get("size", len(content.encode()))}, indent=2))
+        return
+    not_found = {"code": "function_not_found", "message": f"Function {function} not found in namespace default.",
+                 "stacktrace": None}
+    if worker == "database" and "database" in workers:
+        database(workers["database"], function, json.loads(opts.get("--json", "{}")), not_found)
+        return
+    if worker != "storage" or "storage" not in workers:
+        fail(not_found)
 
     payload = json.loads(opts.get("--json", "{}"))
     buckets = workers["storage"].get("buckets", [])
@@ -108,6 +133,26 @@ def main() -> None:
                           "url": "file://" + urllib.parse.quote(str(target))}, indent=2))
         return
     sys.exit(f"fake iii: unsupported function {function}")
+
+
+def database(worker: dict, function: str, payload: dict, not_found: dict) -> None:
+    """The database worker's functions the skills call, answered from the scenario."""
+    if function in worker.get("missing", []):
+        fail(not_found)
+    if function in worker.get("errors", {}):
+        handler_error(**worker["errors"][function])
+    names = [d["name"] for d in worker.get("databases", [])]
+    if function != "database::listDatabases" and function != "database::formatSql" and payload.get("db") not in names:
+        handler_error(code="UNKNOWN_DB", message=f"unknown database: {payload.get('db')}")
+    if function in worker.get("answers", {}):
+        answer = worker["answers"][function]
+    elif function == "database::listDatabases":
+        answer = {"databases": worker.get("databases", []), "count": len(names), "config_id": "database"}
+    elif function == "database::formatSql":
+        answer = {"sql": payload["sql"].strip().upper()}
+    else:
+        sys.exit(f"fake iii: no answer for {function}")
+    print(json.dumps(answer, indent=2))
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 The blocks run as an agent would paste them (only the variable lines at their top filled in), under bash and, when
 it is installed, zsh, against tests/fake_iii.py standing in for the `iii` CLI and an engine.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ import unittest
 
 KIT = Path(__file__).resolve().parents[1]
 SKILLS = KIT / "skills" / "claude-code"   # one Claude Code skill per folder (SHARED-SKILLS §1)
-SKILL_NAMES = ["iii-storage"]
+SKILL_NAMES = ["iii-storage", "iii-database", "iii-native-ui"]
 SHELLS = [shell for shell in ("bash", "zsh") if shutil.which(shell)]
 HAVE_TOOLS = all(shutil.which(tool) for tool in ("jq", "curl", "git"))
 
@@ -24,6 +25,17 @@ PACK = "Pack a folder into one archive."
 LIST = "List the buckets."
 UPLOAD = "Upload files to the iii engine's storage."
 RELINK = "A new link for a file already in the bucket."
+DB_FIND = "Find the engine that runs the database worker."
+DB_LIST = "List the connections."
+DB_SCHEMA = "Show the schema."
+DB_READ = "Run a read query."
+DB_WRITE = "Run writes."
+DB_SAVE = "Save a query file for the iii app."
+NUI_TOOLS = "Check the tools."
+NUI_FIND = "Find the engine that runs the workers."
+NUI_COPY = "Copy the native UI SDK into the worker."
+NUI_BUILD = "Build and test the app."
+NUI_CHECK = "Check the app as the iii app sees it."
 
 
 def frontmatter(text):
@@ -50,15 +62,27 @@ def quote(value):
 
 
 def fill(body, files=None, **values):
-    """The block with its top variable lines set, as the skill tells the agent to do."""
+    """The block with its top variable lines set, as the skill tells the agent to do: `VAR='value'` lines, the
+    `set -- 'file' ...` line, and the text of a `IFS= read -r -d '' VAR <<'TAG' || true` here-document."""
     lines = body.split("\n")
-    for i, line in enumerate(lines):
+    out = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        heredoc = re.match(r"IFS= read -r -d '' (\w+) <<'(\w+)' \|\| true$", line)
+        if heredoc and heredoc.group(1) in values:
+            end = lines.index(heredoc.group(2), i + 1)
+            out += [line, *values[heredoc.group(1)].split("\n"), heredoc.group(2)]
+            i = end + 1
+            continue
         for var, value in values.items():
             if line.startswith(f"{var}="):
-                lines[i] = f"{var}={quote(value)}"
+                line = f"{var}={quote(value)}"
         if files is not None and line.startswith("set -- "):
-            lines[i] = "set -- " + " ".join(quote(f) for f in files)
-    return "\n".join(lines)
+            line = "set -- " + " ".join(quote(f) for f in files)
+        out.append(line)
+        i += 1
+    return "\n".join(out)
 
 
 class ManifestTests(unittest.TestCase):
@@ -117,6 +141,25 @@ class SkillFileTests(unittest.TestCase):
         description = frontmatter((SKILLS / "iii-storage" / "SKILL.md").read_text())["description"]
         for word in ("send", "share", "upload", "hand over", "iii://storage/", "iii app", "terminal", "chat"):
             self.assertIn(word, description)
+
+    def test_database_description_triggers_on_the_engine_s_data(self):
+        description = frontmatter((SKILLS / "iii-database" / "SKILL.md").read_text())["description"]
+        for word in ("Database app", "tables", "rows", "queries folder", "@database(id=", "iii app"):
+            self.assertIn(word, description)
+
+    def test_native_ui_description_triggers_on_a_worker_screen(self):
+        description = frontmatter((SKILLS / "iii-native-ui" / "SKILL.md").read_text())["description"]
+        for word in ("worker", "screen", "iii app", "native UI", "worker app", "@iii-dev/native-ui", "Home"):
+            self.assertIn(word, description)
+
+    def test_no_block_assigns_a_zsh_special_parameter(self):
+        # In zsh `path` is tied to PATH (and `status`, `argv`… are special): `path=x` empties the command path.
+        special = r"\b(path|cdpath|fpath|manpath|module_path|status|pipestatus|argv|options|commands|functions|" \
+                  r"aliases|parameters|history|signals|psvar|watch|mailpath|prompt|PROMPT|HOST|USERNAME)="
+        for skill in SKILL_NAMES:
+            for title, body in blocks(skill).items():
+                with self.subTest(skill=skill, block=title):
+                    self.assertEqual(re.findall(special, body), [])
 
     def test_every_block_parses_in_bash_and_zsh(self):
         for skill in SKILL_NAMES:
@@ -620,6 +663,388 @@ class PackTests(FakeEngineCase):
                              (1, "stopped: NAME is a plain name, like q3-report\n"))
 
 
+class DatabaseTests(FakeEngineCase):
+    SKILL = "iii-database"
+    ENGINE = "ws://127.0.0.1:49200"
+
+    def setUp(self):
+        super().setUp()
+        self.queries = self.tmp / "queries"
+        self.queries.mkdir()
+        self.connections = [
+            {"name": "app", "driver": "sqlite", "url": "sqlite:./data/app.db", "database": "./data/app.db",
+             "folder": str(self.queries), "pool": {}, "tls": {}, "uses_secrets": False},
+            {"name": "shop", "driver": "postgres", "url": "postgres://demo@db.example.com:5432/shop",
+             "host": "db.example.com", "port": 5432, "database": "shop", "pool": {}, "tls": {}, "uses_secrets": True,
+             "error": "secret://DEMO_PASSWORD did not resolve", "error_stage": "secrets"},
+        ]
+        self.answers = {}
+        self.db(self.connections)
+
+    def db(self, connections, **worker):
+        self.scenario({"49200": {"database": {"databases": connections, "answers": self.answers, **worker}}})
+
+    def db_run(self, shell, title, **values):
+        return self.run_block(shell, title, ENGINE=self.ENGINE, **values)
+
+    def test_discovery_probes_the_database_worker(self):
+        self.scenario({"49200": {"database": {"databases": self.connections}}, "49201": STORAGE},
+                      [engine(10, 49200), engine(11, 49201)])
+        for shell in SHELLS:
+            self.assertEqual(self.run_block(shell, DB_FIND), (0, "engine: ws://127.0.0.1:49200 (compose: -)\n"))
+
+    def test_lists_connections_with_their_folder_and_state(self):
+        for shell in SHELLS:
+            self.assertEqual(self.db_run(shell, DB_LIST), (0, (
+                f"app\tsqlite\t./data/app.db\tqueries: {self.queries}\tok\n"
+                "shop\tpostgres\tdb.example.com:5432/shop\tno queries folder\t"
+                "unavailable: secret://DEMO_PASSWORD did not resolve\n")))
+        self.db([])
+        for shell in SHELLS:
+            self.assertEqual(self.db_run(shell, DB_LIST), (0, "none: the database worker has no connection\n"))
+        self.scenario({"49200": STORAGE})
+        for shell in SHELLS:
+            self.assertEqual(self.db_run(shell, DB_LIST),
+                             (0, "error: Function database::listDatabases not found in namespace default.\n"))
+
+    def test_schema_lists_tables_or_describes_one(self):
+        self.answers["database::listTables"] = {"count": 2, "tables": [
+            {"name": "notes", "kind": "table"}, {"name": "orders", "schema": "public", "kind": "table",
+                                                 "row_count_estimate": 1200}]}
+        self.answers["database::describeTable"] = {"table": "notes", "kind": "table", "indexes": [], "columns": [
+            {"name": "id", "type": "INTEGER", "nullable": False, "primary_key": True, "position": 1,
+             "auto_increment": True, "generated": False},
+            {"name": "user_id", "type": "INTEGER", "nullable": True, "primary_key": False, "position": 2,
+             "auto_increment": False, "generated": False,
+             "foreign_key": {"table": "users", "column": "id"}, "default_value": "0"}]}
+        self.db(self.connections)
+        for shell in SHELLS:
+            self.assertEqual(self.db_run(shell, DB_SCHEMA, CONN="app"),
+                             (0, "notes\ttable\t\npublic.orders\ttable\tabout 1200 rows\n"))
+            self.assertEqual(self.db_run(shell, DB_SCHEMA, CONN="app", TABLE="notes"),
+                             (0, "id\tINTEGER\tnot null\tprimary key, auto\n"
+                                 "user_id\tINTEGER\tnull\t-> users.id, default 0\n"))
+
+    def test_a_read_sends_the_sql_as_written_and_prints_a_table(self):
+        sql = "-- don't touch (yet\nSELECT id, body, meta FROM notes WHERE body <> 'it''s' AND id > $1 OR \"x\" = `y`"
+        self.answers["database::query"] = {
+            "columns": [{"name": "id", "type": "INTEGER"}, {"name": "body", "type": "TEXT"},
+                        {"name": "meta", "type": "JSON"}],
+            "rows": [{"id": 1, "body": "first\tline", "meta": {"a": 1}}, {"id": 2, "body": None, "meta": None}],
+            "row_count": 2, "truncated": True, "elapsed_ms": 3}
+        self.db(self.connections)
+        for shell in SHELLS:
+            code, out = self.db_run(shell, DB_READ, CONN="app", SQL=sql)
+            self.assertEqual((code, out), (0, "id\tbody\tmeta\n1\tfirst\\tline\t{\"a\":1}\n2\tNULL\tNULL\n"
+                                              "(2 row(s) in 3 ms; there are more: narrow the query or raise MAX_ROWS)\n"))
+            payload = json.loads(self.calls()[-1][self.calls()[-1].index("--json") + 1])
+            self.assertEqual(payload, {"db": "app", "sql": sql + "\n", "max_rows": 100})
+
+    def test_writes_commit_or_roll_back_as_one(self):
+        statements = '["INSERT INTO notes (body) VALUES (\'first\')", {"sql": "UPDATE notes SET body = ? WHERE id = ?", "params": ["x", 1]}]'
+        self.answers["database::executeBatch"] = {"committed": True, "results": [
+            {"affected_rows": 1, "rows": [[7]]}, {"affected_rows": 1, "rows": []}]}
+        self.db(self.connections)
+        for shell in SHELLS:
+            self.assertEqual(self.db_run(shell, DB_WRITE, CONN="app", STATEMENTS=statements),
+                             (0, "committed: 2 statement(s)\n  1: 1 row(s), returned [[7]]\n  2: 1 row(s)\n"))
+            payload = json.loads(self.calls()[-1][self.calls()[-1].index("--json") + 1])
+            self.assertEqual(payload["statements"][0], "INSERT INTO notes (body) VALUES ('first')")
+        self.answers["database::executeBatch"] = {"committed": False, "failed_index": 1,
+                                                  "error": {"code": "DRIVER_ERROR", "message": "no such column: bdy"}}
+        self.db(self.connections)
+        for shell in SHELLS:
+            self.assertEqual(self.db_run(shell, DB_WRITE, CONN="app", STATEMENTS=statements),
+                             (0, "rolled back, nothing changed: statement 2 failed: no such column: bdy\n"))
+            self.assertEqual(self.db_run(shell, DB_WRITE, CONN="app", STATEMENTS="INSERT INTO notes VALUES (1)"),
+                             (1, 'stopped: STATEMENTS is a JSON list of SQL strings (or {"sql": ..., "params": [...]} '
+                                 "objects)\n"))
+
+    def test_a_saved_query_is_a_new_formatted_file_in_the_folder(self):
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                for _ in range(2):
+                    code, out = self.db_run(shell, DB_SAVE, CONN="app", NAME=f"{shell}/monthly-totals",
+                                         SQL="select count(*) from notes")
+                    self.assertEqual(code, 0, out)
+                first, second = self.queries / shell / "monthly-totals.sql", self.queries / shell / "monthly-totals-2.sql"
+                self.assertEqual(first.read_text(), "SELECT COUNT(*) FROM NOTES\n")
+                self.assertEqual(out, f"saved: {second}\nin the iii app: Database, app, Queries: "
+                                      f"{shell}/monthly-totals-2.sql\n")
+
+    def test_a_query_without_a_usable_folder_or_name_is_not_saved(self):
+        for shell in SHELLS:
+            self.assertEqual(self.db_run(shell, DB_SAVE, CONN="shop", NAME="a", SQL="select 1"),
+                             (1, "stopped: shop has no queries folder; the user sets one in the iii app (Database, "
+                                 "Edit)\n"))
+            self.assertEqual(self.db_run(shell, DB_SAVE, CONN="nope", NAME="a", SQL="select 1"),
+                             (1, "stopped: no connection named nope on this engine\n"))
+            for name in ("../a", "/etc/a", "-a", "a b", "a/"):
+                self.assertEqual(self.db_run(shell, DB_SAVE, CONN="app", NAME=name, SQL="select 1"),
+                                 (1, "stopped: NAME is letters, digits and - _ . / only, like reports/monthly-totals\n"))
+        self.connections[0]["folder"] = str(self.tmp / "gone")
+        self.db(self.connections)
+        for shell in SHELLS:
+            self.assertEqual(self.db_run(shell, DB_SAVE, CONN="app", NAME="a", SQL="select 1"),
+                             (1, f"stopped: the queries folder of app, {self.tmp / 'gone'}, is not a folder on this "
+                                 "machine\n"))
+        self.assertEqual(list(self.queries.iterdir()), [])
+
+    def test_an_older_worker_without_format_saves_the_sql_as_written(self):
+        self.db(self.connections, missing=["database::formatSql"])
+        for shell in SHELLS:
+            code, out = self.db_run(shell, DB_SAVE, CONN="app", NAME=f"q-{shell}", SQL="select 1")
+            self.assertEqual(code, 0, out)
+            self.assertEqual(out.splitlines()[0],
+                             "note: saved as written (not formatted: Function database::formatSql not found in "
+                             "namespace default.)")
+            self.assertEqual((self.queries / f"q-{shell}.sql").read_text(), "select 1\n")
+
+    def test_placeholders_stop_every_block(self):
+        for title in (DB_LIST, DB_SCHEMA, DB_READ, DB_WRITE, DB_SAVE):
+            for shell in SHELLS:
+                code, out = self.run_block(shell, title)
+                self.assertEqual(code, 1, (title, out))
+                self.assertTrue(out.startswith("stopped: fill in"), (title, out))
+        self.assertEqual([c for c in self.calls() if c[0] == "trigger"], [])
+
+
+BUNDLE = "(()=>{globalThis.__vm_receive=(m)=>m})(); // caf\u00e9\n"   # not ASCII: the size is in bytes
+
+
+def descriptor(ns, content=BUNDLE, **native_ui):
+    """A `<ns>::native-ui` row of engine::functions::list, as a worker serving `content` registers it."""
+    data = content.encode()
+    ui = {"v": 1, "app": {"title": "Notes", "icon": "sticky-note", "blurb": "Short notes."},
+          "bundle": {"path": f"{ns}/native.js", "hash": hashlib.sha256(data).hexdigest(), "size": len(data)},
+          "catalog": 1, "dev": False, **native_ui}
+    return {"function_id": f"{ns}::native-ui", "worker_name": ns, "namespace": "default",
+            "description": "Serves the app", "metadata": {"internal": True, "native_ui": ui}}
+
+
+class NativeUiTests(FakeEngineCase):
+    SKILL = "iii-native-ui"
+    ENGINE = "ws://127.0.0.1:49200"
+
+    def engine_with(self, *functions, serve=None):
+        self.scenario({"49200": {"functions": [{"function_id": "demo-notes::list", "worker_name": "demo-notes"},
+                                               *functions],
+                                 "serve": serve if serve is not None else {"demo-notes": {"content": BUNDLE}}}})
+
+    def check(self, shell, ns="demo-notes"):
+        return self.run_block(shell, NUI_CHECK, ENGINE=self.ENGINE, NS=ns)
+
+    def test_discovery_takes_any_engine_that_answers(self):
+        self.scenario({"49134": {}, "49200": {}}, [engine(10, 49134), engine(11, 49200)])
+        for shell in SHELLS:
+            self.assertEqual(self.run_block(shell, NUI_FIND), (0, "engine: ws://127.0.0.1:49134 (the default port)\n"))
+        self.scenario({"49200": {}, "49201": {}}, [engine(10, 49200), engine(11, 49201)])
+        for shell in SHELLS:
+            self.assertEqual(self.run_block(shell, NUI_FIND), (0, (
+                "ask: more than one engine could be the one; ask the user which to use:\n"
+                "  ws://127.0.0.1:49200  compose: -  (answers engine::functions::list)\n"
+                "  ws://127.0.0.1:49201  compose: -  (answers engine::functions::list)\n")))
+
+    def test_a_valid_app_is_described_and_its_bundle_matches(self):
+        self.engine_with(descriptor("demo-notes"))
+        size = len(BUNDLE.encode())
+        for shell in SHELLS:
+            self.assertEqual(self.check(shell), (0, (
+                "app: Notes (icon sticky-note, catalog 1): Short notes.\n"
+                f"bundle: demo-notes/native.js, {size} bytes, sha256 matches\n"
+                "ok: the iii app lists this app in the Home of ws://127.0.0.1:49200 while the worker runs\n")))
+        fetch = [c for c in self.calls() if c[:2] == ["trigger", "demo-notes::native-ui"]][-1]
+        self.assertEqual(json.loads(fetch[fetch.index("--json") + 1]), {"path": "demo-notes/native.js"})
+        listing = [c for c in self.calls() if c[:2] == ["trigger", "engine::functions::list"]][-1]
+        self.assertEqual(json.loads(listing[listing.index("--json") + 1]), {"include_internal": True})
+
+    def test_no_descriptor_means_the_worker_is_not_connected(self):
+        self.engine_with()
+        for shell in SHELLS:
+            self.assertEqual(self.check(shell), (1, "none: no demo-notes::native-ui on this engine; is the worker "
+                                                    "running, connected to ws://127.0.0.1:49200?\n"))
+
+    def test_a_descriptor_the_app_rejects_stops_before_the_fetch(self):
+        bad = descriptor("demo-notes", v=2, catalog=0, app={"title": "x" * 41, "icon": "Sticky_Note", "blurb": " "})
+        bad["metadata"]["native_ui"]["bundle"].update(path="other/native.js", hash="ABC", size=2 * 1024 * 1024)
+        bad["metadata"].pop("internal")
+        self.engine_with(bad)
+        for shell in SHELLS:
+            self.assertEqual(self.check(shell), (1, (
+                "problem: v is 2; it must be 1\n"
+                "problem: app.title must be 1 to 40 characters\n"
+                "problem: app.blurb must be 1 to 120 characters\n"
+                "problem: bundle.path must be demo-notes/<name>.js, in a-z 0-9 . _ / -\n"
+                "problem: bundle.hash must be a sha256 in lowercase hex\n"
+                "problem: bundle.size must be 1 to 1048576 bytes\n"
+                "problem: catalog must be a whole number, 1 or more\n"
+                "note: app.icon is not a kebab-case Lucide name; the app draws a puzzle piece\n"
+                "note: metadata.internal is not true; make the function internal\n"
+                "stopped: the iii app would not show this app; fix the problems above\n")))
+        self.assertEqual([c for c in self.calls() if c[1:2] == ["demo-notes::native-ui"]], [])
+        for path in ("demo-notes/../x.js", "demo-notes//x.js", "demo-notes/x.ts", "/demo-notes/x.js"):
+            bad = descriptor("demo-notes")
+            bad["metadata"]["native_ui"]["bundle"]["path"] = path
+            self.engine_with(bad)
+            code, out = self.check(SHELLS[0])
+            self.assertEqual(code, 1, (path, out))
+            self.assertIn("problem: bundle.path must be", out)
+
+    def test_notes_do_not_stop_a_valid_app(self):
+        row = descriptor("demo-notes", dev=True)
+        row["metadata"]["native_ui"]["app"]["icon"] = "NotAnIcon"
+        row["namespace"] = "team"
+        self.engine_with(row)
+        for shell in SHELLS:
+            code, out = self.check(shell)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(out.splitlines()[:3], [
+                "note: app.icon is not a kebab-case Lucide name; the app draws a puzzle piece",
+                "note: registered in the namespace team; the iii app shows only the default one's",
+                "app: Notes (icon NotAnIcon, catalog 1, dev: reloads while open): Short notes."])
+
+    def test_a_bundle_that_is_not_the_one_described_stops(self):
+        self.engine_with(descriptor("demo-notes", content="an older build"))
+        size = len(BUNDLE.encode())
+        for shell in SHELLS:
+            code, out = self.check(shell)
+            self.assertEqual(code, 1, out)
+            self.assertTrue(out.splitlines()[-1].startswith(
+                f"stopped: the bundle served ({size} bytes, sha256 {hashlib.sha256(BUNDLE.encode()).hexdigest()}) "
+                "is not the one described (14 bytes, sha256 "), out)
+        self.engine_with(descriptor("demo-notes", content="console.log(1)"),
+                         serve={"demo-notes": {"content": "console.log(1)"}})
+        for shell in SHELLS:
+            self.assertEqual(self.check(shell)[1].splitlines()[-1],
+                             "stopped: demo-notes/native.js is not a native UI bundle; build it with "
+                             "@iii-dev/native-ui/build")
+        self.engine_with(descriptor("demo-notes"), serve={})
+        for shell in SHELLS:
+            code, out = self.check(shell)
+            self.assertEqual(code, 1, out)
+            self.assertEqual(out.splitlines()[-1], "stopped: demo-notes::native-ui did not serve demo-notes/native.js: "
+                                                   "Function demo-notes::native-ui not found in namespace default.")
+
+    def test_placeholders_stop_the_blocks(self):
+        for title in (NUI_COPY, NUI_BUILD, NUI_CHECK):
+            for shell in SHELLS:
+                code, out = self.run_block(shell, title)
+                self.assertEqual(code, 1, (title, out))
+                self.assertTrue(out.startswith("stopped: fill in"), (title, out))
+        self.assertEqual(self.calls(), [])
+
+    def fake_tools(self, node="v24.1.0", pnpm="10.2.0"):
+        bin_dir = self.tmp / "bin"
+        for name, version in (("node", node), ("pnpm", pnpm)):
+            (bin_dir / name).write_text(f"#!/bin/sh\necho {version}\n")
+            (bin_dir / name).chmod(0o755)
+
+    def test_the_tools_check_names_old_versions(self):
+        self.fake_tools()
+        for shell in SHELLS:
+            self.assertEqual(self.run_block(shell, NUI_TOOLS), (0, ""))
+        self.fake_tools(node="v20.11.1", pnpm="9.15.0")
+        for shell in SHELLS:
+            self.assertEqual(self.run_block(shell, NUI_TOOLS),
+                             (0, "old: node v20.11.1 (22 or later)\nold: pnpm 9.15.0 (10 or later)\n"))
+
+    def sdk_source(self):
+        """What the sparse clone of github.com/iii-hq/workers holds, for a fake `git` that copies it."""
+        src = self.tmp / "workers-src"
+        sdk = src / "packages" / "native-ui"
+        for rel in ("package.json", "README.md", "catalog.json", "tsconfig.app.json", "tsconfig.test.json",
+                    "src/index.ts", "scripts/build.mjs", "conformance/ops.json", "test/not-copied.ts"):
+            (sdk / rel).parent.mkdir(parents=True, exist_ok=True)
+            (sdk / rel).write_text(rel)
+        (src / "LICENSE").write_text("Apache License")
+        (src / "pnpm-workspace.yaml").write_text(
+            "packages:\n  - packages/native-ui\n  - browser/native-ui\n\ncatalog:\n  '@babel/core': ^7.29.0\n"
+            "  esbuild: ^0.25.0\n\n  solid-js: ^1.9.17\nonlyBuiltDependencies:\n  - esbuild\n")
+        git = self.tmp / "bin" / "git"
+        git.write_text("#!/bin/sh\n"
+                       "case \"$1\" in\n"
+                       "  clone) [ -z \"$FAKE_GIT_FAIL\" ] || { echo 'fatal: unable to access' >&2; exit 128; }\n"
+                       "    eval \"dest=\\${$#}\"; mkdir -p \"$dest\" && cp -R \"$FAKE_GIT_SRC\"/. \"$dest\"/ ;;\n"
+                       "  -C) shift 2; case \"$1\" in (sparse-checkout) exit 0 ;; (rev-parse) echo 0123abc ;; esac ;;\n"
+                       "  *) exit 1 ;;\n"
+                       "esac\n")
+        git.chmod(0o755)
+        self.env["FAKE_GIT_SRC"] = str(src)
+
+    def test_the_sdk_copy_makes_a_workspace_with_the_catalog(self):
+        self.sdk_source()
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                worker = self.work / f"w-{shell}"
+                code, out = self.run_block(shell, NUI_COPY, WORKER=str(worker))
+                self.assertEqual((code, out), (0, (
+                    f"sdk: {worker}/vendor/native-ui (github.com/iii-hq/workers packages/native-ui at 0123abc)\n"
+                    f"workspace: {worker}/pnpm-workspace.yaml\n")))
+                vendor = worker / "vendor" / "native-ui"
+                self.assertEqual(sorted(str(p.relative_to(vendor)) for p in vendor.rglob("*") if p.is_file()), [
+                    "LICENSE", "README.md", "SOURCE", "catalog.json", "conformance/ops.json", "package.json",
+                    "scripts/build.mjs", "src/index.ts", "tsconfig.app.json", "tsconfig.test.json"])
+                self.assertEqual((worker / "pnpm-workspace.yaml").read_text(), (
+                    "# The worker, its native app and the SDK copied from github.com/iii-hq/workers.\n"
+                    "packages:\n  - native-ui\n  - vendor/native-ui\n\n"
+                    "catalog:\n  '@babel/core': ^7.29.0\n  esbuild: ^0.25.0\n  solid-js: ^1.9.17\n\n"
+                    "# esbuild installs its binary in a postinstall script.\n"
+                    "allowBuilds:\n  esbuild: true\nonlyBuiltDependencies:\n  - esbuild\n"))
+                # Again: the SDK is refreshed, the workspace (maybe edited since) is kept.
+                (worker / "pnpm-workspace.yaml").write_text("packages:\n  - native-ui\n  - vendor/native-ui\n# mine\n")
+                (vendor / "stale.ts").write_text("old")
+                self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(worker))[0], 0)
+                self.assertFalse((vendor / "stale.ts").exists())
+                self.assertIn("# mine", (worker / "pnpm-workspace.yaml").read_text())
+
+    def test_the_sdk_copy_leaves_another_workspace_alone(self):
+        self.sdk_source()
+        worker = self.work / "monorepo"
+        worker.mkdir()
+        (worker / "pnpm-workspace.yaml").write_text("packages:\n  - apps/*\n")
+        for shell in SHELLS:
+            code, out = self.run_block(shell, NUI_COPY, WORKER=str(worker))
+            self.assertEqual(code, 1, out)
+            self.assertTrue(out.startswith(f"stopped: {worker}/pnpm-workspace.yaml exists; add native-ui and "
+                                           "vendor/native-ui to its packages"), out)
+        self.assertEqual(sorted(p.name for p in worker.iterdir()), ["pnpm-workspace.yaml"])
+        self.env["FAKE_GIT_FAIL"] = "1"
+        for shell in SHELLS:
+            # git's own reason comes along (on stderr), so the agent can tell the user why.
+            self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(self.work / "w")),
+                             (1, "stopped: could not download the SDK from github.com/iii-hq/workers\n"
+                                 "fatal: unable to access\n"))
+            self.assertFalse((self.work / "w" / "vendor").exists())
+
+
+class NativeUiTemplateTests(unittest.TestCase):
+    """The files the skill tells the agent to write: what can be checked without installing the SDK."""
+
+    def fences(self):
+        text = (SKILLS / "iii-native-ui" / "SKILL.md").read_text()
+        return [(lang, body) for lang, body in re.findall(r"```(\w+)\n(.*?)```", text, re.S)
+                if lang in ("json", "js", "tsx", "ts")]
+
+    def test_the_templates_are_the_nine_files_of_a_worker_app(self):
+        self.assertEqual([lang for lang, _ in self.fences()], ["json", "json", "json", "js", "tsx", "ts", "js", "json", "js"])
+        for lang, body in self.fences():
+            if lang == "json":
+                json.loads(body)
+            # One namespace across the files, so a find-and-replace renames the app whole.
+            self.assertEqual(set(re.findall(r"[a-z0-9-]+(?=::)", body)) - {"demo-notes", "ns"}, set(), body[:80])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_javascript_templates_parse(self):
+        tmp = Path(tempfile.mkdtemp(prefix="app-skills-js-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for i, (lang, body) in enumerate(self.fences()):
+            if lang == "js":
+                path = tmp / f"t{i}.mjs"
+                path.write_text(body)
+                check = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True)
+                self.assertEqual(check.returncode, 0, check.stderr)
+
+
 class Iii027Mixin:
     """The same, answering as iii 0.27 does: errors on one compact line, and a `warning:` line on stderr before
     every answer (0.27 prints one when a function's request schema is late), which must not reach a JSON parse."""
@@ -637,6 +1062,14 @@ class BucketListTests027(Iii027Mixin, BucketListTests):
 
 
 class UploadTests027(Iii027Mixin, UploadTests):
+    pass
+
+
+class DatabaseTests027(Iii027Mixin, DatabaseTests):
+    pass
+
+
+class NativeUiTests027(Iii027Mixin, NativeUiTests):
     pass
 
 
