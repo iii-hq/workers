@@ -660,8 +660,11 @@ pub fn register(
                             req.plan_id
                         ))
                     })?;
+                // Bodies only: who used the Claude Code folders is the apply's.
+                let mut contents = record.contents;
+                contents.claude_owners.clear();
                 Ok::<_, Error>(PlanGetOutput {
-                    contents: req.contents.unwrap_or(false).then_some(record.contents),
+                    contents: req.contents.unwrap_or(false).then_some(contents),
                     plan: record.plan,
                     progress: record.progress,
                 })

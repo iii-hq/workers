@@ -2335,6 +2335,8 @@ async fn claude_a_busy_marker_fails_the_apply_before_anything_is_written() {
     assert!(!folder.join("SKILL.md").exists());
     assert!(!p.env.lock_path.exists());
     assert!(!p.env.skills_folder.join("acme/team").exists());
+    // iii-database registered first; the failure put it back.
+    assert!(!claude_root(&p).join("iii-database").exists());
     drop(held);
     let out = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
     assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
@@ -2527,4 +2529,338 @@ async fn claude_diff_never_shows_a_link_as_missing() {
     assert_eq!(sides.local, None);
     let files = service::list(&p.env).unwrap().kits[0].files.clone();
     assert_eq!((files.edited, files.claude_missing), (1, 0));
+}
+
+// ───────────────────────── concurrency (W1-fix2) ─────────────────────────
+
+/// Hold a skill folder's marker lock the way another apply does.
+fn hold_marker(p: &Project, name: &str) -> std::fs::File {
+    let folder = claude_root(p).join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(folder.join(".iii-kit.json.lock"))
+        .unwrap();
+    held.lock().unwrap();
+    held
+}
+
+fn edit_marker(p: &Project, name: &str, edit: impl FnOnce(&mut claude::Marker)) {
+    let path = claude::marker_path(&claude_root(p).join(name));
+    let mut m = match claude::read_marker(&claude_root(p).join(name)) {
+        claude::MarkerRead::Found(m) => m,
+        other => panic!("{other:?}"),
+    };
+    edit(&mut m);
+    write(&path, &serde_json::to_string(&m).unwrap());
+}
+
+fn no_skipped(p: &Project) -> bool {
+    KitsLock::read(&p.env.lock_path).unwrap().kits[KIT]
+        .files
+        .values()
+        .all(|f| !f.skipped)
+}
+
+#[tokio::test]
+async fn claude_remove_replans_when_another_project_installs_meanwhile() {
+    let a = project();
+    publish_claude_v1(&a);
+    download(&a, KIT, true).await;
+    let root = claude_root(&a);
+    let plan = service::plan_remove(&a.env, &a.compose, KIT)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    assert!(
+        claude_files(&plan)
+            .iter()
+            .all(|f| f.default == Some(Decision::Remove))
+    );
+    // Another project installs the same kit between the plan and the apply.
+    let b = neighbour(&a);
+    publish_claude_v1(&b);
+    assert_eq!(download(&b, KIT, true).await.status, PlanStatus::Applied);
+    let out = apply(&a, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Replanned, "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+    assert_eq!(read(&root.join("iii-database/SKILL.md")), DATABASE);
+    // The fresh plan keeps them for that project.
+    let plan = out.plan.unwrap();
+    assert!(
+        claude_files(&plan)
+            .iter()
+            .all(|f| f.default == Some(Decision::Keep))
+    );
+    let out = apply(&a, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+    assert_eq!(
+        marker_owners(&a, "iii-storage"),
+        vec![claude::owner_key(&b.env.lock_path)]
+    );
+}
+
+#[tokio::test]
+async fn claude_an_owner_still_installing_keeps_its_files() {
+    let a = project();
+    publish_claude_v1(&a);
+    download(&a, KIT, true).await;
+    let root = claude_root(&a);
+    let plan = service::plan_remove(&a.env, &a.compose, KIT)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    // Another project's apply registered, and has not written its kits.lock yet.
+    let b = neighbour(&a);
+    assert!(!b.env.lock_path.exists());
+    claude::update_owners(
+        &root,
+        "iii-storage",
+        KIT,
+        &b.env.lock_path,
+        claude::OwnerOp::Register { take: false },
+    )
+    .unwrap();
+    let out = apply(&a, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Replanned, "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+    assert_eq!(read(&root.join("iii-database/SKILL.md")), DATABASE);
+    let plan = out.plan.unwrap();
+    let f = file_of(&plan, "claude-skills/iii-storage/SKILL.md");
+    assert_eq!(f.default, Some(Decision::Keep));
+    assert!(
+        f.note
+            .as_deref()
+            .unwrap()
+            .contains("installing it right now"),
+        "{:?}",
+        f.note
+    );
+    assert_eq!(
+        file_of(&plan, "claude-skills/iii-database/SKILL.md").default,
+        Some(Decision::Remove)
+    );
+    let out = apply(&a, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+    assert!(!root.join("iii-database").exists());
+    assert_eq!(
+        marker_owners(&a, "iii-storage"),
+        vec![claude::owner_key(&b.env.lock_path)]
+    );
+}
+
+#[tokio::test]
+async fn claude_remove_keeps_the_files_of_a_project_that_cannot_be_reached() {
+    let a = project();
+    publish_claude_v1(&a);
+    download(&a, KIT, true).await;
+    let root = claude_root(&a);
+    // A project on a disk that is not mounted: its folder is not there.
+    let away = a
+        .env
+        .lock_path
+        .parent()
+        .unwrap()
+        .join("unmounted/disk/kits.lock");
+    edit_marker(&a, "iii-storage", |m| {
+        m.owners.push(away.display().to_string())
+    });
+    let plan = service::plan_remove(&a.env, &a.compose, KIT)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    let f = file_of(&plan, "claude-skills/iii-storage/SKILL.md");
+    assert_eq!(f.default, Some(Decision::Keep));
+    assert!(
+        f.note.as_deref().unwrap().contains("cannot be reached"),
+        "{:?}",
+        f.note
+    );
+    let out = apply(&a, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+    assert_eq!(
+        marker_owners(&a, "iii-storage"),
+        vec![away.display().to_string()]
+    );
+}
+
+#[tokio::test]
+async fn claude_a_busy_marker_is_never_planned_as_kept() {
+    let p = project();
+    publish_claude_v1(&p);
+    download(&p, KIT, true).await;
+    publish_claude_v2(&p);
+    let held = hold_marker(&p, "iii-storage");
+    let err = service::download_kit(&p.env, &p.registry, &p.compose, KIT, true, timing(), &noop)
+        .await
+        .unwrap_err();
+    assert!(
+        err.starts_with("D517") && err.contains("no plan was made"),
+        "{err}"
+    );
+    let lock = KitsLock::read(&p.env.lock_path).unwrap();
+    assert_eq!(lock.kits[KIT].version, "1.0.0");
+    assert!(no_skipped(&p));
+    // A remove planned meanwhile is refused the same way.
+    let err = service::plan_remove(&p.env, &p.compose, KIT)
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("D517"), "{err}");
+    drop(held);
+    let out = download(&p, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(
+        KitsLock::read(&p.env.lock_path).unwrap().kits[KIT].version,
+        "1.1.0"
+    );
+    assert!(no_skipped(&p));
+    assert_eq!(
+        read(&claude_root(&p).join("iii-storage/SKILL.md")),
+        STORAGE_V2
+    );
+}
+
+#[tokio::test]
+async fn claude_marker_waits_never_block_the_runtime() {
+    // A current-thread runtime: the task that lets the marker go runs only
+    // while the plan and the apply wait asynchronously.
+    let p = project();
+    publish_claude_v1(&p);
+    download(&p, KIT, true).await;
+    publish_claude_v2(&p);
+    let held = hold_marker(&p, "iii-storage");
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(held);
+    });
+    let plan = download(&p, KIT, false).await.plan.unwrap();
+    release.await.unwrap();
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+
+    let held = hold_marker(&p, "iii-storage");
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(held);
+    });
+    let out = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    release.await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(
+        read(&claude_root(&p).join("iii-storage/SKILL.md")),
+        STORAGE_V2
+    );
+}
+
+#[tokio::test]
+async fn claude_a_new_identical_file_in_a_foreign_folder_is_a_decision() {
+    for choice in [Decision::Keep, Decision::Overwrite] {
+        let p = project();
+        publish_claude_v1(&p);
+        download(&p, KIT, true).await;
+        let root = claude_root(&p);
+        // The folder lost its marker, and already holds this version's files.
+        std::fs::remove_file(root.join("iii-storage/.iii-kit.json")).unwrap();
+        write(&root.join("iii-storage/SKILL.md"), STORAGE_V2);
+        write(&root.join("iii-storage/examples/upload.md"), UPLOAD);
+        publish_claude_v2(&p);
+        let planned = download(&p, KIT, true).await;
+        assert_eq!(planned.status, PlanStatus::Planned, "{}", planned.message);
+        let plan = planned.plan.unwrap();
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.code == "claude_skill_exists"),
+            "{:?}",
+            plan.warnings
+        );
+        for path in [
+            "claude-skills/iii-storage/SKILL.md",
+            "claude-skills/iii-storage/examples/upload.md",
+        ] {
+            let f = file_of(&plan, path);
+            assert_eq!(f.default, None, "{path}");
+            assert_eq!(f.options, vec![Decision::Overwrite, Decision::Keep]);
+            assert_eq!(f.target, Some(FileTarget::ClaudeCode));
+        }
+        let out = apply(&p, &plan.plan_id, folder_key("iii-storage", choice))
+            .await
+            .unwrap();
+        assert_eq!(
+            out.status,
+            PlanStatus::Applied,
+            "{choice:?}: {}",
+            out.message
+        );
+        let lock = KitsLock::read(&p.env.lock_path).unwrap();
+        let upload = &lock.kits[KIT].files["claude-skills/iii-storage/examples/upload.md"];
+        assert_eq!(upload.skipped, choice == Decision::Keep);
+        match choice {
+            Decision::Keep => assert_eq!(
+                claude::read_marker(&root.join("iii-storage")),
+                claude::MarkerRead::Missing
+            ),
+            _ => assert_eq!(
+                marker_owners(&p, "iii-storage"),
+                vec![claude::owner_key(&p.env.lock_path)]
+            ),
+        }
+        assert_eq!(read(&root.join("iii-storage/examples/upload.md")), UPLOAD);
+    }
+}
+
+#[tokio::test]
+async fn claude_a_failed_registration_puts_the_earlier_ones_back() {
+    let p = project();
+    publish_claude_v1(&p);
+    let root = claude_root(&p);
+    // iii-database is another kit's; iii-storage is free.
+    other_kits_marker(&p, "iii-database");
+    write(&root.join("iii-database/SKILL.md"), "theirs");
+    let plan = download(&p, KIT, false).await.plan.unwrap();
+    // Before the apply, a third kit claims the empty iii-storage folder.
+    write(
+        &root.join("iii-storage/.iii-kit.json"),
+        r#"{"kit":"acme/third","owners":["/elsewhere/kits.lock"]}"#,
+    );
+    let out = apply(
+        &p,
+        &plan.plan_id,
+        folder_key("iii-database", Decision::Overwrite),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.status, PlanStatus::Replanned, "{}", out.message);
+    // iii-database registered first (taking acme/other's marker): put back.
+    match claude::read_marker(&root.join("iii-database")) {
+        claude::MarkerRead::Found(m) => {
+            assert_eq!(m.kit, "acme/other");
+            assert_eq!(m.owners, vec!["/nowhere/kits.lock".to_string()]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(read(&root.join("iii-database/SKILL.md")), "theirs");
+    assert!(!p.env.lock_path.exists());
+}
+
+#[tokio::test]
+async fn claude_a_leftover_staging_file_does_not_make_a_folder_someones() {
+    let p = project();
+    publish_claude_v1(&p);
+    let folder = claude_root(&p).join("iii-storage");
+    write(
+        &folder.join(crate::sources::staging_name("SKILL.md")),
+        "half a write",
+    );
+    let out = download(&p, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&folder.join("SKILL.md")), STORAGE_V1);
 }

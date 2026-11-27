@@ -406,7 +406,7 @@ pub async fn plan_remove(
         .ok_or_else(|| not_installed(kit))?;
     let available = compose_ok(compose).await;
     let view = LocalView::load(env, &lock, available);
-    let (plan, contents) = build_remove_plan(&view, kit, &locked, chrono::Utc::now());
+    let (plan, contents) = build_remove_plan(&view, kit, &locked, chrono::Utc::now()).await?;
     save_plan(env, &plan, contents)?;
     supersede(env, kit, plan.kind, &plan.plan_id);
     Ok(KitPlanResponse {

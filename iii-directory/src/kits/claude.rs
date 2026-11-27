@@ -34,18 +34,19 @@ pub const MARKER_FILE: &str = ".iii-kit.json";
 pub const SKILL_FILE: &str = "SKILL.md";
 
 const NAME_MAX_LEN: usize = 64;
-/// How long an apply waits for a folder's marker lock (shorter in tests).
-const MARKER_LOCK_WAIT: std::time::Duration = if cfg!(test) {
+/// How long a plan or an apply keeps trying a folder's marker that another
+/// apply holds (shorter in tests). The waits are asynchronous.
+pub const MARKER_LOCK_WAIT: std::time::Duration = if cfg!(test) {
     std::time::Duration::from_millis(300)
 } else {
     std::time::Duration::from_secs(5)
 };
-/// How long a plan waits for an apply that is changing a marker.
-const MARKER_READ_WAIT: std::time::Duration = if cfg!(test) {
-    std::time::Duration::from_millis(100)
-} else {
-    std::time::Duration::from_secs(1)
-};
+/// Pause between two tries.
+pub const MARKER_RETRY: std::time::Duration = std::time::Duration::from_millis(25);
+/// How long a registered owner counts as live before its `kits.lock` has
+/// to say so: an apply registers before its files and writes `kits.lock`
+/// last, Compose steps (up to 15 minutes each) included.
+pub const PENDING_GRACE_SECS: u64 = 60 * 60;
 const DESCRIPTION_MAX_LEN: usize = 1024;
 
 /// Where Claude Code skills go on this host, as listings and plans show it.
@@ -338,11 +339,8 @@ pub fn write_file(root: &Path, dest: &Path, bytes: &[u8]) -> Result<(), String> 
         .map_err(|e| format!("create_dir_all {}: {e}", display_path(parent)))?;
     // A link may have appeared while the folders were created.
     check_below_root(root, dest)?;
-    let name = dest.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = parent.join(format!(
-        ".{name}.{}.{}.tmp",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
+    let tmp = parent.join(crate::sources::staging_name(
+        &dest.file_name().unwrap_or_default().to_string_lossy(),
     ));
     let write = || -> std::io::Result<()> {
         use std::io::Write;
@@ -406,6 +404,11 @@ pub struct Marker {
     /// Absolute `kits.lock` paths of the projects that installed the folder.
     #[serde(default)]
     pub owners: Vec<String>,
+    /// Owners an apply registered before writing (unix seconds): live until
+    /// that apply confirms or releases them, or for [`PENDING_GRACE_SECS`]
+    /// whatever their `kits.lock` says (it is written last).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending: BTreeMap<String, u64>,
 }
 
 /// A skill folder's marker as read from disk.
@@ -417,6 +420,8 @@ pub enum MarkerRead {
     /// unknown, so nothing in the folder is removed and the marker is never
     /// rewritten.
     Unreadable(String),
+    /// An apply holds its lock right now: try again in a moment.
+    Busy(String),
 }
 
 pub fn marker_path(folder: &Path) -> PathBuf {
@@ -451,9 +456,8 @@ pub fn read_marker(folder: &Path) -> MarkerRead {
     }
 }
 
-/// The marker once no apply is changing it. An apply that holds the
-/// folder's marker lock for more than a second leaves the owners unknown
-/// (`Unreadable`), so a plan made meanwhile keeps the folder.
+/// The marker when no apply is changing it, else `Busy` at once: callers
+/// wait (asynchronously) and read again, never block a thread here.
 fn read_marker_settled(folder: &Path) -> MarkerRead {
     let lock = marker_lock_path(folder);
     match std::fs::symlink_metadata(&lock) {
@@ -465,25 +469,13 @@ fn read_marker_settled(folder: &Path) -> MarkerRead {
             let Ok(file) = std::fs::File::open(&lock) else {
                 return read_marker(folder);
             };
-            let deadline = std::time::Instant::now() + MARKER_READ_WAIT;
-            loop {
-                match file.try_lock_shared() {
-                    Ok(()) => break,
-                    Err(std::fs::TryLockError::WouldBlock)
-                        if std::time::Instant::now() < deadline =>
-                    {
-                        std::thread::sleep(std::time::Duration::from_millis(25));
-                    }
-                    Err(std::fs::TryLockError::WouldBlock) => {
-                        return MarkerRead::Unreadable(format!(
-                            "{} is being updated by another apply",
-                            display_path(&marker_path(folder))
-                        ));
-                    }
-                    Err(std::fs::TryLockError::Error(_)) => break,
-                }
+            match file.try_lock_shared() {
+                Ok(()) | Err(std::fs::TryLockError::Error(_)) => read_marker(folder),
+                Err(std::fs::TryLockError::WouldBlock) => MarkerRead::Busy(format!(
+                    "{} is being updated by another apply",
+                    display_path(&marker_path(folder))
+                )),
             }
-            read_marker(folder)
         }
     }
 }
@@ -499,7 +491,8 @@ pub fn owner_key(lock_path: &Path) -> String {
 /// Why a marker could not be brought in line with an apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkerFail {
-    /// Another apply has held the folder's marker lock for 5 seconds.
+    /// Another apply holds the folder's marker lock right now (callers try
+    /// again for [`MARKER_LOCK_WAIT`]).
     Busy(String),
     /// The folder is not what the plan saw: another kit's now, a marker
     /// that cannot be read, files without a marker, a link.
@@ -518,9 +511,10 @@ impl MarkerFail {
 
 /// Run `f` holding the folder's marker lock: an OS file lock (`flock`) on
 /// `.iii-kit.json.lock`, released by the OS if the process dies, so a lock
-/// is never stale. Waits up to 5 s. On Unix the lock file is deleted while
-/// still held; a waiter that then gets the lock on the deleted file sees
-/// that the path no longer names it and tries again.
+/// is never stale. Never waits: a lock another apply holds is `Busy` at
+/// once (async callers retry). On Unix the lock file is deleted while still
+/// held; a process that then gets the lock on the deleted file sees that
+/// the path no longer names it and opens it again.
 fn with_marker_lock<T>(
     root: &Path,
     folder: &Path,
@@ -528,7 +522,6 @@ fn with_marker_lock<T>(
 ) -> Result<T, MarkerFail> {
     let lock = marker_lock_path(folder);
     guard_test_path(&lock);
-    let deadline = std::time::Instant::now() + MARKER_LOCK_WAIT;
     let file = loop {
         check_below_root(root, &lock).map_err(MarkerFail::Changed)?;
         let file = std::fs::OpenOptions::new()
@@ -542,13 +535,10 @@ fn with_marker_lock<T>(
             Ok(()) if same_file(&file, &lock) => break file,
             Ok(()) => continue,
             Err(std::fs::TryLockError::WouldBlock) => {
-                if std::time::Instant::now() >= deadline {
-                    return Err(MarkerFail::Busy(format!(
-                        "{} is held by another apply",
-                        display_path(&lock)
-                    )));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                return Err(MarkerFail::Busy(format!(
+                    "{} is held by another apply",
+                    display_path(&lock)
+                )));
             }
             Err(std::fs::TryLockError::Error(e)) => {
                 return Err(MarkerFail::Io(format!("lock {}: {e}", display_path(&lock))));
@@ -580,24 +570,50 @@ fn same_file(_file: &std::fs::File, _path: &Path) -> bool {
     true
 }
 
-/// Is the folder empty but for an ownership marker and its lock?
+/// Does the folder hold nothing but an ownership marker, its lock, staging
+/// files a crashed write left (`.<file>.<pid>.<uuid>.tmp`) and folders with
+/// nothing else in them?
 pub fn folder_is_free(folder: &Path) -> bool {
-    match std::fs::read_dir(folder) {
-        Ok(entries) => entries.flatten().all(|e| {
+    fn free(dir: &Path, top: bool, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        entries.into_iter().all(|e| {
+            let Ok(e) = e else { return false };
             let name = e.file_name();
-            name == MARKER_FILE || name == format!("{MARKER_FILE}.lock").as_str()
-        }),
-        Err(_) => false,
+            let name = name.to_string_lossy();
+            let Ok(kind) = e.file_type() else {
+                return false;
+            };
+            if kind.is_dir() {
+                return free(&e.path(), false, depth + 1);
+            }
+            kind.is_file()
+                && ((top && (name == MARKER_FILE || name == format!("{MARKER_FILE}.lock")))
+                    || crate::sources::is_staging_name(&name))
+        })
     }
+    free(folder, true, 0)
+}
+
+/// Seconds since the epoch, now.
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// What an apply does with this project's ownership of a skill folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerOp {
-    /// Before anything is written: record this project as an owner of a
-    /// folder the apply writes into. `take`: the review chose overwrite
-    /// for a folder that is not this kit's (another kit's marker, or files
-    /// without one), so the marker becomes this kit's.
+    /// Before anything is written: record this project as a pending owner
+    /// of a folder the apply writes into ([`register`]). `take`: the review
+    /// chose overwrite for a folder that is not this kit's (another kit's
+    /// marker, or files without one), so the marker becomes this kit's.
     Register { take: bool },
     /// After `kits.lock`: the project still has files there. `registered`:
     /// this apply registered it first, so a marker that went missing
@@ -607,11 +623,160 @@ pub enum OwnerOp {
     Release,
 }
 
+/// What [`register`] changed, so a failed apply can put it back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Registration {
+    pub name: String,
+    /// The marker before (`None`: there was none).
+    before: Option<Marker>,
+    /// The marker this registration wrote.
+    after: Marker,
+    /// The skill folder did not exist.
+    created_folder: bool,
+}
+
+/// The marker with this project's ownership brought in line with `op`, owners
+/// that are gone dropped on the way. `None`: no owner is left.
+fn next_marker(m: &Marker, name: &str, me: &str, op: OwnerOp) -> Option<Marker> {
+    let mut next = m.clone();
+    next.owners.retain(|o| {
+        o != me
+            && matches!(
+                owner_state(o, &m.kit, name, m.pending.get(o).copied()),
+                OwnerState::Live(_)
+            )
+    });
+    next.pending.retain(|o, _| next.owners.contains(o));
+    match op {
+        OwnerOp::Release => {}
+        OwnerOp::Register { .. } => {
+            next.owners.push(me.to_string());
+            next.pending.insert(me.to_string(), now_secs());
+        }
+        OwnerOp::Confirm { .. } => next.owners.push(me.to_string()),
+    }
+    next.owners.sort();
+    next.owners.dedup();
+    (!next.owners.is_empty()).then_some(next)
+}
+
+/// Record this project as a pending owner of `<root>/<name>` before an
+/// apply writes into it (creating the folder), under the marker lock. A
+/// folder that is not this kit's (another kit's marker, files without a
+/// marker, a marker that cannot be read) is `Changed`, unless `take` (the
+/// review chose overwrite) makes the marker this kit's.
+pub fn register(
+    root: &Path,
+    name: &str,
+    kit: &str,
+    lock_path: &Path,
+    take: bool,
+) -> Result<Registration, MarkerFail> {
+    let folder = root.join(name);
+    let marker = marker_path(&folder);
+    guard_test_path(&folder);
+    check_below_root(root, &marker).map_err(MarkerFail::Changed)?;
+    let created_folder = !folder.exists();
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| MarkerFail::Io(format!("create_dir_all {}: {e}", display_path(&folder))))?;
+    check_below_root(root, &marker).map_err(MarkerFail::Changed)?;
+    let me = owner_key(lock_path);
+    let disp = display_path(&folder);
+    let fresh = || Marker {
+        kit: kit.to_string(),
+        owners: vec![me.clone()],
+        pending: [(me.clone(), now_secs())].into(),
+    };
+    let op = OwnerOp::Register { take };
+    let out = with_marker_lock(root, &folder, || {
+        let (before, after) = match read_marker(&folder) {
+            MarkerRead::Unreadable(reason) | MarkerRead::Busy(reason) => {
+                return Err(MarkerFail::Changed(format!(
+                    "the ownership marker of {disp} cannot be read ({reason})"
+                )));
+            }
+            MarkerRead::Found(m) if m.kit == kit => {
+                let next = next_marker(&m, name, &me, op).unwrap_or_else(fresh);
+                (Some(m), next)
+            }
+            MarkerRead::Found(m) if take => (Some(m), fresh()),
+            MarkerRead::Found(m) => {
+                return Err(MarkerFail::Changed(format!(
+                    "{disp} now belongs to kit {}",
+                    m.kit
+                )));
+            }
+            MarkerRead::Missing if take || folder_is_free(&folder) => (None, fresh()),
+            MarkerRead::Missing => {
+                return Err(MarkerFail::Changed(format!(
+                    "{disp} has files but no ownership marker"
+                )));
+            }
+        };
+        write_marker(root, &marker, &after).map_err(MarkerFail::Io)?;
+        Ok(Registration {
+            name: name.to_string(),
+            before,
+            after,
+            created_folder,
+        })
+    });
+    if out.is_err() && created_folder {
+        prune_empty(&folder, root);
+    }
+    out
+}
+
+/// Put back what [`register`] changed, for an apply that stops before it
+/// writes anything: the marker as it was when it still is what the
+/// registration wrote; otherwise only this project's registration is taken
+/// out (another apply changed the marker since).
+pub fn undo_registration(
+    root: &Path,
+    kit: &str,
+    lock_path: &Path,
+    reg: &Registration,
+) -> Result<(), MarkerFail> {
+    let folder = root.join(&reg.name);
+    let marker = marker_path(&folder);
+    guard_test_path(&folder);
+    check_below_root(root, &marker).map_err(MarkerFail::Changed)?;
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    let me = owner_key(lock_path);
+    let had_me = reg
+        .before
+        .as_ref()
+        .is_some_and(|b| b.kit == kit && b.owners.contains(&me));
+    with_marker_lock(root, &folder, || match read_marker(&folder) {
+        MarkerRead::Found(current) if current == reg.after => match &reg.before {
+            Some(before) => write_marker(root, &marker, before).map_err(MarkerFail::Io),
+            None => remove_file(root, &marker).map_err(MarkerFail::Io),
+        },
+        MarkerRead::Found(mut current) if current.kit == kit => {
+            current.pending.remove(&me);
+            if !had_me {
+                current.owners.retain(|o| o != &me);
+            }
+            if current.owners.is_empty() {
+                remove_file(root, &marker).map_err(MarkerFail::Io)
+            } else {
+                write_marker(root, &marker, &current).map_err(MarkerFail::Io)
+            }
+        }
+        _ => Ok(()),
+    })?;
+    if reg.created_folder {
+        prune_empty(&folder, root);
+    }
+    Ok(())
+}
+
 /// Bring a skill folder's marker in line with this project, under the
-/// folder's marker lock. Owners that are gone (their `kits.lock` deleted,
-/// or no longer recording a file of the folder) are dropped on the way; an
-/// owner whose lock cannot be read stays. The marker is deleted when no
-/// owner is left. A marker that cannot be read is never rewritten.
+/// folder's marker lock. Owners that are gone (see [`owner_state`]) are
+/// dropped on the way; the marker is deleted when no owner is left. A
+/// marker that cannot be read is never rewritten.
 pub fn update_owners(
     root: &Path,
     name: &str,
@@ -619,69 +784,41 @@ pub fn update_owners(
     lock_path: &Path,
     op: OwnerOp,
 ) -> Result<(), MarkerFail> {
+    if let OwnerOp::Register { take } = op {
+        return register(root, name, kit, lock_path, take).map(|_| ());
+    }
     let folder = root.join(name);
     let marker = marker_path(&folder);
     guard_test_path(&folder);
     check_below_root(root, &marker).map_err(MarkerFail::Changed)?;
-    if let OwnerOp::Register { .. } = op {
-        std::fs::create_dir_all(&folder).map_err(|e| {
-            MarkerFail::Io(format!("create_dir_all {}: {e}", display_path(&folder)))
-        })?;
-        check_below_root(root, &marker).map_err(MarkerFail::Changed)?;
-    } else if !folder.is_dir() {
+    if !folder.is_dir() {
         return Ok(());
     }
     let me = owner_key(lock_path);
     let disp = display_path(&folder);
-    let ours = |owners: Vec<String>| Marker {
-        kit: kit.to_string(),
-        owners,
-    };
     with_marker_lock(root, &folder, || match (read_marker(&folder), op) {
         // Nothing to release from a marker nobody can read; it only ever
         // keeps the folder.
-        (MarkerRead::Unreadable(_), OwnerOp::Release) => Ok(()),
-        (MarkerRead::Unreadable(reason), _) => Err(MarkerFail::Changed(format!(
-            "the ownership marker of {disp} cannot be read ({reason})"
-        ))),
-        (MarkerRead::Found(m), op) if m.kit == kit => {
-            let mut next = m.clone();
-            next.owners
-                .retain(|o| o != &me && matches!(owner_state(o, kit, name), OwnerState::Live(_)));
-            if op != OwnerOp::Release {
-                next.owners.push(me.clone());
-            }
-            next.owners.sort();
-            next.owners.dedup();
-            if next.owners.is_empty() {
-                remove_file(root, &marker).map_err(MarkerFail::Io)
-            } else if next != m {
-                write_marker(root, &marker, &next).map_err(MarkerFail::Io)
-            } else {
-                Ok(())
-            }
-        }
-        (MarkerRead::Found(_), OwnerOp::Register { take: true }) => {
-            write_marker(root, &marker, &ours(vec![me.clone()])).map_err(MarkerFail::Io)
-        }
-        (MarkerRead::Found(m), OwnerOp::Register { take: false }) => Err(MarkerFail::Changed(
-            format!("{disp} now belongs to kit {}", m.kit),
+        (MarkerRead::Unreadable(_) | MarkerRead::Busy(_), OwnerOp::Release) => Ok(()),
+        (MarkerRead::Unreadable(reason) | MarkerRead::Busy(reason), _) => Err(MarkerFail::Changed(
+            format!("the ownership marker of {disp} cannot be read ({reason})"),
         )),
+        (MarkerRead::Found(m), op) if m.kit == kit => match next_marker(&m, name, &me, op) {
+            None => remove_file(root, &marker).map_err(MarkerFail::Io),
+            Some(next) if next != m => write_marker(root, &marker, &next).map_err(MarkerFail::Io),
+            Some(_) => Ok(()),
+        },
         (MarkerRead::Found(m), OwnerOp::Confirm { registered: true }) => Err(MarkerFail::Changed(
             format!("kit {} took {disp} over during this apply", m.kit),
         )),
         (MarkerRead::Found(_), _) => Ok(()),
-        (MarkerRead::Missing, OwnerOp::Register { take }) => {
-            if take || folder_is_free(&folder) {
-                write_marker(root, &marker, &ours(vec![me.clone()])).map_err(MarkerFail::Io)
-            } else {
-                Err(MarkerFail::Changed(format!(
-                    "{disp} has files but no ownership marker"
-                )))
-            }
-        }
         (MarkerRead::Missing, OwnerOp::Confirm { registered: true }) => {
-            write_marker(root, &marker, &ours(vec![me.clone()])).map_err(MarkerFail::Io)
+            let fresh = Marker {
+                kit: kit.to_string(),
+                owners: vec![me.clone()],
+                pending: BTreeMap::new(),
+            };
+            write_marker(root, &marker, &fresh).map_err(MarkerFail::Io)
         }
         (MarkerRead::Missing, _) => Ok(()),
     })
@@ -693,21 +830,157 @@ fn write_marker(root: &Path, path: &Path, marker: &Marker) -> Result<(), String>
     write_file(root, path, &bytes)
 }
 
+/// What a plan saw of a skill folder it may delete files from, so the apply
+/// can tell whether someone started using the folder since.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FolderView {
+    /// The kit its marker named; `None`: no marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kit: Option<String>,
+    /// The live owners besides this project (`kits.lock` paths).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub others: BTreeSet<String>,
+}
+
+impl FolderView {
+    /// `None` for a marker that cannot be read or is busy: such a folder is
+    /// never deleted from.
+    pub fn of(owner: &FolderOwner, kit: &str) -> Option<Self> {
+        match owner {
+            FolderOwner::Unknown => Some(Self::default()),
+            FolderOwner::OtherKit(other) => Some(Self {
+                kit: Some(other.clone()),
+                others: BTreeSet::new(),
+            }),
+            FolderOwner::ThisKit { others } => Some(Self {
+                kit: Some(kit.to_string()),
+                others: others.iter().map(|o| o.key.clone()).collect(),
+            }),
+            FolderOwner::Unreadable(_) | FolderOwner::Busy(_) => None,
+        }
+    }
+}
+
+/// Why the files of `<root>/<name>` must stay, judged now (under the marker
+/// lock) against what the plan saw (`seen`; `None`: the plan recorded
+/// nothing, so only a folder this kit's marker names with no other live
+/// owner is deleted from). `None`: nobody the review did not know about
+/// uses the folder.
+fn removal_blocker(
+    folder: &Path,
+    name: &str,
+    kit: &str,
+    lock_path: &Path,
+    seen: Option<&FolderView>,
+) -> Option<String> {
+    match read_marker(folder) {
+        MarkerRead::Unreadable(reason) | MarkerRead::Busy(reason) => Some(format!(
+            "its ownership marker cannot be read ({reason}), so another project may use it"
+        )),
+        MarkerRead::Missing => match seen {
+            Some(v) if v.kit.is_none() => None,
+            _ => Some(
+                "its ownership marker is gone, so another project may still use it".to_string(),
+            ),
+        },
+        MarkerRead::Found(m) if m.kit != kit => match seen {
+            Some(v) if v.kit.as_deref() == Some(m.kit.as_str()) => None,
+            _ => Some(format!("it now belongs to {}", m.kit)),
+        },
+        MarkerRead::Found(m) => {
+            let known = seen
+                .filter(|v| v.kit.as_deref() == Some(kit))
+                .map(|v| &v.others);
+            live_owners(&m, name, lock_path)
+                .into_iter()
+                .find(|o| !known.is_some_and(|k| k.contains(&o.key)))
+                .map(|o| format!("also installed by {}", o.describe()))
+        }
+    }
+}
+
+/// Before an apply deletes from `<root>/<name>`: `Some(why)` when someone
+/// the plan did not know about uses it now (see [`removal_blocker`]).
+pub fn check_removal(
+    root: &Path,
+    name: &str,
+    kit: &str,
+    lock_path: &Path,
+    seen: Option<&FolderView>,
+) -> Result<Option<String>, MarkerFail> {
+    let folder = root.join(name);
+    check_below_root(root, &marker_path(&folder)).map_err(MarkerFail::Changed)?;
+    if !folder.is_dir() {
+        return Ok(None);
+    }
+    with_marker_lock(root, &folder, || {
+        Ok(removal_blocker(&folder, name, kit, lock_path, seen))
+    })
+}
+
+/// Delete `files` (below `<root>/<name>`) and the folders they leave empty,
+/// holding the folder's marker lock, unless someone the plan did not know
+/// about uses the folder now: then nothing is deleted and the reason comes
+/// back. No other apply can register in between.
+pub fn remove_files_if_unused(
+    root: &Path,
+    name: &str,
+    kit: &str,
+    lock_path: &Path,
+    seen: Option<&FolderView>,
+    files: &[PathBuf],
+) -> Result<Option<String>, MarkerFail> {
+    let folder = root.join(name);
+    check_below_root(root, &marker_path(&folder)).map_err(MarkerFail::Changed)?;
+    if !folder.is_dir() {
+        return Ok(None);
+    }
+    with_marker_lock(root, &folder, || {
+        if let Some(why) = removal_blocker(&folder, name, kit, lock_path, seen) {
+            return Ok(Some(why));
+        }
+        for file in files {
+            remove_file(root, file).map_err(MarkerFail::Io)?;
+            if let Some(parent) = file.parent()
+                && parent != folder
+            {
+                prune_empty(parent, &folder);
+            }
+        }
+        Ok(None)
+    })
+}
+
+/// Why an owner's version and files are unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownOwner {
+    /// Its `kits.lock` exists but cannot be read.
+    LockUnreadable,
+    /// Its project folder cannot be reached (moved or deleted, on a disk
+    /// that is not mounted, no permission).
+    Unreachable,
+    /// An apply registered it and has not written its `kits.lock` yet.
+    Installing,
+}
+
 /// Another project that installed the same skill folder through the same kit
 /// and still records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OtherOwner {
+    /// Its `kits.lock` path as the marker records it.
+    pub key: String,
     /// The project folder (the directory of its `kits.lock`).
     pub project: PathBuf,
-    /// Its installed version; `None` when its lock could not be read.
+    /// Its installed version; `None` when unknown (see `why_unknown`).
     pub version: Option<String>,
     /// Its recorded sha256 per Claude install path of this folder (empty
-    /// when its lock could not be read).
+    /// when unknown).
     pub files: BTreeMap<String, String>,
+    pub why_unknown: Option<UnknownOwner>,
 }
 
 impl OtherOwner {
-    /// Its lock could not be read: version and files are unknown.
+    /// Its version and files are unknown.
     pub fn unknown(&self) -> bool {
         self.version.is_none()
     }
@@ -716,6 +989,17 @@ impl OtherOwner {
     pub fn display(&self) -> String {
         display_path(&self.project)
     }
+
+    /// `~/projects/acme (1.1.0)`, or why its version is unknown.
+    pub fn describe(&self) -> String {
+        let what = match (&self.version, self.why_unknown) {
+            (Some(v), _) => v.clone(),
+            (None, Some(UnknownOwner::Installing)) => "installing it right now".into(),
+            (None, Some(UnknownOwner::Unreachable)) => "its folder cannot be reached".into(),
+            (None, _) => "its kits.lock cannot be read".into(),
+        };
+        format!("{} ({what})", self.display())
+    }
 }
 
 /// What the marker says about a skill folder, from this project's view.
@@ -723,9 +1007,10 @@ impl OtherOwner {
 pub enum FolderOwner {
     /// No marker.
     Unknown,
-    /// A marker that cannot be read (or one an apply is changing): owners
-    /// unknown.
+    /// A marker that cannot be read: owners unknown.
     Unreadable(String),
+    /// An apply is changing the marker right now: ask again in a moment.
+    Busy(String),
     /// The marker names another kit.
     OtherKit(String),
     /// The marker names this kit; `others` are the live owners besides this
@@ -738,6 +1023,7 @@ pub fn folder_owner(root: &Path, name: &str, kit: &str, lock_path: &Path) -> Fol
     match read_marker_settled(&root.join(name)) {
         MarkerRead::Missing => FolderOwner::Unknown,
         MarkerRead::Unreadable(reason) => FolderOwner::Unreadable(reason),
+        MarkerRead::Busy(reason) => FolderOwner::Busy(reason),
         MarkerRead::Found(marker) if marker.kit != kit => FolderOwner::OtherKit(marker.kit),
         MarkerRead::Found(marker) => FolderOwner::ThisKit {
             others: live_owners(&marker, name, lock_path),
@@ -747,32 +1033,53 @@ pub fn folder_owner(root: &Path, name: &str, kit: &str, lock_path: &Path) -> Fol
 
 /// A marker owner, as its `kits.lock` tells.
 enum OwnerState {
-    /// Its `kits.lock` is gone, or no longer records a non-skipped file of
-    /// the folder for this kit (the project was deleted, moved, or let go).
+    /// Certainly not using the folder: its `kits.lock` is absent from a
+    /// project folder that exists, or no longer records a non-skipped file
+    /// of the folder for this kit — and no registration of the last
+    /// [`PENDING_GRACE_SECS`] says it is installing.
     Gone,
     Live(OtherOwner),
 }
 
-fn owner_state(owner: &str, kit: &str, name: &str) -> OwnerState {
+/// Is `owner` using the folder? Anything uncertain (an unreadable lock, a
+/// project folder that cannot be reached, a registration still pending)
+/// counts as live with an unknown version: only a sure answer lets files go.
+fn owner_state(owner: &str, kit: &str, name: &str, pending: Option<u64>) -> OwnerState {
     let path = Path::new(owner);
     let project = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let unknown = || {
+    let unknown = |why: UnknownOwner| {
         OwnerState::Live(OtherOwner {
+            key: owner.to_string(),
             project: project.clone(),
             version: None,
             files: BTreeMap::new(),
+            why_unknown: Some(why),
         })
     };
+    let installing = pending.is_some_and(|t| now_secs().saturating_sub(t) < PENDING_GRACE_SECS);
+    let gone = || {
+        if installing {
+            unknown(UnknownOwner::Installing)
+        } else {
+            OwnerState::Gone
+        }
+    };
     match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OwnerState::Gone,
-        Err(_) => return unknown(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Absent for sure only when its folder is there to say so.
+            return match std::fs::metadata(&project) {
+                Ok(meta) if meta.is_dir() && path.is_absolute() => gone(),
+                _ => unknown(UnknownOwner::Unreachable),
+            };
+        }
+        Err(_) => return unknown(UnknownOwner::Unreachable),
         Ok(_) => {}
     }
     let Ok(lock) = KitsLock::read(path) else {
-        return unknown();
+        return unknown(UnknownOwner::LockUnreadable);
     };
     let Some(locked) = lock.kits.get(kit) else {
-        return OwnerState::Gone;
+        return gone();
     };
     let prefix = format!("{PATH_PREFIX}{name}/");
     let files: BTreeMap<String, String> = locked
@@ -782,28 +1089,31 @@ fn owner_state(owner: &str, kit: &str, name: &str) -> OwnerState {
         .map(|(p, f)| (p.clone(), f.sha256.clone()))
         .collect();
     if files.is_empty() {
-        return OwnerState::Gone;
+        return gone();
     }
     OwnerState::Live(OtherOwner {
+        key: owner.to_string(),
         project,
         version: Some(locked.version.clone()),
         files,
+        why_unknown: None,
     })
 }
 
-/// The marker's owners other than this project that are still live. An
-/// owner whose lock exists but cannot be read counts as live, with unknown
-/// version and files.
+/// The marker's owners other than this project that are still live (see
+/// [`owner_state`]).
 fn live_owners(marker: &Marker, name: &str, lock_path: &Path) -> Vec<OtherOwner> {
     let me = owner_key(lock_path);
     marker
         .owners
         .iter()
         .filter(|o| **o != me)
-        .filter_map(|o| match owner_state(o, &marker.kit, name) {
-            OwnerState::Live(owner) => Some(owner),
-            OwnerState::Gone => None,
-        })
+        .filter_map(
+            |o| match owner_state(o, &marker.kit, name, marker.pending.get(o).copied()) {
+                OwnerState::Live(owner) => Some(owner),
+                OwnerState::Gone => None,
+            },
+        )
         .collect()
 }
 
@@ -994,6 +1304,13 @@ mod tests {
 
     const REGISTER: OwnerOp = OwnerOp::Register { take: false };
 
+    /// A finished apply: registered before its files, confirmed after its
+    /// `kits.lock`.
+    fn install(root: &Path, name: &str, lock: &Path) {
+        update_owners(root, name, KIT, lock, REGISTER).unwrap();
+        update_owners(root, name, KIT, lock, OwnerOp::Confirm { registered: true }).unwrap();
+    }
+
     #[test]
     fn markers_track_live_owners_and_vanish_with_the_last() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1035,8 +1352,12 @@ mod tests {
         let other = owner_lock(&tmp.path().join("other/kits.lock"), "iii-database");
         let broken = owner_lock(&tmp.path().join("broken/kits.lock"), "iii-storage");
         for lock in [&moved, &other, &broken] {
-            update_owners(&root, "iii-storage", KIT, lock, REGISTER).unwrap();
+            install(&root, "iii-storage", lock);
         }
+        assert!(
+            found(&folder).pending.is_empty(),
+            "confirmed owners are settled"
+        );
         // `moved` is gone, `other` records another folder, `broken` cannot be read.
         std::fs::remove_file(&moved).unwrap();
         std::fs::write(&broken, "version: [not a lock").unwrap();
@@ -1164,12 +1485,223 @@ mod tests {
         ));
         assert!(matches!(
             folder_owner(&root, "iii-storage", KIT, &a),
-            FolderOwner::Unreadable(r) if r.contains("another apply")
+            FolderOwner::Busy(r) if r.contains("another apply")
         ));
+        assert_eq!(
+            FolderView::of(&folder_owner(&root, "iii-storage", KIT, &a), KIT),
+            None,
+            "a busy folder is never planned for deletion"
+        );
         held.unlock().unwrap();
         drop(held);
         update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release).unwrap();
         assert_eq!(read_marker(&folder), MarkerRead::Missing);
+    }
+
+    #[test]
+    fn a_registered_owner_is_live_until_it_confirms_or_its_grace_ends() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("claude");
+        let folder = root.join("iii-storage");
+        let a = owner_lock(&tmp.path().join("a/kits.lock"), "iii-storage");
+        install(&root, "iii-storage", &a);
+        // `b` registered, but its apply has not written a kits.lock yet.
+        let b = tmp.path().join("b/kits.lock");
+        std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+        update_owners(&root, "iii-storage", KIT, &b, REGISTER).unwrap();
+        assert!(found(&folder).pending.contains_key(&owner_key(&b)));
+        let others = match folder_owner(&root, "iii-storage", KIT, &a) {
+            FolderOwner::ThisKit { others } => others,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(others.len(), 1);
+        assert_eq!(others[0].why_unknown, Some(UnknownOwner::Installing));
+        assert!(others[0].describe().contains("installing it right now"));
+        // `a` releasing keeps `b`, and the marker.
+        update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release).unwrap();
+        assert_eq!(found(&folder).owners, vec![owner_key(&b)]);
+        // A registration older than the grace period is judged by its lock.
+        let mut m = found(&folder);
+        m.pending.insert(owner_key(&b), 0);
+        std::fs::write(marker_path(&folder), serde_json::to_vec(&m).unwrap()).unwrap();
+        install(&root, "iii-storage", &a);
+        assert_eq!(found(&folder).owners, vec![owner_key(&a)]);
+        // Confirming settles the registration.
+        update_owners(&root, "iii-storage", KIT, &b, REGISTER).unwrap();
+        owner_lock(&b, "iii-storage");
+        update_owners(
+            &root,
+            "iii-storage",
+            KIT,
+            &b,
+            OwnerOp::Confirm { registered: true },
+        )
+        .unwrap();
+        let m = found(&folder);
+        assert_eq!(m.owners, vec![owner_key(&a), owner_key(&b)]);
+        assert!(m.pending.is_empty(), "{m:?}");
+    }
+
+    #[test]
+    fn an_owner_whose_project_cannot_be_reached_stays_live() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("claude");
+        let folder = root.join("iii-storage");
+        let a = owner_lock(&tmp.path().join("a/kits.lock"), "iii-storage");
+        install(&root, "iii-storage", &a);
+        // A project on a disk that is not mounted: its whole folder is absent.
+        let unmounted = tmp.path().join("media/disk/project/kits.lock");
+        let mut m = found(&folder);
+        m.owners.push(owner_key(&unmounted));
+        m.owners.push("relative/kits.lock".into());
+        std::fs::write(marker_path(&folder), serde_json::to_vec(&m).unwrap()).unwrap();
+        let others = match folder_owner(&root, "iii-storage", KIT, &a) {
+            FolderOwner::ThisKit { others } => others,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(others.len(), 2, "{others:?}");
+        assert!(
+            others
+                .iter()
+                .all(|o| o.why_unknown == Some(UnknownOwner::Unreachable))
+        );
+        update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release).unwrap();
+        assert_eq!(found(&folder).owners.len(), 2, "never dropped as gone");
+    }
+
+    #[test]
+    fn a_registration_is_put_back_as_it_was() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("claude");
+        let a = owner_lock(&tmp.path().join("a/kits.lock"), "iii-storage");
+
+        // Another kit's marker taken over by an overwrite comes back.
+        let taken = root.join("iii-storage");
+        std::fs::create_dir_all(&taken).unwrap();
+        let theirs = r#"{"kit":"acme/other","owners":["/elsewhere/kits.lock"]}"#;
+        std::fs::write(marker_path(&taken), theirs).unwrap();
+        let reg = register(&root, "iii-storage", KIT, &a, true).unwrap();
+        assert_eq!(found(&taken).kit, KIT);
+        undo_registration(&root, KIT, &a, &reg).unwrap();
+        assert_eq!(found(&taken).kit, "acme/other");
+        assert_eq!(
+            found(&taken).owners,
+            vec!["/elsewhere/kits.lock".to_string()]
+        );
+
+        // A folder the registration created goes away again.
+        let reg = register(&root, "iii-database", KIT, &a, false).unwrap();
+        assert!(root.join("iii-database").is_dir());
+        undo_registration(&root, KIT, &a, &reg).unwrap();
+        assert!(!root.join("iii-database").exists());
+
+        // A marker changed since: only this project's registration goes.
+        let shared = root.join("iii-native-ui");
+        let a = owner_lock(&tmp.path().join("a2/kits.lock"), "iii-native-ui");
+        let b = owner_lock(&tmp.path().join("b2/kits.lock"), "iii-native-ui");
+        install(&root, "iii-native-ui", &b);
+        let reg = register(&root, "iii-native-ui", KIT, &a, false).unwrap();
+        let c = tmp.path().join("c/kits.lock");
+        std::fs::create_dir_all(c.parent().unwrap()).unwrap();
+        update_owners(&root, "iii-native-ui", KIT, &c, REGISTER).unwrap();
+        undo_registration(&root, KIT, &a, &reg).unwrap();
+        let m = found(&shared);
+        assert_eq!(m.owners, vec![owner_key(&b), owner_key(&c)]);
+        assert!(!m.pending.contains_key(&owner_key(&a)));
+
+        // An owner already listed before stays listed.
+        install(&root, "iii-native-ui", &a);
+        let reg = register(&root, "iii-native-ui", KIT, &a, false).unwrap();
+        update_owners(&root, "iii-native-ui", KIT, &c, OwnerOp::Release).unwrap();
+        undo_registration(&root, KIT, &a, &reg).unwrap();
+        let m = found(&shared);
+        assert!(m.owners.contains(&owner_key(&a)), "{m:?}");
+        assert!(!m.pending.contains_key(&owner_key(&a)), "{m:?}");
+    }
+
+    #[test]
+    fn deletions_wait_for_owners_the_plan_did_not_know() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("claude");
+        let folder = root.join("iii-storage");
+        let a = owner_lock(&tmp.path().join("a/kits.lock"), "iii-storage");
+        install(&root, "iii-storage", &a);
+        std::fs::create_dir_all(folder.join("examples")).unwrap();
+        std::fs::write(folder.join("SKILL.md"), "kit").unwrap();
+        std::fs::write(folder.join("examples/upload.md"), "kit").unwrap();
+        let files = [folder.join("SKILL.md"), folder.join("examples/upload.md")];
+        let seen = match folder_owner(&root, "iii-storage", KIT, &a) {
+            owner @ FolderOwner::ThisKit { .. } => FolderView::of(&owner, KIT).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        assert!(seen.others.is_empty());
+
+        // `b` registers after the plan: nothing is deleted.
+        let b = tmp.path().join("b/kits.lock");
+        std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+        update_owners(&root, "iii-storage", KIT, &b, REGISTER).unwrap();
+        let why = check_removal(&root, "iii-storage", KIT, &a, Some(&seen)).unwrap();
+        assert!(why.is_some_and(|w| w.contains("installing it right now")));
+        let why = remove_files_if_unused(&root, "iii-storage", KIT, &a, Some(&seen), &files)
+            .unwrap()
+            .unwrap();
+        assert!(why.contains("also installed by"), "{why}");
+        assert!(files.iter().all(|f| f.exists()));
+
+        // An owner the review knew about (the user chose remove anyway) does
+        // not stop it.
+        let seen_b = FolderView::of(&folder_owner(&root, "iii-storage", KIT, &a), KIT).unwrap();
+        assert_eq!(
+            remove_files_if_unused(&root, "iii-storage", KIT, &a, Some(&seen_b), &files).unwrap(),
+            None
+        );
+        assert!(files.iter().all(|f| !f.exists()));
+        assert!(!folder.join("examples").exists(), "emptied folders go");
+        assert!(folder.is_dir(), "the skill folder keeps its marker");
+
+        // No record of the plan: only a folder nobody else uses.
+        std::fs::write(folder.join("SKILL.md"), "kit").unwrap();
+        assert!(
+            check_removal(&root, "iii-storage", KIT, &a, None)
+                .unwrap()
+                .is_some()
+        );
+        // A marker gone since the plan keeps the files.
+        update_owners(&root, "iii-storage", KIT, &b, OwnerOp::Release).unwrap();
+        std::fs::remove_file(marker_path(&folder)).unwrap();
+        assert!(
+            remove_files_if_unused(&root, "iii-storage", KIT, &a, Some(&seen), &files[..1])
+                .unwrap()
+                .unwrap()
+                .contains("marker is gone")
+        );
+        assert!(folder.join("SKILL.md").exists());
+    }
+
+    #[test]
+    fn leftover_staging_files_leave_a_folder_free() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("iii-storage");
+        std::fs::create_dir_all(folder.join("examples")).unwrap();
+        std::fs::write(marker_path(&folder), "{}").unwrap();
+        std::fs::write(
+            folder.join(crate::sources::staging_name("SKILL.md")),
+            "half",
+        )
+        .unwrap();
+        std::fs::write(
+            folder
+                .join("examples")
+                .join(crate::sources::staging_name("upload.md")),
+            "half",
+        )
+        .unwrap();
+        assert!(folder_is_free(&folder));
+        std::fs::write(folder.join("examples/notes.md"), "mine").unwrap();
+        assert!(!folder_is_free(&folder));
+        std::fs::remove_file(folder.join("examples/notes.md")).unwrap();
+        std::fs::write(folder.join("SKILL.md.tmp"), "mine").unwrap();
+        assert!(!folder_is_free(&folder), "only this worker's staging names");
     }
 
     #[test]

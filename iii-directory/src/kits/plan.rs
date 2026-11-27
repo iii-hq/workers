@@ -440,6 +440,10 @@ pub struct PlanContents {
     /// Three-way merge results, by install path.
     #[serde(default)]
     pub merged: BTreeMap<String, String>,
+    /// Who used each Claude Code skill folder the plan deletes from, when it
+    /// was made: the apply deletes only if nobody else started to since.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub claude_owners: BTreeMap<String, claude::FolderView>,
 }
 
 pub fn new_plan_id() -> String {
@@ -462,6 +466,9 @@ pub struct LocalView<'a> {
     /// `compose::status` answered.
     pub compose_available: bool,
     pub claude: ClaudeTarget,
+    /// A Claude Code skill folder's marker another apply was changing while
+    /// this plan was made: the plan is made again in a moment.
+    busy: std::sync::Mutex<Option<String>>,
 }
 
 impl<'a> LocalView<'a> {
@@ -473,7 +480,24 @@ impl<'a> LocalView<'a> {
             declared: declared_workers(&env.compose_file),
             compose_available,
             claude: ClaudeTarget::of(env),
+            busy: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Who owns a Claude Code skill folder. A marker another apply is
+    /// changing right now is remembered: the plan built with it is made
+    /// again (see [`retry_while_busy`]), never kept.
+    fn claude_owner(&self, root: &Path, name: &str, kit: &str) -> FolderOwner {
+        let owner = claude::folder_owner(root, name, kit, &self.env.lock_path);
+        if let FolderOwner::Busy(reason) = &owner {
+            let mut busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
+            busy.get_or_insert_with(|| reason.clone());
+        }
+        owner
+    }
+
+    fn take_busy(&self) -> Option<String> {
+        self.busy.lock().unwrap_or_else(|p| p.into_inner()).take()
     }
 
     fn read(&self, install_path: &str) -> Option<String> {
@@ -966,10 +990,10 @@ fn claude_group_files(
             None,
         )
     };
-    let owner = claude::folder_owner(root, name, kit, &view.env.lock_path);
+    let owner = view.claude_owner(root, name, kit);
     // Owners nobody can read: never written (an overwrite could not record
     // this project as one of them).
-    if let FolderOwner::Unreadable(reason) = &owner {
+    if let FolderOwner::Unreadable(reason) | FolderOwner::Busy(reason) = &owner {
         let reason = format!("its ownership marker cannot be read ({reason})");
         let files = entries
             .iter()
@@ -1077,11 +1101,10 @@ fn claude_group_files(
                     "claude_skill_shared",
                     name,
                     format!(
-                        "{folder_disp} was installed by another project ({}) whose kits.lock cannot \
-                         be read, so its files may hold edits. Choose overwrite (replace it with \
-                         this version; the current files are saved under .iii/directory/ in this \
-                         project) or keep.",
-                        o.display()
+                        "{folder_disp} is also installed by another project, {}, so its files \
+                         may hold edits. Choose overwrite (replace it with this version; the \
+                         current files are saved under .iii/directory/ in this project) or keep.",
+                        o.describe()
                     ),
                 )),
             )
@@ -1181,7 +1204,7 @@ fn claude_group_files(
                  any more, and it differs from this version (it may hold edits)."
             ),
         ),
-        FolderOwner::Unreadable(_) | FolderOwner::Unknown => (
+        FolderOwner::Unreadable(_) | FolderOwner::Busy(_) | FolderOwner::Unknown => (
             local_collision(None),
             format!(
                 "a Claude Code skill named {name} already exists in {}",
@@ -1241,21 +1264,15 @@ fn claude_still_used(
     let name = claude::skill_of(path)?;
     let owner = owners
         .entry(name.to_string())
-        .or_insert_with(|| claude::folder_owner(root, name, kit, &view.env.lock_path));
+        .or_insert_with(|| view.claude_owner(root, name, kit));
     match owner {
-        FolderOwner::Unreadable(reason) => Some(format!(
+        FolderOwner::Unreadable(reason) | FolderOwner::Busy(reason) => Some(format!(
             "its ownership marker cannot be read ({reason}), so another project may use it"
         )),
         FolderOwner::ThisKit { others } => others
             .iter()
             .find(|o| o.unknown() || o.files.contains_key(path))
-            .map(|o| match &o.version {
-                Some(v) => format!("also installed by {} ({v})", o.display()),
-                None => format!(
-                    "also installed by {} (its kits.lock cannot be read)",
-                    o.display()
-                ),
-            }),
+            .map(|o| format!("also installed by {}", o.describe())),
         // Another kit's install replaced the folder (an overwrite moves the
         // marker): its files are that kit's now, even where they match ours.
         FolderOwner::OtherKit(other) => Some(format!("it now belongs to {other}")),
@@ -1419,9 +1436,9 @@ fn installed_folder(view: &LocalView<'_>, kit: &str, name: &str) -> InstalledFol
     };
     let folder = root.join(name);
     let disp = claude_folder_display(view, name);
-    match claude::folder_owner(root, name, kit, &view.env.lock_path) {
+    match view.claude_owner(root, name, kit) {
         FolderOwner::ThisKit { others } => InstalledFolder::Ours(others),
-        FolderOwner::Unreadable(reason) => {
+        FolderOwner::Unreadable(reason) | FolderOwner::Busy(reason) => {
             InstalledFolder::Blocked(format!("its ownership marker cannot be read ({reason})"))
         }
         FolderOwner::OtherKit(other) => InstalledFolder::Foreign {
@@ -1721,8 +1738,78 @@ fn finish(mut plan: Plan) -> Plan {
     plan
 }
 
+/// Make a plan, and make it again while a Claude Code skill folder's marker
+/// it read was being changed by another apply (waiting asynchronously, for
+/// up to [`claude::MARKER_LOCK_WAIT`]): such a folder is never planned as
+/// kept, so a passing apply never turns into `skipped` entries.
+async fn retry_while_busy<T, F, Fut>(view: &LocalView<'_>, mut build: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let deadline = std::time::Instant::now() + claude::MARKER_LOCK_WAIT;
+    loop {
+        let _ = view.take_busy();
+        let out = build().await;
+        let Some(reason) = view.take_busy() else {
+            return out;
+        };
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "D517 claude_marker: {reason}, so no plan was made. Next: make the same call \
+                 again in a moment."
+            ));
+        }
+        tokio::time::sleep(claude::MARKER_RETRY).await;
+    }
+}
+
+/// What the apply checks before it deletes from a Claude Code skill folder:
+/// who used each folder this plan may delete from.
+fn record_claude_owners(
+    view: &LocalView<'_>,
+    kit: &str,
+    files: &[PlanFile],
+    owners: &mut BTreeMap<String, FolderOwner>,
+    contents: &mut PlanContents,
+) {
+    let Some(root) = view.env.claude_skills_folder.as_deref() else {
+        return;
+    };
+    for file in files
+        .iter()
+        .filter(|f| f.change == Change::Removed && f.options.contains(&Decision::Remove))
+    {
+        let Some(name) = claude::skill_of(&file.path) else {
+            continue;
+        };
+        if contents.claude_owners.contains_key(name) {
+            continue;
+        }
+        let owner = owners
+            .entry(name.to_string())
+            .or_insert_with(|| view.claude_owner(root, name, kit));
+        if let Some(seen) = claude::FolderView::of(owner, kit) {
+            contents.claude_owners.insert(name.to_string(), seen);
+        }
+    }
+}
+
 /// Build an install plan for `detail` (the resolved target version).
 pub async fn build_install_plan(
+    view: &LocalView<'_>,
+    registry: &dyn KitRegistry,
+    detail: &KitDetail,
+    requested: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(Plan, PlanContents), String> {
+    retry_while_busy(view, || {
+        build_install_plan_once(view, registry, detail, requested, now)
+    })
+    .await
+}
+
+async fn build_install_plan_once(
     view: &LocalView<'_>,
     registry: &dyn KitRegistry,
     detail: &KitDetail,
@@ -1803,6 +1890,20 @@ pub async fn build_install_plan(
 
 /// Build an update plan from the installed `locked` version to `detail`.
 pub async fn build_update_plan(
+    view: &LocalView<'_>,
+    registry: &dyn KitRegistry,
+    locked: &LockedKit,
+    detail: &KitDetail,
+    requested: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(Plan, PlanContents), String> {
+    retry_while_busy(view, || {
+        build_update_plan_once(view, registry, locked, detail, requested, now)
+    })
+    .await
+}
+
+async fn build_update_plan_once(
     view: &LocalView<'_>,
     registry: &dyn KitRegistry,
     locked: &LockedKit,
@@ -1958,10 +2059,16 @@ pub async fn build_update_plan(
             && installed_groups.get(name) == Some(&false)
             && !old.is_some_and(|o| o.skipped)
         {
-            // Every kit file of the folder whose bytes on disk are not this
-            // version's: an overwrite leaves exactly the kit's skill there.
-            let writes = new.is_some_and(|(_, sha, _)| local.as_deref() != Some(sha.as_str()));
-            if let (true, Some((source, sha, content))) = (writes, new) {
+            // Every kit file of the folder that this version changes, adds,
+            // or that differs on disk: one decision for the folder, even
+            // where the bytes already match (the folder is not this kit's to
+            // record files in without one). Only a file both the lock and
+            // the disk already hold at this version is left as it is.
+            let decide = new.is_some_and(|(_, sha, _)| {
+                local.as_deref() != Some(sha.as_str())
+                    || old.map(|o| o.sha256.as_str()) != Some(sha.as_str())
+            });
+            if let (true, Some((source, sha, content))) = (decide, new) {
                 contents.blobs.insert(sha.clone(), content.clone());
                 if local.is_some()
                     && let Some(text) = claude_text(view, &path)
@@ -2008,7 +2115,7 @@ pub async fn build_update_plan(
                 });
                 continue;
             }
-            if writes || (old.is_some() && new.is_some()) {
+            if old.is_some() && new.is_some() {
                 unchanged += 1;
                 continue;
             }
@@ -2037,6 +2144,9 @@ pub async fn build_update_plan(
         }
         match (old, new) {
             (None, Some((source, sha, content))) => {
+                // Claude Code files new in this version are classified with
+                // their folder above; `added_file` knows nothing of markers.
+                debug_assert!(claude_name.is_none(), "{path} reached added_file");
                 contents.blobs.insert(sha.clone(), content.clone());
                 let file = added_file(view, &kit, detail, &path, source, sha, &mut contents);
                 if let Some(c) = &file.collision {
@@ -2320,6 +2430,7 @@ pub async fn build_update_plan(
         );
     }
     let caps = capabilities(old_detail.as_ref(), detail, &workers);
+    record_claude_owners(view, &kit, &plan_files, &mut owners, &mut contents);
     let plan = Plan {
         plan_id: new_plan_id(),
         kind: PlanKind::Update,
@@ -2374,7 +2485,19 @@ pub async fn build_update_plan(
 
 /// Build a removal plan for an installed kit. Edited files are kept by
 /// default; workers are listed but never removed unless asked.
-pub fn build_remove_plan(
+pub async fn build_remove_plan(
+    view: &LocalView<'_>,
+    kit: &str,
+    locked: &LockedKit,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(Plan, PlanContents), String> {
+    retry_while_busy(view, || {
+        std::future::ready(Ok(build_remove_plan_once(view, kit, locked, now)))
+    })
+    .await
+}
+
+fn build_remove_plan_once(
     view: &LocalView<'_>,
     kit: &str,
     locked: &LockedKit,
@@ -2522,6 +2645,7 @@ pub fn build_remove_plan(
             }
         })
         .collect();
+    record_claude_owners(view, kit, &files, &mut owners, &mut contents);
     let plan = Plan {
         plan_id: new_plan_id(),
         kind: PlanKind::Remove,
