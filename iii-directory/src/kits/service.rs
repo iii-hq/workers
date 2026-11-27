@@ -163,7 +163,7 @@ fn needs_claude_repair(env: &KitsEnv, locked: &LockedKit, detail: &KitDetail) ->
     let mut recorded = locked
         .files
         .iter()
-        .filter(|(p, _)| claude::is_claude_path(p))
+        .filter(|(p, _)| claude::skill_of(p).is_some())
         .peekable();
     if recorded.peek().is_none() {
         return true;
@@ -547,7 +547,12 @@ fn applied_message(plan: &Plan, report: &ApplyReport) -> String {
     if workers > 0 {
         parts.push(format!("{workers} worker(s) added or updated"));
     }
-    format!("{what}: {}.", parts.join(", "))
+    let mut message = format!("{what}: {}.", parts.join(", "));
+    for w in &report.warnings {
+        message.push(' ');
+        message.push_str(&w.message);
+    }
+    message
 }
 
 /// `directory::kits::discard`.
@@ -756,6 +761,21 @@ fn counts_for(env: &KitsEnv, kit: &str, locked: &LockedKit) -> (FileCounts, Vec<
     let mut claude_names = std::collections::BTreeSet::new();
     let mut owners: BTreeMap<String, claude::FolderOwner> = BTreeMap::new();
     for (path, entry) in &locked.files {
+        let claude_name = claude::skill_of(path);
+        if claude::is_claude_path(path) {
+            let Some(name) = claude_name else {
+                // Not a path this worker writes (a hand-edited lock): ignored.
+                continue;
+            };
+            if env.claude_skills_folder.is_none() {
+                // Target off: the folder is unknown, so the file's state is
+                // too. Counted as recorded, never as missing, and left out of
+                // the file list.
+                claude_names.insert(name.to_string());
+                counts.claude_files += 1;
+                continue;
+            }
+        }
         let (local, state) = match installed_sha(env, path) {
             Ok(local) => {
                 let state = file_state(entry, local.as_deref());
@@ -766,7 +786,6 @@ fn counts_for(env: &KitsEnv, kit: &str, locked: &LockedKit) -> (FileCounts, Vec<
             Err(_) if entry.skipped => (None, FileState::Skipped),
             Err(_) => (None, FileState::Edited),
         };
-        let claude_name = claude::skill_of(path);
         match claude_name {
             Some(name) => {
                 claude_names.insert(name.to_string());
@@ -1017,24 +1036,49 @@ pub async fn file_sides(
         .get(path)
         .ok_or_else(|| format!("D510 not_found: {path} is not a file of {kit}."))?;
     let base = registry.blob(&entry.sha256).await?;
-    let local = match (
+    // A Claude Code file follows the planner's rules: a link, a folder in
+    // its place or a file that cannot be read is not what the kit wrote
+    // (`edited`, with no local side), never `missing`.
+    let (local, unreadable) = match (
         claude::is_claude_path(path),
         env.claude_skills_folder.as_deref(),
         env.abs(path),
     ) {
-        (true, Some(root), Some(abs)) => claude::read_text(root, &abs)
-            .ok()
-            .flatten()
-            .and_then(|b| String::from_utf8(b).ok()),
-        (_, _, abs) => abs.and_then(|p| std::fs::read_to_string(p).ok()),
+        (true, None, _) => {
+            return Err(format!(
+                "D510 not_found: {path} is a Claude Code skill file, and the Claude Code target \
+                 is off on this engine (claude_skills_folder), so it has no file here."
+            ));
+        }
+        (true, Some(_), None) => {
+            return Err(format!(
+                "D510 not_found: {path} is not a Claude Code install path."
+            ));
+        }
+        (true, Some(root), Some(abs)) => match claude::read_text(root, &abs) {
+            Ok(bytes) => (
+                bytes.map(|b| String::from_utf8_lossy(&b).into_owned()),
+                false,
+            ),
+            Err(_) => (None, true),
+        },
+        (false, _, abs) => (abs.and_then(|p| std::fs::read_to_string(p).ok()), false),
     };
-    let state = file_state(
-        entry,
-        local
-            .as_deref()
-            .map(|t| super::lock::sha256_hex(t.as_bytes()))
-            .as_deref(),
-    );
+    let state = if unreadable {
+        if entry.skipped {
+            FileState::Skipped
+        } else {
+            FileState::Edited
+        }
+    } else {
+        file_state(
+            entry,
+            local
+                .as_deref()
+                .map(|t| super::lock::sha256_hex(t.as_bytes()))
+                .as_deref(),
+        )
+    };
     Ok(FileSides {
         kit: kit.to_string(),
         path: path.to_string(),

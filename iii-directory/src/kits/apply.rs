@@ -30,7 +30,9 @@ use super::compose::{ComposeControl, OperationOutcome, wait_operation};
 use super::lock::{KitsLock, LockedFile, LockedKit, local_sha, sha256_hex};
 use super::merge::has_conflict_markers;
 use super::origin::SourceKind;
-use super::plan::{Change, Decision, FileKind, KitsEnv, Plan, PlanFile, PlanKind, WorkerAction};
+use super::plan::{
+    Change, Decision, FileKind, Issue, KitsEnv, Plan, PlanFile, PlanKind, WorkerAction,
+};
 use super::registry::KitRegistry;
 use super::store::{self, ApplyProgress, ApplyStep, PlanRecord, StepState};
 
@@ -91,6 +93,11 @@ pub struct ApplyReport {
     /// under `<project>/.iii/directory/claude-replaced/<plan_id>/`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub backups: BTreeMap<String, String>,
+    /// What the apply did but could not finish cleanly, after the files and
+    /// `kits.lock` were written (`claude_marker_not_updated`: a Claude Code
+    /// skill folder's ownership marker could not be confirmed or released).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Issue>,
 }
 
 #[derive(Debug)]
@@ -214,18 +221,19 @@ pub fn revalidate(
         ));
     }
     for file in &plan.files {
+        // A file the plan can only keep (a blocked Claude Code skill) is
+        // never written or removed: whatever is on disk now is fine.
+        if file.options == [Decision::Keep] {
+            continue;
+        }
         let current = match (
             claude::is_claude_path(&file.path),
             claude_root,
             env.abs(&file.path),
         ) {
-            (true, Some(root), Some(abs)) => match claude::read_sha(root, &abs) {
-                Ok(sha) => sha,
-                // Still blocked (a link, a folder in its place, unreadable):
-                // the plan only keeps it, so nothing changed for this file.
-                Err(_) if file.options == [Decision::Keep] => continue,
-                Err(e) => return Err(ApplyError::Stale(e)),
-            },
+            (true, Some(root), Some(abs)) => {
+                claude::read_sha(root, &abs).map_err(ApplyError::Stale)?
+            }
             (_, _, abs) => abs.as_deref().and_then(local_sha),
         };
         if current == file.ours {
@@ -554,6 +562,11 @@ pub async fn apply_plan(
         })
         .collect();
 
+    // Record this project as an owner of every Claude Code skill folder it
+    // is about to write into, before anything is written: a folder whose
+    // ownership cannot be recorded is never written.
+    let registered = register_claude_owners(env, &plan, &actions)?;
+
     let mut progress = record.progress.clone().unwrap_or_default();
     if progress.steps.is_empty() {
         progress.steps = initial_steps(&plan);
@@ -788,12 +801,13 @@ pub async fn apply_plan(
     if plan.claude_code.enabled
         && let Some(root) = env.claude_skills_folder.as_deref()
     {
-        update_claude_markers(
+        report.warnings = update_claude_markers(
             env,
             root,
             &plan,
             previous.as_ref(),
             lock.kits.get(&plan.kit),
+            &registered,
         );
     }
     on_progress(&progress);
@@ -996,16 +1010,75 @@ fn back_up_replaced(
     claude::back_up(backup_root, &file.path, &current).map(|p| Some(p.display().to_string()))
 }
 
-/// Record this project as an owner of every Claude Code skill folder its lock
-/// entry now holds a file of, and drop it from the folders it let go of
-/// (pruning those left empty).
+/// The Claude Code skill folders this apply writes into, registered with
+/// this project as an owner before any file is written. A folder whose
+/// files collide with someone else's (no marker, another kit's) is taken
+/// over only when the review chose overwrite. A marker that changed since
+/// the plan makes the apply re-plan; a marker lock held by another apply
+/// fails it (`D517`), with nothing written.
+fn register_claude_owners(
+    env: &KitsEnv,
+    plan: &Plan,
+    actions: &BTreeMap<String, FileAction>,
+) -> Result<BTreeSet<String>, ApplyError> {
+    let mut folders: BTreeMap<String, bool> = BTreeMap::new();
+    let (true, Some(root)) = (
+        plan.claude_code.enabled,
+        env.claude_skills_folder.as_deref(),
+    ) else {
+        return Ok(BTreeSet::new());
+    };
+    for file in &plan.files {
+        let (Some(name), Some(action)) = (claude::skill_of(&file.path), actions.get(&file.path))
+        else {
+            continue;
+        };
+        if action.write.is_none() {
+            continue;
+        }
+        let foreign = file.collision.as_ref().is_some_and(|c| {
+            c.owner == SourceKind::Local
+                || (c.owner == SourceKind::Kit && c.kit.as_deref() != Some(plan.kit.as_str()))
+        });
+        let take = folders.entry(name.to_string()).or_default();
+        *take |= foreign && action.decision == Decision::Overwrite;
+    }
+    for (name, take) in &folders {
+        claude::update_owners(
+            root,
+            name,
+            &plan.kit,
+            &env.lock_path,
+            claude::OwnerOp::Register { take: *take },
+        )
+        .map_err(|e| match e {
+            claude::MarkerFail::Changed(m) => {
+                ApplyError::Stale(format!("{m} (it changed after the plan was made)"))
+            }
+            claude::MarkerFail::Busy(m) | claude::MarkerFail::Io(m) => ApplyError::Failed(format!(
+                "D517 claude_marker: could not record this project as an owner of the Claude Code \
+                 skill {name}: {m}. Nothing was written. Next: call directory::kits::apply \
+                 plan_id={} again.",
+                plan.plan_id
+            )),
+        })?;
+    }
+    Ok(folders.into_keys().collect())
+}
+
+/// After `kits.lock`: confirm this project as an owner of every Claude Code
+/// skill folder its lock entry still holds a file of, and release the
+/// folders it let go of (pruning those left empty). Problems come back as
+/// report warnings: the files and the lock are already written, and a
+/// marker that still names this project only ever keeps files.
 fn update_claude_markers(
     env: &KitsEnv,
     root: &std::path::Path,
     plan: &Plan,
     previous: Option<&LockedKit>,
     current: Option<&LockedKit>,
-) {
+    registered: &BTreeSet<String>,
+) -> Vec<Issue> {
     let mut names: BTreeSet<String> = BTreeSet::new();
     for entry in [previous, current].into_iter().flatten() {
         names.extend(
@@ -1015,7 +1088,12 @@ fn update_claude_markers(
                 .filter_map(|p| claude::skill_of(p).map(str::to_string)),
         );
     }
-    names.extend(plan.files.iter().filter_map(|f| f.claude_skill.clone()));
+    names.extend(
+        plan.files
+            .iter()
+            .filter_map(|f| claude::skill_of(&f.path).map(str::to_string)),
+    );
+    let mut warnings = Vec::new();
     for name in names {
         let prefix = format!("{}{name}/", claude::PATH_PREFIX);
         let owns = current.is_some_and(|c| {
@@ -1023,12 +1101,35 @@ fn update_claude_markers(
                 .iter()
                 .any(|(p, f)| p.starts_with(&prefix) && !f.skipped)
         });
-        let folder = root.join(&name);
-        claude::update_marker(root, &folder, &plan.kit, &env.lock_path, owns);
+        let op = if owns {
+            claude::OwnerOp::Confirm {
+                registered: registered.contains(&name),
+            }
+        } else {
+            claude::OwnerOp::Release
+        };
+        if let Err(e) = claude::update_owners(root, &name, &plan.kit, &env.lock_path, op) {
+            tracing::warn!(skill = %name, error = %e.message(), "Claude Code skill ownership marker not updated");
+            warnings.push(Issue {
+                code: "claude_marker_not_updated".into(),
+                path: Some(prefix.clone()),
+                message: format!(
+                    "The ownership marker of {}/{name} was not updated: {}. {}",
+                    plan.claude_code.display.as_deref().unwrap_or("the Claude Code skills folder"),
+                    e.message(),
+                    if owns {
+                        "Another project's removal may treat these files as unused until this kit is applied again."
+                    } else {
+                        "It may still name this project, which only ever keeps files."
+                    }
+                ),
+            });
+        }
         if !owns {
-            claude::prune_empty(&folder, root);
+            claude::prune_empty(&root.join(&name), root);
         }
     }
+    warnings
 }
 
 /// After deleting a kit skill, drop directories it leaves empty, never

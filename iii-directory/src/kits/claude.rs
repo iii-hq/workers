@@ -34,6 +34,18 @@ pub const MARKER_FILE: &str = ".iii-kit.json";
 pub const SKILL_FILE: &str = "SKILL.md";
 
 const NAME_MAX_LEN: usize = 64;
+/// How long an apply waits for a folder's marker lock (shorter in tests).
+const MARKER_LOCK_WAIT: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(300)
+} else {
+    std::time::Duration::from_secs(5)
+};
+/// How long a plan waits for an apply that is changing a marker.
+const MARKER_READ_WAIT: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(100)
+} else {
+    std::time::Duration::from_secs(1)
+};
 const DESCRIPTION_MAX_LEN: usize = 1024;
 
 /// Where Claude Code skills go on this host, as listings and plans show it.
@@ -146,11 +158,17 @@ pub fn split_source(source: &str) -> Option<(&str, &str)> {
     (!name.is_empty() && !rest.is_empty()).then_some((name, rest))
 }
 
-/// `claude-skills/<name>/<rest>` → `(name, rest)`.
+/// `claude-skills/<name>/<rest>` → `(name, rest)`, only for a valid skill
+/// name and a plain relative `rest` (no `.`, `..` or empty segments): an
+/// install path read back from a hand-edited `kits.lock` can never name a
+/// folder outside the Claude Code skills folder.
 pub fn split_path(path: &str) -> Option<(&str, &str)> {
     let tail = path.strip_prefix(PATH_PREFIX)?;
     let (name, rest) = tail.split_once('/')?;
-    (!name.is_empty() && !rest.is_empty()).then_some((name, rest))
+    let plain = rest
+        .split('/')
+        .all(|s| !s.is_empty() && s != "." && s != ".." && !s.contains('\\'));
+    (validate_skill_name(name).is_ok() && plain).then_some((name, rest))
 }
 
 /// Is this a Claude Code install path?
@@ -260,6 +278,16 @@ pub fn check_below_root(root: &Path, path: &Path) -> Result<(), String> {
         .map_err(|_| format!("{} is outside {}", path.display(), root.display()))?;
     let mut current = root.to_path_buf();
     let parts: Vec<_> = rel.components().collect();
+    if parts
+        .iter()
+        .any(|p| !matches!(p, std::path::Component::Normal(_)))
+    {
+        return Err(format!(
+            "{} is not a plain path below {}",
+            path.display(),
+            display_path(root)
+        ));
+    }
     for (i, part) in parts.iter().enumerate() {
         current.push(part);
         let last = i + 1 == parts.len();
@@ -399,7 +427,7 @@ fn marker_lock_path(folder: &Path) -> PathBuf {
     folder.join(format!("{MARKER_FILE}.lock"))
 }
 
-/// The marker of a skill folder.
+/// The marker of a skill folder, as it is on disk now.
 pub fn read_marker(folder: &Path) -> MarkerRead {
     let path = marker_path(folder);
     match std::fs::symlink_metadata(&path) {
@@ -423,6 +451,43 @@ pub fn read_marker(folder: &Path) -> MarkerRead {
     }
 }
 
+/// The marker once no apply is changing it. An apply that holds the
+/// folder's marker lock for more than a second leaves the owners unknown
+/// (`Unreadable`), so a plan made meanwhile keeps the folder.
+fn read_marker_settled(folder: &Path) -> MarkerRead {
+    let lock = marker_lock_path(folder);
+    match std::fs::symlink_metadata(&lock) {
+        Err(_) => read_marker(folder),
+        Ok(meta) if !meta.is_file() => {
+            MarkerRead::Unreadable(format!("{} is not a regular file", display_path(&lock)))
+        }
+        Ok(_) => {
+            let Ok(file) = std::fs::File::open(&lock) else {
+                return read_marker(folder);
+            };
+            let deadline = std::time::Instant::now() + MARKER_READ_WAIT;
+            loop {
+                match file.try_lock_shared() {
+                    Ok(()) => break,
+                    Err(std::fs::TryLockError::WouldBlock)
+                        if std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                    Err(std::fs::TryLockError::WouldBlock) => {
+                        return MarkerRead::Unreadable(format!(
+                            "{} is being updated by another apply",
+                            display_path(&marker_path(folder))
+                        ));
+                    }
+                    Err(std::fs::TryLockError::Error(_)) => break,
+                }
+            }
+            read_marker(folder)
+        }
+    }
+}
+
 /// This project's `kits.lock` as recorded in markers (absolute).
 pub fn owner_key(lock_path: &Path) -> String {
     std::path::absolute(lock_path)
@@ -431,93 +496,195 @@ pub fn owner_key(lock_path: &Path) -> String {
         .to_string()
 }
 
-/// Run `f` holding the folder's marker lock (`.iii-kit.json.lock`, created
-/// exclusively; a lock older than 30 s is taken as abandoned).
-fn with_marker_lock<T>(folder: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+/// Why a marker could not be brought in line with an apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkerFail {
+    /// Another apply has held the folder's marker lock for 5 seconds.
+    Busy(String),
+    /// The folder is not what the plan saw: another kit's now, a marker
+    /// that cannot be read, files without a marker, a link.
+    Changed(String),
+    /// A disk error.
+    Io(String),
+}
+
+impl MarkerFail {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Busy(m) | Self::Changed(m) | Self::Io(m) => m,
+        }
+    }
+}
+
+/// Run `f` holding the folder's marker lock: an OS file lock (`flock`) on
+/// `.iii-kit.json.lock`, released by the OS if the process dies, so a lock
+/// is never stale. Waits up to 5 s. On Unix the lock file is deleted while
+/// still held; a waiter that then gets the lock on the deleted file sees
+/// that the path no longer names it and tries again.
+fn with_marker_lock<T>(
+    root: &Path,
+    folder: &Path,
+    f: impl FnOnce() -> Result<T, MarkerFail>,
+) -> Result<T, MarkerFail> {
     let lock = marker_lock_path(folder);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        match std::fs::OpenOptions::new()
+    guard_test_path(&lock);
+    let deadline = std::time::Instant::now() + MARKER_LOCK_WAIT;
+    let file = loop {
+        check_below_root(root, &lock).map_err(MarkerFail::Changed)?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
             .write(true)
-            .create_new(true)
+            .create(true)
+            .truncate(false)
             .open(&lock)
-        {
-            Ok(_) => break,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = std::fs::metadata(&lock)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.elapsed().ok())
-                    .is_some_and(|age| age > std::time::Duration::from_secs(30));
-                if stale {
-                    let _ = std::fs::remove_file(&lock);
-                    continue;
-                }
+            .map_err(|e| MarkerFail::Io(format!("{}: {e}", display_path(&lock))))?;
+        match file.try_lock() {
+            Ok(()) if same_file(&file, &lock) => break file,
+            Ok(()) => continue,
+            Err(std::fs::TryLockError::WouldBlock) => {
                 if std::time::Instant::now() >= deadline {
-                    return Err(format!("{} is held by another apply", display_path(&lock)));
+                    return Err(MarkerFail::Busy(format!(
+                        "{} is held by another apply",
+                        display_path(&lock)
+                    )));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            Err(e) => return Err(format!("{}: {e}", display_path(&lock))),
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(MarkerFail::Io(format!("lock {}: {e}", display_path(&lock))));
+            }
         }
-    }
+    };
     let out = f();
-    let _ = std::fs::remove_file(&lock);
+    #[cfg(unix)]
+    {
+        let _ = std::fs::remove_file(&lock);
+    }
+    drop(file);
     out
 }
 
-/// After an apply: record (`owns = true`) or drop this project as an owner
-/// of a skill folder, under the folder's marker lock. Taking a folder over
-/// from another kit replaces its marker; the marker is deleted when its last
-/// owner leaves; an unreadable marker is never touched. Best effort.
-pub fn update_marker(root: &Path, folder: &Path, kit: &str, lock_path: &Path, owns: bool) {
-    let me = owner_key(lock_path);
-    let result = (|| {
-        guard_test_path(folder);
-        check_below_root(root, &marker_path(folder))?;
-        if !folder.is_dir() {
-            return Ok(());
-        }
-        with_marker_lock(folder, || {
-            let marker = marker_path(folder);
-            match (read_marker(folder), owns) {
-                (MarkerRead::Unreadable(reason), _) => Err(format!(
-                    "left as it is because it cannot be read ({reason})"
-                )),
-                (MarkerRead::Found(mut m), true) if m.kit == kit => {
-                    if m.owners.contains(&me) {
-                        return Ok(());
-                    }
-                    m.owners.push(me.clone());
-                    m.owners.sort();
-                    write_marker(root, &marker, &m)
-                }
-                (_, true) => write_marker(
-                    root,
-                    &marker,
-                    &Marker {
-                        kit: kit.to_string(),
-                        owners: vec![me.clone()],
-                    },
-                ),
-                (MarkerRead::Found(mut m), false) if m.kit == kit => {
-                    let before = m.owners.len();
-                    m.owners.retain(|o| o != &me);
-                    if m.owners.is_empty() {
-                        remove_file(root, &marker)
-                    } else if m.owners.len() != before {
-                        write_marker(root, &marker, &m)
-                    } else {
-                        Ok(())
-                    }
-                }
-                _ => Ok(()),
-            }
-        })
-    })();
-    if let Err(e) = result {
-        tracing::warn!(folder = %folder.display(), error = %e, "Claude Code skill ownership marker not updated");
+/// Does `path` still name the open `file`?
+#[cfg(unix)]
+fn same_file(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), std::fs::symlink_metadata(path)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
     }
+}
+
+/// Without inode numbers the lock file is never deleted, so it always is.
+#[cfg(not(unix))]
+fn same_file(_file: &std::fs::File, _path: &Path) -> bool {
+    true
+}
+
+/// Is the folder empty but for an ownership marker and its lock?
+pub fn folder_is_free(folder: &Path) -> bool {
+    match std::fs::read_dir(folder) {
+        Ok(entries) => entries.flatten().all(|e| {
+            let name = e.file_name();
+            name == MARKER_FILE || name == format!("{MARKER_FILE}.lock").as_str()
+        }),
+        Err(_) => false,
+    }
+}
+
+/// What an apply does with this project's ownership of a skill folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnerOp {
+    /// Before anything is written: record this project as an owner of a
+    /// folder the apply writes into. `take`: the review chose overwrite
+    /// for a folder that is not this kit's (another kit's marker, or files
+    /// without one), so the marker becomes this kit's.
+    Register { take: bool },
+    /// After `kits.lock`: the project still has files there. `registered`:
+    /// this apply registered it first, so a marker that went missing
+    /// meanwhile is written again.
+    Confirm { registered: bool },
+    /// After `kits.lock`: the project let the folder go.
+    Release,
+}
+
+/// Bring a skill folder's marker in line with this project, under the
+/// folder's marker lock. Owners that are gone (their `kits.lock` deleted,
+/// or no longer recording a file of the folder) are dropped on the way; an
+/// owner whose lock cannot be read stays. The marker is deleted when no
+/// owner is left. A marker that cannot be read is never rewritten.
+pub fn update_owners(
+    root: &Path,
+    name: &str,
+    kit: &str,
+    lock_path: &Path,
+    op: OwnerOp,
+) -> Result<(), MarkerFail> {
+    let folder = root.join(name);
+    let marker = marker_path(&folder);
+    guard_test_path(&folder);
+    check_below_root(root, &marker).map_err(MarkerFail::Changed)?;
+    if let OwnerOp::Register { .. } = op {
+        std::fs::create_dir_all(&folder).map_err(|e| {
+            MarkerFail::Io(format!("create_dir_all {}: {e}", display_path(&folder)))
+        })?;
+        check_below_root(root, &marker).map_err(MarkerFail::Changed)?;
+    } else if !folder.is_dir() {
+        return Ok(());
+    }
+    let me = owner_key(lock_path);
+    let disp = display_path(&folder);
+    let ours = |owners: Vec<String>| Marker {
+        kit: kit.to_string(),
+        owners,
+    };
+    with_marker_lock(root, &folder, || match (read_marker(&folder), op) {
+        // Nothing to release from a marker nobody can read; it only ever
+        // keeps the folder.
+        (MarkerRead::Unreadable(_), OwnerOp::Release) => Ok(()),
+        (MarkerRead::Unreadable(reason), _) => Err(MarkerFail::Changed(format!(
+            "the ownership marker of {disp} cannot be read ({reason})"
+        ))),
+        (MarkerRead::Found(m), op) if m.kit == kit => {
+            let mut next = m.clone();
+            next.owners
+                .retain(|o| o != &me && matches!(owner_state(o, kit, name), OwnerState::Live(_)));
+            if op != OwnerOp::Release {
+                next.owners.push(me.clone());
+            }
+            next.owners.sort();
+            next.owners.dedup();
+            if next.owners.is_empty() {
+                remove_file(root, &marker).map_err(MarkerFail::Io)
+            } else if next != m {
+                write_marker(root, &marker, &next).map_err(MarkerFail::Io)
+            } else {
+                Ok(())
+            }
+        }
+        (MarkerRead::Found(_), OwnerOp::Register { take: true }) => {
+            write_marker(root, &marker, &ours(vec![me.clone()])).map_err(MarkerFail::Io)
+        }
+        (MarkerRead::Found(m), OwnerOp::Register { take: false }) => Err(MarkerFail::Changed(
+            format!("{disp} now belongs to kit {}", m.kit),
+        )),
+        (MarkerRead::Found(m), OwnerOp::Confirm { registered: true }) => Err(MarkerFail::Changed(
+            format!("kit {} took {disp} over during this apply", m.kit),
+        )),
+        (MarkerRead::Found(_), _) => Ok(()),
+        (MarkerRead::Missing, OwnerOp::Register { take }) => {
+            if take || folder_is_free(&folder) {
+                write_marker(root, &marker, &ours(vec![me.clone()])).map_err(MarkerFail::Io)
+            } else {
+                Err(MarkerFail::Changed(format!(
+                    "{disp} has files but no ownership marker"
+                )))
+            }
+        }
+        (MarkerRead::Missing, OwnerOp::Confirm { registered: true }) => {
+            write_marker(root, &marker, &ours(vec![me.clone()])).map_err(MarkerFail::Io)
+        }
+        (MarkerRead::Missing, _) => Ok(()),
+    })
 }
 
 fn write_marker(root: &Path, path: &Path, marker: &Marker) -> Result<(), String> {
@@ -556,7 +723,8 @@ impl OtherOwner {
 pub enum FolderOwner {
     /// No marker.
     Unknown,
-    /// A marker that cannot be read: owners unknown.
+    /// A marker that cannot be read (or one an apply is changing): owners
+    /// unknown.
     Unreadable(String),
     /// The marker names another kit.
     OtherKit(String),
@@ -567,7 +735,7 @@ pub enum FolderOwner {
 
 /// Who owns `<root>/<name>`, as far as this project can tell.
 pub fn folder_owner(root: &Path, name: &str, kit: &str, lock_path: &Path) -> FolderOwner {
-    match read_marker(&root.join(name)) {
+    match read_marker_settled(&root.join(name)) {
         MarkerRead::Missing => FolderOwner::Unknown,
         MarkerRead::Unreadable(reason) => FolderOwner::Unreadable(reason),
         MarkerRead::Found(marker) if marker.kit != kit => FolderOwner::OtherKit(marker.kit),
@@ -577,51 +745,66 @@ pub fn folder_owner(root: &Path, name: &str, kit: &str, lock_path: &Path) -> Fol
     }
 }
 
-/// The marker's owners other than this project whose `kits.lock` still
-/// records a non-skipped file of the folder. An owner whose lock exists but
-/// cannot be read counts as live, with unknown version and files.
+/// A marker owner, as its `kits.lock` tells.
+enum OwnerState {
+    /// Its `kits.lock` is gone, or no longer records a non-skipped file of
+    /// the folder for this kit (the project was deleted, moved, or let go).
+    Gone,
+    Live(OtherOwner),
+}
+
+fn owner_state(owner: &str, kit: &str, name: &str) -> OwnerState {
+    let path = Path::new(owner);
+    let project = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let unknown = || {
+        OwnerState::Live(OtherOwner {
+            project: project.clone(),
+            version: None,
+            files: BTreeMap::new(),
+        })
+    };
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OwnerState::Gone,
+        Err(_) => return unknown(),
+        Ok(_) => {}
+    }
+    let Ok(lock) = KitsLock::read(path) else {
+        return unknown();
+    };
+    let Some(locked) = lock.kits.get(kit) else {
+        return OwnerState::Gone;
+    };
+    let prefix = format!("{PATH_PREFIX}{name}/");
+    let files: BTreeMap<String, String> = locked
+        .files
+        .iter()
+        .filter(|(p, f)| p.starts_with(&prefix) && !f.skipped)
+        .map(|(p, f)| (p.clone(), f.sha256.clone()))
+        .collect();
+    if files.is_empty() {
+        return OwnerState::Gone;
+    }
+    OwnerState::Live(OtherOwner {
+        project,
+        version: Some(locked.version.clone()),
+        files,
+    })
+}
+
+/// The marker's owners other than this project that are still live. An
+/// owner whose lock exists but cannot be read counts as live, with unknown
+/// version and files.
 fn live_owners(marker: &Marker, name: &str, lock_path: &Path) -> Vec<OtherOwner> {
     let me = owner_key(lock_path);
-    let prefix = format!("{PATH_PREFIX}{name}/");
-    let mut out = Vec::new();
-    for owner in &marker.owners {
-        if owner == &me {
-            continue;
-        }
-        let path = Path::new(owner);
-        let project = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        match std::fs::symlink_metadata(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            _ => {}
-        }
-        match KitsLock::read(path) {
-            Ok(lock) => {
-                let Some(locked) = lock.kits.get(&marker.kit) else {
-                    continue;
-                };
-                let files: BTreeMap<String, String> = locked
-                    .files
-                    .iter()
-                    .filter(|(p, f)| p.starts_with(&prefix) && !f.skipped)
-                    .map(|(p, f)| (p.clone(), f.sha256.clone()))
-                    .collect();
-                if files.is_empty() {
-                    continue;
-                }
-                out.push(OtherOwner {
-                    project,
-                    version: Some(locked.version.clone()),
-                    files,
-                });
-            }
-            Err(_) => out.push(OtherOwner {
-                project,
-                version: None,
-                files: BTreeMap::new(),
-            }),
-        }
-    }
-    out
+    marker
+        .owners
+        .iter()
+        .filter(|o| **o != me)
+        .filter_map(|o| match owner_state(o, &marker.kit, name) {
+            OwnerState::Live(owner) => Some(owner),
+            OwnerState::Gone => None,
+        })
+        .collect()
 }
 
 /// Remove `dir` and its empty parents, never `root` itself or anything
@@ -773,47 +956,245 @@ mod tests {
         );
     }
 
+    const KIT: &str = "iii/app-skills";
+
+    /// A project's `kits.lock` that records `claude-skills/<folder>/SKILL.md`.
+    fn owner_lock(path: &Path, folder: &str) -> PathBuf {
+        use super::super::lock::{LockedFile, LockedKit};
+        let mut lock = KitsLock::default();
+        lock.kits.insert(
+            KIT.into(),
+            LockedKit {
+                requested: "^1.0.0".into(),
+                version: "1.0.0".into(),
+                installed_at: "2026-11-27T00:00:00Z".into(),
+                workers: BTreeMap::new(),
+                files: [(
+                    format!("{PATH_PREFIX}{folder}/SKILL.md"),
+                    LockedFile {
+                        sha256: "0".repeat(64),
+                        skipped: false,
+                    },
+                )]
+                .into(),
+                ignored_versions: Vec::new(),
+            },
+        );
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        lock.write(path).unwrap();
+        path.to_path_buf()
+    }
+
+    fn found(folder: &Path) -> Marker {
+        match read_marker(folder) {
+            MarkerRead::Found(m) => m,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    const REGISTER: OwnerOp = OwnerOp::Register { take: false };
+
     #[test]
-    fn markers_track_owners_and_vanish_with_the_last() {
+    fn markers_track_live_owners_and_vanish_with_the_last() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("claude");
         let folder = root.join("iii-storage");
-        std::fs::create_dir_all(&folder).unwrap();
-        let a = tmp.path().join("a/kits.lock");
-        let b = tmp.path().join("b/kits.lock");
-        let found = |f: &Path| match read_marker(f) {
-            MarkerRead::Found(m) => m,
-            other => panic!("{other:?}"),
-        };
-        update_marker(&root, &folder, "iii/app-skills", &a, true);
-        update_marker(&root, &folder, "iii/app-skills", &b, true);
-        update_marker(&root, &folder, "iii/app-skills", &b, true);
+        let a = owner_lock(&tmp.path().join("a/kits.lock"), "iii-storage");
+        let b = owner_lock(&tmp.path().join("b/kits.lock"), "iii-storage");
+        update_owners(&root, "iii-storage", KIT, &a, REGISTER).unwrap();
+        update_owners(&root, "iii-storage", KIT, &b, REGISTER).unwrap();
+        update_owners(
+            &root,
+            "iii-storage",
+            KIT,
+            &b,
+            OwnerOp::Confirm { registered: false },
+        )
+        .unwrap();
         let m = found(&folder);
-        assert_eq!(m.kit, "iii/app-skills");
+        assert_eq!(m.kit, KIT);
         assert_eq!(m.owners, vec![owner_key(&a), owner_key(&b)]);
-        update_marker(&root, &folder, "iii/app-skills", &a, false);
+        assert!(
+            !marker_lock_path(&folder).exists(),
+            "the lock file goes away"
+        );
+        update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release).unwrap();
         assert_eq!(found(&folder).owners, vec![owner_key(&b)]);
-        // Another kit's marker is not ours to edit…
-        update_marker(&root, &folder, "acme/other", &b, false);
-        assert_eq!(found(&folder).owners, vec![owner_key(&b)]);
-        // …but taking the folder over replaces it.
-        update_marker(&root, &folder, "acme/other", &a, true);
-        assert_eq!(found(&folder).kit, "acme/other");
-        update_marker(&root, &folder, "acme/other", &a, false);
+        update_owners(&root, "iii-storage", KIT, &b, OwnerOp::Release).unwrap();
         assert_eq!(read_marker(&folder), MarkerRead::Missing);
         assert!(!marker_lock_path(&folder).exists());
-        // An unreadable marker is never rewritten or removed.
+    }
+
+    #[test]
+    fn gone_owners_are_dropped_and_unreadable_ones_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("claude");
+        let folder = root.join("iii-storage");
+        let a = owner_lock(&tmp.path().join("a/kits.lock"), "iii-storage");
+        let moved = owner_lock(&tmp.path().join("moved/kits.lock"), "iii-storage");
+        let other = owner_lock(&tmp.path().join("other/kits.lock"), "iii-database");
+        let broken = owner_lock(&tmp.path().join("broken/kits.lock"), "iii-storage");
+        for lock in [&moved, &other, &broken] {
+            update_owners(&root, "iii-storage", KIT, lock, REGISTER).unwrap();
+        }
+        // `moved` is gone, `other` records another folder, `broken` cannot be read.
+        std::fs::remove_file(&moved).unwrap();
+        std::fs::write(&broken, "version: [not a lock").unwrap();
+        assert!(matches!(
+            folder_owner(&root, "iii-storage", KIT, &a),
+            FolderOwner::ThisKit { others } if others.len() == 1 && others[0].unknown()
+        ));
+        update_owners(&root, "iii-storage", KIT, &a, REGISTER).unwrap();
+        assert_eq!(
+            found(&folder).owners,
+            vec![owner_key(&a), owner_key(&broken)]
+        );
+        // Releasing keeps the marker while an owner of unknown state is left.
+        update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release).unwrap();
+        assert_eq!(found(&folder).owners, vec![owner_key(&broken)]);
+    }
+
+    #[test]
+    fn a_folder_is_taken_over_only_when_the_review_said_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("claude");
+        let folder = root.join("iii-storage");
+        let a = owner_lock(&tmp.path().join("a/kits.lock"), "iii-storage");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            marker_path(&folder),
+            r#"{"kit":"acme/other","owners":["/nowhere/kits.lock"]}"#,
+        )
+        .unwrap();
+        let err = update_owners(&root, "iii-storage", KIT, &a, REGISTER).unwrap_err();
+        assert!(
+            matches!(&err, MarkerFail::Changed(m) if m.contains("acme/other")),
+            "{err:?}"
+        );
+        // Another kit's marker is not this kit's to confirm or release…
+        update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release).unwrap();
+        assert_eq!(found(&folder).kit, "acme/other");
+        assert!(
+            update_owners(
+                &root,
+                "iii-storage",
+                KIT,
+                &a,
+                OwnerOp::Confirm { registered: true }
+            )
+            .is_err()
+        );
+        // …until an overwrite was chosen.
+        update_owners(
+            &root,
+            "iii-storage",
+            KIT,
+            &a,
+            OwnerOp::Register { take: true },
+        )
+        .unwrap();
+        assert_eq!(found(&folder).kit, KIT);
+
+        // Files without a marker: only an overwrite claims them.
+        let other = root.join("iii-database");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("SKILL.md"), "mine").unwrap();
+        assert!(matches!(
+            update_owners(&root, "iii-database", KIT, &a, REGISTER),
+            Err(MarkerFail::Changed(_))
+        ));
+        assert_eq!(read_marker(&other), MarkerRead::Missing);
+        update_owners(
+            &root,
+            "iii-database",
+            KIT,
+            &a,
+            OwnerOp::Register { take: true },
+        )
+        .unwrap();
+        assert_eq!(found(&other).owners, vec![owner_key(&a)]);
+    }
+
+    #[test]
+    fn an_unreadable_marker_is_never_rewritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("claude");
+        let folder = root.join("iii-storage");
+        let a = owner_lock(&tmp.path().join("a/kits.lock"), "iii-storage");
+        std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(marker_path(&folder), "{not json").unwrap();
-        update_marker(&root, &folder, "iii/app-skills", &a, true);
-        update_marker(&root, &folder, "iii/app-skills", &a, false);
+        for op in [
+            OwnerOp::Register { take: true },
+            OwnerOp::Confirm { registered: true },
+        ] {
+            assert!(matches!(
+                update_owners(&root, "iii-storage", KIT, &a, op),
+                Err(MarkerFail::Changed(_))
+            ));
+        }
+        update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release).unwrap();
         assert_eq!(
             std::fs::read_to_string(marker_path(&folder)).unwrap(),
             "{not json"
         );
         assert!(matches!(
-            folder_owner(&root, "iii-storage", "iii/app-skills", &a),
+            folder_owner(&root, "iii-storage", KIT, &a),
             FolderOwner::Unreadable(_)
         ));
+    }
+
+    #[test]
+    fn a_held_marker_lock_is_busy_and_leaves_owners_unknown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("claude");
+        let folder = root.join("iii-storage");
+        let a = owner_lock(&tmp.path().join("a/kits.lock"), "iii-storage");
+        update_owners(&root, "iii-storage", KIT, &a, REGISTER).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(marker_lock_path(&folder))
+            .unwrap();
+        held.lock().unwrap();
+        assert!(matches!(
+            update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release),
+            Err(MarkerFail::Busy(_))
+        ));
+        assert!(matches!(
+            folder_owner(&root, "iii-storage", KIT, &a),
+            FolderOwner::Unreadable(r) if r.contains("another apply")
+        ));
+        held.unlock().unwrap();
+        drop(held);
+        update_owners(&root, "iii-storage", KIT, &a, OwnerOp::Release).unwrap();
+        assert_eq!(read_marker(&folder), MarkerRead::Missing);
+    }
+
+    #[test]
+    fn paths_from_a_lock_never_leave_the_skills_folder() {
+        for bad in [
+            "claude-skills/../x.md",
+            "claude-skills/./SKILL.md",
+            "claude-skills/iii-storage/../../x.md",
+            "claude-skills/iii-storage//SKILL.md",
+            "claude-skills/Bad/SKILL.md",
+            "claude-skills/iii-storage",
+        ] {
+            assert_eq!(split_path(bad), None, "{bad}");
+            assert_eq!(skill_of(bad), None, "{bad}");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("claude");
+        assert!(check_below_root(&root, &root.join("../x.md")).is_err());
+        assert!(
+            check_below_root(&root, &root.join("a/./b.md")).is_ok(),
+            "`.` is dropped by join"
+        );
+        assert!(check_below_root(&root, &root.join("a/../../b.md")).is_err());
+        assert!(update_owners(&root, "..", KIT, &tmp.path().join("kits.lock"), REGISTER).is_err());
+        assert!(!tmp.path().join(MARKER_FILE).exists());
     }
 
     #[cfg(unix)]
