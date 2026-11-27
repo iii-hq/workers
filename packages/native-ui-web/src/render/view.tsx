@@ -1,0 +1,145 @@
+/**
+ * A host's whole UI: the deck of page cards (the top one shown, the others
+ * kept mounted underneath so they keep their scroll), the failure screen,
+ * the toast and the dialogs, inside a `.nui-root` that carries the theme.
+ */
+
+import { type ReactNode, useCallback, useState } from 'react'
+import type { Card, WebHost } from '../host/host'
+import './components'
+import {
+  CardElementContext,
+  HostContext,
+  Icon,
+  OverlayContext,
+  type PageFrame,
+  PageFrameContext,
+  ParentContext,
+  TopCardContext,
+  WideContext,
+} from './core'
+import { NodeView } from './node'
+import { Overlays } from './overlays'
+import { useHostState } from './view-state'
+
+export interface HostViewProps {
+  host: WebHost
+  className?: string
+}
+
+export { useHostState }
+
+/** The host's UI; size it from outside (it fills its box). */
+export function HostView({ host, className }: HostViewProps): ReactNode {
+  const state = useHostState(host)
+  const [frame, setFrame] = useState<HTMLDivElement | null>(null)
+  const ref = useCallback((el: HTMLDivElement | null) => setFrame(el), [])
+  const wide = state.env.windowClass === 'wide'
+  return (
+    <HostContext.Provider value={host}>
+      <WideContext.Provider value={wide}>
+        <OverlayContext.Provider value={frame}>
+          <div
+            ref={ref}
+            className={className ? `nui-root nui-host ${className}` : 'nui-root nui-host'}
+            data-theme={state.env.theme}
+            data-window={state.env.windowClass}
+          >
+            {state.status === 'failed' ? (
+              <Failure host={host} kind={state.failure?.kind ?? ''} message={state.failure?.message ?? ''} />
+            ) : state.status === 'loading' ? (
+              <div className="nui-loading">
+                <span className="nui-spinner" style={{ width: 20, height: 20 }} />
+              </div>
+            ) : (
+              <div className="nui-deck" key={state.generation}>
+                {state.deck.map((card, i) => (
+                  <CardView
+                    key={card.inst}
+                    host={host}
+                    card={card}
+                    top={i === state.deck.length - 1}
+                    root={state.roots.get(card.inst)}
+                  />
+                ))}
+              </div>
+            )}
+            <Overlays host={host} />
+          </div>
+        </OverlayContext.Provider>
+      </WideContext.Provider>
+    </HostContext.Provider>
+  )
+}
+
+function CardView({
+  host,
+  card,
+  top,
+  root,
+}: {
+  host: WebHost
+  card: Card
+  top: boolean
+  root: number | undefined
+}): ReactNode {
+  const [el, setEl] = useState<HTMLElement | null>(null)
+  const frame: PageFrame = {
+    inst: card.inst,
+    onBack: card.pushed ? () => host.back() : null,
+    modal: card.modal,
+    place: true,
+  }
+  return (
+    <section
+      ref={setEl}
+      inert={!top || undefined}
+      className="nui-card-page"
+      data-top={top || undefined}
+      data-modal={card.modal || undefined}
+      aria-hidden={!top || undefined}
+      data-page={card.name}
+    >
+      {root === undefined ? (
+        <div className="nui-loading">
+          <span className="nui-spinner" style={{ width: 20, height: 20 }} />
+        </div>
+      ) : (
+        <TopCardContext.Provider value={top}>
+          <CardElementContext.Provider value={el}>
+            <PageFrameContext.Provider value={frame}>
+              <ParentContext.Provider value="column">
+                <NodeView id={root} />
+              </ParentContext.Provider>
+            </PageFrameContext.Provider>
+          </CardElementContext.Provider>
+        </TopCardContext.Provider>
+      )}
+    </section>
+  )
+}
+
+/** The app's failure screen: what stopped, and Restart. */
+function Failure({ host, kind, message }: { host: WebHost; kind: string; message: string }): ReactNode {
+  const title =
+    kind === 'catalog'
+      ? 'Needs a newer iii app'
+      : kind === 'watchdog'
+        ? 'The app stopped responding'
+        : 'The app stopped'
+  return (
+    <div className="nui-failure" role="alert">
+      <div className="nui-empty-icon">
+        <Icon name="circle-alert" size={22} color="var(--nui-destructive-text)" />
+      </div>
+      <div className="nui-t-title" style={{ color: 'var(--nui-text)' }}>
+        {title}
+      </div>
+      <div className="nui-t-small nui-failure-detail">{message}</div>
+      <button type="button" className="nui-button" data-kind="secondary" onClick={() => host.restart()}>
+        <Icon name="rotate-ccw" size={16} />
+        <span className="nui-t-strong">Restart</span>
+      </button>
+    </div>
+  )
+}
