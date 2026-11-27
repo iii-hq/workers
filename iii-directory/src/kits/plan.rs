@@ -1262,7 +1262,10 @@ fn claude_still_used(
                     o.display()
                 ),
             }),
-        _ => None,
+        // Another kit's install replaced the folder (an overwrite moves the
+        // marker): its files are that kit's now, even where they match ours.
+        FolderOwner::OtherKit(other) => Some(format!("it now belongs to {other}")),
+        FolderOwner::Unknown => None,
     }
 }
 
@@ -1271,7 +1274,7 @@ fn shared_remove_issue(view: &LocalView<'_>, name: &str, why: &str) -> Issue {
         "claude_skill_shared_remove",
         name,
         format!(
-            "{} is kept: {why}. Choosing remove deletes it for that project too.",
+            "{} is kept: {why}. Choosing remove deletes it anyway.",
             claude_folder_display(view, name)
         ),
     )

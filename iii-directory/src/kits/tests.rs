@@ -1937,6 +1937,38 @@ async fn claude_remove_keeps_what_another_project_uses() {
 }
 
 #[tokio::test]
+async fn claude_remove_keeps_a_folder_another_kit_took_over() {
+    let p = project();
+    publish_claude_v1(&p);
+    download(&p, KIT, true).await;
+    let root = claude_root(&p);
+    write(
+        &root.join("iii-storage/.iii-kit.json"),
+        r#"{"kit":"acme/other","owners":["/nowhere/kits.lock"]}"#,
+    );
+    let plan = service::plan_remove(&p.env, &p.compose, KIT)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    let w = plan
+        .warnings
+        .iter()
+        .find(|w| w.code == "claude_skill_shared_remove")
+        .unwrap();
+    assert!(
+        w.message.contains("now belongs to acme/other"),
+        "{}",
+        w.message
+    );
+    let out = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+    assert!(read(&root.join("iii-storage/.iii-kit.json")).contains("acme/other"));
+    assert!(!root.join("iii-database").exists());
+}
+
+#[tokio::test]
 async fn claude_unreadable_marker_keeps_files_on_remove() {
     let p = project();
     publish_claude_v1(&p);
