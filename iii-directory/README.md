@@ -492,31 +492,41 @@ makes it project-scoped. The key hot-reloads.
 - `kits.lock` records the copies as `claude-skills/<name>/<file>`; their
   states, merges, updates and removal work like any kit file.
 - Each installed folder gets a marker `<name>/.iii-kit.json`
-  (`{ kit, owners: [<absolute kits.lock paths>] }`). Every change to it holds
-  an OS file lock on `<name>/.iii-kit.json.lock` (on unix the lock file is
-  deleted before the lock is released, so none lingers). Several projects on
-  one machine share a folder through it: a project that installs the same kit
-  adopts the folder, a newer version replaces it, an older one keeps it by
-  default (`claude_skill_downgrade`), and removal deletes the files only when
-  no other live project owns them, no other kit has taken the folder over and
-  the folder still has a marker (otherwise `claude_skill_shared_remove`,
-  kept).
-- An apply records this project as an owner before it writes anything. When
+  (`{ kit, owners: [<absolute kits.lock paths>], pending? }`). Every change
+  to it holds an OS file lock on `<name>/.iii-kit.json.lock` (on unix the
+  lock file is deleted before the lock is released, so none lingers). A plan
+  or apply that finds the lock held tries again for up to 5 s, waiting
+  asynchronously, then fails with `D517`; a busy marker is never planned as
+  kept. Several projects on one machine share a folder through it: a project
+  that installs the same kit adopts the folder, a newer version replaces it,
+  an older one keeps it by default (`claude_skill_downgrade`), and removal
+  deletes the files only when no other live project owns them, no other kit
+  has taken the folder over and the folder still has a marker (otherwise
+  `claude_skill_shared_remove`, kept).
+- An apply registers this project in the marker of every folder it writes
+  into before it writes anything, as a `pending` owner (with the time). When
   the marker is held by another apply or cannot be written, it fails with
-  `D517` and writes nothing; when another kit took the folder after the plan
-  was made, the plan comes back `replanned`. After `kits.lock` is written it
-  confirms or releases this project's ownership; if that fails, the files stay
-  (an extra owner only keeps them) and the report's `warnings` carry
-  `claude_marker_not_updated`. Every change to a marker drops the owners that
-  are gone — a `kits.lock` that no longer exists or no longer records the kit
-  with files in that folder; an owner whose `kits.lock` cannot be read still
-  counts.
-- A project moved to another folder is dropped from the markers as gone; it
-  records its new path on its next apply. Its own updates and removal keep the
-  files other live projects use. Until it applies again, another project's
-  removal does not know about it and may delete the files; the moved project
-  then lists them as `claude_missing` and gets a repair plan that restores
-  them.
+  `D517`; when another kit took the folder after the plan was made, the plan
+  comes back `replanned`; either way the registrations it already made are
+  put back and nothing is written. After `kits.lock` is written it confirms
+  (no longer pending) or releases this project's ownership; if that fails,
+  the files stay and the report's `warnings` carry
+  `claude_marker_not_updated`.
+- Before deleting, an apply checks each folder again under its marker lock:
+  a project the plan did not know about (one that installed, or registered,
+  since) makes it `replanned`, with nothing deleted. A project that starts
+  using the folder in the instant between that check and the deletion keeps
+  the files too (a `claude_skill_shared_remove` warning in the report).
+- Owners count as live unless they are surely gone: a `kits.lock` absent
+  from a project folder that exists, or one that no longer records the kit
+  with files in that folder — and no registration of the last hour. Every
+  change to a marker drops those. An owner whose `kits.lock` cannot be read,
+  whose project folder cannot be reached (moved, deleted, on a disk that is
+  not mounted, no permission) or that is still `pending` keeps the files.
+- A project moved or deleted keeps its old path in the markers (its folder
+  cannot be reached): other projects' removals keep the files and say why;
+  choosing `remove` deletes them anyway. The moved project records its new
+  path on its next apply.
 - Updates and repairs follow the install rules: in a folder another kit's
   marker now claims, or that has files but no marker, every file that differs
   from this version needs a decision (`claude_skill_exists`, no default), so
@@ -532,8 +542,9 @@ makes it project-scoped. The key hot-reloads.
   apply report's `backups`.
 - Links below `claude_skills_folder` (the folder itself may be a link),
   folders or unreadable files in a skill file's place, and skill folders whose
-  marker cannot be read or is held by another apply are never followed,
-  written or removed: the plan offers only `keep` (`claude_skill_blocked`).
+  marker cannot be read are never followed, written or removed: the plan
+  offers only `keep` (`claude_skill_blocked`). A folder holding only a marker
+  and files a crashed write left (`.<file>.<pid>.<uuid>.tmp`) counts as free.
   Install paths read back from `kits.lock` are checked like the kit's own:
   a name that is not a valid skill name, or a path with `..` or an absolute
   part, is ignored.
@@ -801,8 +812,8 @@ Errors: `D510` unknown kit or version, `D511` malformed kit ref, `D512`
 expired or unknown plan, `D513` missing or invalid decisions, `D514` blocked
 plan (Compose not running, deprecated kit), `D515` Compose operation failed,
 `D516` the registry served different content than the plan reviewed, `D517`
-a Claude Code skill's ownership marker could not be updated before the write
-(held by another apply, or not writable: nothing was written, apply again),
+a Claude Code skill's ownership marker was held by another apply for 5 s or
+could not be written (no plan was made, or nothing was written: try again),
 `D520`
 registry unreachable, `D521` the kit (the requested version, or every version a range
 matches) does not run on the iii that is running; the registry's message names the required
