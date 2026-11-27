@@ -20,6 +20,7 @@ SHELLS = [shell for shell in ("bash", "zsh") if shutil.which(shell)]
 HAVE_TOOLS = all(shutil.which(tool) for tool in ("jq", "curl", "git"))
 
 FIND = "Find the engine that runs the storage worker."
+PACK = "Pack a folder into one archive."
 LIST = "List the buckets."
 UPLOAD = "Upload files to the iii engine's storage."
 RELINK = "A new link for a file already in the bucket."
@@ -189,10 +190,12 @@ class FakeEngineCase(unittest.TestCase):
         self.work = self.tmp / "work"
         self.work.mkdir()
 
-    def scenario(self, engines, ps=(), size_delta=0):
+    SKILL = "iii-storage"
+
+    def scenario(self, engines, ps=(), size_delta=0, **extra):
         (self.tmp / "scenario.json").write_text(json.dumps(
             {"engines": engines, "ps": list(ps), "store": str(self.store), "size_delta": size_delta,
-             "style": self.STYLE, "warn": self.WARN}))
+             "style": self.STYLE, "warn": self.WARN, **extra}))
         (self.tmp / "scenario.json.calls").unlink(missing_ok=True)
 
     def calls(self):
@@ -200,15 +203,16 @@ class FakeEngineCase(unittest.TestCase):
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def run_block(self, shell, title, cwd=None, files=None, **values):
-        body = fill(blocks("iii-storage")[title], files, **values)
+        body = fill(blocks(self.SKILL)[title], files, **values)
         proc = subprocess.run([shell, "-c", body], cwd=cwd or self.work, env=self.env, text=True,
                               capture_output=True, timeout=120)
         return proc.returncode, proc.stdout + proc.stderr
 
 
 def engine(pid, port, compose=None):
-    process = {"pid": pid, "ppid": 1, "kind": "engine", "ports": port if isinstance(port, list) else [port],
-               "orphan": False, "started_at": 1, "command": "iii"}
+    process = {"pid": pid, "ppid": 1, "kind": "engine", "orphan": False, "started_at": 1, "command": "iii"}
+    if port is not None:   # iii ps leaves `ports` out when it knows none
+        process["ports"] = port if isinstance(port, list) else [port]
     if compose:
         process["compose_file"] = compose
     return process
@@ -249,9 +253,9 @@ class DiscoveryTests(FakeEngineCase):
         compose = str(self.tmp / "other/worker-compose.yaml")
         self.scenario({"49200": STORAGE, "49201": STORAGE, "49202": {}},
                       [engine(10, 49200), engine(11, 49201, compose), engine(12, 49202)])
-        self.assertEqual(self.find(), "ask: several engines answer storage::listBuckets; ask the user which one:\n"
-                                      "  ws://127.0.0.1:49200  compose: -\n"
-                                      f"  ws://127.0.0.1:49201  compose: {compose}\n")
+        self.assertEqual(self.find(), "ask: more than one engine could be the one; ask the user which to use:\n"
+                                      "  ws://127.0.0.1:49200  compose: -  (answers storage::listBuckets)\n"
+                                      f"  ws://127.0.0.1:49201  compose: {compose}  (answers storage::listBuckets)\n")
 
     def test_the_compose_project_that_holds_the_folder_wins(self):
         project = self.tmp / "project"
@@ -278,6 +282,38 @@ class DiscoveryTests(FakeEngineCase):
         self.assertEqual(self.find(), "none: no engine on this machine answers storage::listBuckets\n")
         self.scenario({}, [])
         self.assertEqual(self.find(), "none: no engine on this machine answers storage::listBuckets\n")
+
+    def test_an_engine_that_does_not_answer_is_asked_about_not_dropped(self):
+        # 49201 is listed by iii ps but does not answer in time (busy, starting): never choose 49200 silently.
+        self.scenario({"49200": STORAGE}, [engine(10, 49200), engine(11, 49201)])
+        self.assertEqual(self.find(), "ask: more than one engine could be the one; ask the user which to use:\n"
+                                      "  ws://127.0.0.1:49200  compose: -  (answers storage::listBuckets)\n"
+                                      "  ws://127.0.0.1:49201  compose: -  (did not answer: Timed out waiting for the "
+                                      "engine (no response within the timeout). Is the engine running at the given "
+                                      "address and port?)\n")
+
+    def test_a_listed_engine_on_the_default_port_that_does_not_answer_is_asked_about(self):
+        self.scenario({"49200": STORAGE}, [engine(10, 49134), engine(11, 49200)])
+        out = self.find()
+        self.assertTrue(out.startswith("ask: "), out)
+        self.assertIn("  ws://127.0.0.1:49134  compose: -  (did not answer: Timed out", out)
+
+    def test_an_engine_without_ports_is_listed_not_hidden(self):
+        # iii ps leaves `ports` out of an engine whose port it does not know; that must not stop the list.
+        self.scenario({"49200": STORAGE, "49202": STORAGE},
+                      [engine(10, 49200), engine(11, None), engine(12, 49202)])
+        out = self.find()
+        self.assertTrue(out.startswith("ask: "), out)
+        self.assertIn("  ws://127.0.0.1:49200  compose: -  (answers storage::listBuckets)\n", out)
+        self.assertIn("  ws://127.0.0.1:49202  compose: -  (answers storage::listBuckets)\n", out)
+        self.assertIn("  engine pid 11  compose: -  (did not answer: its port is unknown)\n", out)
+
+    def test_iii_ps_failing_is_an_error_not_none(self):
+        self.scenario({"49200": STORAGE}, ps_error="error: unrecognized subcommand 'ps'")
+        self.assertEqual(self.find(), "error: could not list the engines on this machine (iii ps --json): "
+                                      "error: unrecognized subcommand 'ps'\n")
+        self.scenario({"49200": STORAGE}, ps_raw="not json")
+        self.assertEqual(self.find(), "error: could not list the engines on this machine (iii ps --json): not json\n")
 
     def test_every_call_names_its_engine(self):
         self.scenario({"49200": STORAGE}, [engine(10, 49200)])
@@ -356,8 +392,9 @@ class UploadTests(FakeEngineCase):
                 self.assertIn(f"iii app link:\niii://storage/demo-files/{key}\n", out)
 
     def test_never_overwrites_and_numbers_before_the_extension(self):
-        for name in ("shot.png", "bundle.tar.gz", "README"):
+        for name in ("shot.png", "README"):
             (self.work / name).write_bytes(b"x" * 7)
+        self.archive("bundle.tar.gz", {"a.txt": "x"})   # a real archive: the upload looks inside it
         for shell in SHELLS:
             with self.subTest(shell=shell):
                 shutil.rmtree(self.store, True)
@@ -392,7 +429,7 @@ class UploadTests(FakeEngineCase):
             for shell in SHELLS:
                 with self.subTest(name=name, shell=shell):
                     code, out = self.upload(shell, ["ok.txt", name])
-                    self.assertEqual((code, out), (1, f"refused: {name} looks like a secret file; it was not uploaded\n"))
+                    self.assertEqual((code, out), (1, f"refused: {name} looks like a secret file; nothing was uploaded\n"))
         self.assertEqual(self.keys(), [])
 
     def test_key_shaped_text_is_refused_with_line_numbers_only(self):
@@ -407,7 +444,7 @@ class UploadTests(FakeEngineCase):
                 with self.subTest(name=name, shell=shell):
                     code, out = self.upload(shell, [name])
                     self.assertEqual((code, out), (1, f"refused: {name} has what looks like a key or token on "
-                                                      "line(s) 2; it was not uploaded\n"))
+                                                      "line(s) 2; nothing was uploaded\n"))
                     self.assertNotIn(secret, out)
         self.assertEqual(self.keys(), [])
 
@@ -418,12 +455,74 @@ class UploadTests(FakeEngineCase):
             code, out = self.upload(shell, ["notes.md", "blob.bin"], FOLDER=shell)
             self.assertEqual(code, 0, out)
 
+    def test_a_name_that_starts_with_a_dash_is_checked_and_keeps_its_name(self):
+        (self.work / "-leak.txt").write_text("aws = AKIAABCDEFGHIJKLMNOP\n")
+        (self.work / "-notes.txt").write_text("plain\n")
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                self.assertEqual(self.upload(shell, ["-leak.txt"]),
+                                 (1, "refused: ./-leak.txt has what looks like a key or token on line(s) 1; "
+                                     "nothing was uploaded\n"))
+                code, out = self.upload(shell, ["-notes.txt"], FOLDER=shell)
+                self.assertEqual(code, 0, out)
+                self.assertIn(f"key: {shell}/notes.txt\n", out)
+        self.assertEqual(self.keys(), sorted(f"{shell}/notes.txt" for shell in SHELLS))
+
+    def archive(self, name, files, fmt="gztar"):
+        src = self.tmp / ("src-" + name)
+        for rel, data in files.items():
+            (src / rel).parent.mkdir(parents=True, exist_ok=True)
+            (src / rel).write_bytes(data if isinstance(data, bytes) else data.encode())
+        base = str(self.work / name.split(".")[0])
+        return Path(shutil.make_archive(base, fmt, src)).name
+
+    def test_a_file_named_like_an_archive_that_is_not_one_stops(self):
+        (self.work / "fake.tar.gz").write_bytes(b"x" * 7)
+        for shell in SHELLS:
+            self.assertEqual(self.upload(shell, ["fake.tar.gz"]),
+                             (1, "stopped: could not list the files inside fake.tar.gz\n"))
+
+    def test_an_archive_is_checked_member_by_member(self):
+        key = b"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk=\n"
+        cases = {
+            "names.tar.gz": ({"readme.txt": "hi", "ssh/id_rsa": key}, "gztar",
+                             "refused: names.tar.gz holds secret files (ssh/id_rsa); nothing was uploaded\n"),
+            "content.tar.gz": ({"readme.txt": "hi", "img.bin": b"\x00\x01\x02", "notes/keys.txt": key}, "gztar",
+                               "refused: a file inside content.tar.gz has what looks like a key or token; nothing was "
+                               "uploaded\n"),
+            "plain.tar": ({"conf/.env": "A=1"}, "tar",
+                          "refused: plain.tar holds secret files (conf/.env); nothing was uploaded\n"),
+        }
+        if shutil.which("unzip"):
+            cases["bundle.zip"] = ({"a/credentials.json": "{}"}, "zip",
+                                   "refused: bundle.zip holds secret files (a/credentials.json); nothing was uploaded\n")
+        for name, (files, fmt, expected) in cases.items():
+            made = self.archive(name, files, fmt)
+            self.assertEqual(made, name)
+            for shell in SHELLS:
+                with self.subTest(name=name, shell=shell):
+                    self.assertEqual(self.upload(shell, [name]), (1, expected))
+        self.assertEqual(self.keys(), [])
+        made = self.archive("clean.tar.gz", {"readme.txt": "hi", "img.bin": b"\x00\x01"})
+        for shell in SHELLS:
+            code, out = self.upload(shell, [made], FOLDER=shell)
+            self.assertEqual(code, 0, out)
+
+    def test_the_upload_never_hangs_on_a_stalled_link_and_has_no_total_cap(self):
+        upload = blocks("iii-storage")[UPLOAD]
+        self.assertIn("--connect-timeout 30 --speed-limit 1 --speed-time 120 -X PUT", upload)
+        self.assertNotIn("--max-time", upload.split("-X PUT", 1)[1].split("\n", 2)[0])
+
     def test_a_short_upload_stops(self):
         self.scenario({"49200": STORAGE}, size_delta=-1)
         (self.work / "a.txt").write_text("hello\n")
         for shell in SHELLS:
             code, out = self.upload(shell, ["a.txt"], FOLDER=shell)
-            self.assertEqual((code, out.splitlines()[-1]), (1, f"stopped: {shell}/a.txt holds 5 bytes but a.txt has 6"))
+            self.assertEqual((code, out.splitlines()[-1]), (1, f"stopped: the upload of a.txt is incomplete: {shell}/a.txt "
+                                                              "in demo-files holds 5 bytes, the file has 6. That key now "
+                                                              "holds a broken copy: tell the user, and delete it only if "
+                                                              "they say so"))
+            self.assertEqual([c[1] for c in self.calls() if c[1] == "storage::deleteObject"], [])
 
     def test_folders_unfilled_placeholders_and_unknown_buckets_stop(self):
         (self.work / "dir").mkdir()
@@ -471,6 +570,54 @@ class UploadTests(FakeEngineCase):
             self.assertIn('handler error: {"code":"OBJECT_NOT_FOUND","bucket":"demo-files","key":"missing"}', out)
             self.assertNotIn("stacktrace", out)
             self.assertNotIn("request schema", out)
+
+
+class PackTests(FakeEngineCase):
+    def pack(self, shell, folder, name):
+        return self.run_block(shell, PACK, FOLDER_TO_PACK=str(folder), NAME=name)
+
+    def test_a_clean_folder_is_packed_without_git_and_the_shell_stays_put(self):
+        folder = self.tmp / "My Report"
+        (folder / ".git").mkdir(parents=True)
+        (folder / ".git/config").write_text("[core]\n")
+        (folder / "a.md").write_text("# A\n")
+        (folder / "img").mkdir()
+        (folder / "img/b.bin").write_bytes(b"\x00AKIAIOSFODNN7EXAMPLE\x00")
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                self.env["TMPDIR"] = str(self.tmp / f"t-{shell}")
+                Path(self.env["TMPDIR"]).mkdir()
+                body = fill(blocks("iii-storage")[PACK], FOLDER_TO_PACK=str(folder), NAME="report") + "\npwd\n"
+                proc = subprocess.run([shell, "-c", body], cwd=self.work, env=self.env, text=True, capture_output=True)
+                out = self.env["TMPDIR"] + "/report.tar.gz"
+                self.assertEqual(proc.stdout.splitlines(), [f"archive: {out} (2 files)", str(self.work.resolve())],
+                                 proc.stderr)
+                listing = subprocess.run(["tar", "-tzf", out], capture_output=True, text=True).stdout
+                self.assertNotIn(".git", listing)
+                self.assertEqual(self.pack(shell, folder, "report"),
+                                 (1, f"stopped: {out} exists; pick another NAME\n"))
+
+    def test_secret_names_and_key_shaped_text_stop_the_pack(self):
+        folder = self.tmp / "proj"
+        (folder / "deploy").mkdir(parents=True)
+        (folder / "a.md").write_text("ok\n")
+        (folder / "deploy/id_ed25519").write_text("x\n")
+        for shell in SHELLS:
+            self.env["TMPDIR"] = str(self.tmp)
+            self.assertEqual(self.pack(shell, folder, f"p-{shell}"),
+                             (1, "refused: the folder holds secret files (deploy/id_ed25519); nothing was packed\n"))
+        (folder / "deploy/id_ed25519").unlink()
+        (folder / "deploy/notes.txt").write_text("token ghp_" + "a1" * 18 + "\n")
+        for shell in SHELLS:
+            self.assertEqual(self.pack(shell, folder, f"p-{shell}"),
+                             (1, "refused: these files have what looks like a key or token: deploy/notes.txt; "
+                                 "nothing was packed\n"))
+        self.assertEqual(sorted(p.name for p in self.tmp.glob("p-*")), [])
+
+    def test_a_plain_name_only(self):
+        for shell in SHELLS:
+            self.assertEqual(self.pack(shell, self.work, "../x"),
+                             (1, "stopped: NAME is a plain name, like q3-report\n"))
 
 
 class Iii027Mixin:

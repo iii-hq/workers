@@ -30,8 +30,10 @@ Nothing is configured. In this order:
 
 1. the engine the user names;
 2. iii's default address, `ws://127.0.0.1:49134`, when the needed worker answers there;
-3. `iii ps --json`, the engines on this machine: those whose worker answers. One is used; with several, the one whose
-   compose project holds the current folder; otherwise the agent lists them (address and compose project) and asks.
+3. `iii ps --json`, the engines on this machine, less those that answer without the worker. One is used; with
+   several, the one whose compose project holds the current folder; otherwise, or when an engine does not answer at
+   all, the agent lists them (address, compose project, whether it answered) and asks. When `iii ps` itself fails,
+   the agent says so and asks for the address.
 
 `III_URL` is not used: the iii app's terminal (the `tmux` worker) removes every `III_*` variable from its panes.
 
@@ -45,7 +47,8 @@ Nothing is configured. In this order:
 - **Upload:** a signed PUT (`storage::presignUrl`) with `curl -T`, any size; the stored size is compared with the
   file's (`storage::headObject`).
 - **Safety:** obvious secret files (`.env`, keys, credentials, dumps) and text with key- or token-shaped strings are
-  refused. Nothing is deleted unless the user asks. A public URL only when the user gives the bucket's public base
+  refused, inside archives too (member names and contents); a folder is checked file by file before it is packed.
+  A short upload is reported with its key and left for the user to delete. Nothing is deleted unless the user asks. A public URL only when the user gives the bucket's public base
   URL; a bucket is never assumed to be public.
 - **Links:** the key, a signed GET link (24 h) and `iii://storage/<bucket>/<key>`, each path segment percent-encoded
   but for `A–Z a–z 0–9 - . _ ~`, with a final `.` as `%2E` (the app's link grammar).
@@ -70,4 +73,5 @@ python3 -m pytest kits/app-skills/tests -v
 They check the manifest and the skill files (frontmatter, Markdown only, nothing specific to one machine or person)
 and run the skill's own command blocks, under bash and zsh, against a stand-in `iii` that answers like the engine:
 engine discovery, bucket choice, key names and collisions, refused secrets, the size check and the `iii://` links
-(checked against the app's link table in `tests/storage-links-format.tsv`).
+(checked against the app's link table in `tests/storage-links-format.tsv`). CI runs them on Linux (bash 5, zsh, GNU
+tools); they also pass on macOS (bash 3.2, zsh, BSD tools), which CI does not run.

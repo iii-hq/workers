@@ -13,7 +13,9 @@ The scenario is the JSON file named by FAKE_III:
      "store": "/tmp/x",                 # where objects live: <store>/<bucket>/<key>
      "size_delta": 0,                   # added to every headObject size (to fake a short upload)
      "style": "0.26",                   # "0.27": errors on one compact line, as iii 0.27 prints them
-     "warn": false}                     # true: a `warning:` line on stderr before every answer, as 0.27 can print
+     "warn": false,                     # true: a `warning:` line on stderr before every answer, as 0.27 can print
+     "ps_error": null,                  # a text: `iii ps` fails with it (an old or broken CLI)
+     "ps_raw": null}                    # a text: what `iii ps --json` prints instead of the "ps" list
 
 Every call is appended to <scenario>.calls, one JSON line each.
 """
@@ -51,6 +53,12 @@ def main() -> None:
     STYLE = scenario.get("style", "0.26")
 
     if args[:2] == ["ps", "--json"]:
+        if scenario.get("ps_error"):
+            print(scenario["ps_error"], file=sys.stderr)
+            sys.exit(2)
+        if scenario.get("ps_raw") is not None:
+            print(scenario["ps_raw"])
+            return
         print(json.dumps(scenario.get("ps", []), indent=2))
         return
     if args[:1] != ["trigger"]:
