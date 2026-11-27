@@ -502,7 +502,10 @@ makes it project-scoped. The key hot-reloads.
   an older one keeps it by default (`claude_skill_downgrade`), and removal
   deletes the files only when no other live project owns them, no other kit
   has taken the folder over and the folder still has a marker (otherwise
-  `claude_skill_shared_remove`, kept).
+  `claude_skill_shared_remove`, kept). A file whose bytes are another live
+  owner's recorded copy (its newer install rewrote it) is kept as that
+  project's ("kept: also installed by …"), not as an edit
+  (`edited_file_kept` is for changes nobody's `kits.lock` records).
 - An apply registers this project in the marker of every folder it writes
   into before it writes anything, as a `pending` owner (with the time). When
   the marker is held by another apply or cannot be written, it fails with

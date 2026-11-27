@@ -1102,8 +1102,8 @@ fn claude_group_files(
                     name,
                     format!(
                         "{folder_disp} is also installed by another project, {}, so its files \
-                         may hold edits. Choose overwrite (replace it with this version; the \
-                         current files are saved under .iii/directory/ in this project) or keep.",
+                         may hold edits. Replace it with this version (its current files are \
+                         saved under .iii/directory/ in this project), or keep it as it is.",
                         o.describe()
                     ),
                 )),
@@ -1116,8 +1116,8 @@ fn claude_group_files(
                     name,
                     format!(
                         "{folder_disp} holds changes nobody's kits.lock records (edited by hand?). \
-                         Choose overwrite (replace them; the current files are saved under \
-                         .iii/directory/ in this project) or keep."
+                         Replace them with this version (the current files are saved under \
+                         .iii/directory/ in this project), or keep them."
                     ),
                 )),
             )
@@ -1243,9 +1243,9 @@ fn claude_group_files(
         "claude_skill_exists",
         name,
         format!(
-            "{message} Choose overwrite (replace the folder's files with the kit's skill; the \
-             current files are saved under .iii/directory/ in this project) or keep (leave it; \
-             the kit's version is not installed)."
+            "{message} Replace it with the kit's skill (its current files are saved under \
+             .iii/directory/ in this project), or keep yours: the kit's version is then not \
+             installed."
         ),
     );
     (files, Some(issue))
@@ -1281,6 +1281,30 @@ fn claude_still_used(
         FolderOwner::Unknown => {
             Some("it has no ownership marker, so another project may still use it".to_string())
         }
+    }
+}
+
+/// The live owner (`~/projects/acme (1.1.0)`) whose recorded copy of a
+/// Claude Code file is the one on disk; `None` when no owner's lock records
+/// these bytes (an edit of the user's).
+fn claude_written_by(
+    view: &LocalView<'_>,
+    kit: &str,
+    name: &str,
+    path: &str,
+    local: &str,
+    owners: &mut BTreeMap<String, FolderOwner>,
+) -> Option<String> {
+    let root = view.env.claude_skills_folder.as_deref()?;
+    let owner = owners
+        .entry(name.to_string())
+        .or_insert_with(|| view.claude_owner(root, name, kit));
+    match owner {
+        FolderOwner::ThisKit { others } => others
+            .iter()
+            .find(|o| o.files.get(path).map(String::as_str) == Some(local))
+            .map(|o| o.describe()),
+        _ => None,
     }
 }
 
@@ -1387,8 +1411,8 @@ fn new_file_in_owned_folder(
                 name,
                 format!(
                     "{folder_disp} holds changes nobody's kits.lock records (edited by hand?). \
-                     Choose overwrite (replace them; the current files are saved under \
-                     .iii/directory/ in this project) or keep."
+                     Replace them with this version (the current files are saved under \
+                     .iii/directory/ in this project), or keep them."
                 ),
             )),
         ),
@@ -2107,9 +2131,9 @@ async fn build_update_plan_once(
                         "claude_skill_exists",
                         name,
                         format!(
-                            "{message} Choose overwrite (write this version into it; the current \
-                             files are saved under .iii/directory/ in this project) or keep \
-                             (leave it; this kit stops managing the folder)."
+                            "{message} Replace it with this version (its current files are \
+                             saved under .iii/directory/ in this project), or keep it as it is: \
+                             this kit then stops managing the folder."
                         ),
                     )
                 });
@@ -2544,20 +2568,30 @@ fn build_remove_plan_once(
         if state == FileState::Missing {
             continue;
         }
-        let edited = state == FileState::Edited;
+        let differs = state == FileState::Edited;
+        // A Claude Code file whose bytes are another live owner's recorded
+        // copy was written by that project's install (it updated the shared
+        // folder), not edited here: `written_by` in `kits::get`.
+        let written_by = match (&claude_name, &local) {
+            (Some(name), Some(sha)) if differs => {
+                claude_written_by(view, kit, name, path, sha, &mut owners)
+            }
+            _ => None,
+        };
+        let edited = differs && written_by.is_none();
         if let Some(text) = view.read(path) {
             contents.ours.insert(path.clone(), text);
         }
         let in_use = match &claude_name {
-            Some(name) if !edited => {
-                let why = claude_still_used(view, kit, path, &mut owners);
-                if let Some(why) = &why {
-                    shared.entry(name.clone()).or_insert_with(|| why.clone());
-                }
-                why
+            Some(_) if written_by.is_some() => {
+                written_by.map(|who| format!("also installed by {who}"))
             }
+            Some(_) if !edited => claude_still_used(view, kit, path, &mut owners),
             _ => None,
         };
+        if let (Some(name), Some(why)) = (&claude_name, &in_use) {
+            shared.entry(name.clone()).or_insert_with(|| why.clone());
+        }
         if edited {
             warnings.push(Issue {
                 code: "edited_file_kept".into(),
@@ -2575,7 +2609,7 @@ fn build_remove_plan_once(
             claude_skill: None,
             id: id_of(kit, path, &source),
             change: Change::Removed,
-            local: if edited {
+            local: if differs {
                 LocalState::Edited
             } else {
                 LocalState::Intact

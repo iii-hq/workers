@@ -1344,6 +1344,15 @@ fn publish_claude_v2(p: &Project) {
     );
 }
 
+/// A folder decision's text speaks plain words, not the wire values
+/// (`overwrite`, `keep`) the app's buttons carry.
+fn assert_plain_choice(message: &str) {
+    assert!(message.contains("Replace "), "{message}");
+    assert!(message.contains(", or keep "), "{message}");
+    assert!(!message.contains("overwrite"), "{message}");
+    assert!(!message.contains("Choose"), "{message}");
+}
+
 fn claude_root(p: &Project) -> PathBuf {
     p.env.claude_skills_folder.clone().unwrap()
 }
@@ -1671,11 +1680,12 @@ async fn claude_edited_shared_file_is_a_decision_and_is_backed_up() {
         "an edit is never replaced without review"
     );
     let plan = out.plan.unwrap();
-    assert!(
-        plan.warnings
-            .iter()
-            .any(|w| w.code == "claude_skill_edited")
-    );
+    let edited = plan
+        .warnings
+        .iter()
+        .find(|w| w.code == "claude_skill_edited")
+        .unwrap();
+    assert_plain_choice(&edited.message);
     let storage: Vec<_> = claude_files(&plan)
         .into_iter()
         .filter(|f| f.claude_skill.as_deref() == Some("iii-storage"))
@@ -1722,6 +1732,15 @@ async fn claude_foreign_folder_takes_one_decision_for_all_its_files() {
         .find(|w| w.code == "claude_skill_exists")
         .unwrap();
     assert_eq!(warning.path.as_deref(), Some("claude-skills/iii-storage/"));
+    assert_plain_choice(&warning.message);
+    assert!(
+        warning.message.ends_with(
+            "Replace it with the kit's skill (its current files are saved under .iii/directory/ \
+             in this project), or keep yours: the kit's version is then not installed."
+        ),
+        "{}",
+        warning.message
+    );
     let storage: Vec<_> = claude_files(&plan)
         .into_iter()
         .filter(|f| f.claude_skill.as_deref() == Some("iii-storage"))
@@ -1936,6 +1955,69 @@ async fn claude_remove_keeps_what_another_project_uses() {
     assert!(root.is_dir(), "the Claude Code folder itself stays");
 }
 
+/// A file another project's install rewrote (it updated the shared folder)
+/// is that project's, not an edit: the removal keeps it as shared, with the
+/// owner named, as `kits::get` names it in `written_by`. An edit nobody
+/// records is still "edited by you".
+#[tokio::test]
+async fn claude_remove_names_the_project_that_rewrote_a_shared_file() {
+    let a = project();
+    publish_claude_v1(&a);
+    download(&a, KIT, true).await;
+    let b = neighbour(&a);
+    publish_claude_v1(&b);
+    publish_claude_v2(&b);
+    let out = download(&b, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    let root = claude_root(&a);
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V2);
+    write(&root.join("iii-database/SKILL.md"), "my own notes\n");
+
+    let plan = service::plan_remove(&a.env, &a.compose, KIT)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    let b_owner = format!("also installed by {} (1.1.0)", b.root.display());
+    let skill = file_of(&plan, "claude-skills/iii-storage/SKILL.md");
+    assert_eq!(skill.local, LocalState::Edited, "not this project's bytes");
+    assert_eq!(skill.default, Some(Decision::Keep));
+    assert_eq!(
+        skill.note.as_deref(),
+        Some(format!("kept: {b_owner}").as_str())
+    );
+    let kept: Vec<_> = plan
+        .warnings
+        .iter()
+        .filter(|w| w.code == "edited_file_kept")
+        .map(|w| w.path.as_deref().unwrap())
+        .collect();
+    assert_eq!(kept, vec!["claude-skills/iii-database/SKILL.md"]);
+    assert_eq!(
+        file_of(&plan, "claude-skills/iii-database/SKILL.md")
+            .note
+            .as_deref(),
+        Some("edited by you")
+    );
+    let shared = plan
+        .warnings
+        .iter()
+        .find(|w| {
+            w.code == "claude_skill_shared_remove"
+                && w.path.as_deref() == Some("claude-skills/iii-storage/")
+        })
+        .unwrap();
+    assert!(shared.message.contains(&b_owner), "{}", shared.message);
+
+    let out = apply(&a, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V2);
+    assert_eq!(
+        marker_owners(&a, "iii-storage"),
+        vec![claude::owner_key(&b.env.lock_path)]
+    );
+}
+
 #[tokio::test]
 async fn claude_remove_keeps_a_folder_another_kit_took_over() {
     let p = project();
@@ -2120,6 +2202,13 @@ async fn claude_repair_into_a_folder_without_a_marker_is_a_decision() {
         .unwrap();
     assert_eq!(w.path.as_deref(), Some("claude-skills/iii-storage/"));
     assert!(w.message.contains("no ownership marker"), "{}", w.message);
+    assert_plain_choice(&w.message);
+    assert!(
+        w.message
+            .contains("or keep it as it is: this kit then stops managing the folder."),
+        "{}",
+        w.message
+    );
     for path in [
         "claude-skills/iii-storage/SKILL.md",
         "claude-skills/iii-storage/reference.md",
