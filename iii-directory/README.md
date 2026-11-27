@@ -492,14 +492,35 @@ makes it project-scoped. The key hot-reloads.
 - `kits.lock` records the copies as `claude-skills/<name>/<file>`; their
   states, merges, updates and removal work like any kit file.
 - Each installed folder gets a marker `<name>/.iii-kit.json`
-  (`{ kit, owners: [<absolute kits.lock paths>] }`), written under
-  `.iii-kit.json.lock`. Several projects on one machine share a folder through
-  it: a project that installs the same kit adopts the folder, a newer version
-  replaces it, an older one keeps it by default (`claude_skill_downgrade`), and
-  removal deletes the files only when no other live project owns them and
-  no other kit has taken the folder over (otherwise `claude_skill_shared_remove`,
-  kept). An owner whose `kits.lock`
-  is gone no longer counts; an unreadable marker or lock always keeps the files.
+  (`{ kit, owners: [<absolute kits.lock paths>] }`). Every change to it holds
+  an OS file lock on `<name>/.iii-kit.json.lock` (on unix the lock file is
+  deleted before the lock is released, so none lingers). Several projects on
+  one machine share a folder through it: a project that installs the same kit
+  adopts the folder, a newer version replaces it, an older one keeps it by
+  default (`claude_skill_downgrade`), and removal deletes the files only when
+  no other live project owns them, no other kit has taken the folder over and
+  the folder still has a marker (otherwise `claude_skill_shared_remove`,
+  kept).
+- An apply records this project as an owner before it writes anything. When
+  the marker is held by another apply or cannot be written, it fails with
+  `D517` and writes nothing; when another kit took the folder after the plan
+  was made, the plan comes back `replanned`. After `kits.lock` is written it
+  confirms or releases this project's ownership; if that fails, the files stay
+  (an extra owner only keeps them) and the report's `warnings` carry
+  `claude_marker_not_updated`. Every change to a marker drops the owners that
+  are gone — a `kits.lock` that no longer exists or no longer records the kit
+  with files in that folder; an owner whose `kits.lock` cannot be read still
+  counts.
+- A project moved to another folder is dropped from the markers as gone; it
+  records its new path on its next apply. Its own updates and removal keep the
+  files other live projects use. Until it applies again, another project's
+  removal does not know about it and may delete the files; the moved project
+  then lists them as `claude_missing` and gets a repair plan that restores
+  them.
+- Updates and repairs follow the install rules: in a folder another kit's
+  marker now claims, or that has files but no marker, every file that differs
+  from this version needs a decision (`claude_skill_exists`, no default), so
+  `apply: true` stops there.
 - A folder is decided as a whole: its files share one `overwrite` / `keep`
   decision, given per file or once as `decisions: { "claude-skills/<name>/":
   "keep" }`. A folder without this kit's marker (yours, or another kit's), or
@@ -509,13 +530,19 @@ makes it project-scoped. The key hot-reloads.
   `.iii/directory/claude-replaced/<plan_id>/` next to the compose file (never
   inside the skills folder, where Claude Code would load it) and listed in the
   apply report's `backups`.
-- Links below `claude_skills_folder` (the folder itself may be a link) and
-  folders or unreadable files in a skill file's place are never followed,
+- Links below `claude_skills_folder` (the folder itself may be a link),
+  folders or unreadable files in a skill file's place, and skill folders whose
+  marker cannot be read or is held by another apply are never followed,
   written or removed: the plan offers only `keep` (`claude_skill_blocked`).
+  Install paths read back from `kits.lock` are checked like the kit's own:
+  a name that is not a valid skill name, or a path with `..` or an absolute
+  part, is ignored.
 - A kit installed while the copy was off, or whose Claude Code files went
   missing, gets a repair plan of the same version (`Repair <kit> <version>:
   add its Claude Code skills`). With the copy off, updates leave the recorded
-  Claude Code files alone.
+  Claude Code files alone, `directory::kits::list` / `get` count them only in
+  `claude_skills` / `claude_files` (never as missing, and not in `get`'s file
+  list), and `directory::kits::diff` on one answers `D510`.
 - Plans carry `claude_code: { enabled, folder, display, detected }` (`display`
   is `~/.claude/skills`-style for messages; `detected`: the folder exists) and
   count `claude_skills` / `claude_files`; their files carry `target:
@@ -759,7 +786,7 @@ other adapter.
 | Function | Description |
 |---|---|
 | `directory::download-kit` | `{ kit: "<author>/<kit>[@version\|tag\|range]", apply? }` → `{ status: planned \| applied \| up_to_date, kit, message, plan?, report? }`. Builds an install plan (an update plan when the kit is installed; without `@…` an installed kit keeps its `requested`) and stores it; writes nothing unless `apply: true` and the plan has no warnings, blocks or pending decisions. |
-| `directory::kits::apply` | `{ plan_id, decisions?, remove_workers? }` → `{ status: applied \| replanned, report?, plan? }`. `decisions` maps install paths to `overwrite \| keep \| kit \| mine \| merged \| remove` or `{ choice: "merged", content }` (`claude-skills/<name>/` decides a whole Claude Code skill folder); files left out take the plan's `default`. The `report` lists files written / merged / removed / kept, workers added / updated / removed, the steps, the agent ids the kit now provides, its Claude Code skills (`claude_skills`, `claude_skills_folder`) and the `backups` of replaced Claude Code files. |
+| `directory::kits::apply` | `{ plan_id, decisions?, remove_workers? }` → `{ status: applied \| replanned, report?, plan? }`. `decisions` maps install paths to `overwrite \| keep \| kit \| mine \| merged \| remove` or `{ choice: "merged", content }` (`claude-skills/<name>/` decides a whole Claude Code skill folder); files left out take the plan's `default`. The `report` lists files written / merged / removed / kept, workers added / updated / removed, the steps, the agent ids the kit now provides, its Claude Code skills (`claude_skills`, `claude_skills_folder`), the `backups` of replaced Claude Code files and any `warnings` (`claude_marker_not_updated`: a Claude Code skill's ownership marker could not be updated after the write). |
 | `directory::kits::plan-update` | `{ kit, version? }` — plan an update (default target: the newest release matching `requested`). `up_to_date` when there is nothing newer. |
 | `directory::kits::remove` | `{ kit }` — plan a removal; apply it with `apply` (`remove_workers` to remove the kit's workers too). |
 | `directory::kits::check-updates` | `{ kit? }` → `{ checked_at, available, kits: [{ kit, current, available, latest, major, ignored?, deprecation? }], error? }`. |
@@ -773,7 +800,10 @@ other adapter.
 Errors: `D510` unknown kit or version, `D511` malformed kit ref, `D512`
 expired or unknown plan, `D513` missing or invalid decisions, `D514` blocked
 plan (Compose not running, deprecated kit), `D515` Compose operation failed,
-`D516` the registry served different content than the plan reviewed, `D520`
+`D516` the registry served different content than the plan reviewed, `D517`
+a Claude Code skill's ownership marker could not be updated before the write
+(held by another apply, or not writable: nothing was written, apply again),
+`D520`
 registry unreachable, `D521` the kit (the requested version, or every version a range
 matches) does not run on the iii that is running; the registry's message names the required
 range and says whether to run `iii update` or install another version of the kit.
