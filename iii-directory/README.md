@@ -150,6 +150,7 @@ registry_url: https://api.workers.iii.dev   # workers registry base URL (workers
 download_timeout_ms: 60000                   # per git-clone / HTTP request timeout (ms)
 registry_cache_ttl_ms: 60000                 # in-process TTL for registry::workers::* responses
 filter_unregistered: true                    # hide skills whose namespace isn't an installed worker
+claude_skills_folder: ~/.claude/skills       # where kits copy their Claude Code skills; null or "" turns the copy off
 inject_hint: false                           # observe harness::hook::on-pre-generate with the directory::pre-generate search hint (off: the harness identity prompt already teaches directory-first discovery)
 hint_min_workers: 2                          # minimum surface width before the hint fires (0 = always)
 registry_search: true                        # include installable registry workers in every search
@@ -462,6 +463,7 @@ blocking it and no file that needs a decision.
 |---|---|
 | `agents/<id>.md` | `<agents_folder>/<id>.md` (flat ids, like every profile) |
 | `skills/<path>.md` | `<skills_folder>/<handle>/<kit>/<path>.md` — skill id `<handle>/<kit>/<path>` (`SKILL.md` / `index.md` → `index`) |
+| `skills/claude-code/<name>/**.md` | both the iii skill above **and** `<claude_skills_folder>/<name>/…` for Claude Code (see [Claude Code skills](#claude-code-skills)) |
 | `workers: { kanban: ^1.4 }` | `compose::add { workers: [{ worker: "kanban", version: "^1.4" }] }` — the compose file declares the kit's range |
 
 Kit skill namespaces have two segments. They pass `filter_unregistered`
@@ -470,6 +472,56 @@ Kit skill namespaces have two segments. They pass `filter_unregistered`
 the author's other kits. A kit installed inside `local_skills_folder` (the
 default `skills/iii` with an author handle `iii`) is the kit itself, not an
 override.
+
+### Claude Code skills
+
+A kit can ship skills for Claude Code too: every folder
+`skills/claude-code/<name>/` with a `SKILL.md` is installed twice — as an
+ordinary iii skill (`<handle>/<kit>/claude-code/<name>`) and as a Claude Code
+skill folder `<claude_skills_folder>/<name>/` (`~/.claude/skills/<name>/` by
+default, so every Claude Code session on the machine that runs this worker
+loads it; `~` is the worker process's home). `claude_skills_folder: null` (or
+`""`) turns the second copy off; a relative path such as `.claude/skills`
+makes it project-scoped. The key hot-reloads.
+
+- A folder is copied only when `<name>` matches `^[a-z0-9]+(-[a-z0-9]+)*$`
+  (at most 64 characters, without `anthropic` or `claude`) and its
+  `SKILL.md` frontmatter has `name: <name>` and a non-empty `description` of
+  at most 1024 characters. Otherwise the plan warns `claude_skill_invalid`
+  and only the iii copy is installed.
+- `kits.lock` records the copies as `claude-skills/<name>/<file>`; their
+  states, merges, updates and removal work like any kit file.
+- Each installed folder gets a marker `<name>/.iii-kit.json`
+  (`{ kit, owners: [<absolute kits.lock paths>] }`), written under
+  `.iii-kit.json.lock`. Several projects on one machine share a folder through
+  it: a project that installs the same kit adopts the folder, a newer version
+  replaces it, an older one keeps it by default (`claude_skill_downgrade`), and
+  removal deletes the files only when no other live project owns them
+  (otherwise `claude_skill_shared_remove`, kept). An owner whose `kits.lock`
+  is gone no longer counts; an unreadable marker or lock always keeps the files.
+- A folder is decided as a whole: its files share one `overwrite` / `keep`
+  decision, given per file or once as `decisions: { "claude-skills/<name>/":
+  "keep" }`. A folder without this kit's marker (yours, or another kit's), or
+  one holding a file that no owner installed (you edited it), never has a
+  default: `claude_skill_exists` / `claude_skill_edited` /
+  `claude_skill_shared`. Content an overwrite replaces is saved first under
+  `.iii/directory/claude-replaced/<plan_id>/` next to the compose file (never
+  inside the skills folder, where Claude Code would load it) and listed in the
+  apply report's `backups`.
+- Links below `claude_skills_folder` (the folder itself may be a link) and
+  folders or unreadable files in a skill file's place are never followed,
+  written or removed: the plan offers only `keep` (`claude_skill_blocked`).
+- A kit installed while the copy was off, or whose Claude Code files went
+  missing, gets a repair plan of the same version (`Repair <kit> <version>:
+  add its Claude Code skills`). With the copy off, updates leave the recorded
+  Claude Code files alone.
+- Plans carry `claude_code: { enabled, folder, display, detected }` (`display`
+  is `~/.claude/skills`-style for messages; `detected`: the folder exists) and
+  count `claude_skills` / `claude_files`; their files carry `target:
+  "claude_code"` and `claude_skill: <name>`. `directory::kits::list` adds
+  `claude_code` and per-kit `claude_skills`, `claude_files`, `claude_missing`;
+  `get` marks each Claude Code file with `target` and, when another project's
+  install changed it, `written_by: { project, version }`.
 
 ### `kits.lock`
 
@@ -499,7 +551,7 @@ kits:
 ```
 
 Paths are install paths: `agents/…` under `agents_folder`, `skills/…` under
-`skills_folder`. A file's state is computed on demand — **intact** (on-disk
+`skills_folder`, `claude-skills/…` under `claude_skills_folder`. A file's state is computed on demand — **intact** (on-disk
 sha = base), **edited**, **missing**, or **skipped**. Bases are fetched back
 from the registry (`GET /blobs/<sha256>`); no copies are kept. An exact
 version request installs that version and records its caret range
@@ -706,7 +758,7 @@ other adapter.
 | Function | Description |
 |---|---|
 | `directory::download-kit` | `{ kit: "<author>/<kit>[@version\|tag\|range]", apply? }` → `{ status: planned \| applied \| up_to_date, kit, message, plan?, report? }`. Builds an install plan (an update plan when the kit is installed; without `@…` an installed kit keeps its `requested`) and stores it; writes nothing unless `apply: true` and the plan has no warnings, blocks or pending decisions. |
-| `directory::kits::apply` | `{ plan_id, decisions?, remove_workers? }` → `{ status: applied \| replanned, report?, plan? }`. `decisions` maps install paths to `overwrite \| keep \| kit \| mine \| merged \| remove` or `{ choice: "merged", content }`; files left out take the plan's `default`. The `report` lists files written / merged / removed / kept, workers added / updated / removed, the steps, and the agent ids the kit now provides. |
+| `directory::kits::apply` | `{ plan_id, decisions?, remove_workers? }` → `{ status: applied \| replanned, report?, plan? }`. `decisions` maps install paths to `overwrite \| keep \| kit \| mine \| merged \| remove` or `{ choice: "merged", content }` (`claude-skills/<name>/` decides a whole Claude Code skill folder); files left out take the plan's `default`. The `report` lists files written / merged / removed / kept, workers added / updated / removed, the steps, the agent ids the kit now provides, its Claude Code skills (`claude_skills`, `claude_skills_folder`) and the `backups` of replaced Claude Code files. |
 | `directory::kits::plan-update` | `{ kit, version? }` — plan an update (default target: the newest release matching `requested`). `up_to_date` when there is nothing newer. |
 | `directory::kits::remove` | `{ kit }` — plan a removal; apply it with `apply` (`remove_workers` to remove the kit's workers too). |
 | `directory::kits::check-updates` | `{ kit? }` → `{ checked_at, available, kits: [{ kit, current, available, latest, major, ignored?, deprecation? }], error? }`. |
