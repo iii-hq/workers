@@ -139,20 +139,43 @@ pub fn back_up(path: &Path, contents: &[u8]) -> Result<PathBuf, String> {
     Ok(backup)
 }
 
-/// Atomically write `contents` to `dest` through a temporary file with a
-/// unique name (`.<file>.<pid>.<uuid>.tmp`, created exclusively, so two
-/// writers never share one) and a rename. Creates the parent directory if
-/// missing.
+/// The name a write of `file_name` stages under: `.<file>.<pid>.<uuid>.tmp`.
+/// Hidden, unique (two writers never share one) and never ending in `.md`,
+/// so no scanner (nor Claude Code) takes a leftover for content.
+pub fn staging_name(file_name: &str) -> String {
+    format!(
+        ".{file_name}.{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+/// Is `name` one of [`staging_name`]'s, e.g. left behind by a crash?
+pub fn is_staging_name(name: &str) -> bool {
+    let Some(stem) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".tmp")) else {
+        return false;
+    };
+    let mut parts = stem.rsplitn(3, '.');
+    let (Some(uuid), Some(pid), Some(file)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !file.is_empty()
+        && uuid.len() == 32
+        && uuid.bytes().all(|b| b.is_ascii_hexdigit())
+        && !pid.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Atomically write `contents` to `dest` through a temporary file named by
+/// [`staging_name`] (created exclusively) and a rename. Creates the parent
+/// directory if missing.
 pub fn write_file_atomic(dest: &Path, contents: &[u8]) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
     }
-    let tmp = dest.with_file_name(format!(
-        ".{}.{}.{}.tmp",
-        dest.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
+    let tmp = dest.with_file_name(staging_name(
+        &dest.file_name().unwrap_or_default().to_string_lossy(),
     ));
     let write = || -> std::io::Result<()> {
         use std::io::Write;
@@ -294,6 +317,28 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, vec!["SKILL.md", "SKILL.md.tmp"]);
+    }
+
+    #[test]
+    fn staging_names_are_recognised_and_never_markdown() {
+        for file in ["SKILL.md", "upload.md", ".iii-kit.json", "kits.lock"] {
+            let name = staging_name(file);
+            assert!(name.starts_with('.') && name.ends_with(".tmp"), "{name}");
+            assert!(!name.ends_with(".md"), "{name}");
+            assert!(is_staging_name(&name), "{name}");
+        }
+        for other in [
+            "SKILL.md",
+            ".iii-kit.json",
+            ".iii-kit.json.lock",
+            "SKILL.md.tmp",
+            ".SKILL.md.tmp",
+            ".SKILL.md.12.notauuid.tmp",
+            ".SKILL.md.x1.0123456789abcdef0123456789abcdef.tmp",
+            "..1.0123456789abcdef0123456789abcdef.tmp",
+        ] {
+            assert!(!is_staging_name(other), "{other}");
+        }
     }
 
     #[test]
