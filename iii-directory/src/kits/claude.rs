@@ -803,6 +803,13 @@ pub fn update_owners(
         (MarkerRead::Unreadable(reason) | MarkerRead::Busy(reason), _) => Err(MarkerFail::Changed(
             format!("the ownership marker of {disp} cannot be read ({reason})"),
         )),
+        // Releasing a folder this project never owned (one it kept) leaves
+        // the marker exactly as it is.
+        (MarkerRead::Found(m), OwnerOp::Release)
+            if !m.owners.contains(&me) && !m.pending.contains_key(&me) =>
+        {
+            Ok(())
+        }
         (MarkerRead::Found(m), op) if m.kit == kit => match next_marker(&m, name, &me, op) {
             None => remove_file(root, &marker).map_err(MarkerFail::Io),
             Some(next) if next != m => write_marker(root, &marker, &next).map_err(MarkerFail::Io),

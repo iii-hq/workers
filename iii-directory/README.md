@@ -536,7 +536,10 @@ makes it project-scoped. The key hot-reloads.
   `apply: true` stops there.
 - A folder is decided as a whole: its files share one `overwrite` / `keep`
   decision, given per file or once as `decisions: { "claude-skills/<name>/":
-  "keep" }`. A folder without this kit's marker (yours, or another kit's), or
+  "keep" }`. Every file of a folder under a decision, those already
+  identical on disk included, offers both and takes the folder's default;
+  `keep` writes nothing in the folder, leaves its marker as it is and records
+  the skill's files `skipped`. A folder without this kit's marker (yours, or another kit's), or
   one holding a file that no owner installed (you edited it), never has a
   default: `claude_skill_exists` / `claude_skill_edited` /
   `claude_skill_shared`. Content an overwrite replaces is saved first under

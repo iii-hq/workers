@@ -1654,9 +1654,16 @@ async fn claude_shared_folder_newer_wins_older_keeps() {
         .find(|f| f.path == "claude-skills/iii-storage/SKILL.md")
         .unwrap();
     assert_eq!(storage.default, Some(Decision::Keep));
+    // Its identical reference.md follows the folder's keep.
+    let same = file_of(&plan, "claude-skills/iii-storage/reference.md");
+    assert_eq!(same.local, LocalState::Intact);
+    assert_eq!(same.default, Some(Decision::Keep));
+    assert_eq!(same.options, vec![Decision::Overwrite, Decision::Keep]);
+    let marker = read(&root.join("iii-storage/.iii-kit.json"));
     let out = apply(&c, &plan.plan_id, BTreeMap::new()).await.unwrap();
     assert_eq!(out.status, PlanStatus::Applied);
     assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V2);
+    assert_eq!(read(&root.join("iii-storage/.iii-kit.json")), marker);
 }
 
 #[tokio::test]
@@ -1714,6 +1721,133 @@ async fn claude_edited_shared_file_is_a_decision_and_is_backed_up() {
             .contains_key("claude-skills/iii-storage/SKILL.md")
     );
     assert_eq!(read(&root.join("iii-storage/reference.md")), STORAGE_REF);
+}
+
+/// Project a installed the kit; someone edited one file of the shared
+/// folder by hand; project b installs the same version. The folder is one
+/// decision, so its untouched `SKILL.md` takes `keep` too.
+async fn shared_folder_with_a_hand_edit() -> (Project, Project, super::plan::Plan) {
+    let a = project();
+    publish_claude_v1(&a);
+    download(&a, KIT, true).await;
+    write(
+        &claude_root(&a).join("iii-storage/reference.md"),
+        "# Reference\n\nmy notes\n",
+    );
+    // An owner that is gone (its project has no kits.lock any more): only a
+    // change to the marker would drop it.
+    let gone = a.root.join("gone-project");
+    std::fs::create_dir_all(&gone).unwrap();
+    edit_marker(&a, "iii-storage", |m| {
+        m.owners.push(claude::owner_key(&gone.join("kits.lock")))
+    });
+    let b = neighbour(&a);
+    publish_claude_v1(&b);
+    let out = download(&b, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Planned, "{}", out.message);
+    let plan = out.plan.unwrap();
+    assert!(
+        plan.warnings.iter().any(|w| w.code == "claude_skill_edited"
+            && w.path.as_deref() == Some("claude-skills/iii-storage/")),
+        "{:?}",
+        plan.warnings
+    );
+    let skill = file_of(&plan, "claude-skills/iii-storage/SKILL.md");
+    assert_eq!(skill.local, LocalState::Intact);
+    assert_eq!(skill.options, vec![Decision::Overwrite, Decision::Keep]);
+    assert_eq!(skill.default, None, "the folder's decision");
+    let edited = file_of(&plan, "claude-skills/iii-storage/reference.md");
+    assert_eq!(edited.options, vec![Decision::Overwrite, Decision::Keep]);
+    assert_eq!(edited.default, None);
+    (a, b, plan)
+}
+
+/// A folder `keep` writes nothing in the folder, leaves its marker as it
+/// was and records the skill's files `skipped`, whether it is given as the
+/// folder key or file by file.
+#[tokio::test]
+async fn claude_keeping_a_shared_folder_writes_nothing_and_leaves_its_marker() {
+    for per_file in [false, true] {
+        let (a, b, plan) = shared_folder_with_a_hand_edit().await;
+        let root = claude_root(&a);
+        let marker = read(&root.join("iii-storage/.iii-kit.json"));
+        let decisions = if per_file {
+            [
+                "claude-skills/iii-storage/SKILL.md",
+                "claude-skills/iii-storage/reference.md",
+            ]
+            .into_iter()
+            .map(|path| (path.to_string(), DecisionInput::Choice(Decision::Keep)))
+            .collect()
+        } else {
+            folder_key("iii-storage", Decision::Keep)
+        };
+        let out = apply(&b, &plan.plan_id, decisions).await.unwrap();
+        assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+        let report = out.report.unwrap();
+        assert!(
+            !report
+                .files_written
+                .iter()
+                .any(|p| p.starts_with("claude-skills/iii-storage/")),
+            "{:?}",
+            report.files_written
+        );
+        assert!(report.backups.is_empty(), "{:?}", report.backups);
+        assert_eq!(
+            read(&root.join("iii-storage/.iii-kit.json")),
+            marker,
+            "per_file={per_file}"
+        );
+        assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+        assert_eq!(
+            read(&root.join("iii-storage/reference.md")),
+            "# Reference\n\nmy notes\n"
+        );
+        let lock = KitsLock::read(&b.env.lock_path).unwrap();
+        for path in [
+            "claude-skills/iii-storage/SKILL.md",
+            "claude-skills/iii-storage/reference.md",
+        ] {
+            assert!(lock.kits[KIT].files[path].skipped, "{path}");
+        }
+        // The folder nobody edited is adopted as before.
+        assert!(!lock.kits[KIT].files["claude-skills/iii-database/SKILL.md"].skipped);
+        assert!(marker_owners(&a, "iii-database").contains(&claude::owner_key(&b.env.lock_path)));
+    }
+}
+
+/// Keeping only the edited file leaves the untouched one undecided: the
+/// apply refuses rather than rewrite it and make this project an owner.
+#[tokio::test]
+async fn claude_a_folder_decision_needs_every_file_of_the_skill() {
+    let (a, b, plan) = shared_folder_with_a_hand_edit().await;
+    let decisions = [(
+        "claude-skills/iii-storage/reference.md".to_string(),
+        DecisionInput::Choice(Decision::Keep),
+    )]
+    .into();
+    let err = apply(&b, &plan.plan_id, decisions).await.unwrap_err();
+    assert!(err.starts_with("D513"), "{err}");
+    assert!(
+        err.contains("claude-skills/iii-storage/SKILL.md needs a decision"),
+        "{err}"
+    );
+    assert!(!marker_owners(&a, "iii-storage").contains(&claude::owner_key(&b.env.lock_path)));
+    // Overwrite decides the whole folder too.
+    let out = apply(
+        &b,
+        &plan.plan_id,
+        folder_key("iii-storage", Decision::Overwrite),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(
+        read(&claude_root(&a).join("iii-storage/reference.md")),
+        STORAGE_REF
+    );
+    assert!(marker_owners(&a, "iii-storage").contains(&claude::owner_key(&b.env.lock_path)));
 }
 
 #[tokio::test]

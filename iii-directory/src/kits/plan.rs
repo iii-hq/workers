@@ -1141,8 +1141,15 @@ fn claude_group_files(
         };
         let mut files = Vec::with_capacity(entries.len());
         for i in 0..entries.len() {
+            // The folder is decided as a whole: a file already identical on
+            // disk takes the folder's options and default too, so a folder
+            // `keep` (chosen, or the default) writes nothing here and this
+            // project never joins the marker through it.
             if identical(i) {
-                files.push(intact_file(i));
+                let mut file = intact_file(i);
+                file.default = default;
+                file.options = vec![Decision::Overwrite, Decision::Keep];
+                files.push(file);
                 continue;
             }
             keep_ours_text(contents, i);
