@@ -496,8 +496,9 @@ makes it project-scoped. The key hot-reloads.
   `.iii-kit.json.lock`. Several projects on one machine share a folder through
   it: a project that installs the same kit adopts the folder, a newer version
   replaces it, an older one keeps it by default (`claude_skill_downgrade`), and
-  removal deletes the files only when no other live project owns them
-  (otherwise `claude_skill_shared_remove`, kept). An owner whose `kits.lock`
+  removal deletes the files only when no other live project owns them and
+  no other kit has taken the folder over (otherwise `claude_skill_shared_remove`,
+  kept). An owner whose `kits.lock`
   is gone no longer counts; an unreadable marker or lock always keeps the files.
 - A folder is decided as a whole: its files share one `overwrite` / `keep`
   decision, given per file or once as `decisions: { "claude-skills/<name>/":
