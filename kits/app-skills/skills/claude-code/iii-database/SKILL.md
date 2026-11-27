@@ -115,7 +115,7 @@ ENGINE='<the engine address from step 1>'
 case "$ENGINE" in (*'<'*) echo "stopped: fill in ENGINE first"; exit 1 ;; esac
 err=$(mktemp "${TMPDIR:-/tmp}/iii-database.XXXXXX") || exit 1
 trap 'rm -f "$err"' EXIT
-iii_() { iii --no-update-check trigger "$1" --json "$2" --engine "$ENGINE" --timeout-ms 30000 </dev/null 2>"$err" ||
+iii_() { iii --no-update-check trigger "$1" --json "$2" --engine "$ENGINE" --timeout-ms "${3:-30000}" </dev/null 2>"$err" ||
   { cat "$err"; return 1; }; }
 why() { r=$(printf '%s\n' "$1" | sed -n '/^Error: /,$p' | sed '1s/^Error: //'); [ -n "$r" ] || r=$1
   m=$(printf '%s\n' "$r" | jq -r '.message? // empty' 2>/dev/null)
@@ -157,7 +157,7 @@ TABLE=''    # empty: every table and view; or one table, for its columns
 case "$ENGINE$CONN" in (*'<'*) echo "stopped: fill in ENGINE and CONN first"; exit 1 ;; esac
 err=$(mktemp "${TMPDIR:-/tmp}/iii-database.XXXXXX") || exit 1
 trap 'rm -f "$err"' EXIT
-iii_() { iii --no-update-check trigger "$1" --json "$2" --engine "$ENGINE" --timeout-ms 30000 </dev/null 2>"$err" ||
+iii_() { iii --no-update-check trigger "$1" --json "$2" --engine "$ENGINE" --timeout-ms "${3:-30000}" </dev/null 2>"$err" ||
   { cat "$err"; return 1; }; }
 why() { r=$(printf '%s\n' "$1" | sed -n '/^Error: /,$p' | sed '1s/^Error: //'); [ -n "$r" ] || r=$1
   m=$(printf '%s\n' "$r" | jq -r '.message? // empty' 2>/dev/null)
@@ -190,19 +190,25 @@ case "$ENGINE$CONN" in (*'<'*) echo "stopped: fill in ENGINE, CONN and SQL first
 case "$SQL" in (*'<the SQL: '*) echo "stopped: fill in ENGINE, CONN and SQL first"; exit 1 ;; esac
 err=$(mktemp "${TMPDIR:-/tmp}/iii-database.XXXXXX") || exit 1
 trap 'rm -f "$err"' EXIT
-iii_() { iii --no-update-check trigger "$1" --json "$2" --engine "$ENGINE" --timeout-ms 30000 </dev/null 2>"$err" ||
+iii_() { iii --no-update-check trigger "$1" --json "$2" --engine "$ENGINE" --timeout-ms "${3:-30000}" </dev/null 2>"$err" ||
   { cat "$err"; return 1; }; }
 why() { r=$(printf '%s\n' "$1" | sed -n '/^Error: /,$p' | sed '1s/^Error: //'); [ -n "$r" ] || r=$1
   m=$(printf '%s\n' "$r" | jq -r '.message? // empty' 2>/dev/null)
   printf '%s' "${m:-$r}" | head -c 600; }
 out=$(iii_ database::query "$(jq -nc --arg db "$CONN" --arg sql "$SQL" --argjson max "$MAX_ROWS" \
   '{db: $db, sql: $sql, max_rows: $max}')") || { echo "error: $(why "$out")"; exit 1; }
+same=$(printf '%s\n' "$out" | jq -r '[.columns[].name] | group_by(.) | map(select(length > 1) | .[0]) | join(", ")')
+[ -z "$same" ] || { echo "stopped: more than one column is named $same, and the rows keep only one value per name;"
+  echo "  give every column its own name (SELECT a.id AS a_id, b.id AS b_id ...) and run it again"; exit 1; }
 printf '%s\n' "$out" | jq -r '(.columns | map(.name)) as $c | ($c | @tsv),
   (.rows[] | [.[$c[]] | if . == null then "NULL" elif type == "string" then . else tojson end] | @tsv),
   "(\(.row_count) row(s) in \(.elapsed_ms) ms\(if .truncated then "; there are more: narrow the query or raise MAX_ROWS" else "" end))"'
 ```
 
-The read runs read-only: a statement that writes fails here, which is what you want. Placeholders are `?` on SQLite
+Give every selected column its own name: the rows come back keyed by column name, so two columns called `id` (a
+join) or two unnamed expressions would share one value. Alias them (`a.id AS a_id`, `count(*) AS notes`); the block
+stops when two names collide. The read runs read-only: a statement that writes fails here, which is what you want.
+Placeholders are `?` on SQLite
 and MySQL and `$1`, `$2`… on PostgreSQL; values the user typed go in `params`, never pasted into the SQL (add
 `params: $p` and `--argjson p '["value"]'` to the `jq` line). Numbers that do not fit JavaScript (PostgreSQL
 `bigint`, `numeric`) come back as strings, `json` columns as JSON, binary columns as base64, `NULL` as `NULL`.
@@ -212,11 +218,20 @@ and MySQL and `$1`, `$2`… on PostgreSQL; values the user typed go in `params`,
 Change only what the user asked for, through this block (one transaction: every statement or none):
 
 1. **Say what you will run** when it is more than the user literally asked (a table you add, columns you fill).
-2. **Ask first**, quoting the statement, before anything that destroys data or structure: `DROP`, `TRUNCATE`,
-   `DELETE` or `UPDATE` without a `WHERE`, an `ALTER` that drops or renames, a change to many rows the user did not
-   name. Count the rows first with a read (`SELECT count(*) ... WHERE ...`) and tell the user the number.
+2. **What removes or overwrites data or structure needs the user's yes, and the block enforces it**: `DELETE`,
+   `UPDATE` without a `WHERE`, `DROP`, `TRUNCATE`, `ALTER`, `RENAME`, `GRANT`, `REVOKE`, `MERGE`, `UPSERT`,
+   `REPLACE` (`REPLACE INTO`, `INSERT OR REPLACE`, `CREATE OR REPLACE`), `ON CONFLICT ... DO UPDATE` and
+   `ON DUPLICATE KEY UPDATE`. For a batch with any of them, the block runs nothing and prints `confirm:` with those
+   statements and a code. Then count what each one touches with the read block, as
+   `SELECT COUNT(*) FROM <table> WHERE <the statement's own WHERE, copied exactly>` (never by listing rows: the read
+   block stops at `MAX_ROWS`), show the user the statements and the counts, and ask. Only after a yes, set
+   `CONFIRMED` to that code and run the block again. Any change to the batch gives a new code, and a new question.
 3. **Write `RETURNING <primary key>`** into an `INSERT`, `UPDATE` or `DELETE` on PostgreSQL or SQLite when the user
    (or a listener) needs to know which rows changed; MySQL has no `RETURNING`.
+4. **An outcome you do not know is not a failure.** When the block prints `unknown:` (no answer in time) or
+   `not committed:` (a failure outside the statements, such as the connection), read the data first and tell the
+   user what you find; never run the batch again blindly. A write that may need a retry is safer written so that
+   repeating it changes nothing twice (a unique key with `ON CONFLICT DO NOTHING`, or `WHERE NOT EXISTS`).
 
 ```bash
 # Run writes.
@@ -225,11 +240,12 @@ CONN='<the connection>'
 IFS= read -r -d '' STATEMENTS <<'END_OF_JSON' || true
 ["<one SQL statement>", "<another one, in the same transaction>"]
 END_OF_JSON
+CONFIRMED=''    # empty; after the user said yes to the statements a run listed under confirm:, the code it printed
 case "$ENGINE$CONN" in (*'<'*) echo "stopped: fill in ENGINE, CONN and STATEMENTS first"; exit 1 ;; esac
 case "$STATEMENTS" in (*'<one SQL statement>'*) echo "stopped: fill in ENGINE, CONN and STATEMENTS first"; exit 1 ;; esac
 err=$(mktemp "${TMPDIR:-/tmp}/iii-database.XXXXXX") || exit 1
 trap 'rm -f "$err"' EXIT
-iii_() { iii --no-update-check trigger "$1" --json "$2" --engine "$ENGINE" --timeout-ms 30000 </dev/null 2>"$err" ||
+iii_() { iii --no-update-check trigger "$1" --json "$2" --engine "$ENGINE" --timeout-ms "${3:-30000}" </dev/null 2>"$err" ||
   { cat "$err"; return 1; }; }
 why() { r=$(printf '%s\n' "$1" | sed -n '/^Error: /,$p' | sed '1s/^Error: //'); [ -n "$r" ] || r=$1
   m=$(printf '%s\n' "$r" | jq -r '.message? // empty' 2>/dev/null)
@@ -238,12 +254,41 @@ payload=$(printf '%s' "$STATEMENTS" | jq -c --arg db "$CONN" 'if type == "array"
   and all(.[]; type == "string" or (type == "object" and (.sql | type) == "string"))
   then {db: $db, statements: .} else error("not a list") end' 2>/dev/null) ||
   { echo "stopped: STATEMENTS is a JSON list of SQL strings (or {\"sql\": ..., \"params\": [...]} objects)"; exit 1; }
-out=$(iii_ database::executeBatch "$payload") || { echo "error: $(why "$out")"; exit 1; }
+IFS= read -r -d '' GATE <<'END_OF_GATE' || true
+def bare: gsub("'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`|--[^\n]*|/\\*[\\s\\S]*?\\*/"; " ") | ascii_upcase;
+def flat: until(test("\\([^()]*\\)") | not; gsub("\\([^()]*\\)"; " "));
+.statements | to_entries[] | (.value | if type == "string" then . else .sql end) as $sql | ($sql | bare) as $s
+| select(($s | test("\\b(DELETE|DROP|TRUNCATE|ALTER|RENAME|GRANT|REVOKE|MERGE|UPSERT)\\b"))
+    or ($s | test("(^|;)\\s*REPLACE\\b|\\bOR\\s+REPLACE\\b|\\bREPLACE\\s+INTO\\b"))
+    or ($s | test("\\bON\\s+CONFLICT\\b[\\s\\S]*\\bDO\\s+UPDATE\\b|\\bON\\s+DUPLICATE\\s+KEY\\s+UPDATE\\b"))
+    or any($s | split(";")[]; test("\\bUPDATE\\b") and (flat | test("\\bWHERE\\b") | not)))
+| "  \(.key + 1): \($sql | gsub("\\s+"; " ") | .[0:300])"
+END_OF_GATE
+need=$(printf '%s' "$payload" | jq -r "$GATE") || { echo "error: could not read STATEMENTS"; exit 1; }
+code=$(printf '%s' "$payload" | cksum | awk '{ print $1 }')
+if [ -n "$need" ] && [ "$CONFIRMED" != "$code" ]; then
+  echo "confirm: nothing ran. These statements remove or overwrite data or structure:"
+  printf '%s\n' "$need"
+  echo "Count what each touches (SELECT COUNT(*) with the same WHERE), show the user the statements and the counts,"
+  echo "and ask. Only if they say yes, set CONFIRMED='$code' at the top of this block and run it again."
+  exit 1
+fi
+out=$(iii_ database::executeBatch "$payload" 120000) || {
+  r=$(why "$out")
+  case "$r" in
+    (*'Timed out'*) echo "unknown: no answer in time, so the batch may or may not have committed. Read the data first;"
+      echo "  never run the batch again blindly" ;;
+    (*) echo "error: $r" ;;
+  esac
+  exit 1; }
 printf '%s\n' "$out" | jq -r 'if .committed then "committed: \(.results | length) statement(s)",
     (.results | to_entries[] | "  \(.key + 1): \(.value.affected_rows) row(s)"
       + (if (.value.rows | length) > 0 then ", returned \(.value.rows | tojson)" else "" end))
-  else "rolled back, nothing changed: statement \((.failed_index // -1) + 1) failed: "
-    + (.error | if type == "object" then (.message // tojson) else tostring end) end'
+  elif .failed_index != null then "rolled back, nothing changed: statement \(.failed_index + 1) failed: "
+    + (.error | if type == "object" then (.message // tojson) else tostring end)
+  else "not committed: the batch failed outside its statements (the connection, BEGIN or COMMIT): "
+    + (.error | if type == "object" then (.message // tojson) else tostring end)
+    + ". Read the data before running it again" end'
 ```
 
 `STATEMENTS` is JSON: SQL goes in double-quoted strings, so single quotes stay as they are
@@ -270,7 +315,7 @@ case "$NAME" in (/* | -* | */ | *..* | *//* | *[!A-Za-z0-9._/-]*)
   echo "stopped: NAME is letters, digits and - _ . / only, like reports/monthly-totals"; exit 1 ;; esac
 err=$(mktemp "${TMPDIR:-/tmp}/iii-database.XXXXXX") || exit 1
 trap 'rm -f "$err"' EXIT
-iii_() { iii --no-update-check trigger "$1" --json "$2" --engine "$ENGINE" --timeout-ms 30000 </dev/null 2>"$err" ||
+iii_() { iii --no-update-check trigger "$1" --json "$2" --engine "$ENGINE" --timeout-ms "${3:-30000}" </dev/null 2>"$err" ||
   { cat "$err"; return 1; }; }
 why() { r=$(printf '%s\n' "$1" | sed -n '/^Error: /,$p' | sed '1s/^Error: //'); [ -n "$r" ] || r=$1
   m=$(printf '%s\n' "$r" | jq -r '.message? // empty' 2>/dev/null)
@@ -288,7 +333,7 @@ else
 fi
 mkdir -p "$folder/$(dirname "$NAME")" || exit 1
 file="$folder/$NAME.sql"; n=2
-while [ -e "$file" ]; do file="$folder/$NAME-$n.sql"; n=$((n + 1)); done
+while [ -e "$file" ] || [ -L "$file" ]; do file="$folder/$NAME-$n.sql"; n=$((n + 1)); done
 printf '%s\n' "$(printf '%s' "$text")" > "$file" || exit 1
 echo "saved: $file"
 echo "in the iii app: Database, $CONN, Queries: ${file#"$folder"/}"
@@ -312,7 +357,10 @@ the table under Tables (an open one shows "Table changed"), the file under Queri
 | `none: no engine ... answers database::listDatabases` | No engine here runs the database worker. Tell the user (the iii app's Database tab installs it) and stop. |
 | `ask: ...` | Ask the user which engine; never guess, even when only one of them answered. |
 | `error: could not list the engines` | Tell the user the engines on this machine could not be listed, with the reason, and ask for the engine's address. |
-| `error: Timed out waiting for the engine` | The engine is not running at that address. Tell the user; do not use another engine on your own. |
+| `error: Timed out waiting for the engine` | A read or a listing got no answer: the engine is not running at that address (or is stuck). Tell the user; do not use another engine on your own. |
+| `unknown: no answer in time` | A write whose outcome is unknown: it may have committed. Read the data and tell the user what you find; never run the batch again blindly. |
+| `confirm: nothing ran` | The batch removes or overwrites something: count with `COUNT(*)`, show the user, and set `CONFIRMED` to the code only after their yes. |
+| `stopped: more than one column is named` | Give every selected column its own alias and run the read again. |
 | `error: Function database::... not found` | That engine does not run the database worker, or runs a version without that function: tell the user. |
 | `UNKNOWN_DB` | No such connection: list them again (step 2). |
 | `CONFIG_ERROR` | The connection is set up but unavailable (its secret, its server, its tunnel): show the user the reason. |
@@ -320,3 +368,4 @@ the table under Tables (an open one shows "Table changed"), the file under Queri
 | `QUERY_TIMEOUT` / `POOL_TIMEOUT` | The query took too long or the connection is busy: narrow the query, or tell the user. |
 | `MULTI_STATEMENT` | One statement per read: run them one by one. |
 | `rolled back, nothing changed` | The statement it names failed and nothing of the batch was applied. Fix it and run the whole batch again. |
+| `not committed: ...` | The failure was not in a statement (the connection, `BEGIN`, `COMMIT`): read the data before anything else, then tell the user. |

@@ -136,24 +136,43 @@ The worker folder holds the worker's own code and, for the app:
 ```bash
 # Copy the native UI SDK into the worker.
 WORKER='<the worker folder>'
+REPLACE=''    # 'yes' only after the user agreed to replace a vendor/native-ui that differs (the block says when)
+REF=a168bdecee46b49c3e9e9d5672f143fadbf2a677    # the SDK commit this skill's templates were built and tested with
 case "$WORKER" in (*'<'*) echo "stopped: fill in WORKER first"; exit 1 ;; esac
 mkdir -p -- "$WORKER" || exit 1
 ws="$WORKER/pnpm-workspace.yaml"
+vendor="$WORKER/vendor/native-ui"
 if [ -e "$ws" ] && ! grep -q 'vendor/native-ui' "$ws"; then
   echo "stopped: $ws exists; add native-ui and vendor/native-ui to its packages, and the catalog of"
-  echo "  github.com/iii-hq/workers/blob/main/pnpm-workspace.yaml to its catalog, then run this block again"; exit 1
+  echo "  github.com/iii-hq/workers/blob/$REF/pnpm-workspace.yaml to its catalog, then run this block again"; exit 1
 fi
 src=$(mktemp -d "${TMPDIR:-/tmp}/iii-native-ui.XXXXXX") || exit 1
 trap 'rm -rf "$src"' EXIT
-git clone -q --depth 1 --filter=blob:none --sparse https://github.com/iii-hq/workers "$src/workers" </dev/null &&
-  git -C "$src/workers" sparse-checkout set packages/native-ui </dev/null ||
-  { echo "stopped: could not download the SDK from github.com/iii-hq/workers"; exit 1; }
+git init -q "$src/workers" </dev/null &&
+  git -C "$src/workers" remote add origin https://github.com/iii-hq/workers </dev/null &&
+  git -C "$src/workers" sparse-checkout set packages/native-ui </dev/null &&
+  git -C "$src/workers" fetch -q --depth 1 --filter=blob:none origin "$REF" </dev/null &&
+  git -C "$src/workers" checkout -q FETCH_HEAD </dev/null ||
+  { echo "stopped: could not download the SDK ($REF) from github.com/iii-hq/workers"; exit 1; }
+[ "$(git -C "$src/workers" rev-parse HEAD)" = "$REF" ] || { echo "stopped: the download is not the SDK at $REF"; exit 1; }
 sdk="$src/workers/packages/native-ui"
-rm -rf -- "$WORKER/vendor/native-ui" && mkdir -p -- "$WORKER/vendor/native-ui" &&
-  cp -R "$sdk/package.json" "$sdk/README.md" "$sdk/catalog.json" "$sdk/src" "$sdk/scripts" "$sdk/conformance" \
-    "$sdk/tsconfig.app.json" "$sdk/tsconfig.test.json" "$src/workers/LICENSE" "$WORKER/vendor/native-ui/" || exit 1
-echo "github.com/iii-hq/workers packages/native-ui at $(git -C "$src/workers" rev-parse HEAD)" \
-  > "$WORKER/vendor/native-ui/SOURCE"
+mkdir -p "$src/sdk" && cp -R "$sdk/package.json" "$sdk/README.md" "$sdk/catalog.json" "$sdk/src" "$sdk/scripts" \
+  "$sdk/conformance" "$sdk/tsconfig.app.json" "$sdk/tsconfig.test.json" "$src/workers/LICENSE" "$src/sdk/" || exit 1
+echo "github.com/iii-hq/workers packages/native-ui at $REF" > "$src/sdk/SOURCE"
+if [ ! -e "$vendor" ] && [ ! -L "$vendor" ]; then
+  mkdir -p -- "$WORKER/vendor" && cp -R "$src/sdk" "$vendor" || exit 1
+  echo "sdk: $vendor (the SDK at $REF)"
+elif diff -r -q -- "$vendor" "$src/sdk" >/dev/null 2>&1; then
+  echo "sdk: $vendor is already the SDK at $REF"
+elif [ "$REPLACE" = yes ]; then
+  rm -rf -- "$vendor" && cp -R "$src/sdk" "$vendor" || exit 1
+  echo "sdk: $vendor replaced by the SDK at $REF"
+else
+  echo "stopped: $vendor differs from the SDK at $REF (its SOURCE: $(head -1 "$vendor/SOURCE" 2>/dev/null || echo none))."
+  echo "  Replacing it loses those differences, local edits included: ask the user; set REPLACE='yes' only if they agree."
+  diff -r -q -- "$vendor" "$src/sdk" 2>&1 | head -10 | sed "s|$src/sdk|<the SDK>|; s|^|  |"
+  exit 1
+fi
 if [ ! -e "$ws" ]; then
   { printf '%s\n' '# The worker, its native app and the SDK copied from github.com/iii-hq/workers.' 'packages:' \
       '  - native-ui' '  - vendor/native-ui' ''
@@ -162,12 +181,13 @@ if [ ! -e "$ws" ]; then
       'onlyBuiltDependencies:' '  - esbuild'
   } > "$ws" || exit 1
 fi
-echo "sdk: $WORKER/vendor/native-ui ($(cat "$WORKER/vendor/native-ui/SOURCE"))"
 echo "workspace: $ws"
 ```
 
-Commit `vendor/native-ui` with the worker (its `SOURCE` says which commit it came from; run the block again to
-update it, and keep its `LICENSE`). Ignore `node_modules/` and `native-ui/dist/` in git.
+The block fetches one fixed commit of the SDK (`REF`, the one this skill's templates were built and tested with) and
+checks that it got it. Commit `vendor/native-ui` with the worker (its `SOURCE` names the commit; keep its
+`LICENSE`), and ignore `node_modules/` and `native-ui/dist/` in git. Run again, the block leaves an identical folder
+alone and never replaces one that differs (an older SDK, or edits) unless the user agreed (`REPLACE='yes'`).
 
 ## 3. Write the app
 
@@ -289,8 +309,8 @@ function Notes() {
         weight={1}
         dividers
         source={notes}
-        templates={[(row) => <ListRow title={row.text} subtitle={row.when} icon="sticky-note" />]}
-        empty={<EmptyState icon="sticky-note" title="No notes yet" description="Type one below and tap Add." />}
+        templates={[(row) => <ListRow title={row.text} subtitle={row.when} icon="notebook-pen" />]}
+        empty={<EmptyState icon="notebook-pen" title="No notes yet" description="Type one below and tap Add." />}
       />
     </Page>
   )
@@ -365,6 +385,8 @@ What the sandbox and the iii app hold every app to (the README's Pitfalls has mo
 - Never build a regex from user text in the script (a slow one stops the app for good): filter with a substring,
   or let the worker do it.
 - The script decides **what** appears and the iii app decides **how** (phone, tablet, Mac): no layout per device.
+- Icons (the app's own in step 4, and every `icon=` in the app) are names from the `ICONS` list of the check block
+  in step 5: both iii apps draw those. Any other name shows a placeholder (a puzzle piece or a square).
 
 ## 4. Serve it from the worker
 
@@ -459,8 +481,8 @@ iii.registerFunction(
 
 serveNativeUi(iii, {
   ns: NS,
-  // title: 1 to 40 characters; icon: a Lucide icon name in kebab-case; blurb: 1 to 120 characters.
-  app: { title: 'Notes', icon: 'sticky-note', blurb: 'Short notes kept by the demo-notes worker.' },
+  // title: 1 to 40 characters; icon: one of the ICONS of the check block (step 5); blurb: 1 to 120 characters.
+  app: { title: 'Notes', icon: 'notebook-pen', blurb: 'Short notes kept by the demo-notes worker.' },
   catalog: 1, // the same number as defineApp({ catalog }) in native-ui/src/app.tsx (1 when it says none)
 })
 ```
@@ -475,7 +497,7 @@ metadata `{"internal": true, "native_ui": {"v": 1, "app": {"title", "icon", "blu
 other path with `UNKNOWN_NATIVE_UI_ASSET: <path>`. Register it again (same id, new hash) whenever the bundle
 changes. The app itself is still built with Node (step 5).
 
-## 5. Build, test, run, check
+## 5. Build, test, start, check
 
 ```bash
 # Build and test the app.
@@ -490,9 +512,44 @@ echo "built: $WORKER/native-ui/dist/native.js"
 `build` type-checks the app, bundles it (it fails above 256 KiB) and runs it once in the SDK's test host, so a
 bundle that would not start in the iii app is never written. Fix every error before going on.
 
-Then start the worker against the engine from step 1, **as a background command** (it runs until stopped), from
-the worker folder: `node worker.mjs '<the engine address>'` (a worker that was already running is restarted, so
-that it serves the app). It prints what it serves. Then check what the iii app will find:
+**Starting, stopping or restarting a worker is the user's decision**, every time. First see what already runs under
+the namespace on that engine:
+
+```bash
+# See what runs under the namespace.
+ENGINE='<the engine address>'
+NS='<the worker namespace: the part before :: in its functions>'
+case "$ENGINE$NS" in (*'<'*) echo "stopped: fill in ENGINE and NS first"; exit 1 ;; esac
+err=$(mktemp "${TMPDIR:-/tmp}/iii-native-ui.XXXXXX") || exit 1
+trap 'rm -f "$err"' EXIT
+iii_() { iii --no-update-check trigger "$1" --json "$2" --engine "$ENGINE" --timeout-ms 15000 </dev/null 2>"$err" ||
+  { cat "$err"; return 1; }; }
+why() { r=$(printf '%s\n' "$1" | sed -n '/^Error: /,$p' | sed '1s/^Error: //'); [ -n "$r" ] || r=$1
+  m=$(printf '%s\n' "$r" | jq -r '.message? // empty' 2>/dev/null)
+  printf '%s' "${m:-$r}" | head -c 600; }
+out=$(iii_ engine::functions::list '{"include_internal": true}') || { echo "error: $(why "$out")"; exit 1; }
+printf '%s\n' "$out" | jq -r --arg ns "$NS" '[.functions[]? | select(.function_id | startswith($ns + "::"))] as $f
+  | if ($f | length) == 0 then "free: nothing on this engine registers \($ns)::..." else
+      "taken: \($f | length) function(s) under \($ns)::, registered by "
+        + ([$f[] | .worker_name // "an unnamed worker"] | unique | join(", ")), ($f[:20][] | "  \(.function_id)"),
+      (if ($f | length) > 20 then "  ..." else empty end) end'
+```
+
+Then ask the user, saying exactly what would happen. For example: "Start the worker now? I would run
+`node worker.mjs 'ws://127.0.0.1:49134'` in `<the worker folder>` in the background; it registers `demo-notes::list`,
+`demo-notes::add`, `demo-notes::on-change` and `demo-notes::native-ui` on that engine and runs until stopped."
+
+- **`free:`**: on a yes, start it as a **background command** from the worker folder,
+  `node worker.mjs '<the engine address>'`. It is now a worker you started: say so, and stop it only when the user
+  asks or agrees (when they are done, ask).
+- **`taken:`**: something already answers under that namespace: most often the user's running copy of this worker,
+  sometimes another worker using the same name. Say which (`registered by …`) in the question. A second copy would
+  answer the same functions (calls split between the two) and its `<ns>::native-ui` would replace the app. The
+  usual way is that the user restarts their own worker, the way they run it, so that it serves the app. **Never stop,
+  restart or replace a worker you did not start**, and never start a second copy without a clear yes to exactly
+  that.
+
+When the worker runs (yours or the user's), check what the iii app will find:
 
 ```bash
 # Check the app as the iii app sees it.
@@ -507,35 +564,65 @@ why() { r=$(printf '%s\n' "$1" | sed -n '/^Error: /,$p' | sed '1s/^Error: //'); 
   m=$(printf '%s\n' "$r" | jq -r '.message? // empty' 2>/dev/null)
   printf '%s' "${m:-$r}" | head -c 600; }
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
-out=$(iii_ engine::functions::list '{"include_internal": true}') || { echo "error: $(why "$out")"; exit 1; }
-d=$(printf '%s\n' "$out" | jq -c --arg id "$NS::native-ui" '[.functions[]? | select(.function_id == $id)] | .[0] // empty')
-[ -n "$d" ] || { echo "none: no $NS::native-ui on this engine; is the worker running, connected to $ENGINE?"; exit 1; }
+IFS= read -r -d '' ICONS <<'END_OF_ICONS' || true
+activity anchor app-window archive arrow-big-up arrow-down arrow-down-wide-narrow arrow-left arrow-right arrow-up
+arrow-up-down arrow-up-narrow-wide arrow-up-right at-sign atom badge-check ban bell bell-ring binary bird bot box
+boxes braces brain bug building cable calendar camera case-sensitive cat chart-pie check chevron-down chevron-left
+chevron-right chevron-up chevrons-up-down circle circle-alert circle-check circle-dashed circle-dot circle-minus
+circle-play circle-plus circle-x clipboard-paste clock clock-arrow-up cloud cloud-upload code coffee columns-2
+columns-3 command container contrast copy corner-down-left corner-down-right corner-left-up cpu crown database
+database-zap dog dot download ellipsis ellipsis-vertical external-link eye eye-off feather file file-code file-diff
+file-key file-plus file-text files film fish flag flame flask-conical folder folder-open folder-plus folder-tree
+fullscreen funnel gallery-horizontal-end gamepad-2 gem ghost git-branch git-commit-horizontal git-compare git-fork
+git-graph git-merge git-pull-request globe grip-horizontal grip-vertical hand hard-drive hash heart hexagon history
+house image image-plus inbox infinity info kanban key key-round keyboard keyboard-off laptop layers layout-dashboard
+layout-grid leaf link link-2 list list-filter list-plus list-restart list-tree loader-circle lock lock-keyhole
+log-out mail maximize-2 message-circle message-square message-square-more messages-square minimize-2 minus monitor
+moon more-horizontal mountain mouse-pointer-click move music network notebook-pen option orbit palette panel-bottom
+panel-left panel-left-close panel-left-open panel-right panel-right-close panels-top-left paperclip pencil pin
+pin-off play plug plus power puzzle radar redo refresh-cw regex reply rocket rotate-ccw route rows-2 rows-3
+satellite save scaling scan scissors scroll-text search send server settings share share-2 shield shield-check
+signal-high sliders-horizontal sparkles sprout square square-plus square-split-horizontal square-terminal star sun
+table table-2 table-properties tag target tent terminal text-cursor-input text-wrap ticket timer toggle-left trash
+trash-2 trees triangle triangle-alert type undo undo-2 unlink unplug upload user users wand-sparkles
+waves-horizontal waypoints whole-word wifi wifi-off x zap zoom-in zoom-out
+END_OF_ICONS
 IFS= read -r -d '' RULES <<'END_OF_RULES' || true
 def text($n): type == "string" and (gsub("\\s"; "") | length) > 0 and length <= $n;
-(.metadata.native_ui // null) as $u | ($u.bundle // {}) as $b
+def whole: type == "number" and (tojson | test("^[0-9]+$"));
+[$icons | splits("\\s+") | select(length > 0)] as $known
+| (.metadata.native_ui // null) as $u | ($u.bundle // {}) as $b
 | if ($ns | test("^[a-z0-9][a-z0-9_-]{0,63}$") | not) then "problem: the namespace \($ns) must be a-z 0-9 _ -, up to 64"
   else empty end,
-  if $u == null or ($u | type) != "object" then "problem: metadata.native_ui is missing" else
-    (if ($u.v // 1) == 1 then empty else "problem: v is \($u.v | tojson); it must be 1" end),
+  if ($u | type) != "object" then "problem: metadata.native_ui is missing" else
+    (if ($u | has("v") | not) or ($u.v | whole and . == 1) then empty
+     else "problem: v is \($u.v | tojson); it must be the number 1" end),
     (if ($u.app.title | text(40)) then empty else "problem: app.title must be 1 to 40 characters" end),
     (if ($u.app.blurb | text(120)) then empty else "problem: app.blurb must be 1 to 120 characters" end),
     (if ($b.path | type == "string" and test("^[a-z0-9._/-]{1,512}$") and endswith(".js")
-        and startswith($ns + "/") and (split("/") | all(. != "" and . != "." and . != "..")))
-     then empty else "problem: bundle.path must be \($ns)/<name>.js, in a-z 0-9 . _ / -" end),
+        and (split("/")[0] == $ns) and (any(split("/")[]; . == "..") | not))
+     then empty else "problem: bundle.path must be \($ns)/<name>.js, in a-z 0-9 . _ / -, without .." end),
     (if ($b.hash | type == "string" and test("^[0-9a-f]{64}$")) then empty
      else "problem: bundle.hash must be a sha256 in lowercase hex" end),
-    (if ($b.size | type == "number" and . > 0 and . <= 1048576) then empty
-     else "problem: bundle.size must be 1 to 1048576 bytes" end),
-    (if ($u.catalog // 1 | type == "number" and . >= 1 and . == floor) then empty
+    (if ($b.size | whole and . <= 1048576) then empty
+     else "problem: bundle.size must be a whole number of bytes, 0 to 1048576" end),
+    (if ($u | has("catalog") | not) or ($u.catalog | whole and . >= 1) then empty
      else "problem: catalog must be a whole number, 1 or more" end),
-    (if ($u.app.icon | type == "string" and test("^[a-z0-9]+(-[a-z0-9]+)*$") and length <= 64) then empty
-     else "note: app.icon is not a kebab-case Lucide name; the app draws a puzzle piece" end),
+    (if ($u.app.icon | type == "string" and test("^[a-z0-9]+(-[a-z0-9]+)*$") | not)
+     then "note: app.icon is not a Lucide name; the iii app draws a puzzle piece"
+     elif ($u.app.icon | IN($known[]) | not)
+     then "note: app.icon \($u.app.icon) is not one of the ICONS both iii apps draw; it shows as a puzzle piece"
+     else empty end),
     (if .metadata.internal == true then empty else "note: metadata.internal is not true; make the function internal" end),
     (if (.namespace // "default") == "default" then empty
      else "note: registered in the namespace \(.namespace); the iii app shows only the default one's" end)
   end
 END_OF_RULES
-found=$(printf '%s\n' "$d" | jq -r --arg ns "$NS" "$RULES") || { echo "error: could not read the descriptor"; exit 1; }
+out=$(iii_ engine::functions::list '{"include_internal": true}') || { echo "error: $(why "$out")"; exit 1; }
+d=$(printf '%s\n' "$out" | jq -c --arg id "$NS::native-ui" '[.functions[]? | select(.function_id == $id)] | .[0] // empty')
+[ -n "$d" ] || { echo "none: no $NS::native-ui on this engine; is the worker running, connected to $ENGINE?"; exit 1; }
+found=$(printf '%s\n' "$d" | jq -r --arg ns "$NS" --arg icons "$ICONS" "$RULES") ||
+  { echo "error: could not read the descriptor"; exit 1; }
 [ -z "$found" ] || printf '%s\n' "$found"
 case "$found" in (*problem:*) echo "stopped: the iii app would not show this app; fix the problems above"; exit 1 ;; esac
 printf '%s\n' "$d" | jq -r '.metadata.native_ui | "app: \(.app.title) (icon \(.app.icon), catalog \(.catalog // 1)"
@@ -551,6 +638,9 @@ bytes=$(printf '%s\n' "$b" | jq -j '.content // ""' | wc -c | tr -d ' ')
   { echo "stopped: the bundle served ($bytes bytes, sha256 $got) is not the one described ($wanted bytes, sha256 $want)"; exit 1; }
 printf '%s\n' "$b" | jq -j '.content // ""' | grep -q __vm_receive ||
   { echo "stopped: $asset is not a native UI bundle; build it with @iii-dev/native-ui/build"; exit 1; }
+printf '%s\n' "$b" | jq -r --arg icons "$ICONS" '[$icons | splits("\\s+") | select(length > 0)] as $known
+  | [.content // "" | scan("icon\\s*:\\s*\"([a-z0-9-]+)\"") | .[0] | select(IN($known[]) | not)] | unique
+  | if length > 0 then "note: the app uses icons the iii apps lack (drawn as a square): \(join(", "))" else empty end'
 echo "bundle: $asset, $bytes bytes, sha256 matches"
 echo "ok: the iii app lists this app in the Home of $ENGINE while the worker runs"
 ```
@@ -558,22 +648,24 @@ echo "ok: the iii app lists this app in the Home of $ENGINE while the worker run
 ## 6. Change it while the app is open
 
 For a quick loop with the user watching on their phone, run both of these as background commands from the worker
-folder, instead of the plain `node worker.mjs`:
+folder, instead of the plain `node worker.mjs`. Ask first, as in step 5: this means stopping the worker you started
+there (a worker the user runs is theirs to restart this way, or not):
 
 - `pnpm --dir native-ui watch` rebuilds `dist/native.js` on every change to the app;
 - `NATIVE_UI_WATCH=1 node worker.mjs '<the engine address>'` serves each new build, with `dev: true`.
 
 While a page of the app is open, the iii app asks for the descriptor every 1.5 s and reloads the app when its hash
 changes (the pages' state starts over). `watch` skips the type check: run the build block again before you call the
-work done, and restart the worker without `NATIVE_UI_WATCH` when the user is done iterating.
+work done, and when the user is done iterating, ask before you stop the two (and before starting the worker again
+without `NATIVE_UI_WATCH`).
 
 ## 7. Tell the user
 
 Say what the app shows and does, and where to find it: in the iii app, the environment of this engine, **Home**
 (and its Apps view), by its title and icon with the `<ns>` badge; a long press adds it to the toolbar. It is there
-while the worker runs: when it stops, the app stays listed as "Start" or "Install". How the worker keeps running
-(the engine's compose file, a service, a terminal) is the user's choice: ask, and never change the engine's
-configuration on your own.
+while the worker runs: when it stops, the app stays listed as "Start" or "Install". If you started the worker, say so
+and that it stops with this session or when asked. How it keeps running (the engine's compose file, a service, a
+terminal) is the user's choice: ask, and never change the engine's configuration on your own.
 
 ## When something fails
 
@@ -585,8 +677,12 @@ configuration on your own.
 | `error: could not list the engines` | Tell the user, with the reason, and ask for the engine's address. |
 | `stopped: ... pnpm-workspace.yaml exists` | The worker already is a pnpm workspace: add the two packages and the catalog to it as the message says. |
 | `stopped: could not download the SDK` | No network, or no `git`: tell the user. |
+| `stopped: the download is not the SDK at ...` | The commit fetched is not the pinned one: tell the user; do not copy anything by other means. |
+| `stopped: ... vendor/native-ui differs from the SDK` | Show the user the differences it lists and ask; set `REPLACE='yes'` only on their yes. |
+| `taken: ...` | Something already registers that namespace: tell the user who, and let them decide (step 5). Never stop or replace it yourself. |
 | `stopped: the app does not build` | Read the first error above it (a type error, a size over 256 KiB, a smoke run that failed) and fix the app. |
 | `none: no <ns>::native-ui on this engine` | The worker is not running, runs against another engine, or failed at start (read its output: `no app to serve` means build first). |
 | `problem: ...` | The iii app would reject the descriptor: fix what it names in `serveNativeUi`'s `app`, `ns` or `catalog`. |
+| `note: ... icon` | Pick a name from `ICONS` in the check block; the app still opens. |
 | `stopped: the bundle served ... is not the one described` | The bundle changed while checking (run the check again) or the function serves another file. |
 | `error: Timed out waiting for the engine` | The engine is not running at that address. Tell the user; do not use another engine on your own. |

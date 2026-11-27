@@ -36,6 +36,7 @@ NUI_FIND = "Find the engine that runs the workers."
 NUI_COPY = "Copy the native UI SDK into the worker."
 NUI_BUILD = "Build and test the app."
 NUI_CHECK = "Check the app as the iii app sees it."
+NUI_SPACE = "See what runs under the namespace."
 
 
 def frontmatter(text):
@@ -110,6 +111,29 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(first.group(1), self.field("version"))
 
 
+# zsh's special parameters (zshparam(1): set by the shell, used by the shell, and zsh/parameter's), plus bash's.
+# Assigning one as a plain variable breaks the block: `path=x` empties zsh's command path, `status=1` fails.
+ZSH_SPECIAL = """
+ARGC argv ARGV0 BAUD cdpath CDPATH COLUMNS CORRECT_IGNORE CORRECT_IGNORE_FILE CPUTYPE dirstack DIRSTACKSIZE EGID
+ENV EPOCHREALTIME EPOCHSECONDS epochtime ERRNO errnos EUID FCEDIT fignore FIGNORE fpath FPATH FUNCNEST funcfiletrace
+funcsourcetrace funcstack functrace GID histchars HISTCHARS HISTCMD HISTFILE HISTORY_IGNORE HISTSIZE HOME HOST
+KEYBOARD_HACK KEYTIMEOUT LANG LINENO LINES LISTMAX LOGCHECK LOGNAME MACHTYPE MAIL MAILCHECK mailpath MAILPATH
+manpath MANPATH match MATCH mbegin MBEGIN mend MEND module_path MODULE_PATH NULLCMD OLDPWD OPTARG OPTIND OSTYPE
+path PATH pipestatus POSTEDIT PPID prompt PROMPT PROMPT2 PROMPT3 PROMPT4 PS1 PS2 PS3 PS4 psvar PSVAR PWD RANDOM
+READNULLCMD REPLY reply REPORTMEMORY REPORTTIME RPROMPT RPROMPT2 RPS1 RPS2 SAVEHIST SECONDS SHLVL signals SPROMPT
+status STTY TERM TERMINFO TERMINFO_DIRS TIMEFMT TMOUT TMPPREFIX TMPSUFFIX TRY_BLOCK_ERROR TRY_BLOCK_INTERRUPT TTY
+TTYIDLE UID USERNAME VENDOR watch WATCH WATCHFMT WORDCHARS ZBEEP ZDOTDIR ZLE_LINE_ABORTED ZLE_REMOVE_SUFFIX_CHARS
+ZLE_RPROMPT_INDENT ZLE_SPACE_SUFFIX_CHARS ZSH_ARGZERO ZSH_EVAL_CONTEXT ZSH_EXECUTION_STRING ZSH_NAME
+ZSH_PATCHLEVEL zsh_scheduled_events ZSH_SCRIPT ZSH_SUBSHELL ZSH_VERSION
+aliases builtins commands dis_aliases dis_builtins dis_functions dis_galiases dis_patchars dis_reswords
+dis_saliases functions functions_source galiases history historywords jobdirs jobstates jobtexts keymaps modules
+nameddirs options parameters patchars reswords saliases userdirs usergroups widgets termcap terminfo sysparams
+BASH BASHOPTS BASHPID BASH_ARGC BASH_ARGV BASH_COMMAND BASH_ENV BASH_LINENO BASH_REMATCH BASH_SOURCE BASH_SUBSHELL
+BASH_VERSINFO BASH_VERSION COMP_WORDS DIRSTACK FUNCNAME GLOBIGNORE GROUPS HISTCONTROL HOSTNAME HOSTTYPE PIPESTATUS
+PROMPT_COMMAND SHELLOPTS
+""".split()
+
+
 class SkillFileTests(unittest.TestCase):
     def test_the_skills_are_claude_code_skill_folders(self):
         # What iii-directory checks before it installs a folder as a Claude Code skill (SHARED-SKILLS §1).
@@ -154,12 +178,14 @@ class SkillFileTests(unittest.TestCase):
 
     def test_no_block_assigns_a_zsh_special_parameter(self):
         # In zsh `path` is tied to PATH (and `status`, `argv`… are special): `path=x` empties the command path.
-        special = r"\b(path|cdpath|fpath|manpath|module_path|status|pipestatus|argv|options|commands|functions|" \
-                  r"aliases|parameters|history|signals|psvar|watch|mailpath|prompt|PROMPT|HOST|USERNAME)="
+        special = r"(?<![\w$-])(" + "|".join(ZSH_SPECIAL) + r")(?:\[[^]]*\])?\+?="
         for skill in SKILL_NAMES:
             for title, body in blocks(skill).items():
                 with self.subTest(skill=skill, block=title):
                     self.assertEqual(re.findall(special, body), [])
+                    # IFS only ever as one command's prefix (`IFS= read ...`), never set for the rest of the block.
+                    self.assertEqual([m for m in re.findall(r"(?<![\w$-])IFS=(?:\$'[^']*'|'[^']*')?(\s+\S+)", body)
+                                      if m.strip() != "read"], [])
 
     def test_every_block_parses_in_bash_and_zsh(self):
         for skill in SKILL_NAMES:
@@ -760,6 +786,77 @@ class DatabaseTests(FakeEngineCase):
                              (1, 'stopped: STATEMENTS is a JSON list of SQL strings (or {"sql": ..., "params": [...]} '
                                  "objects)\n"))
 
+    def test_two_columns_with_one_name_stop_the_read(self):
+        # The worker keys each row by column name: the second `id` overwrites the first.
+        self.answers["database::query"] = {"columns": [{"name": "id", "type": "INTEGER"}, {"name": "id", "type": "INTEGER"},
+                                                       {"name": "?column?", "type": "INT4"},
+                                                       {"name": "?column?", "type": "INT4"}],
+                                           "rows": [{"id": 2, "?column?": 2}], "row_count": 1, "truncated": False,
+                                           "elapsed_ms": 1}
+        self.db(self.connections)
+        for shell in SHELLS:
+            self.assertEqual(self.db_run(shell, DB_READ, CONN="app", SQL="SELECT a.id, b.id, 1, 2 FROM a JOIN b"), (1, (
+                "stopped: more than one column is named ?column?, id, and the rows keep only one value per name;\n"
+                "  give every column its own name (SELECT a.id AS a_id, b.id AS b_id ...) and run it again\n")))
+
+    def test_a_failure_outside_the_statements_is_not_blamed_on_one(self):
+        # Pool, BEGIN or COMMIT failures come back without failed_index.
+        self.answers["database::executeBatch"] = {"committed": False, "error": {"code": "POOL_TIMEOUT",
+                                                                                "message": "pool timed out"}}
+        self.db(self.connections)
+        for shell in SHELLS:
+            self.assertEqual(self.db_run(shell, DB_WRITE, CONN="app", STATEMENTS='["INSERT INTO t VALUES (1)"]'),
+                             (0, "not committed: the batch failed outside its statements (the connection, BEGIN or "
+                                 "COMMIT): pool timed out. Read the data before running it again\n"))
+        self.answers["database::executeBatch"] = {"committed": False, "failed_index": 0,
+                                                  "error": {"code": "DRIVER_ERROR", "message": "no such table: t"}}
+        self.db(self.connections)
+        self.assertEqual(self.db_run(SHELLS[0], DB_WRITE, CONN="app", STATEMENTS='["INSERT INTO t VALUES (1)"]'),
+                         (0, "rolled back, nothing changed: statement 1 failed: no such table: t\n"))
+
+    def test_a_write_that_timed_out_has_an_unknown_outcome(self):
+        self.db(self.connections, timeouts=["database::executeBatch"])
+        for shell in SHELLS:
+            self.assertEqual(self.db_run(shell, DB_WRITE, CONN="app", STATEMENTS='["INSERT INTO t VALUES (1)"]'), (1, (
+                "unknown: no answer in time, so the batch may or may not have committed. Read the data first;\n"
+                "  never run the batch again blindly\n")))
+        write = [c for c in self.calls() if c[1:2] == ["database::executeBatch"]][-1]
+        self.assertEqual(write[write.index("--timeout-ms") + 1], "120000")
+
+    def test_destructive_statements_need_the_code_of_a_yes(self):
+        self.answers["database::executeBatch"] = {"committed": True, "results": [{"affected_rows": 3, "rows": []}]}
+        self.db(self.connections)
+        gated = ["DELETE FROM notes WHERE id > 3", "UPDATE notes SET body = 'where'", "DROP TABLE notes",
+                 "TRUNCATE notes", "ALTER TABLE notes DROP COLUMN body", "INSERT OR REPLACE INTO notes VALUES (1, 'x')",
+                 "REPLACE INTO notes VALUES (1, 'x')", "INSERT INTO notes VALUES (1) ON CONFLICT (id) DO UPDATE SET b = 1",
+                 "INSERT INTO notes VALUES (1) ON DUPLICATE KEY UPDATE b = 1", "MERGE INTO notes USING x ON (1 = 1)",
+                 "GRANT SELECT ON notes TO demo", "UPDATE notes SET b = (SELECT max(b) FROM x WHERE y = 1)",
+                 "UPDATE a SET b = 1 WHERE id = 1; UPDATE c SET d = 2", "CREATE OR REPLACE VIEW v AS SELECT 1"]
+        free = ["INSERT INTO notes (body) VALUES ('please -- drop it; delete')", "UPDATE notes SET b = 'x' WHERE id = 1",
+                "-- DROP\nINSERT INTO notes VALUES (2)", "INSERT INTO notes VALUES (1) ON CONFLICT DO NOTHING",
+                "CREATE TABLE t (id INTEGER PRIMARY KEY)", 'UPDATE "x" SET "where" = 1 WHERE id = 2']
+        for shell in SHELLS:
+            for sql in free:
+                self.assertEqual(self.db_run(shell, DB_WRITE, CONN="app", STATEMENTS=json.dumps([sql])),
+                                 (0, "committed: 1 statement(s)\n  1: 3 row(s)\n"), sql)
+            for sql in gated:
+                statements = json.dumps(["INSERT INTO notes VALUES (9)", sql])
+                code, out = self.db_run(shell, DB_WRITE, CONN="app", STATEMENTS=statements)
+                lines = out.splitlines()
+                self.assertEqual((code, lines[0], lines[1]), (1, "confirm: nothing ran. These statements remove or "
+                                                                 "overwrite data or structure:",
+                                                              "  2: " + " ".join(sql.split())), sql)
+                code_line = re.search(r"set CONFIRMED='(\d+)'", out)
+                self.assertIsNotNone(code_line, out)
+                # A wrong code, or the code of another batch, still runs nothing.
+                self.assertEqual(self.db_run(shell, DB_WRITE, CONN="app", STATEMENTS=statements, CONFIRMED="1")[0], 1)
+                self.assertEqual(self.db_run(shell, DB_WRITE, CONN="app", STATEMENTS=json.dumps([sql]),
+                                             CONFIRMED=code_line.group(1))[0], 1)
+                self.assertEqual(self.db_run(shell, DB_WRITE, CONN="app", STATEMENTS=statements,
+                                             CONFIRMED=code_line.group(1))[0], 0, sql)
+        runs = [c for c in self.calls() if c[1:2] == ["database::executeBatch"]]
+        self.assertEqual(len(runs), len(SHELLS) * (len(free) + len(gated)))
+
     def test_a_saved_query_is_a_new_formatted_file_in_the_folder(self):
         for shell in SHELLS:
             with self.subTest(shell=shell):
@@ -790,6 +887,15 @@ class DatabaseTests(FakeEngineCase):
                                  "machine\n"))
         self.assertEqual(list(self.queries.iterdir()), [])
 
+    def test_a_dangling_link_counts_as_a_taken_name(self):
+        outside = self.tmp / "outside.sql"
+        (self.queries / "q.sql").symlink_to(outside)
+        for shell in SHELLS:
+            code, out = self.db_run(shell, DB_SAVE, CONN="app", NAME="q", SQL="select 1")
+            self.assertEqual(code, 0, out)
+            self.assertTrue(out.startswith(f"saved: {self.queries}/q-"), out)
+        self.assertFalse(outside.exists())
+
     def test_an_older_worker_without_format_saves_the_sql_as_written(self):
         self.db(self.connections, missing=["database::formatSql"])
         for shell in SHELLS:
@@ -815,11 +921,17 @@ BUNDLE = "(()=>{globalThis.__vm_receive=(m)=>m})(); // caf\u00e9\n"   # not ASCI
 def descriptor(ns, content=BUNDLE, **native_ui):
     """A `<ns>::native-ui` row of engine::functions::list, as a worker serving `content` registers it."""
     data = content.encode()
-    ui = {"v": 1, "app": {"title": "Notes", "icon": "sticky-note", "blurb": "Short notes."},
+    ui = {"v": 1, "app": {"title": "Notes", "icon": "notebook-pen", "blurb": "Short notes."},
           "bundle": {"path": f"{ns}/native.js", "hash": hashlib.sha256(data).hexdigest(), "size": len(data)},
           "catalog": 1, "dev": False, **native_ui}
     return {"function_id": f"{ns}::native-ui", "worker_name": ns, "namespace": "default",
             "description": "Serves the app", "metadata": {"internal": True, "native_ui": ui}}
+
+
+def jq_keeps_number_text():
+    """jq 1.7+ prints a number as it was written (1.0 stays 1.0); jq 1.6 prints 1."""
+    out = subprocess.run(["jq", "-c", "."], input="1.0", capture_output=True, text=True).stdout.strip()
+    return out == "1.0"
 
 
 class NativeUiTests(FakeEngineCase):
@@ -845,12 +957,23 @@ class NativeUiTests(FakeEngineCase):
                 "  ws://127.0.0.1:49200  compose: -  (answers engine::functions::list)\n"
                 "  ws://127.0.0.1:49201  compose: -  (answers engine::functions::list)\n")))
 
+    def test_the_namespace_check_says_who_already_answers(self):
+        self.scenario({"49200": {"functions": [{"function_id": "other::x", "worker_name": "other"}]}})
+        for shell in SHELLS:
+            self.assertEqual(self.run_block(shell, NUI_SPACE, ENGINE=self.ENGINE, NS="demo-notes"),
+                             (0, "free: nothing on this engine registers demo-notes::...\n"))
+        self.engine_with(descriptor("demo-notes"), {"function_id": "demo-notes-2::x", "worker_name": "demo-notes-2"})
+        for shell in SHELLS:
+            self.assertEqual(self.run_block(shell, NUI_SPACE, ENGINE=self.ENGINE, NS="demo-notes"), (0, (
+                "taken: 2 function(s) under demo-notes::, registered by demo-notes\n"
+                "  demo-notes::list\n  demo-notes::native-ui\n")))
+
     def test_a_valid_app_is_described_and_its_bundle_matches(self):
         self.engine_with(descriptor("demo-notes"))
         size = len(BUNDLE.encode())
         for shell in SHELLS:
             self.assertEqual(self.check(shell), (0, (
-                "app: Notes (icon sticky-note, catalog 1): Short notes.\n"
+                "app: Notes (icon notebook-pen, catalog 1): Short notes.\n"
                 f"bundle: demo-notes/native.js, {size} bytes, sha256 matches\n"
                 "ok: the iii app lists this app in the Home of ws://127.0.0.1:49200 while the worker runs\n")))
         fetch = [c for c in self.calls() if c[:2] == ["trigger", "demo-notes::native-ui"]][-1]
@@ -871,37 +994,86 @@ class NativeUiTests(FakeEngineCase):
         self.engine_with(bad)
         for shell in SHELLS:
             self.assertEqual(self.check(shell), (1, (
-                "problem: v is 2; it must be 1\n"
+                "problem: v is 2; it must be the number 1\n"
                 "problem: app.title must be 1 to 40 characters\n"
                 "problem: app.blurb must be 1 to 120 characters\n"
-                "problem: bundle.path must be demo-notes/<name>.js, in a-z 0-9 . _ / -\n"
+                "problem: bundle.path must be demo-notes/<name>.js, in a-z 0-9 . _ / -, without ..\n"
                 "problem: bundle.hash must be a sha256 in lowercase hex\n"
-                "problem: bundle.size must be 1 to 1048576 bytes\n"
+                "problem: bundle.size must be a whole number of bytes, 0 to 1048576\n"
                 "problem: catalog must be a whole number, 1 or more\n"
-                "note: app.icon is not a kebab-case Lucide name; the app draws a puzzle piece\n"
+                "note: app.icon is not a Lucide name; the iii app draws a puzzle piece\n"
                 "note: metadata.internal is not true; make the function internal\n"
                 "stopped: the iii app would not show this app; fix the problems above\n")))
         self.assertEqual([c for c in self.calls() if c[1:2] == ["demo-notes::native-ui"]], [])
-        for path in ("demo-notes/../x.js", "demo-notes//x.js", "demo-notes/x.ts", "/demo-notes/x.js"):
-            bad = descriptor("demo-notes")
-            bad["metadata"]["native_ui"]["bundle"]["path"] = path
-            self.engine_with(bad)
+        # The host's path rule: [a-z0-9._/-], .js, the namespace as the first segment, no `..` segment.
+        for path, ok in (("demo-notes/../x.js", False), ("demo-notes/x.ts", False), ("/demo-notes/x.js", False),
+                         ("demo-notes.js", False), ("demo-notes/a/b.js", True), ("demo-notes//x.js", True)):
+            row = descriptor("demo-notes")
+            row["metadata"]["native_ui"]["bundle"]["path"] = path
+            self.engine_with(row)
             code, out = self.check(SHELLS[0])
-            self.assertEqual(code, 1, (path, out))
-            self.assertIn("problem: bundle.path must be", out)
+            self.assertEqual("problem: bundle.path must be" in out, not ok, (path, out))
 
-    def test_notes_do_not_stop_a_valid_app(self):
-        row = descriptor("demo-notes", dev=True)
-        row["metadata"]["native_ui"]["app"]["icon"] = "NotAnIcon"
-        row["namespace"] = "team"
+    def test_v_catalog_and_size_are_whole_numbers_as_the_host_reads_them(self):
+        cases = [({"v": "1"}, "problem: v is \"1\"; it must be the number 1"),
+                 ({"v": None}, "problem: v is null; it must be the number 1"),
+                 ({"catalog": "2"}, "problem: catalog must be a whole number, 1 or more"),
+                 ({"catalog": None}, "problem: catalog must be a whole number, 1 or more"),
+                 ({"catalog": -1}, "problem: catalog must be a whole number, 1 or more")]
+        if jq_keeps_number_text():   # jq 1.6 cannot tell 1.0 from 1, so there the check is as lenient as jq
+            cases += [({"v": 1.0}, "problem: v is 1.0; it must be the number 1"),
+                      ({"catalog": 2.0}, "problem: catalog must be a whole number, 1 or more")]
+        for change, problem in cases:
+            row = descriptor("demo-notes", **change)
+            self.engine_with(row)
+            for shell in SHELLS:
+                code, out = self.check(shell)
+                self.assertEqual((code, out.splitlines()[0]), (1, problem), (change, out))
+        for change in ({"v": 1}, {"catalog": 2}):
+            row = descriptor("demo-notes", **change)
+            self.engine_with(row)
+            self.assertEqual(self.check(SHELLS[0])[0], 0, change)
+        row = descriptor("demo-notes")
+        del row["metadata"]["native_ui"]["v"], row["metadata"]["native_ui"]["catalog"]
         self.engine_with(row)
+        self.assertEqual(self.check(SHELLS[0])[0], 0)
+        if jq_keeps_number_text():
+            row = descriptor("demo-notes")
+            row["metadata"]["native_ui"]["bundle"]["size"] = float(row["metadata"]["native_ui"]["bundle"]["size"])
+            self.engine_with(row)
+            self.assertIn("problem: bundle.size must be a whole number of bytes, 0 to 1048576",
+                          self.check(SHELLS[0])[1])
+
+    def test_icons_outside_both_apps_are_notes(self):
+        row = descriptor("demo-notes", dev=True)
+        row["metadata"]["native_ui"]["app"]["icon"] = "sticky-note"   # a Lucide name neither iii app draws
+        row["namespace"] = "team"
+        uses = BUNDLE + 'h("ListRow",{icon:"notebook-pen"});h("EmptyState",{icon : "sticky-note"});h(x,{icon:"zap"})\n'
+        row = {**row, "metadata": {**row["metadata"], "native_ui": {
+            **row["metadata"]["native_ui"], "bundle": {**row["metadata"]["native_ui"]["bundle"],
+                                                       "hash": hashlib.sha256(uses.encode()).hexdigest(),
+                                                       "size": len(uses.encode())}}}}
+        self.engine_with(row, serve={"demo-notes": {"content": uses}})
         for shell in SHELLS:
             code, out = self.check(shell)
             self.assertEqual(code, 0, out)
-            self.assertEqual(out.splitlines()[:3], [
-                "note: app.icon is not a kebab-case Lucide name; the app draws a puzzle piece",
+            self.assertEqual(out.splitlines()[:4], [
+                "note: app.icon sticky-note is not one of the ICONS both iii apps draw; it shows as a puzzle piece",
                 "note: registered in the namespace team; the iii app shows only the default one's",
-                "app: Notes (icon NotAnIcon, catalog 1, dev: reloads while open): Short notes."])
+                "app: Notes (icon sticky-note, catalog 1, dev: reloads while open): Short notes.",
+                "note: the app uses icons the iii apps lack (drawn as a square): sticky-note"])
+        row["metadata"]["native_ui"]["app"]["icon"] = "NotAnIcon"
+        self.engine_with(row, serve={"demo-notes": {"content": uses}})
+        self.assertEqual(self.check(SHELLS[0])[1].splitlines()[0],
+                         "note: app.icon is not a Lucide name; the iii app draws a puzzle piece")
+
+    def test_the_templates_use_icons_both_apps_draw(self):
+        text = (SKILLS / "iii-native-ui" / "SKILL.md").read_text()
+        known = set(re.search(r"<<'END_OF_ICONS' \|\| true\n(.*?)\nEND_OF_ICONS", text, re.S).group(1).split())
+        self.assertGreater(len(known), 200)
+        used = set(re.findall(r"""icon[=:]\s*["']([a-z0-9-]+)["']""", text)) - {"sticky-note"}
+        self.assertTrue(used)
+        self.assertEqual(used - known, set())
 
     def test_a_bundle_that_is_not_the_one_described_stops(self):
         self.engine_with(descriptor("demo-notes", content="an older build"))
@@ -926,12 +1098,21 @@ class NativeUiTests(FakeEngineCase):
                                                    "Function demo-notes::native-ui not found in namespace default.")
 
     def test_placeholders_stop_the_blocks(self):
-        for title in (NUI_COPY, NUI_BUILD, NUI_CHECK):
+        for title in (NUI_COPY, NUI_BUILD, NUI_SPACE, NUI_CHECK):
             for shell in SHELLS:
                 code, out = self.run_block(shell, title)
                 self.assertEqual(code, 1, (title, out))
                 self.assertTrue(out.startswith("stopped: fill in"), (title, out))
         self.assertEqual(self.calls(), [])
+
+    def test_the_skill_never_starts_a_worker_on_its_own(self):
+        text = (SKILLS / "iii-native-ui" / "SKILL.md").read_text()
+        for title, body in blocks("iii-native-ui").items():
+            with self.subTest(block=title):
+                self.assertNotRegex(body, r"\bnode\s+worker\.mjs|\bkill\b|pkill|NATIVE_UI_WATCH=1")
+        flat = " ".join(text.split())
+        self.assertIn("**Starting, stopping or restarting a worker is the user's decision**", flat)
+        self.assertIn("**Never stop, restart or replace a worker you did not start**", flat)
 
     def fake_tools(self, node="v24.1.0", pnpm="10.2.0"):
         bin_dir = self.tmp / "bin"
@@ -948,8 +1129,10 @@ class NativeUiTests(FakeEngineCase):
             self.assertEqual(self.run_block(shell, NUI_TOOLS),
                              (0, "old: node v20.11.1 (22 or later)\nold: pnpm 9.15.0 (10 or later)\n"))
 
+    REF = re.search(r"^REF=([0-9a-f]{40})\b", (SKILLS / "iii-native-ui" / "SKILL.md").read_text(), re.M).group(1)
+
     def sdk_source(self):
-        """What the sparse clone of github.com/iii-hq/workers holds, for a fake `git` that copies it."""
+        """What the pinned commit of github.com/iii-hq/workers holds, for a fake `git` that copies it on fetch."""
         src = self.tmp / "workers-src"
         sdk = src / "packages" / "native-ui"
         for rel in ("package.json", "README.md", "catalog.json", "tsconfig.app.json", "tsconfig.test.json",
@@ -962,42 +1145,70 @@ class NativeUiTests(FakeEngineCase):
             "  esbuild: ^0.25.0\n\n  solid-js: ^1.9.17\nonlyBuiltDependencies:\n  - esbuild\n")
         git = self.tmp / "bin" / "git"
         git.write_text("#!/bin/sh\n"
+                       "echo \"$*\" >> \"$FAKE_GIT_LOG\"\n"
+                       "if [ \"$1\" = init ]; then mkdir -p \"$3\"; exit 0; fi\n"
+                       "[ \"$1\" = -C ] || exit 1\n"
+                       "dir=$2; shift 2\n"
                        "case \"$1\" in\n"
-                       "  clone) [ -z \"$FAKE_GIT_FAIL\" ] || { echo 'fatal: unable to access' >&2; exit 128; }\n"
-                       "    eval \"dest=\\${$#}\"; mkdir -p \"$dest\" && cp -R \"$FAKE_GIT_SRC\"/. \"$dest\"/ ;;\n"
-                       "  -C) shift 2; case \"$1\" in (sparse-checkout) exit 0 ;; (rev-parse) echo 0123abc ;; esac ;;\n"
-                       "  *) exit 1 ;;\n"
+                       "  (remote|sparse-checkout|checkout) exit 0 ;;\n"
+                       "  (fetch) [ -z \"$FAKE_GIT_FAIL\" ] || { echo 'fatal: unable to access' >&2; exit 128; }\n"
+                       "    eval \"ref=\\${$#}\"; cp -R \"$FAKE_GIT_SRC\"/. \"$dir\"/ && echo \"$ref\" > \"$dir/.head\" ;;\n"
+                       "  (rev-parse) if [ -n \"$FAKE_GIT_HEAD\" ]; then echo \"$FAKE_GIT_HEAD\"; else cat \"$dir/.head\"; fi ;;\n"
+                       "  (*) exit 1 ;;\n"
                        "esac\n")
         git.chmod(0o755)
         self.env["FAKE_GIT_SRC"] = str(src)
+        self.env["FAKE_GIT_LOG"] = str(self.tmp / "git.log")
 
-    def test_the_sdk_copy_makes_a_workspace_with_the_catalog(self):
+    def test_the_sdk_copy_takes_the_pinned_commit_and_makes_a_workspace(self):
         self.sdk_source()
         for shell in SHELLS:
             with self.subTest(shell=shell):
                 worker = self.work / f"w-{shell}"
-                code, out = self.run_block(shell, NUI_COPY, WORKER=str(worker))
-                self.assertEqual((code, out), (0, (
-                    f"sdk: {worker}/vendor/native-ui (github.com/iii-hq/workers packages/native-ui at 0123abc)\n"
-                    f"workspace: {worker}/pnpm-workspace.yaml\n")))
                 vendor = worker / "vendor" / "native-ui"
+                code, out = self.run_block(shell, NUI_COPY, WORKER=str(worker))
+                self.assertEqual((code, out), (0, (f"sdk: {vendor} (the SDK at {self.REF})\n"
+                                                   f"workspace: {worker}/pnpm-workspace.yaml\n")))
+                self.assertIn(f"fetch -q --depth 1 --filter=blob:none origin {self.REF}",
+                              (self.tmp / "git.log").read_text())
                 self.assertEqual(sorted(str(p.relative_to(vendor)) for p in vendor.rglob("*") if p.is_file()), [
                     "LICENSE", "README.md", "SOURCE", "catalog.json", "conformance/ops.json", "package.json",
                     "scripts/build.mjs", "src/index.ts", "tsconfig.app.json", "tsconfig.test.json"])
+                self.assertEqual((vendor / "SOURCE").read_text(),
+                                 f"github.com/iii-hq/workers packages/native-ui at {self.REF}\n")
                 self.assertEqual((worker / "pnpm-workspace.yaml").read_text(), (
                     "# The worker, its native app and the SDK copied from github.com/iii-hq/workers.\n"
                     "packages:\n  - native-ui\n  - vendor/native-ui\n\n"
                     "catalog:\n  '@babel/core': ^7.29.0\n  esbuild: ^0.25.0\n  solid-js: ^1.9.17\n\n"
                     "# esbuild installs its binary in a postinstall script.\n"
                     "allowBuilds:\n  esbuild: true\nonlyBuiltDependencies:\n  - esbuild\n"))
-                # Again: the SDK is refreshed, the workspace (maybe edited since) is kept.
+                # Again, unchanged: nothing to do; the workspace (maybe edited since) is kept.
                 (worker / "pnpm-workspace.yaml").write_text("packages:\n  - native-ui\n  - vendor/native-ui\n# mine\n")
-                (vendor / "stale.ts").write_text("old")
-                self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(worker))[0], 0)
-                self.assertFalse((vendor / "stale.ts").exists())
+                self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(worker)), (0, (
+                    f"sdk: {vendor} is already the SDK at {self.REF}\nworkspace: {worker}/pnpm-workspace.yaml\n")))
                 self.assertIn("# mine", (worker / "pnpm-workspace.yaml").read_text())
 
-    def test_the_sdk_copy_leaves_another_workspace_alone(self):
+    def test_a_vendor_folder_that_differs_is_replaced_only_with_a_yes(self):
+        self.sdk_source()
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                worker = self.work / f"w-{shell}"
+                vendor = worker / "vendor" / "native-ui"
+                self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(worker))[0], 0)
+                (vendor / "src" / "index.ts").write_text("my local fix")
+                code, out = self.run_block(shell, NUI_COPY, WORKER=str(worker))
+                self.assertEqual(code, 1, out)
+                self.assertTrue(out.startswith(
+                    f"stopped: {vendor} differs from the SDK at {self.REF} (its SOURCE: github.com/iii-hq/workers "
+                    f"packages/native-ui at {self.REF}).\n  Replacing it loses those differences, local edits "
+                    "included: ask the user; set REPLACE='yes' only if they agree.\n"), out)
+                self.assertIn("index.ts", out)
+                self.assertEqual((vendor / "src" / "index.ts").read_text(), "my local fix")
+                self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(worker), REPLACE="yes"), (0, (
+                    f"sdk: {vendor} replaced by the SDK at {self.REF}\nworkspace: {worker}/pnpm-workspace.yaml\n")))
+                self.assertEqual((vendor / "src" / "index.ts").read_text(), "src/index.ts")
+
+    def test_the_sdk_copy_stops_on_another_workspace_a_failed_fetch_or_another_commit(self):
         self.sdk_source()
         worker = self.work / "monorepo"
         worker.mkdir()
@@ -1008,11 +1219,16 @@ class NativeUiTests(FakeEngineCase):
             self.assertTrue(out.startswith(f"stopped: {worker}/pnpm-workspace.yaml exists; add native-ui and "
                                            "vendor/native-ui to its packages"), out)
         self.assertEqual(sorted(p.name for p in worker.iterdir()), ["pnpm-workspace.yaml"])
+        self.env["FAKE_GIT_HEAD"] = "0" * 40
+        for shell in SHELLS:
+            self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(self.work / "w")),
+                             (1, f"stopped: the download is not the SDK at {self.REF}\n"))
+            self.assertFalse((self.work / "w" / "vendor").exists())
         self.env["FAKE_GIT_FAIL"] = "1"
         for shell in SHELLS:
             # git's own reason comes along (on stderr), so the agent can tell the user why.
             self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(self.work / "w")),
-                             (1, "stopped: could not download the SDK from github.com/iii-hq/workers\n"
+                             (1, f"stopped: could not download the SDK ({self.REF}) from github.com/iii-hq/workers\n"
                                  "fatal: unable to access\n"))
             self.assertFalse((self.work / "w" / "vendor").exists())
 

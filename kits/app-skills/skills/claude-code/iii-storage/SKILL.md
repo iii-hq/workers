@@ -166,7 +166,7 @@ NAME='<a short name for the archive, without .tar.gz>'
 case "$FOLDER_TO_PACK$NAME" in (*'<'*) echo "stopped: fill in FOLDER_TO_PACK and NAME first"; exit 1 ;; esac
 case "$NAME" in (*/* | .* | -*) echo "stopped: NAME is a plain name, like q3-report"; exit 1 ;; esac
 out="${TMPDIR:-/tmp}"; out="${out%/}/$NAME.tar.gz"
-[ ! -e "$out" ] || { echo "stopped: $out exists; pick another NAME"; exit 1; }
+[ ! -e "$out" ] && [ ! -L "$out" ] || { echo "stopped: $out exists; pick another NAME"; exit 1; }
 secret_name() {  # a file whose name alone says it holds a secret
   case "$(printf '%s' "${1##*/}" | tr '[:upper:]' '[:lower:]')" in
     (.env | .env.* | *.pem | *.key | *.p12 | *.pfx | *.jks | *.keystore | *.kdbx | *.ovpn | id_rsa* | id_dsa* | \

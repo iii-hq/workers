@@ -12,7 +12,8 @@ The scenario is the JSON file named by FAKE_III:
                                         # engines by port; a "storage" entry means the storage worker runs there,
                                         # a "database" entry the database worker: {"databases": [...],
                                         # "answers": {"<fn>": <result>}, "errors": {"<fn>": {<body>}},
-                                        # "missing": ["<fn>"]}; formatSql upper-cases by default; "functions":
+                                        # "missing": ["<fn>"], "timeouts": ["<fn>"]}; formatSql upper-cases by
+                                        # default; "functions":
                                         # what engine::functions::list returns (every engine answers it), and
                                         # "serve": {"<ns>": {"content": "..."}} what <ns>::native-ui serves
                                         # (its hash and size computed, unless the entry gives them)
@@ -139,6 +140,10 @@ def database(worker: dict, function: str, payload: dict, not_found: dict) -> Non
     """The database worker's functions the skills call, answered from the scenario."""
     if function in worker.get("missing", []):
         fail(not_found)
+    if function in worker.get("timeouts", []):   # the CLI gave up waiting (the call may still have run)
+        print("Error: Timed out waiting for the engine (no response within the timeout). "
+              "Is the engine running at the given address and port?", file=sys.stderr)
+        sys.exit(1)
     if function in worker.get("errors", {}):
         handler_error(**worker["errors"][function])
     names = [d["name"] for d in worker.get("databases", [])]

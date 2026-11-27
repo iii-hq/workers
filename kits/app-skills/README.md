@@ -65,27 +65,35 @@ Nothing is configured. In this order:
   or the user picks from `database::listDatabases`; an unavailable one is reported with its reason. Connections are
   the user's: the agent never creates, edits, tests or reads one, nor handles a password.
 - **Reads:** `database::listTables`, `describeTable` and `database::query` (read-only, `max_rows`, a note when there
-  were more rows); SQL goes in a quoted here-document, values in `params`.
-- **Writes:** `database::executeBatch`, one transaction (all or nothing), with `RETURNING` for the rows changed. The
-  agent asks before anything destructive (`DROP`, `TRUNCATE`, a `DELETE` or `UPDATE` without `WHERE`), with a count
-  first.
+  were more rows); SQL goes in a quoted here-document, values in `params`. Two columns with one name stop the read
+  (the worker keys rows by name): the agent aliases every column.
+- **Writes:** `database::executeBatch`, one transaction (all or nothing), with `RETURNING` for the rows changed. A
+  batch that removes or overwrites (`DELETE`, `UPDATE` without `WHERE`, `DROP`, `TRUNCATE`, `ALTER`, `RENAME`,
+  `GRANT`/`REVOKE`, `MERGE`, `UPSERT`, `REPLACE`, `ON CONFLICT … DO UPDATE`, `ON DUPLICATE KEY UPDATE`; string
+  literals and comments ignored) runs only with `CONFIRMED` set to the code the block printed for exactly that
+  batch, after the user's yes to the statements and their `COUNT(*)`. A write with no answer in time is `unknown:`
+  and one that failed outside its statements is `not committed:`: the agent reads the data before anything else.
 - **Saved queries:** a `.sql` file formatted by `database::formatSql`, in the connection's queries folder (any
   subfolder), never overwriting (`-2`, `-3`…), and never `database::saveQuery` (the console's snippets).
 
 ## `iii-native-ui` in short
 
-- **SDK:** `@iii-dev/native-ui` is copied from the public `github.com/iii-hq/workers` (`packages/native-ui`, a sparse
-  clone, with its commit in `vendor/native-ui/SOURCE` and the repository's license) into the worker, with a
-  `pnpm-workspace.yaml` that carries that repository's catalog. A folder that already is a pnpm workspace is left
-  alone (the agent is told what to add).
+- **SDK:** `@iii-dev/native-ui` is copied from the public `github.com/iii-hq/workers` (`packages/native-ui`) at one
+  pinned commit, the one the templates were built and tested with (fetched by its id and checked, recorded in
+  `vendor/native-ui/SOURCE`, with the repository's license), with a `pnpm-workspace.yaml` that carries that commit's
+  catalog. A folder that already is a pnpm workspace is left alone (the agent is told what to add), and a
+  `vendor/native-ui` that differs (edits, another commit) is replaced only after the user's yes.
 - **App:** templates for a complete small app (a list, a field, a button, a change event observed), its build
   (`buildNativeUi`: type check, 256 KiB limit, a smoke run) and its tests in the SDK's test host.
 - **Worker:** `serveNativeUi` registers the internal `<ns>::native-ui` with the descriptor (title, icon, blurb, the
   bundle's path, sha256 and size, catalog) and serves the bundle; with `NATIVE_UI_WATCH=1` it serves each new build
   with `dev: true`, which an open page of the app reloads. Workers in other languages get the contract.
-- **Check:** `engine::functions::list {include_internal: true}`, the descriptor rules the app applies (a problem
-  stops, a lenient one is a note), then the fetch and its sha256 and size. Keeping the worker running is the user's
-  choice; the agent never edits the engine's configuration on its own.
+- **Starting it is the user's call:** a block lists what already registers the namespace on the engine, and the
+  agent asks before starting, stopping or restarting any worker; it never touches one it did not start.
+- **Check:** `engine::functions::list {include_internal: true}`, the descriptor rules exactly as the app applies
+  them (`v` and `catalog` as whole numbers, the path rule; a problem stops, a lenient one is a note), the icons both
+  iii apps draw (the app's own and those its bundle uses), then the fetch and its sha256 and size. Keeping the
+  worker running is the user's choice; the agent never edits the engine's configuration on its own.
 
 ## Install
 
@@ -108,7 +116,10 @@ They check the manifest and the skill files (frontmatter, Markdown only, nothing
 and run the skills' own command blocks, under bash and zsh, against a stand-in `iii` that answers like the engine
 (as 0.26 and as 0.27 print): engine discovery, bucket choice, key names and collisions, refused secrets, the size
 check and the `iii://` links (checked against the app's link table in `tests/storage-links-format.tsv`); the
-database blocks (connections, schema, reads, writes, saved query files); the native UI blocks (the SDK copy, with a
-stand-in `git`, and the descriptor and bundle check), and that the app templates parse. CI runs them on Linux (bash
+database blocks (connections, schema, reads and repeated column names, writes, the confirmation gate on a set of
+destructive statements, failures with and without a statement, a write that timed out, saved query files and a
+dangling link); the native UI blocks (the pinned SDK copy with a stand-in `git`, the namespace check, the
+descriptor rules as the host applies them, icons, and the bundle check), that the app templates parse, and that no
+block assigns a zsh or bash special parameter. CI runs them on Linux (bash
 5, zsh, GNU tools); they also pass on macOS (bash 3.2, zsh, BSD tools), which CI does not run. Building the app
 templates needs the network (`pnpm install`), so the tests do not; the skill's proof did.
