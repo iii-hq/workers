@@ -547,6 +547,11 @@ body {
   border-top: 0;
 }
 
+/* A table's code (a type, a default) breaks between words, never inside one: `'line'`, not `'lin` + `e'`. */
+.prose td code:not(.preview *) {
+  overflow-wrap: normal;
+}
+
 .prose td:first-child code:not(.preview *) {
   white-space: nowrap;
 }

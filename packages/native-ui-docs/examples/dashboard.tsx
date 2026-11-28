@@ -105,7 +105,7 @@ function Root() {
               unit="ms"
             />
           </Card>
-          <Row gap={12}>
+          <Row gap={12} align="stretch">
             <Card weight={1} gap={8}>
               <Text role="strong">CPU</Text>
               <Row justify="center">

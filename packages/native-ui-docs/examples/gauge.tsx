@@ -12,7 +12,7 @@ function Root() {
       <Scroll weight={1}>
         <Column gap={16} padding={16}>
           <Text role="micro" tone="muted">
-            thresholds [0.8, 0.95]: press +10% to cross them
+            warning at 80%, danger at 95%
           </Text>
           <Row gap={16} align="center">
             <Gauge value={cpu()} thresholds={[0.8, 0.95]} label="CPU" size={96} />
