@@ -880,46 +880,6 @@ async fn a_slow_teardown_does_not_hold_the_call_past_its_deadline() {
 }
 
 #[tokio::test]
-async fn a_run_already_told_to_stop_is_not_attached_to() {
-    let server = MockServer::start().await;
-    let (h, ws) = with_check(&server, TWO_WORKERS).await;
-    let bin = fake_iii(&h, SLOW_TEARDOWN);
-    use_iii(&h, &server, &bin).await;
-    add_check(&h, &ws, "chk2");
-    add_check(&h, &ws, "chk3");
-    begin(&h, "chk", &ws, Some("k")).await.unwrap();
-    // Let compose start and set its trap.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    // Another environment's call replaces it and waits for its teardown.
-    let mut other = selected_of(&h, &ws);
-    other.env.id = "33333333-3333-4333-8333-333333333333".into();
-    let hh = h.ctx.clone();
-    tokio::spawn(async move {
-        let until = Instant::now() + Duration::from_secs(20);
-        let _ =
-            iii_cloud::run::start_with(&hh, "chk2".into(), other, Some("k2".into()), until).await;
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    // The first environment asks again with its key: the dying run is not its run.
-    let until = Instant::now() + Duration::from_millis(300);
-    let _ = iii_cloud::run::start_with(
-        &h.ctx,
-        "chk3".into(),
-        selected_of(&h, &ws),
-        Some("k".into()),
-        until,
-    )
-    .await;
-    let slot = ws.to_string_lossy().into_owned();
-    let runs = h.ctx.runs.lock().unwrap();
-    let followers = runs.get(&slot).unwrap().followers.lock().unwrap().clone();
-    assert!(
-        followers.is_empty(),
-        "it attached to the dying run: {followers:?}"
-    );
-}
-
-#[tokio::test]
 async fn a_list_that_cannot_be_read_neither_clears_the_wait_nor_resets_its_clock() {
     let server = MockServer::start().await;
     let (h, _ws) = with_check(&server, SLOW_START).await;

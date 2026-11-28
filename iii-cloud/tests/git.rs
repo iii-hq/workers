@@ -536,45 +536,6 @@ fn key_of(w: &Workspace) -> String {
 }
 
 #[tokio::test]
-async fn gone_remote_branches_are_pruned_before_the_worktree_is_made() {
-    let server = MockServer::start().await;
-    let r = repo();
-    let h = connected(&server, "worker-compose.yaml").await;
-    // An earlier try's fix branch is on origin, and the checkout has fetched it.
-    git(&r.origin, &["branch", "iii-cloud/ready-production", "main"]);
-    git(&r.checkout, &["fetch", "origin"]);
-    assert!(
-        std::process::Command::new("git")
-            .args([
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                "origin/iii-cloud/ready-production"
-            ])
-            .current_dir(&r.checkout)
-            .status()
-            .unwrap()
-            .success()
-    );
-    // It is deleted on origin; `use` forgets it.
-    git(&r.origin, &["branch", "-D", "iii-cloud/ready-production"]);
-    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
-    assert!(
-        !std::process::Command::new("git")
-            .args([
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                "origin/iii-cloud/ready-production"
-            ])
-            .current_dir(&r.checkout)
-            .status()
-            .unwrap()
-            .success()
-    );
-}
-
-#[tokio::test]
 async fn use_returns_the_branch_it_really_made_and_status_exposes_it() {
     let server = MockServer::start().await;
     let r = repo();

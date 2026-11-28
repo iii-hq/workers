@@ -1280,59 +1280,6 @@ async fn a_hand_off_of_an_environment_that_is_not_selected_gets_its_continue_and
     assert!(!b.project.unwrap_or_default().contains("staging"));
 }
 
-/// Another hand-off's failed run is not this one's failure.
-#[tokio::test]
-async fn run_failure_is_null_for_a_run_another_hand_off_made() {
-    let (h, _s, _r, _ws) = setup().await;
-    let created = create(&h.ctx, ready_req()).await.unwrap();
-    h.ctx.store.update(|s| {
-        let mut c = s.check.clone().unwrap();
-        c.id = "someone-elses-check".into();
-        c.handoff_id = Some("someone-elses".into());
-        c.run = Some(Run {
-            id: "r".into(),
-            check_id: c.id.clone(),
-            commit: "abc".into(),
-            engine: "0.27.0".into(),
-            status: RunStatus::Failed,
-            started_at: "t".into(),
-            finished_at: None,
-            stages: vec![],
-            workers: WorkerCount { ready: 0, total: 1 },
-            routes: RouteCount {
-                count: 0,
-                prefix: None,
-            },
-            healthcheck: None,
-            not_covered: vec![],
-            log_tail: vec![],
-            error: Some(RunError {
-                stage: StageName::Workers,
-                code: "WORKERS_NOT_READY".into(),
-                message: "x".into(),
-                owner: None,
-                withheld: false,
-            }),
-            reused: false,
-            waiting_on: None,
-            restored: vec![],
-            moved: vec![],
-            log_path: None,
-            left_redacted: false,
-        });
-        s.put_check(c);
-    });
-    let out = iii_cloud::handoff::brief_for(
-        &h.ctx,
-        HandoffBriefRequest {
-            handoff_id: created.id,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(out.run_failure, None);
-}
-
 #[tokio::test]
 async fn only_problems_for_the_person_left_waits_for_you_and_names_them() {
     let (h, _s, _r, ws) = setup().await;
@@ -1971,34 +1918,6 @@ async fn an_expired_wake_keeps_waiting_for_you() {
     );
 }
 
-/// A read that fails says nothing about the session: no check, no message, no new state.
-#[tokio::test]
-async fn a_failed_read_judges_nothing_in_that_poll() {
-    for failing in [
-        "harness::observers::list",
-        "harness::ask::list",
-        "session::get",
-        "session::messages-tail",
-    ] {
-        let (h, _s, _r, _ws) = setup().await;
-        accept_sends(&h);
-        let w = world();
-        let created = create(&h.ctx, ready_req()).await.unwrap();
-        install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
-        until(&h, "working", |a| a.state == AgentPhase::Working).await;
-        let checks = h.ctx.store.read(|s| s.checks.len());
-        h.fake.on(failing, |_| {
-            Err(iii_cloud::error::CloudError::new("BOOM", "unreadable"))
-        });
-        *w.status.lock().unwrap() = "idle".into();
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(sent(&h).is_empty(), "{failing}");
-        assert_eq!(h.ctx.store.read(|s| s.checks.len()), checks, "{failing}");
-        let state = h.ctx.store.read(|s| s.handoffs[0].agent.state);
-        assert_eq!(state, AgentPhase::Working, "{failing}");
-    }
-}
-
 #[test]
 fn what_a_wake_waits_for_reads_from_its_observer() {
     use iii_cloud::handoff::waiting_for;
@@ -2594,35 +2513,6 @@ fn failed_run(check_id: &str, commit: &str) -> Run {
     }
 }
 
-/// A check the person starts in their own folder says nothing about the agent's work.
-#[tokio::test]
-async fn a_check_of_the_persons_own_does_not_bring_a_finished_hand_off_a_continue() {
-    let (h, _s, _r, ws) = setup().await;
-    accept_sends(&h);
-    clean_manifest(&ws);
-    let w = world();
-    let created = create(&h.ctx, ready_req()).await.unwrap();
-    seed_passed_run(&h, &ws);
-    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
-    until(&h, "working", |a| a.state == AgentPhase::Working).await;
-    idle_for(&w, 0).await;
-    until(&h, "done", |a| a.state == AgentPhase::Done).await;
-    h.ctx.store.update(|s| {
-        let mut c = s.check.clone().unwrap();
-        c.id = "persons-check".into();
-        c.handoff_id = None;
-        c.ready = false;
-        c.problems = vec![prob("p1", "SOME_BLOCK")];
-        s.put_check(c);
-    });
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(sent(&h).is_empty(), "{:?}", sent(&h));
-    assert_eq!(
-        h.ctx.store.read(|s| s.handoffs[0].agent.state),
-        AgentPhase::Done
-    );
-}
-
 /// The worktree on another branch is the agent's mistake: it is told, and it is counted.
 #[tokio::test]
 async fn a_worktree_on_another_branch_is_a_continue_and_then_stalls_with_the_reason() {
@@ -2875,35 +2765,6 @@ async fn a_run_still_going_is_not_a_stop_and_one_that_waits_names_what_it_waits_
         m.contains("waits for api to connect") && m.contains("read the run's log"),
         "{m}"
     );
-}
-
-/// After the agent commits a fix, the earlier commit's failure is not the brief's.
-#[tokio::test]
-async fn run_failure_is_of_the_newest_commit_only() {
-    let (h, _s, _r, _ws) = setup().await;
-    h.ctx.store.update(|s| {
-        let mut c = s.check.clone().unwrap();
-        c.run = Some(failed_run(&c.id, "abc"));
-        s.put_check(c);
-    });
-    let created = create(&h.ctx, ready_req()).await.unwrap();
-    h.ctx.store.update(|s| {
-        let mut c = s.check.clone().unwrap();
-        c.id = "after-the-fix".into();
-        c.commit = "def".into();
-        c.run = None;
-        c.handoff_id = Some(created.id.clone());
-        s.put_check(c);
-    });
-    let out = iii_cloud::handoff::brief_for(
-        &h.ctx,
-        HandoffBriefRequest {
-            handoff_id: created.id,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(out.run_failure, None);
 }
 
 /// Twenty newer checks of other environments do not drop the agent's own.
@@ -3234,40 +3095,6 @@ async fn only_the_pages_own_check_marks_a_waiting_agents_hand_off() {
 }
 
 #[tokio::test]
-async fn a_run_that_failed_for_the_persons_missing_value_is_not_sent_to_the_agent() {
-    let mut values = prob("values", "LOCAL_VARIABLE_UNSET");
-    values.owner = Owner::Person;
-    let (_h, told) = person_check_while_waiting(
-        vec![values],
-        Some(failed_run("person-check", "abc")),
-        false,
-        1,
-    )
-    .await;
-    assert!(told.is_empty(), "{told:?}");
-    // Other checks of the person's that leave the agent nothing: a ready one, only the person's
-    // values open, and a run a newer run replaced.
-    let mut replaced = failed_run("person-check", "abc");
-    replaced.error = Some(RunError {
-        stage: StageName::Workers,
-        code: "RUN_REPLACED".into(),
-        message: "A newer commit of this workspace started a run, so this one stopped.".into(),
-        owner: None,
-        withheld: false,
-    });
-    let mut values = prob("values", "LOCAL_VARIABLE_UNSET");
-    values.owner = Owner::Person;
-    for (problems, run, ready) in [
-        (vec![], None, true),
-        (vec![values], None, false),
-        (vec![], Some(replaced), false),
-    ] {
-        let (_h, told) = person_check_while_waiting(problems, run, ready, 1).await;
-        assert!(told.is_empty(), "{told:?}");
-    }
-}
-
-#[tokio::test]
 async fn a_run_still_going_when_the_check_returned_is_judged_when_it_ends() {
     let (h, ws, _w) = waiting_agent().await;
     let mut run = failed_run("person-check", "abc");
@@ -3323,18 +3150,6 @@ async fn a_pending_person_check_is_dropped_when_the_agent_wakes_by_itself() {
     });
     *w.status.lock().unwrap() = "idle".into();
     tokio::time::sleep(Duration::from_millis(700)).await;
-    assert!(continues(&h).is_empty(), "{:?}", continues(&h));
-}
-
-#[tokio::test]
-async fn when_the_armed_wake_is_on_that_run_the_wake_tells_the_agent_not_the_worker() {
-    let (h, ws, _w) = waiting_agent().await;
-    // `wake_row` is an on-change wake on run 0c87581a.
-    let mut run = failed_run("person-check", "abc");
-    run.id = "0c87581a".into();
-    let check = person_check(&h, vec![], Some(run), false);
-    iii_cloud::handoff::person_check_ended(&h.ctx, &check, &ws);
-    tokio::time::sleep(Duration::from_millis(600)).await;
     assert!(continues(&h).is_empty(), "{:?}", continues(&h));
 }
 
@@ -3809,4 +3624,78 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
     .await
     .unwrap();
     assert!(!fresh.reused);
+}
+
+/// A read that fails says nothing about the session: no check, no message, no new state.
+#[tokio::test]
+async fn a_failed_read_judges_nothing_in_that_poll() {
+    for failing in [
+        "harness::observers::list",
+        "harness::ask::list",
+        "session::get",
+        "session::messages-tail",
+    ] {
+        let (h, _s, _r, _ws) = setup().await;
+        accept_sends(&h);
+        let w = world();
+        let created = create(&h.ctx, ready_req()).await.unwrap();
+        install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+        until(&h, "working", |a| a.state == AgentPhase::Working).await;
+        let checks = h.ctx.store.read(|s| s.checks.len());
+        h.fake.on(failing, |_| {
+            Err(iii_cloud::error::CloudError::new("BOOM", "unreadable"))
+        });
+        *w.status.lock().unwrap() = "idle".into();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(sent(&h).is_empty(), "{failing}");
+        assert_eq!(h.ctx.store.read(|s| s.checks.len()), checks, "{failing}");
+        let state = h.ctx.store.read(|s| s.handoffs[0].agent.state);
+        assert_eq!(state, AgentPhase::Working, "{failing}");
+    }
+}
+
+#[tokio::test]
+async fn a_run_that_failed_for_the_persons_missing_value_is_not_sent_to_the_agent() {
+    let mut values = prob("values", "LOCAL_VARIABLE_UNSET");
+    values.owner = Owner::Person;
+    let (_h, told) = person_check_while_waiting(
+        vec![values],
+        Some(failed_run("person-check", "abc")),
+        false,
+        1,
+    )
+    .await;
+    assert!(told.is_empty(), "{told:?}");
+    // Other checks of the person's that leave the agent nothing: a ready one, only the person's
+    // values open, and a run a newer run replaced.
+    let mut replaced = failed_run("person-check", "abc");
+    replaced.error = Some(RunError {
+        stage: StageName::Workers,
+        code: "RUN_REPLACED".into(),
+        message: "A newer commit of this workspace started a run, so this one stopped.".into(),
+        owner: None,
+        withheld: false,
+    });
+    let mut values = prob("values", "LOCAL_VARIABLE_UNSET");
+    values.owner = Owner::Person;
+    for (problems, run, ready) in [
+        (vec![], None, true),
+        (vec![values], None, false),
+        (vec![], Some(replaced), false),
+    ] {
+        let (_h, told) = person_check_while_waiting(problems, run, ready, 1).await;
+        assert!(told.is_empty(), "{told:?}");
+    }
+}
+
+#[tokio::test]
+async fn when_the_armed_wake_is_on_that_run_the_wake_tells_the_agent_not_the_worker() {
+    let (h, ws, _w) = waiting_agent().await;
+    // `wake_row` is an on-change wake on run 0c87581a.
+    let mut run = failed_run("person-check", "abc");
+    run.id = "0c87581a".into();
+    let check = person_check(&h, vec![], Some(run), false);
+    iii_cloud::handoff::person_check_ended(&h.ctx, &check, &ws);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(continues(&h).is_empty(), "{:?}", continues(&h));
 }

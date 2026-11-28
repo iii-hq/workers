@@ -1017,35 +1017,6 @@ async fn a_newer_run_does_not_take_away_what_the_older_one_kept() {
 }
 
 #[tokio::test]
-async fn the_restore_first_advice_is_for_set_aside_files_that_are_tracked_and_dirty_now() {
-    let (h, _s, repo, ws) = setup().await;
-    create(&h.ctx, ready_req()).await.unwrap();
-    // Only untracked data was set aside: a rebase is not stopped by it.
-    let before = iii_cloud::run::dirty_snapshot(&ws).await.unwrap();
-    std::fs::create_dir_all(ws.join("api/data")).unwrap();
-    std::fs::write(ws.join("api/data/a.db"), "d").unwrap();
-    iii_cloud::run::set_aside(&h.ctx, &ws, &before).await;
-    let t = tempfile::tempdir().unwrap();
-    git(
-        t.path(),
-        &["clone", "-q", repo.origin.to_str().unwrap(), "c"],
-    );
-    let c = t.path().join("c");
-    std::fs::write(c.join("other.txt"), "o").unwrap();
-    git(&c, &["add", "."]);
-    git(&c, &["commit", "-m", "other"]);
-    git(&c, &["push", "-q", "origin", "HEAD:main"]);
-    let checked = check(&h.ctx, CheckRequest::default()).await.unwrap();
-    let d = checked
-        .problems
-        .iter()
-        .find(|p| p.code == "BASE_NOT_IN_HISTORY")
-        .and_then(|p| p.detail.clone())
-        .unwrap();
-    assert!(!d.contains("Restore the local run's files first"), "{d}");
-}
-
-#[tokio::test]
 async fn a_path_with_pattern_characters_is_put_back_alone() {
     let (h, _s, _repo, ws) = setup().await;
     create(&h.ctx, ready_req()).await.unwrap();

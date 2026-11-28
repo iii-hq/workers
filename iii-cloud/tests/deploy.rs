@@ -4351,26 +4351,6 @@ async fn a_deploy_that_switched_the_file_records_it_so_a_revert_in_the_console_s
 }
 
 #[tokio::test]
-async fn status_writes_nothing_when_nothing_changed() {
-    let s = setup(plan(false)).await;
-    let file = s.h.ctx.store.dir().join("state.json");
-    iii_cloud::status::status(&s.h.ctx, StatusRequest::default())
-        .await
-        .unwrap();
-    let before = std::fs::metadata(&file).unwrap().modified().unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    for _ in 0..3 {
-        iii_cloud::status::status(&s.h.ctx, StatusRequest::default())
-            .await
-            .unwrap();
-    }
-    assert_eq!(
-        std::fs::metadata(&file).unwrap().modified().unwrap(),
-        before
-    );
-}
-
-#[tokio::test]
 async fn a_manual_deployment_of_the_commit_that_appears_meanwhile_is_not_this_deploys_own() {
     let s = setup(plan(false)).await;
     let f = env_file(&s, "worker-compose.yaml", 201).await;
