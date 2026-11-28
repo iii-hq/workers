@@ -92,7 +92,7 @@ def main() -> None:
     if function == f"{worker}::native-ui" and worker in workers.get("serve", {}):
         served = workers["serve"][worker]
         path = json.loads(opts.get("--json", "{}")).get("path")
-        if path != f"{worker}/native.js":
+        if path != served.get("path", f"{worker}/native.js"):
             fail({"code": "invocation_failed", "message": f"UNKNOWN_NATIVE_UI_ASSET: {path}", "stacktrace": None})
         content = served["content"]
         print(json.dumps({"content": content,

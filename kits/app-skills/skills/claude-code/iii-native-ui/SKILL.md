@@ -162,7 +162,7 @@ echo "github.com/iii-hq/workers packages/native-ui at $REF" > "$src/sdk/SOURCE"
 if [ ! -e "$vendor" ] && [ ! -L "$vendor" ]; then
   mkdir -p -- "$WORKER/vendor" && cp -R "$src/sdk" "$vendor" || exit 1
   echo "sdk: $vendor (the SDK at $REF)"
-elif diff -r -q -- "$vendor" "$src/sdk" >/dev/null 2>&1; then
+elif diff -r -q -x node_modules -- "$vendor" "$src/sdk" >/dev/null 2>&1; then
   echo "sdk: $vendor is already the SDK at $REF"
 elif [ "$REPLACE" = yes ]; then
   rm -rf -- "$vendor" && cp -R "$src/sdk" "$vendor" || exit 1
@@ -170,7 +170,7 @@ elif [ "$REPLACE" = yes ]; then
 else
   echo "stopped: $vendor differs from the SDK at $REF (its SOURCE: $(head -1 "$vendor/SOURCE" 2>/dev/null || echo none))."
   echo "  Replacing it loses those differences, local edits included: ask the user; set REPLACE='yes' only if they agree."
-  diff -r -q -- "$vendor" "$src/sdk" 2>&1 | head -10 | sed "s|$src/sdk|<the SDK>|; s|^|  |"
+  diff -r -q -x node_modules -- "$vendor" "$src/sdk" 2>&1 | head -10 | sed "s|$src/sdk|<the SDK>|; s|^|  |"
   exit 1
 fi
 if [ ! -e "$ws" ]; then
@@ -187,7 +187,7 @@ echo "workspace: $ws"
 The block fetches one fixed commit of the SDK (`REF`, the one this skill's templates were built and tested with) and
 checks that it got it. Commit `vendor/native-ui` with the worker (its `SOURCE` names the commit; keep its
 `LICENSE`), and ignore `node_modules/` and `native-ui/dist/` in git. Run again, the block leaves an identical folder
-alone and never replaces one that differs (an older SDK, or edits) unless the user agreed (`REPLACE='yes'`).
+alone (its `node_modules/` from `pnpm install` aside) and never replaces one that differs (an older SDK, or edits) unless the user agreed (`REPLACE='yes'`).
 
 ## 3. Write the app
 
