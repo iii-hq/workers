@@ -251,6 +251,66 @@ def test_traces_ui_skips_other_changes(path: str) -> None:
     assert discover.traces_ui_changed([path]) is False, path
 
 
+def test_a_native_ui_web_change_runs_only_the_docs_job(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The web host and the docs site are bundled into no worker: no rust build, no SDK job.
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(
+        discover, "changed_files", lambda base, head: ["packages/native-ui-web/src/render/data.tsx"]
+    )
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["native_ui_docs"] is True
+    assert payload["native_ui"] is False
+    assert payload["traces_ui"] is False
+    assert payload["changed_workers"] == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/native-ui-web/src/render/view.tsx",
+        "packages/native-ui-docs/examples/chart.tsx",
+        "packages/native-ui-docs/src/app/layout.tsx",
+        "packages/native-ui/catalog.json",
+        "packages/native-ui/src/build.ts",
+        "biome.json",
+        "pnpm-lock.yaml",
+        "package.json",
+        ".github/workflows/ci.yml",
+    ],
+)
+def test_native_ui_docs_runs_for_its_inputs(path: str) -> None:
+    assert discover.native_ui_docs_changed([path]) is True, path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "browser/native-ui/src/app.tsx",
+        "crates/native-ui/src/lib.rs",
+        "packages/traces-ui/src/host.tsx",
+        "packages/console-ui/format.mjs",
+        "ade/web/src/App.tsx",
+        "README.md",
+    ],
+)
+def test_native_ui_docs_skips_other_changes(path: str) -> None:
+    assert discover.native_ui_docs_changed([path]) is False, path
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["packages/native-ui-web/src/index.ts", "packages/native-ui-docs/src/app/page.tsx"],
+)
+def test_the_web_host_and_docs_site_skip_the_other_package_jobs(path: str) -> None:
+    assert discover.native_ui_changed([path]) is False, path
+    assert discover.traces_ui_changed([path]) is False, path
+    assert discover.ade_web_changed([path]) is False, path
+
+
 @pytest.mark.parametrize(
     "path",
     [
