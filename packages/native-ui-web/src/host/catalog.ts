@@ -151,6 +151,23 @@ export function readableValue(prop: PropSpec | null, value: Json | undefined): J
   return value
 }
 
+/** A readable value back as the wire has it (the inverse of `readableValue`): an enum name as its index, event names as the events mask. */
+export function wireValue(prop: PropSpec, value: Json): Json {
+  if (prop.type === 'enum' && typeof value === 'string') {
+    const i = catalog.enums[prop.enum ?? '']?.indexOf(value) ?? -1
+    return i >= 0 ? i : value
+  }
+  if (prop.name === 'events' && Array.isArray(value)) {
+    let mask = 0
+    for (const name of value) {
+      const e = typeof name === 'string' ? eventsByName.get(name) : undefined
+      if (e) mask |= 1 << e.tag
+    }
+    return mask
+  }
+  return value
+}
+
 /** Whether a wire value is a template binding (`{"$item": "field.path"}`). */
 export function isBinding(value: unknown): value is { [BINDING_KEY]: string } {
   return (

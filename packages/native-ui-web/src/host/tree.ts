@@ -12,12 +12,14 @@ import {
   checkValue,
   isBinding,
   type Json,
+  propByName,
   propOf,
   readableValue,
   slotName,
   slotSpec,
   typesByName,
   typesByTag,
+  wireValue,
 } from './catalog'
 
 const TEXT_FIELD = typesByName.get('TextField')!.tag
@@ -377,6 +379,49 @@ export class HostTree {
       if (parent && slotSpec(parent.type, cur.parent.slot)?.template) return true
     }
     return false
+  }
+
+  /**
+   * A subtree from its named form (the inverse of `view`), through the same ops as the wire, so what the
+   * catalogue refuses is a violation here too: enum names become indexes, event names the events mask, a
+   * TextField's `value` its text, a List's `items` its items. Returns the root's id, or null when its type is
+   * unknown. A still (`NativeUiStill`) draws such a tree with no VM.
+   */
+  load(view: NodeView): number | null {
+    const type = typesByName.get(view.type)
+    if (!type) {
+      this.violation(`load: unknown type ${view.type}`)
+      return null
+    }
+    this.apply([1, view.id, type.tag])
+    const n = this.nodes.get(view.id)
+    if (!n || n.type !== type.tag) return null
+    for (const [name, value] of Object.entries(view.props ?? {})) {
+      if (value === undefined) continue
+      if (n.type === TEXT_FIELD && name === 'value') {
+        n.text = typeof value === 'string' ? value : ''
+        continue
+      }
+      const prop = propByName(n.type, name)
+      if (!prop) {
+        this.violation(`load: ${view.type} has no prop ${name}`)
+        continue
+      }
+      this.apply([2, n.id, prop.tag, wireValue(prop, value)])
+    }
+    for (const [name, children] of Object.entries(view.slots ?? {})) {
+      const slot = type.slots.find((s) => s.name === name)
+      if (!slot) {
+        this.violation(`load: ${view.type} has no slot ${name}`)
+        continue
+      }
+      for (const child of children) {
+        const id = this.load(child)
+        if (id !== null) this.apply([3, n.id, slot.slot, this.slot(n, slot.slot).length, id])
+      }
+    }
+    if (n.type === LIST && view.items) n.items = view.items.map((it) => ({ ...it }))
+    return n.id
   }
 
   /** One node and its subtree in named form (the harness's `tree()`). */

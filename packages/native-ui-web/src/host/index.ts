@@ -29,6 +29,7 @@ export {
   typesByName,
   typesByTag,
   typeTag,
+  wireValue,
 } from './catalog'
 export {
   type CallHandler,

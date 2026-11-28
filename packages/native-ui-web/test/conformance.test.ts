@@ -10,7 +10,7 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Json } from '../src/host/catalog'
-import { HostTree } from '../src/host/tree'
+import { HostTree, type NodeView } from '../src/host/tree'
 
 const require = createRequire(import.meta.url)
 const dir = join(dirname(require.resolve('@iii-dev/native-ui/catalog.json')), 'conformance')
@@ -86,4 +86,30 @@ describe('conformance flows replay into the host tree', () => {
       if (flow.host?.droppedWrites) expect(tree.droppedWrites).toEqual(flow.host.droppedWrites)
     })
   }
+})
+
+describe('a tree in named form loads back (a still)', () => {
+  for (const flow of flows) {
+    it(flow.name, () => {
+      for (const expected of Object.values(flow.tree ?? {})) {
+        const tree = new HostTree()
+        const root = tree.load(expected as NodeView)
+        expect(tree.violations).toEqual([])
+        expect(root).not.toBeNull()
+        expect(tree.view(root as number)).toEqual(expected)
+      }
+    })
+  }
+
+  it('reports what the catalogue refuses, as from the wire', () => {
+    const tree = new HostTree()
+    expect(tree.load({ type: 'Nope', id: 1 })).toBeNull()
+    expect(tree.load({ type: 'Text', id: 2, props: { text: 'hi', size: 3 } })).toBe(2)
+    expect(tree.load({ type: 'Column', id: 3, slots: { lanes: [{ type: 'Text', id: 4 }] } })).toBe(3)
+    expect(tree.violations).toEqual([
+      'load: unknown type Nope',
+      'load: Text has no prop size',
+      'load: Column has no slot lanes',
+    ])
+  })
 })

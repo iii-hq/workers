@@ -5,6 +5,26 @@
 
 /* ── The host ────────────────────────────────────────────────────────────── */
 
+/* A still (NativeUiStill): inline, a column at its natural size; a page, a window its caller sizes. */
+.nui-root.nui-still {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  isolation: isolate;
+  color: var(--nui-text);
+  font-family: var(--nui-font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.nui-root.nui-still[data-place="page"] {
+  overflow: hidden;
+  background: var(--nui-canvas);
+}
+
 .nui-preview {
   position: relative;
   display: flex;
@@ -98,6 +118,11 @@
 
 .nui-root .nui-card-page[data-top][data-modal] {
   animation-name: nui-modal-in;
+}
+
+/* A still (a catalogue's picture) shows its page where it ends, with no entrance. */
+.nui-root.nui-still .nui-card-page[data-top] {
+  animation: none;
 }
 
 @keyframes nui-card-in {
