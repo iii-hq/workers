@@ -11,7 +11,7 @@
     "build": "node scripts/build-examples.mjs && next build",
     "start": "next start -H ${HOST:-127.0.0.1} -p ${PORT:-4920}",
     "typecheck": "node scripts/build-examples.mjs --types-only && tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.examples.json",
-    "test": "vitest run"
+    "test": "node scripts/build-examples.mjs --types-only && vitest run"
   },
   "dependencies": {
     "@fontsource/inter": "^5.2.8",
