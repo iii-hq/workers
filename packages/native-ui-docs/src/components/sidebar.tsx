@@ -3,6 +3,7 @@ import { NavLink } from './nav-link'
 
 const GUIDES = [
   { href: '/', title: 'Overview' },
+  { href: '/catalog', title: 'Catalogue' },
   { href: '/api', title: 'The iii API' },
   { href: '/examples', title: 'Examples' },
   { href: '/icons', title: 'Icons' },

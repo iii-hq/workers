@@ -25,7 +25,7 @@ import { exampleById, examplesOf } from './examples'
 import { NOTES } from './notes'
 import { SITE_URL } from './site'
 
-export type PageKind = 'overview' | 'api' | 'protocol' | 'icons' | 'examples' | 'component'
+export type PageKind = 'overview' | 'catalog' | 'api' | 'protocol' | 'icons' | 'examples' | 'component'
 
 export interface DocPage {
   /** The page's path under the base path ('' for the overview); its Markdown is `<mdSlug>.md`. */
@@ -44,6 +44,13 @@ const GUIDES: DocPage[] = [
     title: 'native-ui',
     description: 'What native-ui is, a quick start, defineApp and the catalogue versions.',
     kind: 'overview',
+  },
+  {
+    slug: 'catalog',
+    mdSlug: 'catalog',
+    title: 'Catalogue',
+    description: `All ${catalog.types.length} components at a glance: what each looks like, its tag, the catalogue that added it, its main props and its events.`,
+    kind: 'catalog',
   },
   {
     slug: 'api',
@@ -340,6 +347,25 @@ export function iconsBody(): string {
   return `${iconsIntro()}\n\n${catalog.icons.names.map((n) => `- \`${n}\``).join('\n')}`
 }
 
+// ── The catalogue ───────────────────────────────────────────────────────────
+
+/** What the catalogue page says above its cards. */
+export function catalogIntro(): string {
+  return `Every component of catalogue ${catalog.catalogVersion}, drawn by the web port of the app's components. A component is the same everywhere: Jetpack Compose on Android, SwiftUI on iPhone, iPad and the Mac. Pick one for its page: every prop, event and slot, and live examples.`
+}
+
+/** The catalogue as Markdown: by group, each component with its tag, the catalogue that added it and what it is for. */
+export function catalogBody(): string {
+  const groups = GROUPS.map((g) => {
+    const rows = g.types.map((name) => {
+      const t = catalog.types.find((x) => x.name === name) as TypeSpec
+      return [`[${name}](/${slugOf(name)})`, String(t.tag), String(sinceOf(name)), SUMMARY[name] ?? '']
+    })
+    return `## ${g.title}\n\n${table(['Component', 'Tag', 'Catalogue', 'What it is'], rows)}`
+  })
+  return `${catalogIntro()}\n\n${groups.join('\n\n')}`
+}
+
 // ── The Markdown of a page ───────────────────────────────────────────────────
 
 /** A page's body as the HTML draws it (```example blocks become previews). */
@@ -347,6 +373,8 @@ export function pageBody(page: DocPage): string {
   switch (page.kind) {
     case 'overview':
       return OVERVIEW_MD
+    case 'catalog':
+      return catalogBody()
     case 'api':
       return API_MD
     case 'examples':

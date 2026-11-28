@@ -7,7 +7,7 @@ import { ThemeToggle } from './theme-toggle'
 
 const LINKS = [
   { href: '/', title: 'Docs' },
-  { href: '/column', title: 'Components' },
+  { href: '/catalog', title: 'Components' },
   { href: '/api', title: 'API' },
   { href: '/icons', title: 'Icons' },
   { href: '/protocol', title: 'Protocol' },

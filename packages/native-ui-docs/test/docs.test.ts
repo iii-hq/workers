@@ -1,3 +1,4 @@
+import { HostTree, type NodeView } from '@iii-dev/native-ui-web/host'
 import { parseMarkdown } from '@iii-dev/native-ui-web/markdown'
 import { describe, expect, it } from 'vitest'
 import { llmsFullTxt, llmsTxt } from '@/lib/agents'
@@ -6,6 +7,7 @@ import { catalog, GROUPS, SUMMARY, slugOf } from '@/lib/catalog'
 import { COMPONENT_PAGES, NAV_PAGES, PAGES, pageBody, pageByMdSlug, pageBySlug, pageMarkdown } from '@/lib/docs'
 import { examples, examplesOf } from '@/lib/examples'
 import { SITE_URL } from '@/lib/site'
+import { THUMB_CLOCK, thumbOf, thumbTypes } from '@/lib/thumbs'
 
 /** Every heading's anchor in a page's Markdown. */
 function anchors(md: string): Set<string> {
@@ -43,6 +45,33 @@ describe('pages', () => {
       PAGES.flatMap((p) => [...pageBody(p).matchAll(/```example\n([\w-]+)\n```/g)].map((m) => m[1] as string)),
     )
     for (const ex of examples) expect(shown.has(ex.id), `${ex.id} is on no page`).toBe(true)
+  })
+})
+
+describe('catalogue', () => {
+  const types = (n: NodeView): string[] => [n.type, ...Object.values(n.slots ?? {}).flatMap((l) => l.flatMap(types))]
+
+  it('has a thumbnail for every catalogue type, and nothing else', () => {
+    expect(thumbTypes().sort()).toEqual(catalog.types.map((t) => t.name).sort())
+    expect(THUMB_CLOCK).toBeGreaterThan(0)
+  })
+
+  it('draws each type in its own thumbnail, as a tree the web host loads with no violation', () => {
+    for (const t of catalog.types) {
+      const thumb = thumbOf(t.name)
+      expect(thumb, t.name).toBeDefined()
+      if (!thumb) continue
+      expect(types(thumb.tree), t.name).toContain(t.name)
+      expect(thumb.place, t.name).toBe(thumb.tree.type === 'Page' ? 'page' : 'inline')
+      const tree = new HostTree()
+      expect(tree.load(thumb.tree), t.name).not.toBeNull()
+      expect(tree.violations, t.name).toEqual([])
+    }
+  })
+
+  it('links every component from the catalogue page', () => {
+    const body = pageBody(pageBySlug.get('catalog') as (typeof PAGES)[number])
+    for (const t of catalog.types) expect(body, t.name).toContain(`](/${slugOf(t.name)})`)
   })
 })
 

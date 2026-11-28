@@ -18,6 +18,12 @@
   --hover: rgb(0 0 0 / 0.045);
   --selected: rgb(0 0 0 / 0.07);
   --shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px rgb(0 0 0 / 0.06);
+  /* The catalogue's cards: the card, its picture's edge, and the pill of a newer catalogue. */
+  --surface: #f7f7f7;
+  --pane-line: #e6e6e6;
+  --new: #047857;
+  --new-bg: rgb(4 120 87 / 0.08);
+  --new-line: rgb(4 120 87 / 0.28);
   --header-h: 56px;
   --sidebar-w: 248px;
   --font-sans: var(--font-inter, "Inter"), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -38,6 +44,11 @@
   --hover: rgb(255 255 255 / 0.05);
   --selected: rgb(255 255 255 / 0.08);
   --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.4);
+  --surface: #141414;
+  --pane-line: #1f1f1f;
+  --new: #49daac;
+  --new-bg: rgb(73 218 172 / 0.1);
+  --new-line: rgb(73 218 172 / 0.28);
 }
 
 html {
@@ -858,59 +869,386 @@ body {
   margin-top: 48px;
 }
 
-.prose .component-grid:not(.preview *) {
+/* ── The catalogue's cards (the canvas's spec cards) ────────────────────── */
+
+.spec-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(272px, 1fr));
+  gap: 16px;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.prose .component-grid li:not(.preview *) {
+.spec-grid[data-compact] {
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+  gap: 12px;
+}
+
+.spec-grid > li {
+  display: flex;
+  min-width: 0;
   margin: 0;
 }
 
-.prose a.component-card:not(.preview *) {
+.spec-grid > li[hidden] {
+  display: none;
+}
+
+.spec-card {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  transition: border-color 120ms;
+}
+
+.spec-card[data-compact] {
+  gap: 12px;
+  padding: 12px;
+  border-radius: 14px;
+}
+
+.spec-card:hover {
+  border-color: var(--line-strong);
+}
+
+.spec-card:has(.spec-name:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.spec-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.spec-name {
+  margin-right: auto;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
   text-decoration: none;
 }
 
-.component-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 8px;
+.spec-card[data-compact] .spec-name {
+  font-size: 14px;
+  line-height: 20px;
 }
 
-.component-card {
+/* The whole card opens the component's page (one link, so nothing nests inside it). */
+.spec-name::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+}
+
+.spec-name:focus-visible {
+  outline: none;
+}
+
+.spec-tag {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.spec-since {
+  padding: 1px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.spec-since[data-new] {
+  border-color: var(--new-line);
+  background: var(--new-bg);
+  color: var(--new);
+}
+
+.spec-pane {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 176px;
+  padding: 14px;
+  overflow: hidden;
+  border: 1px solid var(--pane-line);
+  border-radius: 12px;
+  background: var(--nui-canvas);
+}
+
+.spec-card[data-compact] .spec-pane {
+  height: 148px;
+  padding: 12px;
+}
+
+.spec-card[data-compact] .spec-pane .thumb:not(.thumb-page) {
+  zoom: 0.86;
+}
+
+.spec-pane .thumb {
+  width: 100%;
+  max-height: 100%;
+  min-width: 0;
+}
+
+.spec-pane .thumb-page {
+  position: absolute;
+  inset: 0;
+  max-height: none;
+  overflow: hidden;
+}
+
+.spec-summary {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.spec-props {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: 5px 12px;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.spec-prop {
+  display: contents;
+}
+
+.spec-prop dt {
+  overflow: hidden;
+  color: var(--fg);
+  opacity: 0.86;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spec-prop dd {
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spec-default {
+  color: var(--faint);
+}
+
+.spec-more dt {
+  color: var(--faint);
+  opacity: 1;
+}
+
+.spec-props-none {
+  margin: 0;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.spec-foot {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 12px 14px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.spec-foot b {
+  color: var(--fg);
+  font-weight: 500;
+  opacity: 0.8;
+}
+
+/* ── The catalogue page ─────────────────────────────────────────────────── */
+
+.page.page-wide {
+  max-width: 1200px;
+}
+
+.page-wide .page-header + .prose {
+  max-width: 860px;
+}
+
+.catalog-bar {
+  position: sticky;
+  top: var(--header-h);
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 28px 0 4px;
+  padding: 10px 0;
+  background: var(--bg);
+}
+
+.catalog-search {
+  display: flex;
+  flex: 1 1 280px;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 10px 0 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  transition:
-    border-color 120ms,
-    background-color 120ms;
+  background: var(--surface);
+  color: var(--muted);
 }
 
-.component-card:hover {
+.catalog-search:focus-within {
   border-color: var(--line-strong);
-  background: var(--hover);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
-.component-card-name {
+.catalog-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--fg);
+  font-size: 14px;
+}
+
+.catalog-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.catalog-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+
+.catalog-clear:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.catalog-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.catalog-groups button {
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.catalog-groups button:hover {
+  border-color: var(--line-strong);
+  color: var(--fg);
+}
+
+.catalog-groups button[aria-pressed="true"] {
+  border-color: var(--fg);
+  background: var(--fg);
+  color: var(--bg);
+}
+
+/* On a phone the bar scrolls away with the page, and the groups scroll sideways in one line. */
+@media (max-width: 640px) {
+  .catalog-bar {
+    position: static;
+  }
+
+  .catalog-groups {
+    flex-wrap: nowrap;
+    width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .catalog-groups::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.catalog-count {
+  margin: 0 0 8px;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.catalog-group-title {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 14px;
-  font-weight: 600;
+  gap: 8px;
+  margin: 28px 0 14px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
-.component-card-summary {
-  display: -webkit-box;
-  overflow: hidden;
+.catalog-group-count {
+  color: var(--faint);
+  letter-spacing: 0;
+}
+
+.catalog-empty {
+  margin: 32px 0;
   color: var(--muted);
-  font-size: 12.5px;
-  line-height: 1.45;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+}
+
+.catalog-reset {
+  color: var(--accent);
+  text-decoration: underline;
 }
 
 .group-title {

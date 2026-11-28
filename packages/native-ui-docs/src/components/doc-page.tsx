@@ -9,14 +9,25 @@ import { Prose } from './prose'
 
 /**
  * A page of the site: its header (with links to its Markdown), its Markdown drawn as HTML on the server, and
- * prev / next. `children` come after the body (the overview's index, the icon grid).
+ * prev / next. `children` come after the body (the overview's index, the catalogue, the icon grid).
  */
-export function DocPageView({ page, children, body }: { page: DocPage; children?: ReactNode; body?: string }) {
+export function DocPageView({
+  page,
+  children,
+  body,
+  wide,
+}: {
+  page: DocPage
+  children?: ReactNode
+  body?: string
+  /** Wider than the reading column (the catalogue's cards). */
+  wide?: boolean
+}) {
   const md = `${BASE_PATH}/${page.mdSlug}.md`
   const { prev, next } = neighbours(page)
   const type = page.type
   return (
-    <article className="page">
+    <article className={wide ? 'page page-wide' : 'page'}>
       <header className="page-header">
         <div className="page-eyebrow">
           {type ? (
