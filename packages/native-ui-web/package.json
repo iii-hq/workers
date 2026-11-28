@@ -17,6 +17,9 @@
       "types": "./src/host/index.ts",
       "default": "./src/host/index.ts"
     },
+    "./highlight": "./src/render/highlight.ts",
+    "./icons": "./src/render/icons.generated.ts",
+    "./markdown": "./src/render/markdown.ts",
     "./styles.css": "./src/styles.css"
   },
   "scripts": {

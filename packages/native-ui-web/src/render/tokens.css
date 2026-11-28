@@ -75,7 +75,9 @@
   --nui-code-deletion: #f87171;
 }
 
-.nui-root[data-theme="light"] {
+/* A .nui-root without a theme of its own (a code block on a page) follows the page's data-theme. */
+.nui-root[data-theme="light"],
+[data-theme="light"] .nui-root:not([data-theme]) {
   color-scheme: light;
   --nui-canvas: #ffffff;
   --nui-card: #fafafa;

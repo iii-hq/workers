@@ -79,6 +79,17 @@ small CommonMark + GFM parser with no raw HTML; links send `link [href]` and nev
 highlight.js with the Apple host's class → colour map, and draws `diff` itself. Charts, gauges, meters, steps and
 waveforms are SVG, with the readout and `select` of `design.md`. Timestamps use `Intl` and refresh themselves.
 
+Three pieces are exported on their own, for a page that shows code or Markdown the way the host does (the docs
+site renders its pages with them on the server):
+
+| Export | What it is |
+|---|---|
+| `@iii-dev/native-ui-web/highlight` | `highlightLines(code, language)`: lines of `{ text, kind }` segments (style with `.nui-root .nui-c-<kind>`). |
+| `@iii-dev/native-ui-web/markdown` | `parseMarkdown(text)`: the host's CommonMark + GFM blocks, with no raw HTML. |
+| `@iii-dev/native-ui-web/icons` | `LUCIDE`: the catalogue's icons, kebab-case name → Lucide component. |
+
+A `.nui-root` without a `data-theme` of its own follows the page's `[data-theme]`.
+
 ## Develop
 
 ```sh
