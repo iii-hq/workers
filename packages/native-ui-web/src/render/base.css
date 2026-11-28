@@ -173,12 +173,15 @@
 
 .nui-root .nui-middle-start {
   min-width: 0;
+  /* Each half is a flex item: keep the space at the cut (`main · ` + `push`). */
+  white-space: pre;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .nui-root .nui-middle-end {
   flex-shrink: 0;
+  white-space: pre;
 }
 
 .nui-root .nui-faint {

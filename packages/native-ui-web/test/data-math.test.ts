@@ -13,6 +13,7 @@ import {
   meterEnds,
   meterValues,
   nearest,
+  placeXLabels,
   resample,
   runs,
   seriesHueName,
@@ -193,5 +194,28 @@ describe('waveform', () => {
     expect(resample([0.3, 0.6], 4)).toEqual([0.3, 0.3, 0.6, 0.6])
     expect(resample([], 3)).toEqual([0, 0, 0])
     expect(waveMarkers([0.5, 'x', 2], 1024)).toEqual([0.5, 1])
+  })
+})
+
+describe('placeXLabels', () => {
+  it('spaces the labels for the widest one and never lets two touch', () => {
+    const labels = Array.from({ length: 24 }, (_, i) => `-${(23 - i) * 1.5}s`)
+    const placed = placeXLabels(labels, 24, 40, 280, 320, false, 6.7)
+    expect(placed[0]?.index).toBe(0)
+    expect(placed[placed.length - 1]?.index).toBe(23)
+    for (let k = 1; k < placed.length; k++) {
+      const a = placed[k - 1] as { left: number; width: number }
+      const b = placed[k] as { left: number }
+      expect(b.left).toBeGreaterThanOrEqual(a.left + a.width + 6)
+    }
+    for (const l of placed) {
+      expect(l.left).toBeGreaterThanOrEqual(40)
+      expect(l.left + l.width).toBeLessThanOrEqual(320)
+    }
+  })
+
+  it('draws nothing without labels, and skips empty ones', () => {
+    expect(placeXLabels(null, 10, 0, 300, 300, false, 6.7)).toEqual([])
+    expect(placeXLabels(['a', '', 'c'], 3, 0, 300, 300, false, 6.7).map((l) => l.text)).toEqual(['a', 'c'])
   })
 })

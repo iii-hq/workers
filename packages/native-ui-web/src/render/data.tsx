@@ -50,6 +50,7 @@ import {
   meterValues,
   nearest,
   percent,
+  placeXLabels,
   quietStep,
   resample,
   runs,
@@ -65,7 +66,6 @@ import {
   waveMarkers,
   wavePeaks,
   xAt,
-  xLabels,
 } from './data-math'
 import type { NodeComponent, NodeProps } from './node'
 
@@ -121,8 +121,11 @@ function useSvgId(prefix: string): string {
 }
 
 /** A Micro label's width in px, estimated (the UI mono face: about 0.6 em a character at 11 px). */
+/** The width of one character of the axis labels (Geist Mono 11). */
+const MICRO_CHAR = 6.7
+
 function microWidth(text: string): number {
-  return text.length * 6.7
+  return text.length * MICRO_CHAR
 }
 
 type PointerHandlers = {
@@ -615,18 +618,17 @@ function Chart({ p, parent }: NodeProps): ReactNode {
                 {loText}
               </text>
               {hasX
-                ? xLabels(data.points, plot.width, 48, bars).map((i) => {
-                    const text = shownLabels?.[i]
-                    if (!text) return null
-                    const lw = microWidth(text)
-                    const cx = plot.left + xAt(i, data.points, plot.width, bars)
-                    const left = clamp(cx - lw / 2, plot.left, Math.max(plot.left, w - lw))
-                    return (
-                      <text key={i} className="nui-chart-text nui-chart-x" data-index={i} x={left} y={h - 3}>
-                        {text}
-                      </text>
-                    )
-                  })
+                ? placeXLabels(shownLabels, data.points, plot.left, plot.width, w, bars, MICRO_CHAR).map((l) => (
+                    <text
+                      key={l.index}
+                      className="nui-chart-text nui-chart-x"
+                      data-index={l.index}
+                      x={l.left}
+                      y={h - 3}
+                    >
+                      {l.text}
+                    </text>
+                  ))
                 : null}
             </g>
           ) : null}

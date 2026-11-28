@@ -145,6 +145,45 @@ export function xLabels(n: number, width: number, minGap: number, bars: boolean)
   return out
 }
 
+/** One x-axis label where it is drawn: `left` is its start, in the chart's coordinates. */
+export interface PlacedLabel {
+  index: number
+  text: string
+  left: number
+  width: number
+}
+
+/**
+ * The x labels that fit: indices spaced for the widest label, each centred under its point but kept inside the
+ * chart, and one that would touch the label before it left out (the last one stays; the one before it goes).
+ */
+export function placeXLabels(
+  labels: readonly (string | null | undefined)[] | null | undefined,
+  n: number,
+  plotLeft: number,
+  plotWidth: number,
+  totalWidth: number,
+  bars: boolean,
+  charWidth: number,
+): PlacedLabel[] {
+  if (!labels?.length) return []
+  let widest = 0
+  for (let i = 0; i < n; i++) widest = Math.max(widest, (labels[i]?.length ?? 0) * charWidth)
+  const out: PlacedLabel[] = []
+  for (const index of xLabels(n, plotWidth, Math.max(48, widest + 12), bars)) {
+    const text = labels[index]
+    if (!text) continue
+    const width = text.length * charWidth
+    const cx = plotLeft + xAt(index, n, plotWidth, bars)
+    const left = clamp(cx - width / 2, plotLeft, Math.max(plotLeft, totalWidth - width))
+    const touches = (p: PlacedLabel | undefined) => !!p && left < p.left + p.width + 6
+    if (index === n - 1) while (touches(out[out.length - 1])) out.pop()
+    else if (touches(out[out.length - 1])) continue
+    out.push({ index, text, left, width })
+  }
+  return out
+}
+
 /** What a screen reader hears: "Chart, 20 points, from 168 to 260 ms". */
 export function describe(data: ChartData, unit: string | null, what = 'Chart'): string {
   const range = extent(data)

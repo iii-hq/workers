@@ -6,7 +6,7 @@
 
 import { type ReactNode, useCallback, useState } from 'react'
 import type { Card, WebHost } from '../host/host'
-import './components'
+import { ALL_COMPONENTS } from './components'
 import {
   CardElementContext,
   HostContext,
@@ -18,7 +18,7 @@ import {
   TopCardContext,
   WideContext,
 } from './core'
-import { NodeView } from './node'
+import { NodeView, register } from './node'
 import { Overlays } from './overlays'
 import { useHostState } from './view-state'
 
@@ -28,6 +28,8 @@ export interface HostViewProps {
 }
 
 export { useHostState }
+
+register(ALL_COMPONENTS)
 
 /** The host's UI; size it from outside (it fills its box). */
 export function HostView({ host, className }: HostViewProps): ReactNode {
