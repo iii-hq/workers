@@ -79,8 +79,9 @@ describe('Home (board Home1)', () => {
       'registry-2 · dev#502:18',
     ])
     const lines = latest().map((r) => r.lastElementChild?.textContent)
-    expect(lines[0]).toBe('deploying · workers, 3 min so far')
-    expect(lines[1]).toMatch(/^live · .* · 3 min 14 s$/)
+    expect(lines[0]).toBe('deploying · starting the workers, 3 min so far')
+    // registry-2 is not the selected project: where its deploys started is unknown, so only who started them.
+    expect(lines[1]).toBe('live · you · 3 min 14 s')
     expect(lines[4]).toMatch(/^replaced · .* · 3 min 12 s$/)
     // Five parts a bar; the running one is filled, the replaced one is the lighter bar.
     const bars = [...el.querySelectorAll('.iii-cloud-start-late .iii-cloud-sbar')]
