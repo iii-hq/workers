@@ -377,14 +377,10 @@ impl Probe {
             .read(&mut self.buf)
             .and_then(load::parse_loadavg)
             .unwrap_or([f32::NAN; 3]);
-        self.read_sensors(out);
-        for (k, source) in self.pressure.iter().enumerate() {
-            out.pressure[k] = source
-                .read(&mut self.buf)
-                .and_then(pressure::parse_some_total)
-                .map_or(PressureNow::Unknown, PressureNow::Stalled);
-        }
-        out.cpu_energy = self.rapl.as_ref().and_then(|r| r.read(&mut self.buf));
+        // The GPUs before the sensors: an amdgpu card's busy figure fetches
+        // its firmware's metrics (0.1 to 0.8 ms of CPU), which the driver
+        // keeps for a moment; its power, temperatures and fan, read right
+        // after, answer from that copy (3 µs each) instead of fetching again.
         for (slot, gpu) in out.gpus.iter_mut().zip(&self.gpus) {
             *slot = match *gpu {
                 GpuRef::Amd(i) => self.amd[i].read(&mut self.buf),
@@ -394,6 +390,14 @@ impl Probe {
                     .map_or(GpuNow::default(), |nvml| nvml.read(i)),
             };
         }
+        self.read_sensors(out);
+        for (k, source) in self.pressure.iter().enumerate() {
+            out.pressure[k] = source
+                .read(&mut self.buf)
+                .and_then(pressure::parse_some_total)
+                .map_or(PressureNow::Unknown, PressureNow::Stalled);
+        }
+        out.cpu_energy = self.rapl.as_ref().and_then(|r| r.read(&mut self.buf));
         match self.diskstats.read(&mut self.buf) {
             Some(data) => disk::read(data, &self.disks, &mut out.disks),
             None => out.disks.iter_mut().for_each(|d| *d = Default::default()),
