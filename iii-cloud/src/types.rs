@@ -2088,3 +2088,26 @@ pub enum StreamEventType {
     Event,
     End,
 }
+
+/// `iii-cloud::promote` input: the page's own.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PromoteRequest {
+    /// The environment whose branch goes into the other (dev).
+    pub from_environment_id: String,
+    /// The environment that takes it (production).
+    pub to_environment_id: String,
+}
+
+/// The pull request `iii-cloud::promote` opened, or found already open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Promoted {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    /// The `from` environment's branch.
+    pub head: String,
+    /// The `to` environment's branch.
+    pub base: String,
+    /// False when a pull request from `head` into `base` was already open.
+    pub created: bool,
+}

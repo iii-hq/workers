@@ -36,6 +36,8 @@ rules:
   # Person-only (owner decision, 26/11): deploy, approve, merge, and every
   # write to iii cloud (variables, secrets, settings, rollback).
   - '!iii-cloud::deploy'
+  # Opens the pull request from dev into production with the person's gh: the page's.
+  - '!iii-cloud::promote'
   - '!iii-cloud::api::write'
   # Writes the values the person chose on the page, secrets too: the page's.
   - '!iii-cloud::values::save'

@@ -31,6 +31,7 @@ pub const CHECK_READ_ID: &str = "iii-cloud::check::read";
 pub const SECRET_ID: &str = "iii-cloud::secret";
 pub const PROVIDE_ID: &str = "iii-cloud::secret::provide";
 pub const DEPLOY_ID: &str = "iii-cloud::deploy";
+pub const PROMOTE_ID: &str = "iii-cloud::promote";
 pub const WATCH_ID: &str = "iii-cloud::watch";
 pub const HANDOFF_ID: &str = "iii-cloud::handoff";
 pub const HANDOFF_STOP_ID: &str = "iii-cloud::handoff::stop";
@@ -62,6 +63,7 @@ pub const CHECK_GET_DESC: &str = "Read one kept check by id (status.checks lists
 pub const SECRET_DESC: &str = "Ask the person, on the page, for the value of one secret the compose file reads (a name like STRIPE_KEY in ${STRIPE_KEY}), or mark such a name as not needed or their decision. It is not for workers, groups or any choice that is not a variable: a decision goes to the person with harness::ask.";
 pub const PROVIDE_DESC: &str = "The page's own: the person's secret value goes to iii cloud and the worktree's .env. Agents never call it, and the value never comes back.";
 pub const DEPLOY_DESC: &str = "The page's own: merge the pull request and deploy, push the checked commit to an environment's own branch and deploy it, or confirm a waiting deployment, pinned to the plan the person saw. A check of another compose file switches the environment to it first. Only the person deploys; agents never call it.";
+pub const PROMOTE_DESC: &str = "The page's own: open a pull request from one environment's branch into another's (dev into production) with the person's gh, in their project folder, listing the commits; returns the one already open for that head and base instead of a second. Merging it and the deploy stay the person's. Agents never call it.";
 pub const WATCH_DESC: &str = "Follow a deploy to Ready and bring back the evidence when it fails.";
 pub const HANDOFF_DESC: &str = "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker finds the agent's session by it and publishes what the agent is doing as status.agent.";
 pub const HANDOFF_STOP_DESC: &str = "The page's own: stop the agent's running turn for a hand-off, with the harness's own stop. Agents never call it.";
@@ -130,6 +132,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<SecretAsk, SecretRequest>(SECRET_ID, SECRET_DESC),
         spec::<ProvideRequest, SecretRequest>(PROVIDE_ID, PROVIDE_DESC),
         spec::<DeployRequest, Deploy>(DEPLOY_ID, DEPLOY_DESC),
+        spec::<PromoteRequest, Promoted>(PROMOTE_ID, PROMOTE_DESC),
         spec::<WatchRequest, Deploy>(WATCH_ID, WATCH_DESC),
         spec::<HandoffRequest, HandoffResponse>(HANDOFF_ID, HANDOFF_DESC),
         spec::<HandoffStopRequest, HandoffStopResponse>(HANDOFF_STOP_ID, HANDOFF_STOP_DESC),
@@ -348,6 +351,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         DEPLOY_DESC,
         false,
         |c, r: DeployRequest| async move { crate::deploy::deploy(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        PROMOTE_ID,
+        PROMOTE_DESC,
+        false,
+        |c, r: PromoteRequest| async move { crate::promote::promote(&c, r).await },
     );
     register(
         iii,

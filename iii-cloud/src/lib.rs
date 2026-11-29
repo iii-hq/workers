@@ -21,6 +21,7 @@ pub mod handoff;
 pub mod local;
 pub mod problems;
 pub mod project;
+pub mod promote;
 pub mod run;
 pub mod secret;
 pub mod sse;

@@ -7,5 +7,6 @@ case "$1 $2" in
   "pr view") cat "$D/view.json" ;;
   "pr merge") sh "$D/merge.sh" "$@" ;;
   "pr list") cat "$D/list.json" 2>/dev/null || echo '[]' ;;
+  "pr create") cat "$D/create.out" 2>/dev/null || { echo "gh: could not create the pull request" >&2; exit 1; } ;;
   *) echo "unexpected gh call: $*" >&2; exit 1 ;;
 esac
