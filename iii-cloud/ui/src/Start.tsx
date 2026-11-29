@@ -31,6 +31,7 @@ import {
   usualOf,
   whatWaits,
   when,
+  took,
 } from './model'
 import {
   Dot,
@@ -583,12 +584,6 @@ function Account({ host, status }: { host: Host; status: Status }) {
   )
 }
 
-/** 3 min 40 s: the time a deployment took, in the board's words. */
-const longTime = (ms: number) => {
-  const sec = Math.round(ms / 1000)
-  const min = Math.floor(sec / 60)
-  return [min ? `${min} min` : null, sec % 60 || !min ? `${sec % 60} s` : null].filter(Boolean).join(' ')
-}
 const sentenceOf = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : (xs[0] ?? ''))
 export const nameOf = (s: Status, p: Place) => (s.connection.api_key ? p.repository : p.name)
 
@@ -703,7 +698,8 @@ function latestDeploys(s: Status, snaps: Record<string, Snapshot>, now: number) 
     // `status.deploys` holds the selected environment's only: another one's origin is unknown, so only who started it.
     const o = deployOrigin(s, { id: d.id, type: d.type }, d)
     const origin = o.from === 'console' && !s.deploys.some((x) => x.id === d.id) ? o.by : o.origin
-    const took = d.finished_at ? Date.parse(d.finished_at) - since : null
+    // What its stages took, as the environment's list says; the wall time only when no stage has times.
+    const ms = d.finished_at ? barTotal(bars[i]) || Date.parse(d.finished_at) - since : null
     return {
       key: d.id,
       tone: st.tone,
@@ -715,7 +711,7 @@ function latestDeploys(s: Status, snaps: Record<string, Snapshot>, now: number) 
       label: `${name} #${d.number}`,
       line: running
         ? `deploying · ${stage ? `${stage.toLowerCase()}, ` : ''}${minutesLabel(now - since)} so far`
-        : [st.label.toLowerCase(), origin, took != null ? longTime(took) : null].filter(Boolean).join(' · '),
+        : [st.label.toLowerCase(), origin, ms != null ? took(ms) : null].filter(Boolean).join(' · '),
     }
   })
   return { rows, scaleMs }
@@ -877,7 +873,7 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
             )}
             <SectionCard
               title="Latest deploys"
-              note={latest.rows.length ? `stages to scale, full bar ${longTime(latest.scaleMs)}` : undefined}
+              note={latest.rows.length ? `stages to scale, full bar ${took(latest.scaleMs)}` : undefined}
               flush
             >
               <div className="iii-cloud-start-latest">

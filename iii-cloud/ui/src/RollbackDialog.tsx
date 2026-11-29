@@ -51,7 +51,6 @@ export function RollbackDialog({
   const mine = status.deploys.filter((d) => d.environment_id === envId)
   const usual = usualOf(wentLiveOf(mine))
   const now = Date.now()
-  const nextNumber = Math.max(0, ...(cloud?.deployments ?? []).map((d) => d.number), ...mine.map((d) => d.number)) + 1
 
   const servingLocal = serving ? mine.find((d) => d.id === serving.id) : undefined
   const targetLocal = mine.find((d) => d.id === target.id)
@@ -93,7 +92,7 @@ export function RollbackDialog({
         <div className="iii-cloud-rb-head">
           <DialogTitle>{`Roll back ${env} to #${target.number}?`}</DialogTitle>
           <DialogDescription>
-            {`#${target.number} comes back as a new deployment, #${nextNumber}.${serving ? ` ${env} keeps serving #${serving.number} until #${nextNumber} is live.` : ''}`}
+            {`#${target.number} comes back as a new deployment.${serving ? ` ${env} keeps serving #${serving.number} until it is live.` : ''}`}
           </DialogDescription>
         </div>
 

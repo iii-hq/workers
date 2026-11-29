@@ -5,7 +5,7 @@ import { apiPath } from '../fixtures/base'
 import { DEV } from '../fixtures/deploys'
 import { boards } from '../fixtures/index'
 import { ELSEWHERE_AT, WATCHING_AT } from '../fixtures/overview'
-import { barParts } from '../model'
+import { barParts, took } from '../model'
 import { board, btn, click, el, flush, usePage } from './util'
 
 vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
@@ -104,7 +104,7 @@ describe('board 3: roll back from the page', () => {
     await settle()
     const d = dialog()?.textContent ?? ''
     expect(d).toContain('Roll back dev to #5?')
-    expect(d).toContain('#5 comes back as a new deployment, #7. dev keeps serving #6 until #7 is live.')
+    expect(d).toContain('#5 comes back as a new deployment. dev keeps serving #6 until it is live.')
     expect(d).toContain('Live now#69c04e7fSearch: rank by starssearch restarting')
     expect(d).toContain('Comes back#54e1a9b2Drop the separate web containerlive 12 h before #6')
     expect(d).toContain('A deploy, like #6')
@@ -189,5 +189,14 @@ describe('board 4: a deployment that did not start here', () => {
       ['workers', 41000, 'done'],
       ['routes', 11000, 'done'],
     ])
+  })
+})
+
+describe('took', () => {
+  it('says hours past an hour (a push that expired after a day)', () => {
+    expect(took(58_000)).toBe('58 s')
+    expect(took(194_000)).toBe('3 min 14 s')
+    expect(took(86_410_000)).toBe('24 h')
+    expect(took(3_900_000)).toBe('1 h 5 min')
   })
 })

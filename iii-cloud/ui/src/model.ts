@@ -475,7 +475,8 @@ export function deployOrigin(
   const type = local?.type ?? cloud?.type ?? ref.type
   const pr = local?.pr ?? null
   // `check_id` is set only by the worker's own deploy; an approval it made, or a record it created, say the same.
-  const machine = !!local && (!!local.check_id || local.approved_by_worker || local.from_console === false)
+  const machine =
+    !!local && (!!local.check_id || local.approved_by_worker || (type === 'manual' && local.from_console === false))
   const named = whoStarted(cloud, s, members)
   // A rollback is the person's action on this page (nowhere else offers it): theirs reads "from this page" (any other deploy of this worker, "from this machine").
   const mine = type === 'rollback' && named === 'you'
@@ -1266,9 +1267,10 @@ export function missingVariable(d: Diagnosed, names: string[]): string | null {
 
 // ---- stage bars, the rollback and the watch (canvas "Next") ----
 
-/** 3 min 14 s, 58 s. */
+/** 3 min 14 s, 58 s, 24 h, 1 h 5 min. */
 export function took(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000))
+  if (s >= 3600) return `${Math.floor(s / 3600)} h${Math.floor(s / 60) % 60 ? ` ${Math.floor(s / 60) % 60} min` : ''}`
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`
 }
 

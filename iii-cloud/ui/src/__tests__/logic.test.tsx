@@ -132,13 +132,16 @@ describe('one source per fact (the review, defects 1, 2 and 7)', () => {
   const at = (...ds: Deploy[]): Status => ({ ...base, deploys: ds })
 
   it('the same deployment reads the same wherever it is asked: local record alone, or with iii cloud, a push never "from the console"', () => {
-    // A push: the worker did not create it, so it marks `from_console` too; its type says it is a push.
-    const push = dep({ id: 'p', type: 'push', from_console: true, checked_ready: false })
+    // A push: the worker's `from_console` is false for it (only a manual deploy from elsewhere is true), as the
+    // live registry's pushes; its type says it is a push, never "this machine", whoever pushed.
+    const push = dep({ id: 'p', type: 'push', from_console: false, checked_ready: false })
     const s = at(push)
     const alone = deployOrigin(s, push)
     expect(alone.line).toBe('a push to GitHub, not checked')
     expect(deployOrigin(s, push, cloud(push)).line).toBe(alone.line)
     expect(deployOrigin(s, { id: 'p', type: 'push' }, cloud(push)).line).toBe(alone.line)
+    const teammate = cloud(push, { triggered_by: { user_id: 'u-sergio', api_key_id: null } })
+    expect(deployOrigin(s, push, teammate).from).toBe('push')
     // Made by this worker: it was checked first, and an API key from iii cloud is still "you".
     const mine = dep({ id: 'm', type: 'manual', check_id: 'chk-1', checked_ready: true })
     const viaKey = cloud(mine, { triggered_by: { user_id: null, api_key_id: 'k' } })
