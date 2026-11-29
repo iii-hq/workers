@@ -168,16 +168,12 @@ describe('the next-action card: one state for each combination of Env2', () => {
     })
   })
 
-  it('the last deployment failed: its cause, who started it, what still serves; See what failed opens its record', () => {
+  it('the last deployment failed: what failed and what still serves, the cause; its actions are the card’s own', () => {
     const n = next(dev({ deploys: [failed7, ...devDeploys] }, clean))
-    expect(n).toMatchObject({
-      state: 'failed',
-      wait: false,
-      primary: true,
-      action: { label: 'See what failed', kind: 'go', to: { at: 'env', env: DEV.id, deploy: 'dep-7' } },
-    })
-    expect(n.title).toBe("Deployment #7 failed: a migration needs rights iii cloud doesn't give")
-    expect(n.detail).toBe('A push to GitHub, not checked. dev still serves #6.')
+    expect(n).toMatchObject({ state: 'failed', wait: false, primary: true, deployId: 'dep-7' })
+    expect(n.action).toBeUndefined()
+    expect(n.title).toBe('#7 failed at Config and secrets; dev still serves #6')
+    expect(n.detail).toBe("iii cloud stopped it after 2 min: a migration needs rights iii cloud doesn't give. The last three deploys of dev took about 2 min in all.")
   })
 
   it('secret-like files are not counted and never advised, but said by number; templates and certificates count', () => {
@@ -479,7 +475,6 @@ describe('the environment page', () => {
     ['Open the check', { check: needsYou }, 'Home / registry · dev / Deploy'],
     ['Review and deploy', { check: passed }, 'Home / registry · dev / Deploy'],
     ['Follow', { deploys: [running7, ...devDeploys] }, 'Home / registry · dev / Deploy'],
-    ['See what failed', { deploys: [failed7, ...devDeploys] }, 'Home / registry · dev / Deployment #7'],
   ] as [
     string,
     Partial<Status>,

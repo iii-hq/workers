@@ -811,3 +811,105 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-siderow > .iii-cloud-desc {
   text-align: right;
 }
+
+/* Workers: the line under the chips, with the way to the console's restart. */
+[data-iii-ui='iii-cloud'] .iii-cloud-workers-foot {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin: 0;
+}
+
+/* A failed deployment (canvas Env7) and a promotion (Env9): the buttons, and the commits under the text. */
+[data-iii-ui='iii-cloud'] .iii-cloud-next[data-failed] {
+  background: var(--color-alert-muted);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next-actions {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-promote {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  text-align: right;
+  line-height: 1.5;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-commits {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
+  overflow: hidden;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-commits ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-commits-head {
+  padding: 8px 14px;
+  background: var(--color-surface);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-commit {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-commit-msg {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-commit-by {
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-commits-foot {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 12px;
+}
+@container iii-cloud-mng (max-width: 639px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-next-actions,
+  [data-iii-ui='iii-cloud'] .iii-cloud-promote {
+    align-items: stretch;
+    justify-content: stretch;
+    text-align: left;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-commit {
+    grid-template-columns: 76px minmax(0, 1fr);
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-commit-by {
+    grid-column: 2;
+  }
+}
+
+/* The retry dialog's note: what a retry does not change. */
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-note svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--color-ink-faint);
+}

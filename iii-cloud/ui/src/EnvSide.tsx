@@ -143,7 +143,16 @@ export function LogsCell({
 // ---- beside the deployments ----
 
 /** Each worker and whether it is up, the group it runs in, and whether any restarts. */
-export function WorkersPanel({ health, machines }: { health: Health | null; machines: Machines | null }) {
+export function WorkersPanel({
+  health,
+  machines,
+  restartUrl,
+}: {
+  health: Health | null
+  machines: Machines | null
+  /** The environment in the console: a restart is made there, never from this page. */
+  restartUrl?: string | null
+}) {
   if (!health?.workers.length) return null
   const groups = machines?.groups ?? []
   const restarting = health.workers.filter((w) => w.crashloop || (w.restarts ?? 0) > 0)
@@ -165,12 +174,19 @@ export function WorkersPanel({ health, machines }: { health: Health | null; mach
           </li>
         ))}
       </ul>
-      <p className="iii-cloud-desc">
-        {down.length
-          ? `${plural(down.length, 'worker')} ${down.length === 1 ? 'is' : 'are'} not ready: ${down.map((w) => w.worker).join(', ')}.`
-          : restarting.length
-            ? `Restarting: ${restarting.map((w) => `${w.worker}${w.restarts ? ` (${w.restarts})` : ''}`).join(', ')}.`
-            : 'All ready, none restarting.'}
+      <p className="iii-cloud-desc iii-cloud-workers-foot">
+        <span className="iii-cloud-grow">
+          {down.length
+            ? `${plural(down.length, 'worker')} ${down.length === 1 ? 'is' : 'are'} not ready: ${down.map((w) => w.worker).join(', ')}.`
+            : restarting.length
+              ? `Restarting: ${restarting.map((w) => `${w.worker}${w.restarts ? ` (${w.restarts})` : ''}`).join(', ')}.`
+              : 'All ready, none restarting.'}
+        </span>
+        {restartUrl ? (
+          <a className="iii-cloud-link" href={restartUrl} target="_blank" rel="noreferrer">
+            Restart in iii cloud
+          </a>
+        ) : null}
       </p>
     </SectionCard>
   )

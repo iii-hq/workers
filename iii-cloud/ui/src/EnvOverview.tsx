@@ -4,8 +4,8 @@ import { RotateCcw, TriangleAlert } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useEffect } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
+import { sameCommit } from './commits'
 import { useMembers } from './EnvDeploys'
-import { failedLine } from './FailureCard'
 import { useMachinesStream } from './follow'
 import { needsYou } from './findings'
 import { handOff } from './handoff'
@@ -20,6 +20,8 @@ import {
   DOING,
   deployOrigin,
   deployRows,
+  failedStage,
+  failureWords,
   fixBranch,
   isFailedDeploy,
   LIST_SHOWN,
@@ -60,6 +62,7 @@ import type { EnvTabProps, Route } from './route'
 import { barScale, StageBar } from './StageBar'
 import { LogsCell, MachinesCell } from './EnvSide'
 import type {
+  CloudCommit,
   CloudDeployment,
   CloudPlan,
   Deploy,
@@ -109,6 +112,7 @@ export type NextState =
   | 'blocked'
   | 'pull-request'
   | 'deploy'
+  | 'promote'
   | 'elsewhere'
   | 'empty'
   | 'current'
@@ -119,6 +123,19 @@ export type NextButton =
   | { label: string; kind: 'go'; to: Route }
   | { label: string; kind: 'link'; href: string }
 
+/** What a promotion carries: the environment it comes from, its serving deployment and the commits the target lacks. */
+export type Promote = {
+  from: { id: string; name: string; branch: string }
+  to: { id: string; name: string; branch: string }
+  serving: { number: number; sha: string; since: string }
+  /** The target's serving deployment. */
+  target: { number: number; sha: string }
+  commits: CloudCommit[]
+  /** Restarts and errors of `from` since its serving deployment went live; null: not read. */
+  restarts: number | null
+  errors: number | null
+}
+
 export type Next = {
   state: NextState
   /** A strong outline: the card waits for the person. A plain one: they can leave. */
@@ -128,11 +145,16 @@ export type Next = {
   title: string
   detail: string
   action?: NextButton
+  /** `failed`: the deployment whose actions the card offers (logs, retry, the agent). */
+  deployId?: string
+  /** `promote`: what the environment would take from the other, for the button and the list under it. */
+  promote?: Promote
   /** `elsewhere`: the one who pushed (their initial leads the card) and the deployment whose stages it draws. */
   elsewhere?: { initial: string | null; deployId: string }
 }
 
-const sameCommit = (a: string, b: string) => !!a && !!b && (a.startsWith(b) || b.startsWith(a))
+
+const FIVE = ['none', 'one', 'two', 'three', 'four', 'five']
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 const stays = (n: number) => `${plural(n, 'uncommitted change')} ${n === 1 ? 'stays' : 'stay'} in your folder`
@@ -169,6 +191,7 @@ export function blockedNext(
  *  6. failed: the newest deployment failed (unless the folder has moved past that commit: then 9)
  *  6b. blocked: iii cloud's plan of the branch has issues that block a deploy (read for a pull-request branch)
  *  7. pull-request: nothing is live, the environment deploys from a pull request, and one is open
+ *  7b. promote: another environment serves commits this (production) one doesn't
  *  8. deploy: the folder has commits the environment does not serve
  *  9. empty / current: nothing is live yet, or it serves everything in the folder
  * `live` is what serves the environment (iii cloud's current deployment, else the worker's newest ready one).
@@ -187,6 +210,8 @@ export function nextAction(
     valuesPending?: boolean
     /** iii cloud's plan of the branch head blocks a deploy: its issues, and what it checked. */
     blocked?: { issues: PlanIssue[]; source: CloudPlan['plan']['source'] | null } | null
+    /** Another environment serves commits this one doesn't (production's page only). */
+    promote?: Promote | null
   } = {},
 ): Next {
   const now = opts.now ?? Date.now()
@@ -339,14 +364,22 @@ export function nextAction(
   const notServed = p?.checkout.not_served ?? []
   const folderMoved = notServed.length > 0 && !(failed && sameCommit(notServed[0].sha, failed.commit.sha))
   if (failed && !folderMoved) {
-    const cloud = opts.cloud?.find((d) => d.id === failed.id)
+    const past = wentLiveOf(mine, 5)
+    const [lo, hi] = [Math.min(...past.map((p) => p.total)), Math.max(...past.map((p) => p.total))]
+    const mins = (ms: number) => Math.max(1, Math.round(ms / 60_000))
+    const typical =
+      past.length > 1
+        ? ` The last ${FIVE[past.length] ?? past.length} deploys of ${name} took ${mins(lo) === mins(hi) ? `about ${mins(lo)}` : `${mins(lo)} to ${mins(hi)}`} min in all.`
+        : ''
+    const ran = failed.finished_at ? Date.parse(failed.finished_at) - Date.parse(failed.created_at) : 0
+    const cause = failed.failure?.title ?? (failed.error ? failureWords(failed.error) : 'it did not finish')
     return {
       state: 'failed',
       wait: false,
       primary: true,
-      title: failedLine(failed),
-      detail: `${cap(deployOrigin(s, failed, cloud, opts.members).line)}.${liveNumber ? ` ${name} still serves #${liveNumber}.` : ` Nothing was live on ${name}.`}`,
-      action: { label: 'See what failed', kind: 'go', to: { at: 'env', env: envId, deploy: failed.id } },
+      deployId: failed.id,
+      title: `#${failed.number} failed at ${failedStage(failed)}; ${liveNumber ? `${name} still serves #${liveNumber}` : `nothing is live on ${name}`}`,
+      detail: `iii cloud stopped it${ran > 0 ? ` after ${minutesLabel(ran)}` : ''}: ${cause}.${typical}`,
     }
   }
 
@@ -363,6 +396,23 @@ export function nextAction(
       title: `Nothing is live on ${name} yet`,
       detail: `It deploys when pull request #${s.pr.number} into ${s.pr.base} is merged.${merges ? " You're allowed to merge it." : role ? ` An Owner or Admin merges it; you're ${/^[aeiou]/i.test(role) ? 'an' : 'a'} ${role}.` : ''}`,
       action: { label: `Open pull request #${s.pr.number}`, kind: 'link', href: s.pr.url },
+    }
+  }
+
+  const pro = opts.promote
+  if (pro && env?.production && pro.commits.length) {
+    const ran = Math.max(0, now - Date.parse(pro.serving.since))
+    const clean =
+      pro.restarts == null || pro.errors == null
+        ? ''
+        : `: ${pro.restarts ? plural(pro.restarts, 'restart') : 'no restarts'}, ${pro.errors ? plural(pro.errors, 'error') : 'no errors'}`
+    return {
+      state: 'promote',
+      wait: true,
+      primary: true,
+      promote: pro,
+      title: `${pro.from.name} has ${plural(pro.commits.length, 'commit')} ${name} doesn't`,
+      detail: `${pro.from.name} serves #${pro.serving.number} (${sha7(pro.serving.sha)}) and has run it for ${ran >= 3_600_000 ? `${Math.round(ran / 3_600_000)} h` : minutesLabel(ran)}${clean}. ${name} serves #${pro.target.number} (${sha7(pro.target.sha)}, ${pro.to.branch}).`,
     }
   }
 
@@ -423,6 +473,7 @@ export function NextCard({
   next,
   go,
   aside,
+  buttons,
   children,
   onAgain,
   label = 'Next',
@@ -434,6 +485,8 @@ export function NextCard({
   go: (r: Route) => void
   /** Beside the text, before the action: how the environment gets a deploy, when the strip has no room for it. */
   aside?: ReactNode
+  /** Replaces the card's one action: a state with several (a failed deploy) or a write of its own (promote). */
+  buttons?: ReactNode
   /** Below the text, the card's full width: what blocks a deploy. */
   children?: ReactNode
   /** A second, plain button that reads again what the card says. */
@@ -485,7 +538,9 @@ export function NextCard({
           Check again
         </Button>
       ) : null}
-      {act?.kind === 'link' ? (
+      {buttons ? (
+        <div className="iii-cloud-next-actions">{buttons}</div>
+      ) : act?.kind === 'link' ? (
         <Button variant={variant} asChild>
           <a href={act.href} target="_blank" rel="noreferrer">
             {act.label}

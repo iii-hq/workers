@@ -137,9 +137,13 @@ export function useCloud<T>(
 export const Feeds = createContext<Record<string, Cloud<DeploymentList>> | null>(null)
 const PENDING: Cloud<DeploymentList> = { data: null, error: null, loading: true, refetch: () => undefined }
 
-export function useDeployments(host: Host, status: Status, envId: string): Cloud<DeploymentList> {
+const IDLE: Cloud<DeploymentList> = { data: null, error: null, loading: false, refetch: () => undefined }
+
+/** `envId` null reads nothing (an environment that may not exist). */
+export function useDeployments(host: Host, status: Status, envId: string | null): Cloud<DeploymentList> {
   const shared = useContext(Feeds)
-  const own = useCloud<DeploymentList>(host, status, envId, shared ? null : '/deployments')
+  const own = useCloud<DeploymentList>(host, status, envId, shared || envId === null ? null : '/deployments')
+  if (envId === null) return IDLE
   return shared ? (shared[envId] ?? PENDING) : own
 }
 

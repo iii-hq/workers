@@ -115,6 +115,46 @@ function Evidence({ icon, label, children }: { icon: ReactNode; label: ReactNode
 }
 
 /**
+ * The failure handed to the agent, from the page: "Fix with your agent" (or `label`), then the Deploy place, where
+ * its fix goes through the check. While the agent is on it, the way into its chat.
+ */
+export function FixButton({
+  host,
+  status,
+  deploy,
+  go,
+  label = 'Fix with your agent',
+}: {
+  host: Host
+  status: Status
+  deploy: Deploy
+  go?: (r: Route) => void
+  label?: string
+}) {
+  const launching = useLaunch()?.kind === 'launching'
+  if (activeSameKind(status, 'deploy_fix')) {
+    return (
+      <Button variant="secondary" onClick={() => openAgentChat(host, status)}>
+        Open your agent's chat
+      </Button>
+    )
+  }
+  return (
+    <Button
+      variant="primary"
+      disabled={launching || !host.chat?.compose}
+      onClick={() => {
+        void handOff(host, status, 'deploy_fix', deploy).then((ok) => {
+          if (ok) go?.({ at: 'deploy', env: deploy.environment_id, deploy: deploy.id })
+        })
+      }}
+    >
+      {sendLabel(status, 'deploy_fix', label)}
+    </Button>
+  )
+}
+
+/**
  * A failed deployment's record: the cause as the title with "Fix with your agent", `children` (the facts, the
  * record's three cells) under it, then "Where it stopped" with the stage line, the explanation and the last
  * log lines. "Fix with your agent" hands the failure to the agent, then goes to the Deploy place (`go`).
@@ -142,8 +182,6 @@ export function FailureCard({
   children?: ReactNode
 }) {
   const f = deploy.failure
-  const launching = useLaunch()?.kind === 'launching'
-  const working = activeSameKind(status, 'deploy_fix')
   const hint = f ? f.hint : deploy.error?.hint
   const env = status.project?.environments.find((e) => e.id === deploy.environment_id)?.name ?? 'the environment'
   const serving =
@@ -165,23 +203,7 @@ export function FailureCard({
     deploy.environment_id,
     diagnosed(diagnosis.data) ? '/variables' : null,
   )
-  const act = working ? (
-    <Button variant="secondary" onClick={() => openAgentChat(host, status)}>
-      Open your agent's chat
-    </Button>
-  ) : (
-    <Button
-      variant="primary"
-      disabled={launching || !host.chat?.compose}
-      onClick={() => {
-        void handOff(host, status, 'deploy_fix', deploy).then((ok) => {
-          if (ok) go?.({ at: 'deploy', env: deploy.environment_id, deploy: deploy.id })
-        })
-      }}
-    >
-      {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
-    </Button>
-  )
+  const act = <FixButton host={host} status={status} deploy={deploy} go={go} />
   const why =
     'Your agent gets these log lines and works in a separate copy. Its fix goes through the check, and you confirm the deploy.'
   const diag = diagnosed(diagnosis.data)

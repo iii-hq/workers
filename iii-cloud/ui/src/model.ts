@@ -908,7 +908,8 @@ const FAILURE_WORDS: Record<string, string> = {
 export const failureWords = (e: { worker: string | null; code: string }) =>
   `${e.worker ? `${e.worker} ` : ''}${FAILURE_WORDS[e.code] ?? `failed (${e.code})`}`
 
-export const failedStage = (d: Deploy) => (d.error ? cloudStageLabel(d.error.stage) : 'a stage')
+export const failedStage = (d: Deploy) =>
+  d.error ? cloudStageLabel(d.error.stage) : d.failure ? cloudStageLabel(d.failure.stage) : 'a stage'
 
 export const isFailedDeploy = (d: Deploy) => d.outcome === 'failed' || d.outcome === 'no_route'
 

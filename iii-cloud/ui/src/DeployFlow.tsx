@@ -684,11 +684,20 @@ function Watching({
         <SectionCard
           title="Latest lines"
           note={
-            cloudLog ? (
-              <a className="iii-cloud-link" href={cloudLog} target="_blank" rel="noreferrer">
-                Full log in iii cloud
-              </a>
-            ) : null
+            <span className="iii-cloud-row">
+              <button
+                type="button"
+                className="iii-cloud-linkbtn"
+                onClick={() => go({ at: 'logs', env: d.environment_id, deploy: d.id })}
+              >
+                Read the logs
+              </button>
+              {cloudLog ? (
+                <a className="iii-cloud-link" href={cloudLog} target="_blank" rel="noreferrer">
+                  Full log in iii cloud
+                </a>
+              ) : null}
+            </span>
           }
           flush
         >

@@ -432,6 +432,167 @@ const envBlocked: Board = {
   },
 }
 
+// ---- A deploy that failed, its retry, and promoting dev (canvas Env7, Env8, Env9) ----
+// A later afternoon on registry: #20 failed at Build while dev serves #17 (Env7, Env8); a day on, dev serves #21 and
+// production, on main, serves #22 (Env9). Commit times are fixed (the boards' own); who wrote them is you or Dana.
+
+const DEV7 = { id: DEV_DEPLOYS.id, name: 'dev', production: false, branch: 'iii-cloud/ready-production' }
+const ME = { id: 'u1', email: 'you@example.com', name: 'Ada Example' }
+const at = (h: number, m: number, day = 28) => new Date(Date.UTC(2026, 10, day, h + 3, m)).toISOString()
+const line = (sha: string, message: string, when: string, author = 'Ada Example') => ({
+  sha: sha40(sha),
+  message,
+  author,
+  committed_at: when,
+})
+const ahead7 = [
+  line('2be71d0', 'Pin storage to the rust SDK 0.1.14', at(17, 58)),
+  line('7c19f4a', 'Registry: list versions by publish date', at(17, 40)),
+  line('41d8e2c', 'Index versions by worker and publish date', at(17, 22)),
+  line('c5a0e19', 'Merge main into iii-cloud/ready-production', at(16, 5)),
+  line('0b9f3d7', "Answer 404 for a worker that isn't published", at(15, 47)),
+  line('3f6a1c2', 'Version the lock file', at(10, 3, 27)),
+  line('8d2e9b4', 'Read the publish date from the manifest', at(9, 12, 27)),
+]
+const below = [
+  line('6345b96', 'Uncommitted changes from main', at(17, 13, 26)),
+  line('d738d2f', 'Drop cloud.web: the http package receives the traffic', at(2, 11, 26), 'Dana'),
+]
+/** Env7: dev's branch above #17's commit. */
+const sinceSeventeen = { commits: [...ahead7, line('98a3223', 'Merge iii-cloud/ready-production into dev', at(14, 13, 26)), ...below] }
+/** Env9: the same seven above production's commit. */
+const sinceProduction = { commits: [...ahead7, line('e3d145b', 'Merge pull request #41 into main', at(19, 10), 'Dana'), ...below] }
+
+const start = (h: number, m: number, day = 28) => at(h, m, day)
+const dev = (n: number, sha: string, message: string, from: string, over: Partial<Deploy> = {}): Deploy =>
+  worker(n, message, from, { check_id: null, approved_by_worker: false, checked_ready: false, ...over }, sha)
+const failed20 = dev(20, '2be71d0', 'Pin storage to the rust SDK 0.1.14', start(17, 58), {
+  status: 'failed',
+  outcome: 'failed',
+  finished_at: new Date(Date.parse(start(17, 58)) + 604_000).toISOString(),
+  stages: [
+    ...run(start(17, 58), [
+      ['validation', 'passed', null, 3],
+      ['build', 'failed', 'rust:1.91', 601],
+    ]),
+    ...['resources', 'config_secrets', 'workers', 'routes_tls'].map((name) => ({
+      name,
+      status: 'pending',
+      detail: null,
+      started_at: null,
+      finished_at: null,
+    })),
+  ],
+  error: { stage: 'build', worker: null, code: 'BUILD_TIMEOUT', hint: '', action: null },
+  failure: {
+    code: 'BUILD_TIMEOUT',
+    stage: 'build',
+    worker: null,
+    title: 'pulling the base image rust:1.91 timed out',
+    hint: null,
+    log_tail: ['#4 [builder 1/6] FROM docker.io/library/rust:1.91', '#4 ERROR: context deadline exceeded'],
+  },
+})
+const live17 = dev(17, '98a3223', 'Merge iii-cloud/ready-production into dev', start(14, 13, 27), {
+  stages: passed(start(14, 13, 27), [3, 30, 5, 25, 10]),
+  finished_at: new Date(Date.parse(start(14, 13, 27)) + 73_000).toISOString(),
+})
+const older = (n: number, sha: string, build: number, outcome: 'ready' | 'replaced') =>
+  dev(n, sha, 'Merge iii-cloud/ready-production into dev', start(13 - (20 - n), 0, 27), {
+    outcome,
+    status: outcome === 'ready' ? 'ready' : 'replaced',
+    stages: passed(start(13 - (20 - n), 0, 27), [3, build, 5, 50, 12]),
+  })
+const failedDeploys = [failed20, live17, older(16, '6345b96', 55, 'replaced'), older(15, '98a3223', 52, 'replaced'), older(14, '6345b96', 100, 'ready'), older(13, 'd738d2f', 120, 'ready')]
+const failedList = {
+  deployments: failedDeploys.map((d) =>
+    listed(d, d.number === 20 ? null : 'u1', {
+      current: d.number === 17,
+      status: d.number === 17 ? 'ready' : d.status,
+      commit: { sha: d.commit.sha, branch: 'iii-cloud/ready-production', message: d.commit.message },
+    }),
+  ),
+  next_cursor: null,
+}
+const failedStatus: Status = {
+  ...envPageStatus,
+  connection: { ...envPageStatus.connection, user: ME },
+  project: {
+    ...envPageStatus.project!,
+    environments: [{ ...ENV }, DEV7],
+    environment: { ...DEV7, manifest: 'api/worker-compose.yaml', url: 'https://registry-2-dev.iii.cloud' },
+    checkout: {
+      branch: 'iii-cloud/ready-production',
+      head: sha40('2be71d0'),
+      changed_files: ['a.rs', 'b.rs', 'c.rs', 'd.rs'],
+      ahead: 0,
+      not_served: [],
+    },
+  },
+  deploys: failedDeploys,
+}
+const failedCloud = {
+  [apiPath('/deployments')]: { deployments: [], next_cursor: null },
+  [apiPath('/deployments', DEV7.id)]: failedList,
+  [apiPath('/commits', DEV7.id)]: sinceSeventeen,
+  [apiPath('/config/versions', DEV7.id)]: { versions: [{ number: 6, deployment_id: 'dep-20' }, { number: 5, deployment_id: 'dep-17' }] },
+  [apiPath('/health', DEV7.id)]: { ...health, workers: workersOf() },
+  ...envReads(DEV7.id),
+}
+const envFailed: Board = { status: failedStatus, context: { at: 'env', env: DEV7.id }, cloud: failedCloud }
+/** Env8 is Env7 with "Retry #20" pressed. */
+const envRetry: Board = { ...envFailed, dialog: true }
+
+// Env9: production serves #22 (merged into main); dev has run #21 (2be71d0) for 16 hours.
+const prod = (n: number, sha: string, over: Partial<Deploy>): Deploy => ({
+  ...worker(n, 'Merge pull request into main', ago(60 * (28 - n)), { type: 'merge', pr: n === 22 ? 41 : null, ...over }, sha),
+  environment_id: ENV.id,
+  id: `dep-p${n}`,
+  check_id: null,
+})
+const prod22 = prod(22, 'e3d145b', { created_at: ago(60 * 5), finished_at: ago(60 * 5), stages: passed(ago(60 * 5), [3, 40, 5, 30, 10]) })
+const prod19 = prod(19, 'a9f74ad', { status: 'canceled', outcome: 'canceled', created_at: ago(60 * 30), finished_at: ago(60 * 6), type: 'push' })
+const prod18 = prod(18, '9fbbe29', { status: 'replaced', outcome: 'replaced', created_at: ago(60 * 31), finished_at: ago(60 * 30), type: 'push' })
+const dev21 = dev(21, '2be71d0', 'Pin storage to the rust SDK 0.1.14', ago(60 * 16), { stages: passed(ago(60 * 16), [3, 30, 5, 25, 10]), finished_at: ago(60 * 16) })
+const promoteStatus: Status = {
+  ...failedStatus,
+  project: {
+    ...failedStatus.project!,
+    environment: { ...ENV, manifest: 'api/worker-compose.yaml', url: 'https://registry-2.iii.cloud' },
+    checkout: { branch: 'main', head: sha40('e3d145b'), changed_files: [], ahead: 0, not_served: [] },
+  },
+  deploys: [prod22, prod19, prod18],
+}
+const asCloud = (d: Deploy, by: string, over: Record<string, unknown> = {}) =>
+  listed(d, by, { environment_id: d.environment_id, commit: { sha: d.commit.sha, branch: 'main', message: d.commit.message }, ...over })
+const envPromote: Board = {
+  status: promoteStatus,
+  context: { at: 'env', env: ENV.id },
+  cloud: {
+    [apiPath('/deployments')]: { deployments: [], next_cursor: null },
+    [apiPath('/deployments', ENV.id)]: {
+      deployments: [asCloud(prod22, 'u1', { current: true }), asCloud(prod19, 'u-dana'), asCloud(prod18, 'u-dana')],
+      next_cursor: null,
+    },
+    [apiPath('/deployments', DEV7.id)]: { deployments: [asCloud(dev21, 'u1', { current: true, environment_id: DEV7.id })], next_cursor: null },
+    [apiPath('/commits', DEV7.id)]: sinceProduction,
+    [apiPath('/health', DEV7.id)]: { ...health, workers: workersOf() },
+    [apiPath('/logs/histogram', DEV7.id)]: histogram({ 21: [3, 0] }),
+    [apiPath('/health', ENV.id)]: { ...health, workers: workersOf() },
+    [apiPath('/logs/histogram', ENV.id)]: histogram({ 21: [3, 0] }),
+    ...Object.fromEntries(Object.entries(envReads(ENV.id)).filter(([k]) => !k.includes('/logs/histogram'))),
+    [`/teams/${TEAM.id}/members`]: {
+      members: [
+        { user: { id: 'u1', email: 'you@example.com', name: 'Ada Example' }, role: 'developer', joined_at: today(1, 0) },
+        { user: { id: 'u-dana', email: 'dana@example.com', name: 'Dana' }, role: 'developer', joined_at: today(1, 0) },
+      ],
+      invitations: [],
+      roles: [],
+      matrix: {},
+    },
+  },
+}
+
 // Keyed by literal ids so `board('manage-overview')` type-checks.
 export const boards = {
   'manage-overview': manageOverview,
@@ -440,4 +601,7 @@ export const boards = {
   'next-watching': nextWatching,
   'next-rollback': nextRollback,
   'next-elsewhere': nextElsewhere,
+  'env-failed': envFailed,
+  'env-retry': envRetry,
+  'env-promote': envPromote,
 }

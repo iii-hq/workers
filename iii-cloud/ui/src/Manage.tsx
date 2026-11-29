@@ -2,6 +2,8 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button, EmptyState, PageMain, Skeleton } from '@iii-dev/console-ui'
 import { useEffect, useState } from 'react'
 import { useCloud } from './api'
+import { CommitList } from './CommitList'
+import { compareUrl } from './commits'
 import { DeploymentRecord, Deployments, useMembers } from './EnvDeploys'
 import { ActivityPanel, AddressPanel, DataPanel, PlanIssues, usePlanBlock, WorkersPanel } from './EnvSide'
 import {
@@ -27,6 +29,7 @@ import {
   deployState,
   envPageUrl,
   LIST_SHOWN,
+  plural,
   rollbackTarget,
   servingId,
   shortDate,
@@ -35,10 +38,12 @@ import {
   when,
 } from './model'
 import { ErrorPanel, Fresh, Notice, PathBar, StaleNotice, useSwitch } from './parts'
+import { FailedActions, PromoteAction, useMissing, usePromote } from './NextActions'
+import { RetryDialog } from './RetryDialog'
 import { RollbackDialog } from './RollbackDialog'
 import { type AreaProps, envState, pathOf, type Route, type RouteAt } from './route'
 import { useEnvTabs } from './Sidebar'
-import type { CloudDeployment, Status, WorkerError } from './types'
+import type { CloudDeployment, Deploy, Status, WorkerError } from './types'
 import { useValues } from './ValuesEditor'
 import { setRestarting } from './watched'
 
@@ -226,7 +231,9 @@ function EnvHome({
   const c = status.check?.environment_id === envId ? status.check : null
   const first = !status.deploys.some((d) => d.environment_id === envId)
   const values = useValues(host, status, first && c ? { manifest: c.manifest || null } : null)
+  const promote = usePromote(host, status, envId, live)
   const next = nextAction(status, envId, {
+    promote,
     live,
     cloud: cloud?.deployments,
     members,
@@ -242,6 +249,9 @@ function EnvHome({
   const health = watch.open ? watch.health : reads.health.data
   const machines = watch.open ? watch.machines : reads.machines
   const [rollingBack, setRollingBack] = useState<CloudDeployment | null>(null)
+  const [retrying, setRetrying] = useState<Deploy | null>(null)
+  const failed = next.state === 'failed' ? (status.deploys.find((d) => d.id === next.deployId) ?? null) : null
+  const missing = useMissing(host, status, envId, failed, live)
   const target = rollbackTarget(cloud?.deployments)
   const restarting = !!watch.open && !!watch.seen?.names.length
   const names = restarting ? (watch.seen?.names ?? []) : []
@@ -267,7 +277,7 @@ function EnvHome({
           next={next}
           go={go}
           aside={
-            live && env && !narrow
+            live && env && !narrow && !next.deployId && !next.promote
               ? deploysFrom(status, env).aside.map((l) => (
                   <span key={l} className="iii-cloud-line">
                     {l}
@@ -276,8 +286,31 @@ function EnvHome({
               : undefined
           }
           onAgain={next.state === 'blocked' ? plan.refetch : undefined}
+          buttons={
+            failed ? (
+              <FailedActions host={host} status={status} deploy={failed} go={go} onRetry={setRetrying} />
+            ) : next.promote ? (
+              <PromoteAction host={host} status={status} promote={next.promote} />
+            ) : undefined
+          }
         >
           {next.state === 'blocked' && plan.issues ? <PlanIssues issues={plan.issues} /> : null}
+          {failed && live && env && missing.read && missing.commits?.length !== 0 ? (
+            <CommitList
+              status={status}
+              heading={`In #${failed.number}, not live on ${env.name} yet${missing.commits ? `: ${plural(missing.commits.length, 'commit')} since #${live.number}` : ''}`}
+              commits={missing.commits}
+              compare={compareUrl(status, live.sha, failed.commit.sha)}
+            />
+          ) : null}
+          {next.promote ? (
+            <CommitList
+              status={status}
+              heading={`On ${next.promote.from.name}, not on ${next.promote.to.name}: ${plural(next.promote.commits.length, 'commit')}`}
+              commits={next.promote.commits}
+              compare={compareUrl(status, next.promote.target.sha, next.promote.serving.sha)}
+            />
+          ) : null}
         </NextCard>
       )}
       {/* Something else comes first (the check waits for you, a deploy goes): what blocks the branch still shows. */}
@@ -321,12 +354,25 @@ function EnvHome({
           }
         />
         <div className="iii-cloud-envside">
-          {live ? <WorkersPanel health={health} machines={machines} /> : null}
+          {live ? <WorkersPanel health={health} machines={machines} restartUrl={env ? envPageUrl(status, '', env.name) : null} /> : null}
           <DataPanel host={host} status={status} envId={envId} />
           {live && env ? <AddressPanel host={host} status={status} envId={envId} envName={env.name} /> : null}
           {live ? null : <ActivityPanel host={host} status={status} envId={envId} />}
         </div>
       </div>
+      {retrying ? (
+        <RetryDialog
+          host={host}
+          status={status}
+          deploy={retrying}
+          onClose={() => setRetrying(null)}
+          onDone={(id) => {
+            setRetrying(null)
+            feed.refetch()
+            if (id) go({ at: 'deploy', env: envId, deploy: id })
+          }}
+        />
+      ) : null}
       {rollingBack ? (
         <RollbackDialog
           host={host}

@@ -705,6 +705,14 @@ export type Activity = {
 }
 
 /** `GET /deployments/{id}/rollback`: what a rollback to that deployment brings back, and what it doesn't. */
+/** `GET /commits`: the environment's branch, newest first. `author` is a name, never an address. */
+export type CloudCommit = { sha: string; message: string; author?: string | null; committed_at: string }
+export type CommitFeed = { commits: CloudCommit[] }
+/** `GET /config/versions`, newest first: the config each deployment ran with. */
+export type ConfigVersions = { versions: { number: number; deployment_id?: string | null }[] }
+/** `iii-cloud::promote`: the pull request from one environment's branch into another's. `created`: false when one was already open. */
+export type Promoted = { number: number; url: string; title: string; head: string; base: string; created: boolean }
+
 export type RollbackPreview = {
   target: { id: string; number: number; commit: string }
   returns: string[]
