@@ -236,10 +236,6 @@
   outline: 2px solid var(--color-rule-focus);
   outline-offset: 2px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-lrow[data-open] .iii-cloud-lrow-btn {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-lrow-trace {
   flex-shrink: 0;
   height: 20px;
