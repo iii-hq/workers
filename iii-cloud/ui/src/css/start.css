@@ -163,9 +163,6 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-last .iii-cloud-desc {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-chev {
   width: 16px;
@@ -213,9 +210,6 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-last {
   grid-area: last;
   justify-content: flex-start;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-last .iii-cloud-desc {
-  white-space: normal;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-chev {
   display: none;
