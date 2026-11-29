@@ -612,7 +612,8 @@ pub async fn apply_plan(
     // Per skill folder: (install path, absolute path, sha256 the review saw).
     let mut claude_deletes: BTreeMap<String, Vec<(String, std::path::PathBuf, Option<String>)>> =
         BTreeMap::new();
-    let claude_unshared = unshared_claude_deletes(&plan, &actions, &record.contents.claude_owners);
+    let claude_known_use =
+        claude_deletes_known_use(&plan, &actions, &record.contents.claude_owners);
     let journaled_backups = record
         .progress
         .as_ref()
@@ -707,23 +708,26 @@ pub async fn apply_plan(
             .flatten();
         if let Some(text) = &action.write {
             let written = match claude_root {
-                Some(root) => write_claude_file(
-                    root,
-                    &abs,
-                    file,
-                    &plan.kit,
-                    text,
-                    &backup_root,
-                    journaled_backups.get(&file.path).map(String::as_str),
-                )
-                .map(|backup| {
-                    // The copy of what this replacement replaced, journaled
-                    // so a retry reports the same one.
-                    if let Some(copy) = backup {
-                        progress.backups.insert(file.path.clone(), copy.clone());
-                        report.backups.insert(file.path.clone(), copy);
-                    }
-                }),
+                Some(root) => write_claude_file(root, &abs, file, &plan.kit, text, &backup_root)
+                    .map(|done| match done {
+                        // An earlier attempt of this plan wrote it: its copy
+                        // (if it made one) is the one journaled.
+                        ClaudeWrite::Resumed => {
+                            if let Some(copy) = journaled_backups.get(&file.path) {
+                                report.backups.insert(file.path.clone(), copy.clone());
+                            }
+                        }
+                        // This attempt replaced it: the journal records what
+                        // this replacement replaced (a copy, or none), so a
+                        // retry reports that and not an earlier attempt's.
+                        ClaudeWrite::Replaced(Some(copy)) => {
+                            progress.backups.insert(file.path.clone(), copy.clone());
+                            report.backups.insert(file.path.clone(), copy);
+                        }
+                        ClaudeWrite::Replaced(None) => {
+                            progress.backups.remove(&file.path);
+                        }
+                    }),
                 None => crate::sources::write_file_atomic(&abs, text.as_bytes()),
             };
             if let Err(e) = written {
@@ -797,10 +801,8 @@ pub async fn apply_plan(
                 .iter()
                 .map(|(_, abs, ours)| (abs.clone(), ours.clone()))
                 .collect();
-            let unshared = claude_unshared
-                .get(name)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
+            let no_use = claude::KnownUse::new();
+            let known_use = claude_known_use.get(name).unwrap_or(&no_use);
             let mut done = claude::Removal::default();
             let removed = with_marker_retry(|| {
                 claude::remove_files_if_unused(
@@ -810,7 +812,7 @@ pub async fn apply_plan(
                     &env.lock_path,
                     record.contents.claude_owners.get(name),
                     &reviewed,
-                    unshared,
+                    known_use,
                     &mut done,
                 )
             })
@@ -831,7 +833,14 @@ pub async fn apply_plan(
             if !done.removed.is_empty() {
                 claude_changed.insert(name.clone());
             }
-            for path in done.changed.iter().filter_map(path_of) {
+            for (abs, seen) in &done.changed {
+                let Some(path) = path_of(abs) else {
+                    continue;
+                };
+                // Journaled with the bytes it was kept with: a retry of this
+                // plan accepts them (and keeps the file again); a further
+                // change makes the plan stale.
+                progress.written.insert(path.clone(), seen.clone());
                 report.warnings.push(Issue {
                     code: "edited_file_kept".into(),
                     path: Some(path.clone()),
@@ -1118,14 +1127,23 @@ fn next_lock_entry(
 /// between the backup decision and the replace.
 const CLAUDE_WRITE_ATTEMPTS: usize = 3;
 
+/// What [`write_claude_file`] did.
+#[derive(Debug, PartialEq, Eq)]
+enum ClaudeWrite {
+    /// The kit's bytes were already there (an earlier attempt of this plan
+    /// wrote them): nothing was replaced now.
+    Resumed,
+    /// This attempt replaced the file; the copy of what it replaced, when
+    /// one was needed.
+    Replaced(Option<String>),
+}
+
 /// Write kit content over a Claude Code file, backing up first what it
 /// replaces ([`back_up_replaced`]). The file is read again right before the
 /// rename and replaced only if it still holds the bytes that decision was
 /// made on: an edit seen in between is judged (and backed up) again. An
 /// edit saved in the instant after that last read is still replaced (see
-/// [`claude::replace_file`]). Returns the copy of what the replacement
-/// replaced: this attempt's, or `journaled` (an earlier attempt's) when the
-/// kit's bytes are already there.
+/// [`claude::replace_file`]).
 fn write_claude_file(
     root: &std::path::Path,
     abs: &std::path::Path,
@@ -1133,16 +1151,15 @@ fn write_claude_file(
     kit: &str,
     text: &str,
     backup_root: &std::path::Path,
-    journaled: Option<&str>,
-) -> Result<Option<String>, String> {
+) -> Result<ClaudeWrite, String> {
     for _ in 0..CLAUDE_WRITE_ATTEMPTS {
         let (backup, judged) = back_up_replaced(root, abs, file, kit, text, backup_root)?;
         if claude::replace_file(root, abs, text.as_bytes(), judged.as_deref())? {
             let already = judged.as_deref() == Some(sha256_hex(text.as_bytes()).as_str());
             return Ok(if already {
-                journaled.map(str::to_string)
+                ClaudeWrite::Resumed
             } else {
-                backup
+                ClaudeWrite::Replaced(backup)
             });
         }
     }
@@ -1189,32 +1206,36 @@ fn back_up_replaced(
     Ok((Some(copy.display().to_string()), Some(sha)))
 }
 
-/// Per Claude Code skill folder, the files the apply deletes that the
-/// review did not know to be shared (no other owner used them when the plan
-/// was made, `FolderView::shared`): an owner the plan knew about that
-/// records one of them by now, or may be writing it, keeps the folder's
-/// files. A file the review knew to be shared and chose to remove anyway is
-/// not listed: that choice was made knowing. Whether its `default` was
-/// `keep` (an edit, say) says nothing about sharing.
-fn unshared_claude_deletes(
+/// Per Claude Code skill folder, every file the apply deletes, each with
+/// the other owners the review told were using it (`FolderView::shared_by`;
+/// none for a row that did not say so, such as an edited one): an owner the
+/// plan knew about that records one of them by now, or may be writing it,
+/// keeps the folder's files unless the review named it for that file. A
+/// file the review told was shared and the user chose to remove anyway was
+/// removed knowing that, for those owners only. Whether its `default` was
+/// `keep` says nothing about sharing.
+fn claude_deletes_known_use(
     plan: &Plan,
     actions: &BTreeMap<String, FileAction>,
     seen: &BTreeMap<String, claude::FolderView>,
-) -> BTreeMap<String, Vec<String>> {
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+) -> BTreeMap<String, claude::KnownUse> {
+    let mut out: BTreeMap<String, claude::KnownUse> = BTreeMap::new();
     for file in &plan.files {
         let (Some(name), Some(action)) = (claude::skill_of(&file.path), actions.get(&file.path))
         else {
             continue;
         };
-        let shared = seen
-            .get(name)
-            .is_some_and(|v| v.shared.contains(&file.path));
-        if action.delete && !shared {
-            out.entry(name.to_string())
-                .or_default()
-                .push(file.path.clone());
+        if !action.delete {
+            continue;
         }
+        let users = seen
+            .get(name)
+            .and_then(|v| v.shared_by.get(&file.path))
+            .cloned()
+            .unwrap_or_default();
+        out.entry(name.to_string())
+            .or_default()
+            .insert(file.path.clone(), users);
     }
     out
 }
@@ -1273,7 +1294,8 @@ async fn claim_claude_folders(
     // (`Some(None)`: files without a marker), or `None`.
     let mut writes: BTreeMap<String, Option<Option<String>>> = BTreeMap::new();
     let mut deletes: BTreeSet<String> = BTreeSet::new();
-    let unshared = unshared_claude_deletes(plan, actions, seen);
+    let known_use = claude_deletes_known_use(plan, actions, seen);
+    let no_use = claude::KnownUse::new();
     for file in &plan.files {
         let (Some(name), Some(action)) = (claude::skill_of(&file.path), actions.get(&file.path))
         else {
@@ -1326,7 +1348,7 @@ async fn claim_claude_folders(
                 &plan.kit,
                 &env.lock_path,
                 seen.get(name),
-                unshared.get(name).map(Vec::as_slice).unwrap_or_default(),
+                known_use.get(name).unwrap_or(&no_use),
             )
         })
         .await;
@@ -1534,11 +1556,19 @@ mod tests {
         std::fs::read_to_string(path).unwrap()
     }
 
+    /// The copy a [`ClaudeWrite::Replaced`] carries.
+    fn copy_of(done: Result<ClaudeWrite, String>) -> String {
+        match done {
+            Ok(ClaudeWrite::Replaced(Some(copy))) => copy,
+            other => panic!("expected a replacement with a copy, got {other:?}"),
+        }
+    }
+
     /// Another project's unedited copy is replaced without a backup only
     /// while it still holds the bytes the plan judged; a copy edited since
     /// is saved first, an earlier copy is never overwritten, and a retry
-    /// that finds the kit's bytes already written reports the copy the
-    /// successful replacement made (journaled), not an earlier one.
+    /// that finds the kit's bytes already written says it resumed (the
+    /// apply then reports the journaled copy) instead of replacing again.
     #[test]
     fn a_shared_copy_edited_after_the_plan_is_backed_up_before_it_is_replaced() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1547,32 +1577,30 @@ mod tests {
         let abs = root.join("iii-storage/SKILL.md");
         std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
         let file = pristine_shared_file("theirs\n");
-        let write = |journaled: Option<&str>| {
-            write_claude_file(&root, &abs, &file, KIT, "kit\n", &backup_root, journaled)
-        };
+        let write = || write_claude_file(&root, &abs, &file, KIT, "kit\n", &backup_root);
 
         // As the plan saw it: pristine, no copy.
         std::fs::write(&abs, "theirs\n").unwrap();
-        assert_eq!(write(None), Ok(None));
+        assert_eq!(write(), Ok(ClaudeWrite::Replaced(None)));
         assert!(!backup_root.exists());
         assert_eq!(read(&abs), "kit\n");
 
         // Edited after the plan was made: copied out first.
         std::fs::write(&abs, "edit A\n").unwrap();
-        let first = write(None).unwrap().unwrap();
+        let first = copy_of(write());
         assert_eq!(read(&first), "edit A\n");
         assert_eq!(read(&abs), "kit\n");
 
         // Another edit for the same plan gets its own copy.
         std::fs::write(&abs, "edit B\n").unwrap();
-        let second = write(Some(&first)).unwrap().unwrap();
+        let second = copy_of(write());
         assert_ne!(second, first);
         assert_eq!(read(&second), "edit B\n");
         assert_eq!(read(&first), "edit A\n");
         assert_eq!(read(&abs), "kit\n");
 
-        // A retry that finds the kit's bytes reports the journaled copy.
-        assert_eq!(write(Some(&second)), Ok(Some(second.clone())));
-        assert_eq!(write(None), Ok(None));
+        // A retry that finds the kit's bytes replaces nothing.
+        assert_eq!(write(), Ok(ClaudeWrite::Resumed));
+        assert_eq!(read(&abs), "kit\n");
     }
 }

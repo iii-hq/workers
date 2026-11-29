@@ -1389,14 +1389,16 @@ fn assert_skill_removed(root: &Path, name: &str) {
     let folder = root.join(name);
     assert!(!folder.join("SKILL.md").exists(), "{name}/SKILL.md");
     assert!(!claude::marker_path(&folder).exists(), "{name} marker");
-    let left: Vec<String> = std::fs::read_dir(&folder)
-        .map(|entries| {
-            entries
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .filter(|n| n != ".iii-kit.json.lock")
-                .collect()
-        })
-        .unwrap_or_default();
+    // Only a folder that is gone counts as empty: any other error to list
+    // it fails the check.
+    let left: Vec<String> = match std::fs::read_dir(&folder) {
+        Ok(entries) => entries
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != ".iii-kit.json.lock")
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => panic!("cannot list {}: {e}", folder.display()),
+    };
     assert!(left.is_empty(), "{name} still holds {left:?}");
     #[cfg(unix)]
     assert!(!folder.exists(), "{name} folder");
@@ -2997,6 +2999,291 @@ async fn claude_a_failed_deletion_resumes_with_the_same_plan() {
     assert_skill_removed(&root, "iii-database");
 }
 
+/// [`apply`], with the caller also removing the `kanban` container.
+async fn apply_removing_kanban(
+    p: &Project,
+    plan_id: &str,
+    decisions: BTreeMap<String, DecisionInput>,
+) -> Result<super::service::KitPlanResponse, String> {
+    service::run_apply(
+        &p.env,
+        &p.registry,
+        &p.compose,
+        plan_id,
+        &decisions,
+        &["kanban".to_string()],
+        timing(),
+        &noop,
+    )
+    .await
+}
+
+/// `true` when permissions cannot make a write in `dir` fail (running as
+/// root): the caller skips its test.
+#[cfg(unix)]
+fn writable_anyway(dir: &Path) -> bool {
+    let probe = dir.join("probe");
+    let writable = std::fs::write(&probe, "").is_ok();
+    let _ = std::fs::remove_file(probe);
+    writable
+}
+
+/// The journal records what each replacement replaced: an attempt that
+/// replaces the reviewed bytes (no copy needed) clears the copy an earlier
+/// attempt made of an edit, so a later retry that resumes does not report
+/// that copy as what the replacement replaced.
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_a_new_replacement_journals_what_it_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = project();
+    p.registry.publish(
+        "1.0.0",
+        &[
+            ("skills/claude-code/iii-storage/SKILL.md", STORAGE_V1),
+            ("skills/claude-code/iii-storage/reference.md", STORAGE_REF),
+        ],
+        &[("kanban", "^1.4", "1.6.1")],
+    );
+    compose_declares(&p, "^1.4", "1.6.1");
+    let plan = download(&p, KIT, false).await.plan.unwrap();
+    let out = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    p.registry.publish(
+        "1.1.0",
+        &[
+            ("skills/claude-code/iii-storage/SKILL.md", STORAGE_V2),
+            ("skills/claude-code/iii-storage/reference.md", STORAGE_REF),
+            ("skills/claude-code/iii-storage/examples/upload.md", UPLOAD),
+        ],
+        &[],
+    );
+    let plan = download(&p, KIT, false).await.plan.unwrap();
+    let root = claude_root(&p);
+    let skill = root.join("iii-storage/SKILL.md");
+    let examples = root.join("iii-storage/examples");
+    // While Compose works: SKILL.md is edited, and examples/ (written after
+    // SKILL.md) cannot take files.
+    let (edited, blocked) = (skill.clone(), examples.clone());
+    *p.compose.on_remove.lock().unwrap() = Some(Box::new(move || {
+        std::fs::write(&edited, "edit E\n").unwrap();
+        std::fs::create_dir_all(&blocked).unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }));
+    // 1: the edit is copied out, SKILL.md replaced, upload.md fails.
+    let first = apply_removing_kanban(&p, &plan.plan_id, BTreeMap::new()).await;
+    if writable_anyway(&examples) {
+        return;
+    }
+    let err = first.unwrap_err();
+    assert!(err.contains("upload.md"), "{err}");
+    assert_eq!(read(&skill), STORAGE_V2);
+    // 2: the reviewed bytes are back; replaced without a copy, upload.md
+    // fails again.
+    write(&skill, STORAGE_V1);
+    let second = apply_removing_kanban(&p, &plan.plan_id, BTreeMap::new()).await;
+    let err = second.unwrap_err();
+    assert!(err.contains("upload.md"), "{err}");
+    assert_eq!(read(&skill), STORAGE_V2);
+    // 3: SKILL.md already holds the kit's bytes; what its replacement
+    // replaced (the reviewed bytes) needed no copy.
+    std::fs::set_permissions(&examples, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = apply_removing_kanban(&p, &plan.plan_id, BTreeMap::new())
+        .await
+        .unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    let report = out.report.unwrap();
+    assert!(
+        !report
+            .backups
+            .contains_key("claude-skills/iii-storage/SKILL.md"),
+        "{:?}",
+        report.backups
+    );
+    assert_eq!(read(&examples.join("upload.md")), UPLOAD);
+}
+
+/// A file kept because it changed during the apply is journaled with the
+/// bytes it was kept with: once a later failure is fixed, the same plan
+/// resumes and keeps it again; a further change to it makes the plan stale.
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_a_kept_edit_resumes_with_the_same_plan() {
+    use std::os::unix::fs::PermissionsExt;
+    for changed_again in [false, true] {
+        let p = project();
+        p.registry.publish(
+            "1.0.0",
+            &[
+                ("skills/claude-code/iii-storage/SKILL.md", STORAGE_V1),
+                ("skills/claude-code/iii-storage/examples/upload.md", UPLOAD),
+                ("skills/claude-code/iii-database/SKILL.md", DATABASE),
+            ],
+            &[("kanban", "^1.4", "1.6.1")],
+        );
+        compose_declares(&p, "^1.4", "1.6.1");
+        let plan = download(&p, KIT, false).await.plan.unwrap();
+        let out = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
+        assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+        let root = claude_root(&p);
+        let plan = service::plan_remove(&p.env, &p.compose, KIT)
+            .await
+            .unwrap()
+            .plan
+            .unwrap();
+        // iii-database is deleted from first: its SKILL.md is edited while
+        // Compose works; iii-storage's examples/upload.md cannot be deleted.
+        let database = root.join("iii-database/SKILL.md");
+        let edited = database.clone();
+        *p.compose.on_remove.lock().unwrap() = Some(Box::new(move || {
+            std::fs::write(&edited, "edited during the apply\n").unwrap();
+        }));
+        let examples = root.join("iii-storage/examples");
+        std::fs::set_permissions(&examples, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if writable_anyway(&examples) {
+            std::fs::set_permissions(&examples, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let err = apply_removing_kanban(&p, &plan.plan_id, BTreeMap::new())
+            .await
+            .unwrap_err();
+        std::fs::set_permissions(&examples, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(err.contains("upload.md"), "{err}");
+        assert_eq!(read(&database), "edited during the apply\n");
+
+        if changed_again {
+            write(&database, "edited again\n");
+            let out = apply_removing_kanban(&p, &plan.plan_id, BTreeMap::new())
+                .await
+                .unwrap();
+            assert_eq!(out.status, PlanStatus::Replanned, "{}", out.message);
+            assert_eq!(read(&database), "edited again\n");
+            continue;
+        }
+        let out = apply_removing_kanban(&p, &plan.plan_id, BTreeMap::new())
+            .await
+            .unwrap();
+        assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+        let report = out.report.unwrap();
+        let path = "claude-skills/iii-database/SKILL.md";
+        assert!(report.files_kept.iter().any(|f| f == path), "{report:?}");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.code == "edited_file_kept" && w.path.as_deref() == Some(path)),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!(read(&database), "edited during the apply\n");
+        assert_skill_removed(&root, "iii-storage");
+    }
+}
+
+/// An edited row says only that it was edited, not that another project
+/// records the file: an explicit `remove` of it is not a choice made
+/// knowing it is shared, so that project's record keeps it.
+#[tokio::test]
+async fn claude_removing_an_edited_file_another_project_records_keeps_it() {
+    let a = project();
+    publish_claude_v1(&a);
+    download(&a, KIT, true).await;
+    let b = neighbour(&a);
+    publish_claude_v1(&b);
+    download(&b, KIT, true).await;
+    let root = claude_root(&a);
+    let reference = "claude-skills/iii-storage/reference.md";
+    write(&root.join("iii-storage/reference.md"), "my notes\n");
+    let plan = service::plan_remove(&a.env, &a.compose, KIT)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    let f = file_of(&plan, reference);
+    assert_eq!(f.note.as_deref(), Some("edited by you"));
+    assert_eq!(f.default, Some(Decision::Keep));
+    let out = apply(
+        &a,
+        &plan.plan_id,
+        [(
+            reference.to_string(),
+            DecisionInput::Choice(Decision::Remove),
+        )]
+        .into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.status, PlanStatus::Replanned, "{}", out.message);
+    assert!(out.message.contains("also installed by"), "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/reference.md")), "my notes\n");
+}
+
+/// A shared file the user chose to remove was removed knowing who used it
+/// then (b): a project the plan knew in the folder that records the file
+/// only by now (c) keeps it, and the fresh plan, which names both, removes
+/// it.
+#[tokio::test]
+async fn claude_removing_a_shared_file_waits_for_an_owner_the_review_did_not_name() {
+    let a = project();
+    publish_claude_v1(&a);
+    download(&a, KIT, true).await;
+    let b = neighbour(&a);
+    publish_claude_v1(&b);
+    download(&b, KIT, true).await;
+    let c = neighbour(&a);
+    publish_claude_v1(&c);
+    download(&c, KIT, true).await;
+    let root = claude_root(&a);
+    let reference = "claude-skills/iii-storage/reference.md";
+    // c does not record reference.md when a's plan is made.
+    let mut lock = KitsLock::read(&c.env.lock_path).unwrap();
+    let recorded = lock
+        .kits
+        .get_mut(KIT)
+        .unwrap()
+        .files
+        .remove(reference)
+        .unwrap();
+    lock.write(&c.env.lock_path).unwrap();
+    let plan = service::plan_remove(&a.env, &a.compose, KIT)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    let f = file_of(&plan, reference);
+    assert_eq!(f.default, Some(Decision::Keep));
+    assert!(
+        f.note.as_deref().unwrap().contains("also installed by"),
+        "{:?}",
+        f.note
+    );
+    let remove = || -> BTreeMap<String, DecisionInput> {
+        [(
+            reference.to_string(),
+            DecisionInput::Choice(Decision::Remove),
+        )]
+        .into()
+    };
+
+    // c records it by now.
+    let mut lock = KitsLock::read(&c.env.lock_path).unwrap();
+    lock.kits
+        .get_mut(KIT)
+        .unwrap()
+        .files
+        .insert(reference.to_string(), recorded);
+    lock.write(&c.env.lock_path).unwrap();
+    let out = apply(&a, &plan.plan_id, remove()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Replanned, "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/reference.md")), STORAGE_REF);
+
+    let plan = out.plan.unwrap();
+    let out = apply(&a, &plan.plan_id, remove()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert!(!root.join("iii-storage/reference.md").exists());
+    assert!(root.join("iii-storage/SKILL.md").exists());
+}
+
 /// What the apply keeps with a plan (who used a folder's files, the
 /// backups an earlier attempt made) never shows in the function schemas.
 #[test]
@@ -3009,6 +3296,7 @@ fn apply_bookkeeping_stays_out_of_the_function_schemas() {
     );
     let view = serde_json::to_value(schemars::schema_for!(claude::FolderView)).unwrap();
     assert!(view["properties"].get("others").is_some());
+    assert!(view["properties"].get("shared_by").is_none(), "{view}");
     assert!(view["properties"].get("shared").is_none(), "{view}");
 }
 

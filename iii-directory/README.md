@@ -519,14 +519,18 @@ makes it project-scoped. The key hot-reloads.
 - Before deleting, an apply checks each folder again under its marker lock:
   a project the plan did not know about (one that installed, or registered,
   since), or one it knew that now records — or, its apply still under way,
-  may be writing — a file the review did not know to be shared, makes it
-  `replanned`, with nothing deleted. (An explicit `remove` of a file the
-  review showed as shared still deletes it.) A project that starts using the
-  folder in the instant between that check and the deletion keeps the files
-  too: they stay, this project no longer manages them, and the report's
-  `warnings` carry `claude_skill_shared_remove`. Each file is read again right
-  before it is deleted; one whose bytes changed since the review stays, with
-  an `edited_file_kept` warning in the report.
+  may be writing — a file being deleted, makes it `replanned`, with nothing
+  deleted. The exception is a file whose row showed that project using it
+  ("kept: also installed by …"): an explicit `remove` of it still deletes it.
+  An edited row ("edited by you") shows no sharing, so it gets no exception.
+  A project that starts using the folder in the instant between that check
+  and the deletion keeps the files too: they stay, this project no longer
+  manages them, and the report's `warnings` carry
+  `claude_skill_shared_remove`. Each file is read again right before it is
+  deleted; one whose bytes changed since the review stays, with an
+  `edited_file_kept` warning in the report. It is journaled with those bytes,
+  so a retry of the same plan keeps it again, and any further change makes
+  the plan stale.
 - Owners count as live unless they are surely gone: a `kits.lock` absent
   from a project folder that exists, or one that no longer records the kit
   with files in that folder — and no registration of the last hour. Every

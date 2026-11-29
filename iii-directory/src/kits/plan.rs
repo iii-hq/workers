@@ -1817,13 +1817,17 @@ where
 }
 
 /// What the apply checks before it deletes from a Claude Code skill folder:
-/// who used each folder this plan may delete from, and which of its files
-/// another owner used (`shared`: an explicit `remove` of those was made
-/// knowing).
+/// who used each folder this plan may delete from, and, for each of its
+/// files whose row told that another owner uses it (`disclosed`), which
+/// owners used it (`shared_by`: an explicit `remove` of the file was made
+/// knowing those use it, and only those). An edited row says only that it
+/// was edited: its file is not recorded, so an explicit `remove` of it
+/// still stops for any other owner using it.
 fn record_claude_owners(
     view: &LocalView<'_>,
     kit: &str,
     files: &[PlanFile],
+    disclosed: &BTreeSet<String>,
     owners: &mut BTreeMap<String, FolderOwner>,
     contents: &mut PlanContents,
 ) {
@@ -1845,14 +1849,21 @@ fn record_claude_owners(
         {
             contents.claude_owners.insert(name.to_string(), seen);
         }
-        let used = match &*owner {
+        if !disclosed.contains(&file.path) {
+            continue;
+        }
+        let users: BTreeSet<String> = match &*owner {
             FolderOwner::ThisKit { others } => others
                 .iter()
-                .any(|o| o.may_use_any() || o.files.contains_key(&file.path)),
-            _ => false,
+                .filter(|o| o.may_use_any() || o.files.contains_key(&file.path))
+                .map(|o| o.key.clone())
+                .collect(),
+            _ => BTreeSet::new(),
         };
-        if used && let Some(seen) = contents.claude_owners.get_mut(name) {
-            seen.shared.insert(file.path.clone());
+        if !users.is_empty()
+            && let Some(seen) = contents.claude_owners.get_mut(name)
+        {
+            seen.shared_by.insert(file.path.clone(), users);
         }
     }
 }
@@ -1999,6 +2010,8 @@ async fn build_update_plan_once(
     let mut new_groups: BTreeMap<String, Vec<ClaudeEntry>> = BTreeMap::new();
     let mut blocked: BTreeMap<String, String> = BTreeMap::new();
     let mut shared: BTreeMap<String, String> = BTreeMap::new();
+    // Removed Claude Code files whose row says another owner uses them.
+    let mut disclosed: BTreeSet<String> = BTreeSet::new();
     let mut owners: BTreeMap<String, FolderOwner> = BTreeMap::new();
     // Who owns each installed Claude Code folder now, and the folder-wide
     // warnings that follow from it.
@@ -2408,6 +2421,7 @@ async fn build_update_plan_once(
                         let why = claude_still_used(view, &kit, &path, &mut owners);
                         if let Some(why) = &why {
                             shared.entry(name.clone()).or_insert_with(|| why.clone());
+                            disclosed.insert(path.clone());
                         }
                         why
                     }
@@ -2492,7 +2506,14 @@ async fn build_update_plan_once(
         );
     }
     let caps = capabilities(old_detail.as_ref(), detail, &workers);
-    record_claude_owners(view, &kit, &plan_files, &mut owners, &mut contents);
+    record_claude_owners(
+        view,
+        &kit,
+        &plan_files,
+        &disclosed,
+        &mut owners,
+        &mut contents,
+    );
     let plan = Plan {
         plan_id: new_plan_id(),
         kind: PlanKind::Update,
@@ -2570,6 +2591,8 @@ fn build_remove_plan_once(
     let mut warnings = Vec::new();
     let mut blocked: BTreeMap<String, String> = BTreeMap::new();
     let mut shared: BTreeMap<String, String> = BTreeMap::new();
+    // Claude Code files whose row says another owner uses them.
+    let mut disclosed: BTreeSet<String> = BTreeSet::new();
     let mut owners: BTreeMap<String, FolderOwner> = BTreeMap::new();
     for (path, entry) in &locked.files {
         if entry.skipped {
@@ -2648,6 +2671,7 @@ fn build_remove_plan_once(
         };
         if let (Some(name), Some(why)) = (&claude_name, &in_use) {
             shared.entry(name.clone()).or_insert_with(|| why.clone());
+            disclosed.insert(path.clone());
         }
         if edited {
             warnings.push(Issue {
@@ -2736,7 +2760,7 @@ fn build_remove_plan_once(
             }
         })
         .collect();
-    record_claude_owners(view, kit, &files, &mut owners, &mut contents);
+    record_claude_owners(view, kit, &files, &disclosed, &mut owners, &mut contents);
     let plan = Plan {
         plan_id: new_plan_id(),
         kind: PlanKind::Remove,

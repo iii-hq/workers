@@ -359,7 +359,12 @@ pub fn replace_file(
         let _ = std::fs::remove_file(tmp);
     };
     match expected {
-        None => publish_new(&tmp, dest, |from, to| std::fs::hard_link(from, to)),
+        None => publish_new(
+            &tmp,
+            dest,
+            |from, to| std::fs::hard_link(from, to),
+            rename_no_replace,
+        ),
         Some(sha) => match read_sha(root, dest) {
             Ok(Some(now)) if now == sha => rename_staged(&tmp, dest).map(|()| true),
             Ok(_) => {
@@ -376,8 +381,9 @@ pub fn replace_file(
 
 /// Move the staged `tmp` to `dest` only if nothing is there: through `link`
 /// (a hard link, which fails if a file appeared), or where the file system
-/// has no links, a rename that never replaces (Linux
-/// `renameat2(RENAME_NOREPLACE)`, macOS `renameatx_np(RENAME_EXCL)`).
+/// has no links, through `rename`, a rename that never replaces
+/// ([`rename_no_replace`]: Linux `renameat2(RENAME_NOREPLACE)`, macOS
+/// `renameatx_np(RENAME_EXCL)`, which a file system may not support).
 /// `Ok(false)`: a file is there now. Where neither works the write fails
 /// and nothing is written: a plain rename could replace a file that
 /// appeared after the last look. `tmp` never stays behind.
@@ -385,6 +391,7 @@ fn publish_new(
     tmp: &Path,
     dest: &Path,
     link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<bool, String> {
     let discard = || {
         let _ = std::fs::remove_file(tmp);
@@ -400,7 +407,7 @@ fn publish_new(
         }
         Err(e) => e,
     };
-    match rename_no_replace(tmp, dest) {
+    match rename(tmp, dest) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             discard();
@@ -989,14 +996,20 @@ pub struct FolderView {
     /// The live owners besides this project (`kits.lock` paths).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub others: BTreeSet<String>,
-    /// The install paths of this folder another owner was using then (one
-    /// whose files could not be told: all of them). Kept with the plan, never
-    /// sent: an explicit `remove` of one of these was made knowing it is
-    /// shared.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    /// Per install path of this folder whose row told that another owner
+    /// uses it, the owners using it then (one whose files could not be
+    /// told uses all of them). Kept with the plan, never sent: an explicit
+    /// `remove` of one of these was made knowing those owners use it, and
+    /// only those.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(skip)]
-    pub shared: BTreeSet<String>,
+    pub shared_by: KnownUse,
 }
+
+/// Per install path an apply deletes from a skill folder, the other owners
+/// (`kits.lock` paths) the review told were using it (none: it told of no
+/// other use).
+pub type KnownUse = BTreeMap<String, BTreeSet<String>>;
 
 impl FolderView {
     /// `None` for a marker that cannot be read or is busy: such a folder is
@@ -1022,17 +1035,17 @@ impl FolderView {
 /// lock) against what the plan saw (`seen`; `None`: the plan recorded
 /// nothing, so only a folder this kit's marker names with no other live
 /// owner is deleted from). `None`: nobody the review did not know about
-/// uses the folder, and no owner it knew now records one of `unshared`
-/// (the install paths the review did not know to be shared) or may be
-/// writing it (its files cannot be told, or its apply is under way: its
-/// `kits.lock` may not list yet what it writes).
+/// uses the folder, and no owner it knew now records one of the files being
+/// deleted (`deleted`) or may be writing it (its files cannot be told, or
+/// its apply is under way: its `kits.lock` may not list yet what it
+/// writes), unless the review told that this owner uses that file.
 fn removal_blocker(
     folder: &Path,
     name: &str,
     kit: &str,
     lock_path: &Path,
     seen: Option<&FolderView>,
-    unshared: &[String],
+    deleted: &KnownUse,
 ) -> Option<String> {
     match read_marker(folder) {
         MarkerRead::Unreadable(reason) | MarkerRead::Busy(reason) => Some(format!(
@@ -1056,9 +1069,10 @@ fn removal_blocker(
                 .into_iter()
                 .find(|o| {
                     !known.is_some_and(|k| k.contains(&o.key))
-                        || (!unshared.is_empty()
-                            && (o.may_use_any()
-                                || unshared.iter().any(|p| o.files.contains_key(p))))
+                        || deleted.iter().any(|(path, users)| {
+                            (o.may_use_any() || o.files.contains_key(path))
+                                && !users.contains(&o.key)
+                        })
                 })
                 .map(|o| format!("also installed by {}", o.describe()))
         }
@@ -1073,7 +1087,7 @@ pub fn check_removal(
     kit: &str,
     lock_path: &Path,
     seen: Option<&FolderView>,
-    unshared: &[String],
+    deleted: &KnownUse,
 ) -> Result<Option<String>, MarkerFail> {
     let folder = root.join(name);
     check_below_root(root, &marker_path(&folder)).map_err(MarkerFail::Changed)?;
@@ -1082,7 +1096,7 @@ pub fn check_removal(
     }
     with_marker_lock(root, &folder, || {
         Ok(removal_blocker(
-            &folder, name, kit, lock_path, seen, unshared,
+            &folder, name, kit, lock_path, seen, deleted,
         ))
     })
 }
@@ -1093,8 +1107,9 @@ pub fn check_removal(
 pub struct Removal {
     /// Deleted, or already gone.
     pub removed: Vec<PathBuf>,
-    /// Kept: its bytes are not the ones the review saw any more.
-    pub changed: Vec<PathBuf>,
+    /// Kept: its bytes are not the ones the review saw any more (the
+    /// sha256 they had when it was kept).
+    pub changed: Vec<(PathBuf, String)>,
 }
 
 /// Delete `files` (below `<root>/<name>`, each with the sha256 the review
@@ -1113,7 +1128,7 @@ pub fn remove_files_if_unused(
     lock_path: &Path,
     seen: Option<&FolderView>,
     files: &[(PathBuf, Option<String>)],
-    unshared: &[String],
+    deleted: &KnownUse,
     done: &mut Removal,
 ) -> Result<Option<String>, MarkerFail> {
     let folder = root.join(name);
@@ -1123,7 +1138,7 @@ pub fn remove_files_if_unused(
         return Ok(None);
     }
     with_marker_lock(root, &folder, || {
-        if let Some(why) = removal_blocker(&folder, name, kit, lock_path, seen, unshared) {
+        if let Some(why) = removal_blocker(&folder, name, kit, lock_path, seen, deleted) {
             return Ok(Some(why));
         }
         for (file, reviewed) in files {
@@ -1132,8 +1147,8 @@ pub fn remove_files_if_unused(
                 Some(now) if Some(&now) == reviewed.as_ref() => {
                     remove_file(root, file).map_err(MarkerFail::Io)?;
                 }
-                Some(_) => {
-                    done.changed.push(file.clone());
+                Some(now) => {
+                    done.changed.push((file.clone(), now));
                     continue;
                 }
             }
@@ -1553,7 +1568,7 @@ mod tests {
         lock: &Path,
         seen: Option<&FolderView>,
         files: &[PathBuf],
-        unshared: &[String],
+        known_use: &KnownUse,
     ) -> Result<Option<String>, MarkerFail> {
         let mut done = Removal::default();
         remove_files_if_unused(
@@ -1563,9 +1578,23 @@ mod tests {
             lock,
             seen,
             &reviewed(files),
-            unshared,
+            known_use,
             &mut done,
         )
+    }
+
+    /// What a review told about the files deleted: each install path with
+    /// the owners it said use it.
+    fn told(entries: &[(&str, &[&Path])]) -> KnownUse {
+        entries
+            .iter()
+            .map(|(path, owners)| {
+                (
+                    format!("{PATH_PREFIX}iii-storage/{path}"),
+                    owners.iter().map(|o| owner_key(o)).collect(),
+                )
+            })
+            .collect()
     }
 
     #[test]
@@ -1901,19 +1930,21 @@ mod tests {
         let b = tmp.path().join("b/kits.lock");
         std::fs::create_dir_all(b.parent().unwrap()).unwrap();
         update_owners(&root, "iii-storage", KIT, &b, REGISTER).unwrap();
-        let why = check_removal(&root, "iii-storage", KIT, &a, Some(&seen), &[]).unwrap();
+        let nothing = told(&[("SKILL.md", &[]), ("examples/upload.md", &[])]);
+        let why = check_removal(&root, "iii-storage", KIT, &a, Some(&seen), &nothing).unwrap();
         assert!(why.is_some_and(|w| w.contains("installing it right now")));
-        let why = remove_now(&root, &a, Some(&seen), &files, &[])
+        let why = remove_now(&root, &a, Some(&seen), &files, &nothing)
             .unwrap()
             .unwrap();
         assert!(why.contains("also installed by"), "{why}");
         assert!(files.iter().all(|f| f.exists()));
 
-        // An owner the review knew about (the user chose remove anyway) does
+        // An owner the review told about (the user chose remove anyway) does
         // not stop it.
         let seen_b = FolderView::of(&folder_owner(&root, "iii-storage", KIT, &a), KIT).unwrap();
+        let told_b = told(&[("SKILL.md", &[&b]), ("examples/upload.md", &[&b])]);
         assert_eq!(
-            remove_now(&root, &a, Some(&seen_b), &files, &[]).unwrap(),
+            remove_now(&root, &a, Some(&seen_b), &files, &told_b).unwrap(),
             None
         );
         assert!(files.iter().all(|f| !f.exists()));
@@ -1923,7 +1954,7 @@ mod tests {
         // No record of the plan: only a folder nobody else uses.
         std::fs::write(folder.join("SKILL.md"), "kit").unwrap();
         assert!(
-            check_removal(&root, "iii-storage", KIT, &a, None, &[])
+            check_removal(&root, "iii-storage", KIT, &a, None, &nothing)
                 .unwrap()
                 .is_some()
         );
@@ -1931,7 +1962,7 @@ mod tests {
         update_owners(&root, "iii-storage", KIT, &b, OwnerOp::Release).unwrap();
         std::fs::remove_file(marker_path(&folder)).unwrap();
         assert!(
-            remove_now(&root, &a, Some(&seen), &files[..1], &[])
+            remove_now(&root, &a, Some(&seen), &files[..1], &nothing)
                 .unwrap()
                 .unwrap()
                 .contains("marker is gone")
@@ -1954,14 +1985,14 @@ mod tests {
         std::fs::create_dir_all(folder.join("examples")).unwrap();
         std::fs::write(folder.join("examples/upload.md"), "kit").unwrap();
         let files = [folder.join("examples/upload.md")];
-        let unshared = [format!("{PATH_PREFIX}iii-storage/examples/upload.md")];
+        let unshared = told(&[("examples/upload.md", &[])]);
         let seen = FolderView::of(&folder_owner(&root, "iii-storage", KIT, &a), KIT).unwrap();
         assert!(seen.others.contains(&owner_key(&b)));
 
         // b records upload.md now.
         let mut lock = KitsLock::read(&b).unwrap();
         lock.kits.get_mut(KIT).unwrap().files.insert(
-            unshared[0].clone(),
+            format!("{PATH_PREFIX}iii-storage/examples/upload.md"),
             LockedFile {
                 sha256: "1".repeat(64),
                 skipped: false,
@@ -1988,6 +2019,65 @@ mod tests {
         assert!(found(&folder).owners.contains(&owner_key(&b)));
     }
 
+    /// A file the review told was shared (b records it) and the user chose
+    /// to remove anyway goes while only b records it; an owner the plan
+    /// knew for the folder but not for that file (c) that records it by now
+    /// keeps it.
+    #[test]
+    fn a_shared_file_removed_knowingly_waits_for_an_owner_the_review_did_not_name() {
+        use super::super::lock::LockedFile;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("claude");
+        let folder = root.join("iii-storage");
+        let a = owner_lock(&tmp.path().join("a/kits.lock"), "iii-storage");
+        let b = owner_lock(&tmp.path().join("b/kits.lock"), "iii-storage");
+        let c = owner_lock(&tmp.path().join("c/kits.lock"), "iii-storage");
+        for owner in [&a, &b, &c] {
+            install(&root, "iii-storage", owner);
+        }
+        let upload = format!("{PATH_PREFIX}iii-storage/examples/upload.md");
+        let records_upload = |lock: &Path| {
+            let mut kits = KitsLock::read(lock).unwrap();
+            kits.kits.get_mut(KIT).unwrap().files.insert(
+                upload.clone(),
+                LockedFile {
+                    sha256: "1".repeat(64),
+                    skipped: false,
+                },
+            );
+            kits.write(lock).unwrap();
+        };
+        records_upload(&b);
+        std::fs::create_dir_all(folder.join("examples")).unwrap();
+        std::fs::write(folder.join("examples/upload.md"), "kit").unwrap();
+        let files = [folder.join("examples/upload.md")];
+        let seen = FolderView::of(&folder_owner(&root, "iii-storage", KIT, &a), KIT).unwrap();
+        assert!(seen.others.contains(&owner_key(&c)));
+        let told_b = told(&[("examples/upload.md", &[&b])]);
+
+        // c records it too now.
+        records_upload(&c);
+        let why = check_removal(&root, "iii-storage", KIT, &a, Some(&seen), &told_b)
+            .unwrap()
+            .unwrap();
+        assert!(why.contains("also installed by"), "{why}");
+        assert!(why.contains(&display_path(c.parent().unwrap())), "{why}");
+        assert!(
+            remove_now(&root, &a, Some(&seen), &files, &told_b)
+                .unwrap()
+                .is_some()
+        );
+        assert!(files[0].exists());
+
+        // Without c's record, b's (told) does not keep it.
+        let _ = owner_lock(&c, "iii-storage");
+        assert_eq!(
+            remove_now(&root, &a, Some(&seen), &files, &told_b).unwrap(),
+            None
+        );
+        assert!(!files[0].exists());
+    }
+
     /// A project the plan knew whose apply is under way (registered, its
     /// files written, its `kits.lock` not yet) may be writing any file of
     /// the folder: its old lock never proves one unused. Once it confirms,
@@ -2004,7 +2094,7 @@ mod tests {
         std::fs::create_dir_all(folder.join("examples")).unwrap();
         std::fs::write(folder.join("examples/upload.md"), "kit").unwrap();
         let files = [folder.join("examples/upload.md")];
-        let unshared = [format!("{PATH_PREFIX}iii-storage/examples/upload.md")];
+        let unshared = told(&[("examples/upload.md", &[])]);
         let seen = FolderView::of(&folder_owner(&root, "iii-storage", KIT, &a), KIT).unwrap();
         assert!(seen.others.contains(&owner_key(&b)));
 
@@ -2066,7 +2156,7 @@ mod tests {
             &a,
             Some(&seen),
             &review,
-            &[],
+            &KnownUse::new(),
             &mut done,
         )
         .unwrap();
@@ -2075,7 +2165,10 @@ mod tests {
             done,
             Removal {
                 removed: vec![files[0].clone()],
-                changed: vec![files[1].clone()],
+                changed: vec![(
+                    files[1].clone(),
+                    super::super::lock::sha256_hex(b"edited after the review")
+                )],
             }
         );
         assert!(!files[0].exists());
@@ -2113,7 +2206,7 @@ mod tests {
             &a,
             Some(&seen),
             &review,
-            &[],
+            &KnownUse::new(),
             &mut done,
         );
         std::fs::set_permissions(&examples, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2128,14 +2221,28 @@ mod tests {
 
     /// Creating a file that must not exist never replaces one that appeared:
     /// without hard links, a rename that never replaces; without that
-    /// either, the write fails and writes nothing.
+    /// either (the system or the file system offers none), the write fails
+    /// and writes nothing. The rename's outcomes are injected, so the test
+    /// does not depend on what the temp file system supports; the real one
+    /// is held to the same promise, whichever outcome it has here.
     #[test]
     fn a_new_file_is_never_created_over_one_that_appeared() {
+        use std::io::{Error, ErrorKind};
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("claude");
         let dest = root.join("iii-storage/SKILL.md");
-        let no_links = |_: &Path, _: &Path| -> std::io::Result<()> {
-            Err(std::io::Error::other("no hard links here"))
+        let no_links =
+            |_: &Path, _: &Path| -> std::io::Result<()> { Err(Error::other("no hard links here")) };
+        // A rename that never replaces, as renameat2(RENAME_NOREPLACE) does.
+        let exclusive = |from: &Path, to: &Path| -> std::io::Result<()> {
+            if to.exists() {
+                return Err(Error::from(ErrorKind::AlreadyExists));
+            }
+            std::fs::rename(from, to)
+        };
+        // A file system (or system) without one.
+        let unsupported = |_: &Path, _: &Path| -> std::io::Result<()> {
+            Err(Error::new(ErrorKind::Unsupported, "not supported here"))
         };
         let staged = |bytes: &[u8]| stage(&root, &dest, bytes).unwrap();
         let leftovers = || {
@@ -2145,20 +2252,45 @@ mod tests {
                 .filter(|n| crate::sources::is_staging_name(n))
                 .count()
         };
-        let tmp_file = staged(b"kit");
-        let created = publish_new(&tmp_file, &dest, no_links);
-        if cfg!(any(target_os = "linux", target_vendor = "apple")) {
-            assert_eq!(created, Ok(true));
-            assert_eq!(std::fs::read_to_string(&dest).unwrap(), "kit");
-            // Someone created it meanwhile: left alone.
-            std::fs::write(&dest, "theirs").unwrap();
-            let tmp_file = staged(b"kit again");
-            assert_eq!(publish_new(&tmp_file, &dest, no_links), Ok(false));
-            assert_eq!(std::fs::read_to_string(&dest).unwrap(), "theirs");
-        } else {
-            assert!(created.is_err(), "{created:?}");
-            assert!(!dest.exists());
+        let content = || std::fs::read_to_string(&dest).unwrap();
+
+        // Absent: created.
+        assert_eq!(
+            publish_new(&staged(b"kit"), &dest, no_links, exclusive),
+            Ok(true)
+        );
+        assert_eq!(content(), "kit");
+        assert_eq!(leftovers(), 0);
+        // Someone created it meanwhile: left alone.
+        std::fs::write(&dest, "theirs").unwrap();
+        assert_eq!(
+            publish_new(&staged(b"kit again"), &dest, no_links, exclusive),
+            Ok(false)
+        );
+        assert_eq!(content(), "theirs");
+        assert_eq!(leftovers(), 0);
+        // No rename that never replaces: fails, writing nothing.
+        let failed = publish_new(&staged(b"kit"), &dest, no_links, unsupported);
+        assert!(failed.is_err(), "{failed:?}");
+        assert_eq!(content(), "theirs");
+        assert_eq!(leftovers(), 0);
+        std::fs::remove_file(&dest).unwrap();
+        let failed = publish_new(&staged(b"kit"), &dest, no_links, unsupported);
+        assert!(failed.is_err(), "{failed:?}");
+        assert!(!dest.exists());
+        assert_eq!(leftovers(), 0);
+
+        // The real rename, whether this file system supports it or not:
+        // created, or failed with nothing written; never over a file.
+        match publish_new(&staged(b"kit"), &dest, no_links, rename_no_replace) {
+            Ok(true) => assert_eq!(content(), "kit"),
+            Err(_) => assert!(!dest.exists()),
+            Ok(false) => panic!("nothing was there to keep"),
         }
+        std::fs::write(&dest, "theirs").unwrap();
+        let kept = publish_new(&staged(b"kit"), &dest, no_links, rename_no_replace);
+        assert!(kept != Ok(true), "{kept:?}");
+        assert_eq!(content(), "theirs");
         assert_eq!(leftovers(), 0);
     }
 
