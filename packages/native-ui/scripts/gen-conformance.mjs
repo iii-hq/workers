@@ -326,6 +326,17 @@ export const FLOWS = [
     },
   },
   {
+    name: 'chart-style',
+    app: 'chart-style',
+    description:
+      'Catalogue 4, the chart style: Stat.chart (26, enum statChart: under, backdrop) and Chart.curve (26, enum curve: smooth, straight). Three Stats in a Row 120 tall that stretches them draw their series as the backdrop (an area, a line, bars: [2, id, 26, 1]); a fourth draws it under, the default, which does not travel. One Chart (two lines) has curve straight ([2, id, 26, 1]); the other (an area with a gap) is smooth, the default, which does not travel. A press swaps them: the first Stat goes under and the first Chart smooth (each back to its default), the second Chart straight.',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      await h.mount('root')
+      await h.press('swap')
+    },
+  },
+  {
     name: 'toast-action',
     app: 'toast-action',
     description:

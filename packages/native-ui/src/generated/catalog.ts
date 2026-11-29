@@ -381,6 +381,8 @@ export const ENUMS = {
   timeStyle: ['relative', 'short', 'elapsed', 'date', 'time', 'dateTime'],
   listAnchor: ['top', 'bottom'],
   stepState: ['pending', 'active', 'done', 'blocked', 'failed', 'skipped'],
+  statChart: ['under', 'backdrop'],
+  curve: ['smooth', 'straight'],
 } as const
 
 export type EnumName = keyof typeof ENUMS
@@ -410,6 +412,8 @@ export type AvatarShape = (typeof ENUMS)['avatarShape'][number]
 export type TimeStyle = (typeof ENUMS)['timeStyle'][number]
 export type ListAnchor = (typeof ENUMS)['listAnchor'][number]
 export type StepState = (typeof ENUMS)['stepState'][number]
+export type StatChart = (typeof ENUMS)['statChart'][number]
+export type Curve = (typeof ENUMS)['curve'][number]
 
 /** VM → host entry codes (design §5.3). */
 export const OP = {
@@ -893,6 +897,7 @@ export const TYPES = {
       detail: [23, 'string', null, null],
       series: [24, 'json', null, null],
       seriesKind: [25, 'enum', 'chartKind', 1],
+      chart: [26, 'enum', 'statChart', 0],
     },
     events: { onPress: 1, onSelect: 5 },
     slots: {},
@@ -910,6 +915,7 @@ export const TYPES = {
       axes: [23, 'bool', null, false],
       unit: [24, 'string', null, null],
       legend: [25, 'strings', null, null],
+      curve: [26, 'enum', 'curve', 0],
     },
     events: { onSelect: 5 },
     slots: {},
@@ -1057,4 +1063,6 @@ export const SINCE: Readonly<Record<string, number>> = {
   'List.onStartReached': 3,
   Widget: 4,
   'List.fit': 4,
+  'Stat.chart': 4,
+  'Chart.curve': 4,
 }

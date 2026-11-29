@@ -103,13 +103,18 @@ added (`Markdown`, `Lanes`, `hue`, `List.dragGroup`/`onDrop`,
 `ListDetail.listFill`), `catalog: 3` for catalogue 3 (`Checkbox`, `Avatar`,
 `Timestamp`, `CodeView`, `Stat`, `Chart`, `Gauge`, `Meter`, `Steps`,
 `Waveform`, `Card.tone`, `List.anchor`/`onStartReached`, a toast with an
-action), and give the worker's descriptor the same
+action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page, and
+give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
 generated `SINCE` table says which version added what); an app that needs
 none of it keeps 1, as the browser does, and runs on older apps too.
 Widgets (catalogue 4, below) don't raise it: each declaration carries its
-own catalogue, so the pages keep running on older apps.
+own catalogue, so the pages keep running on older apps, and a widget's view
+uses `Stat.chart` and `Chart.curve` without a warning (the SDK can't tell a
+widget's view from a page, so in an app with widgets a page that uses them
+isn't warned either: an older app draws its sparklines under and its lines
+as it always did).
 
 ```tsx
 defineApp({ catalog: 2, pages: { root: Board, ticket: Ticket } })
@@ -279,18 +284,39 @@ on a line. Past `limits.maxCodeChars` the host draws the start and a note.
 
 **`Stat`** is a dashboard tile: `label`, `value` (formatted by the script)
 with a `unit`, an `icon` in a `hue`, a `delta` in a `deltaTone`, a `detail`
-line and a sparkline of `series` (`seriesKind`).
+line and a chart of `series` (`seriesKind`), always smooth. `chart`
+(catalogue 4) says where that chart goes: `under` the text (the default, a
+32 dp sparkline) or as the `backdrop`, edge to edge across the bottom of
+the Stat, from just below the text to its bottom edge. The text never sits
+on the line or the strong part of the gradient: the chart is below it in
+the layout, not behind it. A backdrop Stat takes the height its parent
+gives it (`weight`, `height={-1}`, a Row with `align="stretch"`) and the
+chart takes what the text leaves (about 32 dp at the Stat's own height;
+under about 24 dp the host drops it and keeps the text):
+
+```tsx
+<Row gap={8} height={120} align="stretch">
+  <Stat weight={1} label="CPU" value="24" unit="%" hue="blue" series={cpu} chart="backdrop" />
+  <Stat weight={1} label="Memory" value="18.4" unit="GB" hue="purple" series={ram} chart="backdrop" />
+</Row>
+```
 
 **`Chart`** draws a `line`, `area` or `bar` chart of one series (`number[]`)
 or several (`number[][]`, with `hues` and `legend`); `null` is a gap.
 `labels` name the points, `axes` adds the range and x labels, `thresholds`
 dashed lines (`[{ value, tone?, label? }]`), `min`/`max` and `unit` the
 scale. A press or a scrub shows a readout on the host; `onSelect(index)` is
-the point let go on.
+the point let go on. `curve` (catalogue 4) joins a line's or an area's
+points `smooth`ly (the default: a monotone curve, which never overshoots a
+point, so it never shows a peak or a dip the data doesn't have, and keeps a
+flat run flat) or `straight`. An area fills under its line with a gradient
+of its hue that fades to nothing at the bottom (lighter with several
+series), the same in both themes.
 
 ```tsx
 <Chart kind="area" height={160} series={[api, db]} legend={['api', 'db']} labels={hours}
   thresholds={[{ value: 250, tone: 'danger', label: 'SLO' }]} axes unit="ms" />
+<Chart kind="line" height={120} series={steps} curve="straight" />
 ```
 
 **`Gauge`** fills a ring (or a `half` ring) to `value` (0..1), with the
@@ -756,6 +782,7 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog3.json` | Catalogue 3: every new display and data type; a Checkbox checked, then a step, a chart point, a code line and a waveform seek |
 | `toast-action.json` | Catalogue 3: a toast with Undo as a request, answered `{action: true}` |
 | `list-anchor.json` | Catalogue 3: a List anchored at the bottom; startReached brings older items in at index 0 |
+| `chart-style.json` | Catalogue 4: Stats with `chart` backdrop (area, line, bars) and under, Charts with `curve` straight and smooth; a press swaps them |
 
 ## The wire, as this SDK writes it
 

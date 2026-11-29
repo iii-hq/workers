@@ -215,6 +215,7 @@ describe('conformance files', () => {
       [
         'action-menu',
         'catalog3',
+        'chart-style',
         'counter',
         'env',
         'hue',
