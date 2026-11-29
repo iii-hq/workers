@@ -4,6 +4,8 @@ A terminal client for the iii agent harness: chat with an agent, follow its
 sub-agents, answer its questions, approve its calls and read the engine's
 traces without leaving the terminal.
 
+![harness-tui: a turn that reads a file, edits it and runs the tests](docs/images/chat.png)
+
 The TUI is one more iii worker. It sends turns with `harness::send`, renders
 sessions from session-manager reads and events, and reads traces from the
 engine: the same contract the web console uses. The console and the TUI can
