@@ -2351,7 +2351,7 @@ workers:
         name: rust
         version: 1.97.1
       binary: voice
-      # Native CPU builds link Whisper and the existing ONNX speech runtime.
+      # Linux builds include an embedded Vulkan backend for Whisper.
       targets:
       - x86_64-apple-darwin
       - aarch64-apple-darwin

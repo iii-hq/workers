@@ -26,7 +26,7 @@ iii-worker-paths = { path = "../crates/worker-paths" }
 # Streaming speech recognition (onnxruntime, statically linked). The sys crate
 # is patched below so the binary never links the GPL phonemizer libraries.
 sherpa-onnx = "=1.13.7"
-# Embedded whisper.cpp with the default CPU-only features.
+# Embedded whisper.cpp. Linux additionally enables Vulkan below.
 whisper-rs = { version = "=0.16.0", default-features = false, features = ["tracing_backend"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "process", "fs", "io-util"] }
 serde = { version = "1", features = ["derive"] }
@@ -48,6 +48,10 @@ tempfile = "3"
 which = "8"
 # CommonMark parsing for speech text; same parser used by telegram-bot.
 pulldown-cmark = { version = "0.13", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Build the native Vulkan backend and inspect the ggml device registry.
+whisper-rs-sys = { version = "=0.15.0", features = ["vulkan"] }
 
 # The fn-key listener (a Quartz event tap) runs a CFRunLoop of its own.
 [target.'cfg(target_os = "macos")'.dependencies]

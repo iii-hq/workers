@@ -309,12 +309,12 @@ jobs:
           sudo apt-get install -y cmake libvulkan-dev glslc spirv-headers
           find . -path '*/target/*' -xtype l -print -delete 2>/dev/null || true
 
-      - name: Provision Whisper CPU build tools (Voice)
+      - name: Provision Whisper build tools (Voice)
         if: inputs.kind == 'rust-binary' && inputs.worker == 'voice'
         timeout-minutes: 10
         run: |
           if [[ "${RUNNER_OS}" == "Linux" ]]; then
-            sudo apt-get update && sudo apt-get install -y cmake g++
+            sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
           else
             command -v cmake >/dev/null || brew install cmake
           fi
@@ -337,6 +337,16 @@ jobs:
             --descriptor deployment-input/deployment-descriptor.json \
             --unit "$BUILD_UNIT" \
             --out release-output
+
+      - name: Verify the Vulkan loader stays optional (Voice)
+        if: inputs.kind == 'rust-binary' && inputs.worker == 'voice' && inputs.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          set -euo pipefail
+          dependencies=$(readelf -d voice/target/x86_64-unknown-linux-gnu/release/voice)
+          if [[ "$dependencies" == *libvulkan.so* ]]; then
+            echo "Voice must start without the Vulkan loader" >&2
+            exit 1
+          fi
 
       - name: Record sccache metrics
         if: always() && inputs.kind == 'rust-binary'

@@ -94,6 +94,7 @@ export const DEFAULTS = {
   cleanupTimeoutMs: 12000,
   chatControls: false,
   whisperCppCommand: '',
+  whisperCppDevice: 'auto',
   whisperCppModel: 'whisper-large-v3-turbo',
   whisperCppLanguage: 'auto',
   whisperCppTimeoutSecs: 300,

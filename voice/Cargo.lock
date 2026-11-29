@@ -2502,6 +2502,7 @@ dependencies = [
  "uuid",
  "which",
  "whisper-rs",
+ "whisper-rs-sys",
 ]
 
 [[package]]

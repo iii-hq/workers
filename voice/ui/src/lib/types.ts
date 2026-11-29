@@ -158,6 +158,7 @@ export interface DoctorResponse {
     model: string
     installed: boolean
     loaded: boolean
+    whisper_device?: 'cpu' | 'vulkan'
     live_model: string
     live_installed: boolean
     live_loaded: boolean

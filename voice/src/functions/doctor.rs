@@ -26,6 +26,9 @@ pub struct SttReport {
     pub model: String,
     pub installed: bool,
     pub loaded: bool,
+    /// Compute backend of the loaded embedded Whisper model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub whisper_device: Option<&'static str>,
     /// The local streaming model that shows live words and finds sentence
     /// ends while dictating, whatever the engine.
     pub live_model: String,
@@ -103,6 +106,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             model: cfg.stt.model.clone(),
             installed: live_installed,
             loaded: live_loaded,
+            whisper_device: None,
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
@@ -126,6 +130,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
                 model: cfg.stt.whisper_cpp.model.clone(),
                 installed: readiness.installed,
                 loaded: readiness.load_ms.is_some(),
+                whisper_device: readiness.device,
                 live_model: live_model.clone(),
                 live_installed,
                 live_loaded,
@@ -146,6 +151,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             },
             installed: true,
             loaded: true,
+            whisper_device: None,
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
@@ -161,6 +167,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             model: cfg.stt.openai.model.clone(),
             installed: true,
             loaded: true,
+            whisper_device: None,
             live_model: live_model.clone(),
             live_installed,
             live_loaded,

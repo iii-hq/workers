@@ -212,6 +212,10 @@ pub struct WhisperCppSttConfig {
     #[serde(default = "default_whisper_cpp_command")]
     pub command: String,
 
+    /// Device preference for embedded Whisper.
+    #[serde(default)]
+    pub device: WhisperDevice,
+
     /// Catalog GGML model id (download via voice::models::download), or a
     /// custom model path relative to the Compose project directory.
     #[serde(default = "default_whisper_cpp_model")]
@@ -224,6 +228,16 @@ pub struct WhisperCppSttConfig {
     /// Maximum seconds allowed for one Whisper transcription.
     #[serde(default = "default_whisper_cpp_timeout_secs")]
     pub timeout_secs: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WhisperDevice {
+    /// Prefer a Vulkan GPU on Linux and use CPU when unavailable.
+    #[default]
+    Auto,
+    /// Use CPU even when a GPU is available.
+    Cpu,
 }
 
 /// Which read-aloud engine answers.
@@ -523,6 +537,7 @@ impl Default for WhisperCppSttConfig {
     fn default() -> Self {
         Self {
             command: default_whisper_cpp_command(),
+            device: WhisperDevice::default(),
             model: default_whisper_cpp_model(),
             language: default_whisper_cpp_language(),
             timeout_secs: default_whisper_cpp_timeout_secs(),
@@ -830,6 +845,16 @@ mod tests {
         .expect("parses");
         assert_eq!(cfg.stt.backend, SttBackend::WhisperCpp);
         assert_eq!(cfg.stt.whisper_cpp.language, "pt");
+        assert_eq!(cfg.stt.whisper_cpp.device, WhisperDevice::Auto);
+    }
+
+    #[test]
+    fn whisper_cpp_can_force_cpu() {
+        let cfg = WorkerConfig::from_json(&serde_json::json!({
+            "stt": { "backend": "whisper_cpp", "whisper_cpp": { "device": "cpu" } }
+        }))
+        .unwrap();
+        assert_eq!(cfg.stt.whisper_cpp.device, WhisperDevice::Cpu);
     }
 
     #[test]

@@ -11,10 +11,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use tokio::process::Command;
 use tokio::sync::Semaphore;
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
+};
 
 use crate::audio::{self, TARGET_SAMPLE_RATE};
-use crate::config::WorkerConfig;
+use crate::config::{WhisperDevice, WorkerConfig};
 use crate::engine::{Segment, Transcript, join_segments};
 use crate::models::{self, ModelKind};
 
@@ -28,8 +30,31 @@ pub(crate) struct Runtime {
 
 struct LoadedModel {
     file: ModelFile,
+    preference: WhisperDevice,
+    device: ComputeDevice,
     context: Arc<WhisperContext>,
     load_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ComputeDevice {
+    Cpu,
+    #[cfg(target_os = "linux")]
+    Vulkan(i32),
+}
+
+impl ComputeDevice {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            #[cfg(target_os = "linux")]
+            Self::Vulkan(_) => "vulkan",
+        }
+    }
+
+    fn is_gpu(self) -> bool {
+        !matches!(self, Self::Cpu)
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -43,6 +68,7 @@ struct ModelFile {
 pub(crate) struct Readiness {
     pub installed: bool,
     pub load_ms: Option<u64>,
+    pub device: Option<&'static str>,
     pub problem: Option<String>,
 }
 
@@ -79,7 +105,7 @@ impl Runtime {
         tokio::task::spawn_blocking(move || {
             let command = external_command(&cfg);
             let file = check_model(&cfg);
-            let load_ms = file.as_ref().ok().and_then(|file| {
+            let active_model = file.as_ref().ok().and_then(|file| {
                 if command.is_some() {
                     return None;
                 }
@@ -87,12 +113,15 @@ impl Runtime {
                     .lock()
                     .ok()?
                     .as_ref()
-                    .filter(|model| model.file == *file)
-                    .map(|model| model.load_ms)
+                    .filter(|model| {
+                        model.file == *file && model.preference == cfg.stt.whisper_cpp.device
+                    })
+                    .map(|model| (model.load_ms, model.device.label()))
             });
             Readiness {
                 installed: file.is_ok(),
-                load_ms,
+                load_ms: active_model.map(|(load_ms, _)| load_ms),
+                device: active_model.map(|(_, device)| device),
                 problem: file
                     .err()
                     .or_else(|| command.and_then(|name| resolve_command(name).err())),
@@ -161,12 +190,19 @@ impl Runtime {
                     return Err(timeout_error());
                 }
                 let file = check_model(&check_cfg)?;
-                let context = load_model(&loaded, file)?;
+                let prepared = prepare_model(
+                    &loaded,
+                    file,
+                    check_cfg.stt.whisper_cpp.device,
+                    &cancellation,
+                );
                 if cancellation.should_abort() {
                     return Err(timeout_error());
                 }
+                let (context, state) = prepared?;
                 let result = transcribe_embedded(
                     &context,
+                    state,
                     &samples,
                     &language,
                     check_cfg.stt.num_threads,
@@ -265,30 +301,115 @@ fn model_error(path: &Path, problem: &str) -> String {
     )
 }
 
+fn prepare_model(
+    loaded: &Mutex<Option<LoadedModel>>,
+    file: ModelFile,
+    preference: WhisperDevice,
+    cancellation: &Cancellation,
+) -> Result<(Arc<WhisperContext>, WhisperState), String> {
+    let slot = loaded.lock().map_err(|e| e.to_string())?;
+    if let Some(model) = slot
+        .as_ref()
+        .filter(|model| model.file == file && model.preference == preference)
+    {
+        let context = model.context.clone();
+        let device = model.device;
+        drop(slot);
+        match context.create_state() {
+            Ok(state) => return Ok((context, state)),
+            Err(e) if device.is_gpu() && !cancellation.should_abort() => {
+                tracing::warn!(error = %e, "Whisper GPU state unavailable, retrying on CPU");
+                drop(context);
+                return load_model(loaded, file, preference, ComputeDevice::Cpu, cancellation);
+            }
+            Err(e) => return Err(format!("create Whisper state: {e}")),
+        }
+    }
+    drop(slot);
+    whisper_rs::install_logging_hooks();
+    let device = preferred_device(preference);
+    load_model(loaded, file, preference, device, cancellation)
+}
+
 fn load_model(
     loaded: &Mutex<Option<LoadedModel>>,
     file: ModelFile,
-) -> Result<Arc<WhisperContext>, String> {
-    let mut slot = loaded.lock().map_err(|e| e.to_string())?;
-    if let Some(model) = slot.as_ref().filter(|model| model.file == file) {
-        return Ok(model.context.clone());
-    }
+    preference: WhisperDevice,
+    preferred: ComputeDevice,
+    cancellation: &Cancellation,
+) -> Result<(Arc<WhisperContext>, WhisperState), String> {
     // Drop old weights before loading another model.
-    *slot = None;
-    drop(slot);
+    *loaded.lock().map_err(|e| e.to_string())? = None;
     let started = Instant::now();
-    whisper_rs::install_logging_hooks();
-    let mut params = WhisperContextParameters::default();
-    params.use_gpu(false);
-    let context = WhisperContext::new_with_params(&file.path, params)
-        .map(Arc::new)
-        .map_err(|e| model_error(&file.path, &format!("could not be loaded ({e})")))?;
+    let initialize = |device: ComputeDevice| {
+        if cancellation.should_abort() {
+            return Err("Whisper inference cancelled".to_string());
+        }
+        let mut params = WhisperContextParameters::default();
+        params.use_gpu(device.is_gpu());
+        #[cfg(target_os = "linux")]
+        if let ComputeDevice::Vulkan(index) = device {
+            params.gpu_device(index);
+        }
+        let context = WhisperContext::new_with_params(&file.path, params)
+            .map_err(|e| model_error(&file.path, &format!("could not be loaded ({e})")))?;
+        if cancellation.should_abort() {
+            return Err("Whisper inference cancelled".to_string());
+        }
+        let state = context
+            .create_state()
+            .map_err(|e| format!("create Whisper state: {e}"))?;
+        Ok((Arc::new(context), state, device))
+    };
+    let (context, state, device) = match initialize(preferred) {
+        Err(e) if preferred.is_gpu() && !cancellation.should_abort() => {
+            tracing::warn!(error = %e, "Whisper GPU initialization failed, retrying on CPU");
+            initialize(ComputeDevice::Cpu)
+        }
+        result => result,
+    }?;
     *loaded.lock().map_err(|e| e.to_string())? = Some(LoadedModel {
         file,
+        preference,
+        device,
         context: context.clone(),
         load_ms: started.elapsed().as_millis() as u64,
     });
-    Ok(context)
+    Ok((context, state))
+}
+
+#[cfg(target_os = "linux")]
+fn preferred_device(preference: WhisperDevice) -> ComputeDevice {
+    use whisper_rs_sys as sys;
+
+    if preference == WhisperDevice::Cpu {
+        return ComputeDevice::Cpu;
+    }
+    // SAFETY: The registry owns these devices and their names. The runtime
+    // serializes model loads and keeps the registry alive for the process.
+    let index = unsafe {
+        (0..sys::ggml_backend_dev_count())
+            .map(|index| sys::ggml_backend_dev_get(index))
+            .filter(|&device| {
+                matches!(
+                    sys::ggml_backend_dev_type(device),
+                    sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU
+                        | sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU
+                )
+            })
+            .position(|device| {
+                let backend = sys::ggml_backend_dev_backend_reg(device);
+                !backend.is_null()
+                    && std::ffi::CStr::from_ptr(sys::ggml_backend_reg_name(backend)) == c"Vulkan"
+            })
+            .and_then(|index| i32::try_from(index).ok())
+    };
+    index.map_or(ComputeDevice::Cpu, ComputeDevice::Vulkan)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn preferred_device(_: WhisperDevice) -> ComputeDevice {
+    ComputeDevice::Cpu
 }
 
 unsafe extern "C" fn abort_inference(data: *mut c_void) -> bool {
@@ -299,6 +420,7 @@ unsafe extern "C" fn abort_inference(data: *mut c_void) -> bool {
 
 fn transcribe_embedded(
     context: &WhisperContext,
+    mut state: WhisperState,
     samples: &[f32],
     language: &str,
     num_threads: usize,
@@ -319,9 +441,6 @@ fn transcribe_embedded(
         params.set_abort_callback(Some(abort_inference));
         params.set_abort_callback_user_data(std::ptr::from_ref(cancellation).cast_mut().cast());
     }
-    let mut state = context
-        .create_state()
-        .map_err(|e| format!("create Whisper state: {e}"))?;
     if cancellation.should_abort() {
         return Err("Whisper inference cancelled".to_string());
     }

@@ -68,8 +68,12 @@ regardless of the final transcription backend.
 
 Set `stt.backend` to `whisper_cpp` to use Whisper for file transcription and
 the final dictation pass. The prebuilt worker includes whisper.cpp and
-processes 16 kHz mono audio in memory on the CPU. For remote clients, install
-the model on the worker host. Once downloaded, the model works offline.
+processes 16 kHz mono audio in memory. On Linux, the default `device: auto`
+uses a compatible Vulkan GPU when one is available and falls back to CPU
+if GPU initialization fails. Set `device: cpu` to force CPU. Vulkan acceleration
+requires a driver and a Vulkan 1.2 or newer loader on the worker host.
+For remote clients, install the model on the worker host. Once downloaded,
+the model works offline.
 
 ```yaml
 stt:
@@ -77,6 +81,7 @@ stt:
   model: zipformer-en-20m       # live dictation preview and boundaries
   num_threads: 4
   whisper_cpp:
+    device: auto
     model: whisper-tiny          # or /models/ggml-tiny.bin
     language: auto
     timeout_secs: 300
@@ -93,6 +98,7 @@ iii call voice::transcribe path=./portuguese.wav
 Use a multilingual GGML model for Portuguese. `.en` models only recognize
 English. `voice::doctor` reports whether the model is installed and whether it
 has been loaded into memory. It also reports missing or unreadable models.
+After the embedded model loads, `stt.whisper_device` reports `vulkan` or `cpu`.
 `voice::transcribe` includes `detected_language` when embedded Whisper identifies
 the language from audio in automatic mode. Set `language: pt` on a request to
 force Portuguese and override the configured language. A forced language
@@ -382,6 +388,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.cleanup.timeout_ms` | `12000` | Longest the clean-up may take; past it the raw transcript is returned. |
 | `stt.cleanup.instructions` | empty | Extra guidance for the clean-up: names, product terms, spellings, style. |
 | `stt.whisper_cpp.command` | empty | Empty or `whisper-cli` uses embedded Whisper. An explicit path or custom command name selects an external program. |
+| `stt.whisper_cpp.device` | `auto` | Embedded Whisper compute device. `auto` prefers Vulkan on Linux and otherwise uses CPU. `cpu` forces CPU. |
 | `stt.whisper_cpp.model` | `whisper-large-v3-turbo` | Catalog id (`whisper-tiny`, `whisper-base`, `whisper-small`, `whisper-medium`, `whisper-large-v3-turbo`) or a custom GGML file path. Download catalog models from the Voice page or `voice::models::download`; custom paths remain user-managed. |
 | `stt.whisper_cpp.language`, `timeout_secs` | `auto`, `300` | ISO 639-1 language hint (`pt`) or automatic detection, and the transcription timeout in seconds. |
 | `tts.backend` | `host` | `piper` (natural local neural voice), `host` (local WAV synthesis with `say` on macOS or `espeak-ng` on Linux, returned to the browser), `openai` (`/v1/audio/speech`, audio returned to the caller), `router` (llm-router's `router::speak`, any registered speech provider, audio returned to the caller), or `off`. |
@@ -468,6 +475,8 @@ The worker is Apache-2.0. [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) lis
 
 Building Voice requires CMake 3.19 or later and a C++ compiler. The repository
 uses the bindings shipped with `whisper-rs-sys`, so libclang is optional.
+Linux builds also need the Vulkan development headers and `glslc` to compile
+the embedded GPU backend.
 
 ```bash
 cd voice

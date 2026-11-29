@@ -254,7 +254,7 @@ export function Overview({
               hint={
                 <>
                   Choose a multilingual model and download it once. Larger models need more memory and processing time.
-                  Whisper runs in the worker on the CPU by default. Set the language or a custom model path under All settings.
+                  Set the compute device, language, or custom model path under All settings.
                 </>
               }
             >
@@ -281,6 +281,11 @@ export function Overview({
                 )}
               </span>
             </Fact>
+            {stt.whisper_device ? (
+              <Fact label="Compute device">
+                <span className="voice-row-value">{stt.whisper_device === 'vulkan' ? 'Vulkan' : 'CPU'}</span>
+              </Fact>
+            ) : null}
             {liveWordsFact}
             <Fact label="Runs on" hint="Audio never leaves the worker's machine.">
               <span className="voice-row-value">This machine</span>

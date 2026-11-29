@@ -315,6 +315,22 @@ export function createVoiceConfigForm(host: Host) {
                   )}
                 /> : null}
                 <SettingsField
+                  label="Compute device"
+                  description="For embedded Whisper, Auto prefers Vulkan on Linux and uses CPU when Vulkan is unavailable."
+                  controlSize="compact"
+                  renderControl={(c) => (
+                    <OptionSelect
+                      id={c.id}
+                      value={stringAt(value, ['stt', 'whisper_cpp', 'device'], DEFAULTS.whisperCppDevice)}
+                      onChange={(next) => set(['stt', 'whisper_cpp', 'device'], next)}
+                      options={[
+                        { value: 'auto', label: 'Auto' },
+                        { value: 'cpu', label: 'CPU' },
+                      ]}
+                    />
+                  )}
+                />
+                <SettingsField
                   label="Language"
                   description="ISO 639-1 code such as pt, or auto to detect the language. A request can override this value."
                   controlSize="compact"
