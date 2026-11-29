@@ -814,6 +814,8 @@ rules:
   - '!iii-cloud::logs::unfollow'
   - '!iii-cloud::stream::follow'
   - '!iii-cloud::stream::unfollow'
+  # The person's dismissing of the alerts the page draws (iii-cloud::alerts itself only reads).
+  - '!iii-cloud::alerts::dismiss'
   - '!iii-cloud::on-log'
   - '!iii-cloud::on-stream'
   - 'iii-cloud::*'

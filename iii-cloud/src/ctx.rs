@@ -193,6 +193,10 @@ pub struct Ctx {
     pub link: Mutex<Option<crate::cloud::Link>>,
     /// The open follows (`logs::follow`, `stream::follow`) by id: abort one to close it.
     pub follows: Mutex<HashMap<String, JoinHandle<()>>>,
+    /// The alerts now (`alerts.rs`), and what the person dismissed.
+    pub alerts: Mutex<crate::alerts::AlertBook>,
+    /// The vigil: one machines stream per watched environment, by environment id.
+    pub vigil: Mutex<HashMap<String, JoinHandle<()>>>,
 }
 
 impl Ctx {
@@ -210,7 +214,6 @@ impl Ctx {
     ) -> Arc<Self> {
         Arc::new(Self {
             cfg,
-            store,
             plat,
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
@@ -231,7 +234,12 @@ impl Ctx {
                 crate::cloud::FunctionsAt::Cloud
             }),
             link: Mutex::new(None),
+            alerts: Mutex::new(crate::alerts::AlertBook::new(
+                store.read(|s| s.dismissed_alerts.clone()),
+            )),
+            store,
             follows: Mutex::new(HashMap::new()),
+            vigil: Mutex::new(HashMap::new()),
         })
     }
 
@@ -248,6 +256,9 @@ impl Ctx {
             *self.cred.lock().unwrap() = None;
             self.unlink();
             if let Some(handle) = self.poller.lock().unwrap().take() {
+                handle.abort();
+            }
+            for (_, handle) in self.vigil.lock().unwrap().drain() {
                 handle.abort();
             }
             if let Some(handle) = self.deploys_task.lock().unwrap().take() {

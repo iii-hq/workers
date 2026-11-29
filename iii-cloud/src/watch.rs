@@ -264,6 +264,7 @@ pub fn record(ctx: &Ctx, deploy: &Deploy) {
         st.put_deploy(deploy.clone());
         prev
     });
+    crate::alerts::on_deploy(ctx, deploy, prev_status.as_deref());
     let wakes = deploy.status == "needs_action" && prev_status.as_deref() != Some("needs_action");
     // A deployment replaced by one this worker did not make ends for us: wake
     // the agent. One replaced by the confirmed deployment we created does not.
@@ -845,6 +846,8 @@ pub fn ensure_poller(ctx: &Arc<Ctx>) {
 }
 
 pub async fn poll_once(ctx: &Arc<Ctx>) {
+    // The engine watch: a stream that ended, or an environment that came with a new project, is opened here.
+    crate::alerts::reconcile(ctx);
     // Every known deploy still moving is followed, of any project and with
     // nothing selected: a switch or a restart never drops one.
     let (since, known) = ctx

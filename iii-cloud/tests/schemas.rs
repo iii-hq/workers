@@ -61,6 +61,8 @@ fn catalog_lists_the_public_ids_in_registration_order() {
             "iii-cloud::logs::unfollow",
             "iii-cloud::stream::follow",
             "iii-cloud::stream::unfollow",
+            "iii-cloud::alerts",
+            "iii-cloud::alerts::dismiss",
             "iii-cloud::on-change",
             "iii-cloud::on-log",
             "iii-cloud::on-stream",

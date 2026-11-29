@@ -4,6 +4,7 @@
 //! person saw, and follow the deploy to Ready. The binary is a thin wiring
 //! shim; all logic lives here so `tests/` can exercise the contract.
 
+pub mod alerts;
 pub mod api;
 pub mod check;
 pub mod cloud;

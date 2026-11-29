@@ -1602,6 +1602,8 @@ pub enum EventKind {
     Run,
     Secret,
     Deploy,
+    /// The current alerts changed: the record is `Alerts`.
+    Alerts,
 }
 
 /// `iii-cloud::on-change` event: one record changed.
@@ -1614,8 +1616,73 @@ pub struct ChangeEvent {
     pub terminal: bool,
     /// One line, e.g. "deploy 7a1f3b2 failed at workers: OOMKilled".
     pub summary: String,
-    /// Connection, Project, Check, Run, SecretRequest or Deploy.
+    /// Connection, Project, Check, Run, SecretRequest, Deploy or Alerts.
     pub record: Value,
+}
+
+// ------------------------------------------------------------------ alerts
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertKind {
+    /// A deployment failed.
+    Failed,
+    /// A deployment waits for the person's approval.
+    NeedsAction,
+    EngineRestarting,
+    EngineDown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AlertDeployment {
+    pub id: String,
+    /// The project's own count, not the environment's.
+    pub number: u64,
+}
+
+/// What iii cloud says while the person works elsewhere: one per event that needs a look.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Alert {
+    /// The event's: `failed:<deployment>`, `needs_action:<deployment>` or `engine:<environment>:<since>`.
+    /// A dismissed id does not come back.
+    pub id: String,
+    pub environment_id: String,
+    /// The cloud project's id, to open it when it is not the selected one.
+    #[serde(default)]
+    pub cloud_project_id: Option<String>,
+    pub project: String,
+    pub environment: String,
+    pub kind: AlertKind,
+    #[serde(default)]
+    pub deployment: Option<AlertDeployment>,
+    pub title: String,
+    pub detail: String,
+    /// When it began (RFC 3339).
+    pub at: String,
+}
+
+/// `iii-cloud::alerts` input: none.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct AlertsRequest {}
+
+/// `iii-cloud::alerts` output, and the record of an `alerts` change event: newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Alerts {
+    pub alerts: Vec<Alert>,
+}
+
+/// `iii-cloud::alerts::dismiss` input: one alert by id, or `all: true`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct AlertDismiss {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub all: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AlertsDismissed {
+    pub dismissed: u32,
 }
 
 // ------------------------------------------------------------------ values

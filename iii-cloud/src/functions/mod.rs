@@ -49,6 +49,8 @@ pub const LOGS_FOLLOW_ID: &str = "iii-cloud::logs::follow";
 pub const LOGS_UNFOLLOW_ID: &str = "iii-cloud::logs::unfollow";
 pub const STREAM_FOLLOW_ID: &str = "iii-cloud::stream::follow";
 pub const STREAM_UNFOLLOW_ID: &str = "iii-cloud::stream::unfollow";
+pub const ALERTS_ID: &str = "iii-cloud::alerts";
+pub const ALERTS_DISMISS_ID: &str = "iii-cloud::alerts::dismiss";
 
 pub const CONNECT_DESC: &str = "Sign in with the browser (the person types a code) or with an API key saved in the vault. A key connects with the secret's name alone.";
 pub const STATUS_DESC: &str = "The stored state: connection, project, latest check, run, secrets, pull request and deploy. refresh re-reads the checkout, the pull request, the variables and the deployments.";
@@ -78,13 +80,15 @@ pub const VALUES_SKIP_DESC: &str = "The page's own: skip names for now in the se
 pub const PROBLEM_SKIP_DESC: &str = "The page's own: skip a cloud warning for now in the selected environment (`skip: false` undoes it); only LOCAL_CONFIG_NOT_SET. The next check shows it skipped, as info. Agents never call it.";
 pub const CONFIG_IMPORT_DESC: &str = "The page's own: copy the compose file's local config folder (engine.workers.configuration, fs adapter, from the person's folder) into the selected environment's console config in iii cloud, one entry per container. dry_run previews it and writes nothing; applying needs the dry run's version as expected_version. Secret-looking keys and values are left out, by name. Agents never call it.";
 pub const OVERRIDE_CHOOSE_DESC: &str = "The page's own: keep the person's choice for a console override of the newest check (file: the file's value wins at deploy; console: keep the console's, which takes a change to the file). A changed console or file value drops it. Agents never call it.";
-pub const ON_CHANGE_DESC: &str = "Called after each iii-cloud record changes (connection, project, check, run, secret, deploy); returns the event. Takes no args; observe it with filters on input.kind and input.terminal. Only the iii-cloud worker calls it.";
+pub const ON_CHANGE_DESC: &str = "Called after each iii-cloud record changes (connection, project, check, run, secret, deploy, alerts); returns the event. Takes no args; observe it with filters on input.kind and input.terminal. Only the iii-cloud worker calls it.";
 pub const LOGS_FOLLOW_DESC: &str = "The page's own: open the environment's live log tail (iii cloud's logs/tail, as the person). Returns {follow_id}; every line, gap and the end reach iii-cloud::on-log with that follow_id. worker: only that worker's lines. It ends by itself when the stream ends and after 30 minutes. Agents never call it.";
 pub const LOGS_UNFOLLOW_DESC: &str =
     "The page's own: close a follow of logs::follow. Agents never call it.";
 pub const STREAM_FOLLOW_DESC: &str = "The page's own: open a deployment's events (kind deployment, with deployment_id: stages, log lines, statuses) or the environment's machines stream (kind machines: a snapshot on every change, scaling steps). Returns {follow_id}; every event reaches iii-cloud::on-stream with that follow_id. Ends by itself with the deployment's terminal status, when the stream ends and after 30 minutes. Agents never call it.";
 pub const STREAM_UNFOLLOW_DESC: &str =
     "The page's own: close a follow of stream::follow. Agents never call it.";
+pub const ALERTS_DESC: &str = "What iii cloud says now that needs a look, newest first: a deployment that failed, one waiting for the person's approval, an engine restarting or down. Each is {id, environment_id, cloud_project_id, project, environment, kind (failed, needs_action, engine_restarting, engine_down), deployment {id, number}, title, detail, at}. It reads only; the page draws them over every screen and the person dismisses them there. Every change also reaches iii-cloud::on-change as kind alerts.";
+pub const ALERTS_DISMISS_DESC: &str = "The page's own: dismiss one alert by id, or all with all: true. A dismissed alert does not come back for the same event. Agents never call it.";
 pub const ON_LOG_DESC: &str = "Called for each event of a followed log tail (logs::follow): type line (with line), gap (with missed) or end (with reason); carries follow_id. Observe it and filter on input.follow_id. Only the iii-cloud worker calls it.";
 pub const ON_STREAM_DESC: &str = "Called for each event of a followed deployment or machines stream (stream::follow): type event (with the cloud's event) or end (with reason); carries follow_id and kind. Observe it and filter on input.follow_id. Only the iii-cloud worker calls it.";
 
@@ -155,6 +159,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<UnfollowRequest, Unfollowed>(LOGS_UNFOLLOW_ID, LOGS_UNFOLLOW_DESC),
         spec::<StreamFollowRequest, FollowStarted>(STREAM_FOLLOW_ID, STREAM_FOLLOW_DESC),
         spec::<UnfollowRequest, Unfollowed>(STREAM_UNFOLLOW_ID, STREAM_UNFOLLOW_DESC),
+        spec::<AlertsRequest, Alerts>(ALERTS_ID, ALERTS_DESC),
+        spec::<AlertDismiss, AlertsDismissed>(ALERTS_DISMISS_ID, ALERTS_DISMISS_DESC),
         spec::<ChangeEvent, ChangeEvent>(ON_CHANGE_FN, ON_CHANGE_DESC),
         spec::<LogEvent, LogEvent>(ON_LOG_FN, ON_LOG_DESC),
         spec::<StreamEvent, StreamEvent>(ON_STREAM_FN, ON_STREAM_DESC),
@@ -500,5 +506,21 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         STREAM_UNFOLLOW_DESC,
         false,
         |c, r: UnfollowRequest| async move { crate::follow::unfollow(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        ALERTS_ID,
+        ALERTS_DESC,
+        false,
+        |c, r: AlertsRequest| async move { crate::alerts::alerts(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        ALERTS_DISMISS_ID,
+        ALERTS_DISMISS_DESC,
+        false,
+        |c, r: AlertDismiss| async move { crate::alerts::dismiss(&c, r).await },
     );
 }

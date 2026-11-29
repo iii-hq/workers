@@ -1,20 +1,31 @@
 {
-  "description": "Called after each iii-cloud record changes (connection, project, check, run, secret, deploy); returns the event. Takes no args; observe it with filters on input.kind and input.terminal. Only the iii-cloud worker calls it.",
+  "description": "Called after each iii-cloud record changes (connection, project, check, run, secret, deploy, alerts); returns the event. Takes no args; observe it with filters on input.kind and input.terminal. Only the iii-cloud worker calls it.",
   "function_id": "iii-cloud::on-change",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
       "EventKind": {
-        "enum": [
-          "agent",
-          "connection",
-          "project",
-          "check",
-          "run",
-          "secret",
-          "deploy"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "agent",
+              "connection",
+              "project",
+              "check",
+              "run",
+              "secret",
+              "deploy"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The current alerts changed: the record is `Alerts`.",
+            "enum": [
+              "alerts"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "description": "`iii-cloud::on-change` event: one record changed.",
@@ -27,7 +38,7 @@
         "$ref": "#/definitions/EventKind"
       },
       "record": {
-        "description": "Connection, Project, Check, Run, SecretRequest or Deploy."
+        "description": "Connection, Project, Check, Run, SecretRequest, Deploy or Alerts."
       },
       "summary": {
         "description": "One line, e.g. \"deploy 7a1f3b2 failed at workers: OOMKilled\".",
@@ -52,16 +63,27 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
       "EventKind": {
-        "enum": [
-          "agent",
-          "connection",
-          "project",
-          "check",
-          "run",
-          "secret",
-          "deploy"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "agent",
+              "connection",
+              "project",
+              "check",
+              "run",
+              "secret",
+              "deploy"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The current alerts changed: the record is `Alerts`.",
+            "enum": [
+              "alerts"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "description": "`iii-cloud::on-change` event: one record changed.",
@@ -74,7 +96,7 @@
         "$ref": "#/definitions/EventKind"
       },
       "record": {
-        "description": "Connection, Project, Check, Run, SecretRequest or Deploy."
+        "description": "Connection, Project, Check, Run, SecretRequest, Deploy or Alerts."
       },
       "summary": {
         "description": "One line, e.g. \"deploy 7a1f3b2 failed at workers: OOMKilled\".",

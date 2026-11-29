@@ -902,6 +902,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
         &project,
     );
     crate::watch::ensure_poller(ctx);
+    crate::alerts::reconcile(ctx);
     project.fell_back_from = fell_back_from;
     Ok(project)
 }
