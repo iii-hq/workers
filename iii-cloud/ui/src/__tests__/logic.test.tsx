@@ -142,8 +142,8 @@ describe('one source per fact (the review, defects 1, 2 and 7)', () => {
     // Made by this worker: it was checked first, and an API key from iii cloud is still "you".
     const mine = dep({ id: 'm', type: 'manual', check_id: 'chk-1', checked_ready: true })
     const viaKey = cloud(mine, { triggered_by: { user_id: null, api_key_id: 'k' } })
-    expect(deployOrigin(at(mine), mine, viaKey).line).toBe('you, from this page · checked')
-    expect(deployOrigin(at(mine), mine).line).toBe('you, from this page · checked')
+    expect(deployOrigin(at(mine), mine, viaKey).line).toBe('you, from this machine · checked')
+    expect(deployOrigin(at(mine), mine).line).toBe('you, from this machine · checked')
     // A merge, a console deployment, a teammate by name (iii cloud wins for who).
     const merged = dep({ id: 'g', pr: 12, approved_by_worker: true, checked_ready: true })
     expect(deployOrigin(at(merged), merged).line).toBe('you, from the merge of #12 · checked')
