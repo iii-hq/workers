@@ -8,14 +8,8 @@
  * Published by src/native_ui.rs as system/native.js; catalogue 3 (Chart,
  * Stat, Meter).
  *
- * TODO(worker widgets, milestone 1): the Machine widget goes next to this
- * page, in src/machine.tsx: `defineWidget({ title: 'Machine', icon: 'cpu',
- * sizes: ['S', 'M', 'L', 'XL'], params: { metrics, window, volume:
- * param.from('system::volumes', …) }, view })`, added to `defineApp` below
- * as `widgets: { machine }` once the SDK ships defineWidget, param and
- * useWidget (tech-specs/2026-11-worker-widgets/README.md §1). It reads
- * `system::history` once and then follows `system::on-sample`, as this
- * page does.
+ * The Machine widget for the iii app's Home is src/machine.tsx (catalogue
+ * 4, declared with the page below; each widget carries its own catalogue).
  */
 
 import {
@@ -57,6 +51,7 @@ import {
   uptime,
   WINDOWS,
 } from './data'
+import { machine } from './machine'
 
 const CPU_LINE = 85
 
@@ -332,4 +327,4 @@ function Root() {
   )
 }
 
-defineApp({ catalog: 3, pages: { root: Root } })
+defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })

@@ -7,7 +7,9 @@ answers everything now, `system::history` up to 24 hours of each figure, and
 samples every second while someone observes and every 10 seconds otherwise,
 reads `/proc` and `/sys` on Linux and IOKit on macOS without starting any
 process, and keeps its history in memory (a restart starts it empty). The iii
-app shows it all on its System page.
+app shows it all on its System page, and on Home in the Machine widget: the
+metrics you pick (one at S, two at M, four with sparklines at L, six beside a
+CPU and GPU chart at XL), over the window you pick.
 
 ## Install
 

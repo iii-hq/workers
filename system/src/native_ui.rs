@@ -1,5 +1,5 @@
-//! The system worker's native app for the iii app: the System page
-//! (authoring SOP: workers/docs/sops/native-ui.md).
+//! The system worker's native app for the iii app: the System page and the
+//! Machine widget (authoring SOP: workers/docs/sops/native-ui.md).
 //!
 //! Registers `system::native-ui`: internal, with the `native_ui` descriptor
 //! in its metadata (title, icon, blurb, the bundle's path, sha256 and size,
@@ -12,10 +12,10 @@
 //! The bundle is compiled from `native-ui/` by `buildNativeUi` (TSX over the
 //! `@iii-dev/native-ui` SDK) and embedded at compile time.
 //!
-//! TODO(worker widgets, milestone 1): the Machine widget joins this
-//! registration once the crate has `.widgets()`:
-//! `.widgets(include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
-//! "/native-ui/dist/native.widgets.json")))` (tech-specs/2026-11-worker-widgets).
+//! The Machine widget's declaration (`native-ui/dist/native.widgets.json`,
+//! written by the same build) goes in the descriptor's `widgets`, so the app
+//! lists it on Home without running the bundle; the widget carries its own
+//! catalogue (4) while `.catalog` stays the page's.
 
 use std::sync::Arc;
 
@@ -34,6 +34,12 @@ const BUNDLE: &str = include_str!(concat!(
     "/native-ui/dist/native.js"
 ));
 
+/// The widget declarations the same build writes next to the bundle.
+const WIDGETS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/native-ui/dist/native.widgets.json"
+));
+
 pub fn native_ui() -> NativeUi {
     NativeUi::new("system")
         .app(
@@ -43,6 +49,7 @@ pub fn native_ui() -> NativeUi {
         )
         .bundle(BUNDLE_PATH, BUNDLE)
         .catalog(CATALOG)
+        .widgets(WIDGETS)
 }
 
 /// Registers the System page. Call once, after the `system::*` functions;
@@ -86,5 +93,21 @@ mod tests {
         assert_eq!(d["bundle"]["hash"], iii_native_ui::sha256_hex(BUNDLE));
         assert_eq!(d["bundle"]["size"], BUNDLE.len());
         assert_eq!(d["catalog"], 3);
+    }
+
+    #[test]
+    fn descriptor_lists_the_machine_widget_at_catalogue_4() {
+        let meta = native_ui().metadata();
+        let widgets = meta["native_ui"]["widgets"].as_array().expect("widgets");
+        assert_eq!(widgets.len(), 1);
+        let machine = &widgets[0];
+        assert_eq!(machine["id"], "machine");
+        assert_eq!(machine["catalog"], 4);
+        assert_eq!(machine["sizes"], serde_json::json!(["S", "M", "L", "XL"]));
+        let volume = machine["params"]
+            .as_array()
+            .and_then(|p| p.iter().find(|p| p["key"] == "volume"))
+            .expect("the volume parameter");
+        assert_eq!(volume["fn"], "system::volumes");
     }
 }

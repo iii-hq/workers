@@ -182,10 +182,16 @@ volumes: { exclude: [] }                # mount points
   with the GPU as a second line and the 85 % threshold; `Stat` tiles with
   sparklines for memory, temperature, GPU, disk and network; volumes with a
   `Meter`; a window picker (1 min, 15 min, 1 h, 24 h).
-- The Machine widget (milestone 1's API): S one metric; M up to four; L up
-  to six; XL a chart and six numbers (Mac and tablet). Parameters: Metrics
-  (ordered, limited per size), History, Volume (when Space is chosen). The
-  widget reads `system::history` once and then follows `system::on-sample`.
+- The Machine widget (milestone 1's API): S one metric; M two; L four,
+  with sparklines; XL a CPU and GPU chart with the 85 % line and six
+  numbers (Mac and tablet). Stats go two to a row: four values-only Stats
+  or six with sparklines do not fit the M and L cells (examples/widgets,
+  checked in the docs site's preview). Parameters: Metrics (ordered,
+  limited per size; CPU, memory, temperature, GPU, GPU memory, disk,
+  network, space, load, swap), History, Volume (when Space is chosen). The
+  widget reads `system::history` once and then follows `system::on-sample`;
+  a metric the history does not carry (no GPU, no sensor) is left out. The
+  frame turns `attention` while the CPU is at or above 85 %.
 
 ## Layout
 
