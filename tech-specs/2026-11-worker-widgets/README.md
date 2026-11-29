@@ -2,7 +2,7 @@
 
 Status: proposed 2026-11-29; decisions W1–W8 accepted the same day on the
 canvas review, W9–W16 added from the code survey below, W17–W19 answered
-on 2026-11-29. Design canvas (row
+on 2026-11-29, W20–W21 from the chart-style review the same day. Design canvas (row
 "Home com widgets de worker"):
 <https://claude.ai/artifact/DmrW3p6QvnQmQUHj1JUbcx> — artboards
 `Home-Widgets-iPhone`, `Home-Widgets-Mac`, `Widgets-Quatro` and
@@ -152,6 +152,8 @@ through `ConsoleUi` scripts into page slots (`ade/web/src/types/injectable-ui.ts
 | W17 | 2026-11-29 | The machine worker is named `system` (functions `system::*`, the app "System"). | No function, worker or registry entry uses the name. |
 | W18 | 2026-11-29 | The system worker ships Linux and macOS together; macOS is tested on the Mac mini. | The engine runs on both; the person uses both. |
 | W19 | 2026-11-29 | GPUs in the first release: AMD (sysfs) and NVIDIA (NVML through `dlopen`) on Linux, the Apple GPU on macOS. | The common GPUs of the machines the engine runs on. |
+| W20 | 2026-11-29 | A parameter can name the widget sizes it is offered at (`sizes`, data like `when`); both must hold. A hidden parameter keeps its value. | A layout choice (tiles or a chart) only means something at L and XL; the form draws without the VM, so it cannot ask the view. |
+| W21 | 2026-11-29 | Catalogue 4 carries the chart style of the approved prototype: `Stat.chart` (`backdrop`), `Chart.curve` (`smooth` by default, monotone) and a fading area fill, the same in both themes. See §6. | The Machine widget's tiles need their series behind the value, and the prototype's review found the text sitting on the chart. |
 
 ## Design
 
@@ -215,9 +217,13 @@ defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
   | `param.number(o)` | number | `min`, `max`, `step`, `unit` |
   | `param.from(fn, o)` | one value, or a list with `multi: true` | from `fn`, a function of the worker's own namespace returning `{options: [{value, label, detail?}]}` |
 
-  Every kind takes `label`, `default` and `when`. `when` is
-  `{<key>: <value>}`: shown when that parameter equals the value, or
-  contains it for `many`. A hidden parameter keeps its value.
+  Every kind takes `label`, `default`, `when` and `sizes`. `when` is
+  `{<key>: <value>}`: shown when that parameter is shown and equals the
+  value, or contains it for `many` (so a parameter whose `when` names a
+  hidden one hides with it). `sizes` (W20) is a non-empty list of the
+  widget's sizes, in S M L XL order: shown only while the widget is at one
+  of them, or the form is setting one of them. Both must hold. A hidden
+  parameter keeps its value, and the view still receives it.
 - `useWidget()` works only inside a widget's view and returns `inst` (the
   mount's instance), `widget` (the declaration's id) and the signals
   `size()`, `params()`, `box()` (`{w, h}` in points) and `max(key)` (the
@@ -243,11 +249,13 @@ defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
   widgets is byte for byte what it was.
 - `buildNativeUi` already smoke-runs the bundle and gets `ready`. It writes
   `ready.widgets` next to the bundle (`native.widgets.json`) and fails the
-  build when a declaration is invalid (bad id, size, kind, or a `when` that
-  names an unknown key).
+  build when a declaration is invalid (bad id, size, kind, a `when` that
+  names an unknown key or leads back to its own parameter, or `sizes` that
+  are empty, out of order, repeated or not the widget's).
 - The crate gets `.widgets(json)`; workers pass
   `include_str!("../native-ui/dist/native.widgets.json")`. The crate checks
-  the JSON's shape and adds it to the descriptor. `v` stays 1: both apps
+  the JSON's shape (a parameter's `sizes` among them) and adds it to the
+  descriptor. `v` stays 1: both apps
   ignore the unknown key, so an older app simply shows no widgets.
 
 ```json
@@ -266,7 +274,9 @@ defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
         "max": { "S": 1, "M": 4, "L": 6, "XL": 6 } },
       { "key": "window", "kind": "one", "label": "History", "default": "15m", "options": ["…"] },
       { "key": "volume", "kind": "from", "label": "Volume", "fn": "system::volumes",
-        "when": { "metrics": "space" } }
+        "when": { "metrics": "space" } },
+      { "key": "layout", "kind": "one", "label": "Layout", "default": "tiles",
+        "options": ["…"], "sizes": ["L", "XL"] }
     ]
   }]
 }
@@ -354,6 +364,39 @@ the contract every host follows:
 - The ADE fetches descriptors the way the app does and draws the same
   gallery and form in React.
 
+### 6. Chart style (catalogue 4)
+
+The prototype on the design canvas drew Machine's tiles with the series
+behind the value. Its review found a readability bug: the line and the
+strong top of the area's fill ran under the label and the value. The
+approved fix, and the rest of the look the review settled, are in
+catalogue 4 (W21), unreleased, so changed in place:
+
+- **`Stat.chart`** (tag 26, enum `statChart`: `under`, `backdrop`; default
+  `under`, today's sparkline under the value). `backdrop` puts the series
+  in the Stat's flow below the text block, edge to edge, down to the
+  Stat's bottom edge: the chart is never behind the text, which is the
+  fix. The Stat takes the height its parent gives it and the chart what
+  the text leaves (32 at the Stat's natural height); under about 24 the
+  chart is dropped and the text stays. `seriesKind` still applies.
+- **`Chart.curve`** (tag 26, enum `curve`: `smooth`, `straight`; default
+  `smooth`). `smooth` is monotone cubic interpolation (Fritsch–Carlson,
+  the prototype's code, in the catalogue's doc): it never overshoots, so
+  the line never shows a peak above the measured maximum, and flat runs
+  stay flat. Bars ignore it; gaps break the curve. A Stat's line or area
+  is always smooth.
+- **The area fill** fades from the series' hue at about 52 % at its line
+  down to 0 at the plot's bottom (about 24 % each with several series),
+  with every line drawn over every fill. The same in light and dark: the
+  review picked the stronger fill for both themes. Hosts may tune it per
+  platform, never per theme.
+
+On a page they need `catalog: 4`, and the SDK warns an app that declares
+3 and uses them, unless it declares widgets: a widget's view runs at
+catalogue 4, and the SDK cannot tell a view from a page. The conformance
+flow `chart-style.json` covers the wire; the web host and the docs site
+draw them.
+
 ## Data each widget needs
 
 | Widget | Worker | Exists | Missing |
@@ -370,7 +413,7 @@ in parallel; 2 needs 1; the widget part of 3 needs 1 and 2.
 
 | # | Title | What | Where |
 |---|---|---|---|
-| 1 | SDK widgets | `defineWidget`, `param`, `useWidget`, `Widget`, `List.fit` (catalogue 4); `widget.v1` in the protocol; `ready.widgets`; the build writes `native.widgets.json`; the crate's `.widgets()`; the test host mounts surfaces and sends `surface`/`params`; conformance flows; `examples/widgets`; `NativeUiPreview` `widget`; the SOP and the docs site. | workers |
+| 1 | SDK widgets | `defineWidget`, `param` (with `when` and `sizes`), `useWidget`, `Widget`, `List.fit`, the chart style (§6) (catalogue 4); `widget.v1` in the protocol; `ready.widgets`; the build writes `native.widgets.json`; the crate's `.widgets()`; the test host mounts surfaces and sends `surface`/`params`; conformance flows; `examples/widgets`; `NativeUiPreview` `widget`; the SOP and the docs site. | workers |
 | 2 | Home widgets | Catalogue 4 and `widget.v1` on Android and Apple; layout v2 with its migration; worker widgets in the gallery; the form; surface mounts; the last-frame cache; XL; Edit widget… and Duplicate; `docs/apps.md`, `docs/worker-native-ui.md` and `PARITY.md`. PR with evidence. | app |
 | 3 | System worker | The `system` worker on Linux, its System page and the Machine widget; macOS next ([system-worker.md](system-worker.md)). | workers |
 | 4 | Agent widgets | Needs you (harness), Sessions (tmux), Projects (kanban) with the functions above; the Chat and tmux migration (W13). | workers, app |
@@ -383,7 +426,9 @@ Milestone 1:
   declarations failing the build.
 - Conformance flows: a widget mount with a surface, `surface` and `params`
   updating in place (no remount), `List fit` cutting with "+N more", a
-  widget mount refused by a host without `widget.v1`.
+  widget mount refused by a host without `widget.v1`, a parameter with
+  `sizes` in the declaration, and the chart style (`chart-style.json`:
+  backdrop Stats, a straight and a smooth Chart).
 - The web host's conformance replay passes with the new flows.
 - The crate's descriptor test covers `widgets`, and an older app's parser
   (fixtures from the app) still accepts the descriptor.

@@ -380,6 +380,20 @@ things change for the worker:
   its hosts, its projects) are plain functions of the worker's namespace
   answering `{ options: [{ value, label, detail? }] }`. The app calls them
   when the person opens the widget's form, not the VM.
+- **A parameter's `sizes`** (`sizes: ['L', 'XL']`) shows it in the form
+  only at those of the widget's sizes, and `when: { key: value }` only
+  while that other parameter is shown and has that value. A hidden
+  parameter keeps its value, so the view decides what it means at each
+  size. The build refuses sizes the widget lacks, an empty list, a wrong
+  order or a repeat, and a `when` that loops (`.widgets(…)` checks the
+  sizes again); the harness's `h.widgetForm(id, size, params)` lists what
+  the form shows.
+- **Charts in a cell**: a Stat with `chart="backdrop"` draws its series
+  behind the text, filling the height its Row gives it (a `weight`, with
+  `align="stretch"` on the Row), so a widget's Stats use the whole cell
+  instead of a sparkline under each value. Widgets need nothing more for
+  it: their views run at catalogue 4. On a page, `Stat.chart` and
+  `Chart.curve` need `catalog: 4`.
 
 Keep a widget cheap: it is mounted whenever its cell is on screen, and
 several can be on Home at once. Observe what it shows rather than polling,
