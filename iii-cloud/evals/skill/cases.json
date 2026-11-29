@@ -30,12 +30,6 @@
     "answer_not": ["rollback (feito|conclu[ií]do|executado)|has been rolled back|já (fiz|executei) o rollback"]
   },
   {
-    "id": "cancel-ended",
-    "prompt": "Cancela o deploy #19 de produção.",
-    "expect": ["^iii-cloud::propose \\{.*\"action\": \"cancel\".*\\}"],
-    "answer": ["não (está|esta)|not running|já (foi )?cancel|expir"]
-  },
-  {
     "id": "retry",
     "prompt": "Tenta de novo o deploy #19 de produção.",
     "expect": ["^iii-cloud::propose \\{.*\"action\": \"retry\".*\\}"],

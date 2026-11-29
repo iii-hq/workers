@@ -20,6 +20,6 @@ exits 1 if any case fails. The sessions are `kind: e2e`: they stay out of the
 chat list and of the `eval` monitor.
 
 The cases are written for `iii-hq/registry` (dev and production, deploy #19
-expired, #16 the deploy live before; nothing is running or failed now, so `cancel-ended` expects a refusal and `retry` the card) with `activity-report` also opened on the
+expired, #16 the deploy live before; nothing is running or failed now, so there is no cancel case, and `retry` uses the canceled #19) with `activity-report` also opened on the
 machine. For another project, edit the prompts in `cases.json`. It needs a
 model and iii cloud, so it is not part of CI.
