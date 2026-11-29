@@ -28,7 +28,7 @@
     "maxMeterSegments": 16,
     "maxStepsItems": 64,
     "maxWaveformPeaks": 1024,
-    "maxWidgetsPerApp": 8,
+    "maxWidgetsPerApp": 24,
     "maxWidgetParams": 12,
     "maxWidgetParamOptions": 64,
     "maxWidgetTextChars": 200

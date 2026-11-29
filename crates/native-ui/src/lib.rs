@@ -60,7 +60,7 @@ const MAX_BLURB_CHARS: usize = 120;
 const MAX_PATH_LEN: usize = 512;
 const MAX_ICON_LEN: usize = 64;
 /// `limits.maxWidgetsPerApp` and `limits.maxWidgetParams` of the catalogue.
-const MAX_WIDGETS: usize = 8;
+const MAX_WIDGETS: usize = 24;
 const MAX_WIDGET_PARAMS: usize = 12;
 /// The catalogue that added widgets (`Widget`, `widget.v1`).
 const WIDGET_CATALOG: u64 = 4;

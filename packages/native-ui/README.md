@@ -355,7 +355,7 @@ A widget is a small view of the worker on the iii app's Home, next to its
 pages, in a cell of one of four sizes: S (1 × 1), M (2 × 1), L (2 × 2) and
 XL (4 × 2, only where Home has four columns or more; elsewhere the host
 draws it as L). Declare each one with `defineWidget` and list them in
-`defineApp({ widgets })` (at most `limits.maxWidgetsPerApp`, 8; the id is
+`defineApp({ widgets })` (at most `limits.maxWidgetsPerApp`, 24; the id is
 the key, `^[a-z][a-z0-9-]{0,31}$`). Its view renders one `Widget`, as a
 page renders one `Page`:
 

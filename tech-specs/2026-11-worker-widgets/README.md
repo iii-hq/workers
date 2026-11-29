@@ -202,7 +202,7 @@ defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
 ```
 
 - `defineWidget` returns a declaration; `defineApp` takes them under
-  `widgets`, keyed by id (`[a-z][a-z0-9-]{0,31}`, at most 8 per worker).
+  `widgets`, keyed by id (`[a-z][a-z0-9-]{0,31}`, at most 24 per worker).
 - `title` up to 40 characters, `blurb` up to 120, `icon` a Lucide name: the
   same rules as `.app()`.
 - `sizes` is a non-empty subset of `S`, `M`, `L`, `XL`.
