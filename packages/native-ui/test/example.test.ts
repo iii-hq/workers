@@ -279,7 +279,7 @@ describe('examples/widgets', () => {
     expect(h.logs.filter((l) => l.level === 'warn')).toEqual([])
   })
 
-  it('shows as many metrics as the size allows, and a chart at XL', async () => {
+  it('shows as many metrics as the size allows, each with its series behind it', async () => {
     const h = await createTestHost({ bundle: source, ns: 'widgets' })
     const stats = () => h.findAll({ type: 'Stat' })
     const inst = await h.mountWidget(
@@ -288,17 +288,41 @@ describe('examples/widgets', () => {
       { size: 'M', ...BOX.M },
     )
     expect(stats().map((s) => s.props?.label)).toEqual(['CPU', 'Memory'])
-    expect(stats()[0].props?.series).toBeUndefined()
+    expect(stats().map((s) => [s.props?.chart, (s.props?.series as number[]).length])).toEqual([
+      ['backdrop', 30],
+      ['backdrop', 30],
+    ])
+    expect(h.find('machine-stats').props).toMatchObject({ weight: 1 })
     await h.resizeWidget(inst, { size: 'S', ...BOX.S })
     expect(stats()).toHaveLength(1)
     await h.resizeWidget(inst, { size: 'L', ...BOX.L })
     expect(h.find('machine-stats').slots?.children).toHaveLength(2) // two rows of two
-    expect(stats()[0].props?.series).toHaveLength(30)
     await h.resizeWidget(inst, { size: 'XL', ...BOX.XL })
-    expect(h.find('machine-xl').slots?.children?.[0].type).toBe('Chart')
-    expect(stats()).toHaveLength(5)
+    expect(h.find('machine-stats').slots?.children?.map((r) => r.slots?.children?.length)).toEqual([3, 2])
     await h.setWidgetParams(inst, { window: '1h' })
     expect(h.prop('machine', 'subtitle')).toBe('workstation · 1h')
+  })
+
+  it('offers the chart layout at L and XL only, and its threshold with it', async () => {
+    const h = await createTestHost({ bundle: source, ns: 'widgets' })
+    expect(h.widgetForm('machine', 'M')).toEqual(['metrics', 'window'])
+    expect(h.widgetForm('machine', 'L')).toEqual(['metrics', 'window', 'layout'])
+    expect(h.widgetForm('machine', 'XL', { layout: 'chart' })).toEqual(['metrics', 'window', 'layout', 'threshold'])
+    expect(h.widgetForm('machine', 'M', { layout: 'chart' })).toEqual(['metrics', 'window'])
+
+    const inst = await h.mountWidget('machine', { layout: 'chart' }, { size: 'XL', ...BOX.XL })
+    expect(h.find('machine-chart').slots?.children?.[0].type).toBe('Chart')
+    expect(h.findAll({ type: 'Stat' })).toHaveLength(4)
+    expect(h.findAll({ type: 'Stat' })[0].props?.series).toBeUndefined()
+    await h.resizeWidget(inst, { size: 'L', ...BOX.L })
+    expect(h.find('machine-chart').slots?.children?.map((c) => c.type)).toEqual(['Chart', 'Row'])
+    // At M the layout is not offered, and the kept value draws nothing different.
+    await h.resizeWidget(inst, { size: 'M', ...BOX.M })
+    expect(h.findAll({ type: 'Chart' })).toEqual([])
+    expect(h.findAll({ type: 'Stat' }).map((s) => s.props?.chart)).toEqual(['backdrop', 'backdrop'])
+    await h.resizeWidget(inst, { size: 'XL', ...BOX.XL })
+    expect(h.findAll({ type: 'Chart' })).toHaveLength(1)
+    expect(h.errors).toEqual([])
   })
 
   it('filters the asks, counts them and fits the list', async () => {

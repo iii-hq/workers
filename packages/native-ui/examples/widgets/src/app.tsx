@@ -2,9 +2,12 @@
  * The widgets example (catalogue 4, widget.v1): three widgets with fixed
  * data and every parameter kind, for a host's Home tests and screenshots
  * (README.md lists the testTags). Machine draws S to XL with a per-size
- * limit, two Stats to a row (sparklines only at L, where they fit); Inbox fits a List and repeats with other parameters; Projects
- * takes its project list from `widgets::projects` (a `from` parameter: the
- * host's fake engine answers it). It calls no other engine function.
+ * limit: Stats with their series as the backdrop, two to a row (three at
+ * XL), or at L and XL a chart beside them (a layout parameter shown only at
+ * those sizes); Inbox fits a List and repeats with other parameters;
+ * Projects takes its project list from `widgets::projects` (a `from`
+ * parameter: the host's fake engine answers it). It calls no other engine
+ * function.
  */
 import {
   Badge,
@@ -72,7 +75,23 @@ const machine = defineWidget({
       ],
       { label: 'History', default: '15m' },
     ),
-    threshold: param.number({ label: 'CPU warning at', min: 50, max: 100, step: 5, unit: '%', default: 85 }),
+    // The chart only has room at L and XL: below, the form hides the layout, and the threshold that follows it.
+    layout: param.one(
+      [
+        { value: 'tiles', label: 'Tiles' },
+        { value: 'chart', label: 'Chart and tiles' },
+      ],
+      { label: 'Layout', default: 'tiles', sizes: ['L', 'XL'] },
+    ),
+    threshold: param.number({
+      label: 'CPU warning at',
+      min: 50,
+      max: 100,
+      step: 5,
+      unit: '%',
+      default: 85,
+      when: { layout: 'chart' },
+    }),
   },
   view: () => {
     const w = useWidget<typeof machine>()
@@ -81,66 +100,87 @@ const machine = defineWidget({
         .params()
         .metrics.slice(0, w.max('metrics'))
         .map((k) => METRICS[k])
-    // Two to a row.
-    const rows = () =>
-      shown().reduce<Metric[][]>((out, m, i) => (i % 2 ? out[out.length - 1].push(m) : out.push([m]), out), [])
+    // A layout kept from L or XL means nothing at S and M.
+    const chart = () => (w.size() === 'L' || w.size() === 'XL') && w.params().layout === 'chart'
+    const tile = (m: Metric) => (
+      <Stat
+        weight={1}
+        label={m.label}
+        value={m.value}
+        unit={m.unit}
+        icon={m.icon}
+        hue={m.hue}
+        series={m.series}
+        chart="backdrop"
+      />
+    )
+    const plain = (m: Metric) => <Stat weight={1} label={m.label} value={m.value} unit={m.unit} hue={m.hue} />
+    const cpuChart = () => (
+      <Chart
+        weight={1}
+        kind="area"
+        series={[METRICS.cpu.series, METRICS.gpu.series]}
+        legend={['CPU', 'GPU']}
+        thresholds={[{ value: w.params().threshold, tone: 'warning', label: `${w.params().threshold}%` }]}
+        min={0}
+        max={100}
+        unit="%"
+        height={-1}
+      />
+    )
     return (
       <Widget subtitle={`workstation · ${w.params().window}`} testTag="machine">
         <Show
-          when={w.size() === 'XL'}
+          when={chart()}
           fallback={
-            <Column gap={8} testTag="machine-stats">
-              <For each={rows()}>
+            // Each row takes its share of the height, and each Stat's backdrop what its text leaves.
+            <Column gap={8} weight={1} testTag="machine-stats">
+              <For each={inRows(shown(), w.size() === 'XL' ? 3 : 2)}>
                 {(row) => (
-                  <Row gap={8}>
-                    <For each={row}>
-                      {(m) => (
-                        <Stat
-                          weight={1}
-                          label={m.label}
-                          value={m.value}
-                          unit={m.unit}
-                          icon={m.icon}
-                          hue={m.hue}
-                          series={w.size() === 'L' ? m.series : null}
-                        />
-                      )}
-                    </For>
+                  <Row gap={8} weight={1} align="stretch">
+                    <For each={row}>{tile}</For>
                   </Row>
                 )}
               </For>
             </Column>
           }
         >
-          <Row gap={12} weight={1} align="stretch" testTag="machine-xl">
-            <Chart
-              weight={1}
-              kind="area"
-              series={[METRICS.cpu.series, METRICS.gpu.series]}
-              legend={['CPU', 'GPU']}
-              thresholds={[{ value: w.params().threshold, tone: 'warning', label: `${w.params().threshold}%` }]}
-              min={0}
-              max={100}
-              unit="%"
-              height={-1}
-            />
-            <Column gap={8} width={260} testTag="machine-xl-stats">
-              <For each={rows()}>
-                {(row) => (
-                  <Row gap={8}>
-                    <For each={row}>
-                      {(m) => <Stat weight={1} label={m.label} value={m.value} unit={m.unit} hue={m.hue} />}
-                    </For>
-                  </Row>
-                )}
-              </For>
-            </Column>
-          </Row>
+          <Show
+            when={w.size() === 'XL'}
+            fallback={
+              <Column gap={8} weight={1} testTag="machine-chart">
+                {cpuChart()}
+                <Row gap={8} testTag="machine-chart-stats">
+                  <For each={shown().slice(0, 2)}>{plain}</For>
+                </Row>
+              </Column>
+            }
+          >
+            <Row gap={12} weight={1} align="stretch" testTag="machine-chart">
+              {cpuChart()}
+              <Column gap={8} width={260} testTag="machine-chart-stats">
+                <For each={inRows(shown(), 2)}>
+                  {(row) => (
+                    <Row gap={8}>
+                      <For each={row}>{plain}</For>
+                    </Row>
+                  )}
+                </For>
+              </Column>
+            </Row>
+          </Show>
         </Show>
       </Widget>
     )
   },
 })
+
+/** `list` in rows of `n`. */
+function inRows<T>(list: readonly T[], n: number): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < list.length; i += n) out.push(list.slice(i, i + n))
+  return out
+}
 
 // ── Inbox ───────────────────────────────────────────────────────────────────
 
