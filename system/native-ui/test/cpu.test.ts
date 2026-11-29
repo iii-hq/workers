@@ -4,7 +4,7 @@
  * without per-CPU or PSI figures.
  */
 import { describe, expect, it } from 'vitest'
-import { resize, sample, snapshot, start } from './fake'
+import { resize, sample, snapshot, start, statsPerRow } from './fake'
 
 describe('the Load widget', () => {
   it('S the minute load against the threads, with its history; M the three and what they mean', async () => {
@@ -48,14 +48,20 @@ describe('the Cores widget', () => {
     expect(host.prop('cores-detail', 'text')).toBe('16 threads · 1 above 85%')
     // The cells stay: a sample changes their props.
     expect(host.findAll({ type: 'Meter' }).map((m) => m.id)).toEqual(cells.map((m) => m.id))
-    // L two columns of eight, XL four by four: no last row left half empty.
-    for (const [size, rows] of [
-      ['L', 8],
-      ['XL', 4],
-    ] as const) {
+    // M bars alone; L and XL four by four, each cell with its CPU's number and load above the bar.
+    expect(host.prop('cores-0', 'thickness')).toBeLessThanOrEqual(10)
+    const labelRow = () =>
+      host
+        .findAll({ type: 'Row' })
+        .find((r) => (r.slots?.children ?? []).some((c) => c.props?.testTag === 'cores-0-load'))
+    expect(labelRow()?.props?.visible).toBe(false)
+    for (const size of ['L', 'XL'] as const) {
       await resize(s, size)
       expect(host.findAll({ type: 'Meter' })).toHaveLength(16)
-      expect(host.find('cores-grid').slots?.children).toHaveLength(rows)
+      expect(host.find('cores-grid').slots?.children).toHaveLength(4)
+      expect(host.prop('cores-3', 'thickness')).toBeLessThanOrEqual(10)
+      expect(host.prop('cores-3-load', 'text')).toBe('88%')
+      expect(labelRow()?.props?.visible).not.toBe(false)
     }
   })
 
@@ -91,7 +97,9 @@ describe('the Pressure widget', () => {
     expect(s.host.prop('pressure-mem', 'value')).toBe('0.5')
     expect(s.host.prop('pressure', 'subtitle')).toBe('Time some task waited, last minute')
     await resize(s, 'L')
-    expect(s.host.prop('pressure-io', 'detail')).toMatch(/^peak 12% at \d\d:\d\d$/)
+    expect(s.host.prop('pressure-io', 'detail')).toBe('peak 12%')
+    expect(s.host.prop('pressure-io', 'series')).toHaveLength(90)
+    expect(statsPerRow(s.host)).toBe(3)
     await s.host.emitObserved('system::on-sample', sample({ 'psi.mem': 31 }))
     await s.host.settle()
     expect(s.host.prop('pressure', 'tone')).toBe('attention')

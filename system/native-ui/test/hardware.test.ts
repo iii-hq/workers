@@ -182,11 +182,12 @@ describe('the Battery widget', () => {
     expect(s.host.find('battery-charge').props).toMatchObject({
       value: '72',
       unit: '%',
-      detail: 'charging · full in 52 min',
+      detail: 'full in 52 min',
       chart: 'backdrop',
     })
     expect(s.host.prop('battery-health', 'visible')).toBe(false)
     await resize(s, 'M')
+    expect(s.host.prop('battery-charge', 'detail')).toBe('charging · full in 52 min')
     expect(s.host.prop('battery-health', 'visible')).not.toBe(false)
     expect(s.host.prop('battery-health-pct', 'text')).toBe('91%')
     expect(s.host.prop('battery-cycles', 'text')).toBe('412')

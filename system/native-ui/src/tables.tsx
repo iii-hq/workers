@@ -7,10 +7,11 @@
 import { Column, createMemo, defineWidget, param, Show, useWidget, Widget } from '@iii-dev/native-ui'
 import { bytesText, num } from './data'
 import { useObserved } from './follow'
-import { Missing, Ready, Table, type TableRow } from './ui'
+import { body, Missing, Ready, Table, type TableRow } from './ui'
 
-/** Rows per size: M 3, L 6, XL 8. */
-const ROWS = { S: 3, M: 3, L: 6, XL: 8 } as const
+/** The rows a table's body holds (22 high, under a header): M 3, L and XL 11; a List that fits says the rest. */
+const fitRows = (box: { w: number; h: number }, size: string) =>
+  Math.max(3, Math.min(12, Math.floor((body(box, size).h - 28) / 22)))
 
 /** A share of one core: `12%`, `0.4%`, `143%`. */
 export const cpuText = (n: number | null) =>
@@ -78,7 +79,7 @@ function ProcessesView() {
     })
   })
   const by = () => (w.params().sort === 'memory' ? 'memory' : 'cpu')
-  const rows = createMemo(() => tableRows(feed.data() ?? [], by(), ROWS[w.size()], w.size() === 'XL'))
+  const rows = createMemo(() => tableRows(feed.data() ?? [], by(), fitRows(w.box(), w.size()), w.size() === 'XL'))
 
   return (
     <Widget subtitle={by() === 'memory' ? 'By memory' : 'By CPU'} open="root" testTag="processes">
@@ -113,7 +114,7 @@ function WorkersView() {
     })
   })
   const list = () => feed.data() ?? []
-  const rows = createMemo(() => tableRows(list(), 'cpu', ROWS[w.size()], w.size() === 'XL'))
+  const rows = createMemo(() => tableRows(list(), 'cpu', fitRows(w.box(), w.size()), w.size() === 'XL'))
   const totals = () => {
     const cpu = list().reduce((a, u) => a + (u.cpu ?? 0), 0)
     const mem = list().reduce((a, u) => a + (u.mem ?? 0), 0)
@@ -170,7 +171,7 @@ function ContainersView() {
     }
   })
   const list = () => feed.data()?.list ?? []
-  const rows = createMemo(() => tableRows(list(), 'cpu', ROWS[w.size()], w.size() === 'XL'))
+  const rows = createMemo(() => tableRows(list(), 'cpu', fitRows(w.box(), w.size()), w.size() === 'XL'))
   const count = () => `${list().length} container${list().length === 1 ? '' : 's'} running`
 
   return (

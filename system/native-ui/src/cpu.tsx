@@ -24,7 +24,7 @@ import {
   useWidget,
   Widget,
 } from '@iii-dev/native-ui'
-import { clock, heat, joined, num, pct, pct1, pointTime, sameList, summary } from './data'
+import { heat, joined, num, pct, pct1, sameList, summary } from './data'
 import { useMachine } from './follow'
 import { body, type Hue, inRows, Missing, Ready, type Tile, Tiles } from './ui'
 
@@ -113,25 +113,40 @@ export const cores = defineWidget({
   view: CoresView,
 })
 
-/** A cell is a bar at least this wide and this thick, about three times as wide as thick, at most 32 thick. */
-const CELL = { w: 24, h: 6, gap: 4, thickest: 32 }
+/**
+ * A cell is a bar at least 24 wide and 6 thick, drawn at most 10 thick: a calm heat map, not pills. Above it,
+ * when the cell has room, its CPU's number and load (the label, 17 high, in cells at least 56 wide).
+ */
+const CELL = { w: 24, h: 6, gapX: 10, gapY: 4, thick: 10, label: 17, labelW: 56 }
+
+export interface CoreGrid {
+  cols: number
+  /** The bar's thickness. */
+  thickness: number
+  /** Each cell shows its CPU's number and load above the bar. */
+  labeled: boolean
+}
 
 /**
- * The columns and the bar thickness that give `n` cells the most room in `box`, or null when they don't fit.
- * A last row left half empty counts against a choice (fill squared), so 16 cells go 4 × 4 or 2 × 8, not 3 × 6.
+ * The columns that give `n` cells the most room in `box` (or null when they don't fit): cells a little over twice as
+ * wide as tall, and a last row left part empty counts against a choice (fill cubed), so 16 cells go 4 × 4, not
+ * 3 × 6 or 2 × 8. The rows share the height evenly.
  */
-export function coreGrid(n: number, box: { w: number; h: number }): { cols: number; thickness: number } | null {
-  let best: { cols: number; thickness: number; score: number } | null = null
+export function coreGrid(n: number, box: { w: number; h: number }): CoreGrid | null {
+  let best: (CoreGrid & { score: number }) | null = null
   for (let cols = 1; cols <= n; cols++) {
     const rows = Math.ceil(n / cols)
-    const cw = (box.w - CELL.gap * (cols - 1)) / cols
-    const ch = (box.h - CELL.gap * (rows - 1)) / rows
-    if (cw < CELL.w || ch < CELL.h) continue
+    const cw = (box.w - CELL.gapX * (cols - 1)) / cols
+    const rh = (box.h - CELL.gapY * (rows - 1)) / rows
+    if (cw < CELL.w || rh < CELL.h) continue
     const fill = n / (rows * cols)
-    const score = Math.min(cw / 3, ch) * fill * fill
-    if (!best || score > best.score) best = { cols, thickness: Math.floor(Math.min(CELL.thickest, ch, cw / 3)), score }
+    const score = Math.min(cw / 2.25, rh) * fill ** 3
+    if (best && score <= best.score) continue
+    const labeled = cw >= CELL.labelW && rh >= CELL.label + CELL.h
+    const room = labeled ? rh - CELL.label : rh
+    best = { cols, thickness: Math.max(4, Math.floor(Math.min(CELL.thick, room))), labeled, score }
   }
-  return best && { cols: best.cols, thickness: Math.max(CELL.h, best.thickness) }
+  return best && { cols: best.cols, thickness: best.thickness, labeled: best.labeled }
 }
 
 /** `16 threads · one pinned at 100%`, `· 3 above 85%`, `· the busiest at 37%`. */
@@ -209,21 +224,30 @@ function CoresView() {
                 />
               }
             >
-              <Column gap={CELL.gap} weight={1} justify="center" testTag="cores-grid">
+              <Column gap={CELL.gapY} weight={1} testTag="cores-grid">
                 <For each={inRows(indices(), cols())}>
                   {(row) => (
-                    <Row gap={CELL.gap}>
+                    <Row gap={CELL.gapX} weight={1} align="center">
                       <For each={row}>
                         {(i) => (
-                          <Meter
-                            testTag={`cores-${i}`}
-                            weight={1}
-                            values={[Math.max(0, Math.min(100, loadOf(i) ?? 0))]}
-                            max={100}
-                            hues={[heat(loadOf(i), 60, 85)]}
-                            labels={[`CPU ${i}`]}
-                            thickness={grid()?.thickness ?? 8}
-                          />
+                          <Column gap={3} weight={1}>
+                            <Row gap={4} visible={grid()?.labeled ?? false}>
+                              <Text role="micro" tone="muted" weight={1}>
+                                {String(i)}
+                              </Text>
+                              <Text testTag={`cores-${i}-load`} role="micro">
+                                {`${pct(loadOf(i))}%`}
+                              </Text>
+                            </Row>
+                            <Meter
+                              testTag={`cores-${i}`}
+                              values={[Math.max(0, Math.min(100, loadOf(i) ?? 0))]}
+                              max={100}
+                              hues={[heat(loadOf(i), 60, 85)]}
+                              labels={[`CPU ${i}`]}
+                              thickness={grid()?.thickness ?? 8}
+                            />
+                          </Column>
                         )}
                       </For>
                       <For each={Array.from({ length: cols() - row.length })}>{() => <Column weight={1} />}</For>
@@ -280,10 +304,8 @@ function PressureView() {
       label: p.label,
       value: [pct1(v), '%'],
       hue: v !== null && v >= 10 ? heat(v, 10, 25) : p.hue,
-      detail:
-        w.size() === 'L' && h && s.peak !== null
-          ? `peak ${joined([pct1(s.peak), '%'])} at ${clock(pointTime(h, s.at, pts.length))}`
-          : undefined,
+      // At L the three stand side by side, tall enough for their history under the peak.
+      detail: w.size() === 'L' && h && s.peak !== null ? `peak ${joined([pct1(s.peak), '%'])}` : undefined,
       series: pts,
     }
   }
@@ -309,7 +331,7 @@ function PressureView() {
           }
         >
           <Column gap={8} weight={1} testTag="pressure-stats">
-            <Tiles tag="pressure" keys={keys()} tile={tile} per={w.size() === 'L' ? 1 : 3} />
+            <Tiles tag="pressure" keys={keys()} tile={tile} per={3} />
           </Column>
         </Show>
       </Ready>

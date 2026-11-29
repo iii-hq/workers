@@ -63,6 +63,15 @@ function HostView() {
     ]
     const gpus = (s.gpus ?? []).map((g) => g.name).filter(Boolean)
     if (gpus.length) out.push([gpus.length > 1 ? 'GPUs' : 'GPU', gpus.join(' · ')])
+    const volumes = (s.volumes ?? []).filter((v) => v && num(v.total) !== null)
+    if (volumes.length) {
+      const total = volumes.reduce((acc, v) => acc + (num(v.total) ?? 0), 0)
+      out.push(['Storage', `${bytesText(total)} in ${volumes.length} volume${volumes.length === 1 ? '' : 's'}`])
+    }
+    const disks = (s.disks ?? []).map((d) => d?.id).filter((id): id is string => typeof id === 'string')
+    if (disks.length) out.push(['Disks', disks.join(' · ')])
+    const nets = (s.net ?? []).map((n) => n?.id).filter((id): id is string => typeof id === 'string')
+    if (nets.length) out.push(['Network', nets.join(' · ')])
     if (s.host.virtual) out.push(['Runs in', `a ${s.host.virtual}`])
     return out
   }
@@ -85,7 +94,7 @@ function HostView() {
               <Text testTag="host-cpu" role="small" tone="muted" maxLines={1}>
                 {`${s().cpu.model} · ${s().cpu.threads} threads`}
               </Text>
-              <Column gap={4} visible={w.size() === 'L'} testTag="host-facts">
+              <Column gap={8} visible={w.size() === 'L'} testTag="host-facts" padding={[8, 0, 0, 0]}>
                 <For each={facts()}>
                   {([k, v]) => (
                     <Row gap={8}>
@@ -117,13 +126,13 @@ export const battery = defineWidget({
   view: BatteryView,
 })
 
-/** `charging · full in 52 min`, `3 h 10 min left`, `full`. */
-export function batteryState(b: Battery | null | undefined): string {
+/** `charging · full in 52 min` (`full in 52 min` when `short`), `3 h 10 min left`, `full`. */
+export function batteryState(b: Battery | null | undefined, short = false): string {
   if (!b) return ''
   const t = num(b.time_s)
   switch (b.state) {
     case 'charging':
-      return t ? `charging · full in ${span(t)}` : 'charging'
+      return t ? `${short ? '' : 'charging · '}full in ${span(t)}` : 'charging'
     case 'discharging':
       return t ? `${span(t)} left` : 'on battery'
     case 'full':
@@ -159,7 +168,7 @@ function BatteryView() {
               value={pct(charge())}
               unit="%"
               hue={hue()}
-              detail={batteryState(b()) || undefined}
+              detail={batteryState(b(), w.size() === 'S') || undefined}
               series={feed.points('battery')}
               chart="backdrop"
             />

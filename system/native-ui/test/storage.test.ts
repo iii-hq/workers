@@ -51,7 +51,7 @@ describe('the Traffic widget', () => {
     expect(series[1][0]).toBe(-2)
     expect(host.find('traffic-chart').props).toMatchObject({
       kind: 'area',
-      min: -10,
+      min: -2,
       max: 10,
       unit: 'kB/s',
       legend: ['↓ in 10 kB/s', '↑ out 2.0 kB/s'],
@@ -61,6 +61,8 @@ describe('the Traffic widget', () => {
     await host.emitObserved('system::on-sample', sample({ 'net.rx': 1_260_000, 'net.tx': 3_100 }))
     await host.settle()
     expect(host.prop('traffic-chart', 'unit')).toBe('MB/s')
+    // Each side as tall as it needs, on the one scale: a quiet upload keeps a thin band under the line.
+    expect([host.prop('traffic-chart', 'min'), host.prop('traffic-chart', 'max')]).toEqual([-0.2, 1.5])
     expect(host.prop('traffic-chart', 'legend')).toEqual(['↓ in 1.3 MB/s', '↑ out 3.1 kB/s'])
   })
 

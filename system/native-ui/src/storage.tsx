@@ -308,7 +308,15 @@ function TrafficView() {
   const sIn = () => summary(pIn())
   const sOut = () => summary(pOut())
   const scale = () => rateScale(Math.max(1, sIn().peak ?? 0, sOut().peak ?? 0, nowIn() ?? 0, nowOut() ?? 0))
-  const top = () => niceCeil(Math.max(1, sIn().peak ?? 0, sOut().peak ?? 0, nowIn() ?? 0, nowOut() ?? 0) / scale()[0])
+  // One scale for both sides, each side as tall as its own peak needs (at least 15 % of the other's): the
+  // line sits where the two meet, and a quiet upload does not leave half the chart empty.
+  const bounds = () => {
+    const u = scale()[0]
+    const up = Math.max(sIn().peak ?? 0, nowIn() ?? 0) / u
+    const down = Math.max(sOut().peak ?? 0, nowOut() ?? 0) / u
+    const least = 0.15 * Math.max(up, down, 1 / u)
+    return { max: niceCeil(Math.max(up, least)), min: -niceCeil(Math.max(down, least)) }
+  }
   const scaled = (p: (number | null)[], sign: number) => p.map((v) => (v === null ? null : (sign * v) / scale()[0]))
   const legend = () => [`↓ ${names()[0]} ${rateText(nowIn() ?? 0)}`, `↑ ${names()[1]} ${rateText(nowOut() ?? 0)}`]
   const step = () => feed.history()?.step_s ?? 0
@@ -333,8 +341,8 @@ function TrafficView() {
       series={[scaled(pIn(), 1), scaled(pOut(), -1)]}
       hues={['blue', 'purple']}
       legend={legend()}
-      min={-top()}
-      max={top()}
+      min={bounds().min}
+      max={bounds().max}
       unit={scale()[1]}
       thresholds={[{ value: 0 }]}
       axes={w.size() === 'XL'}

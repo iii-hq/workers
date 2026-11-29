@@ -19,6 +19,7 @@ const PROCESSES: Json = {
     { pid: 107, name: 'kworker', cpu: 1, mem: 0 },
     { pid: 108, name: 'claude', cpu: 22, mem: 600_000_000 },
     { pid: 109, name: 'tmux', cpu: 0.1, mem: 9_000_000 },
+    ...Array.from({ length: 6 }, (_, i) => ({ pid: 200 + i, name: `worker-${i}`, cpu: 0.05, mem: 1_000_000 })),
     { pid: 'x', name: 'broken' },
     null,
   ],
@@ -28,7 +29,7 @@ const names = (host: Awaited<ReturnType<typeof start>>['host'], tag: string) =>
   (host.items(tag) as Json[]).map((i) => i.name)
 
 describe('the Processes widget', () => {
-  it('waits for the first scan, then the top by CPU: M 3 rows, L 6, XL 8 with the PID', async () => {
+  it('waits for the first scan, then the top by CPU: M 3 rows, L and XL what fits (11), XL with the PID', async () => {
     const s = await start('processes', { size: 'M' })
     const { host } = s
     expect([...host.subscriptions.values()].map((x) => x.fn)).toEqual(['system::on-processes'])
@@ -42,9 +43,9 @@ describe('the Processes widget', () => {
     ])
     expect(host.prop('processes', 'subtitle')).toBe('By CPU')
     await resize(s, 'L')
-    expect(host.items('processes-table')).toHaveLength(6)
+    expect(host.items('processes-table')).toHaveLength(11)
     await resize(s, 'XL')
-    expect(host.items('processes-table')).toHaveLength(8)
+    expect(host.items('processes-table')).toHaveLength(11)
     expect((host.items('processes-table') as Json[])[0]).toMatchObject({ wide: true })
     const head = (host.find('processes-head').slots?.children ?? []).map((t) => t.props?.text)
     expect(head).toEqual(['NAME', 'PID', 'CPU', 'MEMORY'])
@@ -57,6 +58,9 @@ describe('the Processes widget', () => {
       '4.3%',
       '1%',
       '0.4%',
+      '0.1%',
+      '0.1%',
+      '0.1%',
     ])
   })
 
@@ -146,6 +150,9 @@ describe('the This machine widget', () => {
       ['KERNEL', '7.0.0-43-generic'],
       ['MEMORY', '64 GB · 8.0 GB swap'],
       ['GPUS', 'AMD Radeon RX 9070 · AMD Radeon 610M'],
+      ['STORAGE', '3.0 TB in 2 volumes'],
+      ['DISKS', 'nvme0n1 · sda'],
+      ['NETWORK', 'enp8s0'],
     ])
   })
 
@@ -163,7 +170,14 @@ describe('the This machine widget', () => {
       snapshot: snapshot({ host: { ...snapshot().host, virtual: 'container' }, gpus: [] }),
     })
     const facts = (host.find('host-facts').slots?.children ?? []).map((r) => r.slots?.children[1].props?.text)
-    expect(facts).toEqual(['7.0.0-43-generic', '64 GB · 8.0 GB swap', 'a container'])
+    expect(facts).toEqual([
+      '7.0.0-43-generic',
+      '64 GB · 8.0 GB swap',
+      '3.0 TB in 2 volumes',
+      'nvme0n1 · sda',
+      'enp8s0',
+      'a container',
+    ])
   })
 
   it('a worker that cannot answer says so, and tries again', async () => {

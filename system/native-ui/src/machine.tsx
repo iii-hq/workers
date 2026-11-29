@@ -265,6 +265,20 @@ function MachineView() {
     />
   )
 
+  /** A number with its history behind it, where a column gives it the height. */
+  const backed = (k: string) => (
+    <Stat
+      testTag={`machine-${k}`}
+      weight={1}
+      label={label(k)}
+      value={METRICS[k].show(reading(k))[0]}
+      unit={METRICS[k].show(reading(k))[1]}
+      hue={METRICS[k].hue}
+      series={charted() ? points(k) : null}
+      chart={statChart()}
+    />
+  )
+
   const n = () => points('cpu').length
   const labels = () => {
     const h = feed.history()
@@ -323,7 +337,7 @@ function MachineView() {
     const rows = Math.max(1, Math.ceil(ringed().length / cols))
     const b = body(w.box(), w.size())
     const fit = Math.min((b.w - 8 * (cols - 1)) / cols, (b.h - 8 * (rows - 1)) / rows)
-    return Math.max(56, Math.min(132, Math.floor(fit)))
+    return Math.max(56, Math.min(160, Math.floor(fit)))
   }
 
   // Up to four percentages, each in its own hue.
@@ -388,8 +402,8 @@ function MachineView() {
               <Column gap={8} width={260} visible={others().length > 0} testTag="machine-numbers">
                 <For each={inRows(others().slice(0, 6), 2)}>
                   {(row) => (
-                    <Row gap={8}>
-                      <For each={row}>{plain}</For>
+                    <Row gap={8} weight={1} align="stretch">
+                      <For each={row}>{backed}</For>
                     </Row>
                   )}
                 </For>
@@ -486,30 +500,23 @@ function MachineView() {
                 labels={xl() ? labels() : undefined}
                 height={-1}
               />
-              <Column gap={6} width={200} visible={xl()} testTag="machine-overlay-table">
-                <Row gap={8}>
-                  <Text role="micro" tone="muted" weight={1}>
-                    METRIC
-                  </Text>
-                  <Text role="micro" tone="muted" width={48} align="end">
-                    NOW
-                  </Text>
-                  <Text role="micro" tone="muted" width={48} align="end">
-                    PEAK
-                  </Text>
-                </Row>
-                <For each={overlaid()}>
-                  {(k) => (
-                    <Row gap={8} testTag={`machine-overlay-${k}`}>
-                      <Text role="small" weight={1} maxLines={1}>
-                        {label(k)}
-                      </Text>
-                      <Text role="smallStrong" width={48} align="end">
-                        {text(k, reading(k))}
-                      </Text>
-                      <Text role="small" tone="secondary" width={48} align="end">
-                        {text(k, summary(points(k)).peak)}
-                      </Text>
+              <Column gap={8} width={260} visible={xl()} testTag="machine-overlay-table">
+                <For each={inRows(overlaid(), 2)}>
+                  {(row) => (
+                    <Row gap={8} weight={1} align="stretch">
+                      <For each={row}>
+                        {(k) => (
+                          <Stat
+                            testTag={`machine-overlay-${k}`}
+                            weight={1}
+                            label={label(k)}
+                            value={METRICS[k].show(reading(k))[0]}
+                            unit={METRICS[k].show(reading(k))[1]}
+                            hue={overlayHues()[overlaid().indexOf(k)]}
+                            detail={`peak ${text(k, summary(points(k)).peak)}`}
+                          />
+                        )}
+                      </For>
                     </Row>
                   )}
                 </For>

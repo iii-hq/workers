@@ -188,10 +188,19 @@ export function Table(props: { tag: string; rows: TableRow[]; extra?: string }) 
   )
 }
 
-/** The body a widget's box leaves under the header, conservatively (hosts send the cell or the body). */
+/**
+ * The body a widget's box leaves under the header, conservatively: hosts send the cell or the body, and the
+ * header with a subtitle takes about 74 of a cell's height (padding, title, subtitle, gap).
+ */
 export function body(box: { w: number; h: number }, size: string): { w: number; h: number } {
   const fallback = { S: [170, 170], M: [352, 170], L: [352, 352], XL: [716, 352] }[size] ?? [352, 170]
   const w = box.w || fallback[0]
   const h = box.h || fallback[1]
-  return { w: Math.max(0, w - 30), h: Math.max(0, h - 64) }
+  return { w: Math.max(0, w - 30), h: Math.max(0, h - 74) }
+}
+
+/** A List row's height when `n` rows share the body's height `gap` apart: 24 to `most`. */
+export function rowHeight(box: { w: number; h: number }, size: string, n: number, gap: number, most = 56): number {
+  const h = body(box, size).h
+  return Math.max(24, Math.min(most, Math.floor((h - gap * (Math.max(1, n) - 1)) / Math.max(1, n))))
 }

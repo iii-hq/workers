@@ -24,7 +24,7 @@ import {
 } from '@iii-dev/native-ui'
 import { joined, num, type Points, pct, type Snapshot, tempLimits } from './data'
 import { useMachine } from './follow'
-import { Missing, Ready } from './ui'
+import { Missing, Ready, rowHeight } from './ui'
 
 type Level = 0 | 1 | 2
 
@@ -54,23 +54,23 @@ interface SensorItem {
   /** The sparkline's range: the window's lowest and highest, at least 6 °C apart. */
   lo: number
   hi: number
+  /** The sparkline's height: the rows share the cell's height. */
+  h: number
 }
 
-/** A range around `points` wide enough to see a trend without inventing one. */
-function span6(points: Points): { lo: number; hi: number } {
+/** A range around `points` at least `least` wide, to see a trend without inventing one. */
+function spanOf(points: Points, least: number): { lo: number; hi: number } {
   const known = points.filter((v): v is number => v !== null)
-  if (!known.length) return { lo: 0, hi: 100 }
-  let lo = Math.floor(Math.min(...known)) - 1
-  let hi = Math.ceil(Math.max(...known)) + 1
-  if (hi - lo < 6) {
-    const pad = (6 - (hi - lo)) / 2
-    lo -= Math.ceil(pad)
-    hi += Math.ceil(pad)
-  }
+  if (!known.length) return { lo: 0, hi: least }
+  let lo = Math.floor(Math.min(...known))
+  let hi = Math.ceil(Math.max(...known))
+  const pad = Math.max(1, Math.ceil((least - (hi - lo)) / 2))
+  lo -= pad
+  hi += pad
   return { lo: Math.max(0, lo), hi }
 }
 
-const withSpan = (points: Points) => ({ points, ...span6(points) })
+const withSpan = (points: Points, least: number) => ({ points, ...spanOf(points, least) })
 
 const TEMP_HUES = ['teal', 'amber', 'rose'] as const
 const VARIANTS = ['default', 'warn', 'alert'] as const
@@ -93,6 +93,7 @@ function TempsView() {
       return { t, i, c, lim, level }
     })
   createEffect(() => {
+    const h = rowHeight(w.box(), w.size(), levels().length, 4)
     const all = levels()
       // The ones near their limit first, so a cut list keeps them.
       .sort((a, b) => b.level - a.level || a.i - b.i)
@@ -108,7 +109,8 @@ function TempsView() {
           variant: VARIANTS[level],
           limit: typeof t.max === 'number' ? `max ${Math.round(t.max)} °C` : '',
           wide: w.size() === 'XL',
-          ...withSpan(charted() ? feed.points(`temp:${t.id}`) : []),
+          ...withSpan(charted() ? feed.points(`temp:${t.id}`) : [], 6),
+          h,
         }),
       )
     rows.set(all)
@@ -160,7 +162,7 @@ function TempsView() {
                   <Chart
                     kind="area"
                     weight={1}
-                    height={26}
+                    height={row.h}
                     series={row.points}
                     hues={row.hues}
                     min={row.lo}
@@ -197,6 +199,9 @@ interface FanItem {
   value: string
   tone: 'default' | 'muted'
   points: Points
+  lo: number
+  hi: number
+  h: number
 }
 
 /** `1240 RPM`, `stopped`. */
@@ -215,7 +220,9 @@ function FansView() {
   })
   const speed = (id: string, rpm: number | null) => feed.now(`fan:${id}`) ?? num(rpm)
   const rows = createList<FanItem>({ key: 'key', kind: 'kind' })
-  createEffect(() =>
+  createEffect(() => {
+    // L: the name and speed over a sparkline as wide as the cell, the rows sharing its height.
+    const h = rowHeight(w.box(), w.size(), list().length, 10, 96) - 22
     rows.set(
       list().map((f) => {
         const v = speed(f.id, f.rpm)
@@ -225,11 +232,12 @@ function FansView() {
           label: f.label || f.id,
           value: rpmText(v),
           tone: v !== null && v < 1 ? 'muted' : 'default',
-          points: w.size() === 'L' ? feed.points(`fan:${f.id}`) : [],
+          ...withSpan(w.size() === 'L' ? feed.points(`fan:${f.id}`) : [], 200),
+          h,
         }
       }),
-    ),
-  )
+    )
+  })
   const spinning = () => list().filter((f) => (speed(f.id, f.rpm) ?? 0) >= 1).length
 
   return (
@@ -250,7 +258,7 @@ function FansView() {
             source={rows}
             fit
             weight={1}
-            gap={6}
+            gap={w.size() === 'L' ? 10 : 6}
             templates={[
               (row) => (
                 <Row gap={8} align="center">
@@ -264,16 +272,18 @@ function FansView() {
                 </Row>
               ),
               (row) => (
-                <Row gap={10} align="center">
-                  <Icon name="fan" size={14} />
-                  <Text role="small" width={120} maxLines={1}>
-                    {row.label}
-                  </Text>
-                  <Chart kind="area" weight={1} height={24} series={row.points} hues={['teal']} />
-                  <Text role="smallStrong" tone={row.tone} width={84} align="end">
-                    {row.value}
-                  </Text>
-                </Row>
+                <Column gap={4}>
+                  <Row gap={8} align="center">
+                    <Icon name="fan" size={14} />
+                    <Text role="small" weight={1} maxLines={1}>
+                      {row.label}
+                    </Text>
+                    <Text role="smallStrong" tone={row.tone}>
+                      {row.value}
+                    </Text>
+                  </Row>
+                  <Chart kind="area" height={row.h} series={row.points} hues={['teal']} min={row.lo} max={row.hi} />
+                </Column>
               ),
             ]}
           />
