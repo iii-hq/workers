@@ -224,6 +224,18 @@
               "null"
             ]
           },
+          "diagnosis": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Diagnosis"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "iii cloud's diagnosis, read when the hand-off was made (`None`: it had no likely cause)."
+          },
           "hint": {
             "type": [
               "string",
@@ -947,6 +959,18 @@
           "code": {
             "type": "string"
           },
+          "diagnosis": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Diagnosis"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "iii cloud's diagnosis of the failure, when it has a likely cause."
+          },
           "hint": {
             "type": "string"
           },
@@ -1042,6 +1066,30 @@
           "expires_at",
           "user_code",
           "verification_uri"
+        ],
+        "type": "object"
+      },
+      "Diagnosis": {
+        "description": "iii cloud's read-only diagnosis of a failed deployment: a lead, not proof.",
+        "properties": {
+          "cause": {
+            "type": "string"
+          },
+          "evidence": {
+            "description": "What it rests on, one line each (a log line, a file and its lines), redacted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "next_step": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cause",
+          "evidence",
+          "next_step"
         ],
         "type": "object"
       },

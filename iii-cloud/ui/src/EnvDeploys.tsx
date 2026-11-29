@@ -216,7 +216,15 @@ export function DeploymentRecord({
   )
   if (failed) {
     return (
-      <FailureCard host={host} status={status} deploy={d} servingNumber={servingNumber} narrow={narrow} go={go}>
+      <FailureCard
+        host={host}
+        status={status}
+        deploy={d}
+        servingNumber={servingNumber}
+        narrow={narrow}
+        go={go}
+        origin={o}
+      >
         {cells}
       </FailureCard>
     )

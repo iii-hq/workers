@@ -1,11 +1,14 @@
 import { formatDuration, formatRelative, unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { clock } from './asked'
+import type { BarPart } from './StageBar'
 import type {
   Check,
   CloudDeployment,
   Connection,
   Deploy,
   DeploymentList,
+  DiagnosisEvidence,
+  DiagnosisView,
   HandoffKind,
   Members,
   Problem,
@@ -734,7 +737,15 @@ const STAGE_GROUPS: [key: string, short: string, names: string[]][] = [
   ['routes', 'Address', ['routes_tls']],
 ]
 
-export type StageRow = { key: string; short: string; tone: RowTone; detail: string | null; time: string }
+export type StageRow = {
+  key: string
+  short: string
+  tone: RowTone
+  detail: string | null
+  time: string
+  /** What the stage took (a failed one: until it stopped); null when it has no times. */
+  ms: number | null
+}
 /** A deployment's stages as the canvas has them (`Plan · Build · Database and secrets · Workers · Address`). */
 export function stageRows(d: Deploy): StageRow[] {
   const failed = isFailedDeploy(d)
@@ -743,7 +754,10 @@ export function stageRows(d: Deploy): StageRow[] {
       name: s.name,
       tone: stageTone(s.status),
       detail: s.detail,
-      ms: s.started_at && s.finished_at ? Date.parse(s.finished_at) - Date.parse(s.started_at) : null,
+      ms:
+        s.started_at && (s.finished_at ?? (stageTone(s.status) === 'alert' ? d.finished_at : null))
+          ? Date.parse((s.finished_at ?? d.finished_at) as string) - Date.parse(s.started_at)
+          : null,
     })),
     ...(d.release_row
       ? [
@@ -789,7 +803,7 @@ export function stageRows(d: Deploy): StageRow[] {
             ? 'not run'
             : 'next'
           : [detail, tone === 'alert' ? null : took].filter(Boolean).join(' · ')
-    return [{ key, short, tone, detail, time }]
+    return [{ key, short, tone, detail, time, ms: part.some((x) => x.ms != null) ? ms : null }]
   })
 }
 
@@ -1138,4 +1152,47 @@ export function whatWaits(s: Status): string[] {
     secrets ? `${plural(secrets, 'secret')} ${secrets === 1 ? 'is' : 'are'} waiting` : null,
     held ? `deploy #${held.number} needs your action` : null,
   ].filter((w): w is string => !!w)
+}
+
+/** One part of the stage bar per stage the deployment has; a stage not run is drawn for what it usually takes in `others`. */
+export function stageBarParts(d: Deploy, others: Deploy[]): BarPart[] {
+  const usual = (key: string) => {
+    const took = others
+      .filter((o) => o.id !== d.id && o.outcome === 'ready')
+      .flatMap((o) =>
+        stageRows(o)
+          .filter((r) => r.key === key && r.ms != null)
+          .map((r) => r.ms as number),
+      )
+      .sort((a, b) => a - b)
+    return took.length ? took[Math.floor(took.length / 2)] : 10_000
+  }
+  return stageRows(d).map((r) => ({
+    key: r.key,
+    ms: r.ms ?? usual(r.key),
+    state: r.tone === 'alert' ? 'failed' : r.tone === 'ok' ? 'done' : r.tone === 'live' ? 'run' : 'next',
+  }))
+}
+
+export type Diagnosed = { cause: string; nextStep: string; evidence: DiagnosisEvidence[] }
+/** The diagnosis when it has a likely cause and is done; the evidence it names, in the order it names it. */
+export function diagnosed(view: DiagnosisView | null | undefined): Diagnosed | null {
+  const d = view?.diagnosis
+  const r = d?.diagnosis.result
+  if (!d || d.diagnosis.state !== 'done' || r?.kind !== 'likely_cause') return null
+  const evidence = r.cause.evidence_ids.flatMap((id) => d.evidence.filter((e) => e.id === id))
+  return { cause: r.cause.text, nextStep: r.next_step, evidence }
+}
+
+const NOT_SET = /not set|undefined|missing|unset|required|empty/i
+/**
+ * The variable a diagnosed failure lacks: a name its cause gives that a log line says is not set and the environment's
+ * names do not have. The person's alone to set: the worker (problems.rs `missing_variable`) refuses to hand it to the agent.
+ */
+export function missingVariable(d: Diagnosed, names: string[]): string | null {
+  const logs = d.evidence.filter((e) => e.locator.kind === 'log').map((e) => e.excerpt ?? '')
+  const named = (t: string): string[] => t.match(new RegExp(VARIABLE, 'g')) ?? []
+  return (
+    named(d.cause).find((n) => !names.includes(n) && logs.some((l) => NOT_SET.test(l) && named(l).includes(n))) ?? null
+  )
 }

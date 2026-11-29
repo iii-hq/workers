@@ -552,6 +552,7 @@ pub async fn failure_of(
         log_tail,
         silent: silent.is_some(),
         release_command: release,
+        diagnosis: None,
     })
 }
 
