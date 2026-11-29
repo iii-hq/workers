@@ -163,6 +163,8 @@ export const IconButton = ({ label, variant, ...p }: P) => (
 export const Input = ({ value, onChange, ...p }: P) => (
   <input value={value as string} onChange={(e) => cb(onChange)(e.target.value)} {...(strip(p).rest as object)} />
 )
+/** The searchable picker: a plain select of its options here (typing a new one is not mocked). */
+export const Selector = (p: P) => Select(p)
 export const ShadcnTextarea = (p: P) => <textarea {...(strip(p).rest as object)} />
 export const Select = ({ value, options, groups, onChange, ...p }: P) => {
   const all = [

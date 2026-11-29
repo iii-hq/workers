@@ -231,9 +231,10 @@ describe('New environment (board Home3)', () => {
     expect(row.getAttribute('aria-disabled')).not.toBe('true')
     await click(row)
     expect(dialog()?.querySelector('h2')?.textContent).toBe('New environment in registry-2')
-    expect(dialog()?.textContent).toContain(
-      "It runs the project's compose file, worker-compose.yaml, from the branch you pick.",
-    )
+    expect(dialog()?.textContent).toContain('It runs the compose file you pick, from the branch you pick.')
+    // The compose file and the branch are picked here, the selected environment's file and the default branch first.
+    expect(dialog()?.querySelector<HTMLSelectElement>('#iii-cloud-ne-file')?.value).toBe('worker-compose.yaml')
+    expect(dialog()?.querySelector<HTMLSelectElement>('#iii-cloud-ne-branch')?.value).toBe('main')
     expect(text()).toContain('bruno@iii.dev · Admin')
   })
 

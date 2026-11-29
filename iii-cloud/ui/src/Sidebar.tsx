@@ -8,7 +8,6 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-  IconButton,
   List,
   ListGroup,
   ListGroupLabel,
@@ -16,7 +15,7 @@ import {
   PageSidebar,
   SegmentedControl,
 } from '@iii-dev/console-ui'
-import { ChevronsUpDown, House, Plus } from 'lucide-react'
+import { ChevronsUpDown, Plus } from 'lucide-react'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from 'react'
 import { type Cloud, Feeds, useCloud } from './api'
 import { useLocked } from './hub'
@@ -221,14 +220,6 @@ export function ProjectShell({
           <PageSidebar label={name} narrowMode="inline" narrowBelow={640} defaultWidth={232}>
             <div className="iii-cloud-side">
               <div className="iii-cloud-side-top">
-                <IconButton
-                  label="Home"
-                  variant="secondary"
-                  className="iii-cloud-side-home"
-                  onClick={() => go({ at: 'start' })}
-                >
-                  <House />
-                </IconButton>
                 <DropdownMenu defaultOpen={false}>
                   <DropdownMenuTrigger className="iii-cloud-sel">
                     <span className="iii-cloud-selletter" data-current aria-hidden>

@@ -129,7 +129,7 @@
   font-size: 12px;
   color: var(--color-ink-faint);
 }
-/* The row's third line: a chip per environment (24 px, 8 radius, on surface), then the folder and team. */
+/* The row's third line: a chip per environment (24 px, 8 radius, on surface); the folder and team on a line of their own under them. */
 [data-iii-ui='iii-cloud'] .iii-cloud-start-meta {
   display: flex;
   flex-wrap: wrap;
@@ -156,7 +156,7 @@
   color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-start-meta .iii-cloud-start-path {
-  margin-left: 6px;
+  flex-basis: 100%;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-start-lines .iii-cloud-skeleton-row {
   width: 40%;
