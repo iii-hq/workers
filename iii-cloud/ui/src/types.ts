@@ -110,7 +110,7 @@ export type CloudDeployment = {
   stages?: {
     name: string
     status: string
-    detail: string | null
+    detail?: string | null
     started_at: string | null
     finished_at: string | null
   }[]

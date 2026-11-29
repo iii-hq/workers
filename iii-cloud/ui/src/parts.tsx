@@ -349,7 +349,7 @@ export function PathBar({
   rule?: boolean
   children?: ReactNode
   end?: ReactNode
-  /** With the status and the page's route, the "Projects" crumb carries a dot while a held deployment is not on this screen. */
+  /** With the status and the page's route, the "Home" crumb carries a dot while a held deployment is not on this screen. */
   status?: Status
   route?: Route
   /** Not read. */
@@ -382,9 +382,9 @@ export function PathBar({
           ) : null}
           <h2 className="iii-cloud-head-title iii-cloud-head-name">{here.label}</h2>
           {held && !toProjects ? (
-            // Back goes to the environment here, so Projects gets its own small control while something waits.
+            // Back goes to the environment here, so Home gets its own small control while something waits.
             <IconButton
-              label="A deployment needs you: see Projects"
+              label="A deployment needs you: see Home"
               variant="ghost"
               className="iii-cloud-crumb-back"
               onClick={() => go({ at: 'start' })}
@@ -402,7 +402,7 @@ export function PathBar({
                 <button
                   type="button"
                   className="iii-cloud-crumbs-up"
-                  aria-label={held && p.to.at === 'start' ? 'A deployment needs you: see Projects' : undefined}
+                  aria-label={held && p.to.at === 'start' ? 'A deployment needs you: see Home' : undefined}
                   onClick={() => go(p.to as Route)}
                 >
                   {p.label}

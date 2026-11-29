@@ -176,7 +176,7 @@ describe('board 4: a deployment that did not start here', () => {
 
     await click(btn('Watch #8'))
     await settle()
-    expect(el.querySelector('[role=toolbar] nav')?.textContent).toBe('Projects / registry · dev / Deploy')
+    expect(el.querySelector('[role=toolbar] nav')?.textContent).toBe('Home / registry · dev / Deploy')
   })
 
   it('a rollback draws no build: four stages, to what they took', async () => {

@@ -21,7 +21,7 @@ const names = () => rows().map((r) => r.querySelector('.iii-cloud-start-name')?.
 const place = (name: string) =>
   rows().find((r) => r.querySelector('.iii-cloud-start-name')?.firstChild?.textContent === name)
 const lines = (name: string) =>
-  [...(place(name)?.querySelectorAll('.iii-cloud-start-lines > span') ?? [])].map((s) => s.textContent)
+  [...(place(name)?.querySelectorAll('.iii-cloud-start-state, .iii-cloud-start-path') ?? [])].map((s) => s.textContent)
 const pill = (name: string) => place(name)?.querySelector('.iii-cloud-state')?.textContent
 const openOf = (name: string) => place(name)?.querySelector('button[aria-label^="Open "]') as HTMLButtonElement | null
 const uses = (h: { calls: Call[] }) => h.calls.filter((c) => c.id === 'iii-cloud::project::use').map((c) => c.payload)
@@ -38,7 +38,7 @@ describe('Projects (desktop)', () => {
   it('the path, who is signed in, the count, one add button, the rows in order (in use, recent, this folder’s other projects)', async () => {
     const h = await board('start')
     await settle()
-    expect(path()).toBe('Projects')
+    expect(path()).toBe('Home')
     const bar = el.querySelector('[role=toolbar]')?.textContent
     expect(bar).toContain('on this machine')
     expect(bar).toContain('ana@iii.dev · teams iii, acme')
@@ -84,13 +84,13 @@ describe('Projects (desktop)', () => {
         mode: 'checkout',
       },
     ])
-    expect(path()).toBe('Projects / registry · production')
+    expect(path()).toBe('Home / registry · production')
   })
 
   it('something waits on the person in the project in use: its pill says Needs you, its line what waits', async () => {
     await showStart({ ...startStatus, secrets: [request('SESSION_SECRET', 'ask', 'waiting', '')] })
     expect(pill('registry')).toBe('Needs you')
-    expect(lines('registry')[0]).toContain('1 secret is waiting')
+    expect(lines('registry')[0]).toContain('the check needs 1 value from you')
   })
 
   it('a deploy going and something waiting: the row says what waits, not only that it deploys', async () => {
@@ -101,8 +101,8 @@ describe('Projects (desktop)', () => {
       secrets: [request('SESSION_SECRET', 'ask', 'waiting', '')],
       deploys: [going, ...startStatus.deploys],
     })
-    expect(lines('registry')[0]).toContain('is running')
-    expect(lines('registry')[0]).toContain('1 secret is waiting')
+    expect(lines('registry')[0]).toContain('is starting the workers')
+    expect(lines('registry')[0]).toContain('the check needs 1 value from you')
     expect(pill('registry')).toBe('Needs you')
   })
 
@@ -231,7 +231,7 @@ describe('Projects (desktop)', () => {
     const gone = Object.assign(new Error('billing no longer exists in iii cloud.'), { code: 'PROJECT_DELETED' })
     await showStart(startStatus, { 'iii-cloud::project::use': gone })
     await click(openOf('billing'))
-    expect(path()).toBe('Projects')
+    expect(path()).toBe('Home')
     const alert = el.querySelector('[role=status][data-variant=alert]')?.textContent
     expect(alert).toContain("Couldn't open billing")
     expect(alert).toContain('billing no longer exists in iii cloud.')
@@ -269,11 +269,11 @@ describe('Projects (desktop)', () => {
     const h = await board('start')
     await settle()
     await click(btn('Add a project'))
-    expect(path()).toBe('Projects / Add a project')
+    expect(path()).toBe('Home / Add a project')
     expect(uses(h)).toEqual([])
-    await click(btn('Projects'))
+    await click(btn('Home'))
     await click(openOf('registry'))
-    expect(path()).toBe('Projects / registry · production')
+    expect(path()).toBe('Home / registry · production')
     expect(uses(h)).toEqual([])
   })
 
@@ -292,7 +292,7 @@ describe('Projects (phone)', () => {
     ui.narrow = true
     const h = await board('start')
     await settle()
-    expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Projects')
+    expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Home')
     expect(text()).toContain('Signed in as ana@iii.dev · teams iii, acme')
     expect(el.querySelector('[role=toolbar]')?.textContent).toMatch(/as of \d/)
     expect(el.querySelector('.iii-cloud-start-card [aria-label="Projects on this machine"]')).not.toBeNull()

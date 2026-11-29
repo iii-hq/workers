@@ -408,7 +408,7 @@ describe('the environment page', () => {
       expect(h).not.toMatch(/\/variables$/)
       expect(h).not.toMatch(/^https:\/\/cloud\.iii\.dev\/[^/]+\/[^/]+$/)
     }
-    expect(path()).toBe('Projects / registry · dev')
+    expect(path()).toBe('Home / registry · dev')
   })
 
   it('an environment that deploys from a pull request says when: Deploys from', async () => {
@@ -452,7 +452,7 @@ describe('the environment page', () => {
     await click(btn('Deploy to dev'))
     await settle()
     expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
     expect(text()).toContain('Commit something first')
   })
 
@@ -461,14 +461,14 @@ describe('the environment page', () => {
     await settle()
     await click(btn('Deploy to dev'))
     expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({ run: true, from_page: true })
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
   })
 
   it.each([
-    ['Open the check', { check: needsYou }, 'Projects / registry · dev / Deploy'],
-    ['Review and deploy', { check: passed }, 'Projects / registry · dev / Deploy'],
-    ['Follow', { deploys: [running7, ...devDeploys] }, 'Projects / registry · dev / Deploy'],
-    ['See what failed', { deploys: [failed7, ...devDeploys] }, 'Projects / registry · dev / Deployment #7'],
+    ['Open the check', { check: needsYou }, 'Home / registry · dev / Deploy'],
+    ['Review and deploy', { check: passed }, 'Home / registry · dev / Deploy'],
+    ['Follow', { deploys: [running7, ...devDeploys] }, 'Home / registry · dev / Deploy'],
+    ['See what failed', { deploys: [failed7, ...devDeploys] }, 'Home / registry · dev / Deployment #7'],
   ] as [
     string,
     Partial<Status>,

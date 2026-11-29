@@ -63,7 +63,7 @@ const route = { at: 'deploy', env: DEV.id } as const
 describe('one screen, no step rail', () => {
   it('deploy-what: a path bar and the screen; no rail, no "What goes" step', async () => {
     await board('deploy-what')
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
     expect(el.querySelector('aside')).toBeNull()
     expect(text()).not.toMatch(/Check before deploy|What goes to dev\?|Review and deploy|app file/i)
   })
@@ -97,7 +97,7 @@ describe('one screen, no step rail', () => {
     await board('deploy-follow-running', ctx({ at: 'deploy', env: DEV.id, deploy: 'dep-elsewhere' }))
     expect(text()).toContain('Deployment not found')
     await click(btn('Back to dev'))
-    expect(path()).toBe('Projects / registry · dev')
+    expect(path()).toBe('Home / registry · dev')
   })
 })
 
@@ -116,7 +116,7 @@ describe('Change', () => {
     expect(el.querySelectorAll('[aria-label="Compose files in this folder"] [role=radio]')).toHaveLength(3)
     expect(radio('api/workers-compose.yaml')?.getAttribute('aria-disabled')).toBe('true')
     // The environment is not changed here: it says to open the other one, and that control is on screen.
-    expect(panel?.textContent).toContain('to deploy somewhere else, open that environment from the sidebar or Projects')
+    expect(panel?.textContent).toContain('to deploy somewhere else, open that environment from the sidebar or Home')
     // A label column, the chosen file framed (not only by its icon), Cancel a link, and the running check goes on.
     expect([...(panel?.querySelectorAll('.iii-cloud-cs-clabel') ?? [])].map((l) => l.textContent)).toEqual([
       'Code',
@@ -198,8 +198,8 @@ describe('Change', () => {
   it('Projects goes to the projects', async () => {
     await board('deploy-what')
     await click(btn('Change'))
-    await click(btn('Projects'))
-    expect(path()).toBe('Projects')
+    await click(btn('Home'))
+    expect(path()).toBe('Home')
   })
 })
 
@@ -390,7 +390,7 @@ describe('the deployment', () => {
     // The stages say Deployments, never Deploys.
     expect(text()).not.toMatch(/\bDeploys?\b(?! \w{7} to)/)
     await click(btn('Go to dev'))
-    expect(path()).toBe('Projects / registry · dev')
+    expect(path()).toBe('Home / registry · dev')
   })
 
   it('failed on the cloud: the cause in one sentence, the explanation, the log lines, the way out', async () => {
@@ -417,7 +417,7 @@ describe('the deployment', () => {
     const handoff = h.calls.find((c) => c.id === 'iii-cloud::handoff')
     expect(handoff?.payload).toMatchObject({ kind: 'deploy_fix', deployment_id: 'dep-6' })
     expect(title()).not.toMatch(/stopped/)
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
   })
 
   it('arriving at a failed deployment the agent is already fixing shows the check, where the agent is', async () => {
@@ -784,7 +784,7 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     expect(text()).toContain('Deployment #6 was not started from this page')
     expect(text()).toContain('Deploying from the check replaces it.')
     await click(btn('Go to the check'))
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
     expect(title()).toBe('Ready to deploy to dev')
   })
 

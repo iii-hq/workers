@@ -178,7 +178,7 @@ describe("a failed deployment's record (Env3)", () => {
       deployment_id: 'dep-2',
     })
     expect(h.compose.mock.calls[0][0].text).toContain('failed at Workers')
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
     expect(lastCall(h.calls).id).not.toBe('iii-cloud::deploy')
   })
 
@@ -207,7 +207,7 @@ describe("a failed deployment's record (Env3)", () => {
     await settle()
     expect(text()).toContain('Deployment not found')
     await click(btn('Back to dev'))
-    expect(path()).toBe('Projects / registry · dev')
+    expect(path()).toBe('Home / registry · dev')
   })
 })
 
@@ -235,7 +235,7 @@ describe('Open on a row', () => {
     expect(btn(`Open deployment #${held.number}`)).toBeTruthy()
     await click(btn(`Open deployment #${held.number}`))
     await settle()
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
     // No passed check matches it: it says to check first, with no Confirm to press.
     expect(btn('Confirm deploy')).toBeNull()
     expect(btn('Check dev here')).toBeTruthy()
@@ -243,9 +243,9 @@ describe('Open on a row', () => {
     await settle()
     await click(btn('Open deployment #2'))
     await settle()
-    expect(path()).toBe('Projects / registry · dev / Deployment #2')
+    expect(path()).toBe('Home / registry · dev / Deployment #2')
     // The path's environment is the way back.
     await click(byText('button', 'registry · dev'))
-    expect(path()).toBe('Projects / registry · dev')
+    expect(path()).toBe('Home / registry · dev')
   })
 })

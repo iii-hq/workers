@@ -114,24 +114,24 @@ describe('pathOf', () => {
     pathOf(r, status).map((i) => (i.to ? `${i.label}→${i.to.at}${'env' in i.to ? `:${i.to.env}` : ''}` : i.label))
 
   it('every place of the map, its parent last before it', () => {
-    expect(path({ at: 'start' })).toEqual(['Projects'])
-    expect(path({ at: 'env', env: 'e-dev' })).toEqual(['Projects→start', 'registry · dev'])
+    expect(path({ at: 'start' })).toEqual(['Home'])
+    expect(path({ at: 'env', env: 'e-dev' })).toEqual(['Home→start', 'registry · dev'])
     expect(path({ at: 'env', env: 'e-dev', deploy: 'd1' })).toEqual([
-      'Projects→start',
+      'Home→start',
       'registry · dev→env:e-dev',
       'Deployment #6',
     ])
-    expect(path({ at: 'deploy', env: 'e-dev' })).toEqual(['Projects→start', 'registry · dev→env:e-dev', 'Deploy'])
+    expect(path({ at: 'deploy', env: 'e-dev' })).toEqual(['Home→start', 'registry · dev→env:e-dev', 'Deploy'])
     expect(path({ at: 'secrets', env: 'e-dev' })).toEqual([
-      'Projects→start',
+      'Home→start',
       'registry · dev→env:e-dev',
       'Secrets and variables',
     ])
     // Setup: the first project has no way out; with others known, and adding, back goes to Projects.
     expect(path({ at: 'setup' }, target)).toEqual(['Put this project on iii cloud'])
-    expect(path({ at: 'setup', step: 'confirm' })).toEqual(['Projects→start', 'Add a project'])
+    expect(path({ at: 'setup', step: 'confirm' })).toEqual(['Home→start', 'Add a project'])
     expect(path({ at: 'setup', step: 'confirm', adding: true, newProject: true })).toEqual([
-      'Projects→start',
+      'Home→start',
       'Add a project',
     ])
   })

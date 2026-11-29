@@ -1,7 +1,85 @@
 /* Start (§3): the account row and the projects on this machine. Every rule starts with [data-iii-ui='iii-cloud']. */
-/* One column, centred (960 at most, from the shared body rule). */
+/* Home (the board): 1100 wide, 24/28 padding, 20 between Needs you, the two columns and the footnote. */
 [data-iii-ui='iii-cloud'] .iii-cloud-start {
   align-items: center;
+  gap: 20px;
+  padding: 24px 28px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start > * {
+  max-width: 1100px;
+}
+/* Needs you: its heading (14/600) and count, then one notice per thing. */
+[data-iii-ui='iii-cloud'] .iii-cloud-start-needs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-needs-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-needs-head h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+/* The projects (1.5) and the latest deploys (1) side by side; one column on a phone. */
+[data-iii-ui='iii-cloud'] .iii-cloud-start-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-start-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+/* A latest deploy: its name, number and time, the bar (6 px), and what happened. */
+[data-iii-ui='iii-cloud'] .iii-cloud-start-latest {
+  display: flex;
+  flex-direction: column;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-late {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 16px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-late:first-child {
+  border-top: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-late-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-late-head .iii-cloud-mono,
+[data-iii-ui='iii-cloud'] .iii-cloud-start-late-head .iii-cloud-desc {
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-late-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-late-none {
+  margin: 0;
+  padding: 11px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-late-foot {
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--color-edge);
 }
 /* The API key's line: what it reaches, and the way to sign in with the browser. */
 [data-iii-ui='iii-cloud'] .iii-cloud-start-account {
@@ -16,7 +94,7 @@
    faint in mono; a hairline between rows. */
 [data-iii-ui='iii-cloud'] .iii-cloud-start-row {
   align-items: center;
-  padding: 14px;
+  padding: 14px 16px;
   border-radius: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-start-row + .iii-cloud-start-row {
@@ -40,7 +118,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-start-lines {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -50,6 +128,35 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-start-path {
   font-size: 12px;
   color: var(--color-ink-faint);
+}
+/* The row's third line: a chip per environment (24 px, 8 radius, on surface), then the folder and team. */
+[data-iii-ui='iii-cloud'] .iii-cloud-start-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-chips {
+  display: contents;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-chip {
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border-color: transparent;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  font-size: 12px;
+  font-weight: 400;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-chip b {
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-chipword {
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-meta .iii-cloud-start-path {
+  margin-left: 6px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-start-lines .iii-cloud-skeleton-row {
   width: 40%;

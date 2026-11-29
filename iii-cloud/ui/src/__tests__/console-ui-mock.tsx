@@ -289,25 +289,51 @@ export const SettingsField = ({ id, label, meta, renderControl }: P) => (
     {(renderControl as (p: { id: string }) => ReactNode)({ id: id as string })}
   </div>
 )
-export const DropdownMenu = ({ children }: P) => <div data-menu>{children}</div>
-export const DropdownMenuTrigger = ({ children }: P) => children as ReactElement
-export const DropdownMenuContent = ({ children }: P) => <div role="menu">{children}</div>
+const MenuCtx = createContext<{ open: boolean; toggle: () => void }>({ open: true, toggle: () => undefined })
+// Open from the start, as before (a trigger with `asChild` is the child itself); `defaultOpen={false}` starts closed.
+export const DropdownMenu = ({ children, defaultOpen = true }: P & { defaultOpen?: boolean }) => {
+  const [open, setOpen] = useState(defaultOpen)
+  return (
+    <MenuCtx.Provider value={{ open, toggle: () => setOpen((o) => !o) }}>
+      <div data-menu>{children}</div>
+    </MenuCtx.Provider>
+  )
+}
+export const DropdownMenuTrigger = ({ children, asChild, ...p }: P) => {
+  const { open, toggle } = useContext(MenuCtx)
+  if (asChild) return children as ReactElement
+  return (
+    <button type="button" aria-haspopup="menu" aria-expanded={open} {...(strip(p).rest as object)} onClick={toggle}>
+      {children}
+    </button>
+  )
+}
+export const DropdownMenuContent = ({ children, ...p }: P) =>
+  useContext(MenuCtx).open ? (
+    <div role="menu" {...(strip(p).rest as object)}>
+      {children}
+    </div>
+  ) : null
 export const DropdownMenuSeparator = () => <hr />
-const RadioCtx = createContext<(v: string) => void>(() => undefined)
-export const DropdownMenuRadioGroup = ({ children, onValueChange }: P) => (
-  <RadioCtx.Provider value={onValueChange as (v: string) => void}>
+const RadioCtx = createContext<{ value?: string; pick: (v: string) => void }>({ pick: () => undefined })
+export const DropdownMenuRadioGroup = ({ children, onValueChange, value }: P) => (
+  <RadioCtx.Provider value={{ value: value as string, pick: onValueChange as (v: string) => void }}>
     <div data-group>{children}</div>
   </RadioCtx.Provider>
 )
-export const DropdownMenuRadioItem = ({ children, value, disabled }: P) => {
-  const pick = useContext(RadioCtx)
+export const DropdownMenuRadioItem = ({ children, value, disabled, onSelect }: P) => {
+  const { value: on, pick } = useContext(RadioCtx)
   return (
     <button
       type="button"
-      role="menuitem"
+      role="menuitemradio"
+      aria-checked={on === value}
       data-value={value as string}
       disabled={!!disabled}
-      onClick={() => pick?.(value as string)}
+      onClick={() => {
+        pick?.(value as string)
+        ;(onSelect as (() => void) | undefined)?.()
+      }}
     >
       {children}
     </button>

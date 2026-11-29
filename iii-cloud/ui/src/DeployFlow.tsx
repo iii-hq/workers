@@ -171,7 +171,7 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
       <EmptyState
         title="Not an environment of this project"
         description="It may have been deleted. Pick one from the project's environments."
-        action={{ label: 'Back to Projects', onClick: () => go({ at: 'start' }) }}
+        action={{ label: 'Back to Home', onClick: () => go({ at: 'start' }) }}
       />
     )
   } else if (state === 'switching') {
@@ -445,7 +445,7 @@ function ChangePanel({
             <p className="iii-cloud-cs-sub">
               {env.name} · to deploy somewhere else, open that environment from the sidebar or{' '}
               <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'start' })}>
-                Projects
+                Home
               </button>
             </p>
           </div>

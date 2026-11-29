@@ -68,7 +68,7 @@ describe('the list', () => {
       'ASSET_BUCKET_KEY',
       'LEGACY_FLAG',
     ])
-    expect(path()).toBe('Projects / registry · dev / Secrets and variables')
+    expect(path()).toBe('Home / registry · dev / Secrets and variables')
     expect(el.querySelector('aside')).toBeNull()
     // No override banners, next-deploy table, workers config, machines or compose-file dialog, and none is read.
     for (const gone of [
