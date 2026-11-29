@@ -103,6 +103,24 @@ export type CloudDeployment = {
   triggered_by: { user_id: string | null; api_key_id: string | null }
   created_at: string
   finished_at: string | null
+  /** The cloud's stages with their times; the list carries them. */
+  stages?: {
+    name: string
+    status: string
+    detail: string | null
+    started_at: string | null
+    finished_at: string | null
+  }[]
+}
+/** `/machines`, what the page reads of it: each group's saved workers (what this deploy runs) and its replicas. */
+export type MachineGroups = {
+  groups: { name: string; workers: string[]; replicas?: { min: number; max: number; current: number } }[]
+}
+/** `/health`: each worker's readiness (a worker the deploy has not started yet is not listed). */
+export type CloudHealth = { status: string; workers: { group: string; worker: string; ready: boolean }[] }
+/** `/logs`, newest first. */
+export type CloudLogPage = {
+  lines: { time?: string; source?: string; group?: string | null; worker: string | null; message: string }[]
 }
 export type DeploymentList = { deployments: CloudDeployment[]; next_cursor?: string | null }
 export type Members = { members: { user: { id: string; email: string; name?: string; github_login?: string } }[] }

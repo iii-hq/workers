@@ -734,7 +734,17 @@ const STAGE_GROUPS: [key: string, short: string, names: string[]][] = [
   ['routes', 'Address', ['routes_tls']],
 ]
 
-export type StageRow = { key: string; short: string; tone: RowTone; detail: string | null; time: string }
+export type StageRow = {
+  key: string
+  short: string
+  tone: RowTone
+  detail: string | null
+  time: string
+  /** What its steps took (the release command included); null when none has a time. */
+  ms: number | null
+  /** When its first step started; null before one has. */
+  from: number | null
+}
 /** A deployment's stages as the canvas has them (`Plan · Build · Database and secrets · Workers · Address`). */
 export function stageRows(d: Deploy): StageRow[] {
   const failed = isFailedDeploy(d)
@@ -744,6 +754,7 @@ export function stageRows(d: Deploy): StageRow[] {
       tone: stageTone(s.status),
       detail: s.detail,
       ms: s.started_at && s.finished_at ? Date.parse(s.finished_at) - Date.parse(s.started_at) : null,
+      from: s.started_at ? Date.parse(s.started_at) : null,
     })),
     ...(d.release_row
       ? [
@@ -752,6 +763,7 @@ export function stageRows(d: Deploy): StageRow[] {
             tone: stageTone(d.release_row.status),
             detail: null,
             ms: d.release_row.duration_ms,
+            from: null,
           },
         ]
       : []),
@@ -789,8 +801,73 @@ export function stageRows(d: Deploy): StageRow[] {
             ? 'not run'
             : 'next'
           : [detail, tone === 'alert' ? null : took].filter(Boolean).join(' · ')
-    return [{ key, short, tone, detail, time }]
+    const starts = part.flatMap((x) => (x.from == null ? [] : [x.from]))
+    return [
+      {
+        key,
+        short,
+        tone,
+        detail,
+        time,
+        ms: part.some((x) => x.ms != null) ? ms : null,
+        from: starts.length ? Math.min(...starts) : null,
+      },
+    ]
   })
+}
+
+/** "2 min 50 s", "3 min", "11 s": a length of time to the second, as the canvas writes it. */
+export function lapse(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return `${s} s`
+  const [m, r] = [Math.floor(s / 60), s % 60]
+  return r ? `${m} min ${r} s` : `${m} min`
+}
+
+/** The canvas's five stages, in order. */
+export const STAGE_KEYS = STAGE_GROUPS.map(([key]) => key)
+
+/** A cloud deployment that went live, with what each of the five stages took. */
+export type WentLive = { number: number; ms: Record<string, number>; total: number }
+
+/** The five stages' times from iii cloud's list; null when one has no time (a rollback skips the build). */
+function listedMs(stages: NonNullable<CloudDeployment['stages']>): Record<string, number> | null {
+  const ms: Record<string, number> = {}
+  for (const s of stages) {
+    if (!s.started_at || !s.finished_at) continue
+    const key = stageKeyOf(s.name)
+    ms[key] = (ms[key] ?? 0) + Date.parse(s.finished_at) - Date.parse(s.started_at)
+  }
+  return STAGE_KEYS.every((k) => ms[k] != null) ? ms : null
+}
+
+/** The last `n` deployments of the list that went live (`ready`, newest first) other than `except`, with all five times. */
+export function lastWentLive(list: CloudDeployment[] | undefined, except: string | null, n = 3): WentLive[] {
+  return (list ?? [])
+    .filter((d) => d.status === 'ready' && d.id !== except)
+    .sort((a, b) => b.number - a.number)
+    .flatMap((d) => {
+      const ms = d.stages ? listedMs(d.stages) : null
+      return ms ? [{ number: d.number, ms, total: Object.values(ms).reduce((a, b) => a + b, 0) }] : []
+    })
+    .slice(0, n)
+}
+
+/** "Usually": the median of each stage over those deploys. */
+export function usualOf(past: WentLive[]): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const key of STAGE_KEYS) {
+    const v = past.map((p) => p.ms[key]).sort((a, b) => a - b)
+    if (v.length) out[key] = Math.round((v[Math.floor((v.length - 1) / 2)] + v[Math.floor(v.length / 2)]) / 2)
+  }
+  return out
+}
+
+/** "2 min 50 s to 3 min 20 s": the shortest and the longest of those deploys; null when they agree or are fewer than two. */
+export function totalsRange(past: WentLive[]): string | null {
+  const t = past.map((p) => p.total)
+  const [lo, hi] = [Math.min(...t), Math.max(...t)]
+  return t.length > 1 && lo !== hi ? `${lapse(lo)} to ${lapse(hi)}` : null
 }
 
 const FAILURE_WORDS: Record<string, string> = {
