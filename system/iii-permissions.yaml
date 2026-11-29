@@ -1,0 +1,12 @@
+# Agent permissions for the system worker.
+version: 1
+
+rules:
+  # The native app's bundle is engine plumbing; on-sample is called only by
+  # the worker itself, for its observers.
+  - '!system::native-ui'
+  - '!system::on-sample'
+  # Reading the machine changes nothing.
+  - system::snapshot
+  - system::history
+  - system::volumes
