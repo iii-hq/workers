@@ -39,9 +39,10 @@ import {
 } from './model'
 import { ErrorPanel, Fresh, Notice, PathBar, StaleNotice, useSwitch } from './parts'
 import { FailedActions, PromoteAction, useMissing, usePromote } from './NextActions'
+import { ProposedDialog } from './ProposedDialog'
 import { RetryDialog } from './RetryDialog'
 import { RollbackDialog } from './RollbackDialog'
-import { type AreaProps, envState, pathOf, type Route, type RouteAt } from './route'
+import { type AreaProps, envState, pathOf, type Proposed, type Route, type RouteAt } from './route'
 import { useEnvTabs } from './Sidebar'
 import type { CloudDeployment, Deploy, Status, WorkerError } from './types'
 import { useValues } from './ValuesEditor'
@@ -212,12 +213,15 @@ function EnvHome({
   envId,
   go,
   narrow,
+  propose,
 }: {
   host: Host
   status: Status
   envId: string
   go: (r: Route) => void
   narrow: boolean
+  /** What an agent proposed: its dialog opens on arrival. */
+  propose?: Proposed
 }) {
   const feed = useDeployments(host, status, envId)
   const cloud = feed.data
@@ -360,6 +364,17 @@ function EnvHome({
           {live ? null : <ActivityPanel host={host} status={status} envId={envId} />}
         </div>
       </div>
+      {propose ? (
+        <ProposedDialog
+          host={host}
+          status={status}
+          envId={envId}
+          propose={propose}
+          cloud={cloud}
+          restarting={names}
+          onClose={() => go({ at: 'env', env: envId })}
+        />
+      ) : null}
       {retrying ? (
         <RetryDialog
           host={host}
@@ -418,7 +433,14 @@ function EnvPage(props: ManageProps) {
     ) : route.deploy ? (
       <DeploymentRecord host={host} status={status} envId={route.env} deployId={route.deploy} narrow={narrow} go={go} />
     ) : (
-      <EnvHome host={host} status={status} envId={route.env} go={go} narrow={narrow} />
+      <EnvHome
+        host={host}
+        status={status}
+        envId={route.env}
+        go={go}
+        narrow={narrow}
+        propose={route.at === 'env' ? route.propose : undefined}
+      />
     ))
   const chip = record ? deployState(record, servingId(status, route.env, feed.data?.deployments)) : home ? live : null
   return (

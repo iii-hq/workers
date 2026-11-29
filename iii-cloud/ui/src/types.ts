@@ -720,3 +720,24 @@ export type RollbackPreview = {
   side_effects: string[]
   queue: string | null
 }
+
+/** `iii-cloud::propose`'s answer: what the agent prepared for the person to confirm. Nothing was changed. */
+export type ProposalDeployment = {
+  id: string
+  number: number
+  sha: string
+  message: string | null
+  status: string
+  finished_at: string | null
+}
+export type Proposal = {
+  action: 'rollback' | 'cancel' | 'retry'
+  environment_id: string
+  environment: string
+  project: string
+  deployment: ProposalDeployment
+  /** What the environment serves now; null when nothing is live. */
+  serving: ProposalDeployment | null
+  /** A rollback's preview; null for cancel and retry. */
+  preview: { returns: string[]; stays: string[]; side_effects: string[]; queue: string | null } | null
+}

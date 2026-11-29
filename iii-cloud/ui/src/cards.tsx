@@ -22,8 +22,9 @@ import {
   unwrapDetails,
 } from './model'
 import { Dot, StatusChip } from './parts'
+import { PROPOSE_ID, ProposeCard, ProposeRefused, proposeError } from './ProposeCard'
 import type { Route } from './route'
-import type { Check, Connection, Deploy, SecretRequest } from './types'
+import type { Check, Connection, Deploy, Proposal, SecretRequest } from './types'
 
 type Line = { tone: 'ok' | 'alert' | 'warn' | 'live' | 'edge' | null; text: ReactNode }
 type CardView = {
@@ -239,7 +240,18 @@ function CallCard({ host, fid, initial }: { host: Host; fid: string; initial: Re
   return <Shell host={host} view={view} />
 }
 
+const isProposal = (d: Record<string, unknown>) =>
+  isRec(d, 'action', 'environment', 'environment_id') && !!d.deployment && typeof d.deployment === 'object'
+
+function renderPropose(host: Host, m: FunctionCallMessage): ReactNode | null {
+  const d = unwrapDetails(m.output)
+  if (d) return isProposal(d) ? <ProposeCard host={host} p={d as unknown as Proposal} /> : null
+  const why = m.output === undefined ? null : proposeError(m.output)
+  return why ? <ProposeRefused message={why} /> : null
+}
+
 function render(host: Host, m: FunctionCallMessage): ReactNode | null {
+  if (m.functionId === PROPOSE_ID) return renderPropose(host, m)
   const d = unwrapDetails(m.output)
   if (!d) return null
   const ok =

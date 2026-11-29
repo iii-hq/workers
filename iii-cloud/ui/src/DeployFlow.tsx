@@ -176,7 +176,18 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
       />
     )
   } else if (shown && asked) {
-    body = <Follow host={host} status={status} d={asked} act={act} checkAgain={checkAgain} go={go} narrow={narrow} />
+    body = (
+      <Follow
+        host={host}
+        status={status}
+        d={asked}
+        act={act}
+        checkAgain={checkAgain}
+        go={go}
+        narrow={narrow}
+        askCancel={route.cancel}
+      />
+    )
   } else {
     body = (
       <CheckStage
@@ -759,6 +770,7 @@ function Follow({
   checkAgain,
   go,
   narrow,
+  askCancel,
 }: {
   host: Host
   status: Status
@@ -767,10 +779,18 @@ function Follow({
   checkAgain: () => void
   go: AreaProps['go']
   narrow: boolean
+  /** An agent proposed canceling it (a chat card): the dialog opens on arrival, if it still can be canceled. */
+  askCancel?: boolean
 }) {
   const launching = useLaunch()?.kind === 'launching'
   const [confirming, setConfirming] = useState(false)
-  const [canceling, setCanceling] = useState(false)
+  const [cancelOpen, setCancelOpen] = useState(!!askCancel)
+  // Closing the dialog an agent's card opened drops the proposal from the route.
+  const setCanceling = (open: boolean) => {
+    setCancelOpen(open)
+    if (!open && askCancel) go({ at: 'deploy', env: d.environment_id, deploy: d.id })
+  }
+  const canceling = cancelOpen
   const stale = useLocked(host, status)
   const envId = d.environment_id
   const running = d.outcome === 'running' && !needsAction(d)
@@ -932,6 +952,13 @@ function Follow({
           narrow={narrow}
         />
       )}
+      {askCancel && !running && !held ? (
+        <Notice
+          variant="info"
+          headline={`#${d.number} is not running any more, so there is nothing to cancel`}
+          detail="It ended after the agent proposed canceling it. Nothing was changed."
+        />
+      ) : null}
       {running && status.connection.status === 'expired' ? (
         <Notice
           variant="warn"

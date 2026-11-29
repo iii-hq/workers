@@ -22,13 +22,19 @@ export type Route =
    */
   | { at: 'setup'; step?: SetupStep; newProject?: boolean; adding?: boolean }
   /** The check and the deploy of an environment, one screen driven by state; `deploy` follows that deployment. */
-  | { at: 'deploy'; env: string; deploy?: string }
+  | { at: 'deploy'; env: string; deploy?: string; cancel?: boolean }
   /** An environment; `deploy` opens that deployment's record. `note`: a line shown on arrival, never in a context. `newEnv`: the sidebar's New environment dialog is open (a string: the name already typed). */
-  | { at: 'env'; env: string; deploy?: string; note?: string; newEnv?: boolean | string }
+  | { at: 'env'; env: string; deploy?: string; note?: string; newEnv?: boolean | string; propose?: Proposed }
   /** The environment's secrets and variables. */
   | { at: 'secrets'; env: string }
   /** The environment's lines, as filtered (`LogsFilter`); `trace` is the lines of one trace id. */
   | ({ at: 'logs'; env: string } & LogsFilter)
+
+/**
+ * What an agent proposed (`iii-cloud::propose`) that the person reviews in a dialog on arrival: a rollback to a
+ * deployment, or a retry of one. A cancel is the Deploy route's `cancel` (that deployment's screen has its dialog).
+ */
+export type Proposed = { action: 'rollback' | 'retry'; deploy: string }
 
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const
 export const LOG_SOURCES = ['build', 'provisioning', 'release', 'engine', 'worker'] as const
@@ -101,7 +107,7 @@ export function routeFromContext(ctx: unknown): Route | null {
     case 'new-env':
       return { at: 'env', env: '' }
     case 'deploy':
-      return { at: 'deploy', env: str(c.env) ?? '', deploy: str(c.deploy) }
+      return { at: 'deploy', env: str(c.env) ?? '', deploy: str(c.deploy), ...(c.cancel === true ? { cancel: true } : {}) }
     case 'secrets':
       return { at: 'secrets', env: str(c.env) ?? '' }
     case 'logs':
@@ -125,6 +131,7 @@ export function routeFromContext(ctx: unknown): Route | null {
         env: str(c.env) ?? '',
         deploy: str(c.deploy),
         ...(c.newEnv === true || str(c.newEnv) ? { newEnv: c.newEnv as boolean | string } : {}),
+        ...proposed(c.propose),
       }
   }
   return legacyRoute(c)
@@ -146,6 +153,11 @@ export function legacyRoute(c: { tab?: unknown; deployId?: unknown; pr?: unknown
       return { at: 'env', env, deploy: str(c.deployId) }
   }
   return null
+}
+
+const proposed = (v: unknown): { propose?: Proposed } => {
+  const p = v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
+  return (p.action === 'rollback' || p.action === 'retry') && str(p.deploy) ? { propose: { action: p.action, deploy: p.deploy as string } } : {}
 }
 
 /** A project is known on this machine: one in use, or one used before. */

@@ -21,7 +21,7 @@ import type {
 
 export const PAGE_ID = 'iii-cloud'
 export const EVENTS_FN = 'iii::iii-cloud-ui::events'
-export const CALL_IDS = ['connect', 'check', 'secret', 'deploy', 'watch'].map((n) => `iii-cloud::${n}`)
+export const CALL_IDS = ['connect', 'check', 'secret', 'deploy', 'watch', 'propose'].map((n) => `iii-cloud::${n}`)
 
 export const sha7 = (sha: string) => sha.slice(0, 7)
 
