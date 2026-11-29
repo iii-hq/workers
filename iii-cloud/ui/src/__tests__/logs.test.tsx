@@ -76,6 +76,8 @@ describe('the filter, as iii cloud is asked', () => {
       'engine WebSocket connect failed',
     )
     expect(plain('GET /v1 took 2 s')).toBe('GET /v1 took 2 s')
+    expect(plain('{"timestamp":"2026-11-27T10:59:30.5Z","level":"WARN","fields":{"message":"Worker WebSocket read failed","peer":"10.0.0.1"},"target":"iii::engine"}')).toBe('Worker WebSocket read failed')
+    expect(plain('{not json')).toBe('{not json')
     const t = (time: string, worker: string) => ({ time, worker, message: 'm' })
     const { lanes, start, end } = lanesOf([t('2026-11-27T10:00:01.500Z', 'b'), t('2026-11-27T10:00:00Z', 'a'), t('2026-11-27T10:00:03Z', 'b')])
     expect(end - start).toBe(3000)
@@ -209,8 +211,11 @@ describe('Follow', () => {
     await pushLine(h, { ...line, level: 'info', message: 'info stays out', time: '2026-11-29T03:20:05Z' })
     await act(async () => push(h, 'logs', {}, { type: 'gap', missed: 12 }))
     await pushLine(h, { ...line, message: 'after the gap', time: '2026-11-29T03:20:09Z' })
-    expect(rows().slice(0, 3)).toEqual([
+    // Another worker's line reaches the stream late: it takes its place by its time, still above the gap.
+    await pushLine(h, { ...line, worker: 'db', message: 'late, older', time: '2026-11-29T03:20:06Z' })
+    expect(rows().slice(0, 4)).toEqual([
       '29 Nov 00:20:09warnhttpafter the gap#17',
+      '29 Nov 00:20:06warndblate, older#17',
       'iii cloud dropped 12 lines here',
       '29 Nov 00:20:04warnhttpGET /v1/search took 1.2 s#17',
     ])

@@ -61,8 +61,22 @@ export function keeps(l: LogLine, f: LogsFilter, w: Window): boolean {
 export const lineKey = (l: LogLine) =>
   [l.time, l.deployment_id, l.worker, l.group, l.span_id, l.level, l.message].join('\u0000')
 
-/** A line without the `<timestamp> LEVEL target: ` a tracing logger writes before its text: the row says the rest. */
-export const plain = (message: string) => message.replace(/^\S+Z\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+[\w:]+:\s+/, '')
+/**
+ * What a row says of a line: the text of a JSON log line (`{"fields":{"message":…}}`, the engine's), or a tracing
+ * logger's line without its `<timestamp> LEVEL target: `. The opened line says all of it.
+ */
+export function plain(message: string): string {
+  if (message.startsWith('{')) {
+    try {
+      const j = JSON.parse(message) as { fields?: { message?: unknown }; message?: unknown }
+      const m = j.fields?.message ?? j.message
+      if (typeof m === 'string' && m) return m
+    } catch {
+      // not JSON after all: the line as it is
+    }
+  }
+  return message.replace(/^\S+Z\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+[\w:]+:\s+/, '')
+}
 
 // ---- time, in the person's own ----
 

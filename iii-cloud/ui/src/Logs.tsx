@@ -1,6 +1,6 @@
 import { Button, EmptyState, Input, Panel, PanelHeader, SegmentedControl, Select, Skeleton } from '@iii-dev/console-ui'
 import { Pause, Play, Search, X } from 'lucide-react'
-import { Fragment, type ReactNode, useEffect, useMemo, useState } from 'react'
+import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
 import { servingOf, useDeployments } from './EnvOverview'
@@ -64,8 +64,9 @@ const strip = (route: RouteAt<'logs'>): LogsFilter => {
   return f
 }
 const sum = (b: LogHistogram['buckets'], k: 'error' | 'warn' | 'info' | 'debug') => b.reduce((n, x) => n + (x[k] ?? 0), 0)
+/** The bucket's size in words; iii cloud picks it to fit about 24 buckets, so it is rarely round. */
 const stepWords = (s: number) =>
-  s === 3600 ? 'hour' : s % 3600 === 0 ? `${s / 3600} hours` : s % 60 === 0 ? `${s / 60} min` : `${s} s`
+  s >= 5400 ? `${Math.round(s / 3600)} hours` : s >= 2700 ? 'hour' : s >= 90 ? `${Math.round(s / 60)} min` : `${s} s`
 /** `07:55` when the seconds are zero, else `07:55:51`. */
 const brief = (iso: string) => timeOf(iso).replace(/:00$/, '')
 
@@ -117,15 +118,23 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
   // Follow: the lines come in as the worker pushes them; the page keeps them as they came and filters on show.
   const [following, setFollowing] = useState(false)
   const [live, setLive] = useState<Live[]>([])
+  const ids = useRef(0)
+  // Newest first by the line's own time (workers' lines reach the stream out of order); a gap is older than what comes after it.
+  const addLive = (item: Omit<Live, 'id'>) =>
+    setLive((l) => {
+      const t = item.line?.time ? Date.parse(item.line.time) : Number.POSITIVE_INFINITY
+      const at = item.line ? l.findIndex((x) => !x.line || Date.parse(x.line.time ?? '') <= t || !x.line.time) : 0
+      const i = at < 0 ? l.length : at
+      return [...l.slice(0, i), { ...item, id: ids.current++ }, ...l.slice(i)].slice(0, MAX_LIVE)
+    })
   const [ended, setEnded] = useState<string | null>(null)
   const worker = f.worker
   useEffect(() => {
     if (!following) return
-    let n = 0
     first.refetch()
     return follow<LogEvent>(host, { fn: 'logs', environment_id: envId, ...(worker ? { worker } : {}) }, (e) => {
-      if (e.type === 'line' && e.line) setLive((l) => [{ id: l.length ? l[0].id + 1 : ++n, line: e.line }, ...l].slice(0, MAX_LIVE))
-      else if (e.type === 'gap') setLive((l) => [{ id: l.length ? l[0].id + 1 : ++n, missed: e.missed ?? 0 }, ...l].slice(0, MAX_LIVE))
+      if (e.type === 'line' && e.line) addLive({ line: e.line })
+      else if (e.type === 'gap') addLive({ missed: e.missed ?? 0 })
       else if (e.type === 'end') {
         setEnded(e.reason ?? 'stream_ended')
         setFollowing(false)
@@ -699,7 +708,7 @@ function Histogram({
               <br />
               {tip.body}
               <br />
-              <span className="iii-cloud-hist-tipnote">{`Click to read only ${step === 3_600_000 ? 'this hour' : `these ${stepWords(data.step_seconds)}`}`}</span>
+              <span className="iii-cloud-hist-tipnote">{`Click to read only ${stepWords(data.step_seconds) === 'hour' ? 'this hour' : `these ${stepWords(data.step_seconds)}`}`}</span>
             </span>
           ) : null}
         </div>
