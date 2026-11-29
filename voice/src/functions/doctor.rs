@@ -120,18 +120,18 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
                 .map(|l| l.load_ms as u64),
         },
         SttBackend::WhisperCpp => {
-            let problem = crate::whisper_cpp::problem(&cfg);
+            let readiness = state.engine.whisper.readiness(&cfg).await;
             SttReport {
                 backend: "whisper_cpp".into(),
                 model: cfg.stt.whisper_cpp.model.clone(),
-                installed: crate::whisper_cpp::model_installed(&cfg),
-                loaded: false,
+                installed: readiness.installed,
+                loaded: readiness.load_ms.is_some(),
                 live_model: live_model.clone(),
                 live_installed,
                 live_loaded,
-                load_ms: None,
+                load_ms: readiness.load_ms,
                 models_dir: dir.to_string_lossy().into_owned(),
-                problem,
+                problem: readiness.problem,
                 final_model: String::new(),
                 final_state: FinalState::Off,
                 final_load_ms: None,

@@ -54,6 +54,8 @@ pub struct Transcript {
     pub text: String,
     pub segments: Vec<Segment>,
     pub duration_secs: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detected_language: Option<String>,
 }
 
 /// The streaming recognizer settings that require a reload when they change.
@@ -128,6 +130,7 @@ impl Loaded {
             text: join_segments(&segments),
             segments,
             duration_secs: samples.len() as f32 / TARGET_SAMPLE_RATE as f32,
+            detected_language: None,
         }
     }
 }
@@ -212,6 +215,7 @@ impl FinalLoaded {
             text: join_segments(&segments),
             segments,
             duration_secs: transcript.duration_secs,
+            detected_language: transcript.detected_language,
         }
     }
 }
@@ -396,6 +400,7 @@ pub enum FinalState {
 /// Owns the loaded recognizers and reloads them when the configuration
 /// changes.
 pub struct Engine {
+    pub(crate) whisper: crate::whisper_cpp::Runtime,
     loaded: Mutex<Option<Arc<Loaded>>>,
     final_loaded: Mutex<Option<Arc<FinalLoaded>>>,
     load_lock: Mutex<()>,
@@ -411,6 +416,7 @@ impl Default for Engine {
 impl Engine {
     pub fn new() -> Self {
         Self {
+            whisper: crate::whisper_cpp::Runtime::new(),
             loaded: Mutex::new(None),
             final_loaded: Mutex::new(None),
             load_lock: Mutex::new(()),
@@ -674,7 +680,7 @@ impl Engine {
                     .to_string(),
             ),
             SttBackend::WhisperCpp => {
-                let transcript = crate::whisper_cpp::transcribe(cfg, &samples, language).await?;
+                let transcript = self.whisper.transcribe(cfg, samples, language).await?;
                 Ok((transcript, "whisper_cpp", cfg.stt.whisper_cpp.model.clone()))
             }
             SttBackend::Local => {
@@ -803,6 +809,7 @@ fn parse_remote_transcript(body: &str, duration_secs: f32) -> Result<Transcript,
         text,
         segments,
         duration_secs,
+        detected_language: None,
     })
 }
 

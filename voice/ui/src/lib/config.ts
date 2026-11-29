@@ -93,7 +93,7 @@ export const DEFAULTS = {
   cleanupEnabled: true,
   cleanupTimeoutMs: 12000,
   chatControls: false,
-  whisperCppCommand: 'whisper-cli',
+  whisperCppCommand: '',
   whisperCppModel: 'whisper-large-v3-turbo',
   whisperCppLanguage: 'auto',
   whisperCppTimeoutSecs: 300,

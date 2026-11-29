@@ -2,13 +2,13 @@
 
 Speak to the console. The voice worker turns microphone audio into text as
 you talk, transcribes recordings to timestamped segments, and reads replies
-aloud. Speech-to-text can use bundled English models or a host-installed
-`whisper.cpp` command and multilingual GGML model; nothing leaves the machine
+aloud. Speech-to-text can use bundled English models or embedded
+Whisper with a multilingual GGML model. Audio stays on the worker host
 unless you select a remote backend.
 
 Dictation is two passes. A small streaming model produces words as you speak
 and decides where utterances end. The final pass can use the bundled Parakeet
-TDT 0.6B v2 model, a local `whisper-cli` process, or a remote speech backend.
+TDT 0.6B v2 model, embedded Whisper, or a remote speech backend.
 The selected final pass re-decodes each finished utterance with punctuation and
 casing; until it answers, the streaming text remains visible.
 
@@ -50,7 +50,7 @@ well under a second; the second-pass model (about 660 MB, CC-BY-4.0) follows
 in the background. `voice::models::download id=parakeet-tdt-0.6b-v2` fetches
 it ahead of time.
 
-## Direct whisper.cpp
+## Embedded Whisper
 
 On **Voice → Overview**, select **whisper.cpp on this machine**, choose a
 Whisper model, then click **Download** when it is missing. Tiny, base, small,
@@ -66,10 +66,10 @@ from Settings; download actions use the saved directory, not the form draft.
 The live streaming model can also be selected and downloaded on Overview,
 regardless of the final transcription backend.
 
-Set `stt.backend` to `whisper_cpp` to invoke an existing `whisper-cli` binary
-without running an HTTP server. The worker writes a temporary 16 kHz mono WAV,
-asks the CLI for JSON, parses its timestamped segments, and removes the
-temporary files. The command is executed directly, never through a shell.
+Set `stt.backend` to `whisper_cpp` to use Whisper for file transcription and
+the final dictation pass. The prebuilt worker includes whisper.cpp and
+processes 16 kHz mono audio in memory on the CPU. For remote clients, install
+the model on the worker host. Once downloaded, the model works offline.
 
 ```yaml
 stt:
@@ -77,24 +77,36 @@ stt:
   model: zipformer-en-20m       # live dictation preview and boundaries
   num_threads: 4
   whisper_cpp:
-    command: whisper-cli
-    model: whisper-large-v3-turbo # or /models/ggml-large-v3-turbo.bin
-    language: pt
+    model: whisper-tiny          # or /models/ggml-tiny.bin
+    language: auto
     timeout_secs: 300
 ```
 
-Install `whisper-cli` separately; downloading weights does not install the
-command. Download a catalog model ahead of use with:
+Download a catalog model before the first transcription:
 
 ```bash
-iii call voice::models::download id=whisper-large-v3-turbo
+iii call voice::models::download id=whisper-tiny
+iii call voice::doctor
+iii call voice::transcribe path=./portuguese.wav
 ```
 
-Whisper weights are downloaded only when requested, not during transcription.
 Use a multilingual GGML model for Portuguese. `.en` models only recognize
-English. `voice::doctor` reports a missing command or model before the first
-transcription. The configured language is used unless a `voice::transcribe`
-request supplies its own `language` value.
+English. `voice::doctor` reports whether the model is installed and whether it
+has been loaded into memory. It also reports missing or unreadable models.
+`voice::transcribe` includes `detected_language` when embedded Whisper identifies
+the language from audio in automatic mode. Set `language: pt` on a request to
+force Portuguese and override the configured language. A forced language
+omits `detected_language`.
+
+An empty `stt.whisper_cpp.command` and the legacy stock value `whisper-cli` both
+select embedded Whisper. To run an external program, set the field to a
+custom command on `PATH` or an explicit path such as `/usr/local/bin/whisper-cli`.
+The worker calls that program directly with a temporary WAV and reads its
+timestamped JSON. In this mode, `voice::doctor` also checks for the executable.
+
+Whisper processes one request at a time. The transcription timeout includes
+time in the queue. The final dictation pass has an additional 30-second limit
+and keeps the streaming text if Whisper fails or times out.
 
 ## Quickstart
 
@@ -356,7 +368,7 @@ endpointing change reloads the recognizer on next use.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `models_dir` | `data/voice/models` | Where models live (relative to the project directory). |
-| `stt.backend` | `local` | `local` (bundled recognizer), `whisper_cpp` (host `whisper-cli`), `openai` (any `/v1/audio/transcriptions` server), or `router` (any speech provider registered with llm-router). |
+| `stt.backend` | `local` | `local` (bundled recognizer), `whisper_cpp` (embedded Whisper), `openai` (any `/v1/audio/transcriptions` server), or `router` (any speech provider registered with llm-router). |
 | `stt.model` | `zipformer-en-20m` | Streaming model for live words and sentence boundaries: `zipformer-en-20m` (44 MB, fastest) or `zipformer-en-large` (73 MB, fewer misheard words in the preview). |
 | `stt.final_model` | `parakeet-tdt-0.6b-v2` | Second-pass model that re-decodes each utterance for the final text. Empty disables the second pass. |
 | `stt.num_threads` | `2` | Decoder threads. |
@@ -369,9 +381,9 @@ endpointing change reloads the recognizer on next use.
 | `stt.cleanup.model` | empty | Chat model as llm-router lists it (`provider::model`). Empty uses the default model of the first configured provider. |
 | `stt.cleanup.timeout_ms` | `12000` | Longest the clean-up may take; past it the raw transcript is returned. |
 | `stt.cleanup.instructions` | empty | Extra guidance for the clean-up: names, product terms, spellings, style. |
-| `stt.whisper_cpp.command` | `whisper-cli` | Command on `PATH`, or an explicit executable path. |
+| `stt.whisper_cpp.command` | empty | Empty or `whisper-cli` uses embedded Whisper. An explicit path or custom command name selects an external program. |
 | `stt.whisper_cpp.model` | `whisper-large-v3-turbo` | Catalog id (`whisper-tiny`, `whisper-base`, `whisper-small`, `whisper-medium`, `whisper-large-v3-turbo`) or a custom GGML file path. Download catalog models from the Voice page or `voice::models::download`; custom paths remain user-managed. |
-| `stt.whisper_cpp.language`, `timeout_secs` | `auto`, `300` | ISO 639-1 language hint (`pt`) or detection, and the per-process timeout. |
+| `stt.whisper_cpp.language`, `timeout_secs` | `auto`, `300` | ISO 639-1 language hint (`pt`) or automatic detection, and the transcription timeout in seconds. |
 | `tts.backend` | `host` | `piper` (natural local neural voice), `host` (local WAV synthesis with `say` on macOS or `espeak-ng` on Linux, returned to the browser), `openai` (`/v1/audio/speech`, audio returned to the caller), `router` (llm-router's `router::speak`, any registered speech provider, audio returned to the caller), or `off`. |
 | `tts.piper.device` | `auto` | Prefer NVIDIA CUDA, with CPU fallback; `cpu` forces CPU. Requires GPU dependencies in the Piper environment to accelerate. |
 | `tts.piper.command`, `tts.piper.model` | `piper`, `piper-pt-br-faber-medium` | Local neural TTS executable and downloaded voice catalog id. Audio plays in the browser. |
@@ -454,6 +466,9 @@ The worker is Apache-2.0. [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) lis
 
 ## Development
 
+Building Voice requires CMake 3.19 or later and a C++ compiler. The repository
+uses the bindings shipped with `whisper-rs-sys`, so libclang is optional.
+
 ```bash
 cd voice
 cargo build                 # builds ui/ with pnpm first
@@ -465,4 +480,16 @@ Run the recognizer against real audio with the model on disk:
 
 ```bash
 VOICE_TEST_DOWNLOAD=1 VOICE_TEST_WAV=./clip.wav cargo test --test engine_live -- --nocapture
+```
+
+For the embedded Whisper smoke test, keep `whisper-cli` off `PATH`. Supply a
+Portuguese WAV and a directory containing `whisper-tiny/ggml-tiny.bin`. Set
+`VOICE_TEST_WHISPER_EXPECT` to text from the clip. For example, use
+`2932522176903992902.wav` from the `pt_br` test split of [Google FLEURS](https://huggingface.co/datasets/google/fleurs)
+(CC BY 4.0), converted to 16-bit PCM WAV.
+
+```bash
+VOICE_TEST_WHISPER_MODELS_DIR=/path/to/models VOICE_TEST_WAV=./portuguese.wav \
+  VOICE_TEST_WHISPER_EXPECT=governador cargo test --locked --test engine_live \
+  embedded_whisper_transcribes_portuguese_without_cli -- --nocapture
 ```

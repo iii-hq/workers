@@ -1,13 +1,17 @@
-//! Direct `whisper-cli` speech-to-text backend.
-//!
-//! The worker writes its normalized 16 kHz mono samples to a temporary WAV,
-//! invokes whisper.cpp without a shell, and parses the CLI's JSON segments.
+//! In-memory whisper.cpp inference and compatibility with external commands.
 
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::process::Command;
+use tokio::sync::Semaphore;
+use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
 use crate::audio::{self, TARGET_SAMPLE_RATE};
 use crate::config::WorkerConfig;
@@ -15,6 +19,185 @@ use crate::engine::{Segment, Transcript, join_segments};
 use crate::models::{self, ModelKind};
 
 const STDERR_LIMIT: usize = 600;
+const GGML_FILE_MAGIC: u32 = 0x6767_6d6c;
+
+pub(crate) struct Runtime {
+    inference: Arc<Semaphore>,
+    loaded: Arc<Mutex<Option<LoadedModel>>>,
+}
+
+struct LoadedModel {
+    file: ModelFile,
+    context: Arc<WhisperContext>,
+    load_ms: u64,
+}
+
+#[derive(PartialEq, Eq)]
+struct ModelFile {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+#[derive(Default)]
+pub(crate) struct Readiness {
+    pub installed: bool,
+    pub load_ms: Option<u64>,
+    pub problem: Option<String>,
+}
+
+struct Cancellation {
+    deadline: Instant,
+    cancelled: AtomicBool,
+}
+
+impl Cancellation {
+    fn should_abort(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed) || Instant::now() >= self.deadline
+    }
+}
+
+struct CancelOnDrop(Arc<Cancellation>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Runtime {
+    pub(crate) fn new() -> Self {
+        Self {
+            inference: Arc::new(Semaphore::new(1)),
+            loaded: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub(crate) async fn readiness(&self, cfg: &WorkerConfig) -> Readiness {
+        let cfg = cfg.clone();
+        let loaded = self.loaded.clone();
+        tokio::task::spawn_blocking(move || {
+            let command = external_command(&cfg);
+            let file = check_model(&cfg);
+            let load_ms = file.as_ref().ok().and_then(|file| {
+                if command.is_some() {
+                    return None;
+                }
+                loaded
+                    .lock()
+                    .ok()?
+                    .as_ref()
+                    .filter(|model| model.file == *file)
+                    .map(|model| model.load_ms)
+            });
+            Readiness {
+                installed: file.is_ok(),
+                load_ms,
+                problem: file
+                    .err()
+                    .or_else(|| command.and_then(|name| resolve_command(name).err())),
+            }
+        })
+        .await
+        .unwrap_or_else(|e| Readiness {
+            problem: Some(format!("Whisper readiness check failed: {e}")),
+            ..Readiness::default()
+        })
+    }
+
+    /// Transcribe normalized samples through the selected runtime. The deadline
+    /// includes time spent waiting for the inference slot.
+    pub(crate) async fn transcribe(
+        &self,
+        cfg: &WorkerConfig,
+        samples: Vec<f32>,
+        language: Option<&str>,
+    ) -> Result<Transcript, String> {
+        let language = language
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| cfg.stt.whisper_cpp.language.trim());
+        let language = if language.is_empty() {
+            "auto"
+        } else {
+            language
+        };
+        let timeout_secs = cfg.stt.whisper_cpp.timeout_secs;
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(timeout_secs))
+            .ok_or_else(|| "stt.whisper_cpp.timeout_secs is too large".to_string())?;
+        let timeout_error = move || format!("whisper.cpp timed out after {timeout_secs} seconds");
+        let cancel = CancelOnDrop(Arc::new(Cancellation {
+            deadline,
+            cancelled: AtomicBool::new(false),
+        }));
+        tokio::time::timeout_at(deadline.into(), async {
+            let permit = self
+                .inference
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|e| e.to_string())?;
+            let check_cfg = cfg.clone();
+            let cancellation = cancel.0.clone();
+            if external_command(cfg).is_some() {
+                let (model, command) = tokio::task::spawn_blocking(move || {
+                    Ok::<_, String>((
+                        check_model(&check_cfg)?.path,
+                        resolve_command(&check_cfg.stt.whisper_cpp.command)?,
+                    ))
+                })
+                .await
+                .map_err(|e| format!("Whisper readiness check failed: {e}"))??;
+                let _permit = permit;
+                return transcribe_cli(cfg, &samples, language, &command, &model).await;
+            }
+            let loaded = self.loaded.clone();
+            let language = language.to_owned();
+            tokio::task::spawn_blocking(move || {
+                // Keep the slot until native code returns, even if the caller times out.
+                let _permit = permit;
+                if cancellation.should_abort() {
+                    return Err(timeout_error());
+                }
+                let file = check_model(&check_cfg)?;
+                let context = load_model(&loaded, file)?;
+                if cancellation.should_abort() {
+                    return Err(timeout_error());
+                }
+                let result = transcribe_embedded(
+                    &context,
+                    &samples,
+                    &language,
+                    check_cfg.stt.num_threads,
+                    &cancellation,
+                );
+                if cancellation.should_abort() {
+                    return Err(timeout_error());
+                }
+                result
+            })
+            .await
+            .map_err(|e| format!("Whisper task failed: {e}"))?
+        })
+        .await
+        .map_err(|_| timeout_error())?
+    }
+}
+
+fn external_command(cfg: &WorkerConfig) -> Option<&str> {
+    let command = cfg.stt.whisper_cpp.command.trim();
+    (!matches!(command, "" | "whisper-cli")).then_some(command)
+}
+
+fn resolve_command(command: &str) -> Result<PathBuf, String> {
+    command_path(command).ok_or_else(|| {
+        format!(
+            "whisper.cpp command `{}` was not found; set an executable path or clear stt.whisper_cpp.command to use embedded Whisper",
+            command.trim()
+        )
+    })
+}
 
 /// Resolve the configured command exactly as process spawning will: explicit
 /// paths use the worker path resolver, while bare names are searched on PATH.
@@ -40,7 +223,7 @@ pub fn model_path(cfg: &WorkerConfig) -> PathBuf {
 }
 
 /// Catalog weights must be complete; custom paths remain user-managed.
-pub fn model_installed(cfg: &WorkerConfig) -> bool {
+fn model_installed(cfg: &WorkerConfig) -> bool {
     if let Some(spec) =
         models::find(cfg.stt.whisper_cpp.model.trim()).filter(|s| s.kind == ModelKind::WhisperGgml)
     {
@@ -49,44 +232,173 @@ pub fn model_installed(cfg: &WorkerConfig) -> bool {
     model_path(cfg).is_file()
 }
 
-/// Explain why this backend cannot run, if a required host artifact is absent.
-pub fn problem(cfg: &WorkerConfig) -> Option<String> {
-    let command = cfg.stt.whisper_cpp.command.trim();
-    if command_path(command).is_none() {
-        return Some(format!(
-            "whisper.cpp command `{command}` was not found; set stt.whisper_cpp.command to whisper-cli or its absolute path"
-        ));
-    }
-    let model = model_path(cfg);
+fn check_model(cfg: &WorkerConfig) -> Result<ModelFile, String> {
+    let path = model_path(cfg);
     if !model_installed(cfg) {
-        return Some(format!(
-            "whisper.cpp model `{}` is missing or incomplete; choose and download a model on the Voice page, or set stt.whisper_cpp.model to an existing GGML file",
-            model.display()
-        ));
+        return Err(model_error(&path, "is missing or incomplete"));
     }
-    None
+
+    let mut file = std::fs::File::open(&path)
+        .map_err(|e| model_error(&path, &format!("cannot be opened ({e})")))?;
+    let metadata = file
+        .metadata()
+        .map_err(|e| model_error(&path, &format!("cannot be read ({e})")))?;
+    if external_command(cfg).is_none() {
+        let mut magic = [0; 4];
+        file.read_exact(&mut magic)
+            .map_err(|e| model_error(&path, &format!("cannot be read ({e})")))?;
+        if u32::from_le_bytes(magic) != GGML_FILE_MAGIC {
+            return Err(model_error(&path, "has an invalid GGML header"));
+        }
+    }
+    Ok(ModelFile {
+        path,
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+    })
 }
 
-/// Transcribe normalized samples with the configured `whisper-cli` process.
-pub async fn transcribe(
+fn model_error(path: &Path, problem: &str) -> String {
+    format!(
+        "whisper.cpp model `{}` {problem}; download the model again on the Voice page or set stt.whisper_cpp.model to a readable Whisper GGML file",
+        path.display()
+    )
+}
+
+fn load_model(
+    loaded: &Mutex<Option<LoadedModel>>,
+    file: ModelFile,
+) -> Result<Arc<WhisperContext>, String> {
+    let mut slot = loaded.lock().map_err(|e| e.to_string())?;
+    if let Some(model) = slot.as_ref().filter(|model| model.file == file) {
+        return Ok(model.context.clone());
+    }
+    // Drop old weights before loading another model.
+    *slot = None;
+    drop(slot);
+    let started = Instant::now();
+    whisper_rs::install_logging_hooks();
+    let mut params = WhisperContextParameters::default();
+    params.use_gpu(false);
+    let context = WhisperContext::new_with_params(&file.path, params)
+        .map(Arc::new)
+        .map_err(|e| model_error(&file.path, &format!("could not be loaded ({e})")))?;
+    *loaded.lock().map_err(|e| e.to_string())? = Some(LoadedModel {
+        file,
+        context: context.clone(),
+        load_ms: started.elapsed().as_millis() as u64,
+    });
+    Ok(context)
+}
+
+unsafe extern "C" fn abort_inference(data: *mut c_void) -> bool {
+    // SAFETY: transcribe_embedded passes a shared Cancellation reference
+    // that stays live until Whisper returns.
+    unsafe { &*data.cast::<Cancellation>() }.should_abort()
+}
+
+fn transcribe_embedded(
+    context: &WhisperContext,
+    samples: &[f32],
+    language: &str,
+    num_threads: usize,
+    cancellation: &Cancellation,
+) -> Result<Transcript, String> {
+    let detect = context.is_multilingual() && language == "auto";
+    let mut params = decoder_params(if detect {
+        "auto"
+    } else if language == "auto" {
+        "en"
+    } else {
+        language
+    })?;
+    params.set_n_threads(i32::try_from(num_threads).map_err(|_| "stt.num_threads is too large")?);
+    // SAFETY: full() is synchronous. The callback only reads the shared
+    // Cancellation and the pointer stays valid for the entire native call.
+    unsafe {
+        params.set_abort_callback(Some(abort_inference));
+        params.set_abort_callback_user_data(std::ptr::from_ref(cancellation).cast_mut().cast());
+    }
+    let mut state = context
+        .create_state()
+        .map_err(|e| format!("create Whisper state: {e}"))?;
+    if cancellation.should_abort() {
+        return Err("Whisper inference cancelled".to_string());
+    }
+    state
+        .full(params, samples)
+        .map_err(|e| format!("run Whisper inference: {e}"))?;
+    let mut segments = Vec::new();
+    for segment in state.as_iter() {
+        let text = segment
+            .to_str_lossy()
+            .map_err(|e| format!("read Whisper segment: {e}"))?;
+        let text = text.trim();
+        if !text.is_empty() {
+            segments.push(Segment {
+                segment: segments.len() as u32,
+                text: text.to_owned(),
+                start_secs: Some(segment.start_timestamp() as f32 / 100.0),
+                end_secs: Some(segment.end_timestamp() as f32 / 100.0),
+            });
+        }
+    }
+    Ok(Transcript {
+        text: join_segments(&segments),
+        segments,
+        duration_secs: samples.len() as f32 / TARGET_SAMPLE_RATE as f32,
+        detected_language: if detect {
+            whisper_rs::get_lang_str(state.full_lang_id_from_state()).map(str::to_owned)
+        } else {
+            None
+        },
+    })
+}
+
+fn decoder_params(language: &str) -> Result<FullParams<'static, 'static>, String> {
+    let mut params = FullParams::new(SamplingStrategy::BeamSearch {
+        beam_size: 5,
+        patience: -1.0,
+    });
+    params.set_print_progress(false);
+    params.set_print_realtime(false);
+    params.set_print_timestamps(false);
+    params.set_print_special(false);
+    if language == "auto" {
+        // A null language detects and transcribes. set_detect_language(true)
+        // would return immediately after detection.
+        params.set_language(None);
+    } else if language != "en" {
+        // whisper-rs 0.16 leaves the language CString allocated. Reuse one
+        // parameter template per canonical language to bound these allocations.
+        static BY_LANGUAGE: LazyLock<Mutex<HashMap<i32, FullParams<'static, 'static>>>> =
+            LazyLock::new(|| Mutex::new(HashMap::new()));
+        let id = (!language.contains('\0'))
+            .then(|| whisper_rs::get_lang_id(language))
+            .flatten()
+            .ok_or_else(|| format!("Whisper does not support language `{language}`"))?;
+        let code = whisper_rs::get_lang_str(id)
+            .ok_or_else(|| format!("Whisper does not support language `{language}`"))?;
+        let mut by_language = BY_LANGUAGE.lock().map_err(|e| e.to_string())?;
+        params = by_language
+            .entry(id)
+            .or_insert_with(|| {
+                params.set_language(Some(code));
+                params
+            })
+            .clone();
+    }
+    Ok(params)
+}
+
+/// Transcribe normalized samples with an explicitly configured process.
+async fn transcribe_cli(
     cfg: &WorkerConfig,
     samples: &[f32],
-    language: Option<&str>,
+    language: &str,
+    command: &Path,
+    model: &Path,
 ) -> Result<Transcript, String> {
-    let command_name = cfg.stt.whisper_cpp.command.trim();
-    let command = command_path(command_name).ok_or_else(|| {
-        format!(
-            "whisper.cpp command `{command_name}` was not found; set stt.whisper_cpp.command to whisper-cli or its absolute path"
-        )
-    })?;
-    let model = model_path(cfg);
-    if !model_installed(cfg) {
-        return Err(format!(
-            "whisper.cpp model `{}` is missing or incomplete; choose and download a model on the Voice page, or set stt.whisper_cpp.model to an existing GGML file",
-            model.display()
-        ));
-    }
-
     let wav = audio::encode_wav(samples, TARGET_SAMPLE_RATE)?;
     let duration_secs = samples.len() as f32 / TARGET_SAMPLE_RATE as f32;
     let temp = tempfile::Builder::new()
@@ -99,18 +411,10 @@ pub async fn transcribe(
         .await
         .map_err(|e| format!("write whisper.cpp input: {e}"))?;
 
-    let language = language
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            let configured = cfg.stt.whisper_cpp.language.trim();
-            (!configured.is_empty()).then_some(configured)
-        })
-        .unwrap_or("auto");
-    let mut process = Command::new(&command);
+    let mut process = Command::new(command);
     process
         .arg("--model")
-        .arg(&model)
+        .arg(model)
         .arg("--file")
         .arg(&input)
         .arg("--output-json")
@@ -126,18 +430,10 @@ pub async fn transcribe(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    let output = tokio::time::timeout(
-        Duration::from_secs(cfg.stt.whisper_cpp.timeout_secs),
-        process.output(),
-    )
-    .await
-    .map_err(|_| {
-        format!(
-            "whisper.cpp timed out after {} seconds",
-            cfg.stt.whisper_cpp.timeout_secs
-        )
-    })?
-    .map_err(|e| format!("start {}: {e}", command.display()))?;
+    let output = process
+        .output()
+        .await
+        .map_err(|e| format!("start {}: {e}", command.display()))?;
     if !output.status.success() {
         return Err(format!(
             "whisper.cpp exited with {}: {}",
@@ -199,6 +495,7 @@ fn parse_output(body: &str, duration_secs: f32) -> Result<Transcript, String> {
         text: join_segments(&segments),
         segments,
         duration_secs,
+        detected_language: None,
     })
 }
 
@@ -240,6 +537,75 @@ mod tests {
     }
 
     #[test]
+    fn stock_and_empty_commands_select_embedded_whisper() {
+        let mut cfg = WorkerConfig::default();
+        for command in ["", "whisper-cli", " whisper-cli "] {
+            cfg.stt.whisper_cpp.command = command.into();
+            assert_eq!(external_command(&cfg), None);
+        }
+        for command in ["./whisper-cli", "/opt/whisper-cli", "custom-whisper"] {
+            cfg.stt.whisper_cpp.command = command.into();
+            assert_eq!(external_command(&cfg), Some(command));
+        }
+    }
+
+    #[tokio::test]
+    async fn readiness_reports_missing_and_corrupt_models() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("custom.bin");
+        let mut cfg = WorkerConfig::default();
+        cfg.stt.whisper_cpp.model = path.to_string_lossy().into_owned();
+        let runtime = Runtime::new();
+
+        let missing = runtime.readiness(&cfg).await;
+        assert!(!missing.installed);
+        assert!(missing.problem.unwrap().contains("missing or incomplete"));
+
+        std::fs::write(&path, b"invalid weights").unwrap();
+        let corrupt = runtime.readiness(&cfg).await;
+        assert!(!corrupt.installed);
+        let error = corrupt.problem.unwrap();
+        assert!(error.contains("invalid GGML header"));
+        assert!(error.contains("download the model again"));
+    }
+
+    #[tokio::test]
+    async fn waiting_for_whisper_respects_the_transcription_timeout() {
+        let runtime = Runtime::new();
+        let _busy = runtime.inference.acquire().await.unwrap();
+        let mut cfg = WorkerConfig::default();
+        cfg.stt.whisper_cpp.timeout_secs = 1;
+        let error = runtime
+            .transcribe(&cfg, vec![0.0; 1600], None)
+            .await
+            .unwrap_err();
+        assert_eq!(error, "whisper.cpp timed out after 1 seconds");
+    }
+
+    #[test]
+    fn native_callback_checks_deadline_and_caller_cancellation() {
+        let cancel = CancelOnDrop(Arc::new(Cancellation {
+            deadline: Instant::now() + Duration::from_secs(60),
+            cancelled: AtomicBool::new(false),
+        }));
+        let state = cancel.0.clone();
+        let expired = Cancellation {
+            deadline: Instant::now(),
+            cancelled: AtomicBool::new(false),
+        };
+        // SAFETY: Both cancellation values stay in scope across the calls.
+        unsafe {
+            let data = std::ptr::from_ref(state.as_ref()).cast_mut().cast();
+            assert!(!abort_inference(data));
+            drop(cancel);
+            assert!(abort_inference(data));
+            assert!(abort_inference(
+                std::ptr::from_ref(&expired).cast_mut().cast()
+            ));
+        }
+    }
+
+    #[test]
     fn parse_output_preserves_whisper_cpp_segments() {
         let body = r#"{
             "result": {"language": "pt"},
@@ -266,6 +632,7 @@ mod tests {
                 },
             ],
             duration_secs: 2.5,
+            detected_language: None,
         };
         assert_eq!(actual, expected);
     }

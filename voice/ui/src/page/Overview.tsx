@@ -254,8 +254,7 @@ export function Overview({
               hint={
                 <>
                   Choose a multilingual model and download it once. Larger models need more memory and processing time.
-                  whisper-cli must be installed separately; set its command, language, or a custom model path under All
-                  settings.
+                  Whisper runs in the worker on the CPU by default. Set the language or a custom model path under All settings.
                 </>
               }
             >

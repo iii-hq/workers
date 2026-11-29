@@ -14,9 +14,11 @@ The build downloads the `-static-no-tts-lib` archives from the sherpa-onnx GitHu
 | kaldi-native-fbank | Apache-2.0 | https://github.com/csukuangfj/kaldi-native-fbank | Filterbank features |
 | KISS FFT | BSD-3-Clause | https://github.com/mborgerding/kissfft | FFT inside the feature extractor |
 | ONNX Runtime | MIT | https://github.com/microsoft/onnxruntime | Model inference |
+| whisper-rs and whisper-rs-sys | Unlicense | https://codeberg.org/tazz4843/whisper-rs | Rust bindings for embedded Whisper |
+| whisper.cpp and ggml | MIT | https://github.com/ggml-org/whisper.cpp | CPU transcription and tensor operations |
 | simple-sentencepiece (`ssentencepiece_core`) | Apache-2.0 | https://github.com/pkufool/simple-sentencepiece | Token handling |
 
-Every Rust crate the worker depends on is under a permissive license (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0 or a choice that includes one of those); `cargo metadata` in `voice/` lists them.
+Every Rust crate the worker depends on is under a permissive license (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0, Unlicense or a choice that includes one of those). Run `cargo metadata` in `voice/` for the license metadata.
 
 ## Models downloaded at run time
 
@@ -37,7 +39,7 @@ CC BY 4.0 covers the model weights. Text the model produces is not covered by th
 
 ## Started as separate processes
 
-Read-aloud with the `host` engine and transcription with the `whisper_cpp` engine run commands already installed on the machine as child processes. No program code from these commands is linked, downloaded, or shipped by the worker. Optional Whisper model weights are downloaded separately as documented above.
+Read-aloud with the `host` engine and Whisper with a custom external command run programs already installed on the machine as child processes. Whisper model weights are downloaded separately as documented above.
 
 | Program | License | Note |
 | --- | --- | --- |

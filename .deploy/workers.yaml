@@ -2351,6 +2351,7 @@ workers:
         name: rust
         version: 1.97.1
       binary: voice
+      # Native CPU builds link Whisper and the existing ONNX speech runtime.
       targets:
       - x86_64-apple-darwin
       - aarch64-apple-darwin

@@ -7,7 +7,7 @@
 //!
 //! Speech-to-text runs locally by default: a small streaming model is
 //! downloaded on first use into `models_dir` and nothing leaves the machine.
-//! `stt.backend` can also invoke a local `whisper-cli` process directly, use an
+//! `stt.backend` can also run embedded whisper.cpp, use an
 //! OpenAI-compatible audio endpoint, or route through llm-router.
 //! Read-aloud generates audio through the host command, local neural Piper,
 //! an OpenAI-compatible endpoint, or llm-router, and returns it to the caller.
@@ -56,7 +56,7 @@ pub struct WorkerConfig {
 pub enum SttBackend {
     /// The bundled streaming recognizer with a model from `models_dir`.
     Local,
-    /// A local whisper.cpp `whisper-cli` process and GGML model.
+    /// Embedded whisper.cpp and a local GGML model, with an optional external command.
     WhisperCpp,
     /// An OpenAI-compatible `/v1/audio/transcriptions` endpoint.
     Openai,
@@ -207,7 +207,8 @@ pub struct OpenaiSttConfig {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WhisperCppSttConfig {
-    /// `whisper-cli` command name on PATH, or an explicit executable path.
+    /// Empty or the stock `whisper-cli` name selects the embedded runtime.
+    /// A different command name or explicit path selects an external process.
     #[serde(default = "default_whisper_cpp_command")]
     pub command: String,
 
@@ -220,7 +221,7 @@ pub struct WhisperCppSttConfig {
     #[serde(default = "default_whisper_cpp_language")]
     pub language: String,
 
-    /// Maximum seconds allowed for one `whisper-cli` process.
+    /// Maximum seconds allowed for one Whisper transcription.
     #[serde(default = "default_whisper_cpp_timeout_secs")]
     pub timeout_secs: u64,
 }
@@ -448,7 +449,7 @@ fn default_max_utterance_secs() -> f64 {
 }
 
 fn default_whisper_cpp_command() -> String {
-    "whisper-cli".to_string()
+    String::new()
 }
 
 fn default_whisper_cpp_model() -> String {
@@ -599,9 +600,6 @@ impl WorkerConfig {
             return Err("stt.num_threads must be at least 1".to_string());
         }
         if self.stt.backend == SttBackend::WhisperCpp {
-            if self.stt.whisper_cpp.command.trim().is_empty() {
-                return Err("stt.whisper_cpp.command must not be empty".to_string());
-            }
             if self.stt.whisper_cpp.model.trim().is_empty() {
                 return Err("stt.whisper_cpp.model must not be empty".to_string());
             }

@@ -131,7 +131,7 @@ export function createVoiceConfigForm(host: Host) {
           <SettingsList>
             <SettingsField
               label="Engine"
-              description="Bundled local models, a local whisper.cpp command, a speech provider registered with llm-router, or any server that speaks the OpenAI audio API."
+              description="Bundled local models, embedded whisper.cpp, a speech provider registered with llm-router, or an OpenAI-compatible audio server."
               renderControl={(c) => (
                 <OptionSelect
                   id={c.id}
@@ -279,8 +279,8 @@ export function createVoiceConfigForm(host: Host) {
             {sttBackend === 'whisper_cpp' ? (
               <>
                 <SettingsField
-                  label="Command"
-                  description="whisper-cli on PATH, or its absolute executable path. The worker invokes it directly without a shell."
+                  label="External command (optional)"
+                  description="Leave empty for embedded Whisper. The stock name whisper-cli also uses the embedded runtime. To run an external program, enter its executable path or a custom command name."
                   renderControl={(c) => (
                     <Input
                       id={c.id}
@@ -292,7 +292,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Whisper model"
-                  description="Multilingual GGML weights. Larger models need more memory and processing time. Download uses the saved models directory; save directory changes first. whisper-cli is installed separately."
+                  description="Multilingual GGML weights. Larger models need more memory and processing time. Save changes to the models directory before you download."
                   renderControl={(c) => (
                     <span className="voice-choice">
                       <OptionSelect id={c.id} value={customWhisper ? '__custom__' : whisperModel}
@@ -327,8 +327,8 @@ export function createVoiceConfigForm(host: Host) {
                   )}
                 />
                 <SettingsField
-                  label="Process timeout"
-                  description="Maximum seconds allowed for one whisper-cli transcription."
+                  label="Transcription timeout"
+                  description="Maximum seconds allowed for one Whisper transcription."
                   controlSize="compact"
                   renderControl={(c) => (
                     <Input
@@ -347,7 +347,7 @@ export function createVoiceConfigForm(host: Host) {
                 />
                 <SettingsField
                   label="Decoder threads"
-                  description="CPU threads passed to whisper-cli."
+                  description="CPU threads used for Whisper transcription."
                   controlSize="compact"
                   renderControl={(c) => (
                     <Input

@@ -48,7 +48,10 @@ pub fn now_ms() -> i64 {
 /// the transcript.
 pub enum Refiner {
     Local(Arc<FinalLoaded>),
-    WhisperCpp(Arc<WorkerConfig>),
+    WhisperCpp {
+        engine: Arc<Engine>,
+        cfg: Arc<WorkerConfig>,
+    },
     Remote {
         iii: Arc<IIIClient>,
         cfg: Arc<WorkerConfig>,
@@ -79,8 +82,8 @@ impl Refiner {
                     .await
                     .map_err(|e| format!("second pass task failed: {e}"))
             }
-            Refiner::WhisperCpp(cfg) => refine_within(
-                crate::whisper_cpp::transcribe(cfg, &audio, None),
+            Refiner::WhisperCpp { engine, cfg } => refine_within(
+                engine.whisper.transcribe(cfg, audio, None),
                 REFINE_TIMEOUT_MS,
             )
             .await
@@ -105,7 +108,7 @@ impl Refiner {
     fn label(&self) -> String {
         match self {
             Refiner::Local(loaded) => loaded.key.model.clone(),
-            Refiner::WhisperCpp(cfg) => cfg.stt.whisper_cpp.model.clone(),
+            Refiner::WhisperCpp { cfg, .. } => cfg.stt.whisper_cpp.model.clone(),
             Refiner::Remote { cfg, .. } => match cfg.stt.backend {
                 SttBackend::Router if cfg.stt.router.model.trim().is_empty() => "router".into(),
                 SttBackend::Router => cfg.stt.router.model.trim().to_string(),
@@ -121,6 +124,19 @@ struct RefineJob {
     index: usize,
     audio: Vec<f32>,
     refiner: Option<Arc<Refiner>>,
+}
+
+impl RefineJob {
+    async fn refined_text(self) -> Option<String> {
+        let refiner = self.refiner?;
+        match refiner.refine(self.audio).await {
+            Ok(text) => Some(text),
+            Err(e) => {
+                tracing::warn!(error = %e, "second pass failed; streaming text stands");
+                None
+            }
+        }
+    }
 }
 
 /// Second passes finish in any order; Final events must leave in segment
@@ -265,6 +281,7 @@ impl Session {
             text: engine::join_segments(&segments),
             segments,
             duration_secs: self.stream.fed_secs(),
+            detected_language: None,
         }
     }
 }
@@ -345,7 +362,10 @@ impl Sessions {
                     None
                 }
             },
-            SttBackend::WhisperCpp => Some(Refiner::WhisperCpp(cfg.clone())),
+            SttBackend::WhisperCpp => Some(Refiner::WhisperCpp {
+                engine: self.engine.clone(),
+                cfg: cfg.clone(),
+            }),
             SttBackend::Router | SttBackend::Openai => Some(Refiner::Remote {
                 iii: self.iii.clone(),
                 cfg: cfg.clone(),
@@ -554,19 +574,11 @@ impl Sessions {
     ) -> tokio::task::JoinHandle<()> {
         let emitter = self.emitter.clone();
         tokio::spawn(async move {
-            let refined = match &job.refiner {
-                Some(refiner) => match refiner.refine(job.audio).await {
-                    Ok(text) => Some(text),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "second pass failed; streaming text stands");
-                        None
-                    }
-                },
-                None => None,
-            };
+            let index = job.index;
+            let refined = job.refined_text().await;
             let mut session = handle.lock().await;
             let output = session.output_function_id.clone();
-            for event in session.settle(job.index, refined) {
+            for event in session.settle(index, refined) {
                 deliver(&emitter, &output, &event).await;
             }
         })
@@ -646,5 +658,43 @@ mod tests {
             .await
             .expect_err("pending refinement must time out");
         assert_eq!(error, "second pass timed out");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn whisper_final_pass_uses_external_output_and_keeps_streaming_text_on_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let model = tmp.path().join("model.bin");
+        std::fs::write(&model, b"custom weights").unwrap();
+        let command = tmp.path().join("whisper-cli");
+        std::fs::write(
+            &command,
+            r#"#!/bin/sh
+while [ "$1" != "--output-file" ]; do shift; done
+echo '{"transcription":[{"text":"Bom dia."}]}' > "$2.json"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut cfg = WorkerConfig::default();
+        cfg.stt.backend = SttBackend::WhisperCpp;
+        cfg.stt.whisper_cpp.model = model.to_string_lossy().into_owned();
+        cfg.stt.whisper_cpp.command = command.to_string_lossy().into_owned();
+        cfg.stt.whisper_cpp.timeout_secs = 1;
+        let refiner = Arc::new(Refiner::WhisperCpp {
+            engine: Arc::new(Engine::new()),
+            cfg: Arc::new(cfg),
+        });
+        let job = || RefineJob {
+            index: 0,
+            audio: vec![0.0; 1600],
+            refiner: Some(refiner.clone()),
+        };
+        assert_eq!(job().refined_text().await.as_deref(), Some("Bom dia."));
+
+        std::fs::write(&command, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
+        assert_eq!(job().refined_text().await, None);
     }
 }
