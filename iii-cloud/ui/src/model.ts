@@ -1322,7 +1322,15 @@ export function barPartsOfCloud(d: CloudDeployment, usual: Usual, now: number): 
       finished_at: x.finished_at ?? null,
     })),
     release_row: null,
-    outcome: d.status === 'failed' ? 'failed' : d.status === 'ready' || d.status === 'replaced' ? 'ready' : 'running',
+    // Only a deployment still moving is drawn going; a canceled one keeps what it ran, with nothing to come.
+    outcome:
+      d.status === 'failed'
+        ? 'failed'
+        : d.status === 'ready' || d.status === 'replaced'
+          ? 'ready'
+          : d.status === 'canceled'
+            ? 'canceled'
+            : 'running',
   } as unknown as Deploy
   return barParts(deploy, usual, now)
 }

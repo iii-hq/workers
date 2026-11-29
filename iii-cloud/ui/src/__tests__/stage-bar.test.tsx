@@ -29,3 +29,32 @@ describe('StageBar', () => {
     expect(barScale([])).toBe(20_000)
   })
 })
+
+describe('barPartsOfCloud', () => {
+  it('draws a canceled deployment with what it ran and nothing to come', async () => {
+    const { barPartsOfCloud } = await import('../model')
+    const t = (s: number) => new Date(Date.UTC(2026, 10, 28, 14, 0, s)).toISOString()
+    const parts = barPartsOfCloud(
+      {
+        id: 'd4',
+        number: 4,
+        environment_id: 'e',
+        type: 'push',
+        status: 'canceled',
+        current: false,
+        commit: { sha: 'abc' },
+        triggered_by: { user_id: null, api_key_id: null },
+        created_at: t(0),
+        finished_at: t(40),
+        stages: [
+          { name: 'validation', status: 'passed', started_at: t(0), finished_at: t(3) },
+          { name: 'build', status: 'canceled', started_at: t(3), finished_at: t(40) },
+          { name: 'workers', status: 'pending', started_at: null, finished_at: null },
+        ],
+      },
+      {},
+      Date.parse(t(60)),
+    )
+    expect(parts.some((p) => p.state === 'run' || p.state === 'next')).toBe(false)
+  })
+})
