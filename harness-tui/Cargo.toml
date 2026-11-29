@@ -16,7 +16,7 @@ path = "src/main.rs"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.28"
-iii-sdk = "=0.26.0"
+iii-sdk = "=0.27.0"
 pulldown-cmark = { version = "0.12", default-features = false }
 ratatui = "0.29"
 serde = { version = "1", features = ["derive"] }
