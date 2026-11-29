@@ -39,14 +39,22 @@ const machine = defineWidget({
   sizes: ['S', 'M', 'L', 'XL'],
   params: {
     metrics: param.many(
-      (Object.keys(METRICS) as Key[]).map((value) => ({ value, label: METRICS[value].label, icon: METRICS[value].icon })),
+      (Object.keys(METRICS) as Key[]).map((value) => ({
+        value,
+        label: METRICS[value].label,
+        icon: METRICS[value].icon,
+      })),
       { label: 'Metrics', default: ['cpu', 'ram', 'temp', 'gpu'], min: 1, max: { S: 1, M: 2, L: 4, XL: 4 } },
     ),
     window: param.one(['1m', '15m', '1h'], { label: 'History', default: '15m' }),
   },
   view: () => {
     const w = useWidget<typeof machine>()
-    const shown = () => w.params().metrics.slice(0, w.max('metrics')).map((k) => METRICS[k as Key])
+    const shown = () =>
+      w
+        .params()
+        .metrics.slice(0, w.max('metrics'))
+        .map((k) => METRICS[k as Key])
     // Two to a row; sparklines only where they fit (L).
     const rows = () => [shown().slice(0, 2), shown().slice(2)].filter((row) => row.length)
     return (

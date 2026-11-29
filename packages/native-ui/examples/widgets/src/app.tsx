@@ -76,9 +76,14 @@ const machine = defineWidget({
   },
   view: () => {
     const w = useWidget<typeof machine>()
-    const shown = () => w.params().metrics.slice(0, w.max('metrics')).map((k) => METRICS[k])
+    const shown = () =>
+      w
+        .params()
+        .metrics.slice(0, w.max('metrics'))
+        .map((k) => METRICS[k])
     // Two to a row.
-    const rows = () => shown().reduce<Metric[][]>((out, m, i) => (i % 2 ? out[out.length - 1].push(m) : out.push([m]), out), [])
+    const rows = () =>
+      shown().reduce<Metric[][]>((out, m, i) => (i % 2 ? out[out.length - 1].push(m) : out.push([m]), out), [])
     return (
       <Widget subtitle={`workstation · ${w.params().window}`} testTag="machine">
         <Show
@@ -148,10 +153,22 @@ interface Ask {
 }
 
 const ASKS: Ask[] = [
-  { key: 'a1', kind: 'question', agent: 'Claude · ide', text: 'Side by side or stacked for the diff view?', when: '2 min' },
+  {
+    key: 'a1',
+    kind: 'question',
+    agent: 'Claude · ide',
+    text: 'Side by side or stacked for the diff view?',
+    when: '2 min',
+  },
   { key: 'a2', kind: 'approval', agent: 'Codex · infra', text: 'shell::exec rm -rf dist/', when: '6 min' },
   { key: 'a3', kind: 'question', agent: 'Claude · docs', text: 'Keep the old URLs as redirects?', when: '18 min' },
-  { key: 'a4', kind: 'stopped', agent: 'Claude · app', text: 'Waiting for your answer since the review', when: '40 min' },
+  {
+    key: 'a4',
+    kind: 'stopped',
+    agent: 'Claude · app',
+    text: 'Waiting for your answer since the review',
+    when: '40 min',
+  },
   { key: 'a5', kind: 'approval', agent: 'Claude · kanban', text: 'github::pr::merge #1952', when: '1 h' },
 ]
 

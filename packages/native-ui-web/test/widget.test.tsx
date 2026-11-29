@@ -99,7 +99,9 @@ describe('a widget in its cell', () => {
     r = await renderApp(APP, { widget: { id: 'load' } })
     await act(async () => r!.byTag('load').click())
     await r.settle()
-    expect(r.host.getState().deck).toMatchObject([{ inst: 2, name: 'detail', params: { from: 'widget' }, pushed: true }])
+    expect(r.host.getState().deck).toMatchObject([
+      { inst: 2, name: 'detail', params: { from: 'widget' }, pushed: true },
+    ])
     expect(r.byTag('detail')).toBeTruthy()
     expect(r.container.querySelector('.nui-widget-cell')).toBeNull()
     await act(async () => r!.host.back())

@@ -288,7 +288,9 @@ function Widget({ p, parent }: NodeProps): ReactNode {
     role: onOpen ? 'button' : undefined,
   })
   const tint = FRAME_TONES.has(tone) ? toneColor(tone) : null
-  const style = tint ? { borderColor: mix(tint, 55), background: `color-mix(in srgb, ${tint} 5%, var(--nui-card))` } : {}
+  const style = tint
+    ? { borderColor: mix(tint, 55), background: `color-mix(in srgb, ${tint} 5%, var(--nui-card))` }
+    : {}
   const attrs = common(p, parent, onOpen ? 'nui-widget nui-pressable' : 'nui-widget', style)
   return (
     <div {...attrs} {...handlers} data-size={frame?.size} data-cell={frame ? true : undefined}>

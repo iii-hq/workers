@@ -137,7 +137,10 @@ function useFit(el: HTMLElement | null, fit: boolean, items: Json[], gap: number
     const content = el.firstElementChild
     if (!content) return
     const body = el.closest('.nui-widget-body')
-    const limit = Math.min(el.getBoundingClientRect().bottom, body?.getBoundingClientRect().bottom ?? Number.POSITIVE_INFINITY)
+    const limit = Math.min(
+      el.getBoundingClientRect().bottom,
+      body?.getBoundingClientRect().bottom ?? Number.POSITIVE_INFINITY,
+    )
     const rows = [...content.querySelectorAll<HTMLElement>(':scope > [data-row-index]')]
     const bottom = (r: HTMLElement) => r.getBoundingClientRect().bottom
     let n = rows.length

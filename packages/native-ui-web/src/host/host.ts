@@ -643,13 +643,7 @@ export class WebHost {
       params: mount.params ?? {},
     }
     this.setState({ status: 'running', widget })
-    this.enqueue([
-      6,
-      widget.inst,
-      declaration.id,
-      widget.params,
-      { kind: 'widget', size, w: widget.w, h: widget.h },
-    ])
+    this.enqueue([6, widget.inst, declaration.id, widget.params, { kind: 'widget', size, w: widget.w, h: widget.h }])
   }
 
   /** The widget's cell changed (another size, or the same size in another box): `surface`, no remount. */

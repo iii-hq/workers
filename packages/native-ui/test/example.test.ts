@@ -282,7 +282,11 @@ describe('examples/widgets', () => {
   it('shows as many metrics as the size allows, and a chart at XL', async () => {
     const h = await createTestHost({ bundle: source, ns: 'widgets' })
     const stats = () => h.findAll({ type: 'Stat' })
-    const inst = await h.mountWidget('machine', { metrics: ['cpu', 'ram', 'temp', 'gpu', 'disk'] }, { size: 'M', ...BOX.M })
+    const inst = await h.mountWidget(
+      'machine',
+      { metrics: ['cpu', 'ram', 'temp', 'gpu', 'disk'] },
+      { size: 'M', ...BOX.M },
+    )
     expect(stats().map((s) => s.props?.label)).toEqual(['CPU', 'Memory'])
     expect(stats()[0].props?.series).toBeUndefined()
     await h.resizeWidget(inst, { size: 'S', ...BOX.S })
