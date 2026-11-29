@@ -452,9 +452,9 @@ export type Origin = {
   checked: boolean
   /** The pull request that was merged, for `from: 'merge'`. */
   pr: number | null
-  /** "you, from this page", "a push to GitHub", "you, from the merge of #12 · approved by you". */
+  /** "you, from this machine", "a push to GitHub", "you, from the merge of #12 · approved by you". */
   origin: string
-  /** `origin`, then ` · checked` or `, not checked`: "you, from this page · checked". */
+  /** `origin`, then ` · checked` or `, not checked`: "you, from this machine · checked". */
   line: string
 }
 
@@ -477,7 +477,7 @@ export function deployOrigin(
   // `check_id` is set only by the worker's own deploy; an approval it made, or a record it created, say the same.
   const machine = !!local && (!!local.check_id || local.approved_by_worker || local.from_console === false)
   const named = whoStarted(cloud, s, members)
-  // A rollback is the person's action on this page (nowhere else offers it): theirs reads "from this page".
+  // A rollback is the person's action on this page (nowhere else offers it): theirs reads "from this page" (any other deploy of this worker, "from this machine").
   const mine = type === 'rollback' && named === 'you'
   const from: Origin['from'] = pr != null ? 'merge' : machine || mine ? 'machine' : type === 'push' ? 'push' : 'console'
   // The worker deployed it with the person's credentials: an API key or no name from iii cloud is still "you".
@@ -490,13 +490,15 @@ export function deployOrigin(
   const what =
     from === 'merge'
       ? `the merge of #${pr}`
-      : from === 'machine'
+      : mine
         ? 'this page'
-        : from === 'push'
-          ? 'a push to GitHub'
-          : from === 'console'
-            ? 'the console'
-            : ''
+        : from === 'machine'
+          ? 'this machine'
+          : from === 'push'
+            ? 'a push to GitHub'
+            : from === 'console'
+              ? 'the console'
+              : ''
   const origin = from === 'push' ? (by ? `${what} by ${by}` : what) : `${by ? `${by}, ` : ''}from ${what}`
   const checked = !!local?.checked_ready
   return { by, from, checked, pr, origin, line: `${origin}${checked ? ' · checked' : ', not checked'}` }
@@ -1383,3 +1385,14 @@ export function rollbackTarget(cloud: CloudDeployment[] | null | undefined): Clo
 
 /** How many deployments the environment's list shows. */
 export const LIST_SHOWN = 10
+
+/** What a stage is doing, for the line under a running bar ("Starting the workers"). */
+export const DOING: Record<string, string> = {
+  validation: 'Validating the plan',
+  build: 'Building the image',
+  resources: 'Creating resources',
+  config_secrets: 'Applying config and secrets',
+  release: 'Running the release command',
+  workers: 'Starting the workers',
+  routes_tls: 'Setting up the address',
+}

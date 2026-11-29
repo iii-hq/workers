@@ -393,9 +393,7 @@ describe('the environment page', () => {
     expect(el.querySelector('section[aria-label="Live now"] [data-dot]')).toBeNull()
     expect(card()?.querySelector('.iii-cloud-mono')?.textContent).toBe('2be71d0')
     expect(card()?.querySelector('.iii-cloud-next-label')?.textContent).toBe('Next')
-    expect(liveNow).toContain(
-      'Deploys froman assisted deployto dev; a push to it from anywhere else deploys without the check',
-    )
+    expect(liveNow).toContain("Deploys fromThis machine, after the checka push to dev's branch deploys without it")
     expect(text()).toContain('Secrets and variables')
     expect(text()).toContain("Machines, domains and a new environment are in iii cloud's console.")
     expect(byText('a', "iii cloud's console")?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev')
@@ -438,7 +436,7 @@ describe('the environment page', () => {
       'Deploys froman assisted deploythe first one moves test from main to its own branch, iii-cloud/test',
     )
     expect(await liveNow(as('test', 'iii-cloud/test'))).toContain(
-      'Deploys froman assisted deployto iii-cloud/test; a push to it from anywhere else deploys without the check',
+      "Deploys fromThis machine, after the checka push to test's branch deploys without it",
     )
   })
 

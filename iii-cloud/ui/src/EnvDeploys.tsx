@@ -62,7 +62,11 @@ export function deployMeta(s: Status, d: Deploy, cloud: DeploymentList | null, m
   const again = cloud?.deployments.find((x) => x.rollback_of === d.id)
   // A rollback built nothing: that says more than whether anyone checked it.
   const origin =
-    d.type === 'rollback' ? `${o.origin} · nothing built` : `${o.line}${note && o.checked ? `, ${note}` : ''}`
+    d.type === 'rollback'
+      ? `${o.origin} · nothing built`
+      : again
+        ? o.origin
+        : `${o.line}${note && o.checked ? `, ${note}` : ''}`
   const replaced =
     d.outcome === 'canceled' && d.replaced_by
       ? `#${s.deploys.find((x) => x.id === d.replaced_by)?.number ?? sha7(d.replaced_by)} replaced it before approval`

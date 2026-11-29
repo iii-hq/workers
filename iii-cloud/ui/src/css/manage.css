@@ -619,3 +619,9 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-rb-only {
   flex: 1;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-rb .iii-cloud-rb-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+}

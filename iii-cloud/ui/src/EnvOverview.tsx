@@ -14,6 +14,8 @@ import {
   barLeft,
   barParts,
   barTotal,
+  cloudStageLabel,
+  DOING,
   deployOrigin,
   deployRows,
   fixBranch,
@@ -410,7 +412,7 @@ export function NextCard({
     go({ at: 'deploy', env: envId })
   }
   const variant = next.primary ? 'primary' : 'secondary'
-  const stage = going ? deployRows(going).find((r) => r.tone === 'live') : undefined
+  const stage = going ? going.stages.find((x) => x.status === 'in_progress' || x.status === 'running') : undefined
   return (
     <section
       className="iii-cloud-next"
@@ -425,7 +427,7 @@ export function NextCard({
         </span>
       ) : null}
       <div className="iii-cloud-next-text">
-        <span className="iii-cloud-next-label">Next</span>
+        {next.state === 'elsewhere' ? null : <span className="iii-cloud-next-label">Next</span>}
         <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
         <p className="iii-cloud-desc">{monoShas(next.detail)}</p>
       </div>
@@ -451,7 +453,9 @@ export function NextCard({
             {took(bars.now - Date.parse(going.created_at))} so far
           </span>
           <span className="iii-cloud-desc">
-            {stage ? `${stage.label}${stage.detail ? `, ${stage.detail}` : ''}` : ''}
+            {stage
+              ? `${DOING[stage.name] ?? cloudStageLabel(stage.name)}${stage.detail ? `, ${stage.detail.replace(/ ready$/, ' up')}` : ''}`
+              : ''}
           </span>
           <span className="iii-cloud-desc iii-cloud-next-left">
             {left > 0 && parts.some((p) => p.state !== 'done')
@@ -543,6 +547,8 @@ export function LiveNow({
           ? `the first one moves ${env.name} from ${env.branch} to its own branch, ${way.own}`
           : `to ${env.branch}; a push to it from anywhere else deploys without the check`,
   }
+  // The board's words for an assisted deploy that is already on its branch; the other ways keep theirs.
+  const board = way.way === 'assisted' && !way.own
   if (narrow) {
     const live = liveOf(feed.data?.deployments, feed.data?.next_cursor)
     const url = p?.environment?.id === envId ? p.environment.url : null
@@ -622,8 +628,10 @@ export function LiveNow({
       </div>
       <div className="iii-cloud-cell">
         <span className="iii-cloud-cell-label">Deploys from</span>
-        <span className="iii-cloud-cell-value">{words.value}</span>
-        <span className="iii-cloud-desc">{words.detail}</span>
+        <span className="iii-cloud-cell-value">{board ? 'This machine, after the check' : words.value}</span>
+        <span className="iii-cloud-desc">
+          {board ? `a push to ${env.name}'s branch deploys without it` : words.detail}
+        </span>
       </div>
     </Panel>
   )
