@@ -76,6 +76,8 @@ pub fn assert_typed_schema(label: &str, schema: &schemars::schema::RootSchema) {
 pub struct Fake {
     pub secrets: Mutex<HashMap<String, String>>,
     pub events: Mutex<Vec<ChangeEvent>>,
+    /// Every `on-log` / `on-stream` call: (function, payload).
+    pub pushed: Mutex<Vec<(String, serde_json::Value)>>,
     /// Fake engine functions (session::*, harness::*) by id.
     pub fns: Mutex<HashMap<String, FakeFn>>,
     /// Every call made to a fake function: (id, payload).
@@ -143,6 +145,10 @@ impl Platform for Fake {
 
     fn emit(&self, event: ChangeEvent) {
         self.events.lock().unwrap().push(event);
+    }
+
+    fn push(&self, function: &'static str, payload: serde_json::Value) {
+        self.pushed.lock().unwrap().push((function.into(), payload));
     }
 
     fn call<'a>(

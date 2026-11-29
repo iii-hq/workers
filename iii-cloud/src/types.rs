@@ -1982,3 +1982,109 @@ pub struct ValuesSaved {
     pub environment_id: String,
     pub results: Vec<SaveResult>,
 }
+
+// ----------------------------------------------------------------- follow
+
+/// `iii-cloud::logs::follow` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LogsFollowRequest {
+    pub environment_id: String,
+    /// Only this worker's lines.
+    #[serde(default)]
+    pub worker: Option<String>,
+    /// The page's own id for the follow (letters, digits, `-`, `_`; at most 64), so it
+    /// can listen before the first event. Default: the worker makes one.
+    #[serde(default)]
+    pub follow_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamKind {
+    /// A deployment's stages, log lines and statuses.
+    Deployment,
+    /// The environment's machines: a snapshot on every change, and scaling steps.
+    Machines,
+}
+
+/// `iii-cloud::stream::follow` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StreamFollowRequest {
+    pub kind: StreamKind,
+    pub environment_id: String,
+    /// Required for `deployment`.
+    #[serde(default)]
+    pub deployment_id: Option<String>,
+    /// As in `iii-cloud::logs::follow`.
+    #[serde(default)]
+    pub follow_id: Option<String>,
+}
+
+/// `iii-cloud::logs::follow` and `iii-cloud::stream::follow` output.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FollowStarted {
+    pub follow_id: String,
+}
+
+/// `iii-cloud::logs::unfollow` and `iii-cloud::stream::unfollow` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UnfollowRequest {
+    pub follow_id: String,
+}
+
+/// `iii-cloud::logs::unfollow` and `iii-cloud::stream::unfollow` output.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Unfollowed {
+    /// False when no such follow was open (it had ended).
+    pub closed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LogEventType {
+    Line,
+    Gap,
+    End,
+}
+
+/// `iii-cloud::on-log` event: one event of a followed log tail.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LogEvent {
+    pub follow_id: String,
+    pub environment_id: String,
+    #[serde(rename = "type")]
+    pub kind: LogEventType,
+    /// On `line`: the cloud's LogLine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<Value>,
+    /// On `gap`: how many lines were dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed: Option<u64>,
+    /// On `end`: `stream_ended`, `time_limit`, `not_connected`, `not_allowed`, `not_found` or `unreachable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// `iii-cloud::on-stream` event: one event of a followed deployment or machines stream.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StreamEvent {
+    pub follow_id: String,
+    pub environment_id: String,
+    pub kind: StreamKind,
+    /// `event` carries the cloud's event; `end` closes the follow.
+    #[serde(rename = "type")]
+    pub event_type: StreamEventType,
+    /// On `event`: the cloud's DeploymentEvent or MachinesEvent, as it came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<Value>,
+    /// On `end`: as in `LogEvent`; a deployment's follow also ends with `stream_ended` after its terminal status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamEventType {
+    Event,
+    End,
+}

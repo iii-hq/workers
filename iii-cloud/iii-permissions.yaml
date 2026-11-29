@@ -47,5 +47,12 @@ rules:
   - '!iii-cloud::config::import'
   # The person's pick for a console override, on the page.
   - '!iii-cloud::override::choose'
+  # The page's live streams (logs, a deployment, the machines): opened and closed by the page.
+  - '!iii-cloud::logs::follow'
+  - '!iii-cloud::logs::unfollow'
+  - '!iii-cloud::stream::follow'
+  - '!iii-cloud::stream::unfollow'
+  - '!iii-cloud::on-log'
+  - '!iii-cloud::on-stream'
   # Everything else is open to the agent.
   - 'iii-cloud::*'

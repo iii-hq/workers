@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::ctx::{Ctx, ON_CHANGE_FN};
+use crate::follow::{ON_LOG_FN, ON_STREAM_FN};
 use crate::error::{CloudError, Res};
 use crate::types::*;
 
@@ -42,6 +43,10 @@ pub const VALUES_SKIP_ID: &str = "iii-cloud::values::skip";
 pub const CONFIG_IMPORT_ID: &str = "iii-cloud::config::import";
 pub const PROBLEM_SKIP_ID: &str = "iii-cloud::problem::skip";
 pub const OVERRIDE_CHOOSE_ID: &str = "iii-cloud::override::choose";
+pub const LOGS_FOLLOW_ID: &str = "iii-cloud::logs::follow";
+pub const LOGS_UNFOLLOW_ID: &str = "iii-cloud::logs::unfollow";
+pub const STREAM_FOLLOW_ID: &str = "iii-cloud::stream::follow";
+pub const STREAM_UNFOLLOW_ID: &str = "iii-cloud::stream::unfollow";
 
 pub const CONNECT_DESC: &str = "Sign in with the browser (the person types a code) or with an API key saved in the vault. A key connects with the secret's name alone.";
 pub const STATUS_DESC: &str = "The stored state: connection, project, latest check, run, secrets, pull request and deploy. refresh re-reads the checkout, the pull request, the variables and the deployments.";
@@ -70,6 +75,12 @@ pub const PROBLEM_SKIP_DESC: &str = "The page's own: skip a cloud warning for no
 pub const CONFIG_IMPORT_DESC: &str = "The page's own: copy the compose file's local config folder (engine.workers.configuration, fs adapter, from the person's folder) into the selected environment's console config in iii cloud, one entry per container. dry_run previews it and writes nothing; applying needs the dry run's version as expected_version. Secret-looking keys and values are left out, by name. Agents never call it.";
 pub const OVERRIDE_CHOOSE_DESC: &str = "The page's own: keep the person's choice for a console override of the newest check (file: the file's value wins at deploy; console: keep the console's, which takes a change to the file). A changed console or file value drops it. Agents never call it.";
 pub const ON_CHANGE_DESC: &str = "Called after each iii-cloud record changes (connection, project, check, run, secret, deploy); returns the event. Takes no args; observe it with filters on input.kind and input.terminal. Only the iii-cloud worker calls it.";
+pub const LOGS_FOLLOW_DESC: &str = "The page's own: open the environment's live log tail (iii cloud's logs/tail, as the person). Returns {follow_id}; every line, gap and the end reach iii-cloud::on-log with that follow_id. worker: only that worker's lines. It ends by itself when the stream ends and after 30 minutes. Agents never call it.";
+pub const LOGS_UNFOLLOW_DESC: &str = "The page's own: close a follow of logs::follow. Agents never call it.";
+pub const STREAM_FOLLOW_DESC: &str = "The page's own: open a deployment's events (kind deployment, with deployment_id: stages, log lines, statuses) or the environment's machines stream (kind machines: a snapshot on every change, scaling steps). Returns {follow_id}; every event reaches iii-cloud::on-stream with that follow_id. Ends by itself with the deployment's terminal status, when the stream ends and after 30 minutes. Agents never call it.";
+pub const STREAM_UNFOLLOW_DESC: &str = "The page's own: close a follow of stream::follow. Agents never call it.";
+pub const ON_LOG_DESC: &str = "Called for each event of a followed log tail (logs::follow): type line (with line), gap (with missed) or end (with reason); carries follow_id. Observe it and filter on input.follow_id. Only the iii-cloud worker calls it.";
+pub const ON_STREAM_DESC: &str = "Called for each event of a followed deployment or machines stream (stream::follow): type event (with the cloud's event) or end (with reason); carries follow_id and kind. Observe it and filter on input.follow_id. Only the iii-cloud worker calls it.";
 
 pub struct FunctionSpec {
     pub function_id: &'static str,
@@ -132,7 +143,13 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ProblemSkip, ProblemsSkipped>(PROBLEM_SKIP_ID, PROBLEM_SKIP_DESC),
         spec::<ConfigImport, ConfigImported>(CONFIG_IMPORT_ID, CONFIG_IMPORT_DESC),
         spec::<OverrideChoose, OverrideChosen>(OVERRIDE_CHOOSE_ID, OVERRIDE_CHOOSE_DESC),
+        spec::<LogsFollowRequest, FollowStarted>(LOGS_FOLLOW_ID, LOGS_FOLLOW_DESC),
+        spec::<UnfollowRequest, Unfollowed>(LOGS_UNFOLLOW_ID, LOGS_UNFOLLOW_DESC),
+        spec::<StreamFollowRequest, FollowStarted>(STREAM_FOLLOW_ID, STREAM_FOLLOW_DESC),
+        spec::<UnfollowRequest, Unfollowed>(STREAM_UNFOLLOW_ID, STREAM_UNFOLLOW_DESC),
         spec::<ChangeEvent, ChangeEvent>(ON_CHANGE_FN, ON_CHANGE_DESC),
+        spec::<LogEvent, LogEvent>(ON_LOG_FN, ON_LOG_DESC),
+        spec::<StreamEvent, StreamEvent>(ON_STREAM_FN, ON_STREAM_DESC),
     ]
 }
 
@@ -204,6 +221,18 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ON_CHANGE_FN,
         RegisterFunction::new(|event: ChangeEvent| Ok::<_, Error>(event))
             .description(ON_CHANGE_DESC)
+            .private(),
+    );
+    iii.register_function(
+        ON_LOG_FN,
+        RegisterFunction::new(|event: LogEvent| Ok::<_, Error>(event))
+            .description(ON_LOG_DESC)
+            .private(),
+    );
+    iii.register_function(
+        ON_STREAM_FN,
+        RegisterFunction::new(|event: StreamEvent| Ok::<_, Error>(event))
+            .description(ON_STREAM_DESC)
             .private(),
     );
     register(
@@ -415,5 +444,37 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         WATCH_DESC,
         false,
         |c, r: WatchRequest| async move { crate::watch::watch(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        LOGS_FOLLOW_ID,
+        LOGS_FOLLOW_DESC,
+        false,
+        |c, r: LogsFollowRequest| async move { crate::follow::follow_logs(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        LOGS_UNFOLLOW_ID,
+        LOGS_UNFOLLOW_DESC,
+        false,
+        |c, r: UnfollowRequest| async move { crate::follow::unfollow(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        STREAM_FOLLOW_ID,
+        STREAM_FOLLOW_DESC,
+        false,
+        |c, r: StreamFollowRequest| async move { crate::follow::follow_stream(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        STREAM_UNFOLLOW_ID,
+        STREAM_UNFOLLOW_DESC,
+        false,
+        |c, r: UnfollowRequest| async move { crate::follow::unfollow(&c, r).await },
     );
 }
