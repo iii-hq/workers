@@ -173,9 +173,9 @@ describe('SplitPreview', () => {
       <SplitPreview side="right" columns={1} onAdd={vi.fn()} />,
     )
 
-    expect(left).toContain('transform-origin:left center')
+    expect(left).toContain('origin-left')
     expect(left).toContain('translateX(-8px) scale(0.96)')
-    expect(right).toContain('transform-origin:right center')
+    expect(right).toContain('origin-right')
     expect(right).toContain('translateX(8px) scale(0.96)')
   })
 })

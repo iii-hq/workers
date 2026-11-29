@@ -440,12 +440,10 @@ export function SplitPreview({
         // frame. It sits over the neighbouring pane, not beside it.
         'rounded-sm bg-panel-raised font-inter shadow-floating select-none',
         'focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-inset focus-visible:ring-ring/50',
-        side === 'left' ? 'left-1.5' : 'right-1.5',
+        // Grows from (and tucks back toward) its own edge.
+        side === 'left' ? 'left-1.5 origin-left' : 'right-1.5 origin-right',
       )}
       data-side={side}
-      style={{
-        transformOrigin: side === 'right' ? 'right center' : 'left center',
-      }}
       variants={previewVariants(side, reduced)}
       initial={instant ? false : 'hidden'}
       animate="shown"

@@ -717,7 +717,7 @@
   },
   "src/components/workspace/pane-controls.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 5
+      "count": 3
     }
   },
   "src/demo/EmptyState.tsx": {
