@@ -6,8 +6,8 @@ iii_engine_version: ">=0.26.0"
 manifest: Cargo.toml
 license: Apache-2.0
 bin: system
-tags: [system, monitor, metrics, cpu, memory, gpu, disk, network, temperature, native-ui]
-description: The machine the engine runs on — CPU, memory and swap, load, temperatures, GPUs, disk I/O and space, and network, now (system::snapshot) and over 24 hours (system::history), sampled every second only while someone observes system::on-sample, plus the System page of the iii app.
+tags: [system, monitor, metrics, cpu, memory, gpu, disk, network, temperature, battery, processes, containers, native-ui]
+description: The machine the engine runs on — CPU and each core, memory and swap, load, temperatures, fans, power, pressure, the battery, GPUs, disk I/O and space, SSD health, and network, now (system::snapshot) and over 24 hours (system::history), sampled every second only while someone observes system::on-sample; the busiest processes, each worker's usage and each container's while observed; plus the System page of the iii app.
 
 # Linux reads /proc and /sys, macOS sysinfo and IOKit: no Windows build.
 targets:

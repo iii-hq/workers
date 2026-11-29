@@ -1,13 +1,16 @@
 # system
 
-The machine the engine runs on, as an iii worker: CPU, memory and swap, load,
-temperatures, GPUs, disk I/O and space, and network. `system::snapshot`
+The machine the engine runs on, as an iii worker: CPU (each core too),
+memory and swap, load, temperatures, fans, power, pressure, the battery,
+GPUs, disk I/O and space, SSD health, and network. `system::snapshot`
 answers everything now, `system::history` up to 24 hours of each figure, and
 `system::on-sample` sends every sample to whoever observes it. The worker
 samples every second while someone observes and every 10 seconds otherwise,
 reads `/proc` and `/sys` on Linux and IOKit on macOS without starting any
-process, and keeps its history in memory (a restart starts it empty). The iii
-app shows it all on its System page, and on Home in the widgets below.
+process, and keeps its history in memory (a restart starts it empty). While
+someone observes them, and only then, it also lists the busiest processes,
+what each iii worker uses, and each container. The iii app shows it all on
+its System page, and on Home in the widgets below.
 
 ## Install
 
@@ -59,19 +62,42 @@ Leave `series` out to get every series.
 | `cpu` | % | all cores busy |
 | `ram`, `swap` | % | used of total |
 | `load` | | 1-minute load average |
-| `temp` | °C | the CPU's sensor |
+| `cpu:<n>` | % | each logical CPU busy |
+| `temp` | °C | the CPU's sensor; `temp:<id>` for every sensor of the snapshot's `temps` (a GPU's own is `temp:gpu:<gpu id>`, `temp:gpu:card1`; its others `temp:gpu:card1.junction`) |
+| `fan:<id>` | RPM | each fan that reports its speed (none on macOS) |
 | `gpu`, `vram` | % | the GPU with the most memory; `gpu:<id>`, `vram:<id>` for each |
+| `power.gpu` | W | every GPU's power draw together; `power.gpu:<id>` for each that reports it |
+| `power.cpu` | W | the CPU package (RAPL; readable only by root on most distributions) |
+| `psi.cpu`, `psi.mem`, `psi.io` | % | time some task stalled on CPU, memory or I/O (Linux PSI); on macOS `psi.mem` only, the kernel's memory pressure level (normal 0, warning 50, critical 100) |
+| `battery` | % | charge |
 | `disk.read`, `disk.write` | B/s | all physical disks; `disk.read:<id>` for each |
 | `space` | % | `/`; `space:<mount>` for each volume |
 | `net.rx`, `net.tx` | B/s | all physical interfaces; `net.rx:<id>` for each |
 
+A series the machine lacks (no battery, no fan, no GPU) is absent. The
+temperatures other than the CPU's, the fans and the battery are read every
+4.5 seconds and repeat between reads: each sits behind a slow bus.
+
 `system::snapshot` (`{}`) answers the host (name, OS, kernel, uptime, and
 `virtual: "container" | "vm"` when it can tell), the CPU (model, threads,
-usage, clock, load), memory and swap in bytes, every temperature sensor,
-each GPU, disk, volume and interface, and the names of the virtual
-interfaces (Docker's bridges and veths, tunnels) it leaves out.
-`system::volumes` answers the volumes as `{ options: [{ value, label,
-detail }] }`, ready for a picker.
+usage, each core's usage, clock, load), memory and swap in bytes, every
+temperature sensor with its limit (`max`, when the hardware gives one), the
+fans, the power figures, the pressure, the battery (`pct`, `state`,
+`time_s`, `health_pct`, `cycles`), each NVMe drive's health (`wear_pct`,
+`written_bytes`, `errors`, `power_on_h`, read at most once an hour; or
+`error: "permission"` on Linux, where the health log needs root), each GPU,
+disk, volume and interface, and the names of the virtual interfaces
+(Docker's bridges and veths, tunnels) it leaves out.
+
+`system::volumes`, `system::gpus`, `system::interfaces`, `system::disks` and
+`system::sensors` (`{}`) answer `{ options: [{ value, label, detail? }] }`,
+ready for a picker: the value is the id the series use (`/`, `card1`,
+`enp8s0`, `nvme0n1`, `nvme0`), the detail the volume's use, the GPU's memory
+(`16 GB`), `Wi-Fi` or `Ethernet · 1 Gb/s`, the disk's model and size, or the
+sensor's limit. The GPUs, interfaces and disks start with the choice that
+stands for them all, value `""` (the series without a colon: `gpu`,
+`net.rx`, `disk.read`): `Automatic` (the GPU with the most memory), `All
+interfaces`, `All disks`.
 
 ## Configuration
 
@@ -92,15 +118,19 @@ every minute and on each snapshot.
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
 | `system::on-sample` | none | Every sample: each second while it has an observer; a new observer first gets the latest sample, sent to it alone | `{ "at": 1764400000500, "values": { "cpu": 12.4, "ram": 48.2, "temp": 61.5, "disk.read": 0, … } }` |
+| `system::on-processes` | none | Every 3 seconds while it has an observer, never otherwise; a new observer gets its first event alone, as soon as two scans a second apart measured something | `{ "at": …, "processes": [{ "pid": 4182, "name": "java", "cpu": 180.4, "mem": 2283458560 }] }`: the 10 busiest and the 10 largest, by CPU (% of one core) |
+| `system::on-workers` | none | As `on-processes` | `{ "at": …, "workers": [{ "name": "system", "kind": "worker", "pids": [5120], "cpu": 0.3, "mem": 9437184 }, { "name": "engine", "kind": "engine", … }] }`: each iii worker connected to the engine and running here, with every process it started, and the engine |
+| `system::on-containers` | none | As `on-processes` | `{ "at": …, "containers": [{ "id": "6829e3056f35", "name": "postgres", "cpu": 0.2, "mem": 31219712 }] }`; `"unsupported": true` without cgroup v2 or a container runtime, and on macOS |
 
 ```rust
 let follow = iii.observe(Source::function("system::on-sample"), "my-worker::on-machine");
 follow.ready().await?;
 ```
 
-Observing is what makes the worker sample every second, so dispose of the
-observer when nothing shows the figures anymore. Rates are computed over the
-time that actually passed between two samples.
+Observing is what makes the worker sample every second, and what makes it
+scan processes, workers or containers at all, so dispose of the observer
+when nothing shows the figures anymore. Rates are computed over the time
+that actually passed between two samples.
 
 ## Home widgets
 
@@ -127,3 +157,22 @@ screen, and opens the System page.
 | Battery | S M | The charge, charging or how long it lasts, health and cycles |
 | SSD health | M L | Each NVMe drive's wear, data written, errors and hours on (needs root or `CAP_SYS_ADMIN` on Linux) |
 | Containers | M L XL | The Docker or Podman containers running, with their CPU and memory |
+
+## What it can read
+
+- Process names and usage on macOS are the worker's own user's (the kernel
+  answers no more without root); on Linux, every process.
+- Container names come from Docker's socket when the worker's user can
+  reach it (the `docker` group); otherwise a container is its short id.
+- On Linux the NVMe health log and the CPU package's power need root
+  (`CAP_SYS_ADMIN`, and `energy_uj` is root's since CVE-2020-8694): without
+  it the snapshot says `error: "permission"` and there is no `power.cpu`.
+  macOS reads the NVMe health log without privileges.
+- At start the worker leaves out of Home's widget gallery the widgets this
+  machine cannot fill: `battery` without a battery, `fans` without a fan,
+  `power` without a power figure, `gpu` without a GPU, `containers` without
+  cgroup v2 and a container runtime, `pressure` without a stall figure,
+  `ssd` without an NVMe drive.
+- `system::on-workers` asks the engine for its workers
+  (`engine::workers::list`, `engine::workers::info`): behind an RBAC proxy
+  those must be allowed for the worker.
