@@ -158,8 +158,9 @@ pub struct ContainersEvent {
     pub at: i64,
     /// By CPU, the busiest first.
     pub containers: Vec<ContainerRow>,
-    /// No cgroup v2 here (macOS, whose containers run in a VM, or an old
-    /// Linux): `containers` is always empty.
+    /// No cgroup v2 or no container runtime here (macOS, whose containers
+    /// run in a VM, an old Linux, a machine without Docker, Podman, LXC or
+    /// machined): `containers` is always empty.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsupported: bool,
 }

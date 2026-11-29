@@ -519,6 +519,10 @@ impl Fans {
             .unwrap_or(f32::NAN)
     }
 
+    pub fn ids(&self) -> Vec<&str> {
+        self.list.iter().map(|f| f.id.as_str()).collect()
+    }
+
     pub fn read_all(&self, buf: &mut Buf) -> Vec<FanInfo> {
         self.list
             .iter()

@@ -205,6 +205,9 @@ pub struct Probe {
     fans: hwmon::Fans,
     rapl: Option<power::Rapl>,
     battery: Option<battery::Battery>,
+    /// The order of a slow round: the GPUs' temperatures, the GPUs' fans,
+    /// then the other temperatures (not the CPU's) and fans.
+    slow_order: Vec<Slow>,
     /// The slow sensors' last values, and when they were read.
     held_temps: Vec<f32>,
     held_fans: Vec<f32>,
@@ -223,6 +226,34 @@ pub struct Probe {
     disks: Vec<String>,
     nets: Vec<String>,
     volumes: Vec<volumes::Volume>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Slow {
+    Temp(usize),
+    Fan(usize),
+}
+
+/// A slow round's order. A GPU's sensors come first, right after the
+/// sample read the GPU's busy figure: amdgpu answers them from the copy of
+/// the firmware's metrics that read fetched, which it keeps for about a
+/// millisecond; read after the other chips, the first of them fetches it
+/// again (0.6 ms for this workstation's card).
+fn slow_order(temps: &[&str], first_temp: usize, fans: &[&str]) -> Vec<Slow> {
+    let gpu = |id: &&str| id.starts_with("gpu:");
+    let temps = (first_temp..temps.len()).map(|i| (i, gpu(&temps[i])));
+    let fans = (0..fans.len()).map(|i| (i, gpu(&fans[i])));
+    let mut order: Vec<Slow> = Vec::new();
+    for want in [true, false] {
+        order.extend(
+            temps
+                .clone()
+                .filter(|t| t.1 == want)
+                .map(|t| Slow::Temp(t.0)),
+        );
+        order.extend(fans.clone().filter(|f| f.1 == want).map(|f| Slow::Fan(f.0)));
+    }
+    order
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -253,6 +284,7 @@ impl Probe {
             fans: hwmon::Fans::default(),
             rapl: None,
             battery: None,
+            slow_order: Vec::new(),
             held_temps: Vec::new(),
             held_fans: Vec::new(),
             held_battery: f32::NAN,
@@ -291,6 +323,11 @@ impl Probe {
         self.rapl = power::Rapl::open(&self.root, &mut self.buf);
         self.battery = battery::Battery::find(&self.root);
         self.held_fans = vec![f32::NAN; self.fans.len()];
+        self.slow_order = slow_order(
+            &self.sensors.ids(),
+            usize::from(self.sensors.has_cpu()),
+            &self.fans.ids(),
+        );
         self.held_battery = f32::NAN;
         self.slow_at = None;
         let mut pressure = [false; 3];
@@ -437,11 +474,13 @@ impl Probe {
     /// in between).
     fn read_sensors(&mut self, out: &mut Reading) {
         let slow = self.slow_at.is_none_or(|t| t.elapsed() >= SLOW_EVERY);
-        let first_slow = usize::from(self.sensors.has_cpu());
         if slow {
             self.slow_at = Some(Instant::now());
-            for i in first_slow..self.sensors.len() {
-                self.held_temps[i] = self.sensors.read(i, &mut self.buf);
+            for slow in &self.slow_order {
+                match *slow {
+                    Slow::Temp(i) => self.held_temps[i] = self.sensors.read(i, &mut self.buf),
+                    Slow::Fan(i) => self.held_fans[i] = self.fans.read(i, &mut self.buf),
+                }
             }
             for (k, &i) in self.nv_temps.iter().enumerate() {
                 self.held_temps[self.sensors.len() + k] = self
@@ -449,9 +488,6 @@ impl Probe {
                     .as_ref()
                     .and_then(|n| n.temperature(i))
                     .unwrap_or(f32::NAN);
-            }
-            for i in 0..self.held_fans.len() {
-                self.held_fans[i] = self.fans.read(i, &mut self.buf);
             }
             self.held_battery = self
                 .battery
@@ -601,6 +637,38 @@ impl Default for Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_round_reads_the_gpus_sensors_first() {
+        let temps = [
+            "cpu",
+            "nvme0",
+            "board1-vrm",
+            "gpu:card1",
+            "gpu:card1.mem",
+            "gpu:card2",
+        ];
+        let fans = ["board2-cpu-fan", "gpu:card1"];
+        let order: Vec<String> = slow_order(&temps, 1, &fans)
+            .into_iter()
+            .map(|s| match s {
+                Slow::Temp(i) => temps[i].to_string(),
+                Slow::Fan(i) => format!("fan {}", fans[i]),
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "gpu:card1",
+                "gpu:card1.mem",
+                "gpu:card2",
+                "fan gpu:card1",
+                "nvme0",
+                "board1-vrm",
+                "fan board2-cpu-fan",
+            ]
+        );
+    }
 
     #[test]
     fn numbers_parse_from_bytes() {
