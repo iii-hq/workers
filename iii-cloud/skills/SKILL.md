@@ -1,10 +1,13 @@
 ---
 name: iii-cloud
 description: >-
-  Take a project to iii cloud from the harness: sign in, import the
-  repository, check iii cloud's plan, run the app on this machine the way the
-  cloud runs it, ask for secrets without seeing them, hand the deploy to the
-  person, and follow it to Ready.
+  Everything about iii cloud: take a project there (sign in, import, check
+  iii cloud's plan, run the app the way the cloud runs it, ask for secrets
+  without seeing them, hand the deploy to the person, follow it to Ready), and
+  answer about an app already there: is it healthy, its logs and errors, what
+  is live, why a deploy failed, expired or can't deploy, other projects on this
+  machine, where the person rolls back, cancels or adds an environment, and
+  what only iii cloud's console does (restart, domains, the database).
 ---
 
 # iii-cloud
@@ -25,6 +28,7 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - A plan problem, a failed deployment or a "will this work in the cloud?" question.
 - You replaced a literal credential with `${NAME}` in the compose file and need its value: ask with `iii-cloud::secret`, never in the chat. Any other value is asked for by the page.
 - The person asks you to watch a deployment, or how to deploy.
+- A question about an app already in iii cloud: health, logs, what is live, why a deploy failed or expired, another project on this machine (Reading what runs), or a change only the person or the console makes (Where the person does it, Not possible from here).
 
 ## Boundaries
 
@@ -70,7 +74,71 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - `iii-cloud::handoff::brief` — `{handoff_id}`: what you need for a hand-off (below).
 - `iii-cloud::handoff::progress` — `{handoff_id, working_on, note?}`: tell the page which problems you are working on.
 - `iii-cloud::handoff::worktree` — `{handoff_id}`: your own worktree `{path, branch, base, created, merged_from, conflict}`. `conflict` says what to merge first.
-- The page's, denied to you or never yours: `iii-cloud::handoff`, `handoff::stop`, `deploy`, `api::write`, `secret::provide`, `values::save`, `values::skip`, `problem::skip`, `config::import`, `override::choose`, `on-change` (you only observe it), `on-config-change`, `ui-content`.
+- The page's, denied to you or never yours: `iii-cloud::handoff`, `handoff::stop`, `deploy`, `api::write`, `secret::provide`, `values::save`, `values::skip`, `problem::skip`, `config::import`, `override::choose`, `project::create`, `project::create_environment`, `on-change` (you only observe it), `on-config-change`, `ui-content`.
+
+## Reading what runs
+
+Questions about an app that is already in iii cloud ("is production healthy?",
+"show me yesterday's errors", "why did #19 expire?") are answered with
+`iii-cloud::api {method: "GET", path, query?}`. Never put `?` in `path`: the
+filters go in `query`. The ids come from `iii-cloud::status`: `project.team.id`,
+`project.environments` (id, name, branch) and, for the other projects on this
+machine, `recent_projects` (`team_id`, `cloud_project_id`, `environment_id`).
+Read another project by its own path; never `project::use` it to look: that
+switches the page the person is on.
+
+`E` is `/teams/{team}/environments/{env}`; `P` is `/teams/{team}/projects/{project}`.
+
+| Question | GET | What to read |
+|---|---|---|
+| What serves it, which deploys | `E/deployments` | `current: true` serves; `status`, `status_detail` ("Replaced by #19"), `commit`, `triggered_by`; numbers are project-wide |
+| One deployment | `E/deployments/{id}` | `stages` (name, status, times), `error` |
+| Are the workers up | `E/health` | `status`, `workers[]` (`ready`, `restarts`, `crashloop`), `events[]` (restarts, engine restarts) |
+| Machines | `E/machines` | `groups[]` (workers, `size`, `replicas`), `limits` |
+| Logs | `E/logs` | `query`: `level` (this and above: `debug`, `info`, `warn`, `error`), `source` (`build`, `provisioning`, `release`, `engine`, `worker`), `worker`, `deployment_id`, `since`/`until` (ISO), `q` (text), `cursor`; 1,000 lines a page |
+| How noisy, over time | `E/logs/histogram` | `buckets[]` of `error`/`warn`/`info` per `step_seconds` (7 days) |
+| Why the branch can't deploy | `E/plan` | `can_deploy`; `plan.issues[]` with `severity: block`, `location` (file, line), `context.message`; `plan.source` (branch, commit, compose file) |
+| What the branch has | `E/commits` | the branch's latest commits |
+| Database, state, storage | `E/resources` | `kind`, `alias`, `status`, `tier`, `used_by` (the workers) |
+| Its address | `E` and `E/domains` | the environment; `domains[]` (`hostname`, `status`) |
+| Variables | `E/variables` | names, `type` (`variable`, `secret`, `builtin`), `status`; a secret's value is never there |
+| Who did what | `P/activity` | `entries[]` (`type`, `summary`, `actor`, `environment_id`, `at`), newest first |
+| The project's environments | `P/environments` | id, name, `production`, `branch`, `manifest` |
+| Deleted projects | `/teams/{team}/deletions` | what can be restored, until when |
+
+A failed deployment: `iii-cloud::watch` brings the evidence, and `E/logs` with
+its `deployment_id` the lines. iii cloud's own diagnosis
+(`…/deployments/{id}/diagnoses`) answers 403 to the worker: don't call it.
+Say what the data says, with times and numbers; never guess a cause the logs
+don't show.
+
+## Where the person does it
+
+Every change is the person's. Name the place:
+
+| They want to | Where |
+|---|---|
+| Deploy | The environment's Next card: "Deploy <commit> to <env>"; production: "Merge and deploy…" on the Deploy screen |
+| Approve a held deployment | "Review it" on the Next card, then "Confirm deploy" |
+| Cancel a deployment | "Cancel deployment #N" on the deployment's screen ("Watch" in the list) |
+| Roll back | "Roll back" in the environment's Deployments list, on the deploy that was live before (only there) |
+| Set a variable or a secret | "Secrets and variables", under the environment's deployments |
+| Open another project or environment | Home (the first crumb of the path) or the project selector at the top of the sidebar |
+| Add a project | "Add a project" on Home |
+| Add an environment | "New environment" in the sidebar (Owners and Admins, signed in with the browser), with its compose file and branch |
+
+## Not possible from here
+
+These are in iii cloud's console, not on the page and not through you. Say so
+and give the link: `connection.cloud_url`, then `/<team slug>/<project slug>/<env name>`.
+
+- Restart, stop or resize machines, and scaling (iii cloud takes these from a browser session only).
+- Add or check a domain.
+- Delete an environment or a project; restore a deleted one.
+- Team members and roles, billing.
+- Connect to the managed Postgres from this machine: it is reachable only
+  inside iii cloud (`shared-rw.postgres.svc`), and its 1-hour login comes only
+  from the console. Never ask for its URL or password.
 
 ## Databases
 
