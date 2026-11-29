@@ -275,6 +275,14 @@ describe('Details', () => {
 describe('Ready', () => {
   const dev = B('deploy-passed')
 
+  it("the footer gives the last deploys' real range, to the second, from iii cloud's list", async () => {
+    const b = boards['deploy-review']
+    await stage(b.status, cloudAnswers(b.cloud ?? {}))
+    expect(region('What this deploy does')?.nextElementSibling?.textContent).toContain(
+      'dev serves #5 until the new deployment is live. It takes about 3 min; the last deploys took 2 min 50 s to 3 min 20 s.',
+    )
+  })
+
   it('Ready to deploy to dev; the rows say what this deploy does; the button deploys', async () => {
     const h = await stage(dev, { 'iii-cloud::deploy': { id: 'dep-9', number: 9 } })
     expect(title()).toBe('Ready to deploy to dev')
