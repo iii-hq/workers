@@ -54,7 +54,7 @@ describe('Home (desktop)', () => {
     const bar = el.querySelector('[role=toolbar]')?.textContent
     expect(bar).toContain('5 projects · 5 environments on this machine')
     // Who is signed in is the header's, not the bar's.
-    expect(bar).not.toContain('ana@iii.dev')
+    expect(bar).not.toContain('ana@example.com')
     expect([...el.querySelectorAll('[role=toolbar] button')].map((b) => b.textContent)).toContain('Add a project')
     expect(el.querySelector('[aria-label=Account]')).toBeNull()
     // registry-eu failed (it needs the person), billing deploys, then the order of the machine's projects.
@@ -308,7 +308,7 @@ describe('Home (phone)', () => {
     const h = await board('start')
     await settle()
     expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Home')
-    expect(text()).toContain('Signed in as ana@iii.dev · teams iii, acme')
+    expect(text()).toContain('Signed in as ana@example.com · teams iii, acme')
     expect(el.querySelector('[role=toolbar]')?.textContent).toMatch(/as of \d/)
     expect(el.querySelector('[role=columnheader]')).toBeNull()
     expect(homeCell('registry', 'production', 'now')).toBe('Live')

@@ -165,7 +165,7 @@ const nextDiagnosis: Board = {
       deployments: [listed(dep8, 'u-bruno', false), listed(dep7, 'u1', true)],
       next_cursor: null,
     },
-    [`/teams/${TEAM.id}/members`]: { members: [{ user: { id: 'u-bruno', email: 'bruno@iii.dev', name: 'bruno' } }] },
+    [`/teams/${TEAM.id}/members`]: { members: [{ user: { id: 'u-bruno', email: 'bruno@example.com', name: 'bruno' } }] },
     [apiPath('/deployments/dep-8/diagnoses', DEV.id)]: diagnosis,
     [apiPath('/variables', DEV.id)]: {
       variables: variableNames.map((name) => ({

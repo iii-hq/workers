@@ -349,7 +349,7 @@ const nextElsewhere: Board = {
     [`/teams/${TEAM.id}/members`]: {
       members: [
         { user: { id: 'u1', email: 'you@example.com' }, role: 'developer', joined_at: today(1, 0) },
-        { user: { id: BRUNO, email: 'bruno@iii.dev', name: 'bruno' }, role: 'developer', joined_at: today(1, 0) },
+        { user: { id: BRUNO, email: 'bruno@example.com', name: 'bruno' }, role: 'developer', joined_at: today(1, 0) },
       ],
       invitations: [],
       roles: [],
@@ -387,7 +387,7 @@ const envReads = (env: string) => ({
   [apiPath('/variables', env)]: { variables: Array.from({ length: 22 }, (_, i) => ({ name: `VAR_${i}` })) },
 })
 
-const TEAMMATE = { id: 'u-sergio', name: 'Sérgio', type: 'user' }
+const TEAMMATE = { id: 'u-sergio', name: 'Dana', type: 'user' }
 const SYSTEM = { id: null, name: 'iii cloud', type: 'system' }
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString()
 export const blockedPlan = {

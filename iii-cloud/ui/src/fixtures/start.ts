@@ -51,7 +51,7 @@ export const startStatus: Status = {
   check: null,
   connection: {
     ...connected,
-    user: { id: 'u1', email: 'ana@iii.dev', name: null },
+    user: { id: 'u1', email: 'ana@example.com', name: null },
     teams: [
       { ...TEAM, role: 'Developer' },
       { ...ACME, role: 'Owner' },
@@ -383,7 +383,7 @@ const problem = (n: number) => ({
 })
 const homeStatus: Status = {
   ...homeBase,
-  connection: roles('ana@iii.dev', 'Developer'),
+  connection: roles('ana@example.com', 'Developer'),
   project: inUse(RC),
   recent_projects: [R2_RECENT, BILLING_RECENT, DOCS_RECENT],
   secrets: ['DATABASE_URL', 'SESSION_SECRET', 'STRIPE_KEY'].map((n) => ({
@@ -398,7 +398,7 @@ const homeStatus: Status = {
 // test waits on a held deployment (the cloud's own word for needing the person).
 const selectorStatus: Status = {
   ...manageHome,
-  connection: roles('ana@iii.dev', 'Developer'),
+  connection: roles('ana@example.com', 'Developer'),
   project: inUse(R2),
   recent_projects: [BILLING_RECENT, RC_RECENT, DOCS_RECENT],
   refreshed_at: AS_OF.toISOString(),
@@ -408,7 +408,7 @@ const selectorStatus: Status = {
 // Home3: the same page for an Admin, with the dialog open and "staging" typed.
 const newEnvStatus: Status = {
   ...selectorStatus,
-  connection: roles('bruno@iii.dev', 'Admin'),
+  connection: roles('bruno@example.com', 'Admin'),
 }
 
 const selectorCloud: Record<string, unknown> = {

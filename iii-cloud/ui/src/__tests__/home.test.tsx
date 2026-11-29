@@ -45,7 +45,7 @@ describe('Home (board Home4)', () => {
     const bar = el.querySelector('[role=toolbar]')?.textContent
     expect(bar).toContain('4 projects · 7 environments on this machine')
     expect(bar).toContain('as of 14:40')
-    expect(bar).not.toContain('ana@iii.dev')
+    expect(bar).not.toContain('ana@example.com')
     expect(el.querySelector('[role=status][aria-label=Environments]')?.textContent).toBe(
       '1needs you1deploying3live2not deployed yet',
     )
@@ -187,7 +187,7 @@ describe('The project selector (board Home2)', () => {
     expect(row.getAttribute('aria-disabled')).toBe('true')
     expect(row.textContent).toContain('Only Owners and Admins of team iii add one')
     expect(el.querySelector('[role=dialog]')).toBeNull()
-    expect(text()).toContain('ana@iii.dev · Developer')
+    expect(text()).toContain('ana@example.com · Developer')
   })
 
   it('an API key: it needs a browser sign-in', async () => {
@@ -225,7 +225,7 @@ describe('New environment (board Home3)', () => {
     // The compose file and the branch are picked here, the selected environment's file and the default branch first.
     expect(dialog()?.querySelector<HTMLSelectElement>('#iii-cloud-ne-file')?.value).toBe('worker-compose.yaml')
     expect(dialog()?.querySelector<HTMLSelectElement>('#iii-cloud-ne-branch')?.value).toBe('main')
-    expect(text()).toContain('bruno@iii.dev · Admin')
+    expect(text()).toContain('bruno@example.com · Admin')
   })
 
   it('the board as it is: name typed, address, branch, the three cards, the notice, the links', async () => {

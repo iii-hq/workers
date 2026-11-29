@@ -597,7 +597,7 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
     expect(rows).toEqual([
       '#19 expired after 24 hours',
       '#19 needs your action',
-      'Sérgio started #19 of a9f74ad',
+      'Dana started #19 of a9f74ad',
       'You changed settings of production',
     ])
     expect(el.querySelector('.iii-cloud-envside [aria-label="Workers"]')).toBeNull()
