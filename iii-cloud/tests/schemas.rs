@@ -44,6 +44,7 @@ fn catalog_lists_the_public_ids_in_registration_order() {
             "iii-cloud::secret::provide",
             "iii-cloud::deploy",
             "iii-cloud::promote",
+            "iii-cloud::propose",
             "iii-cloud::watch",
             "iii-cloud::handoff",
             "iii-cloud::handoff::stop",

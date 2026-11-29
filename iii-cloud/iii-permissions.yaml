@@ -56,5 +56,7 @@ rules:
   - '!iii-cloud::stream::unfollow'
   - '!iii-cloud::on-log'
   - '!iii-cloud::on-stream'
+  # iii-cloud::propose is open to the agent: it only reads, and prepares the card where the person
+  # confirms a rollback, a cancel or a retry (the write stays api::write, denied above).
   # Everything else is open to the agent.
   - 'iii-cloud::*'

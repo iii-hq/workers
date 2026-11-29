@@ -32,6 +32,7 @@ pub const SECRET_ID: &str = "iii-cloud::secret";
 pub const PROVIDE_ID: &str = "iii-cloud::secret::provide";
 pub const DEPLOY_ID: &str = "iii-cloud::deploy";
 pub const PROMOTE_ID: &str = "iii-cloud::promote";
+pub const PROPOSE_ID: &str = "iii-cloud::propose";
 pub const WATCH_ID: &str = "iii-cloud::watch";
 pub const HANDOFF_ID: &str = "iii-cloud::handoff";
 pub const HANDOFF_STOP_ID: &str = "iii-cloud::handoff::stop";
@@ -64,6 +65,7 @@ pub const SECRET_DESC: &str = "Ask the person, on the page, for the value of one
 pub const PROVIDE_DESC: &str = "The page's own: the person's secret value goes to iii cloud and the worktree's .env. Agents never call it, and the value never comes back.";
 pub const DEPLOY_DESC: &str = "The page's own: merge the pull request and deploy, push the checked commit to an environment's own branch and deploy it, or confirm a waiting deployment, pinned to the plan the person saw. A check of another compose file switches the environment to it first. Only the person deploys; agents never call it.";
 pub const PROMOTE_DESC: &str = "The page's own: open a pull request from one environment's branch into another's (dev into production) with the person's gh, in their project folder, listing the commits; returns the one already open for that head and base instead of a second. Merging it and the deploy stay the person's. Agents never call it.";
+pub const PROPOSE_DESC: &str = "Prepare a rollback, a cancel or a retry of one deployment for the person to confirm. It only reads (GET) and changes nothing in iii cloud: it checks the deployment can take the action, and answers the proposal (action, environment, project, the deployment, what serves now, and for a rollback what comes back and what stays) or an error with a code and a message to repeat to the person (ALREADY_LIVE, NOT_A_ROLLBACK_TARGET, NOT_RUNNING, NOT_RETRYABLE). The chat draws a card from the answer, and the person confirms there, on the page; you never do. Say the confirmation waits on the card, never that it was done.";
 pub const WATCH_DESC: &str = "Follow a deploy to Ready and bring back the evidence when it fails.";
 pub const HANDOFF_DESC: &str = "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker finds the agent's session by it and publishes what the agent is doing as status.agent.";
 pub const HANDOFF_STOP_DESC: &str = "The page's own: stop the agent's running turn for a hand-off, with the harness's own stop. Agents never call it.";
@@ -133,6 +135,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ProvideRequest, SecretRequest>(PROVIDE_ID, PROVIDE_DESC),
         spec::<DeployRequest, Deploy>(DEPLOY_ID, DEPLOY_DESC),
         spec::<PromoteRequest, Promoted>(PROMOTE_ID, PROMOTE_DESC),
+        spec::<ProposeRequest, Proposal>(PROPOSE_ID, PROPOSE_DESC),
         spec::<WatchRequest, Deploy>(WATCH_ID, WATCH_DESC),
         spec::<HandoffRequest, HandoffResponse>(HANDOFF_ID, HANDOFF_DESC),
         spec::<HandoffStopRequest, HandoffStopResponse>(HANDOFF_STOP_ID, HANDOFF_STOP_DESC),
@@ -359,6 +362,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         PROMOTE_DESC,
         false,
         |c, r: PromoteRequest| async move { crate::promote::promote(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        PROPOSE_ID,
+        PROPOSE_DESC,
+        false,
+        |c, r: ProposeRequest| async move { crate::propose::propose(&c, r).await },
     );
     register(
         iii,

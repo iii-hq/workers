@@ -2089,6 +2089,64 @@ pub enum StreamEventType {
     End,
 }
 
+/// What `iii-cloud::propose` prepares for the person to confirm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposeAction {
+    Rollback,
+    Cancel,
+    Retry,
+}
+
+/// `iii-cloud::propose` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProposeRequest {
+    pub action: ProposeAction,
+    /// The environment the deployment belongs to.
+    pub environment_id: String,
+    /// The deployment to roll back to, cancel or retry.
+    pub deployment_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProposalDeployment {
+    pub id: String,
+    pub number: u64,
+    pub sha: String,
+    pub message: Option<String>,
+    /// The cloud's status: queued, in_progress, needs_action, ready, failed, replaced or canceled.
+    pub status: String,
+    /// When the deployment ended, if it did.
+    pub finished_at: Option<String>,
+}
+
+/// What a rollback brings back and what stays, as iii cloud's preview says.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ProposalPreview {
+    #[serde(default)]
+    pub returns: Vec<String>,
+    #[serde(default)]
+    pub stays: Vec<String>,
+    #[serde(default)]
+    pub side_effects: Vec<String>,
+    #[serde(default)]
+    pub queue: Option<String>,
+}
+
+/// A proposal the person confirms on the card in the chat. Nothing was changed in iii cloud.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Proposal {
+    pub action: ProposeAction,
+    pub environment_id: String,
+    pub environment: String,
+    pub project: String,
+    pub deployment: ProposalDeployment,
+    /// What the environment serves now; null when nothing is live.
+    pub serving: Option<ProposalDeployment>,
+    /// A rollback's preview; null for cancel and retry.
+    pub preview: Option<ProposalPreview>,
+}
+
 /// `iii-cloud::promote` input: the page's own.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PromoteRequest {
