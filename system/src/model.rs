@@ -48,8 +48,9 @@ impl From<WindowName> for Window {
     }
 }
 
+/// Unknown fields are ignored: the engine adds its own
+/// (`_caller_worker_id`) to every call's payload.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct HistoryRequest {
     /// Series keys (`cpu`, `ram`, `gpu:card1`, `net.rx`, `space:/`...).
     /// Empty or missing: every series. Unknown keys are left out of the

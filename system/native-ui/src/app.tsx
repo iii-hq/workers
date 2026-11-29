@@ -167,9 +167,7 @@ function Root() {
       hue: 'purple',
       value: pct(ram),
       unit: '%',
-      detail: s
-        ? `${bytesText(((ram ?? 0) / 100) * s.memory.total)} of ${bytesText(s.memory.total)}`
-        : '',
+      detail: s ? `${bytesText(((ram ?? 0) / 100) * s.memory.total)} of ${bytesText(s.memory.total)}` : '',
       series: series('ram'),
     })
     const cpuTemp = s?.temps.find((t) => t.id === 'cpu')
@@ -260,12 +258,7 @@ function Root() {
           <Button testTag="retry" kind="outline" visible={error() !== ''} onPress={() => void loadHistory()}>
             Retry
           </Button>
-          <Segmented
-            testTag="window"
-            options={WINDOWS.map((w) => w.label)}
-            selected={windowIdx()}
-            onSelect={pick}
-          />
+          <Segmented testTag="window" options={WINDOWS.map((w) => w.label)} selected={windowIdx()} onSelect={pick} />
           <Section title={hasGpu() ? 'CPU AND GPU' : 'CPU'}>
             <Chart
               testTag="cpu-chart"

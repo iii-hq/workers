@@ -1,0 +1,252 @@
+//! The sampler against a live engine: the cadence without an observer,
+//! with one (the first sample at once, to that observer), and after it
+//! leaves; then the functions a page calls.
+//!
+//! The intervals are shortened through the config (400 ms observed, 2 s
+//! idle) so the test takes seconds; the loop is the one the worker runs.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use iii_sdk::{CallRequest, Error, IIIClient, RegisterFunction, Source};
+use iii_system::boot;
+use iii_system::config::Config;
+use serde_json::{Value, json};
+use serial_test::serial;
+
+use common::engine;
+
+const OBSERVED_MS: u64 = 400;
+const IDLE_MS: u64 = 2_000;
+
+fn config() -> Config {
+    Config::from_yaml(&format!(
+        "observed_interval_ms: {OBSERVED_MS}\nidle_interval_ms: {IDLE_MS}\n"
+    ))
+    .unwrap()
+}
+
+/// Every sample a target received, with when it arrived.
+type Received = Arc<Mutex<Vec<(Instant, Value)>>>;
+
+fn recorder(iii: &IIIClient, id: &str) -> Received {
+    let received: Received = Arc::default();
+    let sink = received.clone();
+    iii.register_function(
+        id,
+        RegisterFunction::new_async(move |payload: Value| {
+            let sink = sink.clone();
+            async move {
+                sink.lock().unwrap().push((Instant::now(), payload));
+                Ok::<_, Error>(json!({ "ok": true }))
+            }
+        }),
+    );
+    received
+}
+
+/// The sample an observed payload carries (the call's input).
+fn sample(payload: &Value) -> &Value {
+    if payload.get("values").is_some() {
+        payload
+    } else {
+        &payload["input"]
+    }
+}
+
+async fn call(iii: &IIIClient, function: &str, payload: Value) -> Value {
+    iii.call(CallRequest {
+        function_id: function.to_string(),
+        payload,
+        action: None,
+        timeout_ms: Some(5_000),
+    })
+    .await
+    .unwrap_or_else(|e| panic!("{function}: {e}"))
+}
+
+#[tokio::test]
+#[serial]
+async fn an_observer_turns_the_idle_cadence_into_the_observed_one_and_back() {
+    let Some(owner) = engine::connect_fresh_named("system-e2e-cadence-owner").await else {
+        return;
+    };
+    let Some(client) = engine::connect_fresh_named("system-e2e-cadence-client").await else {
+        return;
+    };
+    let worker = boot::start(owner.clone(), config());
+    let sampler = worker.sampler.clone();
+
+    // No observer: a sample every 2 s, none published.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = sampler.samples();
+    tokio::time::sleep(Duration::from_millis(4 * IDLE_MS)).await;
+    let idle = sampler.samples() - before;
+    assert!((3..=5).contains(&idle), "{idle} samples in 8 s idle");
+    assert_eq!(sampler.published(), 0);
+
+    // One observer: the current sample at once, then every 400 ms.
+    let received = recorder(&client, "system-e2e::sink");
+    let handle = client.observe(Source::function("system::on-sample"), "system-e2e::sink");
+    tokio::time::timeout(Duration::from_secs(10), handle.ready())
+        .await
+        .expect("the observer did not settle in 10 s")
+        .expect("the observer was refused");
+    let ready = Instant::now();
+    tokio::time::sleep(Duration::from_millis(10 * OBSERVED_MS + 200)).await;
+    {
+        let got = received.lock().unwrap();
+        assert!(!got.is_empty(), "no sample reached the observer");
+        let first = got[0].0.duration_since(ready);
+        assert!(
+            first < Duration::from_millis(OBSERVED_MS / 2 + 150),
+            "the first sample took {first:?}"
+        );
+        // About ten more in four seconds, each about 400 ms after the last.
+        assert!(
+            (9..=13).contains(&got.len()),
+            "{} samples in 4.2 s",
+            got.len()
+        );
+        for pair in got[1..].windows(2) {
+            let gap = pair[1].0.duration_since(pair[0].0).as_millis() as u64;
+            assert!(
+                (OBSERVED_MS - 150..=OBSERVED_MS + 150).contains(&gap),
+                "{gap} ms between samples"
+            );
+        }
+        let s = sample(&got[0].1);
+        assert!(s["at"].as_i64().is_some_and(|at| at > 0), "{s}");
+        assert!(s["values"]["ram"].as_f64().is_some(), "{s}");
+        // The samples' times are increasing and distinct.
+        let ats: Vec<i64> = got
+            .iter()
+            .map(|(_, p)| sample(p)["at"].as_i64().unwrap())
+            .collect();
+        assert!(ats.windows(2).all(|w| w[1] > w[0]), "{ats:?}");
+    }
+    assert!(sampler.observed());
+
+    // The observer leaves: back to the idle cadence, nothing published.
+    handle.dispose().await.expect("dispose");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!sampler.observed());
+    let delivered = received.lock().unwrap().len();
+    let before = sampler.samples();
+    tokio::time::sleep(Duration::from_millis(4 * IDLE_MS)).await;
+    let idle = sampler.samples() - before;
+    assert!(
+        (3..=5).contains(&idle),
+        "{idle} samples in 8 s after the observer left"
+    );
+    assert_eq!(received.lock().unwrap().len(), delivered);
+
+    worker.shutdown().await;
+    client.shutdown_async().await;
+    owner.shutdown_async().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_second_observer_gets_its_own_first_sample_and_the_first_no_extra() {
+    let Some(owner) = engine::connect_fresh_named("system-e2e-second-owner").await else {
+        return;
+    };
+    let Some(client) = engine::connect_fresh_named("system-e2e-second-client").await else {
+        return;
+    };
+    // A long observed interval, so a first sample stands out.
+    let config =
+        Config::from_yaml("observed_interval_ms: 3000\nidle_interval_ms: 10000\n").unwrap();
+    let worker = boot::start(owner.clone(), config);
+
+    let a = recorder(&client, "system-e2e::a");
+    let b = recorder(&client, "system-e2e::b");
+    let first = client.observe(Source::function("system::on-sample"), "system-e2e::a");
+    first.ready().await.expect("a");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let a_before = a.lock().unwrap().len();
+    assert!(a_before >= 1, "a got no first sample");
+
+    let second = client.observe(Source::function("system::on-sample"), "system-e2e::b");
+    second.ready().await.expect("b");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!b.lock().unwrap().is_empty(), "b got no first sample");
+    // b's first sample went to b alone (unless a regular tick fell in).
+    let a_after = a.lock().unwrap().len();
+    assert!(a_after - a_before <= 1, "a got {} more", a_after - a_before);
+
+    first.dispose().await.ok();
+    second.dispose().await.ok();
+    worker.shutdown().await;
+    client.shutdown_async().await;
+    owner.shutdown_async().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn snapshot_history_and_volumes_answer_as_the_page_reads_them() {
+    let Some(owner) = engine::connect_fresh_named("system-e2e-fns-owner").await else {
+        return;
+    };
+    let Some(client) = engine::connect_fresh_named("system-e2e-fns-client").await else {
+        return;
+    };
+    let worker = boot::start(owner.clone(), config());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let s = call(&client, "system::snapshot", json!({})).await;
+    assert!(s["at"].as_i64().is_some_and(|at| at > 0), "{s}");
+    assert!(s["cpu"]["threads"].as_u64().is_some_and(|n| n > 0), "{s}");
+    assert!(s["memory"]["total"].as_u64().is_some_and(|n| n > 0), "{s}");
+    assert_eq!(s["volumes"][0]["mount"], "/", "{s}");
+    for key in ["host", "temps", "gpus", "disks", "net", "net_virtual"] {
+        assert!(!s[key].is_null(), "{key} in {s}");
+    }
+
+    let h = call(
+        &client,
+        "system::history",
+        json!({ "series": ["cpu", "ram", "nope"], "window": "15m" }),
+    )
+    .await;
+    assert_eq!(h["window"], "15m");
+    assert_eq!(h["step_s"], 10);
+    assert_eq!(h["series"]["ram"].as_array().map(Vec::len), Some(90));
+    assert!(h["series"].get("nope").is_none(), "{h}");
+    // The newest point holds the samples taken so far.
+    assert!(h["series"]["ram"][89].as_f64().is_some(), "{h}");
+
+    let all = call(&client, "system::history", json!({ "window": "24h" })).await;
+    assert_eq!(all["step_s"], 900);
+    assert!(
+        all["series"]
+            .as_object()
+            .is_some_and(|m| m.contains_key("space"))
+    );
+
+    let bad = client
+        .call(CallRequest {
+            function_id: "system::history".into(),
+            payload: json!({ "window": "2h" }),
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await;
+    assert!(bad.is_err(), "a window that does not exist: {bad:?}");
+
+    let v = call(&client, "system::volumes", json!({})).await;
+    let first = &v["options"][0];
+    assert_eq!(first["value"], "/");
+    assert!(first["label"].as_str().is_some(), "{v}");
+    assert!(
+        first["detail"].as_str().is_some_and(|d| d.contains(" of ")),
+        "{v}"
+    );
+
+    worker.shutdown().await;
+    client.shutdown_async().await;
+    owner.shutdown_async().await;
+}

@@ -155,11 +155,11 @@ pub struct TempInfo {
     pub c: f32,
 }
 
-/// The change of a cumulative counter between two readings. A counter
+/// The change of a cumulative counter that may be 32 bits wide (interface
+/// bytes on older drivers and 32-bit kernels, a disk's `io_ticks`). One
 /// below its previous value either wrapped at 32 bits (when the previous
-/// value fit in 32 bits: older drivers and 32-bit kernels keep them so) or
-/// was reset (an interface re-created, a driver reloaded): then there is no
-/// delta this time.
+/// value fit in 32 bits) or was reset (an interface re-created, a driver
+/// reloaded): then there is no delta this time.
 pub fn delta(prev: Option<u64>, cur: Option<u64>) -> Option<u64> {
     let (prev, cur) = (prev?, cur?);
     if cur >= prev {
@@ -171,12 +171,27 @@ pub fn delta(prev: Option<u64>, cur: Option<u64>) -> Option<u64> {
     }
 }
 
-/// A counter's rate per second over `secs`.
-pub fn rate(prev: Option<u64>, cur: Option<u64>, secs: f64) -> f64 {
-    match delta(prev, cur) {
+/// The change of a 64-bit counter (a disk's bytes): one that goes down was
+/// reset (a disk replaced under the same name), never wrapped.
+pub fn delta64(prev: Option<u64>, cur: Option<u64>) -> Option<u64> {
+    cur?.checked_sub(prev?)
+}
+
+fn per_second(delta: Option<u64>, secs: f64) -> f64 {
+    match delta {
         Some(d) if secs > 0.0 => d as f64 / secs,
         _ => f64::NAN,
     }
+}
+
+/// The rate per second over `secs` of a counter that may wrap ([`delta`]).
+pub fn rate(prev: Option<u64>, cur: Option<u64>, secs: f64) -> f64 {
+    per_second(delta(prev, cur), secs)
+}
+
+/// The rate per second over `secs` of a 64-bit counter ([`delta64`]).
+pub fn rate64(prev: Option<u64>, cur: Option<u64>, secs: f64) -> f64 {
+    per_second(delta64(prev, cur), secs)
 }
 
 #[cfg(test)]
@@ -197,6 +212,9 @@ mod tests {
         assert!(rate(None, Some(5), 1.0).is_nan());
         assert!(rate(Some(5), None, 1.0).is_nan());
         assert!(rate(Some(5), Some(6), 0.0).is_nan());
+        // 64-bit counters never wrap: going down below 2^32 is a reset too.
+        assert_eq!(delta64(Some(204_800_000), Some(4_096)), None);
+        assert_eq!(rate64(Some(1_000), Some(3_000), 2.0), 1_000.0);
     }
 
     #[test]

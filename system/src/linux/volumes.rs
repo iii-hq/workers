@@ -1,6 +1,7 @@
 //! Space: `statvfs` on the real filesystems of `/proc/self/mountinfo`
 //! (`ext4`, `xfs`, `btrfs`, `zfs`, `f2fs`, `bcachefs`, `vfat`, `exfat`,
-//! `ntfs3`), one per device; no `tmpfs`, `overlay`, `squashfs` or snaps.
+//! `ntfs3`), one per device; no `tmpfs`, `overlay`, `squashfs` or snaps,
+//! and not the files a container runtime binds in (`/etc/hosts`…).
 
 use crate::config::Exclude;
 use crate::reading::VolumeInfo;
@@ -8,6 +9,15 @@ use crate::unix::Statvfs;
 
 const REAL: [&str; 10] = [
     "ext4", "ext3", "xfs", "btrfs", "zfs", "f2fs", "bcachefs", "vfat", "exfat", "ntfs3",
+];
+
+/// Files Docker and Podman bind from the host's disk into a container:
+/// they would stand for that disk under a file's name.
+const INJECTED: [&str; 4] = [
+    "/etc/hosts",
+    "/etc/hostname",
+    "/etc/resolv.conf",
+    "/run/.containerenv",
 ];
 
 #[derive(Debug)]
@@ -81,7 +91,8 @@ pub fn parse_mountinfo(data: &[u8]) -> Vec<(String, String, String)> {
 pub fn discover(mountinfo: &[u8], exclude: &Exclude) -> Vec<Volume> {
     let mut chosen: Vec<(String, String, String)> = Vec::new();
     for (mount, fs, source) in parse_mountinfo(mountinfo) {
-        if !REAL.contains(&fs.as_str()) || !exclude.admits(&mount) {
+        let real = REAL.contains(&fs.as_str()) && !INJECTED.contains(&mount.as_str());
+        if !real || !exclude.admits(&mount) {
             continue;
         }
         match chosen.iter_mut().find(|c| c.2 == source) {

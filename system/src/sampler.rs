@@ -32,7 +32,7 @@ use crate::model::{
     Temp, Volume, VolumeOption, VolumeOptions, human_bytes,
 };
 use crate::platform::Probe;
-use crate::reading::{Devices, Reading, delta, rate};
+use crate::reading::{Devices, Reading, delta, rate, rate64};
 use crate::ring::{History, Window};
 use crate::series::{Layout, Rates, decimals, rounded};
 
@@ -190,7 +190,7 @@ impl State {
         };
         for (i, slot) in self.rates.disks.iter_mut().enumerate() {
             let (p, c) = (self.prev.disks[i], self.cur.disks[i]);
-            *slot = (rate(p.read, c.read, secs), rate(p.write, c.write, secs));
+            *slot = (rate64(p.read, c.read, secs), rate64(p.write, c.write, secs));
             self.rates.disk_busy[i] = match delta(p.busy_ms, c.busy_ms) {
                 Some(ms) if secs > 0.0 => (ms as f64 / (secs * 1000.0) * 100.0).min(100.0),
                 _ => f64::NAN,
