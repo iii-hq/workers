@@ -43,6 +43,8 @@ export interface ReadyInfo {
   catalog: number
   features: string[]
   pages: { name: string; modal: boolean; fullScreen: boolean }[]
+  /** Catalogue 4: the widget declarations (absent when the app has none). */
+  widgets?: Record<string, unknown>[]
 }
 
 export interface Card {
@@ -154,6 +156,18 @@ export interface TestHost {
   mount(name?: string, params?: Json): Promise<number>
   unmount(inst: number): Promise<void>
   back(): Promise<void>
+  /** Mounts a declared widget in a cell outside the deck (widget.v1); resolves with its instance id. */
+  mountWidget(
+    id: string,
+    params?: Json,
+    surface?: { size: 'S' | 'M' | 'L' | 'XL'; w: number; h: number },
+  ): Promise<number>
+  /** The widget's cell changed: sends `surface` (no remount). */
+  resizeWidget(inst: number, surface: { size: 'S' | 'M' | 'L' | 'XL'; w: number; h: number }): Promise<void>
+  /** The form saved: sends `params` (no remount). */
+  setWidgetParams(inst: number, params: Json): Promise<void>
+  /** The widget left the screen: sends `unmount`. */
+  unmountWidget(inst: number): Promise<void>
   tick(ms?: number): Promise<void>
   deliver(entries: unknown[][]): Promise<void>
   respond(reqId: number, value: Json): Promise<void>

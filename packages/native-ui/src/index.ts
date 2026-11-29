@@ -119,3 +119,28 @@ export type {
 } from './types'
 export { parseUrl } from './url'
 export { SDK_VERSION } from './version'
+export {
+  defineWidget,
+  type FromParam,
+  type ManyParam,
+  type NumberParam,
+  type OneParam,
+  type ParamDeclaration,
+  type ParamOption,
+  type ParamOptionInput,
+  type ParamSpec,
+  type ParamValue,
+  type ParamValues,
+  type ParamWhen,
+  param,
+  type TextParam,
+  type ToggleParam,
+  useWidget,
+  WIDGET_SIZES,
+  type WidgetDeclaration,
+  type WidgetDefinition,
+  type WidgetHandle,
+  type WidgetOptions,
+  type WidgetSize,
+  type WidgetSurface,
+} from './widget'

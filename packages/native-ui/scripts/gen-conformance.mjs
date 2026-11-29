@@ -10,7 +10,7 @@
  * own unit tests: `toVm` and `fromVm` are the exact json-v0 messages of each
  * direction, `order` interleaves them (`order[i]` says which list the i-th
  * message of the transcript comes from), `tree` is the host's tree of every
- * card at the end, `host` what else the host did (writes it dropped, toasts,
+ * card and mounted widget at the end, `host` what else the host did (writes it dropped, toasts,
  * menus). `designExamples` names the §5.7 strings the flow reproduces;
  * design-examples.json holds those strings with their decoded form.
  */
@@ -38,13 +38,13 @@ export const DESIGN_EXAMPLES = [
     id: 'counter.ready',
     dir: 'fromVm',
     message:
-      '[[23,{"sdk":"0.1.0","catalog":1,"features":["ops.json.v0","list.splice.v1","text.handshake.v1","remote-screen.v1"],"pages":[{"name":"root","modal":false,"fullScreen":false}]}]]',
+      '[[23,{"sdk":"0.1.0","catalog":1,"features":["ops.json.v0","list.splice.v1","text.handshake.v1","remote-screen.v1","widget.v1"],"pages":[{"name":"root","modal":false,"fullScreen":false}]}]]',
   },
   {
     id: 'counter.init',
     dir: 'toVm',
     message:
-      '[[1,{"catalog":1,"features":["ops.json.v0","list.splice.v1","text.handshake.v1","remote-screen.v1"],"host":"android 0.1.0","engine":"quickjs-ng 0.17.0","app":{"key":"worker:demo","ns":"demo"},"env":{"windowClass":"compact","posture":"flat","platform":"android","visible":true,"theme":"dark","locale":"en-US","online":true}}],[6,1,"root",{}]]',
+      '[[1,{"catalog":1,"features":["ops.json.v0","list.splice.v1","text.handshake.v1","remote-screen.v1","widget.v1"],"host":"android 0.1.0","engine":"quickjs-ng 0.17.0","app":{"key":"worker:demo","ns":"demo"},"env":{"windowClass":"compact","posture":"flat","platform":"android","visible":true,"theme":"dark","locale":"en-US","online":true}}],[6,1,"root",{}]]',
   },
   {
     id: 'counter.mount',
@@ -314,6 +314,18 @@ export const FLOWS = [
     },
   },
   {
+    name: 'widget',
+    app: 'widget',
+    description:
+      'Catalogue 4, a widget (widget.v1): ready carries the declaration of "load" (sizes S M L, a many with a per-size max, a one, a toggle; catalog 4). The host mounts it in an M cell ([6, inst, "load", {}, {kind: "widget", size: "M", w: 358, h: 120}]): the root is a Widget (42: subtitle, badge, tone attention, open "detail" with openParams) over a Row of two Stats and a List with fit (24). surface [10, inst, {size: "S", …}] leaves one Stat, in place; params [11, inst, {…}] turns on the List\'s row and changes the window, in place.',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      const inst = await h.mountWidget('load', {}, { size: 'M', w: 358, h: 120 })
+      await h.resizeWidget(inst, { size: 'S', w: 170, h: 120 })
+      await h.setWidgetParams(inst, { metrics: ['gpu', 'cpu'], window: '1m', top: true })
+    },
+  },
+  {
     name: 'toast-action',
     app: 'toast-action',
     description:
@@ -383,6 +395,7 @@ export async function runFlow(flow, bundle) {
     await flow.run(host)
     const tree = {}
     for (const card of host.deck) tree[card.inst] = host.tree(card.inst)
+    for (const inst of host.widgetMounts.keys()) tree[inst] = host.tree(inst)
     const extra = {}
     if (host.droppedWrites.length) extra.droppedWrites = host.droppedWrites
     if (host.toasts.length) extra.toasts = host.toasts

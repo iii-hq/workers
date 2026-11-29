@@ -311,6 +311,8 @@ export interface ListBaseProps extends CommonProps {
   dragGroup?: Prop<string>
   /** bottom: the List opens at its end and stays there as items arrive while the person is at the end (a chat log, a feed of events); scrolled up, it stays put. startReached asks for older items. */
   anchor?: Prop<ListAnchor>
+  /** Catalogue 4, in a Widget: no scrolling; the host draws the items that fit in the List's box and ends with one "+N more" line for the rest (the app's widget rule, D30). Ignored outside a Widget. */
+  fit?: Prop<boolean>
   onRefresh?: (item?: any) => void
   onEndReached?: (item?: any) => void
   onDrop?: (key: string | number, index: number, source: NodeRef | null) => void
@@ -540,6 +542,25 @@ export interface ListDetailProps extends CommonProps {
   list?: JSX.Element
   detail?: JSX.Element
   emptyDetail?: JSX.Element
+}
+
+/** Widget (42). */
+export interface WidgetProps extends CommonProps {
+  /** null: the declaration's title. */
+  title?: Prop<string>
+  /** One muted line after the title (the context: a host, a project, a window). */
+  subtitle?: Prop<string>
+  /** A short text at the header's end (a count, a state), formatted by the script. */
+  badge?: Prop<string>
+  /** The badge's tone, and the frame's accent when it is attention or danger. */
+  tone?: Prop<Tone>
+  /** The page a tap on the widget opens (null: root), pushed on the worker app's deck. */
+  open?: Prop<string>
+  /** The params of that page. */
+  openParams?: Prop<JsonValue>
+  body?: JSX.Element
+  /** Slot 0 (`body`). */
+  children?: JSX.Element
 }
 
 /** Sheet (50). */

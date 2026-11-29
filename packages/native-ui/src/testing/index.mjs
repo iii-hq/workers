@@ -137,6 +137,8 @@ class TestHost {
     this.storage = new Map(Object.entries(o.storage ?? {}))
     /** The cards: `{ inst, name, params, reqId }` (reqId of the navPush that made it, or null). */
     this.deck = []
+    /** Widgets mounted outside the deck (widget.v1): inst → `{id, params, surface}`. */
+    this.widgetMounts = new Map()
     /** Requests nobody answered yet: reqId → { method, args }. */
     this.pending = new Map()
     this.ready = null
@@ -625,6 +627,44 @@ class TestHost {
 
   async unmount(inst) {
     this.deck = this.deck.filter((c) => c.inst !== inst)
+    this._unmountCard(inst)
+    await this.settle()
+  }
+
+  /**
+   * Mounts widget `id` (a declared widget, widget.v1) in a cell, outside the
+   * deck, as a Home grid does; resolves with its instance id. `surface` is
+   * the cell: its size and the body's box in dp.
+   */
+  async mountWidget(id, params = {}, surface = { size: 'M', w: 358, h: 120 }) {
+    const inst = this.nextInst++
+    this.widgetMounts.set(inst, { id, params, surface: { ...surface } })
+    this._enqueue([6, inst, id, params, { kind: 'widget', ...surface }])
+    await this.settle()
+    return inst
+  }
+
+  /** The cell of a mounted widget changed (edit mode, a rotation): `surface`, no remount. */
+  async resizeWidget(inst, surface) {
+    const w = this.widgetMounts.get(inst)
+    if (!w) throw new Error(`resizeWidget: ${inst} is not a mounted widget`)
+    w.surface = { ...surface }
+    this._enqueue([10, inst, w.surface])
+    await this.settle()
+  }
+
+  /** The form saved new parameters for a mounted widget: `params`, no remount. */
+  async setWidgetParams(inst, params) {
+    const w = this.widgetMounts.get(inst)
+    if (!w) throw new Error(`setWidgetParams: ${inst} is not a mounted widget`)
+    w.params = params
+    this._enqueue([11, inst, params])
+    await this.settle()
+  }
+
+  /** The widget's cell left the screen: `unmount`. */
+  async unmountWidget(inst) {
+    if (!this.widgetMounts.delete(inst)) throw new Error(`unmountWidget: ${inst} is not a mounted widget`)
     this._unmountCard(inst)
     await this.settle()
   }

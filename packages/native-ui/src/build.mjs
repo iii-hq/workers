@@ -18,7 +18,7 @@
 
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { transformAsync } from '@babel/core'
@@ -104,6 +104,13 @@ export async function checkBundle(source, { ns, smoke = true } = {}) {
       const errors = host.errors.filter((e) => e.fatal)
       if (errors.length) throw new Error(`mounting "root" failed: ${errors[0].message}`)
       if (!host.roots.get(1)) throw new Error('mounting "root" rendered nothing')
+      // Each widget at its default size and parameters, in a cell of a phone's size.
+      for (const w of ready.widgets ?? []) {
+        const inst = await host.mountWidget(w.id, {}, { size: w.size, w: 170 * (w.size === 'S' ? 1 : 2), h: 120 })
+        const failed = host.errors.filter((e) => e.fatal)
+        if (failed.length) throw new Error(`mounting widget "${w.id}" failed: ${failed[0].message}`)
+        if (!host.roots.get(inst)) throw new Error(`mounting widget "${w.id}" rendered nothing`)
+      }
     } finally {
       host.dispose()
     }
@@ -120,10 +127,19 @@ async function writeAtomic(file, content) {
   await rename(tmp, file)
 }
 
+/** `native.js` → `native.widgets.json`: the widget declarations the worker's descriptor carries. */
+export function widgetsFileOf(outfile) {
+  return outfile.replace(/(\.[cm]?js)?$/, '.widgets.json')
+}
+
 /**
  * Builds `entry` into `outfile`. Resolves with
- * `{ outfile, bytes, sha256, warnings, ready }`; in watch mode, with
- * `{ stop() }` after the first build, and rebuilds on every change.
+ * `{ outfile, bytes, sha256, warnings, ready, widgets, widgetsFile }`; in
+ * watch mode, with `{ stop() }` after the first build, and rebuilds on
+ * every change. When the app declares widgets (and the smoke run read
+ * them), their declarations go in `widgetsFile` next to the bundle, for
+ * the worker's descriptor (`NativeUi::widgets` in the Rust crate); without
+ * widgets that file is removed.
  */
 export async function buildNativeUi({ entry, outfile, ns, minify = true, smoke = true, watch = false, log = console }) {
   if (!entry || !outfile) throw new Error('buildNativeUi needs entry and outfile')
@@ -140,9 +156,18 @@ export async function buildNativeUi({ entry, outfile, ns, minify = true, smoke =
     const source = result.outputFiles[0].text
     const { bytes, warnings, ready } = await checkBundle(source, { ns, smoke })
     await writeAtomic(target, source)
+    const widgets = ready?.widgets ?? []
+    let widgetsFile = null
+    if (ready) {
+      const file = widgetsFileOf(target)
+      if (widgets.length) {
+        await writeAtomic(file, `${JSON.stringify(widgets, null, 2)}\n`)
+        widgetsFile = file
+      } else await rm(file, { force: true })
+    }
     const sha256 = createHash('sha256').update(source, 'utf8').digest('hex')
     for (const w of warnings) log.warn(`native-ui: ${w}`)
-    return { outfile: target, bytes, sha256, warnings, ready }
+    return { outfile: target, bytes, sha256, warnings, ready, widgets, widgetsFile }
   }
 
   if (!watch) return finish(await esbuild.build(options))

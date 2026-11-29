@@ -1,8 +1,8 @@
 {
-  "catalogVersion": 3,
+  "catalogVersion": 4,
   "doc": "The canonical schema of the worker native UI (the iii app's catalogue and wire protocol). Tags, codes and enum indexes are append-only: never renumber, never reuse. The ide repo keeps a byte-identical copy at native/catalog/catalog.json, checked by a unit test. Design: ide/projects/worker-native-ui/design.md sections 5 and 6.",
   "encoding": {"current": "bin-v1", "reserved": [], "text": "json-v0", "doc": "The schema: every message is one array of entries, each entry an array whose first element is its integer code. VM to host: the SDK calls __host_send(entries) with the array itself; on a device the VM encodes it in C as bin-v1 (design §5.8: a generic tagged JSON-value encoding with a per-message string table, header byte 0xB1). json-v0 is the text form of the same schema (UTF-8 JSON, no BOM, no trailing newline): the test harness, the conformance files and debugging use it. Host to VM: json-v0 text through __vm_receive(string)."},
-  "features": ["ops.json.v0", "list.splice.v1", "text.handshake.v1", "remote-screen.v1"],
+  "features": ["ops.json.v0", "list.splice.v1", "text.handshake.v1", "remote-screen.v1", "widget.v1"],
   "limits": {
     "maxBundleBytes": 1048576,
     "bundleWarnBytes": 131072,
@@ -27,7 +27,11 @@
     "maxStatPoints": 120,
     "maxMeterSegments": 16,
     "maxStepsItems": 64,
-    "maxWaveformPeaks": 1024
+    "maxWaveformPeaks": 1024,
+    "maxWidgetsPerApp": 8,
+    "maxWidgetParams": 12,
+    "maxWidgetParamOptions": 64,
+    "maxWidgetTextChars": 200
   },
   "valueTypes": {
     "bool": "JSON true or false.",
@@ -372,7 +376,8 @@
         { "tag": 20, "name": "refreshing", "type": "bool", "default": false },
         { "tag": 21, "name": "contentPadding", "type": "padding", "default": 0 },
         { "tag": 22, "name": "dragGroup", "type": "string", "default": null, "doc": "Not null: a long press lifts an item, and it can be dragged to any List with the same group (this one included: a reorder); releasing it fires drop on the List under it. A long press released without moving still fires the item's longPress. Inside Lanes, holding a dragged item over a tab (or near the side in columns) for 400 ms brings that lane; releasing it on a tab drops it at index 0 of the first List in that lane." },
-        { "tag": 23, "name": "anchor", "type": "enum", "enum": "listAnchor", "default": 0, "doc": "bottom: the List opens at its end and stays there as items arrive while the person is at the end (a chat log, a feed of events); scrolled up, it stays put. startReached asks for older items." }
+        { "tag": 23, "name": "anchor", "type": "enum", "enum": "listAnchor", "default": 0, "doc": "bottom: the List opens at its end and stays there as items arrive while the person is at the end (a chat log, a feed of events); scrolled up, it stays put. startReached asks for older items." },
+        { "tag": 24, "name": "fit", "type": "bool", "default": false, "doc": "Catalogue 4, in a Widget: no scrolling; the host draws the items that fit in the List's box and ends with one \"+N more\" line for the rest (the app's widget rule, D30). Ignored outside a Widget." }
       ],
       "events": ["refresh", "endReached", "drop", "startReached"],
       "slots": [
@@ -579,6 +584,19 @@
       ]
     },
     {
+      "tag": 42, "name": "Widget", "group": "chrome", "consoleUi": null,
+      "props": [
+        { "tag": 16, "name": "title", "type": "string", "default": null, "doc": "null: the declaration's title." },
+        { "tag": 17, "name": "subtitle", "type": "string", "default": null, "doc": "One muted line after the title (the context: a host, a project, a window)." },
+        { "tag": 18, "name": "badge", "type": "string", "default": null, "doc": "A short text at the header's end (a count, a state), formatted by the script." },
+        { "tag": 19, "name": "tone", "type": "enum", "enum": "tone", "default": 0, "doc": "The badge's tone, and the frame's accent when it is attention or danger." },
+        { "tag": 20, "name": "open", "type": "string", "default": null, "doc": "The page a tap on the widget opens (null: root), pushed on the worker app's deck." },
+        { "tag": 21, "name": "openParams", "type": "json", "default": null, "doc": "The params of that page." }
+      ],
+      "events": [],
+      "slots": [{ "slot": 0, "name": "body", "many": true }]
+    },
+    {
       "tag": 50, "name": "Sheet", "group": "overlay", "consoleUi": "BottomSheet",
       "props": [
         { "tag": 16, "name": "open", "type": "bool", "default": false },
@@ -670,6 +688,26 @@
       "session_id": "string, optional: when present it must equal $session"
     }
   },
+  "widget": {
+    "doc": "Catalogue 4 with the protocol feature widget.v1: a worker declares widgets next to its pages (defineApp({widgets})). A widget's view renders one Widget, its root as Page is a page's: the host draws the frame, the header (the declaration's icon, then the Widget's title, subtitle and badge) and the tap; the body fills the rest of the cell and never scrolls (a Scroll in it is a plain column, cut). The declarations go in ready.widgets and, through the build, in the worker's descriptor (native_ui.widgets), so a host lists them without the VM. A host mounts a widget with mount's surface, in a cell of one of these sizes, and draws its parameter form from the declaration.",
+    "sizes": {
+      "S": { "cols": 1, "rows": 1 },
+      "M": { "cols": 2, "rows": 1 },
+      "L": { "cols": 2, "rows": 2 },
+      "XL": { "cols": 4, "rows": 2, "minColumns": 4, "doc": "Only with 4 columns or more; with fewer the host draws an XL item as L and keeps its saved size." }
+    },
+    "idPattern": "^[a-z][a-z0-9-]{0,31}$",
+    "declaration": "{id, title (1-40), icon (an icons name), blurb (0-120), sizes: [size…] (non-empty, in S M L XL order), size (the one it is added at), catalog (the lowest catalogue its view needs: 4 or more), params: [param…] (at most limits.maxWidgetParams)}",
+    "param": "{key (the idPattern), kind, label (1-40), default?, when?, …the kind's own fields}. when: {<key>: <value>}: shown only while that parameter equals the value, or (a many) contains it; a hidden parameter keeps its value.",
+    "paramKinds": {
+      "one": { "value": "string", "fields": "options: [{value, label, icon?}] (1 to limits.maxWidgetParamOptions)", "control": "a segmented control up to 4 options, else a menu" },
+      "many": { "value": "string[] (ordered)", "fields": "options; min? (default 0); max? (a number, or {S, M, L, XL})", "control": "a checklist the person reorders" },
+      "toggle": { "value": "bool", "fields": "", "control": "a switch" },
+      "text": { "value": "string", "fields": "maxChars? (at most limits.maxWidgetTextChars); placeholder?", "control": "a text field" },
+      "number": { "value": "number", "fields": "min?; max?; step?; unit?", "control": "a stepper or a field" },
+      "from": { "value": "string, or string[] with multi", "fields": "fn (a function of the worker's own namespace answering {options: [{value, label, detail?}]}); multi? (bool)", "control": "a menu (a checklist with multi), loaded by an engine call when the form opens" }
+    }
+  },
   "protocol": {
     "vmToHost": [
       { "code": 1, "name": "create", "fields": [["id", "int"], ["type", "int"]] },
@@ -681,7 +719,7 @@
       { "code": 7, "name": "root", "fields": [["page", "int"], ["id", "int"]], "doc": "The root node of a mounted page instance; id 0 clears it." },
       { "code": 8, "name": "listSplice", "fields": [["list", "int"], ["start", "int"], ["deleteCount", "int"], ["items", "json"]], "doc": "items: an array of JSON objects, each with its key field." },
       { "code": 20, "name": "request", "fields": [["reqId", "int"], ["method", "int"], ["args", "json"]] },
-      { "code": 23, "name": "ready", "fields": [["info", "json"]], "doc": "Once, when the bundle called defineApp: {sdk, catalog, features, pages: [{name, modal, fullScreen}]}." }
+      { "code": 23, "name": "ready", "fields": [["info", "json"]], "doc": "Once, when the bundle called defineApp: {sdk, catalog, features, pages: [{name, modal, fullScreen}], widgets: [widget declaration]} (widgets: catalogue 4, absent when the app has none; each one the widget section's declaration)." }
     ],
     "hostToVm": [
       { "code": 1, "name": "init", "fields": [["info", "json"]], "doc": "{catalog, features, host, engine, app: {key, ns}, env: Env}." },
@@ -689,10 +727,12 @@
       { "code": 3, "name": "itemEvent", "fields": [["list", "int"], ["key", "json"], ["node", "int"], ["event", "int"], ["args", "json"]], "doc": "An event of a template node, for the item with that key." },
       { "code": 4, "name": "text", "fields": [["node", "int"], ["count", "int"], ["text", "string"]], "doc": "TextField edit; count = the host's edits so far for that node. Only the last per node is kept within one message." },
       { "code": 5, "name": "env", "fields": [["changes", "json"]], "doc": "Only the Env keys that changed." },
-      { "code": 6, "name": "mount", "fields": [["page", "int"], ["name", "string"], ["params", "json"]], "doc": "page: a host-allocated page instance id, stable across VM restarts." },
+      { "code": 6, "name": "mount", "fields": [["page", "int"], ["name", "string"], ["params", "json"], ["surface", "json?"]], "doc": "page: a host-allocated page instance id, stable across VM restarts. surface (widget.v1): absent for a page; {kind: \"widget\", size, w, h} mounts the widget name (a declared widget id) with params as its parameters, in a cell of that size (S, M, L, XL) and box (w × h dp, the body under the header)." },
       { "code": 7, "name": "unmount", "fields": [["page", "int"]] },
       { "code": 8, "name": "response", "fields": [["reqId", "int"], ["ok", "int"], ["value", "json"]], "doc": "ok 1: value is the result; ok 0: value is {code, message}." },
-      { "code": 9, "name": "observed", "fields": [["sub", "int"], ["payload", "json"]], "doc": "A call of the function observed under sub: payload is its output (the event)." }
+      { "code": 9, "name": "observed", "fields": [["sub", "int"], ["payload", "json"]], "doc": "A call of the function observed under sub: payload is its output (the event)." },
+      { "code": 10, "name": "surface", "fields": [["page", "int"], ["surface", "json"]], "doc": "widget.v1: a mounted widget's cell changed ({size, w, h}: edit mode, a rotation, a new column count). The tree stays mounted." },
+      { "code": 11, "name": "params", "fields": [["page", "int"], ["params", "json"]], "doc": "widget.v1: a mounted widget's parameters changed (the form saved). The tree stays mounted." }
     ],
     "requests": [
       { "method": 1, "name": "call", "args": { "fn": "string", "payload": "json?", "timeoutMs": "int?" }, "result": "json (the function's result)" },

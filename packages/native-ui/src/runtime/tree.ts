@@ -114,8 +114,16 @@ export function nodeById(id: unknown): ElementNode | undefined {
   return liveById.get(id as number)
 }
 
-/** The catalogue version the app declared in `defineApp` (what its `ready` says). */
-export const appCatalog = { version: 1 }
+/**
+ * The catalogue version the app declared in `defineApp` (what its `ready`
+ * says), and the one its widgets run at (0 without widgets): a widget's
+ * declaration states its own minimum (at least 4), so `Widget` and
+ * `List.fit` need no newer catalogue for the app's pages.
+ */
+export const appCatalog = { version: 1, widgets: 0 }
+
+/** The names a widget's view may use at its own catalogue (catalogue 4: the widget surface). */
+const WIDGET_NAMES = new Set(['Widget', 'List.fit'])
 
 /**
  * Warns once when `name` (a type, `Type.prop` or `Type.onEvent`) is newer
@@ -123,9 +131,12 @@ export const appCatalog = { version: 1 }
  * still run the bundle, and draw a placeholder or ignore the prop.
  */
 export function checkSince(name: string, since: number | undefined = SINCE[name]): void {
-  if (since !== undefined && since > appCatalog.version) {
+  const declared = WIDGET_NAMES.has(name) ? Math.max(appCatalog.version, appCatalog.widgets) : appCatalog.version
+  if (since !== undefined && since > declared) {
     warnOnce(
-      `${name} is catalogue ${since}, and this app declares ${appCatalog.version}: defineApp({ catalog: ${since}, … }), and NativeUi::catalog(${since}) in the worker`,
+      WIDGET_NAMES.has(name)
+        ? `${name} is for a widget's view: declare the widget in defineApp({ widgets })`
+        : `${name} is catalogue ${since}, and this app declares ${appCatalog.version}: defineApp({ catalog: ${since}, … }), and NativeUi::catalog(${since}) in the worker`,
     )
   }
 }
