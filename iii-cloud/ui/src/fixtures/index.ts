@@ -1,6 +1,7 @@
 // Every board, by id: one module per area.
 
 import type { RunningDeploy } from '../types'
+import { boards as alerts } from './alerts'
 import { type Board, ENV } from './base'
 import { boards as check } from './check'
 import { boards as deploy, running6 } from './deploy'
@@ -51,6 +52,7 @@ const overviewB = overview['manage-overview']
 const startB: Board = start.start
 
 export const boards = {
+  ...alerts,
   ...check,
   ...setup,
   ...deploy,

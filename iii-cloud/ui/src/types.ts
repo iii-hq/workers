@@ -394,14 +394,32 @@ export type DeployFailure = {
   release_command?: string | null
 }
 
-export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent'
+export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent' | 'alerts'
+
+/** What iii cloud says while the person works elsewhere (`iii-cloud::alerts`): one per event that needs a look. */
+export type AlertKind = 'failed' | 'needs_action' | 'engine_restarting' | 'engine_down'
+export type CloudAlert = {
+  /** The event's: a dismissed id does not come back. */
+  id: string
+  environment_id: string
+  /** To open it when it is not the selected project. */
+  cloud_project_id?: string | null
+  project: string
+  environment: string
+  kind: AlertKind
+  deployment?: { id: string; number: number } | null
+  title: string
+  detail: string
+  at: string
+}
+export type Alerts = { alerts: CloudAlert[] }
 
 export type ChangeEvent = {
   kind: ChangeKind
   id: string
   terminal: boolean
   summary: string
-  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun
+  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts
 }
 
 // The agent's live hand-off (`status.agent`), from `iii-cloud::handoff`.

@@ -1,0 +1,149 @@
+// Alert1 and Phone-Alert of the canvas: the overlay iii cloud draws over any screen. Read once, then pushed; the
+// desktop stack (3 at most, with "Dismiss all"), the phone's band, Open and Review (open the page and dismiss), the ×.
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AlertOverlay, routeOf } from '../AlertOverlay'
+import { alerts } from '../fixtures/alerts'
+import { type Board, boards } from '../fixtures/index'
+import type { CloudAlert } from '../types'
+import { fakeHost } from './host'
+
+vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
+
+let el: HTMLDivElement
+let root: Root
+let phone = false
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  phone = false
+  window.matchMedia = ((q: string) => ({
+    matches: phone && q.includes('639'),
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  })) as unknown as typeof window.matchMedia
+  el = document.createElement('div')
+  document.body.append(el)
+  root = createRoot(el)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  el.remove()
+})
+
+const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))))
+const status = (boards as Record<string, Board>)['alerts-overlay'].status
+
+function mount(list: CloudAlert[] = alerts, onCall: Record<string, unknown> = {}) {
+  const h = fakeHost(status, { 'iii-cloud::alerts': { alerts: list }, ...onCall })
+  act(() => root.render(<AlertOverlay host={h.host} />))
+  return h
+}
+const button = (t: string) => [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === t || b.getAttribute('aria-label') === t)
+const click = (n: Element | null | undefined) => act(async () => void (n as HTMLElement).click())
+/** What the worker's `on-change` of kind alerts reaches the page as. */
+const push = (h: ReturnType<typeof fakeHost>, list: CloudAlert[]) =>
+  act(() => h.handlers.get('iii::iii-cloud-ui::alerts::console-test')?.({ kind: 'alerts', id: 'current', record: { alerts: list } }))
+
+describe('the alerts overlay', () => {
+  it('draws nothing without alerts, and observes only the alerts of on-change', async () => {
+    const h = mount([])
+    await flush()
+    expect(el.innerHTML).toBe('')
+    expect(h.observed[0].source).toEqual({ function_id: 'iii-cloud::on-change', filters: { 'input.kind': { $eq: 'alerts' } } })
+    // It reads nothing else on mount: no status, no timer.
+    expect(h.calls.map((c) => c.id)).toEqual(['iii-cloud::alerts'])
+  })
+
+  it('stacks the alerts of Alert1 with their count and Dismiss all', async () => {
+    mount()
+    await flush()
+    const text = el.textContent ?? ''
+    expect(text).toContain('3 from iii cloud')
+    expect(text).toContain('registry · dev · now')
+    expect(text).toContain('#20 failed at Build')
+    expect(text).toContain('Pulling rust:1.91 timed out after 10 min. dev still serves #17.')
+    expect(text).toContain('registry · production · 2m ago')
+    expect(text).toContain("production's engine is restarting")
+    expect([...el.querySelectorAll('.iii-cloud-alert button:not([aria-label])')].map((b) => b.textContent)).toEqual(['Open', 'Review', 'Open'])
+    expect(el.querySelectorAll('[aria-label="Dismiss"]')).toHaveLength(3)
+  })
+
+  it('shows 3 at most and counts them all', async () => {
+    const more = { ...alerts[0], id: 'failed:dep-30', title: '#30 failed at Build' }
+    mount([more, ...alerts])
+    await flush()
+    expect(el.querySelectorAll('.iii-cloud-alert')).toHaveLength(3)
+    expect(el.textContent).toContain('4 from iii cloud')
+  })
+
+  it('has no count for one alert: its × is enough', async () => {
+    mount([alerts[0]])
+    await flush()
+    expect(el.textContent).not.toContain('from iii cloud')
+    expect(button('Dismiss all')).toBeUndefined()
+  })
+
+  it('Dismiss all and the × ask the worker, and the push of the book is what redraws', async () => {
+    const h = mount()
+    await flush()
+    await click(button('Dismiss all'))
+    expect(h.calls.at(-1)).toEqual({ id: 'iii-cloud::alerts::dismiss', payload: { all: true } })
+    await click(el.querySelectorAll('[aria-label="Dismiss"]')[1])
+    expect(h.calls.at(-1)).toEqual({ id: 'iii-cloud::alerts::dismiss', payload: { id: 'needs_action:dep-22' } })
+    await push(h, [alerts[2]])
+    expect(el.querySelectorAll('.iii-cloud-alert')).toHaveLength(1)
+    await push(h, [])
+    expect(el.innerHTML).toBe('')
+  })
+
+  it('Open and Review open the page where the alert is and dismiss it, the × only dismisses', async () => {
+    const h = mount()
+    await flush()
+    await click(button('Open'))
+    expect(h.open).toHaveBeenLastCalledWith({ pageId: 'iii-cloud', context: { at: 'env', env: alerts[0].environment_id, deploy: 'dep-20' } })
+    expect(h.calls.some((c) => c.id === 'iii-cloud::alerts::dismiss' && c.payload?.id === 'failed:dep-20')).toBe(true)
+    await click(button('Review'))
+    expect(h.open).toHaveBeenLastCalledWith({ pageId: 'iii-cloud', context: { at: 'deploy', env: alerts[1].environment_id, deploy: 'dep-22' } })
+    expect(routeOf(alerts[2])).toEqual({ at: 'env', env: alerts[2].environment_id })
+    // The ×: no page.
+    h.open.mockClear()
+    await click(el.querySelectorAll('[aria-label="Dismiss"]')[2])
+    expect(h.open).not.toHaveBeenCalled()
+  })
+
+  it("takes up another project's environment before it opens the page", async () => {
+    const recent = { path: '/work/activity-report', repository: 'acme/activity-report', cloud_project_id: 'proj-activity-report', cloud_project_name: 'activity-report', mode: 'worktree', used_at: T }
+    const h = fakeHost({ ...status, recent_projects: [recent] } as typeof status, { 'iii-cloud::alerts': { alerts } })
+    act(() => root.render(<AlertOverlay host={h.host} />))
+    await flush()
+    await click(el.querySelectorAll('.iii-cloud-alert button:not([aria-label])')[2])
+    const used = h.calls.find((c) => c.id === 'iii-cloud::project::use')
+    expect(used?.payload).toEqual({ path: '/work/activity-report', cloud_project_id: 'proj-activity-report', environment_id: alerts[2].environment_id, mode: 'worktree' })
+    expect(h.open).toHaveBeenCalled()
+  })
+
+  it('on a phone is one band with the most important alert, Open, "2 more" and ×', async () => {
+    phone = true
+    // The restart arrived last, but the failure is the one to show.
+    mount([alerts[2], alerts[1], alerts[0]])
+    await flush()
+    expect(el.querySelectorAll('.iii-cloud-alert')).toHaveLength(1)
+    expect(el.querySelector('.iii-cloud-alerts')?.hasAttribute('data-phone')).toBe(true)
+    expect(el.textContent).toContain('#20 failed at Build')
+    expect(button('Dismiss all')).toBeUndefined()
+    expect(button('Open')).toBeDefined()
+    await click(button('2 more'))
+    expect(el.querySelectorAll('.iii-cloud-alert')).toHaveLength(3)
+    expect(button('Show less')).toBeDefined()
+    await click(button('Show less'))
+    expect(el.querySelectorAll('.iii-cloud-alert')).toHaveLength(1)
+    await click(button('Dismiss'))
+    const h = mount([alerts[0]])
+    await flush()
+    expect(button('2 more')).toBeUndefined()
+    expect(h.calls.length).toBeGreaterThan(0)
+  })
+})
+
+const T = '2026-11-29T12:00:00Z'
