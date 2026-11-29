@@ -519,6 +519,7 @@ pub fn reconcile_with(ctx: &Arc<Ctx>, source: &'static Source) {
         }
         let task_ctx = ctx.clone();
         let env = place.environment_id.clone();
+        tracing::info!(project = %place.project, environment = %place.environment, id = %env, "alerts: one engine stream opened");
         let task = tokio::spawn(async move {
             let path = (source.path)(&team, &place.environment_id);
             task_ctx
