@@ -1,11 +1,30 @@
 import type { Host } from '@iii-dev/console-ui'
-import { List, ListGroup, ListGroupLabel, ListItem, PageSidebar, SegmentedControl } from '@iii-dev/console-ui'
-import { ExternalLink } from 'lucide-react'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  IconButton,
+  List,
+  ListGroup,
+  ListGroupLabel,
+  ListItem,
+  PageSidebar,
+  SegmentedControl,
+} from '@iii-dev/console-ui'
+import { ChevronsUpDown, House, Plus } from 'lucide-react'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from 'react'
 import { type Cloud, Feeds, useCloud } from './api'
-import { envPageUrl, liveOf, needsAction, projectName, roleOf, sha7, type Tone, tilde } from './model'
-import { Dot, useLeave } from './parts'
+import { useLocked } from './hub'
+import { liveOf, needsAction, projectName, roleOf, sha7, type Tone, tilde, whatWaits } from './model'
+import { NewEnvDialog, newEnvironmentWhy } from './NewEnvDialog'
+import { Dot, moving, Notice, useSwitch } from './parts'
 import type { Route } from './route'
+import { chipOf, nameOf, openPayload, type Place, placesOf, usePlaceRead } from './Start'
 import type { DeploymentList, Status } from './types'
 
 const EnvTabs = createContext<ReactNode>(null)
@@ -44,6 +63,59 @@ function stateLine(feed: Feed | undefined, s: Status, env: Env): { tone: Tone; t
   return { tone: live?.tone ?? 'ghost', text }
 }
 
+/** One project of the menu: its letter, its name, and what it is doing ("dev live · team iii"). Choosing it opens it. */
+function ProjectItem({
+  host,
+  status,
+  place,
+  off,
+  onOpen,
+}: {
+  host: Host
+  status: Status
+  place: Place
+  off: boolean
+  onOpen: (place: Place, envId: string | null) => void
+}) {
+  const { envs, listed, env, deploys } = usePlaceRead(host, status, place)
+  const name = nameOf(status, place)
+  const c = chipOf(
+    deploys.data?.deployments,
+    deploys.data?.next_cursor,
+    place.current
+      ? whatWaits(status).length > 0
+      : moving(status).some(
+          (m) => needsAction(m.deploy) && m.path === place.path && (!place.cp || m.cloudProject === place.cp),
+        ),
+    'not deployed yet',
+  )
+  const state = env ? [env.name, c ? (c.word === 'deploying' && c.n ? `deploying #${c.n}` : c.word) : null] : []
+  const line = [state.filter(Boolean).join(' '), place.teamName ? `team ${place.teamName}` : null]
+    .filter(Boolean)
+    .join(' · ')
+  const reading = !place.current && envs.loading && !envs.data && !envs.error
+  const envId = listed?.some((e) => e.id === place.env) ? place.env : null
+  return (
+    <DropdownMenuRadioItem
+      value={place.key}
+      className="iii-cloud-selitem"
+      disabled={!place.current && (off || reading)}
+      onSelect={() => (place.current ? undefined : onOpen(place, envId))}
+    >
+      <span className="iii-cloud-selletter" aria-hidden>
+        {name.slice(0, 1)}
+      </span>
+      <span className="iii-cloud-selitem-text">
+        <span className="iii-cloud-selitem-name">{name}</span>
+        <span className="iii-cloud-selitem-line">
+          <Dot tone={c?.tone ?? 'ghost'} />
+          {line}
+        </span>
+      </span>
+    </DropdownMenuRadioItem>
+  )
+}
+
 /**
  * The project around an environment page: the project's environments with a state line each (a sidebar; on a
  * narrow pane the tabs of the phone board), the folder and account at the bottom, and a link to the project in
@@ -68,7 +140,9 @@ export function ProjectShell({
 }) {
   const [feeds, setFeeds] = useState<Record<string, Feed>>({})
   const onRead = useCallback((id: string, c: Feed) => setFeeds((f) => ({ ...f, [id]: c })), [])
-  const { leave, dialog } = useLeave(host, status)
+  const { leave, dialog, switchTo, switching, error: openError } = useSwitch(host, status, go)
+  const locked = useLocked(host, status)
+  const [tried, setTried] = useState('')
   const project = status.project
   if (!project) return <>{children}</>
   const deleted = !!status.problems?.some((p) => p.code === 'PROJECT_DELETED')
@@ -79,7 +153,14 @@ export function ProjectShell({
   const name = projectName(status)
   const team = project.team?.name
   const role = roleOf(status)
-  const url = envPageUrl(status, 'new-environment')
+  const why = newEnvironmentWhy(status)
+  const places = placesOf(status)
+  const current = places.find((pl) => pl.current)
+  const openPlace = (pl: Place, envId: string | null) => {
+    const label = nameOf(status, pl)
+    setTried(label)
+    switchTo(pl.key, label, openPayload(pl, envId), pl.envName)
+  }
   const envs = project.environments.map((e) => ({ e, line: stateLine(feeds[e.id], status, e) }))
   const readers = deleted
     ? null
@@ -120,13 +201,59 @@ export function ProjectShell({
         {narrow ? null : (
           <PageSidebar label={name} narrowMode="inline" narrowBelow={640} defaultWidth={232}>
             <div className="iii-cloud-side">
-              <div className="iii-cloud-side-head">
-                <span className="iii-cloud-side-name">{name}</span>
-                <span className="iii-cloud-psmall">
-                  {project.repository}
-                  {team ? ` · team ${team}` : ''}
-                </span>
+              <div className="iii-cloud-side-top">
+                <IconButton
+                  label="Home"
+                  variant="secondary"
+                  className="iii-cloud-side-home"
+                  onClick={() => go({ at: 'start' })}
+                >
+                  <House />
+                </IconButton>
+                <DropdownMenu defaultOpen={false}>
+                  <DropdownMenuTrigger className="iii-cloud-sel">
+                    <span className="iii-cloud-selletter" data-current aria-hidden>
+                      {name.slice(0, 1)}
+                    </span>
+                    <span className="iii-cloud-sel-text">
+                      <span className="iii-cloud-side-name">{name}</span>
+                      {team ? <span className="iii-cloud-psmall">{`team ${team}`}</span> : null}
+                    </span>
+                    <ChevronsUpDown aria-hidden />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="start"
+                    className="iii-cloud-selmenu"
+                    aria-label="Projects on this machine"
+                  >
+                    <DropdownMenuRadioGroup value={current?.key ?? ''}>
+                      <DropdownMenuLabel>Projects on this machine</DropdownMenuLabel>
+                      {places.map((pl) => (
+                        <ProjectItem
+                          key={pl.key}
+                          host={host}
+                          status={status}
+                          place={pl}
+                          off={!!switching || locked}
+                          onOpen={openPlace}
+                        />
+                      ))}
+                    </DropdownMenuRadioGroup>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={() => go({ at: 'setup', adding: true })}>
+                      <Plus aria-hidden />
+                      Add a project
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
+              {openError ? (
+                <Notice
+                  variant="alert"
+                  headline={`Couldn't open ${tried || 'the project'}`}
+                  detail={openError.message}
+                />
+              ) : null}
               <List aria-label={`${name} environments`}>
                 <ListGroup>
                   <ListGroupLabel>Environments</ListGroupLabel>
@@ -141,13 +268,15 @@ export function ProjectShell({
                       onClick={() => open(e)}
                     />
                   ))}
+                  <ListItem
+                    leading={<Plus />}
+                    label="New environment"
+                    description={why ?? undefined}
+                    disabled={!!why}
+                    onClick={() => go({ ...route, newEnv: true })}
+                  />
                 </ListGroup>
               </List>
-              {url ? (
-                <a className="iii-cloud-linkbtn iii-cloud-small" href={url} target="_blank" rel="noreferrer">
-                  New environment in iii cloud <ExternalLink size={16} aria-hidden />
-                </a>
-              ) : null}
               <div className="iii-cloud-side-foot">
                 <span className="iii-cloud-psmall" title={project.path}>
                   Folder {tilde(project.path)}
@@ -162,6 +291,15 @@ export function ProjectShell({
           </PageSidebar>
         )}
         {children}
+        {route.newEnv && !why ? (
+          <NewEnvDialog
+            host={host}
+            status={status}
+            go={go}
+            name={typeof route.newEnv === 'string' ? route.newEnv : ''}
+            onClose={() => go({ ...route, newEnv: undefined })}
+          />
+        ) : null}
         {dialog}
       </EnvTabs.Provider>
     </Feeds.Provider>

@@ -4,7 +4,7 @@
 import { Checkbox, Input, ListItem, Select } from '@iii-dev/console-ui'
 import { Circle, CircleDot } from 'lucide-react'
 import { composeFile, deployWay, plainDetail, plainMessage } from './model'
-import { Notice } from './parts'
+import { Mono, Notice } from './parts'
 import type { CloudProjectChoice, WorkerError } from './types'
 
 /** `project::create` and `project::create_environment`: the projects read fresh and the ids to select. */
@@ -167,6 +167,7 @@ export function NewEnvironmentFields({
   project,
   copyFrom,
   baseBranch,
+  address,
   value,
   onChange,
 }: {
@@ -174,6 +175,8 @@ export function NewEnvironmentFields({
   copyFrom: { id: string; name: string }[]
   /** The repository's default branch: with it, the branch field says whether the environment gets its own branch. */
   baseBranch?: string | null
+  /** The address a name would get (`null`: not known); with it the name's hint says so. */
+  address?: (name: string) => string | null
   value: NewEnv
   onChange: (v: NewEnv) => void
 }) {
@@ -181,6 +184,7 @@ export function NewEnvironmentFields({
   const n = value.name.trim()
   const b = value.branch.trim()
   const badName = n !== '' && !validName(n)
+  const where = n !== '' && !badName ? address?.(n) : null
   // A new environment is never production here: it gets an assisted deploy, on its own branch when this one is shared.
   const way = deployWay(
     baseBranch ?? null,
@@ -215,9 +219,13 @@ export function NewEnvironmentFields({
             value={value.name}
             onChange={(name) => onChange({ ...value, name })}
             aria-invalid={badName || undefined}
-            aria-describedby={badName ? 'iii-cloud-ne-name-hint' : undefined}
+            aria-describedby={badName || where ? 'iii-cloud-ne-name-hint' : undefined}
           />
-          {badName ? (
+          {where ? (
+            <span id="iii-cloud-ne-name-hint" className="iii-cloud-psmall">
+              Its address will be <Mono>{where}</Mono>. Lowercase letters, digits and hyphens.
+            </span>
+          ) : badName ? (
             <span id="iii-cloud-ne-name-hint" className="iii-cloud-psmall">
               Lowercase letters, digits and hyphens, at most 30.
             </span>

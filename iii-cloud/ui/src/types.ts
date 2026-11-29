@@ -102,7 +102,16 @@ export type CloudDeployment = {
   commit: { sha: string; branch?: string; message?: string }
   triggered_by: { user_id: string | null; api_key_id: string | null }
   created_at: string
+  started_at?: string | null
   finished_at: string | null
+  /** The cloud's steps, each with when it started and finished (a stage going has no `finished_at`). */
+  stages?: {
+    name: string
+    status: string
+    detail?: string | null
+    started_at?: string | null
+    finished_at?: string | null
+  }[]
 }
 export type DeploymentList = { deployments: CloudDeployment[]; next_cursor?: string | null }
 export type Members = { members: { user: { id: string; email: string; name?: string; github_login?: string } }[] }

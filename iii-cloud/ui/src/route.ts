@@ -13,7 +13,7 @@ export type SetupStep = 'signin' | 'confirm'
  * CloudPage fills it in before an area sees the route.
  */
 export type Route =
-  /** The projects on this machine: where the page opens once one is known, and the way to open or add one. */
+  /** Home, the projects on this machine: where the page opens once one is known, and the way to open or add one. */
   | { at: 'start' }
   /**
    * First time: sign in, then confirm what the page read (folder, project, environment, compose file).
@@ -23,8 +23,8 @@ export type Route =
   | { at: 'setup'; step?: SetupStep; newProject?: boolean; adding?: boolean }
   /** The check and the deploy of an environment, one screen driven by state; `deploy` follows that deployment. */
   | { at: 'deploy'; env: string; deploy?: string }
-  /** An environment; `deploy` opens that deployment's record. `note`: a line shown on arrival, never in a context. */
-  | { at: 'env'; env: string; deploy?: string; note?: string }
+  /** An environment; `deploy` opens that deployment's record. `note`: a line shown on arrival, never in a context. `newEnv`: the sidebar's New environment dialog is open (a string: the name already typed). */
+  | { at: 'env'; env: string; deploy?: string; note?: string; newEnv?: boolean | string }
   /** The environment's secrets and variables. */
   | { at: 'secrets'; env: string }
 
@@ -83,7 +83,12 @@ export function routeFromContext(ctx: unknown): Route | null {
       return { at: 'secrets', env: str(c.env) ?? '' }
     case 'env':
       if (c.tab === 'settings') return { at: 'secrets', env: str(c.env) ?? '' }
-      return { at: 'env', env: str(c.env) ?? '', deploy: str(c.deploy) }
+      return {
+        at: 'env',
+        env: str(c.env) ?? '',
+        deploy: str(c.deploy),
+        ...(c.newEnv === true || str(c.newEnv) ? { newEnv: c.newEnv as boolean | string } : {}),
+      }
   }
   return legacyRoute(c)
 }
@@ -117,13 +122,13 @@ export function defaultRoute(s: Status): Route {
 export type PathItem = { label: string; to?: Route }
 
 /**
- * The path bar of a route: its ancestors, each with where it goes, then the place itself (`Projects`,
- * `Projects / registry · dev`, `… / Deploy` (on a phone `Deploy to dev`), `… / Deployment #6`, `… / Secrets and variables`,
- * `Projects / Add a project`). Back goes to the last ancestor with a `to`: always the parent, never the history.
+ * The path bar of a route: its ancestors, each with where it goes, then the place itself (`Home`,
+ * `Home / registry · dev`, `… / Deploy` (on a phone `Deploy to dev`), `… / Deployment #6`, `… / Secrets and variables`,
+ * `Home / Add a project`). Back goes to the last ancestor with a `to`: always the parent, never the history.
  */
 export function pathOf(r: Route, s: Status, narrow = false): PathItem[] {
   const p = s.project
-  const projects: PathItem = { label: 'Projects', to: { at: 'start' } }
+  const projects: PathItem = { label: 'Home', to: { at: 'start' } }
   const label = (id: string) => {
     const env = p?.environments.find((e) => e.id === id)?.name
     const project = p?.cloud_project?.name ?? p?.repository
@@ -132,7 +137,7 @@ export function pathOf(r: Route, s: Status, narrow = false): PathItem[] {
   const env = (id: string): PathItem => ({ label: label(id), to: { at: 'env', env: id } })
   switch (r.at) {
     case 'start':
-      return [{ label: 'Projects' }]
+      return [{ label: 'Home' }]
     case 'env': {
       if (!r.deploy) return [projects, { label: label(r.env) }]
       const n = s.deploys.find((d) => d.id === r.deploy)?.number

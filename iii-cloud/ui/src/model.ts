@@ -726,7 +726,7 @@ export function deployRows(d: Deploy): DeployRow[] {
 }
 
 /** The canvas's five stages: the cloud's seven steps (config, secrets and the release command share one). */
-const STAGE_GROUPS: [key: string, short: string, names: string[]][] = [
+export const STAGE_GROUPS: [key: string, short: string, names: string[]][] = [
   ['plan', 'Plan', ['validation']],
   ['build', 'Build', ['build']],
   ['data', 'Database and secrets', ['resources', 'config_secrets', 'release']],

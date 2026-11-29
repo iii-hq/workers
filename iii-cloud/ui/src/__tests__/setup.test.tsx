@@ -91,7 +91,7 @@ describe('sign in (First1)', () => {
     await mount({ ...startStatus, connection: boards['setup-signin'].status.connection }, ctx({ at: 'setup' }))
     expect(text()).toContain('WXYZ-1234')
     await click(btn('Cancel'))
-    expect(path()).toBe('Projects')
+    expect(path()).toBe('Home')
   })
 
   it('the key goes to the vault with secrets::set, then connect carries only its name', async () => {
@@ -365,7 +365,7 @@ describe('the button: the calls in order, then the Deploy place', () => {
     expect(of(h, 'iii-cloud::check')).toEqual([
       { run: true, from_page: true, manifest: 'api/worker-compose.staging.yaml' },
     ])
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
   })
 
   it('the check always names the file the row shows, the environment’s own included', async () => {
@@ -446,7 +446,7 @@ describe('the button: the calls in order, then the Deploy place', () => {
       { cloud_project_id: 'p1', name: 'staging', branch: 'main', manifest: FILE, copy_from: DEV.id },
     ])
     expect(of(h, 'iii-cloud::project::use')[0]).toMatchObject({ cloud_project_id: 'p1', environment_id: 'e-stg' })
-    expect(path()).toBe('Projects / registry · staging / Deploy')
+    expect(path()).toBe('Home / registry · staging / Deploy')
   })
 
   it('a create iii cloud refuses stops there: its own sentence, no use, no check, and the button stays', async () => {
@@ -574,7 +574,7 @@ describe('no folder known yet, and adding a project', () => {
 
   it('starts clean: both ways in, nothing read, even with the chat folder and an earlier candidate', async () => {
     const h = await mount(stale, { ...add, workingDir: '/home/you/workspaces/billing' }, cloud)
-    expect(path()).toBe('Projects / Add a project')
+    expect(path()).toBe('Home / Add a project')
     expect(el.querySelector('.iii-cloud-setup-title')?.textContent).toBe('Add a project')
     expect([...el.querySelectorAll('.iii-cloud-add-choices [role=row]')].map((r) => r.textContent)).toEqual([
       'Use a project already in iii cloudPick the project, then its folder on this machine. Add an environment or deploy from here.',
@@ -586,7 +586,7 @@ describe('no folder known yet, and adding a project', () => {
     expect(of(h, 'iii-cloud::project::resolve')).toEqual([])
     expect(detail('Folder')).toBeNull()
     await click(btn('Cancel'))
-    expect(path()).toBe('Projects')
+    expect(path()).toBe('Home')
   })
 
   it('option 1 is off, with the reason, when the account has no project in iii cloud', async () => {

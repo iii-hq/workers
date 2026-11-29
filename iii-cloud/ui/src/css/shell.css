@@ -22,15 +22,144 @@
   font-size: 13px;
   font-weight: 500;
 }
-/* The link to the console: its icon stays on the text's line. */
-[data-iii-ui='iii-cloud'] .iii-cloud-side > .iii-cloud-linkbtn {
+/* The top of the sidebar (the board): the Home button (36, framed) and the project selector (48, framed, name and team). */
+[data-iii-ui='iii-cloud'] .iii-cloud-side-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-side-home {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-xl);
+  background: var(--color-panel);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sel {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 48px;
+  padding: 0 8px 0 6px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-xl);
+  background: var(--color-panel);
+  color: var(--color-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sel > svg {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sel-text,
+[data-iii-ui='iii-cloud'] .iii-cloud-selitem-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sel-text > span,
+[data-iii-ui='iii-cloud'] .iii-cloud-selitem-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The project's letter: ink on the one in use, surface on the others. */
+[data-iii-ui='iii-cloud'] .iii-cloud-selletter {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-lg);
+  background: var(--color-edge);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: lowercase;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sel .iii-cloud-selletter {
+  width: 30px;
+  height: 30px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-selletter[data-current],
+[data-iii-ui='iii-cloud'] [aria-checked='true'] .iii-cloud-selletter {
+  background: var(--color-ink);
+  color: var(--color-panel);
+}
+/* The menu: 324 wide; a project is 48 tall, its name 14, its state line faint at 12 with a dot. */
+[data-iii-ui='iii-cloud'] .iii-cloud-selmenu {
+  width: 324px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-selitem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 6px 10px 6px 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-selitem-name {
+  font-size: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-selitem[aria-checked='true'] .iii-cloud-selitem-name {
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-selitem-line {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 0 10px;
+  font-size: 12px;
+  color: var(--color-ink-faint);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-side > .iii-cloud-linkbtn > svg {
+/* New environment, disabled: its reason stays readable (faint), the label is dimmed. */
+[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item[disabled] .iii-ui-list-item__description {
+  color: var(--color-ink-faint);
+}
+/* The New environment dialog (the board): 600 wide, the form, a note on surface, the footer with the console link. */
+[data-iii-ui='iii-cloud'] [data-iii-ui='iii-cloud'] .iii-cloud-ned {
+  width: 600px;
+  max-width: calc(100vw - 32px);
+  gap: 0;
+  padding: 22px 24px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ned-form {
+  display: flex;
+  flex-direction: column;
+  padding-top: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ned-form .iii-cloud-ne-choices {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ned-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 12px 14px;
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  font-size: 12px;
+  line-height: 1.55;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ned-note > svg,
+[data-iii-ui='iii-cloud'] .iii-cloud-ned-note > span:first-child {
+  margin-top: 5px;
   flex-shrink: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ned-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 20px;
 }
 /* Environment rows are 44 px (the board's), the name 13 px and 500 once selected. */
 [data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item {
