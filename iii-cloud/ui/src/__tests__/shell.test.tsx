@@ -9,7 +9,24 @@ import { DEV, FILE } from '../fixtures/setup'
 import { hubOf } from '../hub'
 import type { ChangeEvent, Status } from '../types'
 import { fakeHost } from './host'
-import { board, btn, click, cloudAnswers, ctx, el, flush, mount, root, row, text, ui, usePage } from './util'
+import {
+  board,
+  btn,
+  click,
+  cloudAnswers,
+  ctx,
+  el,
+  flush,
+  homeCell,
+  homeGroup,
+  homeOpen,
+  mount,
+  root,
+  row,
+  text,
+  ui,
+  usePage,
+} from './util'
 
 vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
 vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
@@ -53,7 +70,7 @@ describe('Manage', () => {
     )
     expect(path()).toBe('Home')
     expect(el.querySelector('aside')).toBeNull()
-    await click(btn('Open'))
+    await click(homeOpen('registry', 'production'))
     expect(uses(h)).toEqual([])
     expect(description()).toBe('you@example.com · team iii (Owner)')
     expect(side()).not.toBeNull()
@@ -249,12 +266,12 @@ describe('no deploy pill in the path bar (no board has one; Projects says which 
 })
 
 describe('Start: the project in use with a deploy going on', () => {
-  it('the row says Deploying and what runs; its one action is Open, to the environment', async () => {
+  it('the row says Deploying, what runs and for how long; the row opens the environment', async () => {
     await board('start-deploying')
-    expect(text()).toMatch(/registryDeployingproduction · deployment #6 is starting the workers · \d+ min so far/)
+    expect(homeCell('registry', 'production', 'now')).toBe('Deploying #6starting the workers')
+    expect(homeCell('registry', 'production', 'last')).toMatch(/^\d+ min so far$/)
     expect(btn('Follow deploy')).toBeNull()
-    expect(btn('Open')?.getAttribute('data-variant')).toBe('secondary')
-    await click(btn('Open'))
+    await click(homeOpen('registry', 'production'))
     expect(path()).toBe('Home / registry · production')
   })
 })
@@ -272,7 +289,7 @@ describe("every project's deploys going on (running_deploys)", () => {
     const [, billing] = b.status.running_deploys ?? []
     const held = { ...billing, deploy: { ...billing.deploy, status: 'needs_action' as const } }
     await mount({ ...b.status, running_deploys: [held] }, b.context ? ctx(b.context) : {}, cloudAnswers(b.cloud ?? {}))
-    expect(text()).toContain('billingNeeds youdev · deployment #8 needs your action')
+    expect(homeCell('billing', 'dev', 'now')).toBe('Needs youiii cloud holds #8 until you approve it.')
   })
 
   it('the project in use: a held deployment of another environment says Needs you on its row, naming both', async () => {
@@ -289,7 +306,7 @@ describe("every project's deploys going on (running_deploys)", () => {
       deploy: { ...here.deploy, environment_id: other.id, status: 'needs_action' as const },
     }
     await mount({ ...withOther, running_deploys: [held, billing] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
-    expect(text()).toContain(`registryNeeds you${other.name} · deployment #${here.deploy.number} needs your action`)
+    expect(homeCell('registry', other.name, 'now')).toBe(`Needs youiii cloud holds #${here.deploy.number} until you approve it.`)
   })
 
   it('the "Projects" crumb carries a warn dot while a held deployment is not on the screen, and not for a running one', async () => {
@@ -354,7 +371,7 @@ describe("every project's deploys going on (running_deploys)", () => {
     expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Home')
   })
 
-  it('Projects: a running deployment and a held one on the same project: the row says both, and Needs you wins the chip', async () => {
+  it("Home: a running deployment and a held one on the same project: each environment's row says its own, Needs you first", async () => {
     const b = boards['start-moving']
     const other = { id: 'e-staging', name: 'staging', production: false, branch: 'staging' }
     const withOther = {
@@ -368,17 +385,18 @@ describe("every project's deploys going on (running_deploys)", () => {
       deploy: { ...here.deploy, id: 'd-h', number: 5, environment_id: other.id, status: 'needs_action' as const },
     }
     await mount({ ...withOther, running_deploys: [here, held] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
-    expect(text()).toMatch(
-      /registryNeeds you.*deployment #6 is starting the workers.*staging deployment #5 needs your action/,
-    )
-    expect(text()).not.toMatch(/registryDeploying/)
+    expect(homeCell('registry', 'staging', 'now')).toBe('Needs youiii cloud holds #5 until you approve it.')
+    expect(homeCell('registry', 'production', 'now')).toBe('Deploying #6starting the workers')
+    expect(
+      [...(homeGroup('registry')?.querySelectorAll('.iii-cloud-home-env') ?? [])].map((x) => x.textContent),
+    ).toEqual(['staging', 'production'])
   })
 
   it('Start: every row with a deploy going on says it; Open on another project takes it up first', async () => {
     const h = await board('start-moving')
-    expect(text()).toMatch(/registryDeployingproduction · deployment #6 is starting the workers · \d+ min so far/)
-    expect(text()).toMatch(/billingDeployingdev · deployment #8 is starting the workers · \d+ min so far/)
-    await click(el.querySelector('button[aria-label^="Open billing"]'))
+    expect(homeCell('registry', 'production', 'now')).toBe('Deploying #6starting the workers')
+    expect(homeCell('billing', 'dev', 'now')).toBe('Deploying #8starting the workers')
+    await click(homeOpen('billing', 'dev'))
     await confirmLeave()
     await flush()
     expect(uses(h)).toEqual([

@@ -46,6 +46,22 @@ export const byText = (sel: string, t: string) => [...el.querySelectorAll(sel)].
 export const btn = (t: string) => byText('button', t) ?? el.querySelector(`button[aria-label="${t}"]`)
 /** A row of a list (the mock renders ListItem as `[role=row]`) whose text starts with `t`. */
 export const row = (t: string) => [...el.querySelectorAll('[role=row]')].find((r) => r.textContent?.startsWith(t))
+/** Home's table (canvas Home4): the projects in order, a project's group, an environment's row and its cells. */
+export const homeNames = () =>
+  [...el.querySelectorAll('[role=table][aria-label="Projects on this machine"] [role=rowgroup]')].map((g) =>
+    g.getAttribute('aria-label'),
+  )
+export const homeGroup = (name: string) =>
+  el.querySelector(`[role=table][aria-label="Projects on this machine"] [role=rowgroup][aria-label="${name}"]`)
+export const homeRow = (name: string, env: string) =>
+  [...(homeGroup(name)?.querySelectorAll('.iii-cloud-home-row') ?? [])].find(
+    (r) => r.querySelector('.iii-cloud-home-env')?.textContent === env,
+  )
+export const homeCell = (name: string, env: string, cell: 'now' | 'serving' | 'last') =>
+  homeRow(name, env)?.querySelector(`.iii-cloud-home-${cell}`)?.textContent
+/** The button that opens an environment from its row (the whole row is it). */
+export const homeOpen = (name: string, env: string) =>
+  el.querySelector(`button[aria-label="Open ${name} · ${env}"]`) as HTMLButtonElement | null
 
 /** Types into a controlled input the way React sees it. */
 export async function type(input: Element | null, value: string) {
