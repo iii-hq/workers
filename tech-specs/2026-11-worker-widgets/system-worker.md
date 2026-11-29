@@ -176,22 +176,85 @@ disks:   { include: [], exclude: [] }
 volumes: { exclude: [] }                # mount points
 ```
 
-## The page and the widget
+## The page and the widgets
 
 - The System page (catalogue 3): the host, uptime and OS; a CPU `Chart`
   with the GPU as a second line and the 85 % threshold; `Stat` tiles with
   sparklines for memory, temperature, GPU, disk and network; volumes with a
   `Meter`; a window picker (1 min, 15 min, 1 h, 24 h).
-- The Machine widget (milestone 1's API): S one metric; M two; L four,
-  with sparklines; XL a CPU and GPU chart with the 85 % line and six
-  numbers (Mac and tablet). Stats go two to a row: four values-only Stats
-  or six with sparklines do not fit the M and L cells (examples/widgets,
-  checked in the docs site's preview). Parameters: Metrics (ordered,
-  limited per size; CPU, memory, temperature, GPU, GPU memory, disk,
-  network, space, load, swap), History, Volume (when Space is chosen). The
-  widget reads `system::history` once and then follows `system::on-sample`;
-  a metric the history does not carry (no GPU, no sensor) is left out. The
-  frame turns `attention` while the CPU is at or above 85 %.
+- The Home widgets (catalogue 4, `native-ui/src/*.tsx`): 17 in one app,
+  declared in the descriptor's `widgets` so the app lists them without
+  running the bundle (`limits.maxWidgetsPerApp` is 24). The worker leaves
+  out a widget whose hardware the machine lacks (battery, fans, power, GPU,
+  containers, pressure); each view still says what is missing when the
+  data is not there, with an icon, a title and the reason sized for an S or
+  M cell (an `EmptyState` alone fills one).
+- What they share: they observe only while `env.visible`; they read
+  `system::history` once when they start following and then follow
+  `system::on-sample`; a failed read is tried again on the first sample
+  after it and then every fifth (every 15 s for those that read without
+  following); `open` is the System page; Stats draw their history as an
+  area behind the value (`chart: backdrop`) with smooth curves; testTags
+  are `<id>-…`.
+
+| Widget | Sizes | Parameters | Data |
+|---|---|---|---|
+| `machine` Machine | S M L XL | Metrics (ordered; S 1, M 2, L 6, XL 8 of CPU, memory, temperature, GPU, GPU memory, disk, network, space, load, swap), History (1 min, 15 min, 1 h, 24 h), Volume (`system::volumes`, with Space), GPU (`system::gpus`, with GPU), Chart (behind, under, none), Layout (L and XL: auto, chart, grid, highlight, gauges, overlay, list) | The chosen metrics' series and `cpu`, at every size; the snapshot for the gauges' temperature limit |
+| `gpu` GPU | S M L | GPU (`system::gpus`; none = the one with the most memory) | The snapshot every 10 s (name, memory, temperature); `gpu:<id>`, `vram:<id>`, `power.gpu:<id>` and the GPU's `temp:<sensor>` |
+| `temps` Temperatures | M L XL | none | The snapshot every minute (sensors and limits); `temp:<id>` at L and XL |
+| `traffic` Traffic | M L XL | Source (network, disk), Interface (`system::interfaces`, with network), Disk (`system::disks`, with disk) | `net.rx` and `net.tx`, or `disk.read` and `disk.write`, with `:<device>` for one device |
+| `volumes` Volumes | M L | none | The snapshot every 5 min; `space:<mount>` from the samples |
+| `health` Health | S M | none | The snapshot every 5 min; `cpu`, `ram`, every `temp:<id>` and `space:<mount>` |
+| `processes` Processes | M L XL | Sort (CPU, memory) | `system::on-processes` |
+| `workers` iii workers | M L XL | none | `system::on-workers` |
+| `load` Load | S M | none | `load`; the snapshot every minute (the 5 and 15 minute loads, threads) |
+| `host` This machine | M L | none | The snapshot every hour, no samples; the uptime counts on by the minute |
+| `cores` Cores | M L XL | none | The snapshot (how many CPUs); `cpu:<n>` from the samples |
+| `power` Power | S M L | none | The snapshot every minute (the sources); `power.gpu`, `power.cpu`, `power.<id>` |
+| `fans` Fans | M L | none | The snapshot every minute; `fan:<id>` at L |
+| `pressure` Pressure | S M L | none | `psi.cpu`, `psi.mem`, `psi.io` |
+| `battery` Battery | S M | none | `battery` over 1 h; the snapshot every 30 s (state, time left, health, cycles) |
+| `ssd` SSD health | M L | none | The snapshot every 5 min, no samples |
+| `containers` Containers | M L XL | none | `system::on-containers` |
+
+- Machine: S one metric and M two, each a Stat with its series; L and XL
+  follow Layout. Auto is grid at L (four, peak and its time under each)
+  and chart at XL (a CPU and GPU chart with the 85 % line, axes, and the
+  other metrics as numbers beside it; the legend carries CPU and GPU now).
+  Highlight puts the first metric large, with its average, peak and time,
+  and the minutes at or over 85 % for the CPU, over the others as numbers;
+  gauges draws rings for what has a ceiling (L four, XL six; temperature
+  against the sensor's own limit); overlay draws up to four percentages on
+  one chart, with a NOW / PEAK table at XL; list gives each metric a row
+  with a sparkline (XL adds the average and the peak). The frame turns
+  `attention` while the CPU is at or above 85 %.
+- GPU: S how busy; M and GPU memory; L and temperature and power, the
+  subtitle the GPU's name. The temperature is the sensor `gpu:<id>` (or
+  `<id>`), else the snapshot's `gpus[].c`.
+- Temperatures: every sensor, the hottest against its limit first, M as
+  bars and L and XL as sparklines with a badge (XL adds the limit); teal,
+  amber within 15 °C of the limit, rose within 5 °C (80 and 90 °C without
+  one). Traffic mirrors in above the line and out below it on one scale
+  rounded up (1, 1.5, 2, 2.5, 3, 4, 5, 6, 8 × 10ⁿ), with the rates now in
+  the legend; L adds the peaks and what went through, XL the axes and the
+  two sides as numbers.
+- Health judges, in `src/rules.ts`: the CPU at or above 85 % for 5
+  minutes (a warning, and only with its history); memory at 90 % for a
+  minute (critical from 97 %); a volume 90 % full (critical from 98 %); a
+  temperature within 5 °C of its limit for a minute (critical at it; 90
+  and 100 °C without a limit). S shows the headline (All normal, 1
+  warning, 1 critical · 2 warnings) and the first finding; M adds a dot per
+  check.
+- Processes, iii workers and Containers: a NAME / CPU / MEMORY table, M 3
+  rows, L 6, XL 8 with a PID, process-count or ID column. Load: S the
+  minute load against the threads, M the three. Cores: a bar per logical
+  CPU, its length the load and its hue blue, amber from 60 %, rose from
+  85 %, in the columns that give the bars the most room without a
+  half-empty last row; past what fits, one bar chart. Pressure: S the resource waited on most, M the three, L each
+  with its peak. Battery: S the charge with its state, M and health and
+  cycles. SSD health: each NVMe drive's wear, data written, errors and
+  hours on; a drive the worker may not read says it needs root or
+  `CAP_SYS_ADMIN`.
 
 ## Layout
 

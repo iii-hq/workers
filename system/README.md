@@ -7,9 +7,7 @@ answers everything now, `system::history` up to 24 hours of each figure, and
 samples every second while someone observes and every 10 seconds otherwise,
 reads `/proc` and `/sys` on Linux and IOKit on macOS without starting any
 process, and keeps its history in memory (a restart starts it empty). The iii
-app shows it all on its System page, and on Home in the Machine widget: the
-metrics you pick (one at S, two at M, four with sparklines at L, six beside a
-CPU and GPU chart at XL), over the window you pick.
+app shows it all on its System page, and on Home in the widgets below.
 
 ## Install
 
@@ -103,3 +101,29 @@ follow.ready().await?;
 Observing is what makes the worker sample every second, so dispose of the
 observer when nothing shows the figures anymore. Rates are computed over the
 time that actually passed between two samples.
+
+## Home widgets
+
+The iii app lists these on Home (the worker leaves out the ones whose
+hardware the machine lacks). Each follows the worker only while it is on
+screen, and opens the System page.
+
+| Widget | Sizes | What it shows |
+|---|---|---|
+| Machine | S M L XL | The metrics you pick (CPU, memory, temperature, GPU, GPU memory, disk, network, space, load, swap) over the window you pick; at L and XL a layout: a chart, a grid, one metric large, rings, an overlay or a list |
+| GPU | S M L | How busy a GPU is, its memory, temperature and power (pick the GPU, or the one with the most memory) |
+| Temperatures | M L XL | Every sensor, tinted by how close it is to its own limit |
+| Traffic | M L XL | Network or disk traffic mirrored, in above the line and out below, for all devices or the one you pick |
+| Volumes | M L | How full each volume is, the fullest first |
+| Health | S M | All normal, or what has stayed past its limit: the CPU at 85 % for 5 minutes, memory at 90 %, a volume 90 % full, a temperature near its limit |
+| Processes | M L XL | The processes using the most CPU or memory |
+| iii workers | M L XL | Each iii worker's CPU and memory, its whole process tree |
+| Load | S M | The 1, 5 and 15 minute load against the CPU threads |
+| This machine | M L | The name, OS, uptime, CPU, kernel, memory and GPUs |
+| Cores | M L XL | Each logical CPU as a bar, coloured by how busy it is |
+| Power | S M L | The watts the GPUs draw, and the CPU's when the worker may read it |
+| Fans | M L | Each fan's speed |
+| Pressure | S M L | How much of the time tasks wait for the CPU, memory or I/O (Linux PSI) |
+| Battery | S M | The charge, charging or how long it lasts, health and cycles |
+| SSD health | M L | Each NVMe drive's wear, data written, errors and hours on (needs root or `CAP_SYS_ADMIN` on Linux) |
+| Containers | M L XL | The Docker or Podman containers running, with their CPU and memory |
