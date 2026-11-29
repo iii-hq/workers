@@ -20,7 +20,7 @@ fixtures). Its tests in the harness: `test/example.test.ts`.
 
 | Id | Sizes | Parameters | What |
 |---|---|---|---|
-| `machine` | S M L XL | `metrics` many (max S 1, M 4, L 6, XL 6), `window` one, `threshold` number 50–100 | Stats with sparklines at S and M, without at L; at XL a CPU and GPU area chart with the threshold line, and the Stats beside it |
+| `machine` | S M L XL | `metrics` many (max S 1, M 2, L 4, XL 6), `window` one, `threshold` number 50–100 | Stats two to a row: values only at S and M, with sparklines at L; at XL a CPU and GPU area chart with the threshold line, and the Stats beside it |
 | `inbox` | S M L | `kinds` many, `working` toggle, `search` text | At S the count; at M and L a List with `fit` of the asks that match. Badge = the count, tone `attention` when there are any; a tap opens `root` |
 | `projects` | S M L XL | `projects` from `widgets::projects` (multi), `order` one, `done` toggle | 1, 2 or 3 projects with their Steps (compact below XL); no choice = all three |
 
@@ -33,8 +33,9 @@ fixtures). Its tests in the harness: `test/example.test.ts`.
 | Tag | What |
 |---|---|
 | `machine` | The Machine Widget root; subtitle `workstation · <window>` |
-| `machine-stats` | The Row of Stats (S, M, L): as many as the size allows |
-| `machine-xl` | The XL Row: Chart and a Column of Stats |
+| `machine-stats` | The Column of Stat rows (S, M, L): as many Stats as the size allows, two to a row |
+| `machine-xl` | The XL Row: the Chart, then `machine-xl-stats` |
+| `machine-xl-stats` | The XL Column of Stat rows, two to a row |
 | `inbox` | The Needs you Widget root; subtitle `Chat`, or `Chat · 2 working` with `working` on |
 | `inbox-list` | The List with `fit` (M, L) |
 | `projects` | The Projects Widget root; badge `<n> active` |

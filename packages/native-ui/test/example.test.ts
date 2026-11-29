@@ -281,12 +281,18 @@ describe('examples/widgets', () => {
 
   it('shows as many metrics as the size allows, and a chart at XL', async () => {
     const h = await createTestHost({ bundle: source, ns: 'widgets' })
+    const stats = () => h.findAll({ type: 'Stat' })
     const inst = await h.mountWidget('machine', { metrics: ['cpu', 'ram', 'temp', 'gpu', 'disk'] }, { size: 'M', ...BOX.M })
-    expect(h.find('machine-stats').slots?.children).toHaveLength(4)
+    expect(stats().map((s) => s.props?.label)).toEqual(['CPU', 'Memory'])
+    expect(stats()[0].props?.series).toBeUndefined()
     await h.resizeWidget(inst, { size: 'S', ...BOX.S })
-    expect(h.find('machine-stats').slots?.children).toHaveLength(1)
+    expect(stats()).toHaveLength(1)
+    await h.resizeWidget(inst, { size: 'L', ...BOX.L })
+    expect(h.find('machine-stats').slots?.children).toHaveLength(2) // two rows of two
+    expect(stats()[0].props?.series).toHaveLength(30)
     await h.resizeWidget(inst, { size: 'XL', ...BOX.XL })
     expect(h.find('machine-xl').slots?.children?.[0].type).toBe('Chart')
+    expect(stats()).toHaveLength(5)
     await h.setWidgetParams(inst, { window: '1h' })
     expect(h.prop('machine', 'subtitle')).toBe('workstation · 1h')
   })

@@ -706,7 +706,7 @@ const RemoteScreenThumb = () => (
 const WidgetScene = () => (
   <Widget title="Machine" subtitle="workstation · 15m" badge="24%">
     <Row gap={8}>
-      <Stat weight={1} label="CPU" value="24" unit="%" hue="blue" series={LATENCY.map((v) => Math.round(v / 8))} />
+      <Stat weight={1} label="CPU" value="24" unit="%" hue="blue" />
       <Stat weight={1} label="Memory" value="18.4" unit="GB" hue="purple" />
     </Row>
   </Widget>

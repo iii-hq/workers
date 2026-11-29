@@ -2,7 +2,7 @@
  * The widgets example (catalogue 4, widget.v1): three widgets with fixed
  * data and every parameter kind, for a host's Home tests and screenshots
  * (README.md lists the testTags). Machine draws S to XL with a per-size
- * limit; Inbox fits a List and repeats with other parameters; Projects
+ * limit, two Stats to a row (sparklines only at L, where they fit); Inbox fits a List and repeats with other parameters; Projects
  * takes its project list from `widgets::projects` (a `from` parameter: the
  * host's fake engine answers it). It calls no other engine function.
  */
@@ -61,7 +61,7 @@ const machine = defineWidget({
   params: {
     metrics: param.many(
       Object.entries(METRICS).map(([value, m]) => ({ value, label: m.label, icon: m.icon })),
-      { label: 'Metrics', default: ['cpu', 'ram', 'temp', 'net'], min: 1, max: { S: 1, M: 4, L: 6, XL: 6 } },
+      { label: 'Metrics', default: ['cpu', 'ram', 'temp', 'net'], min: 1, max: { S: 1, M: 2, L: 4, XL: 6 } },
     ),
     window: param.one(
       [
@@ -77,29 +77,37 @@ const machine = defineWidget({
   view: () => {
     const w = useWidget<typeof machine>()
     const shown = () => w.params().metrics.slice(0, w.max('metrics')).map((k) => METRICS[k])
+    // Two to a row.
+    const rows = () => shown().reduce<Metric[][]>((out, m, i) => (i % 2 ? out[out.length - 1].push(m) : out.push([m]), out), [])
     return (
       <Widget subtitle={`workstation · ${w.params().window}`} testTag="machine">
         <Show
           when={w.size() === 'XL'}
           fallback={
-            <Row gap={8} testTag="machine-stats">
-              <For each={shown()}>
-                {(m) => (
-                  <Stat
-                    weight={1}
-                    label={m.label}
-                    value={m.value}
-                    unit={m.unit}
-                    icon={m.icon}
-                    hue={m.hue}
-                    series={w.size() === 'S' || w.size() === 'M' ? m.series : null}
-                  />
+            <Column gap={8} testTag="machine-stats">
+              <For each={rows()}>
+                {(row) => (
+                  <Row gap={8}>
+                    <For each={row}>
+                      {(m) => (
+                        <Stat
+                          weight={1}
+                          label={m.label}
+                          value={m.value}
+                          unit={m.unit}
+                          icon={m.icon}
+                          hue={m.hue}
+                          series={w.size() === 'L' ? m.series : null}
+                        />
+                      )}
+                    </For>
+                  </Row>
                 )}
               </For>
-            </Row>
+            </Column>
           }
         >
-          <Row gap={12} testTag="machine-xl">
+          <Row gap={12} weight={1} align="stretch" testTag="machine-xl">
             <Chart
               weight={1}
               kind="area"
@@ -111,8 +119,16 @@ const machine = defineWidget({
               unit="%"
               height={-1}
             />
-            <Column gap={6} width={220}>
-              <For each={shown()}>{(m) => <Stat label={m.label} value={m.value} unit={m.unit} hue={m.hue} />}</For>
+            <Column gap={8} width={260} testTag="machine-xl-stats">
+              <For each={rows()}>
+                {(row) => (
+                  <Row gap={8}>
+                    <For each={row}>
+                      {(m) => <Stat weight={1} label={m.label} value={m.value} unit={m.unit} hue={m.hue} />}
+                    </For>
+                  </Row>
+                )}
+              </For>
             </Column>
           </Row>
         </Show>

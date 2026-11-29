@@ -1,6 +1,7 @@
 /**
  * A Home widget (catalogue 4): Machine draws a host's load at each size, S
- * to XL, with a per-size limit on its metrics. Pick a size above the
+ * to XL, with a per-size limit on its metrics (sparklines only at L, where
+ * they fit). Pick a size above the
  * preview; a tap opens the app's root page, and Back comes back.
  */
 import {
@@ -46,16 +47,18 @@ const machine = defineWidget({
   view: () => {
     const w = useWidget<typeof machine>()
     const shown = () => w.params().metrics.slice(0, w.max('metrics')).map((k) => METRICS[k as Key])
+    // Two to a row; sparklines only where they fit (L).
+    const rows = () => [shown().slice(0, 2), shown().slice(2)].filter((row) => row.length)
     return (
       <Widget subtitle={`workstation · ${w.params().window}`} badge="24%">
         <Show
           when={w.size() === 'XL'}
           fallback={
             <Column gap={8}>
-              <For each={w.size() === 'L' ? [shown().slice(0, 2), shown().slice(2)] : [shown()]}>
-                {(line) => (
+              <For each={rows()}>
+                {(row) => (
                   <Row gap={8}>
-                    <For each={line}>
+                    <For each={row}>
                       {(m) => (
                         <Stat
                           weight={1}
@@ -64,7 +67,7 @@ const machine = defineWidget({
                           unit={m.unit}
                           icon={m.icon}
                           hue={m.hue}
-                          series={[...m.series]}
+                          series={w.size() === 'L' ? [...m.series] : null}
                         />
                       )}
                     </For>
@@ -74,7 +77,7 @@ const machine = defineWidget({
             </Column>
           }
         >
-          <Row gap={12} weight={1}>
+          <Row gap={12} weight={1} align="stretch">
             <Chart
               weight={1}
               kind="area"
@@ -85,8 +88,16 @@ const machine = defineWidget({
               unit="%"
               height={-1}
             />
-            <Column gap={8} width={200}>
-              <For each={shown()}>{(m) => <Stat label={m.label} value={m.value} unit={m.unit} hue={m.hue} />}</For>
+            <Column gap={8} width={260}>
+              <For each={rows()}>
+                {(row) => (
+                  <Row gap={8}>
+                    <For each={row}>
+                      {(m) => <Stat weight={1} label={m.label} value={m.value} unit={m.unit} hue={m.hue} />}
+                    </For>
+                  </Row>
+                )}
+              </For>
             </Column>
           </Row>
         </Show>
