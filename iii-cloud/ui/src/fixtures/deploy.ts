@@ -1,6 +1,7 @@
 // Deploy from this machine boards (U4): deploy-what, deploy-review, deploy-follow-*. A feature branch
 // goes to `dev`, an environment on its own branch (it deploys by a push, no pull request).
 
+import type { DeploymentEvent } from '../follow'
 import type { CheckSummary, CloudDeployment, CommitLine, Deploy, Status } from '../types'
 import { apiPath, type Board, base, DEPLOY_BASE, ENV, NOW, project, ready, request, run, st, T } from './base'
 
@@ -312,6 +313,10 @@ const nextLogs = {
   next_cursor: null,
 }
 
+/** The same lines as the deployment's own events, oldest first (what the stream replays). */
+const logEvents = (lines: { time?: string; worker: string | null; message: string }[]): DeploymentEvent[] =>
+  lines.map((l) => ({ type: 'log', at: l.time ?? at(0), log: { ...l } }))
+
 export const failed6: Deploy = {
   ...deploy6,
   status: 'failed',
@@ -362,15 +367,12 @@ export const boards = {
   'deploy-follow-running': {
     status: { ...reviewed, deploys: [running6, serving5] },
     context: follow(running6),
-    cloud: {
-      [`${apiPath('/logs', DEV.id)}?deployment_id=dep-6`]: {
-        lines: [
-          { worker: 'search', message: 'loading trigram index (1.2M rows)' },
-          { worker: 'billing', message: 'started in group app' },
-          { worker: null, message: 'applying migration 0008_trgm.sql · done' },
-        ],
-        next_cursor: null,
-      },
+    stream: {
+      deployment: logEvents([
+        { worker: null, message: 'applying migration 0008_trgm.sql · done' },
+        { worker: 'billing', message: 'started in group app' },
+        { worker: 'search', message: 'loading trigram index (1.2M rows)' },
+      ]),
     },
   },
   'deploy-follow-live': {
@@ -400,8 +402,8 @@ export const boards = {
       [apiPath('/deployments', DEV.id)]: devDeployments,
       [apiPath('/machines', DEV.id)]: machines,
       [apiPath('/health', DEV.id)]: health,
-      [`${apiPath('/logs', DEV.id)}?deployment_id=dep-6`]: nextLogs,
     },
+    stream: { deployment: logEvents([...nextLogs.lines].reverse()) },
   },
   'deploy-follow-failed': { status: { ...reviewed, deploys: [failed6, serving5] }, context: follow(failed6) },
 } satisfies Record<string, Board>

@@ -43,3 +43,19 @@ export function fakeHost(
   } as unknown as Host
   return { host, calls, handlers, observed, compose, open }
 }
+
+/** What the worker's `on-stream` / `on-log` reach the page as: the observer the page opened for its follow gets the event. */
+export function push(
+  h: ReturnType<typeof fakeHost>,
+  fn: 'stream' | 'logs',
+  match: Record<string, unknown>,
+  event: Record<string, unknown>,
+) {
+  const follows = h.calls.filter((c) => c.id === `iii-cloud::${fn}::follow`)
+  const mine = follows.filter((c) => Object.entries(match).every(([k, v]) => c.payload?.[k] === v)).at(-1)
+  if (!mine) throw new Error(`no ${fn} follow for ${JSON.stringify(match)}; have ${JSON.stringify(follows.map((f) => f.payload))}`)
+  const id = String(mine.payload?.follow_id)
+  const handler = h.handlers.get(`iii::iii-cloud-ui::${fn}::${id}::console-test`)
+  if (!handler) throw new Error(`the page does not listen to follow ${id}`)
+  handler({ follow_id: id, environment_id: mine.payload?.environment_id, ...match, ...event })
+}

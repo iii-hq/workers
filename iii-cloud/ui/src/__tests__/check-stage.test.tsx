@@ -29,7 +29,7 @@ usePage()
 
 /** The stage as the area mounts it, on the hub's live status, with the launch note CloudPage shows above it. */
 function Live({ narrow = false, ...props }: { host: Host; go: (r: Route) => void; narrow?: boolean }) {
-  const { status } = useStatus(props.host, { poll: false })
+  const { status } = useStatus(props.host, { refresh: false })
   return status ? (
     <>
       <LaunchNote check={status.check?.id} />

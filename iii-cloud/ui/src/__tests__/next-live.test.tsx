@@ -57,7 +57,7 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
     expect(el.querySelectorAll('.iii-cloud-watch-tile')).toHaveLength(11)
     // Live now gives way to the panel while it is watched.
     expect(el.querySelector('section[aria-label="Live now"]')).toBeNull()
-    // iii cloud is asked again while the window is open: the machines and the health.
+    // While the window is open the machines and the health are read once; the machines stream and its snapshots follow (follow.test.tsx).
     expect(reads(h).filter((p) => /\/(machines|health)$/.test(p)).length).toBe(2)
 
     expect(rows().map((r) => r.querySelector('.iii-cloud-mono')?.textContent)).toEqual(['#6', '#5', '#3', '#2'])
@@ -78,7 +78,7 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
     expect(h.calls.filter((c) => c.id === 'iii-cloud::api::write')).toEqual([])
   })
 
-  it('after the 10 minutes the watch is over: Live now is back and the machines are read once, not every 15 s', async () => {
+  it('after the 10 minutes the watch is over: Live now is back and the machines are read once', async () => {
     at(WATCHING_AT + 5 * 60_000)
     const h = await board('next-watching')
     await settle()

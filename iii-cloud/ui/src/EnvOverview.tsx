@@ -1,11 +1,12 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Panel, Skeleton } from '@iii-dev/console-ui'
 import { RotateCcw, TriangleAlert } from 'lucide-react'
-import type { CSSProperties, ReactNode } from 'react'
+import { type CSSProperties, type ReactNode, useEffect } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
 import { useMembers } from './EnvDeploys'
 import { failedLine } from './FailureCard'
+import { useMachinesStream } from './follow'
 import { needsYou } from './findings'
 import { handOff } from './handoff'
 import { useActions, useLocked } from './hub'
@@ -753,19 +754,26 @@ export function LiveNow({
 type Serving = NonNullable<ReturnType<typeof servingOf>>
 
 /**
- * What iii cloud says about the serving deployment's workers for `WATCH_MS` after it went live. The worker reaches
- * iii cloud with request and answer only (no stream), so the health (restarts, crash loop) and the machines are
- * read again every 15 s while the window is open, and not at all after it.
+ * What iii cloud says about the serving deployment's workers for `WATCH_MS` after it went live. The machines come by
+ * iii cloud's machines stream, pushed by the worker (a snapshot on every change); the health (restarts, crash loop)
+ * is read once and again each time a snapshot arrives, and not at all after the window. The window's end is the one
+ * clock here: it only decides what is shown, it reads nothing.
  */
 export function useWatch(host: Host, status: Status, envId: string, serving: Serving | null) {
   const now = useNow(5000)
   const until = serving ? Date.parse(serving.since) + WATCH_MS : 0
   const open = !!serving && now < until
-  const poll = { pollMs: 15_000 }
-  const health = useCloud<Health>(host, status, envId, open ? '/health' : null, poll)
-  const machines = useCloud<Machines>(host, status, envId, open ? '/machines' : null, poll)
+  const health = useCloud<Health>(host, status, envId, open ? '/health' : null)
+  const read = useCloud<Machines>(host, status, envId, open ? '/machines' : null)
+  const live = useMachinesStream(host, envId, open)
+  const { refetch: readHealth } = health
+  useEffect(() => {
+    if (!live.snapshots) return
+    const t = setTimeout(readHealth, 300)
+    return () => clearTimeout(t)
+  }, [live.snapshots, readHealth])
   const seen = serving ? watchOf(health.data, serving.since) : null
-  return { open, now, until, serving, health: health.data, machines: machines.data, seen }
+  return { open, now, until, serving, health: health.data, machines: live.machines ?? read.data, seen }
 }
 export type Watch = ReturnType<typeof useWatch>
 

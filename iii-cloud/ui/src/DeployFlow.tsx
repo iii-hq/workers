@@ -32,6 +32,7 @@ import {
   TypedConfirm,
 } from './CheckStage'
 import { useDeployments } from './EnvOverview'
+import { type LogLine, useDeploymentEvents } from './follow'
 import { handOff, openAgentChat } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
 import { Deleted } from './Manage'
@@ -83,7 +84,7 @@ import {
 } from './parts'
 import { type AreaProps, envState, pathOf, type RouteAt } from './route'
 import { barScale, StageBar } from './StageBar'
-import type { BranchRef, CloudLogPage, Deploy, Health, Machines, Status } from './types'
+import type { BranchRef, Deploy, Health, Machines, Status } from './types'
 
 type Act = ReturnType<typeof useActions>
 
@@ -495,7 +496,7 @@ function Watching({
   past: WentLive[]
   health: Health | null
   machines: Cloud<Machines>
-  logs: CloudLogPage | null
+  logs: { lines: LogLine[] }
   prev: Deploy | undefined
   onCancel: (() => void) | null
 }) {
@@ -773,11 +774,18 @@ function Follow({
   const failed = isFailedDeploy(d)
   // The screen that watches the deploy (canvas Next1): going on, or just live.
   const watching = running || live
-  // The worker reads a deploy's log only once it ends: while it runs, the page reads the cloud's. Not pushed to the
-  // page yet (the worker reads events once, not as a stream), so these read again every 5 s while it runs.
-  const poll = running ? { pollMs: 5000 } : {}
-  const logs = useCloud<CloudLogPage>(host, status, envId, watching ? `/logs?deployment_id=${d.id}` : null, poll)
-  const health = useCloud<Health>(host, status, envId, watching ? '/health' : null, poll)
+  // Lines, stages and statuses come from the deployment's event stream, pushed by the worker (the cloud keeps them,
+  // so a page that opens late still gets the whole log). The health is read once, and again when an event changes a
+  // stage or the end: the short wait only joins a replay's burst of events into one read.
+  const events = useDeploymentEvents(host, envId, watching ? d.id : null)
+  const logs = { lines: events.lines }
+  const health = useCloud<Health>(host, status, envId, watching ? '/health' : null)
+  const { refetch: readHealth } = health
+  useEffect(() => {
+    if (!events.marks) return
+    const t = setTimeout(readHealth, 300)
+    return () => clearTimeout(t)
+  }, [events.marks, readHealth])
   const machines = useCloud<Machines>(host, status, envId, watching ? '/machines' : null)
   const env = status.project?.environment
   const address = env?.url ?? null
@@ -1059,7 +1067,7 @@ function Follow({
           past={lastWentLive(feed.data?.deployments, d.id)}
           health={health.data}
           machines={machines}
-          logs={logs.data}
+          logs={logs}
           prev={prev}
           onCancel={running && deployOrigin(status, d).from === 'machine' ? () => setCanceling(true) : null}
         />

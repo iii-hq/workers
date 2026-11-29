@@ -12,7 +12,7 @@ import { type Board, boards } from '../fixtures'
 import { clearHubStore } from '../hub'
 import type { Status } from '../types'
 import { ui } from './hooks-mock'
-import { fakeHost } from './host'
+import { fakeHost, push } from './host'
 
 export { ui }
 export const onClose = vi.fn()
@@ -106,10 +106,10 @@ export async function mount(
 }
 
 /** Mounts a board with its context and its cloud answers (`answers` adds or overrides). */
-export const board = (id: keyof typeof boards, extra: Partial<PageRenderProps> = {}, answers = {}) => {
+export async function board(id: keyof typeof boards, extra: Partial<PageRenderProps> = {}, answers = {}) {
   // Typed as a Board: an area module keyed with `satisfies` keeps each board's narrow type.
   const b: Board = boards[id]
-  return mount(
+  const h = await mount(
     b.status,
     { ...(b.context ? ctx(b.context) : {}), ...extra },
     {
@@ -119,4 +119,16 @@ export const board = (id: keyof typeof boards, extra: Partial<PageRenderProps> =
       ...answers,
     },
   )
+  // What the worker pushes once the page follows, as the observer delivers it.
+  // (a board whose screen follows nothing, like a deployment that is not this environment's, gets none)
+  const follows = (kind: string) => h.calls.some((c) => c.id === 'iii-cloud::stream::follow' && c.payload?.kind === kind)
+  if (follows('deployment')) for (const event of b.stream?.deployment ?? []) await pushEvent(h, { kind: 'deployment' }, event)
+  if (follows('machines')) for (const event of b.stream?.machines ?? []) await pushEvent(h, { kind: 'machines' }, event)
+  return h
+}
+
+/** One `on-stream` event of the follow the page opened (`match`: its request's fields), inside `act`. */
+export async function pushEvent(h: Parameters<typeof push>[0], match: Record<string, unknown>, event: object) {
+  await act(async () => push(h, 'stream', match, { type: 'event', event }))
+  await flush()
 }

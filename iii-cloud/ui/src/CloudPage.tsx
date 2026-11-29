@@ -54,7 +54,7 @@ export function CloudPage({
   // The last `panels.open` this pane followed: the same id again (a reload restoring the pane) is not a new one.
   const [seen, setSeen] = usePaneState<number | null>(`iii-cloud:context:${paneKey}`, null)
   const { ref, narrow } = useContainerNarrow({ below: NARROW_BELOW })
-  const { status, error, loaded, refresh } = useStatus(host, { poll: true })
+  const { status, error, loaded, refresh } = useStatus(host, { refresh: true })
   const { error: actionError, call } = useActions(host)
   const ctxId = panelContext?.id
   // The person sent this pane where it is (`go`, or a new `panels.open`): only then may it select an environment.
