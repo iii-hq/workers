@@ -41,9 +41,9 @@ libc = "0.2"
 libloading = "0.8"
 
 # Already in every worker's graph through iii-sdk (iii-helpers); on macOS it
-# reads the CPU, memory, network and sensors. Linux reads /proc and /sys.
+# reads the CPU, memory and sensors. Linux reads /proc and /sys.
 [target.'cfg(target_os = "macos")'.dependencies]
-sysinfo = { version = "0.38", default-features = false, features = ["system", "network", "component"] }
+sysinfo = { version = "0.38", default-features = false, features = ["system", "component"] }
 
 [dev-dependencies]
 serial_test = "3"

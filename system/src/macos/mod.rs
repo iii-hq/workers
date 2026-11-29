@@ -1,15 +1,16 @@
 //! The macOS readers. `sysinfo` (already in every worker's graph) reads the
-//! CPU, memory, interfaces and temperature sensors; `getloadavg` the load;
-//! IOKit the GPU (`IOAccelerator`'s `PerformanceStatistics`) and the disks
-//! (`IOBlockStorageDriver`'s `Statistics`), each device's service held from
-//! one discovery to the next; `getmntinfo` and `statfs` the volumes.
-//! No subprocess.
+//! CPU, memory and temperature sensors; `getloadavg` the load; one `sysctl`
+//! the interfaces' counters; IOKit the GPU (`IOAccelerator`'s
+//! `PerformanceStatistics`) and the disks (`IOBlockStorageDriver`'s
+//! `Statistics`), each device's service held from one discovery to the
+//! next; `getmntinfo` and `statfs` the volumes. No subprocess.
 
 mod iokit;
+mod net;
 
 use std::ffi::CStr;
 
-use sysinfo::{Components, Networks, System};
+use sysinfo::{Components, System};
 
 use self::iokit::{Io, Key};
 use crate::config::Config;
@@ -72,7 +73,7 @@ struct Volume {
 /// Every macOS reader, with the services of the devices found at discovery.
 pub struct Probe {
     sys: System,
-    networks: Networks,
+    interfaces: net::Interfaces,
     components: Components,
     keys: Keys,
     /// The sensor group read as the CPU's temperature: its clusters'
@@ -93,7 +94,7 @@ impl Probe {
     pub fn new() -> Self {
         Self {
             sys: System::new(),
-            networks: Networks::new(),
+            interfaces: net::Interfaces::default(),
             components: Components::new(),
             keys: Keys::new(),
             cpu_group: String::new(),
@@ -182,14 +183,18 @@ impl Probe {
         }
         self.disks = disks;
 
-        self.networks.refresh(true);
+        self.interfaces.refresh();
         let mut nets = Vec::new();
         let mut net_virtual = Vec::new();
-        for name in self.networks.list().keys() {
-            if config.net.admits(name, is_hardware_port(name)) {
-                nets.push(name.clone());
+        for (name, _, _) in self.interfaces.each() {
+            let name = String::from_utf8_lossy(name).into_owned();
+            if nets.contains(&name) || net_virtual.contains(&name) {
+                continue;
+            }
+            if config.net.admits(&name, is_hardware_port(&name)) {
+                nets.push(name);
             } else {
-                net_virtual.push(name.clone());
+                net_virtual.push(name);
             }
         }
         nets.sort_by_key(|a| natural(a));
@@ -276,13 +281,17 @@ impl Probe {
                 busy_ms: None,
             };
         }
-        self.networks.refresh(true);
-        let list = self.networks.list();
-        for (slot, name) in out.nets.iter_mut().zip(&self.nets) {
-            *slot = list.get(name).map_or(NetIo::default(), |d| NetIo {
-                rx: Some(d.total_received()),
-                tx: Some(d.total_transmitted()),
-            });
+        // An interface no longer listed reads as unknown.
+        out.nets.iter_mut().for_each(|n| *n = NetIo::default());
+        if self.interfaces.refresh() {
+            for (name, rx, tx) in self.interfaces.each() {
+                if let Some(i) = self.nets.iter().position(|n| n.as_bytes() == name) {
+                    out.nets[i] = NetIo {
+                        rx: Some(rx),
+                        tx: Some(tx),
+                    };
+                }
+            }
         }
         for (slot, volume) in out.volumes.iter_mut().zip(&self.volumes) {
             *slot = volume
