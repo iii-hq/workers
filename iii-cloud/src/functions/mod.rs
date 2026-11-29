@@ -13,8 +13,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::ctx::{Ctx, ON_CHANGE_FN};
-use crate::follow::{ON_LOG_FN, ON_STREAM_FN};
 use crate::error::{CloudError, Res};
+use crate::follow::{ON_LOG_FN, ON_STREAM_FN};
 use crate::types::*;
 
 pub const CONNECT_ID: &str = "iii-cloud::connect";
@@ -76,9 +76,11 @@ pub const CONFIG_IMPORT_DESC: &str = "The page's own: copy the compose file's lo
 pub const OVERRIDE_CHOOSE_DESC: &str = "The page's own: keep the person's choice for a console override of the newest check (file: the file's value wins at deploy; console: keep the console's, which takes a change to the file). A changed console or file value drops it. Agents never call it.";
 pub const ON_CHANGE_DESC: &str = "Called after each iii-cloud record changes (connection, project, check, run, secret, deploy); returns the event. Takes no args; observe it with filters on input.kind and input.terminal. Only the iii-cloud worker calls it.";
 pub const LOGS_FOLLOW_DESC: &str = "The page's own: open the environment's live log tail (iii cloud's logs/tail, as the person). Returns {follow_id}; every line, gap and the end reach iii-cloud::on-log with that follow_id. worker: only that worker's lines. It ends by itself when the stream ends and after 30 minutes. Agents never call it.";
-pub const LOGS_UNFOLLOW_DESC: &str = "The page's own: close a follow of logs::follow. Agents never call it.";
+pub const LOGS_UNFOLLOW_DESC: &str =
+    "The page's own: close a follow of logs::follow. Agents never call it.";
 pub const STREAM_FOLLOW_DESC: &str = "The page's own: open a deployment's events (kind deployment, with deployment_id: stages, log lines, statuses) or the environment's machines stream (kind machines: a snapshot on every change, scaling steps). Returns {follow_id}; every event reaches iii-cloud::on-stream with that follow_id. Ends by itself with the deployment's terminal status, when the stream ends and after 30 minutes. Agents never call it.";
-pub const STREAM_UNFOLLOW_DESC: &str = "The page's own: close a follow of stream::follow. Agents never call it.";
+pub const STREAM_UNFOLLOW_DESC: &str =
+    "The page's own: close a follow of stream::follow. Agents never call it.";
 pub const ON_LOG_DESC: &str = "Called for each event of a followed log tail (logs::follow): type line (with line), gap (with missed) or end (with reason); carries follow_id. Observe it and filter on input.follow_id. Only the iii-cloud worker calls it.";
 pub const ON_STREAM_DESC: &str = "Called for each event of a followed deployment or machines stream (stream::follow): type event (with the cloud's event) or end (with reason); carries follow_id and kind. Observe it and filter on input.follow_id. Only the iii-cloud worker calls it.";
 

@@ -28,7 +28,10 @@ async fn connected(server: &MockServer) -> Harness {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": ENV, "project_id": "p", "name": "dev", "production": false, "branch": "main", "manifest": "worker-compose.yaml", "url": null, "settings": {}})))
         .mount(server)
         .await;
-    let h = harness(&server.uri(), Arc::new(Fake::default()).with_secret("K", KEY));
+    let h = harness(
+        &server.uri(),
+        Arc::new(Fake::default()).with_secret("K", KEY),
+    );
     iii_cloud::connect::connect(
         &h.ctx,
         ConnectRequest::ApiKey {
@@ -120,7 +123,17 @@ async fn a_dropped_connection_opens_again_from_the_last_event_id_and_the_end_clo
     );
     // It ended by itself: nothing is left to close.
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(!unfollow(&h.ctx, UnfollowRequest { follow_id: "f1".into() }).await.unwrap().closed);
+    assert!(
+        !unfollow(
+            &h.ctx,
+            UnfollowRequest {
+                follow_id: "f1".into()
+            }
+        )
+        .await
+        .unwrap()
+        .closed
+    );
 }
 
 #[tokio::test]
@@ -128,7 +141,9 @@ async fn a_refused_stream_ends_the_follow_with_its_reason_and_is_not_tried_again
     let server = MockServer::start().await;
     let h = connected(&server).await;
     Mock::given(method("GET"))
-        .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}/logs/tail")))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/logs/tail"
+        )))
         .respond_with(ResponseTemplate::new(404))
         .expect(1)
         .mount(&server)
@@ -145,13 +160,25 @@ async fn unfollow_closes_a_follow_and_a_second_follow_of_the_id_is_refused() {
     let h = connected(&server).await;
     // A stream that stays open: the body never ends within the test.
     Mock::given(method("GET"))
-        .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}/logs/tail")))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/logs/tail"
+        )))
         .respond_with(sse(": hi\n\n").set_delay(Duration::from_secs(30)))
         .mount(&server)
         .await;
     follow_logs(&h.ctx, logs(None, "f3")).await.unwrap();
     assert!(follow_logs(&h.ctx, logs(None, "f3")).await.is_err());
-    assert!(unfollow(&h.ctx, UnfollowRequest { follow_id: "f3".into() }).await.unwrap().closed);
+    assert!(
+        unfollow(
+            &h.ctx,
+            UnfollowRequest {
+                follow_id: "f3".into()
+            }
+        )
+        .await
+        .unwrap()
+        .closed
+    );
     assert!(h.fake.pushed.lock().unwrap().is_empty());
     assert!(follow_logs(&h.ctx, logs(None, "bad id!")).await.is_err());
 }
@@ -178,10 +205,16 @@ async fn a_deployment_follow_passes_every_event_and_ends_with_the_terminal_statu
     .unwrap();
     let got = pushed(&h, 3).await;
     assert_eq!(got.len(), 3, "nothing after the terminal status: {got:?}");
-    assert!(got.iter().all(|e| e["follow_id"] == started.follow_id.as_str() && e["kind"] == "deployment"));
+    assert!(
+        got.iter()
+            .all(|e| e["follow_id"] == started.follow_id.as_str() && e["kind"] == "deployment")
+    );
     assert_eq!(got[0]["event"]["stage"]["name"], "build");
     assert_eq!(got[1]["event"]["status"], "ready");
-    assert_eq!((got[2]["type"].as_str(), got[2]["reason"].as_str()), (Some("end"), Some("stream_ended")));
+    assert_eq!(
+        (got[2]["type"].as_str(), got[2]["reason"].as_str()),
+        (Some("end"), Some("stream_ended"))
+    );
 }
 
 #[tokio::test]

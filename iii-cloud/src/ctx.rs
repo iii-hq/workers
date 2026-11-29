@@ -122,7 +122,10 @@ impl Platform for IiiPlatform {
     }
 
     fn emit(&self, event: ChangeEvent) {
-        self.push(ON_CHANGE_FN, serde_json::to_value(&event).unwrap_or(Value::Null));
+        self.push(
+            ON_CHANGE_FN,
+            serde_json::to_value(&event).unwrap_or(Value::Null),
+        );
     }
 
     fn push(&self, function: &'static str, payload: Value) {

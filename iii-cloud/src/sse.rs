@@ -116,28 +116,27 @@ impl Ctx {
             match request.send().await {
                 Ok(mut response) if response.status().is_success() => {
                     let mut parser = SseParser::default();
-                    loop {
-                        match tokio::time::timeout(self.secs(SILENCE), response.chunk()).await {
-                            Ok(Ok(Some(chunk))) => {
-                                for event in parser.push(&chunk) {
-                                    failures = 0;
-                                    if event.id.is_some() {
-                                        last_id = event.id.clone();
-                                    }
-                                    if !on_event(event) {
-                                        return "stream_ended";
-                                    }
-                                }
+                    // Closed, broken or silent: open again from the last id.
+                    while let Ok(Ok(Some(chunk))) =
+                        tokio::time::timeout(self.secs(SILENCE), response.chunk()).await
+                    {
+                        for event in parser.push(&chunk) {
+                            failures = 0;
+                            if event.id.is_some() {
+                                last_id = event.id.clone();
                             }
-                            // Closed, broken or silent: open again from the last id.
-                            _ => break,
+                            if !on_event(event) {
+                                return "stream_ended";
+                            }
                         }
                     }
                 }
                 Ok(response) => match response.status().as_u16() {
                     401 | 403 => return "not_allowed",
                     404 => return "not_found",
-                    status => tracing::debug!(status, path = %cut(path, 120), "stream refused, trying again"),
+                    status => {
+                        tracing::debug!(status, path = %cut(path, 120), "stream refused, trying again")
+                    }
                 },
                 Err(e) => {
                     tracing::debug!(error = %e.without_url(), "stream not reached, trying again")

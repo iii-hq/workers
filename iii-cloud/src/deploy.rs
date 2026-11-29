@@ -244,6 +244,10 @@ async fn cancel_push(
         if Instant::now() >= deadline {
             return running;
         }
+        // ponytail: bounded wait (the deadline above), then read the list again. iii cloud has no stream of an
+        // environment's events: the deployments list is the only place a push deployment shows up, and logs/tail
+        // only carries a deployment's lines once it logs (a held or build-less one never does), so no push says
+        // "a deployment appeared". Replace it when the cloud gives one.
         tokio::time::sleep(ctx.secs(5)).await;
     }
 }
@@ -369,6 +373,10 @@ async fn push_coming(
         if Instant::now() >= deadline {
             return Ok(false);
         }
+        // ponytail: bounded wait (the deadline above), then read the list again. iii cloud has no stream of an
+        // environment's events: the deployments list is the only place a push deployment shows up, and logs/tail
+        // only carries a deployment's lines once it logs (a held or build-less one never does), so no push says
+        // "a deployment appeared". Replace it when the cloud gives one.
         tokio::time::sleep(ctx.secs(1)).await;
     }
 }
@@ -415,6 +423,10 @@ pub async fn push_deployment(
                 ),
             ));
         }
+        // ponytail: bounded wait (the deadline above), then read the list again. iii cloud has no stream of an
+        // environment's events: the deployments list is the only place a push deployment shows up, and logs/tail
+        // only carries a deployment's lines once it logs (a held or build-less one never does), so no push says
+        // "a deployment appeared". Replace it when the cloud gives one.
         tokio::time::sleep(ctx.secs(5)).await;
     }
 }

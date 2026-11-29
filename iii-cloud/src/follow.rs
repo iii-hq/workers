@@ -47,7 +47,11 @@ fn team_of(ctx: &Ctx) -> Res<String> {
 fn claim(ctx: &Ctx, wanted: Option<String>) -> Res<String> {
     let id = match wanted {
         Some(id) if plain(&id, 64) => id,
-        Some(_) => return Err(CloudError::invalid("follow_id: letters, digits, - and _, at most 64")),
+        Some(_) => {
+            return Err(CloudError::invalid(
+                "follow_id: letters, digits, - and _, at most 64",
+            ));
+        }
         None => new_id(),
     };
     if ctx.follows.lock().unwrap().contains_key(&id) {
@@ -141,9 +145,13 @@ pub async fn follow_stream(ctx: &Arc<Ctx>, r: StreamFollowRequest) -> Res<Follow
     let base = format!("/teams/{team}/environments/{}", r.environment_id);
     let path = match (r.kind, r.deployment_id) {
         (StreamKind::Machines, _) => format!("{base}/machines/stream"),
-        (StreamKind::Deployment, Some(d)) if plain(&d, 64) => format!("{base}/deployments/{d}/events"),
+        (StreamKind::Deployment, Some(d)) if plain(&d, 64) => {
+            format!("{base}/deployments/{d}/events")
+        }
         (StreamKind::Deployment, _) => {
-            return Err(CloudError::invalid("deployment_id is needed to follow a deployment"));
+            return Err(CloudError::invalid(
+                "deployment_id is needed to follow a deployment",
+            ));
         }
     };
     let id = claim(ctx, r.follow_id)?;
@@ -172,21 +180,26 @@ pub async fn follow_stream(ctx: &Arc<Ctx>, r: StreamFollowRequest) -> Res<Follow
             if ev.kind() == "ping" {
                 return true;
             }
-            // A deployment's stream has no end of its own: a terminal status is it.
+            // A deployment's stream has no end of its own: a terminal status (or being replaced) is it.
             let last = kind == StreamKind::Deployment
                 && ev.kind() == "status"
                 && ev
                     .data
                     .get("status")
                     .and_then(Value::as_str)
-                    .is_some_and(is_terminal);
+                    .is_some_and(|s| is_terminal(s) || s == "replaced");
             plat.push(
                 ON_STREAM_FN,
                 make(StreamEventType::Event, Some(ev.data), None),
             );
             !last
         },
-        move |reason| plat2.push(ON_STREAM_FN, make2(StreamEventType::End, None, Some(reason))),
+        move |reason| {
+            plat2.push(
+                ON_STREAM_FN,
+                make2(StreamEventType::End, None, Some(reason)),
+            )
+        },
     );
     Ok(FollowStarted { follow_id: id })
 }
@@ -197,5 +210,7 @@ pub async fn unfollow(ctx: &Arc<Ctx>, r: UnfollowRequest) -> Res<Unfollowed> {
     if let Some(task) = &task {
         task.abort();
     }
-    Ok(Unfollowed { closed: task.is_some() })
+    Ok(Unfollowed {
+        closed: task.is_some(),
+    })
 }
