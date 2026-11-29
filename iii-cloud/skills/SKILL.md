@@ -133,8 +133,10 @@ so, with the console link, and don't call it again.
 **"What is on dev and not in production?"** The `current: true` deployment of
 each environment gives the commit each serves. `E/commits` of the environment
 that is ahead lists its branch's commits: the ones above the other's commit are
-the difference. When the list doesn't reach it, `git log <behind>..<ahead>` in
-the person's folder answers.
+the difference. When the other environment serves nothing yet, compare with
+the head of its branch (its own `E/commits`) and list the commits anyway. When
+the list doesn't reach it, `git log <behind>..<ahead>` in the person's folder
+answers.
 
 ## Where the person does it
 
