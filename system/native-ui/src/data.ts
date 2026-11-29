@@ -29,9 +29,18 @@ export interface History {
 export interface Snapshot {
   at: number
   host: { name: string; os: string; kernel: string; arch: string; uptime_s: number; virtual?: string }
-  cpu: { model: string; threads: number; usage: number | null; mhz: number | null; load: number[] }
+  cpu: {
+    model: string
+    threads: number
+    usage: number | null
+    mhz: number | null
+    load: number[]
+    /** Each logical CPU's busy %, in order (`cpu:<n>` in samples). */
+    cores?: number[]
+  }
   memory: { total: number; used: number; available: number; swap_total: number; swap_used: number }
-  temps: { id: string; label: string; c: number }[]
+  /** Every sensor; `max` is the sensor's own limit, when it states one. */
+  temps: Temp[]
   gpus: {
     id: string
     name: string
@@ -44,7 +53,45 @@ export interface Snapshot {
   volumes: { mount: string; fs: string; total: number; used: number; available: number }[]
   net: { id: string; rx_bps: number | null; tx_bps: number | null }[]
   net_virtual: string[]
+  fans?: { id: string; label: string; rpm: number | null }[]
+  /** Watts now: `gpu:<id>` for each GPU, `cpu` when the worker may read it. */
+  power?: { id: string; label: string; w: number | null }[]
+  /** Linux PSI: % of the time some task stalled on each, over the last minute. */
+  pressure?: { cpu: number | null; mem: number | null; io: number | null } | null
+  battery?: Battery | null
+  ssd?: Ssd[]
 }
+
+export interface Temp {
+  id: string
+  label: string
+  c: number | null
+  max?: number | null
+}
+
+export interface Battery {
+  pct: number | null
+  state: 'charging' | 'discharging' | 'full' | 'unknown'
+  time_s: number | null
+  health_pct: number | null
+  cycles: number | null
+}
+
+/** An NVMe drive's health, or why the worker could not read it. */
+export type Ssd =
+  | {
+      id: string
+      model: string
+      wear_pct: number | null
+      written_bytes: number | null
+      errors: number | null
+      power_on_h: number | null
+      c: number | null
+      error?: undefined
+    }
+  | { id: string; model: string; error: 'permission' | 'unsupported' }
+
+export type Points = (number | null)[]
 
 /** The series the page asks for: the CPU chart's and the tiles'. */
 export const KEYS = ['cpu', 'gpu', 'ram', 'temp', 'disk.read', 'disk.write', 'net.rx', 'net.tx'] as const
@@ -156,5 +203,140 @@ export function uptime(s: number): string {
   return `${m} min`
 }
 
+/** A small percent with one decimal (`0.5`), a larger one with none (`12`), or an en dash. */
+export const pct1 = (v: number | null | undefined) =>
+  typeof v === 'number' ? (Math.abs(v) < 10 ? v.toFixed(1) : String(Math.round(v))) : '–'
+
 /** A percent with no decimals, or an en dash. */
 export const pct = (v: number | null | undefined) => (typeof v === 'number' ? String(Math.round(v)) : '–')
+
+/** A finite number, or null: worker data is checked field by field. */
+export const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+
+/** The mean, the highest point and its index over a series' numbers (null when it has none). */
+export function summary(points: readonly (number | null)[] | undefined): {
+  avg: number | null
+  peak: number | null
+  at: number
+} {
+  let total = 0
+  let count = 0
+  let peak: number | null = null
+  let at = -1
+  for (let i = 0; i < (points?.length ?? 0); i++) {
+    const v = (points as Points)[i]
+    if (typeof v !== 'number') continue
+    total += v
+    count++
+    if (peak === null || v >= peak) {
+      peak = v
+      at = i
+    }
+  }
+  return { avg: count ? total / count : null, peak, at }
+}
+
+/** How many points are at or above `limit`. */
+export function over(points: readonly (number | null)[] | undefined, limit: number): number {
+  let n = 0
+  for (const v of points ?? []) if (typeof v === 'number' && v >= limit) n++
+  return n
+}
+
+/**
+ * How many of the newest points in a row are at or above `limit` (a gap
+ * in the newest slot, not filled yet, is skipped; any other gap ends it).
+ */
+export function trailing(points: readonly (number | null)[] | undefined, limit: number): number {
+  const p = points ?? []
+  let i = p.length - 1
+  if (i >= 0 && p[i] === null) i--
+  let n = 0
+  for (; i >= 0; i--) {
+    const v = p[i]
+    if (typeof v !== 'number' || v < limit) break
+    n++
+  }
+  return n
+}
+
+/** The time of point `i` of `history` (each point is its slot's start). */
+export function pointTime(history: History, i: number, n: number): number {
+  return history.end_at - (n - 1 - i) * history.step_s * 1000
+}
+
+/** `07:41`, in the VM's time zone (as the page's labels). */
+export function clock(ms: number): string {
+  const d = new Date(ms)
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/** `1 minute`, `6 minutes`, `1 h 20 min`: a stretch of time in words. */
+export function minutes(s: number): string {
+  const m = Math.max(1, Math.floor(s / 60))
+  if (m < 60) return m === 1 ? '1 minute' : `${m} minutes`
+  return uptime(m * 60)
+}
+
+/** `40 s`, `6 min`, `1 h 20 min`: a short stretch of time. */
+export function span(s: number): string {
+  if (s < 60) return `${Math.round(s)} s`
+  return s < 3_600 ? `${Math.floor(s / 60)} min` : uptime(s)
+}
+
+/** Lists compared item by item, for memos of keys (a new array with the same keys changes nothing). */
+export const sameList = {
+  equals: (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((x, i) => x === b[i]),
+}
+
+/** An x label for a point `s` seconds before the newest: `now`, `−30 s`, `−5 min`, `−2 h`. */
+export function ago(s: number): string {
+  if (s <= 0) return 'now'
+  if (s < 60) return `−${Math.round(s)} s`
+  if (s < 3_600) return `−${Math.round(s / 60)} min`
+  return `−${Math.round(s / 3_600)} h`
+}
+
+/** One relative label per point of `history` (`n` points). */
+export function agoLabels(history: History, n: number): string[] {
+  return Array.from({ length: n }, (_, i) => ago((n - 1 - i) * history.step_s))
+}
+
+/** `[61, '°C']`. */
+export const celsius = (n: number | null): [string, string] => [pct(n), '°C']
+
+/** `[84, 'W']`, `[6.5, 'W']`. */
+export const watts = (n: number | null): [string, string] => [
+  n === null ? '–' : n < 10 ? n.toFixed(1) : String(Math.round(n)),
+  'W',
+]
+
+/** A value and its unit as one text: `31%`, `61 °C`, `1.2 MB/s`, `2.08`. */
+export function joined([value, unit]: [string, string]): string {
+  if (!unit) return value
+  return unit === '%' ? `${value}%` : `${value} ${unit}`
+}
+
+/** A load in a hue: blue, amber from `warn`, rose from `danger`. */
+export function heat(n: number | null, warn: number, danger: number): 'blue' | 'amber' | 'rose' {
+  if (n === null) return 'blue'
+  return n >= danger ? 'rose' : n >= warn ? 'amber' : 'blue'
+}
+
+/** A temperature's limits: its sensor's own `max` (warning 15 °C under it, danger 5 °C under), else 80 and 90 °C. */
+export function tempLimits(max: number | null | undefined): { warn: number; danger: number; top: number } {
+  return typeof max === 'number' && max > 20
+    ? { warn: max - 15, danger: max - 5, top: max }
+    : { warn: 80, danger: 90, top: 100 }
+}
+
+/** The message of a failed call. */
+export const why = (e: unknown) => (e as { message?: string } | null)?.message ?? String(e)
+
+/** The round number at or above `x` an axis can show: 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8 × 10ⁿ. */
+export function niceCeil(x: number): number {
+  if (!(x > 0)) return 1
+  const e = 10 ** Math.floor(Math.log10(x))
+  for (const m of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (x <= m * e * (1 + 1e-9)) return m * e
+  return 10 * e
+}

@@ -1,8 +1,9 @@
 /**
- * The Machine widget in the test host: its declaration in ready, what it
- * reads and observes, each size, a sample moving it, the parameters
- * changing in place, a machine without a GPU, the app going to the
- * background, and a worker that fails.
+ * The Machine widget in the test host: its declaration in ready and its
+ * form, what it reads and observes, each size, each layout at L and XL,
+ * the chart parameter, the GPU parameter, a sample moving it, the
+ * parameters changing in place, a machine without a GPU, the app going to
+ * the background, and a worker that fails.
  */
 import { createTestHost, type TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, inject, it } from 'vitest'
@@ -29,7 +30,7 @@ function all(points: number, gpu: boolean): Record<string, (number | null)[]> {
     swap: flat(0),
     load: flat(1.5),
     temp: flat(60),
-    ...(gpu ? { gpu: ramp(5, 0.1), vram: flat(12) } : {}),
+    ...(gpu ? { gpu: ramp(5, 0.1), vram: flat(12), 'gpu:card2': flat(3), 'vram:card2': flat(40) } : {}),
     'disk.read': flat(8_900),
     'disk.write': flat(1_000),
     'net.rx': flat(10_000),
@@ -47,7 +48,13 @@ interface Started {
 }
 
 async function start(
-  options: { size?: Size; params?: Json; gpu?: boolean; failHistory?: boolean; failFollow?: boolean } = {},
+  options: {
+    size?: Size
+    params?: Json
+    gpu?: boolean
+    failHistory?: boolean
+    series?: Record<string, (number | null)[]>
+  } = {},
 ): Promise<Started> {
   const histories: Json[] = []
   const host = await createTestHost({
@@ -55,6 +62,18 @@ async function start(
     ns: 'system',
     catalog: 4,
     calls: {
+      'system::snapshot': {
+        at: END,
+        host: { name: 'workstation', os: 'Ubuntu', kernel: '7.0', arch: 'x86_64', uptime_s: 60 },
+        cpu: { model: 'Ryzen', threads: 16, usage: 20, mhz: null, load: [1, 1, 1] },
+        memory: { total: 1, used: 0, available: 1, swap_total: 0, swap_used: 0 },
+        temps: [{ id: 'cpu', label: 'CPU (Tctl)', c: 60, max: 95 }],
+        gpus: [],
+        disks: [],
+        volumes: [],
+        net: [],
+        net_virtual: [],
+      },
       'system::history': (payload) => {
         const { series, window } = payload as { series: string[]; window: string }
         histories.push(payload as Json)
@@ -62,7 +81,7 @@ async function start(
         const [step, points] = ({ '1m': [1, 60], '15m': [10, 90], '1h': [60, 60], '24h': [900, 96] } as const)[
           window as '15m'
         ] ?? [10, 90]
-        const have = all(points, options.gpu ?? true)
+        const have = { ...all(points, options.gpu ?? true), ...(options.series ?? {}) }
         return {
           window,
           step_s: step,
@@ -79,22 +98,52 @@ async function start(
 }
 
 const stats = (host: TestHost) => host.findAll({ type: 'Stat' }).map((s) => s.props?.label)
+const visible = (host: TestHost, tag: string) => host.findAll(tag).length > 0 && host.prop(tag, 'visible') !== false
+const EIGHT = ['cpu', 'ram', 'temp', 'gpu', 'net', 'disk', 'space', 'load']
 
 describe('the Machine widget', () => {
-  it('is declared in ready at catalogue 4, its volumes from system::volumes, while the page stays at 3', async () => {
+  it('is declared in ready at catalogue 4, its volumes and GPUs from the worker, while the page stays at 3', async () => {
     const { host } = await start()
     expect(host.ready.catalog).toBe(3)
     const widgets = (host.ready as unknown as { widgets: Json[] }).widgets
-    expect(widgets.map((w) => w.id)).toEqual(['machine'])
+    expect(widgets[0].id).toBe('machine')
     expect(widgets[0]).toMatchObject({ title: 'Machine', icon: 'cpu', sizes: ['S', 'M', 'L', 'XL'], catalog: 4 })
     const params = widgets[0].params as Json[]
-    expect(params.map((p) => p.key)).toEqual(['metrics', 'window', 'volume'])
+    expect(params.map((p) => p.key)).toEqual(['metrics', 'window', 'volume', 'gpu', 'chart', 'layout'])
     expect(params[0]).toMatchObject({
       kind: 'many',
       default: ['cpu', 'ram', 'temp', 'gpu', 'net', 'disk'],
-      max: { S: 1, M: 2, L: 4, XL: 6 },
+      max: { S: 1, M: 2, L: 6, XL: 8 },
     })
     expect(params[2]).toMatchObject({ kind: 'from', fn: 'system::volumes', when: { metrics: 'space' } })
+    expect(params[3]).toMatchObject({ kind: 'from', fn: 'system::gpus', when: { metrics: 'gpu' } })
+    expect(params[4]).toMatchObject({ kind: 'one', default: 'backdrop' })
+    expect((params[4].options as Json[]).map((o) => o.label)).toEqual(['Behind', 'Under', 'None'])
+    expect(params[5]).toMatchObject({ kind: 'one', default: 'auto', sizes: ['L', 'XL'] })
+    expect((params[5].options as Json[]).map((o) => o.value)).toEqual([
+      'auto',
+      'chart',
+      'grid',
+      'highlight',
+      'gauges',
+      'overlay',
+      'list',
+    ])
+  })
+
+  it('its form offers the layout only at L and XL, the GPU only with GPU picked, the volume only with Space', async () => {
+    const { host } = await start()
+    expect(host.widgetForm('machine', 'S')).toEqual(['metrics', 'window', 'gpu', 'chart'])
+    expect(host.widgetForm('machine', 'M')).toEqual(['metrics', 'window', 'gpu', 'chart'])
+    expect(host.widgetForm('machine', 'L')).toEqual(['metrics', 'window', 'gpu', 'chart', 'layout'])
+    expect(host.widgetForm('machine', 'XL')).toEqual(['metrics', 'window', 'gpu', 'chart', 'layout'])
+    expect(host.widgetForm('machine', 'XL', { metrics: ['cpu', 'space'] })).toEqual([
+      'metrics',
+      'window',
+      'volume',
+      'chart',
+      'layout',
+    ])
   })
 
   it('observes system::on-sample, then reads 15 minutes of what it shows', async () => {
@@ -109,17 +158,31 @@ describe('the Machine widget', () => {
     expect(host.errors).toEqual([])
   })
 
-  it('M: two numbers with no sparkline, no subtitle, and a tap opens the System page', async () => {
+  it('M: two Stats with their history behind the value, no subtitle, and a tap opens the System page', async () => {
     const { host } = await start()
     expect(host.prop('machine', 'open')).toBe('root')
     expect(host.prop('machine', 'tone') ?? 'default').toBe('default')
     expect(host.prop('machine', 'subtitle')).toBeUndefined()
     expect(stats(host)).toEqual(['CPU', 'Memory'])
-    expect(host.find('machine-cpu').props).toMatchObject({ value: '55', unit: '%', icon: 'cpu', hue: 'blue' })
-    expect(host.prop('machine-cpu', 'series') ?? null).toBeNull()
+    expect(host.find('machine-cpu').props).toMatchObject({
+      value: '55',
+      unit: '%',
+      icon: 'cpu',
+      hue: 'blue',
+      chart: 'backdrop',
+    })
+    expect(host.prop('machine-cpu', 'series')).toHaveLength(90)
+    expect(host.prop('machine-cpu', 'detail')).toBeUndefined()
   })
 
-  it('S shows one; L four with sparklines; XL a chart and six, in place', async () => {
+  it('S: one metric, with its history behind the value', async () => {
+    const { host } = await start({ size: 'S', params: { metrics: ['ram', 'cpu'] } })
+    expect(stats(host)).toEqual(['Memory'])
+    expect(host.find('machine-ram').props).toMatchObject({ value: '50', unit: '%', chart: 'backdrop' })
+    expect(host.prop('machine-ram', 'series')).toHaveLength(90)
+  })
+
+  it('S shows one; L a grid of four; XL the CPU chart with the other metrics as numbers, in place', async () => {
     const { host, inst, histories } = await start({ size: 'S' })
     expect(stats(host)).toEqual(['CPU'])
     await host.resizeWidget(inst, { size: 'L', ...BOX.L })
@@ -129,11 +192,11 @@ describe('the Machine widget', () => {
     expect(host.prop('machine-ram', 'series')).toHaveLength(90)
     await host.resizeWidget(inst, { size: 'XL', ...BOX.XL })
     await host.settle()
-    expect(stats(host)).toEqual(['CPU', 'Memory', 'Temperature', 'GPU', 'Network', 'Disk'])
+    expect(stats(host)).toEqual(['Memory', 'Temperature', 'Network', 'Disk'])
     expect(host.find('machine-net').props).toMatchObject({ value: '12', unit: 'kB/s' })
     expect(host.find('machine-disk').props).toMatchObject({ value: '9.9', unit: 'kB/s' })
-    expect(host.prop('machine-cpu', 'series') ?? null).toBeNull()
-    expect(host.prop('machine-chart', 'legend')).toEqual(['CPU', 'GPU'])
+    expect(host.prop('machine-net', 'series') ?? null).toBeNull()
+    expect(host.prop('machine-chart', 'legend')).toEqual(['CPU 55%', 'GPU 14%'])
     expect(host.prop('machine-chart', 'series')).toHaveLength(2)
     expect(host.prop('machine-chart', 'thresholds')).toEqual([{ value: 85, tone: 'warning', label: '85%' }])
     // Same series: the size changes nothing it reads.
@@ -174,8 +237,8 @@ describe('the Machine widget', () => {
     expect(stats(host)).toEqual(['CPU', 'Memory', 'Temperature', 'Network'])
     await host.resizeWidget(inst, { size: 'XL', ...BOX.XL })
     await host.settle()
-    expect(stats(host)).toEqual(['CPU', 'Memory', 'Temperature', 'Network', 'Disk'])
-    expect(host.prop('machine-chart', 'legend')).toEqual(['CPU'])
+    expect(stats(host)).toEqual(['Memory', 'Temperature', 'Network', 'Disk'])
+    expect(host.prop('machine-chart', 'legend')).toEqual(['CPU 55%'])
     expect(host.prop('machine-chart', 'series')).toHaveLength(90)
   })
 
@@ -208,5 +271,146 @@ describe('the Machine widget', () => {
     await host.settle()
     expect(host.findAll('machine-error')).toHaveLength(0)
     expect(host.prop('machine-cpu', 'value')).toBe('30')
+  })
+})
+
+describe("the Machine widget's chart, GPU and layouts", () => {
+  it('chart: none drops every history, under puts it under the value', async () => {
+    const { host, inst } = await start({ params: { chart: 'none' } })
+    expect(host.prop('machine-cpu', 'series') ?? null).toBeNull()
+    await host.setWidgetParams(inst, { chart: 'under' })
+    await host.settle()
+    expect(host.prop('machine-cpu', 'chart')).toBe('under')
+    expect(host.prop('machine-cpu', 'series')).toHaveLength(90)
+  })
+
+  it('the GPU parameter switches the GPU and GPU memory series to that GPU', async () => {
+    const { host, inst, histories } = await start({ params: { metrics: ['gpu', 'vram'] } })
+    expect(histories[0].series).toEqual(expect.arrayContaining(['gpu', 'vram']))
+    expect(host.prop('machine-gpu', 'value')).toBe('14')
+    await host.setWidgetParams(inst, { metrics: ['gpu', 'vram'], gpu: 'card2' })
+    await host.settle()
+    expect(histories).toHaveLength(2)
+    expect(histories[1].series).toEqual(expect.arrayContaining(['gpu:card2', 'vram:card2']))
+    expect(histories[1].series).not.toContain('gpu')
+    expect(host.prop('machine-gpu', 'value')).toBe('3')
+    expect(host.prop('machine-vram', 'value')).toBe('40')
+    await host.emitObserved('system::on-sample', { at: END + STEP + 500, values: { gpu: 99, 'gpu:card2': 7 } })
+    await host.settle()
+    expect(host.prop('machine-gpu', 'value')).toBe('7')
+  })
+
+  it('Chart and numbers: L the chart and two numbers; XL axes from −15 min to now beside six', async () => {
+    const { host, inst } = await start({ size: 'L', params: { layout: 'chart', metrics: EIGHT } })
+    expect(host.prop('machine-chart', 'axes') ?? false).toBe(false)
+    expect(stats(host)).toEqual(['Memory', 'Temperature'])
+    await host.resizeWidget(inst, { size: 'XL', ...BOX.XL })
+    await host.settle()
+    expect(stats(host)).toEqual(['Memory', 'Temperature', 'Network', 'Disk', 'Space', 'Load'])
+    expect(host.prop('machine-chart', 'axes')).toBe(true)
+    const labels = host.prop('machine-chart', 'labels') as string[]
+    expect(labels).toHaveLength(90)
+    expect([labels[0], labels[89]]).toEqual(['−15 min', 'now'])
+    expect(host.prop('machine-chart', 'kind')).toBe('area')
+  })
+
+  it('Grid: four at L two to a row, six at XL three to a row, each with its peak', async () => {
+    const { host, inst } = await start({ size: 'L', params: { layout: 'grid', metrics: EIGHT } })
+    expect(stats(host)).toEqual(['CPU', 'Memory', 'Temperature', 'GPU'])
+    expect(host.prop('machine-ram', 'detail')).toMatch(/^peak 50% at \d\d:\d\d$/)
+    await host.resizeWidget(inst, { size: 'XL', ...BOX.XL })
+    await host.settle()
+    expect(stats(host)).toEqual(['CPU', 'Memory', 'Temperature', 'GPU', 'Network', 'Disk'])
+    const rows = host.findAll({ type: 'Row' }).filter((r) => (r.slots?.children ?? []).some((c) => c.type === 'Stat'))
+    expect(rows.map((r) => r.slots?.children.length)).toEqual([3, 3])
+  })
+
+  it('a CPU over 85 % says for how long, in its detail and in the highlight', async () => {
+    const hot = Array.from({ length: 90 }, (_, i) => (i >= 60 ? 92 : 20))
+    const { host, inst } = await start({ size: 'L', params: { layout: 'grid' }, series: { cpu: hot } })
+    expect(host.prop('machine-cpu', 'detail')).toBe('5 min over 85%')
+    await host.setWidgetParams(inst, { layout: 'highlight' })
+    await host.settle()
+    expect(host.prop('machine-cpu', 'detail')).toMatch(/^avg 44% · peak 92% at \d\d:\d\d · 5 min over 85%$/)
+  })
+
+  it('Highlight: the first metric fills the cell with its average and peak; the others in a row', async () => {
+    const { host, inst } = await start({ size: 'L', params: { layout: 'highlight', metrics: EIGHT } })
+    expect(host.find('machine-cpu').props).toMatchObject({ value: '55', chart: 'backdrop' })
+    expect(host.prop('machine-cpu', 'detail')).toMatch(/^avg 32% · peak 55% at \d\d:\d\d$/)
+    expect(host.prop('machine-cpu', 'series')).toHaveLength(90)
+    expect(stats(host).slice(1)).toEqual(['Memory', 'Temperature', 'GPU'])
+    expect(visible(host, 'machine-axis')).toBe(false)
+    await host.resizeWidget(inst, { size: 'XL', ...BOX.XL })
+    await host.settle()
+    expect(stats(host).slice(1)).toEqual(['Memory', 'Temperature', 'GPU', 'Network', 'Disk'])
+    expect(visible(host, 'machine-axis')).toBe(true)
+  })
+
+  it('Gauges: rings for what has a ceiling, the temperature against its sensor; rates left out', async () => {
+    const { host, inst } = await start({ size: 'L', params: { layout: 'gauges' } })
+    const rings = host.findAll({ type: 'Gauge' })
+    expect(rings.map((r) => r.props?.label)).toEqual(['CPU', 'Memory', 'Temperature', 'GPU'])
+    expect(host.find('machine-gauge-temp').props).toMatchObject({ text: '60 °C' })
+    expect(host.prop('machine-gauge-temp', 'value')).toBeCloseTo(60 / 95)
+    expect(host.prop('machine-gauge-temp', 'thresholds')).toEqual([80 / 95, 90 / 95])
+    expect(host.prop('machine-gauge-cpu', 'thresholds')).toEqual([0.85])
+    await host.setWidgetParams(inst, { layout: 'gauges', metrics: ['net', 'disk', 'load'] })
+    await host.settle()
+    expect(host.findAll({ type: 'Gauge' })).toHaveLength(0)
+    expect(host.prop('machine-gauges-none', 'text')).toMatch(/^Rings show what has a ceiling/)
+    await host.setWidgetParams(inst, { layout: 'gauges', metrics: EIGHT })
+    await host.resizeWidget(inst, { size: 'XL', ...BOX.XL })
+    await host.settle()
+    expect(host.findAll({ type: 'Gauge' }).map((r) => r.props?.label)).toEqual([
+      'CPU',
+      'Memory',
+      'Temperature',
+      'GPU',
+      'Space',
+    ])
+  })
+
+  it('Overlay: up to four percentages in one chart, each its own hue, the current value in the legend', async () => {
+    const { host, inst } = await start({
+      size: 'L',
+      params: { layout: 'overlay', metrics: ['cpu', 'ram', 'swap', 'net', 'gpu', 'vram', 'space'] },
+    })
+    expect(host.prop('machine-overlay', 'legend')).toEqual(['CPU 55%', 'Memory 50%', 'Swap 0%', 'GPU 14%'])
+    expect(host.prop('machine-overlay', 'series')).toHaveLength(4)
+    const hues = host.prop('machine-overlay', 'hues') as string[]
+    expect(new Set(hues).size).toBe(4)
+    expect(visible(host, 'machine-overlay-table')).toBe(false)
+    await host.resizeWidget(inst, { size: 'XL', ...BOX.XL })
+    await host.settle()
+    expect(visible(host, 'machine-overlay-table')).toBe(true)
+    expect(host.findAll({ testTag: 'machine-overlay-cpu' })).toHaveLength(1)
+    expect(host.prop('machine-overlay', 'axes')).toBe(true)
+    await host.setWidgetParams(inst, { layout: 'overlay', metrics: ['net', 'disk'] })
+    await host.settle()
+    expect(host.prop('machine-overlay-none', 'text')).toMatch(/^The overlay draws percentages/)
+  })
+
+  it('List: a row per metric with a sparkline; XL eight rows with average and peak', async () => {
+    const { host, inst } = await start({ size: 'L', params: { layout: 'list', metrics: EIGHT } })
+    const rows = () =>
+      host.findAll({ type: 'Row' }).filter((r) => String(r.props?.testTag ?? '').startsWith('machine-row-'))
+    expect(rows()).toHaveLength(6)
+    expect(host.prop('machine-value-cpu', 'text')).toBe('55%')
+    expect(host.prop('machine-value-net', 'text')).toBe('12 kB/s')
+    expect(host.prop('machine-spark-ram', 'series')).toHaveLength(90)
+    await host.resizeWidget(inst, { size: 'XL', ...BOX.XL })
+    await host.settle()
+    expect(rows()).toHaveLength(8)
+    expect(host.prop('machine-value-load', 'text')).toBe('1.50')
+    await host.setWidgetParams(inst, { layout: 'list', metrics: EIGHT, chart: 'none' })
+    await host.settle()
+    expect(host.prop('machine-spark-cpu', 'visible')).toBe(false)
+  })
+
+  it('a layout kept from L means nothing at S and M', async () => {
+    const { host } = await start({ size: 'M', params: { layout: 'gauges' } })
+    expect(host.findAll({ type: 'Gauge' })).toHaveLength(0)
+    expect(stats(host)).toEqual(['CPU', 'Memory'])
   })
 })

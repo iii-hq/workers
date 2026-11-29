@@ -9,7 +9,8 @@
  * Stat, Meter).
  *
  * The Machine widget for the iii app's Home is src/machine.tsx (catalogue
- * 4, declared with the page below; each widget carries its own catalogue).
+ * 4, declared with the page below; each widget carries its own catalogue);
+ * it follows the worker with src/follow.ts.
  */
 
 import {
