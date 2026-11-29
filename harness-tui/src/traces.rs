@@ -450,7 +450,8 @@ fn draw_tree(frame: &mut Frame<'_>, area: Rect, state: &mut TracesState) {
     let total = end.saturating_sub(start).max(1) as f64;
     let inner = tree_area.width.saturating_sub(2) as usize;
     let bar_width = (inner / 4).clamp(8, 30);
-    let label_room = inner.saturating_sub(bar_width + 11);
+    // glyph (2) + gap (1) + bar + gap and duration (9)
+    let label_room = inner.saturating_sub(bar_width + 12);
 
     let items: Vec<ListItem<'_>> = state
         .rows

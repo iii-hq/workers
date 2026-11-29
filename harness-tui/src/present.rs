@@ -20,6 +20,9 @@ pub enum DiffKind {
     Add,
     Del,
     Hunk,
+    /// A range of lines an op replaced or removed, whose old text the
+    /// arguments do not carry.
+    Removed(u64),
 }
 
 fn str_at<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -326,6 +329,13 @@ pub fn outcome(call: &CallView) -> (String, Kind) {
             Kind::Error,
         );
     }
+    if call.function_id == "harness::ask" {
+        let n = count_array(&call.arguments, "questions").max(1);
+        return (
+            format!("{} for you", plural(n, "question", "questions")),
+            Kind::Muted,
+        );
+    }
     let value: Option<Value> = serde_json::from_str(&result.text).ok();
     let function = call.function_id.as_str();
     if let Some(v) = &value {
@@ -437,10 +447,7 @@ pub fn diff(call: &CallView) -> Vec<(DiffKind, String)> {
                             );
                         }
                         "update_lines" => {
-                            out.push((
-                                DiffKind::Hunk,
-                                format!("lines {}-{}", number("from_line"), number("to_line")),
-                            ));
+                            out.push(removed_range(number("from_line"), number("to_line")));
                             out.extend(
                                 str_at(op, "content")
                                     .lines()
@@ -459,10 +466,7 @@ pub fn diff(call: &CallView) -> Vec<(DiffKind, String)> {
                             );
                         }
                         "remove" => {
-                            out.push((
-                                DiffKind::Del,
-                                format!("lines {}-{}", number("from_line"), number("to_line")),
-                            ));
+                            out.push(removed_range(number("from_line"), number("to_line")));
                         }
                         _ => {}
                     }
@@ -474,12 +478,19 @@ pub fn diff(call: &CallView) -> Vec<(DiffKind, String)> {
     out
 }
 
+fn removed_range(from: u64, to: u64) -> (DiffKind, String) {
+    let n = to.saturating_sub(from) + 1;
+    let label = format!("{n} line{} at {from}-{to}", if n == 1 { "" } else { "s" });
+    (DiffKind::Removed(n), label)
+}
+
 pub fn diff_counts(lines: &[(DiffKind, String)]) -> (usize, usize) {
     lines
         .iter()
         .fold((0, 0), |(adds, dels), (kind, _)| match kind {
             DiffKind::Add => (adds + 1, dels),
             DiffKind::Del => (adds, dels + 1),
+            DiffKind::Removed(n) => (adds, dels + usize::try_from(*n).unwrap_or(usize::MAX)),
             DiffKind::Hunk => (adds, dels),
         })
 }
@@ -534,6 +545,17 @@ mod tests {
             ]}]}),
         );
         assert_eq!(diff_counts(&diff(&c)), (2, 1));
+    }
+
+    #[test]
+    fn replaced_line_ranges_count_as_removed_lines() {
+        let c = call(
+            "coder::update-file",
+            json!({ "files": [{ "path": "a.rs", "ops": [
+                { "op": "update_lines", "from_line": 3, "to_line": 16, "content": "a\nb" }
+            ]}]}),
+        );
+        assert_eq!(diff_counts(&diff(&c)), (2, 14));
     }
 
     #[test]

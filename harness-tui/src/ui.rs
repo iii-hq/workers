@@ -642,7 +642,7 @@ fn call_lines(
         for (i, (kind, line)) in diff.iter().take(limit).enumerate() {
             let (mark, style) = match kind {
                 DiffKind::Add => ("+ ", theme::added()),
-                DiffKind::Del => ("- ", theme::removed()),
+                DiffKind::Del | DiffKind::Removed(_) => ("- ", theme::removed()),
                 DiffKind::Hunk => ("@@ ", theme::faint()),
             };
             let body = truncate(&format!("{mark}{line}"), room);
