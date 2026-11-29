@@ -111,7 +111,7 @@ screen, and opens the System page.
 | Widget | Sizes | What it shows |
 |---|---|---|
 | Machine | S M L XL | The metrics you pick (CPU, memory, temperature, GPU, GPU memory, disk, network, space, load, swap) over the window you pick; at L and XL a layout: a chart, a grid, one metric large, rings, an overlay or a list |
-| GPU | S M L | How busy a GPU is, its memory, temperature and power (pick the GPU, or the one with the most memory) |
+| GPU | S M L | How busy a GPU is, its memory, temperature and power (pick the GPU, or Automatic: the one with the most memory) |
 | Temperatures | M L XL | Every sensor, tinted by how close it is to its own limit |
 | Traffic | M L XL | Network or disk traffic mirrored, in above the line and out below, for all devices or the one you pick |
 | Volumes | M L | How full each volume is, the fullest first |
@@ -119,10 +119,10 @@ screen, and opens the System page.
 | Processes | M L XL | The processes using the most CPU or memory |
 | iii workers | M L XL | Each iii worker's CPU and memory, its whole process tree |
 | Load | S M | The 1, 5 and 15 minute load against the CPU threads |
-| This machine | M L | The name, OS, uptime, CPU, kernel, memory and GPUs |
-| Cores | M L XL | Each logical CPU as a bar, coloured by how busy it is |
-| Power | S M L | The watts the GPUs draw, and the CPU's when the worker may read it |
-| Fans | M L | Each fan's speed |
+| This machine | M L | The name, OS, uptime, CPU, kernel, memory and GPUs; at L also the storage, the disks and the interfaces |
+| Cores | M L XL | Each logical CPU as a thin bar in a heat map, coloured by how busy it is |
+| Power | S M L | The watts the GPUs draw together, and the CPU's when the worker may read it |
+| Fans | M L | Each fan's speed, at L over the last 15 minutes |
 | Pressure | S M L | How much of the time tasks wait for the CPU, memory or I/O (Linux PSI) |
 | Battery | S M | The charge, charging or how long it lasts, health and cycles |
 | SSD health | M L | Each NVMe drive's wear, data written, errors and hours on (needs root or `CAP_SYS_ADMIN` on Linux) |
