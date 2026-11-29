@@ -80,24 +80,99 @@ pub struct SampleEvent {
     /// When it was taken, ms since the epoch.
     pub at: i64,
     /// Every series known this time: `cpu`, `ram`, `swap`, `gpu`, `vram`,
-    /// `space` (%), `load`, `temp` (°C), `disk.read`, `disk.write`,
-    /// `net.rx`, `net.tx` (bytes a second), and `<key>:<device>` per
-    /// device. A series with no value this time is absent.
+    /// `space`, `psi.cpu`, `psi.mem`, `psi.io`, `battery` (%), `load`,
+    /// `temp` (°C), `power.gpu`, `power.cpu` (W), `disk.read`,
+    /// `disk.write`, `net.rx`, `net.tx` (bytes a second), and
+    /// `<key>:<device>` per device (`cpu:3`, `temp:nvme0`, `fan:gpu0` in
+    /// RPM, `power.gpu:card1`). A series with no value this time is absent.
     pub values: BTreeMap<String, f64>,
 }
 
+/// A device list for a picker: the `param.from` contract.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
-pub struct VolumeOptions {
-    /// One per volume, `/` first: `value` is the mount point.
-    pub options: Vec<VolumeOption>,
+pub struct Options {
+    pub options: Vec<OptionItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
-pub struct VolumeOption {
+pub struct OptionItem {
+    /// What the series keys use after the colon (`gpu:<value>`).
     pub value: String,
     pub label: String,
-    /// The filesystem and how full it is (`ext4 · 1.2 TB of 2.0 TB`).
-    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// `system::on-processes`: the busiest processes.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct ProcessesEvent {
+    /// When the scan was taken, ms since the epoch.
+    pub at: i64,
+    /// The ten using the most CPU and the ten using the most memory (one
+    /// row each), by CPU, the busiest first.
+    pub processes: Vec<ProcessRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct ProcessRow {
+    pub pid: u32,
+    pub name: String,
+    /// Percent of one core since the previous scan (top-style: a process
+    /// busy on four cores is 400).
+    pub cpu: f64,
+    /// Resident memory, bytes.
+    pub mem: u64,
+}
+
+/// `system::on-workers`: what each iii worker's process tree uses.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct WorkersEvent {
+    pub at: i64,
+    /// Each worker connected to the engine whose process runs on this
+    /// machine, and the engine itself when its process is known; by CPU,
+    /// the busiest first.
+    pub workers: Vec<WorkerRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct WorkerRow {
+    /// The worker's name (`engine` for the engine's own process).
+    pub name: String,
+    /// `worker` or `engine`.
+    pub kind: String,
+    /// The worker's process first, then every process it started that is
+    /// not itself a worker.
+    pub pids: Vec<u32>,
+    /// Percent of one core, the whole tree.
+    pub cpu: f64,
+    /// Resident memory of the whole tree, bytes (shared pages count once
+    /// per process).
+    pub mem: u64,
+}
+
+/// `system::on-containers`: the containers' cgroups.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct ContainersEvent {
+    pub at: i64,
+    /// By CPU, the busiest first.
+    pub containers: Vec<ContainerRow>,
+    /// No cgroup v2 here (macOS, whose containers run in a VM, or an old
+    /// Linux): `containers` is always empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsupported: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct ContainerRow {
+    /// Docker's and Podman's short id (12 hex digits), else the machine's
+    /// or LXC container's name.
+    pub id: String,
+    /// Docker's name for it when its socket answers, else `id`.
+    pub name: String,
+    /// Percent of one core since the previous scan.
+    pub cpu: f64,
+    /// The cgroup's `memory.current`, bytes (page cache included).
+    pub mem: u64,
 }
 
 /// Everything now, and what does not change.
@@ -111,6 +186,16 @@ pub struct Snapshot {
     /// Every temperature sensor; `id: "cpu"` is the one the `temp` series
     /// follows.
     pub temps: Vec<Temp>,
+    /// Every fan that reports its speed.
+    pub fans: Vec<Fan>,
+    /// Every power reading: `gpu:<id>` and `cpu`.
+    pub power: Vec<Power>,
+    /// Percent of the time some task stalled; null where the machine says
+    /// nothing of it.
+    pub pressure: Option<Pressure>,
+    pub battery: Option<Battery>,
+    /// Each NVMe drive's health, read at most once an hour.
+    pub ssd: Vec<Ssd>,
     pub gpus: Vec<Gpu>,
     pub disks: Vec<Disk>,
     pub volumes: Vec<Volume>,
@@ -118,6 +203,72 @@ pub struct Snapshot {
     pub net: Vec<Net>,
     /// Interfaces left out of `net`: bridges, veths, tunnels, loopback.
     pub net_virtual: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Fan {
+    pub id: String,
+    pub label: String,
+    pub rpm: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Power {
+    /// `gpu:<id>` or `cpu`.
+    pub id: String,
+    pub label: String,
+    /// Watts.
+    pub w: f64,
+}
+
+/// Percent of the time some task stalled (Linux PSI `some`), each null when
+/// unknown. On macOS `mem` is the memory pressure level: 0 normal, 50
+/// warning, 100 critical.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Pressure {
+    pub cpu: Option<f64>,
+    pub mem: Option<f64>,
+    pub io: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Battery {
+    /// Percent charged.
+    pub pct: f64,
+    /// `charging`, `discharging`, `full` or `unknown`.
+    pub state: String,
+    /// Seconds to full while charging, to empty while discharging.
+    pub time_s: Option<u64>,
+    /// The full capacity now over the design capacity, percent.
+    pub health_pct: Option<f64>,
+    pub cycles: Option<u32>,
+}
+
+/// An NVMe drive: its health, or why it cannot be read.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Ssd {
+    Health {
+        id: String,
+        model: String,
+        /// The drive's estimate of its life used, percent (may pass 100).
+        wear_pct: u8,
+        written_bytes: u64,
+        /// Media and data integrity errors.
+        errors: u64,
+        power_on_h: u64,
+        /// °C.
+        c: Option<f64>,
+    },
+    Unavailable {
+        id: String,
+        model: String,
+        /// `permission` (the health log needs root) or `unsupported`.
+        error: String,
+        /// °C, from the controller's own sensor when it has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        c: Option<f64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -139,6 +290,9 @@ pub struct Cpu {
     pub threads: u32,
     /// Percent of all cores busy; null before the second sample.
     pub usage: Option<f64>,
+    /// Percent busy of each logical CPU (`cpu:<n>`, in order); null before
+    /// the second sample.
+    pub cores: Vec<Option<f64>>,
     /// The fastest core now, MHz.
     pub mhz: Option<u32>,
     /// 1, 5 and 15 minute load averages.
@@ -161,6 +315,9 @@ pub struct Temp {
     pub label: String,
     /// °C.
     pub c: f64,
+    /// The sensor's own limit, °C (hwmon `crit`, else `max`); null when it
+    /// gives none.
+    pub max: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -203,6 +360,17 @@ pub struct Net {
     pub tx_bps: Option<u64>,
 }
 
+/// A link speed in Mb/s for a person: `100 Mb/s`, `1 Gb/s`, `2.5 Gb/s`.
+pub fn link_speed(mbps: u64) -> String {
+    if mbps < 1_000 {
+        format!("{mbps} Mb/s")
+    } else if mbps.is_multiple_of(1_000) {
+        format!("{} Gb/s", mbps / 1_000)
+    } else {
+        format!("{:.1} Gb/s", mbps as f64 / 1_000.0)
+    }
+}
+
 /// `bytes` for a person: `1.2 TB`, `512 MB`, `0 B` (decimal units).
 pub fn human_bytes(bytes: u64) -> String {
     const UNITS: [&str; 6] = ["B", "kB", "MB", "GB", "TB", "PB"];
@@ -242,6 +410,13 @@ mod tests {
         assert!(serde_json::from_value::<HistoryRequest>(json!({ "window": "2h" })).is_err());
         let schema = serde_json::to_value(schemars::schema_for!(HistoryRequest)).unwrap();
         assert_eq!(schema["required"], json!(["window"]));
+    }
+
+    #[test]
+    fn link_speeds_read_like_a_person_says_them() {
+        assert_eq!(link_speed(100), "100 Mb/s");
+        assert_eq!(link_speed(1_000), "1 Gb/s");
+        assert_eq!(link_speed(2_500), "2.5 Gb/s");
     }
 
     #[test]

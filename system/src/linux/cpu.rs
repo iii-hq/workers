@@ -1,4 +1,5 @@
-//! CPU: `/proc/stat` (the aggregate `cpu` line) and the clock of each core.
+//! CPU: `/proc/stat` (the aggregate `cpu` line and each `cpuN`) and the
+//! clock of each core.
 
 use super::{Root, fields, lines, parse_u64};
 
@@ -32,6 +33,10 @@ pub fn parse_stat(data: &[u8]) -> Option<Times> {
     if f.next()? != b"cpu" {
         return None;
     }
+    times(f)
+}
+
+fn times<'a>(f: impl Iterator<Item = &'a [u8]>) -> Option<Times> {
     let mut v = [0u64; 8];
     for (slot, field) in v.iter_mut().zip(f) {
         *slot = parse_u64(field)?;
@@ -44,11 +49,23 @@ pub fn parse_stat(data: &[u8]) -> Option<Times> {
     })
 }
 
+/// Each `cpuN` line (an online logical CPU): its number and times, in the
+/// file's order (by number).
+pub fn cores(data: &[u8]) -> impl Iterator<Item = (u32, Times)> {
+    lines(data)
+        .skip(1)
+        .take_while(|l| l.starts_with(b"cpu"))
+        .filter_map(|line| {
+            let mut f = fields(line);
+            let n = f.next()?.strip_prefix(b"cpu")?;
+            let n = u32::try_from(parse_u64(n)?).ok()?;
+            Some((n, times(f)?))
+        })
+}
+
 /// The online CPUs: the `cpuN` lines.
 pub fn count_threads(data: &[u8]) -> u32 {
-    lines(data)
-        .filter(|l| l.len() > 3 && l.starts_with(b"cpu") && l[3].is_ascii_digit())
-        .count() as u32
+    cores(data).count() as u32
 }
 
 /// The fastest core now, MHz: the highest `scaling_cur_freq`, else the
@@ -111,6 +128,36 @@ mod tests {
         };
         assert_eq!(b.usage_since(a), 25.0);
         assert!(a.usage_since(a).is_nan());
-        assert_eq!(count_threads(b"cpu 1\ncpu0 1\ncpu1 1\nintr 5\n"), 2);
+        assert_eq!(
+            count_threads(
+                b"cpu 1 1 1 1 1 1 1 1\ncpu0 1 1 1 1 1 1 1 1\ncpu1 1 1 1 1 1 1 1 1\nintr 5\n"
+            ),
+            2
+        );
+    }
+
+    #[test]
+    fn each_logical_cpu_has_its_times() {
+        let stat = b"cpu  100 5 50 1000 20 3 2 1 7 0\ncpu0 10 0 5 100 2 0 0 0 0 0\ncpu3 20 0 0 80 0 0 0 0 0 0\nintr 1 2 3\nctxt 9\n";
+        let all: Vec<(u32, Times)> = cores(stat).collect();
+        assert_eq!(
+            all,
+            [
+                (
+                    0,
+                    Times {
+                        busy: 15,
+                        total: 117
+                    }
+                ),
+                (
+                    3,
+                    Times {
+                        busy: 20,
+                        total: 100
+                    }
+                )
+            ]
+        );
     }
 }

@@ -1,24 +1,41 @@
 //! The macOS readers. `sysinfo` (already in every worker's graph) reads the
-//! CPU, memory and temperature sensors; `getloadavg` the load; one `sysctl`
-//! the interfaces' counters; IOKit the GPU (`IOAccelerator`'s
-//! `PerformanceStatistics`) and the disks (`IOBlockStorageDriver`'s
-//! `Statistics`), each device's service held from one discovery to the
-//! next; `getmntinfo` and `statfs` the volumes. No subprocess.
+//! CPU, each core, memory and temperature sensors; `getloadavg` the load;
+//! one `sysctl` the interfaces' counters and another the memory pressure
+//! level; IOKit the GPU (`IOAccelerator`'s `PerformanceStatistics`), the
+//! disks (`IOBlockStorageDriver`'s `Statistics`), the battery
+//! (`AppleSmartBattery`) and the NVMe health log (the `NVMeSMARTLib`
+//! plug-in), each device's service held from one discovery to the next;
+//! `getmntinfo` and `statfs` the volumes. No subprocess.
+//!
+//! No fan speeds, power figures or CPU and I/O stall figures: macOS gives
+//! none of them without privileges or private frameworks.
 
+mod battery;
 mod iokit;
 mod net;
+pub mod procs;
+mod smart;
 
 use std::ffi::CStr;
+use std::time::{Duration, Instant};
 
-use sysinfo::{Components, System};
+use sysinfo::{Components, CpuRefreshKind, System};
 
 use self::iokit::{Io, Key};
 use crate::config::Config;
+use crate::model::{human_bytes, link_speed};
 use crate::reading::{
-    Details, Devices, DiskIo, GpuInfo, GpuNow, HostInfo, Memory, NetIo, Reading, TempInfo,
-    VolumeInfo,
+    Details, Devices, DiskIo, GpuInfo, GpuNow, HostInfo, Memory, NetIo, PressureNow, Reading,
+    SensorInfo, SsdInfo, TempInfo, VolumeInfo,
 };
 use crate::unix::{Statvfs, loadavg};
+
+/// How often the slow sensors are read: the temperatures other than the
+/// CPU's and the battery. Between two reads their series repeat the last.
+pub const SLOW_EVERY: Duration = Duration::from_millis(4_500);
+
+/// How long the NVMe health log is kept.
+pub const SSD_EVERY: Duration = Duration::from_secs(3_600);
 
 /// The registry keys the readers look up, made once.
 struct Keys {
@@ -35,6 +52,9 @@ struct Keys {
     bsd_name: Key,
     protocol: Key,
     interconnect: Key,
+    characteristics: Key,
+    product: Key,
+    size: Key,
 }
 
 impl Keys {
@@ -53,6 +73,9 @@ impl Keys {
             bsd_name: Key::new("BSD Name"),
             protocol: Key::new("Protocol Characteristics"),
             interconnect: Key::new("Physical Interconnect"),
+            characteristics: Key::new("Device Characteristics"),
+            product: Key::new("Product Name"),
+            size: Key::new("Size"),
         }
     }
 }
@@ -70,22 +93,36 @@ struct Volume {
     stat: Option<Statvfs>,
 }
 
+/// A group of temperature sensors read as one (`temp:<id>`): their mean.
+struct TempGroup {
+    info: SensorInfo,
+    /// Indexes into `components` of the sensors read for it (a few, spread
+    /// over the group: see [`SENSORS_READ`]).
+    sensors: Vec<usize>,
+}
+
 /// Every macOS reader, with the services of the devices found at discovery.
 pub struct Probe {
     sys: System,
     interfaces: net::Interfaces,
     components: Components,
     keys: Keys,
-    /// The sensor group read as the CPU's temperature: its clusters'
+    /// The sensor groups, the CPU's first when there is one: its clusters'
     /// sensors, or on chips with none in reach (M3 and later) the power
-    /// manager's die sensors; empty when neither is there.
-    cpu_group: String,
-    /// Indexes into `components` of the sensors of that group read for it
-    /// (at most [`CPU_SENSORS_READ`], spread over the group).
-    cpu_sensors: Vec<usize>,
+    /// manager's die sensors.
+    temps: Vec<TempGroup>,
+    cpu_temp: bool,
     cpu_primed: bool,
+    battery: Option<battery::Battery>,
+    pressure: bool,
+    /// The slow sensors' last values, and when they were read.
+    held_temps: Vec<f32>,
+    held_battery: f32,
+    slow_at: Option<Instant>,
+    ssd: Option<(Instant, Vec<SsdInfo>)>,
     gpus: Vec<Gpu>,
     disks: Vec<Io>,
+    disk_names: Vec<String>,
     nets: Vec<String>,
     volumes: Vec<Volume>,
 }
@@ -97,34 +134,36 @@ impl Probe {
             interfaces: net::Interfaces::default(),
             components: Components::new(),
             keys: Keys::new(),
-            cpu_group: String::new(),
-            cpu_sensors: Vec::new(),
+            temps: Vec::new(),
+            cpu_temp: false,
             cpu_primed: false,
+            battery: None,
+            pressure: false,
+            held_temps: Vec::new(),
+            held_battery: f32::NAN,
+            slow_at: None,
+            ssd: None,
             gpus: Vec::new(),
             disks: Vec::new(),
+            disk_names: Vec::new(),
             nets: Vec::new(),
             volumes: Vec::new(),
         }
     }
 
-    /// Finds the devices again: sensors, GPUs, disks, interfaces, volumes.
+    /// Finds the devices again: CPUs, sensors, GPUs, disks, interfaces,
+    /// volumes, and whether the battery and memory pressure read.
     pub fn discover(&mut self, config: &Config) -> Devices {
-        self.components.refresh(true);
-        let groups: Vec<String> = self
-            .components
-            .list()
-            .iter()
-            .map(|c| sensor_group(c.label()).0)
-            .collect();
-        self.cpu_group = ["cpu", "pmu-tdie"]
-            .into_iter()
-            .find(|g| groups.iter().any(|x| x == g))
-            .unwrap_or_default()
-            .to_string();
-        let in_group: Vec<usize> = (0..groups.len())
-            .filter(|&i| !self.cpu_group.is_empty() && groups[i] == self.cpu_group)
-            .collect();
-        self.cpu_sensors = spread(&in_group, CPU_SENSORS_READ);
+        if self.sys.cpus().is_empty() {
+            self.sys.refresh_cpu_list(CpuRefreshKind::nothing());
+        }
+        let cores: Vec<u32> = (0..self.sys.cpus().len() as u32).collect();
+        self.discover_temps();
+        self.held_temps = vec![f32::NAN; self.temps.len()];
+        self.battery = battery::Battery::find();
+        self.held_battery = f32::NAN;
+        self.slow_at = None;
+        self.pressure = pressure_level().is_some();
 
         let mut gpus: Vec<(GpuInfo, Gpu)> = Io::services(c"IOAccelerator")
             .into_iter()
@@ -148,6 +187,8 @@ impl Probe {
                     GpuInfo {
                         id: String::new(),
                         name,
+                        vram_total: vram,
+                        power: false,
                     },
                     Gpu { service, vram },
                 )
@@ -158,7 +199,7 @@ impl Probe {
         for (i, (info, _)) in gpus.iter_mut().enumerate() {
             info.id = format!("gpu{i}");
         }
-        let (gpu_infos, gpus): (Vec<_>, Vec<_>) = gpus.into_iter().unzip();
+        let (gpu_infos, gpus): (Vec<GpuInfo>, Vec<_>) = gpus.into_iter().unzip();
         self.gpus = gpus;
 
         let mut disks = Vec::new();
@@ -182,6 +223,7 @@ impl Probe {
             }
         }
         self.disks = disks;
+        self.disk_names = disk_names.clone();
 
         self.interfaces.refresh();
         let mut nets = Vec::new();
@@ -224,19 +266,112 @@ impl Probe {
                     fs: v.fs.clone(),
                 })
                 .collect(),
-            cpu_temp: !self.cpu_sensors.is_empty(),
+            cpu_temp: self.cpu_temp,
+            cores,
+            temps: self.temps.iter().map(|g| g.info.clone()).collect(),
+            fans: Vec::new(),
+            cpu_power: false,
+            pressure: [false, self.pressure, false],
+            battery: self.battery.is_some(),
         }
+    }
+
+    /// The sensor groups that read now, the CPU's first, each with a few of
+    /// its sensors.
+    fn discover_temps(&mut self) {
+        self.components.refresh(true);
+        let mut groups: Vec<(String, String, Vec<usize>, Option<f32>)> = Vec::new();
+        for (i, c) in self.components.list().iter().enumerate() {
+            if !c.temperature().is_some_and(plausible) {
+                continue;
+            }
+            let (id, label) = sensor_group(c.label());
+            let critical = c.critical().filter(|t| plausible(*t));
+            match groups.iter_mut().find(|g| g.0 == id) {
+                Some(g) => {
+                    g.2.push(i);
+                    g.3 = g.3.or(critical);
+                }
+                None => groups.push((id, label, vec![i], critical)),
+            }
+        }
+        let cpu = ["cpu", "pmu-tdie"]
+            .into_iter()
+            .find_map(|id| groups.iter().position(|g| g.0 == id));
+        if let Some(at) = cpu {
+            let group = groups.remove(at);
+            groups.insert(0, group);
+        }
+        self.cpu_temp = cpu.is_some();
+        self.temps = groups
+            .into_iter()
+            .enumerate()
+            .map(|(k, (id, label, all, max))| {
+                let for_cpu = k == 0 && self.cpu_temp;
+                let sensors = spread(
+                    &all,
+                    if for_cpu {
+                        CPU_SENSORS_READ
+                    } else {
+                        SENSORS_READ
+                    },
+                );
+                let label = if !for_cpu {
+                    label
+                } else if id == "cpu" {
+                    format!("CPU (mean of {} sensors)", sensors.len())
+                } else {
+                    format!("CPU (SoC die, mean of {} sensors)", sensors.len())
+                };
+                TempGroup {
+                    info: SensorInfo {
+                        id: if for_cpu { "cpu".into() } else { id },
+                        label,
+                        max,
+                    },
+                    sensors,
+                }
+            })
+            .collect();
+    }
+
+    /// The mean of group `k`'s sensors, read now.
+    fn read_group(&mut self, k: usize) -> f32 {
+        let Some(group) = self.temps.get(k) else {
+            return f32::NAN;
+        };
+        let sensors = self.components.list_mut();
+        let mut sum = 0f32;
+        let mut n = 0u32;
+        for &i in &group.sensors {
+            if let Some(c) = sensors.get_mut(i) {
+                c.refresh();
+                if let Some(t) = c.temperature().filter(|t| plausible(*t)) {
+                    sum += t;
+                    n += 1;
+                }
+            }
+        }
+        if n > 0 { sum / n as f32 } else { f32::NAN }
     }
 
     /// One reading into `out`, which is sized for the last discovery.
     pub fn read(&mut self, out: &mut Reading) {
         self.sys.refresh_cpu_usage();
-        out.cpu = if self.cpu_primed {
+        let primed = self.cpu_primed;
+        self.cpu_primed = true;
+        out.cpu = if primed {
             self.sys.global_cpu_usage()
         } else {
-            self.cpu_primed = true;
             f32::NAN
         };
+        let cpus = self.sys.cpus();
+        for (i, slot) in out.cores.iter_mut().enumerate() {
+            *slot = match cpus.get(i) {
+                Some(c) if primed => c.cpu_usage(),
+                _ => f32::NAN,
+            };
+        }
         self.sys.refresh_memory();
         let total = self.sys.total_memory();
         out.memory = (total > 0).then(|| Memory {
@@ -246,20 +381,12 @@ impl Probe {
             swap_free: self.sys.free_swap(),
         });
         out.load = loadavg();
-
-        let sensors = self.components.list_mut();
-        let mut sum = 0f32;
-        let mut n = 0u32;
-        for &i in &self.cpu_sensors {
-            if let Some(c) = sensors.get_mut(i) {
-                c.refresh();
-                if let Some(t) = c.temperature().filter(|t| plausible(*t)) {
-                    sum += t;
-                    n += 1;
-                }
-            }
-        }
-        out.cpu_temp = if n > 0 { sum / n as f32 } else { f32::NAN };
+        self.read_sensors(out);
+        out.pressure[1] = if self.pressure {
+            pressure_level().map_or(PressureNow::Unknown, PressureNow::Percent)
+        } else {
+            PressureNow::Unknown
+        };
 
         let memsize = total;
         for (slot, gpu) in out.gpus.iter_mut().zip(&self.gpus) {
@@ -298,6 +425,103 @@ impl Probe {
                 .stat
                 .as_ref()
                 .and_then(|s| s.space(volume.fs == "apfs"));
+        }
+    }
+
+    /// The temperatures and battery into `out`: the CPU's sensors every
+    /// time, the others every [`SLOW_EVERY`] (their last values between).
+    fn read_sensors(&mut self, out: &mut Reading) {
+        let slow = self.slow_at.is_none_or(|t| t.elapsed() >= SLOW_EVERY);
+        let first_slow = usize::from(self.cpu_temp);
+        if slow {
+            self.slow_at = Some(Instant::now());
+            for k in first_slow..self.held_temps.len() {
+                self.held_temps[k] = self.read_group(k);
+            }
+            self.held_battery = self
+                .battery
+                .as_ref()
+                .and_then(|b| b.read())
+                .unwrap_or(f32::NAN);
+        }
+        if self.cpu_temp && !self.held_temps.is_empty() {
+            self.held_temps[0] = self.read_group(0);
+        }
+        for (slot, held) in out.temps.iter_mut().zip(&self.held_temps) {
+            *slot = *held;
+        }
+        out.battery = self.held_battery;
+    }
+
+    /// Each NVMe drive's health, read at most once an hour.
+    pub fn ssd(&mut self) -> Vec<SsdInfo> {
+        let fresh = self
+            .ssd
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() < SSD_EVERY);
+        if !fresh {
+            self.ssd = Some((Instant::now(), smart::read_all()));
+        }
+        self.ssd
+            .as_ref()
+            .map(|(_, l)| l.clone())
+            .unwrap_or_default()
+    }
+
+    /// An interface for a person: `Wi-Fi`, `Thunderbolt`, `USB`, or
+    /// `Ethernet` and its link speed when it has a link.
+    pub fn net_detail(&self, id: &str) -> Option<String> {
+        let bsd_name = &self.keys.bsd_name;
+        let interface = Io::services(c"IONetworkInterface").into_iter().find(|s| {
+            s.property(bsd_name)
+                .and_then(|v| v.value().string())
+                .is_some_and(|n| n == id)
+        })?;
+        // The driver a few levels up says what the port is.
+        let mut entry = interface.parent();
+        for _ in 0..5 {
+            let Some(e) = entry else { break };
+            let class = e.class();
+            if class.contains("WLAN") || class.contains("80211") {
+                return Some("Wi-Fi".into());
+            }
+            if class.contains("Thunderbolt") {
+                return Some("Thunderbolt".into());
+            }
+            // A USB-C port acting as a USB device (to another Mac).
+            if class.contains("USBDeviceNCM") {
+                return Some("USB".into());
+            }
+            entry = e.parent();
+        }
+        let mut interfaces = net::Interfaces::default();
+        interfaces.refresh();
+        let speed = interfaces
+            .baudrate(id.as_bytes())
+            .filter(|b| *b >= 1_000_000);
+        Some(match speed {
+            Some(bps) => format!("Ethernet · {}", link_speed(bps / 1_000_000)),
+            None => "Ethernet".into(),
+        })
+    }
+
+    /// A disk for a person: its model and size.
+    pub fn disk_detail(&self, id: &str) -> Option<String> {
+        let i = self.disk_names.iter().position(|n| n == id)?;
+        let driver = self.disks.get(i)?;
+        let model = driver
+            .search(&self.keys.characteristics, true)
+            .and_then(|d| d.get(&self.keys.product).and_then(|v| v.string()))
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+        let size = driver
+            .search(&self.keys.size, false)
+            .and_then(|v| v.value().u64())
+            .filter(|s| *s > 0)
+            .map(human_bytes);
+        match (model, size) {
+            (Some(m), Some(s)) => Some(format!("{m} · {s}")),
+            (m, s) => m.or(s),
         }
     }
 
@@ -341,59 +565,25 @@ impl Probe {
                 .collect(),
             gpu_vram_total: self.gpus.iter().map(|g| g.vram.or(Some(memsize))).collect(),
             temps,
+            fans: Vec::new(),
+            battery: self.battery.as_ref().and_then(|b| b.details()),
         }
     }
 
-    /// Every sensor, read now, averaged by group (the CPU's clusters, the
-    /// GPU, the SoC…): Apple Silicon has dozens of them.
+    /// Every sensor group, read now: the same sensors the series read.
     fn temperatures(&mut self) -> Vec<TempInfo> {
-        let mut groups: Vec<(String, String, f32, u32)> = Vec::new();
-        let mut cpu = (0f32, 0u32);
-        let cpu_group = self.cpu_group.as_str();
-        let cpu_sensors = &self.cpu_sensors;
-        for (i, c) in self.components.list_mut().iter_mut().enumerate() {
-            let (group, label) = sensor_group(c.label());
-            // The CPU's figure is the sensors the series reads, so the two
-            // agree; the group's other sensors are left out.
-            let for_cpu = group == cpu_group;
-            if for_cpu && !cpu_sensors.contains(&i) {
-                continue;
-            }
-            c.refresh();
-            let Some(t) = c.temperature().filter(|t| plausible(*t)) else {
-                continue;
-            };
-            if for_cpu {
-                cpu.0 += t;
-                cpu.1 += 1;
-                continue;
-            }
-            match groups.iter_mut().find(|g| g.0 == group) {
-                Some(g) => {
-                    g.2 += t;
-                    g.3 += 1;
-                }
-                None => groups.push((group, label, t, 1)),
-            }
-        }
-        let mut out = Vec::new();
-        if cpu.1 > 0 {
-            out.push(TempInfo {
-                id: "cpu".into(),
-                label: if cpu_group == "cpu" {
-                    format!("CPU (mean of {} sensors)", cpu.1)
-                } else {
-                    format!("CPU (SoC die, mean of {} sensors)", cpu.1)
-                },
-                c: cpu.0 / cpu.1 as f32,
-            });
-        }
-        out.extend(groups.into_iter().map(|(id, label, sum, n)| TempInfo {
-            id,
-            label,
-            c: sum / n as f32,
-        }));
-        out
+        (0..self.temps.len())
+            .filter_map(|k| {
+                let c = self.read_group(k);
+                let info = &self.temps[k].info;
+                (!c.is_nan()).then(|| TempInfo {
+                    id: info.id.clone(),
+                    label: info.label.clone(),
+                    c,
+                    max: info.max,
+                })
+            })
+            .collect()
     }
 }
 
@@ -407,6 +597,22 @@ impl Default for Probe {
 /// round trip to the HID event system (Apple Silicon has 14 die sensors on
 /// an M5 Pro): a few spread over the die cost a fraction and move together.
 const CPU_SENSORS_READ: usize = 4;
+
+/// How many of each other group's sensors are read (every
+/// [`SLOW_EVERY`]).
+const SENSORS_READ: usize = 2;
+
+/// `kern.memorystatus_vm_pressure_level` as a percent: normal (1) 0, warn
+/// (2) 50, critical (4) 100. The kernel's own level, the one Activity
+/// Monitor colours its memory pressure graph by; there is no stall time.
+fn pressure_level() -> Option<f32> {
+    match sysctl_u32(c"kern.memorystatus_vm_pressure_level")? {
+        1 => Some(0.0),
+        2 => Some(50.0),
+        4 => Some(100.0),
+        _ => None,
+    }
+}
 
 /// At most `n` of `list`, spread evenly from its first.
 fn spread(list: &[usize], n: usize) -> Vec<usize> {
@@ -439,6 +645,7 @@ fn read_gpu(keys: &Keys, gpu: &Gpu, memsize: u64) -> GpuNow {
         busy,
         vram_used,
         vram_total,
+        power: None,
     }
 }
 
@@ -600,6 +807,16 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(300));
         probe.read(&mut reading);
         assert!((0.0..=100.0).contains(&reading.cpu), "cpu {}", reading.cpu);
+        assert_eq!(reading.cores.len(), devices.cores.len());
+        assert!(!devices.cores.is_empty());
+        assert!(reading.cores.iter().all(|c| (0.0..=100.0).contains(c)));
+        assert_eq!(reading.temps.len(), devices.temps.len());
+        if devices.cpu_temp {
+            assert!(reading.cpu_temp(&devices) > 0.0);
+        }
+        if devices.pressure[1] {
+            assert!(matches!(reading.pressure[1], PressureNow::Percent(_)));
+        }
         let memory = reading.memory.expect("memory");
         assert!(memory.total > 0 && memory.available <= memory.total);
         assert!(reading.load[0] >= 0.0);
@@ -607,5 +824,10 @@ mod tests {
         let details = probe.details();
         assert!(details.threads > 0);
         assert!(!details.host.os.is_empty());
+        assert!(!details.cpu_model.is_empty());
+        assert_eq!(details.battery.is_some(), devices.battery);
+        for ssd in probe.ssd() {
+            assert!(ssd.id.starts_with("disk"), "{ssd:?}");
+        }
     }
 }

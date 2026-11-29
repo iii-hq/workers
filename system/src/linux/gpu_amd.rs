@@ -1,6 +1,6 @@
 //! AMD GPUs: `/sys/class/drm/card<N>/device/` (`gpu_busy_percent`,
 //! `mem_info_vram_used`, `mem_info_vram_total`, and the card's hwmon for its
-//! temperature). The name comes from the PCI id database when the system
+//! temperature and power: `power1_average`, else `power1_input`, µW). The name comes from the PCI id database when the system
 //! has one (`pci.ids`), read once per PCI id.
 //!
 //! A card in runtime suspend (a laptop's idle discrete GPU) reads as 0 %
@@ -23,6 +23,7 @@ pub struct AmdGpu {
     vram_used: Source,
     runtime_status: Source,
     temp: Option<Source>,
+    power: Option<Source>,
 }
 
 impl AmdGpu {
@@ -30,6 +31,8 @@ impl AmdGpu {
         GpuInfo {
             id: self.id.clone(),
             name: self.name.clone(),
+            vram_total: Some(self.vram_total),
+            power: self.power.is_some(),
         }
     }
 
@@ -46,10 +49,21 @@ impl AmdGpu {
                 .and_then(parse_u64)
                 .map(|v| v.min(100) as f32)
         };
+        // A suspended card draws next to nothing and is not woken to say so.
+        let power = if suspended {
+            self.power.as_ref().map(|_| 0.0)
+        } else {
+            self.power
+                .as_ref()
+                .and_then(|p| p.read(buf))
+                .and_then(parse_u64)
+                .map(|uw| uw as f32 / 1_000_000.0)
+        };
         GpuNow {
             busy,
             vram_used: self.vram_used.read(buf).and_then(parse_u64),
             vram_total: Some(self.vram_total),
+            power,
         }
     }
 
@@ -123,7 +137,7 @@ fn lookup(path: &Path, vendor: &str, device: &str) -> Option<String> {
 }
 
 /// The AMD cards under `/sys/class/drm`, by card number.
-pub fn discover(root: &Root, names: &mut PciNames) -> Vec<AmdGpu> {
+pub fn discover(root: &Root, names: &mut PciNames, buf: &mut Buf) -> Vec<AmdGpu> {
     let mut cards: Vec<(u32, String)> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(root.path("sys/class/drm")) {
         for entry in entries.flatten() {
@@ -151,11 +165,20 @@ pub fn discover(root: &Root, names: &mut PciNames) -> Vec<AmdGpu> {
             .unwrap_or("1002:0000")
             .to_ascii_lowercase();
         let (vendor, device) = pci_id.split_once(':').unwrap_or(("1002", "0000"));
-        let temp = std::fs::read_dir(dev.join("hwmon"))
+        let hwmon = std::fs::read_dir(dev.join("hwmon"))
             .ok()
             .and_then(|mut d| d.next())
             .and_then(|e| e.ok())
-            .map(|e| Source::open(&e.path().join("temp1_input")));
+            .map(|e| e.path());
+        let temp = hwmon
+            .as_ref()
+            .map(|dir| Source::open(&dir.join("temp1_input")));
+        let power = hwmon.as_ref().and_then(|dir| {
+            ["power1_average", "power1_input"]
+                .iter()
+                .map(|name| Source::open(&dir.join(name)))
+                .find(|s| s.read(buf).and_then(parse_u64).is_some())
+        });
         gpus.push(AmdGpu {
             name: names.name(root, vendor, device),
             vram_total: read_text(&dev.join("mem_info_vram_total"))
@@ -165,6 +188,7 @@ pub fn discover(root: &Root, names: &mut PciNames) -> Vec<AmdGpu> {
             vram_used: Source::open(&dev.join("mem_info_vram_used")),
             runtime_status: Source::open(&dev.join("power/runtime_status")),
             temp,
+            power,
             id: card,
         });
     }

@@ -1,5 +1,6 @@
 //! NVIDIA GPUs through NVML, `libnvidia-ml.so.1` loaded with `dlopen` only
-//! if it is there: utilisation, memory and temperature. Never
+//! if it is there: utilisation, memory, temperature and power draw. NVML
+//! gives a fan's speed as a percent, not RPM, so NVIDIA fans are left out. Never
 //! `nvidia-smi`. Without the library, without a driver or without a device
 //! the machine simply has no NVIDIA GPU.
 
@@ -40,6 +41,7 @@ type NameFn = unsafe extern "C" fn(Device, *mut c_char, c_uint) -> Return;
 type UtilFn = unsafe extern "C" fn(Device, *mut Utilization) -> Return;
 type MemFn = unsafe extern "C" fn(Device, *mut MemoryInfo) -> Return;
 type TempFn = unsafe extern "C" fn(Device, c_int, *mut c_uint) -> Return;
+type PowerFn = unsafe extern "C" fn(Device, *mut c_uint) -> Return;
 
 /// One NVIDIA device: its handle stays valid while NVML is initialised.
 #[derive(Debug, Clone)]
@@ -47,6 +49,8 @@ pub struct NvDevice {
     pub id: String,
     pub name: String,
     pub vram_total: u64,
+    /// Whether it reports its power draw.
+    pub power: bool,
     handle: usize,
 }
 
@@ -55,6 +59,8 @@ impl NvDevice {
         GpuInfo {
             id: self.id.clone(),
             name: self.name.clone(),
+            vram_total: Some(self.vram_total),
+            power: self.power,
         }
     }
 }
@@ -63,6 +69,7 @@ pub struct Nvml {
     utilization: UtilFn,
     memory: MemFn,
     temperature: TempFn,
+    power: Option<PowerFn>,
     devices: Vec<NvDevice>,
     // Last: the function pointers above live as long as the library.
     _lib: Library,
@@ -101,6 +108,10 @@ impl Nvml {
             let utilization: UtilFn = *lib.get(b"nvmlDeviceGetUtilizationRates\0").ok()?;
             let memory: MemFn = *lib.get(b"nvmlDeviceGetMemoryInfo\0").ok()?;
             let temperature: TempFn = *lib.get(b"nvmlDeviceGetTemperature\0").ok()?;
+            let power: Option<PowerFn> = lib
+                .get::<PowerFn>(b"nvmlDeviceGetPowerUsage\0")
+                .ok()
+                .map(|f| *f);
             let shutdown: Option<Symbol<InitFn>> = lib.get(b"nvmlShutdown\0").ok();
             if init() != SUCCESS {
                 return None;
@@ -135,10 +146,13 @@ impl Nvml {
                 } else {
                     0
                 };
+                let mut mw: c_uint = 0;
+                let has_power = power.is_some_and(|f| f(device, &mut mw) == SUCCESS);
                 devices.push(NvDevice {
                     id: format!("nvidia{i}"),
                     name,
                     vram_total,
+                    power: has_power,
                     handle: device as usize,
                 });
             }
@@ -150,6 +164,7 @@ impl Nvml {
                 utilization,
                 memory,
                 temperature,
+                power,
                 devices,
                 _lib: lib,
             })
@@ -175,10 +190,18 @@ impl Nvml {
                 (self.memory)(device, &mut mem),
             )
         };
+        let mut mw: c_uint = 0;
+        // SAFETY: as above.
+        let power = self
+            .power
+            .filter(|_| dev.power)
+            .filter(|f| unsafe { f(device, &mut mw) } == SUCCESS)
+            .map(|_| mw as f32 / 1000.0);
         GpuNow {
             busy: (u == SUCCESS).then_some(util.gpu.min(100) as f32),
             vram_used: (m == SUCCESS).then_some(mem.used),
             vram_total: (m == SUCCESS).then_some(mem.total),
+            power,
         }
     }
 

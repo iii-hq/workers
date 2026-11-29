@@ -6,6 +6,10 @@
 //! | `system::history` | `{series, window}` | `{window, step_s, end_at, series}` |
 //! | `system::on-sample` | observable, private | each sample: `{at, values}` |
 //! | `system::volumes` | `{}` | `{options: [{value, label, detail}]}` |
+//! | `system::gpus`, `system::interfaces`, `system::disks`, `system::sensors` | `{}` | `{options: [{value, label, detail?}]}` |
+//! | `system::on-processes` | observable, private | every 3 s while observed: `{at, processes}` |
+//! | `system::on-workers` | observable, private | every 3 s while observed: `{at, workers}` |
+//! | `system::on-containers` | observable, private | every 3 s while observed: `{at, containers}` |
 //!
 //! `system::native-ui` (the System page) is registered by
 //! [`crate::native_ui`].
@@ -17,22 +21,35 @@ use iii_sdk::runtime::FunctionRef;
 use iii_sdk::{Call, IIIClient, Match, Observer, RegisterFunction};
 use serde_json::Value;
 
-use crate::model::{Empty, HistoryRequest, HistoryResponse, SampleEvent, Snapshot, VolumeOptions};
+use crate::model::{
+    ContainersEvent, Empty, HistoryRequest, HistoryResponse, Options, ProcessesEvent, SampleEvent,
+    Snapshot, WorkersEvent,
+};
 use crate::sampler::{ON_SAMPLE_FN, Shared};
+use crate::streams::{Kind, Streams};
 
 pub const SNAPSHOT_FN: &str = "system::snapshot";
 pub const HISTORY_FN: &str = "system::history";
 pub const VOLUMES_FN: &str = "system::volumes";
+pub const GPUS_FN: &str = "system::gpus";
+pub const INTERFACES_FN: &str = "system::interfaces";
+pub const DISKS_FN: &str = "system::disks";
+pub const SENSORS_FN: &str = "system::sensors";
 
 pub const SNAPSHOT_DESCRIPTION: &str = "The machine the engine runs on, now: host (name, OS, kernel, \
-     arch, uptime), CPU (model, threads, usage %, MHz, load), memory and swap (bytes), every \
-     temperature sensor (°C), GPUs (busy %, VRAM, °C), disks (read/write B/s, busy %), volumes \
-     (bytes), physical network interfaces (rx/tx B/s) and the virtual ones by name.";
+     arch, uptime), CPU (model, threads, usage %, each core's %, MHz, load), memory and swap \
+     (bytes), every temperature sensor (°C and its limit), fans (RPM), power (W of the GPUs and \
+     the CPU package), pressure (% of the time tasks stalled on CPU, memory, I/O), the battery, \
+     NVMe health (wear, writes, errors, hours; or why it cannot be read), GPUs (busy %, VRAM, \
+     °C), disks (read/write B/s, busy %), volumes (bytes), physical network interfaces (rx/tx \
+     B/s) and the virtual ones by name.";
 
 pub const HISTORY_DESCRIPTION: &str = "History of the machine's series for a window: 1m (a point a \
      second, only while system::on-sample is observed), 15m (10 s), 1h (1 min) or 24h (15 min). \
-     Keys: cpu, ram, swap, gpu, vram, space (%), load, temp (°C), disk.read, disk.write, net.rx, \
-     net.tx (B/s), and <key>:<device> per device (gpu:card1, space:/, net.rx:enp8s0). Empty \
+     Keys: cpu, ram, swap, gpu, vram, space, psi.cpu, psi.mem, psi.io, battery (%), load, temp \
+     (°C), power.gpu, power.cpu (W), disk.read, disk.write, net.rx, net.tx (B/s), and \
+     <key>:<device> per device (cpu:3, temp:nvme0, fan:gpu0 in RPM, gpu:card1, \
+     power.gpu:card1, space:/, net.rx:enp8s0). A series the machine lacks is absent. Empty \
      series: all. Gaps are null; memory only, a restart starts empty.";
 
 pub const ON_SAMPLE_DESCRIPTION: &str = "One call per sample of the machine: { at, values: { <key>: \
@@ -42,6 +59,33 @@ pub const ON_SAMPLE_DESCRIPTION: &str = "One call per sample of the machine: { a
 
 pub const VOLUMES_DESCRIPTION: &str = "The volumes (real filesystems, one per device, / first) as \
      options: { options: [{ value: <mount point>, label, detail: '<fs> · <used> of <size>' }] }.";
+
+pub const GPUS_DESCRIPTION: &str = "The GPUs as options, the one the gpu series follows first: \
+     { options: [{ value: <id in gpu:<id>>, label: <name>, detail: <memory, e.g. '16 GB'> }] }.";
+
+pub const INTERFACES_DESCRIPTION: &str = "The physical network interfaces as options: { options: \
+     [{ value: <id in net.rx:<id>>, label, detail?: 'Wi-Fi' | 'Ethernet · 1 Gb/s' }] }.";
+
+pub const DISKS_DESCRIPTION: &str = "The physical disks as options: { options: [{ value: <id in \
+     disk.read:<id>>, label, detail?: '<model> · <size>' }] }.";
+
+pub const SENSORS_DESCRIPTION: &str = "The temperature sensors as options, the CPU's first: { \
+     options: [{ value: <id in temp:<id>>, label, detail?: 'limit 89 °C' }] }.";
+
+pub const ON_PROCESSES_DESCRIPTION: &str = "Every 3 seconds while observed (and never otherwise): \
+     { at, processes: [{ pid, name, cpu, mem }] }, the 10 processes using the most CPU and the \
+     10 using the most memory, by CPU. cpu is % of one core (can pass 100), mem resident bytes. \
+     Only the system worker calls it.";
+
+pub const ON_WORKERS_DESCRIPTION: &str = "Every 3 seconds while observed (and never otherwise): \
+     { at, workers: [{ name, kind: 'worker' | 'engine', pids, cpu, mem }] }, what each iii worker \
+     connected to the engine (and the engine) uses with every process it started: cpu % of one \
+     core, mem resident bytes. Only the system worker calls it.";
+
+pub const ON_CONTAINERS_DESCRIPTION: &str = "Every 3 seconds while observed (and never \
+     otherwise): { at, containers: [{ id, name, cpu, mem }], unsupported? }, each container's \
+     cgroup (Docker, Podman, systemd-nspawn, LXC): cpu % of one core, mem bytes. unsupported: \
+     true without cgroup v2 (macOS). Only the system worker calls it.";
 
 /// The observer a call of `system::on-sample` is for: its metadata's
 /// `for_observer`. `None` for a sample every observer receives.
@@ -61,24 +105,31 @@ fn schema<T: schemars::JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null)
 }
 
-/// Sets the hooks of `system::on-sample` (count the observers, serve each
-/// new one its first sample), then registers the four functions.
-pub fn register(iii: &IIIClient, shared: Arc<Shared>) -> Vec<FunctionRef> {
+/// Counts the observers of one observable function (`on_added`,
+/// `on_removed`) and gives each new one its first event alone.
+fn observe_hooks(
+    iii: &IIIClient,
+    function_id: &'static str,
+    on_added: impl Fn(&str) + Send + Sync + Clone + 'static,
+    on_accepted: impl Fn(&str) + Send + Sync + Clone + 'static,
+    on_removed: impl Fn(&str) + Send + Sync + Clone + 'static,
+) {
     {
-        let shared = shared.clone();
-        iii.on_observer_added_for(ON_SAMPLE_FN, move |observer: Observer| {
-            let shared = shared.clone();
+        let on_removed = on_removed.clone();
+        iii.on_observer_added_for(function_id, move |observer: Observer| {
+            let (on_added, on_accepted, on_removed) =
+                (on_added.clone(), on_accepted.clone(), on_removed.clone());
             async move {
-                shared.observer_added(observer.id());
-                tracing::debug!(observer = %observer.id(), "system::on-sample observed");
+                on_added(observer.id());
+                tracing::debug!(observer = %observer.id(), function_id, "observed");
                 // Active once this hook returns: wait for that, then wake
-                // the loop to sample for it.
+                // the loop to serve it.
                 tokio::spawn(async move {
                     match observer.accepted().await {
-                        Ok(()) => shared.observer_accepted(observer.id()),
+                        Ok(()) => on_accepted(observer.id()),
                         Err(error) => {
                             tracing::debug!(observer = %observer.id(), %error, "observer not accepted");
-                            shared.observer_removed(observer.id());
+                            on_removed(observer.id());
                         }
                     }
                 });
@@ -86,34 +137,71 @@ pub fn register(iii: &IIIClient, shared: Arc<Shared>) -> Vec<FunctionRef> {
             }
         });
     }
-    {
-        let shared = shared.clone();
-        iii.on_observer_removed_for(ON_SAMPLE_FN, move |observer: Observer| {
-            let shared = shared.clone();
-            async move {
-                shared.observer_removed(observer.id());
-                tracing::debug!(observer = %observer.id(), "system::on-sample observer removed");
-            }
-        });
-    }
+    iii.on_observer_removed_for(function_id, move |observer: Observer| {
+        let on_removed = on_removed.clone();
+        async move {
+            on_removed(observer.id());
+            tracing::debug!(observer = %observer.id(), function_id, "observer removed");
+        }
+    });
     iii.on_observation_match_for(
-        ON_SAMPLE_FN,
+        function_id,
         Match::predicate(|observer, call| wants(observer.id(), call)),
     );
+}
 
-    let mut functions = Vec::new();
-    // The handler returns the sample it is called with: observers observe
-    // it. A `Value` passes by move, uncopied, on the worker's own calls.
-    functions.push(
-        iii.register_function(
+/// An observable function: it returns the event it is called with, which
+/// its observers observe. A `Value` passes by move, uncopied, on the
+/// worker's own calls.
+fn observable<T: schemars::JsonSchema>(
+    iii: &IIIClient,
+    function_id: &str,
+    description: &str,
+) -> FunctionRef {
+    iii.register_function(
+        function_id,
+        RegisterFunction::new(|event: Value| Ok::<Value, Error>(event))
+            .request_format(schema::<T>())
+            .response_format(schema::<T>())
+            .description(description)
+            .private(),
+    )
+}
+
+/// Sets the hooks of the observable functions (count the observers, serve
+/// each new one its first event), then registers every function.
+pub fn register(iii: &IIIClient, shared: Arc<Shared>, streams: Arc<Streams>) -> Vec<FunctionRef> {
+    {
+        let (a, b, c) = (shared.clone(), shared.clone(), shared.clone());
+        observe_hooks(
+            iii,
             ON_SAMPLE_FN,
-            RegisterFunction::new(|sample: Value| Ok::<Value, Error>(sample))
-                .request_format(schema::<SampleEvent>())
-                .response_format(schema::<SampleEvent>())
-                .description(ON_SAMPLE_DESCRIPTION)
-                .private(),
+            move |id| a.observer_added(id),
+            move |id| b.observer_accepted(id),
+            move |id| c.observer_removed(id),
+        );
+    }
+    for kind in Kind::ALL {
+        let (a, b, c) = (streams.clone(), streams.clone(), streams.clone());
+        observe_hooks(
+            iii,
+            kind.function_id(),
+            move |id| a.observer_added(kind, id),
+            move |id| b.observer_accepted(kind, id),
+            move |id| c.observer_removed(kind, id),
+        );
+    }
+
+    let mut functions = vec![
+        observable::<SampleEvent>(iii, ON_SAMPLE_FN, ON_SAMPLE_DESCRIPTION),
+        observable::<ProcessesEvent>(iii, Kind::Processes.function_id(), ON_PROCESSES_DESCRIPTION),
+        observable::<WorkersEvent>(iii, Kind::Workers.function_id(), ON_WORKERS_DESCRIPTION),
+        observable::<ContainersEvent>(
+            iii,
+            Kind::Containers.function_id(),
+            ON_CONTAINERS_DESCRIPTION,
         ),
-    );
+    ];
     {
         let shared = shared.clone();
         functions.push(
@@ -136,23 +224,41 @@ pub fn register(iii: &IIIClient, shared: Arc<Shared>) -> Vec<FunctionRef> {
             ),
         );
     }
-    functions.push(
-        iii.register_function(
-            VOLUMES_FN,
-            RegisterFunction::new(move |_: Empty| {
-                Ok::<VolumeOptions, Error>(shared.state().volume_options())
-            })
-            .description(VOLUMES_DESCRIPTION),
-        ),
-    );
+    type Lister = fn(&mut crate::sampler::State) -> Options;
+    let listers: [(&str, &str, Lister); 5] = [
+        (VOLUMES_FN, VOLUMES_DESCRIPTION, |s| s.volume_options()),
+        (GPUS_FN, GPUS_DESCRIPTION, |s| s.gpu_options()),
+        (INTERFACES_FN, INTERFACES_DESCRIPTION, |s| {
+            s.interface_options()
+        }),
+        (DISKS_FN, DISKS_DESCRIPTION, |s| s.disk_options()),
+        (SENSORS_FN, SENSORS_DESCRIPTION, |s| s.sensor_options()),
+    ];
+    for (id, description, list) in listers {
+        let shared = shared.clone();
+        functions.push(
+            iii.register_function(
+                id,
+                RegisterFunction::new(move |_: Empty| {
+                    Ok::<Options, Error>(list(&mut shared.state()))
+                })
+                .description(description),
+            ),
+        );
+    }
     functions
 }
 
 /// Removes the hooks [`register`] set, once the functions are unregistered.
 pub fn clear_hooks(iii: &IIIClient) {
-    iii.clear_observer_added_for(ON_SAMPLE_FN);
-    iii.clear_observer_removed_for(ON_SAMPLE_FN);
-    iii.clear_observation_match_for(ON_SAMPLE_FN);
+    let ids = [ON_SAMPLE_FN]
+        .into_iter()
+        .chain(Kind::ALL.map(Kind::function_id));
+    for id in ids {
+        iii.clear_observer_added_for(id);
+        iii.clear_observer_removed_for(id);
+        iii.clear_observation_match_for(id);
+    }
 }
 
 #[cfg(test)]

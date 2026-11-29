@@ -1,23 +1,30 @@
-//! Temperatures: `/sys/class/hwmon/*`, and `/sys/class/thermal` when no
-//! hwmon chip is the CPU's.
+//! Temperatures and fans: `/sys/class/hwmon/*`, and `/sys/class/thermal`
+//! when no hwmon chip is the CPU's.
 //!
 //! The CPU sensor (the `temp` series) is the first of: `k10temp` or
 //! `zenpower` `Tdie`/`Tctl` (AMD), `coretemp` `Package id 0` (Intel),
 //! `cpu_thermal` (ARM boards), else a thermal zone of type `x86_pkg_temp`
 //! or an ARM `cpu`/`soc` zone. Every other sensor is in the snapshot's
 //! `temps`: NVMe `Composite`, the GPU's `edge`/`junction`/`mem`, memory
-//! modules (`spd5118`, `jc42`), the board.
+//! modules (`spd5118`, `jc42`), the board. A sensor's limit is its
+//! `temp<n>_crit`, else its `temp<n>_max`.
+//!
+//! Fans are every `fan<n>_input` (RPM): the GPU's, a laptop's, the board's.
+//! A board's Super-I/O chip lists a header for every fan it could drive, so
+//! a board fan that reads 0 RPM at discovery is taken for an empty header
+//! and left out until the next discovery.
 
 use std::path::{Path, PathBuf};
 
-use super::{Buf, Root, Source, millidegrees, parse_i64, read_text};
-use crate::reading::TempInfo;
+use super::{Buf, Root, Source, millidegrees, parse_i64, parse_u64, read_text};
+use crate::reading::{FanInfo, SensorInfo, TempInfo};
 
 /// One temperature input.
 #[derive(Debug)]
 pub struct Sensor {
     pub id: String,
     pub label: String,
+    pub max: Option<f32>,
     source: Source,
 }
 
@@ -25,6 +32,21 @@ impl Sensor {
     fn read(&self, buf: &mut Buf) -> Option<f32> {
         millidegrees(self.source.read(buf).and_then(parse_i64))
     }
+
+    fn info(&self) -> SensorInfo {
+        SensorInfo {
+            id: self.id.clone(),
+            label: self.label.clone(),
+            max: self.max,
+        }
+    }
+}
+
+/// A limit in millidegrees, °C: a plausible one only.
+fn limit(path: &Path) -> Option<f32> {
+    let raw = parse_i64(read_text(path)?.as_bytes())?;
+    let c = raw as f32 / 1000.0;
+    (c > 0.0 && c <= 150.0).then_some(c)
 }
 
 /// The sensors found, the CPU's first when there is one.
@@ -54,6 +76,14 @@ fn kind(chip: &str) -> (&str, &str) {
         }
         c => (c, c),
     }
+}
+
+/// A desktop board's sensor chip, which lists a fan header whether or not
+/// a fan is plugged in (a laptop's embedded controller lists its own fans).
+fn super_io(chip: &str) -> bool {
+    ["nct", "it8", "f71", "w83", "asusec", "gigabyte"]
+        .iter()
+        .any(|p| chip.starts_with(p))
 }
 
 /// The label of the CPU's own input on `chip`, in order of preference.
@@ -98,6 +128,46 @@ fn inputs(dir: &Path) -> Vec<(u32, PathBuf, Option<String>)> {
     }
     found.sort_by_key(|f| f.0);
     found
+}
+
+/// Each chip with its id prefix, its label and its number among all the
+/// chips of the same kind (`gpu0`, `gpu1`). The label carries a number only
+/// when more than one chip of that kind has inputs (`has`) of what is being
+/// listed (`Memory 1`, `Memory 2`), counting those chips only.
+fn numbered(chips: &[(String, PathBuf)], has: &[bool]) -> Vec<(String, String, u32)> {
+    let prefixes: Vec<&str> = chips.iter().map(|(chip, _)| kind(chip).0).collect();
+    let mut seen: Vec<(&str, u32, u32)> = Vec::new();
+    chips
+        .iter()
+        .enumerate()
+        .map(|(i, (chip, _))| {
+            let prefix = prefixes[i];
+            let entry = match seen.iter_mut().position(|(p, _, _)| *p == prefix) {
+                Some(k) => k,
+                None => {
+                    seen.push((prefix, 0, 0));
+                    seen.len() - 1
+                }
+            };
+            let n = seen[entry].1;
+            seen[entry].1 += 1;
+            if has[i] {
+                seen[entry].2 += 1;
+            }
+            let rank = seen[entry].2;
+            let pretty = kind(chip).1;
+            let many = (0..chips.len())
+                .filter(|&j| prefixes[j] == prefix && has[j])
+                .count()
+                > 1;
+            let label = if many {
+                format!("{pretty} {rank}")
+            } else {
+                pretty.to_string()
+            };
+            (prefix.to_string(), label, n)
+        })
+        .collect()
 }
 
 /// The hwmon chips, by number (`hwmon2` before `hwmon10`).
@@ -158,23 +228,18 @@ fn cpu_zone(root: &Root) -> Option<(String, PathBuf)> {
 }
 
 impl Sensors {
-    pub fn discover(root: &Root) -> Self {
+    /// The sensors of every chip that read a plausible temperature now (the
+    /// CPU's is kept whatever it reads).
+    pub fn discover(root: &Root, buf: &mut Buf) -> Self {
         let chips = chips(root);
+        let has: Vec<bool> = chips
+            .iter()
+            .map(|(_, dir)| !inputs(dir).is_empty())
+            .collect();
+        let names = numbered(&chips, &has);
         let mut cpu: Option<Sensor> = None;
         let mut list = Vec::new();
-        let mut seen: Vec<(String, u32)> = Vec::new();
-        for (chip, dir) in &chips {
-            let (prefix, pretty) = kind(chip);
-            let n = match seen.iter_mut().find(|(p, _)| p == prefix) {
-                Some((_, count)) => {
-                    *count += 1;
-                    *count - 1
-                }
-                None => {
-                    seen.push((prefix.to_string(), 1));
-                    0
-                }
-            };
+        for ((chip, dir), (prefix, pretty, n)) in chips.iter().zip(&names) {
             let mut found = inputs(dir);
             if chip == "nvme" && found.iter().any(|f| f.2.as_deref() == Some("Composite")) {
                 found.retain(|f| f.2.as_deref() == Some("Composite"));
@@ -195,6 +260,8 @@ impl Sensors {
             let single = found.len() == 1;
             for (i, (num, path, label)) in found.into_iter().enumerate() {
                 let name = label.clone().unwrap_or_else(|| format!("temp{num}"));
+                let max = limit(&dir.join(format!("temp{num}_crit")))
+                    .or_else(|| limit(&dir.join(format!("temp{num}_max"))));
                 let sensor = Sensor {
                     id: if single {
                         format!("{prefix}{n}")
@@ -203,16 +270,22 @@ impl Sensors {
                     },
                     label: match &label {
                         Some(label) => format!("{pretty} ({label})"),
-                        None => pretty.to_string(),
+                        None => pretty.clone(),
                     },
+                    max,
                     source: Source::open(&path),
                 };
                 if own == Some(i) {
                     cpu = Some(Sensor {
                         id: "cpu".into(),
+                        // A CPU chip's own name says which input it is.
+                        label: match &label {
+                            Some(label) => format!("CPU ({label})"),
+                            None => "CPU".into(),
+                        },
                         ..sensor
                     });
-                } else {
+                } else if sensor.read(buf).is_some() {
                     list.push(sensor);
                 }
             }
@@ -223,6 +296,7 @@ impl Sensors {
             cpu = Some(Sensor {
                 id: "cpu".into(),
                 label: format!("CPU ({kind})"),
+                max: None,
                 source: Source::open(&path),
             });
         }
@@ -238,8 +312,28 @@ impl Sensors {
         self.list.first().filter(|_| self.cpu)
     }
 
-    pub fn read_cpu(&self, buf: &mut Buf) -> Option<f32> {
-        self.cpu()?.read(buf)
+    pub fn has_cpu(&self) -> bool {
+        self.cpu
+    }
+
+    pub fn infos(&self) -> Vec<SensorInfo> {
+        self.list.iter().map(Sensor::info).collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Sensor `i` now, °C (`NaN` when it does not answer).
+    pub fn read(&self, i: usize, buf: &mut Buf) -> f32 {
+        self.list
+            .get(i)
+            .and_then(|s| s.read(buf))
+            .unwrap_or(f32::NAN)
     }
 
     /// Every sensor that reads a plausible temperature now.
@@ -251,6 +345,7 @@ impl Sensors {
                     id: s.id.clone(),
                     label: s.label.clone(),
                     c: s.read(buf)?,
+                    max: s.max,
                 })
             })
             .collect()
@@ -258,6 +353,133 @@ impl Sensors {
 
     pub fn ids(&self) -> Vec<&str> {
         self.list.iter().map(|s| s.id.as_str()).collect()
+    }
+}
+
+/// One fan input.
+#[derive(Debug)]
+pub struct Fan {
+    pub id: String,
+    pub label: String,
+    source: Source,
+}
+
+impl Fan {
+    fn read(&self, buf: &mut Buf) -> Option<f32> {
+        // Some drivers report an unreadable tachometer as 65535 or more.
+        self.source
+            .read(buf)
+            .and_then(parse_u64)
+            .filter(|rpm| *rpm < 65_535)
+            .map(|rpm| rpm as f32)
+    }
+}
+
+/// Every fan found, by chip and input number.
+#[derive(Debug, Default)]
+pub struct Fans {
+    list: Vec<Fan>,
+}
+
+/// `(n, input, label)` of a chip's `fan<n>_input` files, by `n`.
+fn fan_inputs(dir: &Path) -> Vec<(u32, PathBuf, Option<String>)> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(n) = name
+            .strip_prefix("fan")
+            .and_then(|r| r.strip_suffix("_input"))
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let label = read_text(&dir.join(format!("fan{n}_label"))).filter(|l| !l.is_empty());
+        found.push((n, entry.path(), label));
+    }
+    found.sort_by_key(|f| f.0);
+    found
+}
+
+impl Fans {
+    pub fn discover(root: &Root, buf: &mut Buf) -> Self {
+        let chips = chips(root);
+        let has: Vec<bool> = chips
+            .iter()
+            .map(|(_, dir)| !fan_inputs(dir).is_empty())
+            .collect();
+        let names = numbered(&chips, &has);
+        let mut list = Vec::new();
+        for ((chip, dir), (prefix, pretty, n)) in chips.iter().zip(&names) {
+            let found = fan_inputs(dir);
+            let super_io = super_io(chip);
+            let single = found.len() == 1;
+            for (num, path, label) in found {
+                let fan = Fan {
+                    id: if single {
+                        format!("{prefix}{n}")
+                    } else {
+                        let name = label.clone().unwrap_or_else(|| format!("fan{num}"));
+                        format!("{prefix}{n}-{}", slug(&name))
+                    },
+                    label: match (&label, single) {
+                        (Some(label), _) => format!("{pretty} ({label})"),
+                        (None, true) => format!("{pretty} fan"),
+                        (None, false) => format!("{pretty} fan {num}"),
+                    },
+                    source: Source::open(&path),
+                };
+                match fan.read(buf) {
+                    // An empty header of the board's.
+                    Some(rpm) if rpm == 0.0 && super_io => {}
+                    Some(_) => list.push(fan),
+                    None => {}
+                }
+            }
+        }
+        Fans { list }
+    }
+
+    pub fn infos(&self) -> Vec<SensorInfo> {
+        self.list
+            .iter()
+            .map(|f| SensorInfo {
+                id: f.id.clone(),
+                label: f.label.clone(),
+                max: None,
+            })
+            .collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    pub fn read(&self, i: usize, buf: &mut Buf) -> f32 {
+        self.list
+            .get(i)
+            .and_then(|f| f.read(buf))
+            .unwrap_or(f32::NAN)
+    }
+
+    pub fn read_all(&self, buf: &mut Buf) -> Vec<FanInfo> {
+        self.list
+            .iter()
+            .filter_map(|f| {
+                Some(FanInfo {
+                    id: f.id.clone(),
+                    label: f.label.clone(),
+                    rpm: f.read(buf)?,
+                })
+            })
+            .collect()
     }
 }
 

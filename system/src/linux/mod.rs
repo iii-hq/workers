@@ -9,23 +9,32 @@
 //! rewrites `/proc/meminfo`): the worker reports what it reads and says so
 //! in the snapshot's `host.virtual`.
 
+pub mod battery;
+pub mod cgroups;
 pub mod cpu;
 pub mod disk;
+pub mod docker;
 pub mod gpu_amd;
 pub mod host;
 pub mod hwmon;
 pub mod load;
 pub mod mem;
 pub mod net;
+pub mod nvme;
 pub mod nvml;
+pub mod power;
+pub mod pressure;
+pub mod procs;
 pub mod volumes;
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::config::Config;
-use crate::reading::{Details, Devices, GpuInfo, GpuNow, Reading};
+use crate::model::{human_bytes, link_speed};
+use crate::reading::{Details, Devices, GpuInfo, GpuNow, PressureNow, Reading, SsdInfo};
 
 /// Where `/proc`, `/sys` and `/etc` are: `/` on a machine, a fixture
 /// directory in the tests.
@@ -166,6 +175,17 @@ pub fn millidegrees(raw: Option<i64>) -> Option<f32> {
 
 // ── The probe ───────────────────────────────────────────────────────────────
 
+/// How often the slow sensors are read: the temperatures other than the
+/// CPU's, the fans and the battery. Each sits behind a slow bus (the
+/// board's embedded controller, SMBus for memory modules, the GPU's power
+/// manager, the NVMe drive itself) and costs 0.1 to 0.8 ms of CPU a read;
+/// they change in seconds, not in one. Between two reads their series
+/// repeat the last one.
+pub const SLOW_EVERY: Duration = Duration::from_millis(4_500);
+
+/// How long the NVMe health log is kept.
+pub const SSD_EVERY: Duration = Duration::from_secs(3_600);
+
 /// Every Linux reader, with the files of the devices found at discovery.
 pub struct Probe {
     root: Root,
@@ -175,8 +195,20 @@ pub struct Probe {
     loadavg: Source,
     diskstats: Source,
     netdev: Source,
+    pressure: [Source; 3],
     cpu_prev: Option<cpu::Times>,
+    cores: Vec<u32>,
+    cores_prev: Vec<Option<cpu::Times>>,
     sensors: hwmon::Sensors,
+    fans: hwmon::Fans,
+    rapl: Option<power::Rapl>,
+    battery: Option<battery::Battery>,
+    /// The slow sensors' last values, and when they were read.
+    held_temps: Vec<f32>,
+    held_fans: Vec<f32>,
+    held_battery: f32,
+    slow_at: Option<Instant>,
+    ssd: Option<(Instant, Vec<SsdInfo>)>,
     amd: Vec<gpu_amd::AmdGpu>,
     nvml: Option<nvml::Nvml>,
     nvml_tried: bool,
@@ -207,9 +239,20 @@ impl Probe {
             loadavg: source("proc/loadavg"),
             diskstats: source("proc/diskstats"),
             netdev: source("proc/net/dev"),
+            pressure: pressure::FILES.map(source),
             buf: Buf::default(),
             cpu_prev: None,
+            cores: Vec::new(),
+            cores_prev: Vec::new(),
             sensors: hwmon::Sensors::default(),
+            fans: hwmon::Fans::default(),
+            rapl: None,
+            battery: None,
+            held_temps: Vec::new(),
+            held_fans: Vec::new(),
+            held_battery: f32::NAN,
+            slow_at: None,
+            ssd: None,
             amd: Vec::new(),
             nvml: None,
             nvml_tried: false,
@@ -228,10 +271,31 @@ impl Probe {
         self
     }
 
-    /// Finds the devices again: sensors, GPUs, disks, interfaces, volumes.
+    /// Finds the devices again: CPUs, sensors, fans, GPUs, disks,
+    /// interfaces, volumes, and which of power, pressure and battery read.
     pub fn discover(&mut self, config: &Config) -> Devices {
-        self.sensors = hwmon::Sensors::discover(&self.root);
-        self.amd = gpu_amd::discover(&self.root, &mut self.pci_names);
+        let stat = self.stat.read(&mut self.buf).unwrap_or_default();
+        let cores: Vec<u32> = cpu::cores(stat).map(|(n, _)| n).collect();
+        if cores != self.cores {
+            self.cores_prev = vec![None; cores.len()];
+            self.cores = cores;
+        }
+        self.sensors = hwmon::Sensors::discover(&self.root, &mut self.buf);
+        self.fans = hwmon::Fans::discover(&self.root, &mut self.buf);
+        self.rapl = power::Rapl::open(&self.root, &mut self.buf);
+        self.battery = battery::Battery::find(&self.root);
+        self.held_temps = vec![f32::NAN; self.sensors.len()];
+        self.held_fans = vec![f32::NAN; self.fans.len()];
+        self.held_battery = f32::NAN;
+        self.slow_at = None;
+        let mut pressure = [false; 3];
+        for (k, source) in self.pressure.iter().enumerate() {
+            pressure[k] = source
+                .read(&mut self.buf)
+                .and_then(pressure::parse_some_total)
+                .is_some();
+        }
+        self.amd = gpu_amd::discover(&self.root, &mut self.pci_names, &mut self.buf);
         if !self.nvml_tried {
             self.nvml_tried = true;
             self.nvml = nvml::Nvml::load();
@@ -263,18 +327,46 @@ impl Probe {
             nets: self.nets.clone(),
             net_virtual,
             volumes: self.volumes.iter().map(|v| v.info()).collect(),
-            cpu_temp: self.sensors.cpu().is_some(),
+            cpu_temp: self.sensors.has_cpu(),
+            cores: self.cores.clone(),
+            temps: self.sensors.infos(),
+            fans: self.fans.infos(),
+            cpu_power: self.rapl.is_some(),
+            pressure,
+            battery: self.battery.is_some(),
         }
     }
 
     /// One reading into `out`, which is sized for the last discovery.
     pub fn read(&mut self, out: &mut Reading) {
         out.cpu = f32::NAN;
-        if let Some(times) = self.stat.read(&mut self.buf).and_then(cpu::parse_stat) {
-            if let Some(prev) = self.cpu_prev {
-                out.cpu = times.usage_since(prev);
+        out.cores.iter_mut().for_each(|c| *c = f32::NAN);
+        if let Some(stat) = self.stat.read(&mut self.buf) {
+            if let Some(times) = cpu::parse_stat(stat) {
+                if let Some(prev) = self.cpu_prev {
+                    out.cpu = times.usage_since(prev);
+                }
+                self.cpu_prev = Some(times);
             }
-            self.cpu_prev = Some(times);
+            // The cores in the file's order, as at discovery; one that went
+            // offline since is skipped.
+            let mut at = 0;
+            for (n, times) in cpu::cores(stat) {
+                let Some(i) = self.cores[at..]
+                    .iter()
+                    .position(|c| *c == n)
+                    .map(|i| i + at)
+                else {
+                    continue;
+                };
+                at = i + 1;
+                if let Some(prev) = self.cores_prev[i]
+                    && let Some(slot) = out.cores.get_mut(i)
+                {
+                    *slot = times.usage_since(prev);
+                }
+                self.cores_prev[i] = Some(times);
+            }
         }
         out.memory = self
             .meminfo
@@ -285,7 +377,14 @@ impl Probe {
             .read(&mut self.buf)
             .and_then(load::parse_loadavg)
             .unwrap_or([f32::NAN; 3]);
-        out.cpu_temp = self.sensors.read_cpu(&mut self.buf).unwrap_or(f32::NAN);
+        self.read_sensors(out);
+        for (k, source) in self.pressure.iter().enumerate() {
+            out.pressure[k] = source
+                .read(&mut self.buf)
+                .and_then(pressure::parse_some_total)
+                .map_or(PressureNow::Unknown, PressureNow::Stalled);
+        }
+        out.cpu_energy = self.rapl.as_ref().and_then(|r| r.read(&mut self.buf));
         for (slot, gpu) in out.gpus.iter_mut().zip(&self.gpus) {
             *slot = match *gpu {
                 GpuRef::Amd(i) => self.amd[i].read(&mut self.buf),
@@ -308,6 +407,108 @@ impl Probe {
         }
     }
 
+    /// The temperatures, fans and battery into `out`: the CPU's sensor
+    /// every time, the slow ones every [`SLOW_EVERY`] (their last values
+    /// in between).
+    fn read_sensors(&mut self, out: &mut Reading) {
+        let slow = self.slow_at.is_none_or(|t| t.elapsed() >= SLOW_EVERY);
+        let first_slow = usize::from(self.sensors.has_cpu());
+        if slow {
+            self.slow_at = Some(Instant::now());
+            for i in first_slow..self.held_temps.len() {
+                self.held_temps[i] = self.sensors.read(i, &mut self.buf);
+            }
+            for i in 0..self.held_fans.len() {
+                self.held_fans[i] = self.fans.read(i, &mut self.buf);
+            }
+            self.held_battery = self
+                .battery
+                .as_ref()
+                .and_then(|b| b.read(&mut self.buf))
+                .unwrap_or(f32::NAN);
+        }
+        if self.sensors.has_cpu() && !self.held_temps.is_empty() {
+            self.held_temps[0] = self.sensors.read(0, &mut self.buf);
+        }
+        for (slot, held) in out.temps.iter_mut().zip(&self.held_temps) {
+            *slot = *held;
+        }
+        for (slot, held) in out.fans.iter_mut().zip(&self.held_fans) {
+            *slot = *held;
+        }
+        out.battery = self.held_battery;
+    }
+
+    /// Each NVMe drive's health, read at most once an hour; its temperature
+    /// read now.
+    pub fn ssd(&mut self) -> Vec<SsdInfo> {
+        self.ssd_with(nvme::read_log)
+    }
+
+    /// As [`Self::ssd`], the log pages read by `read_log` (the tests').
+    pub fn ssd_with(
+        &mut self,
+        read_log: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
+    ) -> Vec<SsdInfo> {
+        let controllers = nvme::controllers(&self.root);
+        let fresh = self
+            .ssd
+            .as_ref()
+            .is_some_and(|(at, list)| at.elapsed() < SSD_EVERY && list.len() == controllers.len());
+        if !fresh {
+            self.ssd = Some((Instant::now(), nvme::read_with(&controllers, read_log)));
+        }
+        let mut list = self
+            .ssd
+            .as_ref()
+            .map(|(_, l)| l.clone())
+            .unwrap_or_default();
+        for (ssd, controller) in list.iter_mut().zip(&controllers) {
+            if let Some(c) = controller.temperature() {
+                ssd.c = Some(c);
+            }
+        }
+        list
+    }
+
+    /// An interface for a person: `Wi-Fi`, or `Ethernet` and its link speed.
+    pub fn net_detail(&self, id: &str) -> Option<String> {
+        let dir = format!("sys/class/net/{id}");
+        if self.root.exists(&format!("{dir}/wireless"))
+            || self.root.exists(&format!("{dir}/phy80211"))
+        {
+            return Some("Wi-Fi".into());
+        }
+        let speed = self
+            .root
+            .text(&format!("{dir}/speed"))
+            .and_then(|t| t.parse::<i64>().ok())
+            .filter(|mbps| *mbps > 0);
+        Some(match speed {
+            Some(mbps) => format!("Ethernet · {}", link_speed(mbps as u64)),
+            None => "Ethernet".into(),
+        })
+    }
+
+    /// A disk for a person: its model and size.
+    pub fn disk_detail(&self, id: &str) -> Option<String> {
+        let model = self
+            .root
+            .text(&format!("sys/block/{id}/device/model"))
+            .or_else(|| self.root.text(&format!("sys/block/{id}/device/name")))
+            .filter(|m| !m.is_empty());
+        let size = self
+            .root
+            .text(&format!("sys/block/{id}/size"))
+            .and_then(|t| t.parse::<u64>().ok())
+            .filter(|s| *s > 0)
+            .map(|sectors| human_bytes(sectors * 512));
+        match (model, size) {
+            (Some(m), Some(s)) => Some(format!("{m} · {s}")),
+            (m, s) => m.or(s),
+        }
+    }
+
     /// What only the snapshot needs.
     pub fn details(&mut self) -> Details {
         let stat = std::fs::read(self.root.path("proc/stat")).unwrap_or_default();
@@ -317,6 +518,8 @@ impl Probe {
             threads: cpu::count_threads(&stat),
             mhz: cpu::max_mhz(&self.root),
             temps: self.sensors.read_all(&mut self.buf),
+            fans: self.fans.read_all(&mut self.buf),
+            battery: self.battery.as_ref().and_then(|b| b.details(&mut self.buf)),
             gpu_temps: self
                 .gpus
                 .iter()

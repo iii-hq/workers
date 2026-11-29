@@ -16,7 +16,7 @@ type CFTypeID = usize;
 type CFStringEncoding = u32;
 type Boolean = u8;
 type mach_port_t = u32;
-type io_object_t = mach_port_t;
+pub type io_object_t = u32;
 type kern_return_t = i32;
 
 const kCFStringEncodingUTF8: CFStringEncoding = 0x0800_0100;
@@ -35,6 +35,8 @@ unsafe extern "C" {
     fn CFNumberGetTypeID() -> CFTypeID;
     fn CFStringGetTypeID() -> CFTypeID;
     fn CFDataGetTypeID() -> CFTypeID;
+    fn CFBooleanGetTypeID() -> CFTypeID;
+    fn CFBooleanGetValue(boolean: CFTypeRef) -> Boolean;
     fn CFDictionaryGetValue(dict: CFDictionaryRef, key: CFTypeRef) -> CFTypeRef;
     fn CFNumberGetValue(number: CFTypeRef, kind: CFIndex, out: *mut c_void) -> Boolean;
     fn CFStringCreateWithBytes(
@@ -64,6 +66,12 @@ unsafe extern "C" {
     ) -> kern_return_t;
     fn IOIteratorNext(iterator: io_object_t) -> io_object_t;
     fn IOObjectRelease(object: io_object_t) -> kern_return_t;
+    fn IOObjectGetClass(object: io_object_t, name: *mut c_char) -> kern_return_t;
+    fn IORegistryEntryGetParentEntry(
+        entry: io_object_t,
+        plane: *const c_char,
+        parent: *mut io_object_t,
+    ) -> kern_return_t;
     fn IORegistryEntryCreateCFProperty(
         entry: io_object_t,
         key: CFStringRef,
@@ -146,6 +154,13 @@ impl<'a> Value<'a> {
         self.i64().and_then(|v| u64::try_from(v).ok())
     }
 
+    pub fn bool(self) -> Option<bool> {
+        // SAFETY: as `i64`: the value is read only after its type is checked.
+        unsafe {
+            (CFGetTypeID(self.0) == CFBooleanGetTypeID()).then(|| CFBooleanGetValue(self.0) != 0)
+        }
+    }
+
     /// A string, or the text of a data blob (the registry keeps some names
     /// as NUL-terminated data).
     pub fn string(self) -> Option<String> {
@@ -201,6 +216,11 @@ impl Drop for Io {
 }
 
 impl Io {
+    /// The raw object, for the calls this module does not wrap.
+    pub fn raw(&self) -> io_object_t {
+        self.0
+    }
+
     /// The services of an IOKit class, in registry order.
     pub fn services(class: &CStr) -> Vec<Io> {
         let mut found = Vec::new();
@@ -233,6 +253,29 @@ impl Io {
         // SAFETY: `self.0` is a live entry and `key` a live string; the
         // result is a new reference, owned by the `Cf`.
         Cf::owned(unsafe { IORegistryEntryCreateCFProperty(self.0, key.0.0, std::ptr::null(), 0) })
+    }
+
+    /// This entry's class (`IOSkywalkLegacyEthernetInterface`).
+    pub fn class(&self) -> String {
+        let mut name = [0 as c_char; 128];
+        // SAFETY: `io_name_t` is 128 bytes; the kernel NUL-terminates it.
+        if unsafe { IOObjectGetClass(self.0, name.as_mut_ptr()) } != 0 {
+            return String::new();
+        }
+        // SAFETY: NUL-terminated just above.
+        unsafe { CStr::from_ptr(name.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// Its provider in the service plane.
+    pub fn parent(&self) -> Option<Io> {
+        let mut parent: io_object_t = 0;
+        // SAFETY: `self.0` is a live entry; the parent returned is a new
+        // reference, owned by the `Io`.
+        let rc =
+            unsafe { IORegistryEntryGetParentEntry(self.0, kIOServicePlane.as_ptr(), &mut parent) };
+        (rc == 0 && parent != 0).then(|| Io(parent))
     }
 
     /// A property of this entry or the first of its children (`parents`:

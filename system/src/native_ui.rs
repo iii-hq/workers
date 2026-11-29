@@ -12,15 +12,20 @@
 //! The bundle is compiled from `native-ui/` by `buildNativeUi` (TSX over the
 //! `@iii-dev/native-ui` SDK) and embedded at compile time.
 //!
-//! The Machine widget's declaration (`native-ui/dist/native.widgets.json`,
-//! written by the same build) goes in the descriptor's `widgets`, so the app
-//! lists it on Home without running the bundle; the widget carries its own
-//! catalogue (4) while `.catalog` stays the page's.
+//! The widget declarations (`native-ui/dist/native.widgets.json`, written
+//! by the same build) go in the descriptor's `widgets`, so the app lists
+//! them on Home without running the bundle; each widget carries its own
+//! catalogue (4) while `.catalog` stays the page's. At start the worker
+//! drops the widgets whose hardware this machine lacks ([`Hardware`]), so
+//! the gallery only offers what can show something here.
 
 use std::sync::Arc;
 
 use iii_native_ui::{NativeUi, NativeUiHandle};
 use iii_sdk::IIIClient;
+use serde_json::Value;
+
+use crate::reading::Devices;
 
 pub const BUNDLE_PATH: &str = "system/native.js";
 
@@ -40,7 +45,73 @@ const WIDGETS: &str = include_str!(concat!(
     "/native-ui/dist/native.widgets.json"
 ));
 
-pub fn native_ui() -> NativeUi {
+/// What this machine has, of what some widgets need.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hardware {
+    pub battery: bool,
+    pub fans: bool,
+    /// Any power reading (a GPU's or the CPU package's).
+    pub power: bool,
+    pub gpu: bool,
+    /// cgroup v2 (never on macOS, whose containers run in a VM).
+    pub containers: bool,
+    /// PSI, or macOS's memory pressure level.
+    pub pressure: bool,
+}
+
+impl Hardware {
+    /// Everything: no widget is dropped.
+    pub const ALL: Hardware = Hardware {
+        battery: true,
+        fans: true,
+        power: true,
+        gpu: true,
+        containers: true,
+        pressure: true,
+    };
+
+    pub fn of(devices: &Devices, containers: bool) -> Self {
+        Self {
+            battery: devices.battery,
+            fans: !devices.fans.is_empty(),
+            power: devices.has_power(),
+            gpu: !devices.gpus.is_empty(),
+            containers,
+            pressure: devices.has_pressure(),
+        }
+    }
+
+    /// Whether the widget `id` can show something here. Widgets that need
+    /// nothing in particular (and ids this list does not know) can.
+    pub fn shows(&self, id: &str) -> bool {
+        match id {
+            "battery" => self.battery,
+            "fans" => self.fans,
+            "power" => self.power,
+            "gpu" => self.gpu,
+            "containers" => self.containers,
+            "pressure" => self.pressure,
+            _ => true,
+        }
+    }
+}
+
+/// The widget declarations of `json` that `hardware` can show, as JSON.
+/// Anything that is not a list of declarations is returned as it is, for
+/// `NativeUi::widgets` to report.
+pub fn available_widgets(json: &str, hardware: &Hardware) -> String {
+    let Ok(Value::Array(list)) = serde_json::from_str::<Value>(json) else {
+        return json.to_string();
+    };
+    let kept: Vec<Value> = list
+        .into_iter()
+        .filter(|w| w["id"].as_str().is_none_or(|id| hardware.shows(id)))
+        .collect();
+    Value::Array(kept).to_string()
+}
+
+/// The System page and the widgets `hardware` can show.
+pub fn native_ui_for(hardware: &Hardware) -> NativeUi {
     NativeUi::new("system")
         .app(
             "System",
@@ -49,13 +120,18 @@ pub fn native_ui() -> NativeUi {
         )
         .bundle(BUNDLE_PATH, BUNDLE)
         .catalog(CATALOG)
-        .widgets(WIDGETS)
+        .widgets(&available_widgets(WIDGETS, hardware))
+}
+
+/// The System page and every widget.
+pub fn native_ui() -> NativeUi {
+    native_ui_for(&Hardware::ALL)
 }
 
 /// Registers the System page. Call once, after the `system::*` functions;
 /// keep the handle for the life of the worker.
-pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
-    native_ui().register(iii)
+pub fn register(iii: &Arc<IIIClient>, hardware: &Hardware) -> NativeUiHandle {
+    native_ui_for(hardware).register(iii)
 }
 
 #[cfg(test)]
@@ -93,6 +169,96 @@ mod tests {
         assert_eq!(d["bundle"]["hash"], iii_native_ui::sha256_hex(BUNDLE));
         assert_eq!(d["bundle"]["size"], BUNDLE.len());
         assert_eq!(d["catalog"], 3);
+    }
+
+    fn ids(json: &str) -> Vec<String> {
+        serde_json::from_str::<Vec<Value>>(json)
+            .unwrap()
+            .iter()
+            .map(|w| w["id"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn widgets_whose_hardware_is_missing_are_dropped() {
+        let all = [
+            "machine",
+            "gpu",
+            "temps",
+            "traffic",
+            "volumes",
+            "load",
+            "host",
+            "health",
+            "cores",
+            "processes",
+            "workers",
+            "power",
+            "fans",
+            "pressure",
+            "battery",
+            "ssd",
+            "containers",
+            "someday",
+        ];
+        let json = serde_json::to_string(
+            &all.iter()
+                .map(|id| serde_json::json!({ "id": id, "title": id }))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert_eq!(ids(&available_widgets(&json, &Hardware::ALL)), all);
+        // A desktop without a battery, fans or power, under macOS: no GPU
+        // either.
+        let mac_mini = Hardware {
+            battery: false,
+            fans: false,
+            power: false,
+            gpu: true,
+            containers: false,
+            pressure: true,
+        };
+        let kept = ids(&available_widgets(&json, &mac_mini));
+        for gone in ["battery", "fans", "power", "containers"] {
+            assert!(!kept.iter().any(|k| k == gone), "{gone} in {kept:?}");
+        }
+        for stays in [
+            "machine",
+            "gpu",
+            "pressure",
+            "processes",
+            "workers",
+            "ssd",
+            "someday",
+        ] {
+            assert!(kept.iter().any(|k| k == stays), "{stays} not in {kept:?}");
+        }
+        let bare = Hardware {
+            battery: false,
+            fans: false,
+            power: false,
+            gpu: false,
+            containers: false,
+            pressure: false,
+        };
+        assert_eq!(ids(&available_widgets(&json, &bare)).len(), all.len() - 6);
+        // Widgets that are not declared yet are simply not there; the
+        // built file filters like any other.
+        assert_eq!(ids(&available_widgets(WIDGETS, &bare)), ["machine"]);
+        // Not a list: left for NativeUi::widgets to report.
+        assert_eq!(available_widgets("{}", &bare), "{}");
+    }
+
+    #[test]
+    fn hardware_comes_from_the_devices_found() {
+        let mut devices = Devices::default();
+        let none = Hardware::of(&devices, false);
+        assert!(!none.battery && !none.fans && !none.power && !none.gpu && !none.pressure);
+        devices.pressure = [false, true, false];
+        devices.cpu_power = true;
+        devices.battery = true;
+        let some = Hardware::of(&devices, true);
+        assert!(some.pressure && some.power && some.battery && some.containers);
     }
 
     #[test]

@@ -21,18 +21,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use iii_sdk::IIIClient;
 use iii_sdk::runtime::IIIConnectionState;
-use iii_sdk::{CallAction, CallRequest, IIIClient};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::Notify;
 
 use crate::config::Config;
 use crate::model::{
-    Cpu, Disk, Gpu, HistoryRequest, HistoryResponse, Host, MemoryNow, Net, SampleEvent, Snapshot,
-    Temp, Volume, VolumeOption, VolumeOptions, human_bytes,
+    Battery, Cpu, Disk, Fan, Gpu, HistoryRequest, HistoryResponse, Host, MemoryNow, Net,
+    OptionItem, Options, Power, Pressure, SampleEvent, Snapshot, Ssd, Temp, Volume, human_bytes,
 };
 use crate::platform::Probe;
-use crate::reading::{Devices, Reading, delta, rate, rate64};
+use crate::reading::{Devices, Reading, delta, rate, rate64, stalled, watts};
 use crate::ring::{History, Window};
 use crate::series::{Layout, Rates, decimals, rounded};
 
@@ -72,7 +72,7 @@ pub struct State {
 
 /// `old` (laid out by `old_ids`) laid out by `new_ids`: a device that stays
 /// keeps its counters, a new one starts unknown.
-fn remap<T: Clone + Default>(old: &[T], old_ids: &[String], new_ids: &[String]) -> Vec<T> {
+fn remap<T: Clone + Default, K: PartialEq>(old: &[T], old_ids: &[K], new_ids: &[K]) -> Vec<T> {
     new_ids
         .iter()
         .map(|id| {
@@ -93,12 +93,44 @@ fn mounts(d: &Devices) -> Vec<String> {
     d.volumes.iter().map(|v| v.mount.clone()).collect()
 }
 
+fn sensor_ids(list: &[crate::reading::SensorInfo]) -> Vec<String> {
+    list.iter().map(|s| s.id.clone()).collect()
+}
+
+/// Values of sensors as `f32` with `NaN` for unknown: a new one is unknown.
+fn remap_values(old: &[f32], old_ids: &[String], new_ids: &[String]) -> Vec<f32> {
+    new_ids
+        .iter()
+        .map(|id| {
+            old_ids
+                .iter()
+                .position(|o| o == id)
+                .and_then(|i| old.get(i).copied())
+                .unwrap_or(f32::NAN)
+        })
+        .collect()
+}
+
 fn relayout(reading: &Reading, old: &Devices, new: &Devices) -> Reading {
     Reading {
         gpus: remap(&reading.gpus, &gpu_ids(old), &gpu_ids(new)),
         disks: remap(&reading.disks, &old.disks, &new.disks),
         nets: remap(&reading.nets, &old.nets, &new.nets),
         volumes: remap(&reading.volumes, &mounts(old), &mounts(new)),
+        cores: {
+            let ids = |d: &Devices| d.cores.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+            remap_values(&reading.cores, &ids(old), &ids(new))
+        },
+        temps: remap_values(
+            &reading.temps,
+            &sensor_ids(&old.temps),
+            &sensor_ids(&new.temps),
+        ),
+        fans: remap_values(
+            &reading.fans,
+            &sensor_ids(&old.fans),
+            &sensor_ids(&new.fans),
+        ),
         ..reading.clone()
     }
 }
@@ -156,6 +188,13 @@ impl State {
             nets = ?devices.nets,
             volumes = ?devices.volumes.iter().map(|v| &v.mount).collect::<Vec<_>>(),
             cpu_temp = devices.cpu_temp,
+            cores = devices.cores.len(),
+            sensors = devices.temps.len(),
+            fans = devices.fans.len(),
+            cpu_power = devices.cpu_power,
+            pressure = ?devices.pressure,
+            battery = devices.battery,
+            series = self.layout.len(),
             "devices found"
         );
         self.devices = devices;
@@ -199,6 +238,10 @@ impl State {
         for (i, slot) in self.rates.nets.iter_mut().enumerate() {
             let (p, c) = (self.prev.nets[i], self.cur.nets[i]);
             *slot = (rate(p.rx, c.rx, secs), rate(p.tx, c.tx, secs));
+        }
+        self.rates.cpu_power = watts(self.prev.cpu_energy, self.cur.cpu_energy, secs);
+        for (k, slot) in self.rates.pressure.iter_mut().enumerate() {
+            *slot = stalled(self.prev.pressure[k], self.cur.pressure[k], secs);
         }
     }
 
@@ -253,9 +296,42 @@ impl State {
             self.sample(observed, now_ms(), now);
         }
         let details = self.probe.details();
+        let ssd = self.probe.ssd();
         let r = &self.cur;
         let one = |v: f32| rounded(v, 1);
         let memory = r.memory.unwrap_or_default();
+        let mut power: Vec<Power> = self
+            .devices
+            .gpus
+            .iter()
+            .zip(&r.gpus)
+            .filter_map(|(g, now)| {
+                Some(Power {
+                    id: format!("gpu:{}", g.id),
+                    label: g.name.clone(),
+                    w: one(now.power?)?,
+                })
+            })
+            .collect();
+        if let Some(w) = rounded(self.rates.cpu_power as f32, 1) {
+            power.push(Power {
+                id: "cpu".into(),
+                label: "CPU package".into(),
+                w,
+            });
+        }
+        let pressure = self.devices.has_pressure().then(|| {
+            let at = |k: usize| {
+                self.devices.pressure[k]
+                    .then(|| rounded(self.rates.pressure[k] as f32, 1))
+                    .flatten()
+            };
+            Pressure {
+                cpu: at(0),
+                mem: at(1),
+                io: at(2),
+            }
+        });
         Snapshot {
             at: self.at,
             host: Host {
@@ -270,6 +346,7 @@ impl State {
                 model: details.cpu_model,
                 threads: details.threads,
                 usage: one(r.cpu),
+                cores: r.cores.iter().map(|c| one(*c)).collect(),
                 mhz: details.mhz,
                 load: r.load.iter().filter_map(|v| rounded(*v, 2)).collect(),
             },
@@ -286,9 +363,48 @@ impl State {
                 .filter_map(|t| {
                     Some(Temp {
                         c: one(t.c)?,
+                        max: t.max.and_then(one),
                         id: t.id,
                         label: t.label,
                     })
+                })
+                .collect(),
+            fans: details
+                .fans
+                .into_iter()
+                .map(|f| Fan {
+                    id: f.id,
+                    label: f.label,
+                    rpm: f64::from(f.rpm.round()),
+                })
+                .collect(),
+            power,
+            pressure,
+            battery: details.battery.map(|b| Battery {
+                pct: f64::from(b.pct.round()),
+                state: b.state.to_string(),
+                time_s: b.time_s,
+                health_pct: b.health_pct.and_then(one),
+                cycles: b.cycles,
+            }),
+            ssd: ssd
+                .into_iter()
+                .map(|d| match d.health {
+                    Ok(h) => Ssd::Health {
+                        id: d.id,
+                        model: d.model,
+                        wear_pct: h.wear_pct,
+                        written_bytes: h.written_bytes,
+                        errors: h.errors,
+                        power_on_h: h.power_on_h,
+                        c: d.c.and_then(one),
+                    },
+                    Err(e) => Ssd::Unavailable {
+                        id: d.id,
+                        model: d.model,
+                        error: e.as_str().to_string(),
+                        c: d.c.and_then(one),
+                    },
                 })
                 .collect(),
             gpus: self
@@ -359,18 +475,27 @@ impl State {
         }
     }
 
+    /// The devices found once at least: discovers them on first use.
+    fn found(&mut self) -> &Devices {
+        if self.discovered_at.is_none() {
+            self.discover(Instant::now());
+        }
+        &self.devices
+    }
+
     /// The volumes as `param.from` options: `/` first.
-    pub fn volume_options(&self) -> VolumeOptions {
-        VolumeOptions {
+    pub fn volume_options(&mut self) -> Options {
+        self.found();
+        Options {
             options: self
                 .devices
                 .volumes
                 .iter()
                 .zip(&self.cur.volumes)
-                .map(|(v, space)| VolumeOption {
+                .map(|(v, space)| OptionItem {
                     value: v.mount.clone(),
                     label: v.mount.clone(),
-                    detail: match space {
+                    detail: Some(match space {
                         Some(s) => format!(
                             "{} · {} of {}",
                             v.fs,
@@ -378,10 +503,90 @@ impl State {
                             human_bytes(s.used.saturating_add(s.avail))
                         ),
                         None => v.fs.clone(),
-                    },
+                    }),
                 })
                 .collect(),
         }
+    }
+
+    /// The GPUs (`gpu:<value>`), the one `gpu` follows first; the detail is
+    /// its memory.
+    pub fn gpu_options(&mut self) -> Options {
+        Options {
+            options: self
+                .found()
+                .gpus
+                .iter()
+                .map(|g| OptionItem {
+                    value: g.id.clone(),
+                    label: g.name.clone(),
+                    detail: Some(match g.vram_total {
+                        Some(bytes) => gpu_memory(bytes),
+                        None => "Shared memory".into(),
+                    }),
+                })
+                .collect(),
+        }
+    }
+
+    /// The physical interfaces (`net.rx:<value>`); the detail is Wi-Fi or
+    /// Ethernet and the link speed when the system says.
+    pub fn interface_options(&mut self) -> Options {
+        let nets = self.found().nets.clone();
+        Options {
+            options: nets
+                .into_iter()
+                .map(|id| OptionItem {
+                    detail: self.probe.net_detail(&id),
+                    label: id.clone(),
+                    value: id,
+                })
+                .collect(),
+        }
+    }
+
+    /// The physical disks (`disk.read:<value>`); the detail is the model and
+    /// size.
+    pub fn disk_options(&mut self) -> Options {
+        let disks = self.found().disks.clone();
+        Options {
+            options: disks
+                .into_iter()
+                .map(|id| OptionItem {
+                    detail: self.probe.disk_detail(&id),
+                    label: id.clone(),
+                    value: id,
+                })
+                .collect(),
+        }
+    }
+
+    /// The temperature sensors (`temp:<value>`), the CPU's first; the
+    /// detail is the sensor's limit.
+    pub fn sensor_options(&mut self) -> Options {
+        Options {
+            options: self
+                .found()
+                .temps
+                .iter()
+                .map(|t| OptionItem {
+                    value: t.id.clone(),
+                    label: t.label.clone(),
+                    detail: t.max.map(|c| format!("limit {c:.0} °C")),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// A GPU's memory as its maker says it: binary gigabytes (`16 GB`).
+fn gpu_memory(bytes: u64) -> String {
+    const GIB: f64 = (1u64 << 30) as f64;
+    let gib = bytes as f64 / GIB;
+    if gib >= 1.0 {
+        format!("{} GB", gib.round())
+    } else {
+        format!("{} MB", (bytes as f64 / (1u64 << 20) as f64).round())
     }
 }
 
@@ -530,28 +735,8 @@ impl Shared {
     }
 
     async fn publish(&self, iii: &IIIClient, payload: Value, for_observer: Option<&str>) {
-        let result = match for_observer {
-            None => {
-                iii.call(CallRequest {
-                    action: Some(CallAction::Void),
-                    ..CallRequest::new(ON_SAMPLE_FN, payload)
-                })
-                .await
-            }
-            Some(id) => {
-                iii.call(
-                    CallRequest::new(ON_SAMPLE_FN, payload)
-                        .metadata(json!({ "for_observer": id }))
-                        .action(CallAction::Void),
-                )
-                .await
-            }
-        };
-        match result {
-            Ok(_) => {
-                self.published.fetch_add(1, Ordering::SeqCst);
-            }
-            Err(error) => tracing::debug!(%error, "system::on-sample call failed"),
+        if crate::streams::publish(iii, ON_SAMPLE_FN, payload, for_observer).await {
+            self.published.fetch_add(1, Ordering::SeqCst);
         }
     }
 }
@@ -565,6 +750,16 @@ mod tests {
         let old = vec!["a".to_string(), "b".to_string()];
         let new = vec!["b".to_string(), "c".to_string()];
         assert_eq!(remap(&[1, 2], &old, &new), vec![2, 0]);
+        let values = remap_values(&[1.0, 2.0], &old, &new);
+        assert_eq!(values[0], 2.0);
+        assert!(values[1].is_nan());
+    }
+
+    #[test]
+    fn gpu_memory_reads_as_its_maker_says_it() {
+        assert_eq!(gpu_memory(17_095_983_104), "16 GB");
+        assert_eq!(gpu_memory(2_147_483_648), "2 GB");
+        assert_eq!(gpu_memory(536_870_912), "512 MB");
     }
 
     #[test]

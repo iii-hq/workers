@@ -61,14 +61,22 @@ impl Interfaces {
 
     /// `(name, rx bytes, tx bytes)` of each interface of the last refresh.
     pub fn each(&self) -> impl Iterator<Item = (&[u8], u64, u64)> {
+        parse(&self.buf[..self.len]).map(|(name, data)| (name, data.ifi_ibytes, data.ifi_obytes))
+    }
+
+    /// The link speed the driver reports for `name`, bits per second (0:
+    /// no link).
+    pub fn baudrate(&self, name: &[u8]) -> Option<u64> {
         parse(&self.buf[..self.len])
+            .find(|(n, _)| *n == name)
+            .map(|(_, data)| data.ifi_baudrate)
     }
 }
 
 /// The `RTM_IFINFO2` messages of a `NET_RT_IFLIST2` answer: each an
 /// `if_msghdr2` followed by the interface's `sockaddr_dl`, whose data starts
 /// with the name. Messages of other types (the addresses) are skipped.
-fn parse(data: &[u8]) -> impl Iterator<Item = (&[u8], u64, u64)> {
+fn parse(data: &[u8]) -> impl Iterator<Item = (&[u8], libc::if_data64)> {
     let mut off = 0usize;
     std::iter::from_fn(move || {
         while off + 4 <= data.len() {
@@ -94,8 +102,7 @@ fn parse(data: &[u8]) -> impl Iterator<Item = (&[u8], u64, u64)> {
             let Some(name) = dl.get(name_at..name_at + usize::from(nlen)) else {
                 continue;
             };
-            let counters = header.ifm_data;
-            return Some((name, counters.ifi_ibytes, counters.ifi_obytes));
+            return Some((name, header.ifm_data));
         }
         None
     })

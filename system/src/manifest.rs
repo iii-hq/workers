@@ -5,11 +5,17 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::functions::{
-    HISTORY_DESCRIPTION, HISTORY_FN, ON_SAMPLE_DESCRIPTION, SNAPSHOT_DESCRIPTION, SNAPSHOT_FN,
-    VOLUMES_DESCRIPTION, VOLUMES_FN,
+    DISKS_DESCRIPTION, DISKS_FN, GPUS_DESCRIPTION, GPUS_FN, HISTORY_DESCRIPTION, HISTORY_FN,
+    INTERFACES_DESCRIPTION, INTERFACES_FN, ON_CONTAINERS_DESCRIPTION, ON_PROCESSES_DESCRIPTION,
+    ON_SAMPLE_DESCRIPTION, ON_WORKERS_DESCRIPTION, SENSORS_DESCRIPTION, SENSORS_FN,
+    SNAPSHOT_DESCRIPTION, SNAPSHOT_FN, VOLUMES_DESCRIPTION, VOLUMES_FN,
 };
-use crate::model::{Empty, HistoryRequest, HistoryResponse, SampleEvent, Snapshot, VolumeOptions};
+use crate::model::{
+    ContainersEvent, Empty, HistoryRequest, HistoryResponse, Options, ProcessesEvent, SampleEvent,
+    Snapshot, WorkersEvent,
+};
 use crate::sampler::ON_SAMPLE_FN;
+use crate::streams::{ON_CONTAINERS_FN, ON_PROCESSES_FN, ON_WORKERS_FN};
 
 #[derive(Serialize)]
 pub struct ModuleManifest {
@@ -67,8 +73,57 @@ pub fn build_manifest() -> ModuleManifest {
                 VOLUMES_FN,
                 VOLUMES_DESCRIPTION,
                 schema::<Empty>(),
-                schema::<VolumeOptions>(),
+                schema::<Options>(),
                 false,
+            ),
+            function(
+                GPUS_FN,
+                GPUS_DESCRIPTION,
+                schema::<Empty>(),
+                schema::<Options>(),
+                false,
+            ),
+            function(
+                INTERFACES_FN,
+                INTERFACES_DESCRIPTION,
+                schema::<Empty>(),
+                schema::<Options>(),
+                false,
+            ),
+            function(
+                DISKS_FN,
+                DISKS_DESCRIPTION,
+                schema::<Empty>(),
+                schema::<Options>(),
+                false,
+            ),
+            function(
+                SENSORS_FN,
+                SENSORS_DESCRIPTION,
+                schema::<Empty>(),
+                schema::<Options>(),
+                false,
+            ),
+            function(
+                ON_PROCESSES_FN,
+                ON_PROCESSES_DESCRIPTION,
+                schema::<ProcessesEvent>(),
+                schema::<ProcessesEvent>(),
+                true,
+            ),
+            function(
+                ON_WORKERS_FN,
+                ON_WORKERS_DESCRIPTION,
+                schema::<WorkersEvent>(),
+                schema::<WorkersEvent>(),
+                true,
+            ),
+            function(
+                ON_CONTAINERS_FN,
+                ON_CONTAINERS_DESCRIPTION,
+                schema::<ContainersEvent>(),
+                schema::<ContainersEvent>(),
+                true,
             ),
         ],
     }
@@ -79,7 +134,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_manifest_lists_the_four_functions_with_their_formats() {
+    fn the_manifest_lists_the_functions_with_their_formats() {
         let v = serde_json::to_value(build_manifest()).unwrap();
         assert_eq!(v["name"], "system");
         let ids: Vec<&str> = v["functions"]
@@ -94,9 +149,20 @@ mod tests {
                 "system::snapshot",
                 "system::history",
                 "system::on-sample",
-                "system::volumes"
+                "system::volumes",
+                "system::gpus",
+                "system::interfaces",
+                "system::disks",
+                "system::sensors",
+                "system::on-processes",
+                "system::on-workers",
+                "system::on-containers",
             ]
         );
+        for f in v["functions"].as_array().unwrap() {
+            let id = f["id"].as_str().unwrap();
+            assert_eq!(f["private"], id.contains("::on-"), "{id}");
+        }
         let history = &v["functions"][1];
         assert_eq!(
             history["request_format"]["properties"]["window"]["$ref"],
@@ -107,7 +173,8 @@ mod tests {
         assert_eq!(on_sample["private"], true);
         let snapshot = &v["functions"][0]["response_format"]["properties"];
         for key in [
-            "at", "host", "cpu", "memory", "temps", "gpus", "disks", "volumes", "net",
+            "at", "host", "cpu", "memory", "temps", "fans", "power", "pressure", "battery", "ssd",
+            "gpus", "disks", "volumes", "net",
         ] {
             assert!(snapshot[key].is_object(), "snapshot schema lacks {key}");
         }
