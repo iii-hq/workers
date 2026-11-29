@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 /**
  * Transformed absolute children count toward a scroll container's overflow,
- * so the edge-nudge keyframe (translateX ±2px) would grow scrollWidth past
+ * so the edge tab's first-run shake (translateX ±2px) would grow scrollWidth past
  * clientWidth and flash a classic horizontal scrollbar every cycle, costing
  * every `min-h-0 flex-1` pane ~15px of height. Keep the edge zones outside the
  * `workspace panels` scroller. Check the real JSX without rendering.
