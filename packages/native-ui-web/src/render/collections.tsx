@@ -6,6 +6,8 @@
  * another vertical scroller), sends `endReached` / `startReached` once per item count as its last / first five
  * items come into view, keeps the end in view with `anchor: bottom`, and, with a `dragGroup`, lets its rows be
  * dragged (the browser's drag and drop) onto any List of the same group, which hears `drop [key, index, source]`.
+ * In a Widget with `fit` (catalogue 4) it does not scroll: it draws the rows that fit in its box, then one
+ * "+N more" line.
  */
 
 import {
@@ -29,6 +31,7 @@ import {
   common,
   Icon,
   InVerticalScrollContext,
+  InWidgetContext,
   ItemContext,
   type ItemScope,
   mix,
@@ -108,33 +111,77 @@ const ListItemRow = memo(function ListItemRow({
   )
 })
 
+/** The "+N more" line of a List with fit, and the space it takes (with the List's gap). */
+const MORE_LINE = 18
+
+/**
+ * A List with fit: how many rows fit. It measures with every row drawn (before the paint), then draws that many;
+ * again when the items or the box change.
+ */
+function useFit(el: HTMLElement | null, fit: boolean, items: Json[], gap: number): number | null {
+  const [box, setBox] = useState('')
+  const [cut, setCut] = useState<{ items: Json[]; box: string; n: number } | null>(null)
+  useEffect(() => {
+    if (!el || !fit || typeof ResizeObserver === 'undefined') return
+    const body = el.closest('.nui-widget-body')
+    const read = () => setBox(`${el.clientHeight}:${body?.clientHeight ?? 0}`)
+    const ro = new ResizeObserver(read)
+    ro.observe(el)
+    if (body) ro.observe(body)
+    read()
+    return () => ro.disconnect()
+  }, [el, fit])
+  const current = fit && cut !== null && cut.items === items && cut.box === box
+  useLayoutEffect(() => {
+    if (!fit || !el || current) return
+    const content = el.firstElementChild
+    if (!content) return
+    const body = el.closest('.nui-widget-body')
+    const limit = Math.min(el.getBoundingClientRect().bottom, body?.getBoundingClientRect().bottom ?? Number.POSITIVE_INFINITY)
+    const rows = [...content.querySelectorAll<HTMLElement>(':scope > [data-row-index]')]
+    const bottom = (r: HTMLElement) => r.getBoundingClientRect().bottom
+    let n = rows.length
+    if (rows.length && bottom(rows[rows.length - 1]) > limit + 0.5) {
+      const room = limit - MORE_LINE - gap
+      n = 0
+      while (n < rows.length && bottom(rows[n]) <= room + 0.5) n++
+    }
+    setCut({ items, box, n })
+  }, [fit, el, current, items, box, gap])
+  return current ? (cut?.n ?? null) : null
+}
+
 function List({ p, parent }: NodeProps): ReactNode {
   const host = useHost()
   const node = p.node
   const id = node.id
+  const fit = useContext(InWidgetContext) && p.bool('fit')
   // Inside a vertical scroller it is drawn whole, not as a scroller of its own.
-  const nested = useContext(InVerticalScrollContext)
+  const nested = useContext(InVerticalScrollContext) && !fit
   const items = node.items ?? []
   const keyField = p.str('keyField') || 'key'
   const kindField = p.str('kindField')
   const dividers = p.bool('dividers')
   const gap = p.num('gap') || undefined
   const pad = paddingCss(p.raw('contentPadding'))
-  const anchorBottom = p.en('anchor') === 'bottom'
+  // A List with fit neither scrolls nor anchors.
+  const anchorBottom = p.en('anchor') === 'bottom' && !fit
   const group = p.str('dragGroup')
   const templates = [1, 2, 3, 4].map((slot) => node.slots.get(slot)?.[0])
   const [el, setEl] = useState<HTMLDivElement | null>(null)
   const [limit, setLimit] = useState(WINDOW)
   const [dropAt, setDropAt] = useState<number | null>(null)
-  const refreshes = !nested && subscribed(p, 'refresh')
+  const fits = useFit(el, fit, items, gap ?? 0)
+  const refreshes = !nested && !fit && subscribed(p, 'refresh')
   usePullToRefresh(el, refreshes, () => {
     host.setLocal(id, 'refreshing', true)
     host.emit(id, 'refresh')
   })
 
-  // The rows drawn: a window of the items, from the start (or from the end, anchored at the bottom).
+  // The rows drawn: a window of the items, from the start (or from the end, anchored at the bottom); with fit,
+  // the ones that fit.
   const from = anchorBottom ? Math.max(0, items.length - limit) : 0
-  const to = anchorBottom ? items.length : Math.min(items.length, limit)
+  const to = fits !== null ? Math.min(items.length, fits) : anchorBottom ? items.length : Math.min(items.length, limit)
 
   // endReached / startReached: the last (first) five items in view, once per item count; and the window grows.
   const endAt = useRef(-1)
@@ -293,8 +340,14 @@ function List({ p, parent }: NodeProps): ReactNode {
   }
   if (dropAt !== null && dropAt >= to) rows.push(<div key="drop" className="nui-drop-line" aria-hidden />)
 
-  const attrs = common(p, parent, nested ? 'nui-list nui-list-nested' : 'nui-list', undefined)
+  const attrs = common(
+    p,
+    parent,
+    fit ? 'nui-list nui-list-fit' : nested ? 'nui-list nui-list-nested' : 'nui-list',
+    fit && parent === 'column' ? { flex: '1 1 0' } : undefined,
+  )
   const empty = items.length === 0
+  const more = fits !== null && items.length > to ? items.length - to : 0
   return (
     <div
       {...attrs}
@@ -308,6 +361,11 @@ function List({ p, parent }: NodeProps): ReactNode {
           <Children node={node} slot={0} parent="column" />
           {empty ? <Children node={node} slot={5} parent="column" /> : null}
           {rows}
+          {more ? (
+            <div className="nui-t-small nui-faint nui-list-more" style={{ height: MORE_LINE }}>
+              +{more} more
+            </div>
+          ) : null}
           <Children node={node} slot={6} parent="column" />
         </InVerticalScrollContext.Provider>
       </div>

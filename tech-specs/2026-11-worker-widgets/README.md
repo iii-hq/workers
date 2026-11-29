@@ -146,7 +146,7 @@ through `ConsoleUi` scripts into page slots (`ade/web/src/types/injectable-ui.ts
 | W11 | 2026-11-29 | Widgets are catalogue 4 (the `Widget` tag, `List.fit`) plus the protocol feature `widget.v1` (the `surface` field of `mount`, the `surface` and `params` messages). Each widget in the descriptor states its own minimum catalogue; the app's `catalog` stays the pages' minimum. | A worker that adds a widget must not lock its pages away from apps on catalogue 3. |
 | W12 | 2026-11-29 | A parameter's `when` is data (`{metrics: 'space'}`), not a function. | The app draws the form from the descriptor, without the VM, so it cannot run a closure. Supersedes the canvas's `when: (p) => …`. |
 | W13 | 2026-11-29 | The Chat→Needs you and tmux→Sessions migration (W5) runs in milestone 4, and only for an environment whose harness or tmux worker offers the widget; until then the built-in widgets stay. | An engine with an older harness must not lose its Chat widget. |
-| W14 | 2026-11-29 | A widget's update budget is one a second, enforced at the source: workers publish at most 1 Hz, and the test host warns when a widget surface gets more. No host-side throttle in v1. | Compose and SwiftUI redraw from tree state; buffering ops per widget on the host is work no widget needs yet. |
+| W14 | 2026-11-29 | A widget's update budget is one a second, enforced at the source: workers publish at most 1 Hz (the SOP says so). No host-side throttle in v1, and no test-host warning yet: add one if a widget turns out to update faster. | Compose and SwiftUI redraw from tree state; buffering ops per widget on the host is work no widget needs yet. |
 | W15 | 2026-11-29 | The host keeps the last tree of each widget in memory and shows it while the VM comes back. On-disk frames (for a cold start) only if milestone 2 measures a slow first Home. | `NativeUiStill` already draws a tree without a VM; the app has no frame cache to reuse. |
 | W16 | 2026-11-29 | Parameter options that come from the worker (`param.from`) are fetched by the host with a plain engine call to a function of the widget's own namespace, when the form opens. | The form exists before any VM, and the namespace rule still holds. |
 | W17 | 2026-11-29 | The machine worker is named `system` (functions `system::*`, the app "System"). | No function, worker or registry entry uses the name. |
@@ -218,11 +218,14 @@ defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
   Every kind takes `label`, `default` and `when`. `when` is
   `{<key>: <value>}`: shown when that parameter equals the value, or
   contains it for `many`. A hidden parameter keeps its value.
-- `useWidget()` works only inside a widget's view and returns signals:
-  `size()`, `params()`, `box()` (`{w, h}` in points), `max(key)` (the
-  per-size limit for `key`) and `id()` (the layout item's id, stable for
-  storage). A change of size or parameters updates them in place; the view
-  is not remounted.
+- `useWidget()` works only inside a widget's view and returns `inst` (the
+  mount's instance), `widget` (the declaration's id) and the signals
+  `size()`, `params()`, `box()` (`{w, h}` in points) and `max(key)` (the
+  per-size limit for `key`; a size it doesn't list takes the next smaller
+  one's). A change of size or parameters updates them in place; the view
+  is not remounted. There is no layout item id: the layout stays on the
+  device (W4), and a widget that wants storage per placement keys it on
+  its parameters.
 - `Widget` (catalogue 4) is a widget view's root, as `Page` is a page's. Its
   props: `title` (default: the declaration's), `subtitle`, `badge` (a short
   text), `tone` (`muted`, `accent`, `attention`, `danger`, `success`),
@@ -235,7 +238,9 @@ defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
 ### 2. The build and the descriptor
 
 - `ready` gains `widgets`: the declarations without the view, as JSON
-  (`{id, title, icon, blurb, sizes, size, catalog, params: [...]}`).
+  (`{id, title, icon, blurb, sizes, size, catalog, params: [...]}`). It is
+  absent when the app declares none, so the `ready` of an app without
+  widgets is byte for byte what it was.
 - `buildNativeUi` already smoke-runs the bundle and gets `ready`. It writes
   `ready.widgets` next to the bundle (`native.widgets.json`) and fails the
   build when a declaration is invalid (bad id, size, kind, or a `when` that
@@ -342,8 +347,10 @@ the contract every host follows:
 
 - A Home screen in the ADE with the same grid and the same layout format,
   stored in the browser per engine (W4).
-- `NativeUiPreview` gains a `surface` prop (size and box) and mounts widgets
-  through `widget.v1`; `NativeUiStill` draws the cached frame.
+- `NativeUiPreview` gains a `widget` prop (`{id, params, size, w, h}`,
+  milestone 1) and mounts that widget in a cell through `widget.v1`: a new
+  size or new params go in place, a tap pushes the page it opens;
+  `NativeUiStill` draws the cached frame.
 - The ADE fetches descriptors the way the app does and draws the same
   gallery and form in React.
 
@@ -363,7 +370,7 @@ in parallel; 2 needs 1; the widget part of 3 needs 1 and 2.
 
 | # | Title | What | Where |
 |---|---|---|---|
-| 1 | SDK widgets | `defineWidget`, `param`, `useWidget`, `Widget`, `List.fit` (catalogue 4); `widget.v1` in the protocol; `ready.widgets`; the build writes `native.widgets.json`; the crate's `.widgets()`; the test host mounts surfaces and sends `surface`/`params`; conformance flows; `examples/widgets`; `NativeUiPreview` `surface`; the SOP and the docs site. | workers |
+| 1 | SDK widgets | `defineWidget`, `param`, `useWidget`, `Widget`, `List.fit` (catalogue 4); `widget.v1` in the protocol; `ready.widgets`; the build writes `native.widgets.json`; the crate's `.widgets()`; the test host mounts surfaces and sends `surface`/`params`; conformance flows; `examples/widgets`; `NativeUiPreview` `widget`; the SOP and the docs site. | workers |
 | 2 | Home widgets | Catalogue 4 and `widget.v1` on Android and Apple; layout v2 with its migration; worker widgets in the gallery; the form; surface mounts; the last-frame cache; XL; Edit widget… and Duplicate; `docs/apps.md`, `docs/worker-native-ui.md` and `PARITY.md`. PR with evidence. | app |
 | 3 | System worker | The `system` worker on Linux, its System page and the Machine widget; macOS next ([system-worker.md](system-worker.md)). | workers |
 | 4 | Agent widgets | Needs you (harness), Sessions (tmux), Projects (kanban) with the functions above; the Chat and tmux migration (W13). | workers, app |

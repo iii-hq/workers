@@ -72,6 +72,21 @@ export const TopCardContext = createContext(true)
 /** Inside a vertical scroller (a Scroll's, a List's or a Sheet's content): a List there is drawn whole. */
 export const InVerticalScrollContext = createContext(false)
 
+/** The widget being drawn in a cell (widget.v1): what its Widget root shows when the view leaves it out, and its tap. */
+export interface WidgetFrame {
+  /** The declaration's title and icon. */
+  title: string
+  icon: string
+  size: string
+  /** A tap: open this page with these params (null: the widget is not tappable here). */
+  onOpen: ((page: string, params: Record<string, Json>) => void) | null
+}
+
+export const WidgetFrameContext = createContext<WidgetFrame | null>(null)
+
+/** Inside a Widget's body: nothing scrolls (a Scroll is a plain column, cut; a List with fit draws what fits). */
+export const InWidgetContext = createContext(false)
+
 // ── One node ─────────────────────────────────────────────────────────────────
 
 /** The node `id`, re-rendering whenever it changes; null once destroyed. */

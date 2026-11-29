@@ -747,6 +747,18 @@ body {
   box-shadow: var(--shadow);
 }
 
+/* A widget: its cell on the app's background, as wide as the preview. */
+.preview[data-mode="widget"] .preview-stage {
+  padding: 0;
+}
+
+.preview[data-mode="widget"] .preview-frame {
+  max-width: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
 /* Wide: the window is the whole width of the preview. */
 .preview[data-mode="wide"] .preview-stage {
   padding: 0;

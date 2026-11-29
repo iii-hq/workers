@@ -23,6 +23,7 @@ import {
   createList,
   Divider,
   defineApp,
+  defineWidget,
   EmptyState,
   Gauge,
   Icon,
@@ -53,6 +54,7 @@ import {
   TextField,
   Timestamp,
   Waveform,
+  Widget,
 } from '@iii-dev/native-ui'
 
 /** The clock the timestamps are written against (the build reads it from `thumb-clock`). */
@@ -700,6 +702,22 @@ const RemoteScreenThumb = () => (
   </Thumb>
 )
 
+/** A widget's frame as a page draws it (no cell): the header and two Stats. */
+const WidgetScene = () => (
+  <Widget title="Machine" subtitle="workstation · 15m" badge="24%">
+    <Row gap={8}>
+      <Stat weight={1} label="CPU" value="24" unit="%" hue="blue" series={LATENCY.map((v) => Math.round(v / 8))} />
+      <Stat weight={1} label="Memory" value="18.4" unit="GB" hue="purple" />
+    </Row>
+  </Widget>
+)
+
+const WidgetThumb = () => (
+  <Thumb name="Widget">
+    <WidgetScene />
+  </Thumb>
+)
+
 /** The clock the timestamps were written against, for the build. */
 const ClockThumb = () => (
   <Column testTag="thumb-clock">
@@ -745,6 +763,7 @@ const INLINE = {
   Steps: StepsThumb,
   Waveform: WaveformThumb,
   RemoteScreen: RemoteScreenThumb,
+  Widget: WidgetThumb,
   clock: ClockThumb,
 }
 
@@ -752,6 +771,10 @@ const PAGES = { Page: PageThumb, ListDetail: ListDetailThumb, Sheet: SheetThumb 
 
 defineApp({
   catalog: 3,
+  // Declared so the thumbnails may draw a Widget (catalogue 4).
+  widgets: {
+    machine: defineWidget({ title: 'Machine', icon: 'cpu', sizes: ['S', 'M', 'L'], view: WidgetScene }),
+  },
   pages: {
     root: ClockThumb,
     ...Object.fromEntries(Object.entries(INLINE).map(([name, component]) => [`thumb-${name}`, component])),

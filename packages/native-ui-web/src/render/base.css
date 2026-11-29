@@ -1292,6 +1292,97 @@
   color: var(--nui-muted);
 }
 
+/* ── Widget (catalogue 4) ────────────────────────────────────────────────── */
+
+/* The cell a host draws a widget in: the size the Home grid gives it. */
+.nui-root .nui-widget-cell {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  margin: auto;
+}
+
+.nui-root .nui-widget {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border-radius: var(--nui-radius-lg);
+  border: 1px solid var(--nui-hairline);
+  background: var(--nui-card);
+  overflow: hidden;
+  transition:
+    background-color 120ms,
+    border-color 120ms;
+}
+
+.nui-root .nui-widget[data-cell] {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.nui-root .nui-widget.nui-pressable {
+  cursor: pointer;
+}
+
+.nui-root .nui-widget.nui-pressable:hover {
+  border-color: color-mix(in srgb, var(--nui-text) 18%, var(--nui-hairline));
+}
+
+.nui-root .nui-widget-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.nui-root .nui-widget-titles {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--nui-text);
+}
+
+.nui-root .nui-widget-badge {
+  flex-shrink: 0;
+  max-width: 50%;
+  padding: 1px 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The body fills the rest of the cell and never scrolls: what does not fit is cut. */
+.nui-root .nui-widget-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.nui-root .nui-widget-cut {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nui-root .nui-list.nui-list-fit {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nui-root .nui-list-more {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
 /* ── Overlays ────────────────────────────────────────────────────────────── */
 
 .nui-root .nui-scrim {

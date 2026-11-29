@@ -31,7 +31,7 @@ the run's summary). To pick the version yourself, bump `version` in
 
 | Entry | What |
 |---|---|
-| `@iii-dev/native-ui` | `defineApp`, the components (`Column` … `RemoteScreen`), `createList`, `List` and `itemHandler`, the `iii` capability object, the hooks, `parseUrl`, `IiiError`, and the Solid primitives an app needs |
+| `@iii-dev/native-ui` | `defineApp`, the components (`Column` … `RemoteScreen`, `Widget`), `createList`, `List` and `itemHandler`, `defineWidget`, `param` and `useWidget`, the `iii` capability object, the hooks, `parseUrl`, `IiiError`, and the Solid primitives an app needs |
 | `@iii-dev/native-ui/renderer` | The `solid-js/universal` renderer the JSX compiles against (the build wires it; apps never import it) |
 | `@iii-dev/native-ui/build` | `buildNativeUi`: TSX → one IIFE bundle, with size limits, a smoke run and `--watch` |
 | `@iii-dev/native-ui/testing` | `createTestHost`: the bundle in `quickjs-emscripten` with the device VM's globals, driven like the app drives it |
@@ -108,6 +108,8 @@ action), and give the worker's descriptor the same
 SDK warns once when an app uses a piece newer than it declared (the
 generated `SINCE` table says which version added what); an app that needs
 none of it keeps 1, as the browser does, and runs on older apps too.
+Widgets (catalogue 4, below) don't raise it: each declaration carries its
+own catalogue, so the pages keep running on older apps.
 
 ```tsx
 defineApp({ catalog: 2, pages: { root: Board, ticket: Ticket } })
@@ -321,6 +323,85 @@ const undo = await iii.ui.toast('Message deleted', { action: 'Undo' })
 if (undo) restore(message)
 ```
 
+### Home widgets (catalogue 4)
+
+A widget is a small view of the worker on the iii app's Home, next to its
+pages, in a cell of one of four sizes: S (1 × 1), M (2 × 1), L (2 × 2) and
+XL (4 × 2, only where Home has four columns or more; elsewhere the host
+draws it as L). Declare each one with `defineWidget` and list them in
+`defineApp({ widgets })` (at most `limits.maxWidgetsPerApp`, 8; the id is
+the key, `^[a-z][a-z0-9-]{0,31}$`). Its view renders one `Widget`, as a
+page renders one `Page`:
+
+```tsx
+import { defineApp, defineWidget, For, param, Stat, useWidget, Widget } from '@iii-dev/native-ui'
+
+const machine = defineWidget({
+  title: 'Machine',            // 1–40, the gallery's and the header's
+  icon: 'cpu',                 // one of catalog.json icons
+  blurb: 'CPU, memory and temperature',
+  sizes: ['S', 'M', 'L', 'XL'],
+  size: 'M',                   // the one it is added at (default M, or its first size)
+  params: {
+    metrics: param.many(['cpu', 'ram', 'temp'], { label: 'Metrics', default: ['cpu', 'ram'], min: 1, max: { S: 1, M: 2, L: 3 } }),
+    window: param.one(['1m', '15m', '1h'], { label: 'History', default: '15m' }),
+    host: param.from('system::hosts', { label: 'Machine' }),
+  },
+  view: () => {
+    const w = useWidget<typeof machine>()
+    return (
+      <Widget subtitle={w.params().window} badge="24%" tone="default" open="root">
+        <For each={w.params().metrics.slice(0, w.max('metrics'))}>{(m) => <Stat label={m} value="24" unit="%" />}</For>
+      </Widget>
+    )
+  },
+})
+
+defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
+```
+
+- **`Widget`** (tag 42) is the root: the host draws the frame, the header
+  (the declaration's icon, then `title`, by default the declaration's,
+  `subtitle` and `badge`) and the tap, which opens `open` (default `root`)
+  with `openParams` on the worker's app. `tone` colours the badge, and the
+  frame too when it is `attention` or `danger`. The children are the body:
+  it fills the rest of the cell and never scrolls (a `Scroll` there is a
+  plain column, cut). A view whose root is not a `Widget` gets a warning.
+- **`List` with `fit`** (prop 24) is for that body: the host draws the
+  rows that fit in the List's box, then one "+N more" line. Outside a
+  Widget it is ignored.
+- **`useWidget()`** gives `inst`, `widget` (the id), `size()`, `box()` (the
+  cell, `{ w, h }` in px), `params()` and `max(key)` (a `many`
+  parameter's limit at the current size; a size it doesn't list takes the
+  next smaller one's). A new cell (`surface`) or new parameters (`params`)
+  come in place: the signals change, nothing remounts.
+- **Parameters** are the widget's form on Home, drawn by the host from the
+  declaration (at most `limits.maxWidgetParams`, 12):
+  `param.one(options, …)`, `param.many(options, { min, max })` (ordered;
+  `max` a number or one per size), `param.toggle`, `param.text({
+  maxChars, placeholder })`, `param.number({ min, max, step, unit })` and
+  `param.from(fn, { multi })`, whose options the host fetches, when the
+  form opens, from `fn` (a function of the app's own namespace) answering
+  `{ options: [{ value, label, detail? }] }`. Options are strings or `{
+  value, label, icon? }` (at most `limits.maxWidgetParamOptions`, 64).
+  Every kind takes `label`, `default` and `when: { key: value }` (shown
+  only while that parameter is the value, or a `many` holds it).
+  `params()` always has every key, filled in from the defaults; values the
+  declaration doesn't allow are dropped.
+- **Several of one.** Home can hold the same widget more than once with
+  other parameters: each is its own mount, with its own instance.
+- **The declarations** go in `ready.widgets` (absent when there are none),
+  and the build writes them next to the bundle
+  (`dist/native.widgets.json` beside `dist/native.js`) for the worker's
+  descriptor (`NativeUi::widgets`), so Home lists them before the app
+  runs. The smoke run mounts every widget at its default size; an invalid
+  declaration fails the build.
+- A widget needs a catalogue 4 host (`init.features` has `widget.v1`); a
+  host of catalogue 3 shows the app's pages and no widgets.
+
+The example with every parameter kind and testTags for a host's tests:
+`examples/widgets` (`pnpm -F @iii-dev/native-ui build:widgets`).
+
 ### TextField: the text belongs to the host
 
 `TextField` is uncontrolled (design §5.6): each edit of the person reaches
@@ -511,7 +592,12 @@ namespace before the host's `init`. Then:
 - the file is written only then, atomically, so the worker's hot-reload
   poller never serves a broken or half-written bundle.
 
-It resolves with `{ outfile, bytes, sha256, warnings, ready }`. With
+When the app declares widgets, the declarations are written next to the
+bundle (`<outfile without .js>.widgets.json`: `dist/native.widgets.json`),
+and the file is removed when it declares none.
+
+It resolves with `{ outfile, bytes, sha256, warnings, ready, widgets,
+widgetsFile }`. With
 `watch: true` it resolves with `{ stop() }` instead, rebuilds on every
 change and logs each result; a failed rebuild leaves the last good bundle in
 place. The same module exports `checkBundle(source, { ns, smoke })` (the
@@ -539,7 +625,7 @@ expect(host.tree()).toMatchInlineSnapshot()
 
 Options, with their defaults: `bundle` (required), `ns` (`demo`), `appKey`
 (`worker:<ns>`), `catalog` (the catalogue the host renders, `init.catalog`:
-the SDK's, 2; a bundle whose `ready` needs more fails to load with
+the SDK's, 4; a bundle whose `ready` needs more fails to load with
 `VmFailure` kind `catalog`, as the app shows "Needs a newer iii app"),
 `host` and `engine` (what `init` says: `android 0.1.0`,
 `quickjs-emscripten 0.31.0`), `env` (merged over `DEFAULT_ENV`), `calls`,
@@ -585,7 +671,11 @@ it; their args and filters are recorded, not evaluated), `press`,
 `longPress`, `emit`, `type`,
 `typeWhileBusy`, `submit`, `toggle`, `select`, `link`, `drop`,
 `itemPress`, `itemLongPress`, `itemEmit`, `find`, `findAll`, `prop`,
-`items`, `keys`, `lanes`, `tree`, `memory`, `dispose`; and the records `messages`, `ops`, `toVm`, `transcript`,
+`items`, `keys`, `lanes`, `tree`, `memory`, `dispose`; for widgets,
+`mountWidget(id, params?, surface?)` (resolves with the instance; the
+surface defaults to `{ size: 'M', w: 358, h: 120 }`), `resizeWidget(inst,
+surface)`, `setWidgetParams(inst, params)` and `unmountWidget(inst)`; and
+the records `messages`, `ops`, `toVm`, `transcript`,
 `requests`, `pending`, `logs`, `errors`, `exceptions`, `violations`,
 `toasts`, `menus`, `dialogs`, `clipboard`, `shared`, `saved`, `opened`,
 `focusRequests`, `subscriptions`, `storage`, `deck`, `droppedWrites`; the
@@ -636,7 +726,8 @@ Every string of design §5.7 comes out of a flow byte for byte;
 `conformance/design-examples.json` lists them (`id`, `dir`, `message`,
 `decoded`, `flow`). Those flows run on a catalogue 1 host (their `init`
 says `"catalog":1`, as the design writes it); the catalogue 2 and 3 flows
-run on the SDK's (their `init` says its version, 3).
+run on the SDK's (their `init` says its version, 4). `widget` replays a
+widget's mount with a surface, a `surface` and a `params`.
 
 The ide repo copies these files into
 `android/app/src/test/resources/workerui/conformance/`, replays each flow

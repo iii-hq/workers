@@ -117,6 +117,8 @@ export const SINCE: Readonly<Record<string, number>> = {
   'Card.tone': 3,
   'List.anchor': 3,
   'List.onStartReached': 3,
+  Widget: 4,
+  'List.fit': 4,
 }
 
 export function sinceOf(key: string): number {
@@ -142,6 +144,12 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     title: 'Dashboards, people, code and progress',
     added:
       'Checkbox, Avatar, Timestamp, CodeView, Stat, Chart, Gauge, Meter, Steps and Waveform; Card.tone; List.anchor and onStartReached; a toast with an action; the icon list every host bundles.',
+  },
+  {
+    version: 4,
+    title: 'Home widgets',
+    added:
+      "Widget and List.fit, with the protocol feature widget.v1: an app declares widgets (defineApp({ widgets })) that the iii app's Home shows in S, M, L and XL cells, each with a parameter form. Seven icons for machine metrics: arrow-down-up, ethernet-port, fan, gpu, memory-stick, microchip, thermometer.",
   },
 ]
 
@@ -173,6 +181,7 @@ export const GROUPS: { id: string; title: string; types: string[] }[] = [
   { id: 'collection', title: 'Collections', types: ['List', 'ListRow', 'Card', 'Lanes'] },
   { id: 'data', title: 'Data', types: ['Stat', 'Chart', 'Gauge', 'Meter', 'Steps', 'Waveform'] },
   { id: 'chrome', title: 'Pages and overlays', types: ['Page', 'ListDetail', 'Sheet', 'RemoteScreen'] },
+  { id: 'widgets', title: 'Home widgets', types: ['Widget'] },
 ]
 
 export function groupOf(type: string): { id: string; title: string } {
@@ -227,6 +236,8 @@ export const SUMMARY: Record<string, string> = {
   Sheet: 'A bottom sheet over the page while it is open, with a title; closing it is an event.',
   RemoteScreen:
     "A remote browser's screen streamed from the engine, with taps and keys going back. The web preview draws a placeholder.",
+  Widget:
+    "A Home widget's root: the frame, the header (icon, title, subtitle, a badge in a tone) and a tap that opens a page; the body fills the cell and never scrolls.",
 }
 
 /** The JSX children that become a type's text. */

@@ -42,11 +42,16 @@ export {
   type HostState,
   type LogEntry,
   type MenuAction,
+  type MountedWidget,
   type ObserverHandler,
   type ReadyInfo,
   type Toast,
   WebHost,
   type WebHostOptions,
+  WIDGET_BOX,
+  type WidgetDeclaration,
+  type WidgetMount,
+  type WidgetSize,
   type WireEntry,
 } from './host'
 export { type HostNode, HostTree, itemPath, type JsonObjectItem, type NodeView } from './tree'

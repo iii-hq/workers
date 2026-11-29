@@ -18,6 +18,8 @@ export interface ExampleMeta {
   height?: number
   /** Best seen in a wide window (≥ 720 px): the preview may start wide when the page has room. */
   wide?: boolean
+  /** A Home widget (catalogue 4): the preview draws this widget of the app in a cell, at one of `sizes`. */
+  widget?: { id: string; sizes: ('S' | 'M' | 'L' | 'XL')[] }
 }
 
 export const DEFAULT_HEIGHT = 440
@@ -323,6 +325,16 @@ export const EXAMPLES: ExampleMeta[] = [
     component: 'RemoteScreen',
     description: "A worker's live browser screen and its wire (the web preview shows a placeholder).",
     height: 480,
+  },
+
+  // ── Home widgets (catalogue 4) ────────────────────────────────────────────
+  {
+    id: 'widget',
+    title: 'Widget',
+    component: 'Widget',
+    description: 'A machine widget at each size, with a per-size limit on its metrics; a tap opens its page.',
+    height: 420,
+    widget: { id: 'machine', sizes: ['S', 'M', 'L', 'XL'] },
   },
 
   // ── Composites ────────────────────────────────────────────────────────────

@@ -8,6 +8,11 @@
  * menus, confirm and prompt dialogs, the clipboard, openUrl after the
  * person's click, storage in memory, navigation, focus and reportError.
  *
+ * With `widget`, it mounts one of the app's widgets in a cell instead of the
+ * root page (mount with a surface, widget.v1): `resizeWidget` and
+ * `setWidgetParams` change it in place, and a tap on it pushes the page it
+ * opens, whose Back comes back to the widget.
+ *
  * The renderer reads it through `subscribe`/`getState` (the deck, the
  * overlays, the status) and `subscribeNode`/`node` (one node and its version).
  */
@@ -24,6 +29,52 @@ export interface Env {
   theme: 'dark' | 'light'
   locale: string
   online: boolean
+}
+
+export type WidgetSize = 'S' | 'M' | 'L' | 'XL'
+
+/**
+ * A cell of each size in px, as the iii app's Home lays them out on a phone: 170 px columns and rows, 12 px
+ * apart (XL takes four columns).
+ */
+export const WIDGET_BOX: Record<WidgetSize, { w: number; h: number }> = {
+  S: { w: 170, h: 170 },
+  M: { w: 352, h: 170 },
+  L: { w: 352, h: 352 },
+  XL: { w: 716, h: 352 },
+}
+
+/** The widget a host mounts instead of the root page: its id, its parameters, and the cell. */
+export interface WidgetMount {
+  id: string
+  params?: JsonObject
+  /** Default: the declaration's `size`. */
+  size?: WidgetSize
+  /** The cell in px (default {@link WIDGET_BOX} of the size). */
+  w?: number
+  h?: number
+}
+
+/** A widget's declaration, as `ready.widgets` and the descriptor carry it (catalog.json › widget.declaration). */
+export interface WidgetDeclaration {
+  id: string
+  title: string
+  icon: string
+  blurb?: string
+  sizes: WidgetSize[]
+  size: WidgetSize
+  catalog: number
+  params: (JsonObject & { key: string; kind: string; label: string })[]
+}
+
+/** The mounted widget: its page instance, the declaration, the cell and the parameters it got. */
+export interface MountedWidget {
+  inst: number
+  declaration: WidgetDeclaration
+  size: WidgetSize
+  w: number
+  h: number
+  params: JsonObject
 }
 
 /** A fake engine function: the call's payload in, its result out (or a promise of it). Throw a {@link HostError} to fail. */
@@ -46,6 +97,8 @@ export interface WebHostOptions {
   /** The page the first card mounts (default `root`) and its params. */
   page?: string
   params?: JsonObject
+  /** Mount this widget in a cell instead of the page (the bundle must declare it). */
+  widget?: WidgetMount
   /** Env values over the defaults (`platform: 'web'`, the browser's locale, compact, dark). */
   env?: Partial<Env>
   /** Fake engine functions by id (`docs::weather`). A call to another fails with `function_not_found`. */
@@ -125,6 +178,8 @@ export interface ReadyInfo {
   catalog: number
   features: string[]
   pages: { name: string; modal: boolean; fullScreen: boolean }[]
+  /** The app's widgets (absent when it declares none). */
+  widgets?: WidgetDeclaration[]
 }
 
 export interface HostState {
@@ -134,6 +189,8 @@ export interface HostState {
   deck: readonly Card[]
   /** Page instance → root node id (a new object whenever a root changes). */
   roots: ReadonlyMap<number, number>
+  /** With `options.widget`: the widget in its cell (shown while the deck is empty). */
+  widget: MountedWidget | null
   toast: Toast | null
   dialog: Dialog | null
   env: Env
@@ -223,6 +280,7 @@ export class WebHost {
       ready: null,
       deck: [],
       roots: new Map(),
+      widget: null,
       toast: null,
       dialog: null,
       env: defaultEnv(options.env),
@@ -308,6 +366,7 @@ export class WebHost {
       ready: null,
       deck: [],
       roots: new Map(),
+      widget: null,
       toast: null,
       dialog: null,
       generation: this.state.generation + 1,
@@ -389,6 +448,10 @@ export class WebHost {
           return
         }
         this.enqueue([1, this.initInfo()])
+        if (this.options.widget) {
+          this.mountWidget(ready, this.options.widget)
+          return
+        }
         const inst = this.nextInst++
         const name = this.options.page ?? catalog.protocol.rootPage
         const page = ready.pages.find((p) => p.name === name)
@@ -559,6 +622,71 @@ export class WebHost {
     if (!Object.keys(diff).length) return
     this.setState({ env: { ...this.state.env, ...diff } })
     if (this.state.ready) this.enqueue([5, diff as JsonObject])
+  }
+
+  // ── Widgets (widget.v1) ──────────────────────────────────────────────────
+
+  private mountWidget(ready: ReadyInfo, mount: WidgetMount): void {
+    const declaration = ready.widgets?.find((w) => w.id === mount.id)
+    if (!declaration) {
+      this.fail('load', `This bundle declares no widget "${mount.id}"`)
+      return
+    }
+    const size = mount.size ?? declaration.size
+    const box = WIDGET_BOX[size] ?? WIDGET_BOX.M
+    const widget: MountedWidget = {
+      inst: this.nextInst++,
+      declaration,
+      size,
+      w: mount.w ?? box.w,
+      h: mount.h ?? box.h,
+      params: mount.params ?? {},
+    }
+    this.setState({ status: 'running', widget })
+    this.enqueue([
+      6,
+      widget.inst,
+      declaration.id,
+      widget.params,
+      { kind: 'widget', size, w: widget.w, h: widget.h },
+    ])
+  }
+
+  /** The widget's cell changed (another size, or the same size in another box): `surface`, no remount. */
+  resizeWidget(size: WidgetSize, w?: number, h?: number): void {
+    const widget = this.state.widget
+    if (!widget) return
+    const box = WIDGET_BOX[size] ?? WIDGET_BOX.M
+    const next = { ...widget, size, w: w ?? box.w, h: h ?? box.h }
+    this.setState({ widget: next })
+    this.enqueue([10, widget.inst, { size, w: next.w, h: next.h }], `surface:${widget.inst}`)
+  }
+
+  /** The person saved the widget's form: `params`, no remount. */
+  setWidgetParams(params: JsonObject): void {
+    const widget = this.state.widget
+    if (!widget) return
+    this.setState({ widget: { ...widget, params } })
+    this.enqueue([11, widget.inst, params], `params:${widget.inst}`)
+  }
+
+  /**
+   * A tap on the widget: its `open` page goes on the deck (with a Back to the widget), as the app opens the
+   * worker's page from Home.
+   */
+  openFromWidget(page: string, params: JsonObject): void {
+    const ready = this.state.ready
+    if (!this.state.widget || !ready || this.state.deck.length) return
+    const spec = ready.pages.find((p) => p.name === page)
+    if (!spec) {
+      this.log('warn', `the widget opens page "${page}", which defineApp did not declare`)
+      return
+    }
+    const inst = this.nextInst++
+    this.setState({
+      deck: [{ inst, name: page, params, pushed: true, modal: spec.modal, fullScreen: spec.fullScreen }],
+    })
+    this.enqueue([6, inst, page, params])
   }
 
   /** Back on the top card: it leaves and its navPush answers `{result: null}`. */

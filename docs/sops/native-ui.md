@@ -24,6 +24,8 @@ functions (`<ns>::…`).
 | The crate: defaults, overrides, what `register` does | `crates/native-ui/README.md`, `crates/native-ui/src/lib.rs` |
 | A small complete app | `packages/native-ui/examples/hello` |
 | Catalogue 2 (Markdown, Lanes, drag and drop, `listFill`, hues), one page each | `packages/native-ui/examples/catalog2` |
+| Home widgets (catalogue 4): the design, sizes, parameters, the protocol | `tech-specs/2026-11-worker-widgets/README.md`; the SDK in `packages/native-ui/README.md` (Home widgets) |
+| Three widgets with every parameter kind | `packages/native-ui/examples/widgets` |
 
 ## Reference workers
 
@@ -354,6 +356,35 @@ character outside `[A-Z0-9]` as `_` (`III_IOS_SIMULATOR_NATIVE_UI_WATCH`).
   hub once the worker runs; a bundle with a fatal error shows the app's
   failure screen with Restart and the message in "Copy details".
 
+## 7. Home widgets
+
+An app can also put widgets on the iii app's Home (catalogue 4,
+`defineApp({ widgets })`; the SDK's README says how to write them). Three
+things change for the worker:
+
+- **`build.rs`** lists the declarations file as an asset, so a missing one
+  rebuilds: `assets: &["dist/native.js", "dist/native.widgets.json"]`.
+- **The descriptor** carries them:
+  ```rust
+  const WIDGETS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/native-ui/dist/native.widgets.json"));
+
+  NativeUi::new("<ns>")
+      .app(…)
+      .bundle(BUNDLE_PATH, BUNDLE)
+      .widgets(WIDGETS)
+  ```
+  The builder panics on a list that is not widget declarations, so the
+  worker's `builder_accepts_the_app` test covers it. `.catalog(n)` stays
+  the pages' catalogue: each widget carries its own.
+- **`param.from` functions** (the options of a parameter the worker knows:
+  its hosts, its projects) are plain functions of the worker's namespace
+  answering `{ options: [{ value, label, detail? }] }`. The app calls them
+  when the person opens the widget's form, not the VM.
+
+Keep a widget cheap: it is mounted whenever its cell is on screen, and
+several can be on Home at once. Observe what it shows rather than polling,
+and send at most one update a second.
+
 ## Checklist
 
 - `<worker>/native-ui/` builds clean (`pnpm build`: types, size, smoke run),
@@ -369,3 +400,5 @@ character outside `[A-Z0-9]` as `_` (`III_IOS_SIMULATOR_NATIVE_UI_WATCH`).
   `native_ui::register` after the functions; its tests pass.
 - With `III_<NS>_NATIVE_UI_WATCH=1`, a rebuild reaches an open page of the
   app within a few seconds.
+- With widgets: `build.rs` lists `dist/native.widgets.json`, the builder
+  calls `.widgets(…)`, and each `param.from` function answers `{ options }`.

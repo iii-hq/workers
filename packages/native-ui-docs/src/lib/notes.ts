@@ -87,6 +87,7 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - \`anchor="bottom"\` opens at the end and stays there as items arrive (a chat); \`onStartReached\` asks for older items, and the host keeps the rows in view where they are when you splice them in at 0.
 - **Drag and drop**: Lists with the same \`dragGroup\` take each other's rows; the List under the drop hears \`onDrop(key, index, source)\`. The drop is optimistic: splice both lists in \`onDrop\` itself, then call the worker, and put the item back on a failure.
 - \`TextField\`, \`List\`, \`RemoteScreen\`, \`Sheet\` and \`Lanes\` can't sit in a template: the host draws a placeholder there.
+- \`fit\` (catalogue 4) is for a [Widget](/widget)'s body: no scrolling; the host draws the rows that fit in the List's box, then one "+N more" line. Outside a Widget it is ignored.
 `,
   ListRow: `
 - 56 tall with a subtitle, 48 without; \`subtitleMono\` draws an id or an address in Geist Mono, cut in the middle.
@@ -125,6 +126,41 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 `,
   Sheet: `
 - Shown while \`open\`; the person closing it is \`onDismiss\` (set \`open\` false there). It opens again only on a later \`open\`.
+`,
+  Widget: `
+A widget is a small view of a worker on the iii app's Home, next to its pages. Declare it with \`defineWidget\` and list it in \`defineApp({ widgets })\`; its view renders one \`Widget\`, the way a page renders one \`Page\`:
+
+\`\`\`tsx
+const machine = defineWidget({
+  title: 'Machine',
+  icon: 'cpu',
+  blurb: 'CPU, memory and temperature',
+  sizes: ['S', 'M', 'L'],
+  params: {
+    metrics: param.many(['cpu', 'ram', 'temp'], { label: 'Metrics', default: ['cpu', 'ram'], max: { S: 1, M: 2, L: 3 } }),
+    window: param.one(['1m', '15m', '1h'], { label: 'History', default: '15m' }),
+  },
+  view: () => {
+    const w = useWidget<typeof machine>()
+    return (
+      <Widget subtitle={w.params().window} badge="24%">
+        <For each={w.params().metrics.slice(0, w.max('metrics'))}>{(m) => <Stat label={m} value="24" unit="%" />}</For>
+      </Widget>
+    )
+  },
+})
+
+defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
+\`\`\`
+
+- **Sizes.** S is one cell (1 × 1), M two side by side (2 × 1), L a square of four (2 × 2), XL four columns by two, only where Home has four columns or more (elsewhere the host draws it as L). \`size\` is the one it is added at (default M, or its first size).
+- **The host draws the frame.** The header is the declaration's icon, then \`title\` (default: the declaration's), \`subtitle\` and \`badge\`. \`tone\` colours the badge, and the frame too when it is attention or danger. A tap opens \`open\` (default \`root\`) with \`openParams\`, on the worker's app.
+- **Nothing scrolls.** The body fills the rest of the cell and is cut at its edge: a Scroll there is a plain column. Use a [List](/list) with \`fit\` for rows: the host draws the ones that fit, then "+N more".
+- **\`useWidget()\`** gives \`size()\`, \`box()\` (the cell in px), \`params()\` (filled in from the declaration's defaults) and \`max(key)\`, a many parameter's limit at the current size. A new size or new parameters come in place, without a remount.
+- **Parameters** are the widget's form on Home: \`param.one\`, \`param.many\` (ordered, with \`min\` and a \`max\` per size), \`param.toggle\`, \`param.text\`, \`param.number\` and \`param.from(fn)\`, whose options come from a function of the worker's own namespace answering \`{ options: [{ value, label, detail? }] }\`, called when the form opens. \`when: { key: value }\` shows a parameter only while another has that value.
+- The same widget can be on Home several times with other parameters: each one is its own mount.
+- The build writes the declarations next to the bundle (\`native.widgets.json\` beside \`native.js\`) for the worker's descriptor, so Home lists the widgets before the app runs; an invalid declaration fails the build.
+- A widget is catalogue 4 whatever the app's pages declare: a host of catalogue 3 shows the app's pages and no widgets.
 `,
   RemoteScreen: `
 - Configured only from the script: frames and gestures go between the worker and the native view, never through the VM. \`wire\` names the functions (\`frames\` is the one the host observes); each must be in the app's namespace.
