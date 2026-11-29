@@ -50,6 +50,7 @@ packages:
   - vscode/ui
   - kanban/ui
   - kanban/native-ui
+  - system/native-ui
   - onboarding/ui
   - control-plane/ui
   - stories/ui
