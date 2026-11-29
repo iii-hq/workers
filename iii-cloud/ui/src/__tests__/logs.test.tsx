@@ -323,6 +323,15 @@ describe('the places that lead here', () => {
     expect(logsRead(h)?.level).toBe('warn')
   })
 
+  it('on a phone the Live now card has its own way to the Logs', async () => {
+    ui.narrow = true
+    at(new Date(Date.now() + 30 * 60_000).toISOString())
+    const h = await board('env-page')
+    for (let i = 0; i < 5; i++) await flush()
+    await click(byText('button', 'Read the logs'))
+    expect(logsRead(h)?.level).toBe('warn')
+  })
+
   it('a failed deployment’s record reads its own lines', async () => {
     const h = await board('manage-deploys-failed')
     await click(byText('button', 'Lines of #2 here'))

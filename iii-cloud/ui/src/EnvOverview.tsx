@@ -667,6 +667,15 @@ export function LiveNow({
           <span className="iii-cloud-text">Nothing is live yet</span>
         )}
         <span className="iii-cloud-desc">{`Deploys from ${words.value}, ${words.detail}`}</span>
+        {serving ? (
+          <button
+            type="button"
+            className="iii-cloud-linkbtn"
+            onClick={() => go({ at: 'logs', env: envId, level: 'warn' })}
+          >
+            Read the logs
+          </button>
+        ) : null}
       </Panel>
     )
   }
