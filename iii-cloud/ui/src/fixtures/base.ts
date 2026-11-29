@@ -2,7 +2,7 @@
 // returns; `node fixtures/sync.mjs` writes the same record as a store file
 // (`ui/fixtures/<board>/state.json`, not committed) for the visual check.
 
-import type { DeploymentEvent, MachinesEvent } from '../follow'
+import type { DeploymentEvent, LogEvent, MachinesEvent } from '../follow'
 import type { Route } from '../route'
 import type {
   AgentRun,
@@ -27,8 +27,8 @@ export type Board = {
   width?: number
   dialog?: boolean
   cloud?: Record<string, unknown>
-  /** What the worker pushes once the page follows: a deployment's events, or the machines stream's, oldest first. */
-  stream?: { deployment?: DeploymentEvent[]; machines?: MachinesEvent[] }
+  /** What the worker pushes once the page follows: a deployment's events, the machines stream's or the logs', oldest first. */
+  stream?: { deployment?: DeploymentEvent[]; machines?: MachinesEvent[]; logs?: Omit<LogEvent, 'follow_id' | 'environment_id'>[] }
   /** What `iii-cloud::values` answers. */
   values?: Values
   /** What `iii-cloud::config::import` answers (the dry run's preview). */

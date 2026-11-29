@@ -618,7 +618,9 @@ export function LiveNow({
   feed,
   narrow,
   reads,
+  go,
 }: Pick<EnvTabProps, 'host' | 'status' | 'envId'> & {
+  go: (r: Route) => void
   feed: { data: DeploymentList | null; error: WorkerError | null }
   /** A phone: one compact card (chip, address, what serves, how many workers are up). */
   narrow?: boolean
@@ -726,7 +728,7 @@ export function LiveNow({
             )}
           </div>
           <MachinesCell machines={reads.machines} />
-          <LogsCell status={status} envName={env.name} histogram={reads.histogram} />
+          <LogsCell envId={envId} histogram={reads.histogram} go={go} />
         </>
       ) : (
         <>

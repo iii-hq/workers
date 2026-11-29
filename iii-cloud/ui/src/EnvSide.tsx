@@ -6,6 +6,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { clock } from './asked'
 import { useCloud } from './api'
 import { envPageUrl, plural, when } from './model'
+import type { Route } from './route'
 import { Dot, Mono, SectionCard } from './parts'
 import type { Activity, CloudPlan, Domains, Health, LogHistogram, Machines, PlanIssue, Resources, Status } from './types'
 
@@ -77,14 +78,21 @@ export function MachinesCell({ machines }: { machines: Machines | null }) {
 }
 
 /** Errors and warnings of the last 7 days: one bar per bucket, the errors at its top, and the way to read them. */
-export function LogsCell({ status, envName, histogram }: { status: Status; envName: string; histogram: LogHistogram | null }) {
+export function LogsCell({
+  envId,
+  histogram,
+  go,
+}: {
+  envId: string
+  histogram: LogHistogram | null
+  go: (r: Route) => void
+}) {
   if (!histogram?.buckets.length) return null
   const b = histogram.buckets
   const errors = b.reduce((n, x) => n + x.error, 0)
   const warns = b.reduce((n, x) => n + x.warn, 0)
   const top = Math.max(1, ...b.map((x) => x.error + x.warn))
   const days = Math.round((b.length * histogram.step_seconds) / 86_400)
-  const url = envPageUrl(status, 'logs', envName)
   const hours = Math.round(histogram.step_seconds / 3600)
   return (
     <div className="iii-cloud-cell">
@@ -115,14 +123,14 @@ export function LogsCell({ status, envName, histogram }: { status: Status; envNa
           <>
             {errors ? <span className="iii-cloud-alert-text">{plural(errors, 'error')}</span> : 'no errors'}
             {` · ${plural(warns, 'warning')}`}
-            {url ? (
-              <>
-                {' · '}
-                <a className="iii-cloud-link" href={url} target="_blank" rel="noreferrer">
-                  Read them
-                </a>
-              </>
-            ) : null}
+            {' · '}
+            <button
+              type="button"
+              className="iii-cloud-linkbtn"
+              onClick={() => go({ at: 'logs', env: envId, level: 'warn' })}
+            >
+              Read them
+            </button>
           </>
         ) : (
           'no errors or warnings'

@@ -20,6 +20,7 @@ import {
   WatchWarn,
 } from './EnvOverview'
 import { EnvSettings } from './EnvSettings'
+import { LogsPage } from './Logs'
 import { useActions, useLocked, useStale } from './hub'
 import {
   deletionsUrl,
@@ -41,7 +42,7 @@ import type { CloudDeployment, Status, WorkerError } from './types'
 import { useValues } from './ValuesEditor'
 import { setRestarting } from './watched'
 
-type ManageProps = AreaProps<RouteAt<'env' | 'secrets'>>
+type ManageProps = AreaProps<RouteAt<'env' | 'secrets' | 'logs'>>
 
 /** An environment of the project in use (its sidebar and tabs are the shell's, CloudPage) or its secrets and variables. */
 export function ManageArea(props: ManageProps) {
@@ -300,7 +301,7 @@ function EnvHome({
       {watch.open && !narrow ? (
         <WatchPanel watch={watch} />
       ) : (
-        <LiveNow host={host} status={status} envId={envId} feed={feed} narrow={narrow} reads={reads} />
+        <LiveNow host={host} status={status} envId={envId} feed={feed} narrow={narrow} reads={reads} go={go} />
       )}
       <div className="iii-cloud-envcols">
         <Deployments
@@ -361,17 +362,18 @@ function EnvPage(props: ManageProps) {
     route.at === 'env' ? status.deploys.find((d) => d.id === route.deploy && d.environment_id === route.env) : undefined
   const url = selected ? project.environment?.url : null
   const gone = selected ? status.problems?.find((p) => p.code === 'ENVIRONMENT_DELETED') : undefined
-  const body = !selected ? (
-    <Skeleton className="iii-cloud-skeleton" />
-  ) : gone ? (
-    <Deleted host={host} status={status} problem={gone} />
-  ) : route.at === 'secrets' ? (
-    <EnvSettings {...props} envId={route.env} />
-  ) : route.deploy ? (
-    <DeploymentRecord host={host} status={status} envId={route.env} deployId={route.deploy} narrow={narrow} go={go} />
-  ) : (
-    <EnvHome host={host} status={status} envId={route.env} go={go} narrow={narrow} />
-  )
+  // Until the environment is the selected one (or when it is deleted) a page shows this instead of itself.
+  const blocked = !selected ? <Skeleton className="iii-cloud-skeleton" /> : gone ? <Deleted host={host} status={status} problem={gone} /> : null
+  if (route.at === 'logs') return <LogsPage {...props} route={route} blocked={blocked} />
+  const body =
+    blocked ??
+    (route.at === 'secrets' ? (
+      <EnvSettings {...props} route={route} envId={route.env} />
+    ) : route.deploy ? (
+      <DeploymentRecord host={host} status={status} envId={route.env} deployId={route.deploy} narrow={narrow} go={go} />
+    ) : (
+      <EnvHome host={host} status={status} envId={route.env} go={go} narrow={narrow} />
+    ))
   const chip = record ? deployState(record, servingId(status, route.env, feed.data?.deployments)) : home ? live : null
   return (
     <>

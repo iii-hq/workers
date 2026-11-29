@@ -146,7 +146,7 @@ export function ProjectShell({
 }: {
   host: Host
   status: Status
-  route: Extract<Route, { at: 'env' }>
+  route: Extract<Route, { at: 'env' | 'logs' }>
   go: (r: Route) => void
   narrow: boolean
   children: ReactNode
@@ -283,7 +283,7 @@ export function ProjectShell({
                     label="New environment"
                     description={why ?? undefined}
                     disabled={!!why}
-                    onClick={() => go({ ...route, newEnv: true })}
+                    onClick={() => go({ at: 'env', env: route.env, newEnv: true })}
                   />
                 </ListGroup>
               </List>
@@ -301,7 +301,7 @@ export function ProjectShell({
           </PageSidebar>
         )}
         {children}
-        {route.newEnv && !why ? (
+        {route.at === 'env' && route.newEnv && !why ? (
           <NewEnvDialog
             host={host}
             status={status}

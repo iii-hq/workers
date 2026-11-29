@@ -6,6 +6,7 @@ import { boards as check } from './check'
 import { boards as deploy, running6 } from './deploy'
 import { boards as deploys } from './deploys'
 import { boards as diagnosis } from './diagnosis'
+import { boards as logs } from './logs'
 import { boards as manage } from './manage'
 import { boards as overview } from './overview'
 import { boards as settings } from './settings'
@@ -57,6 +58,7 @@ export const boards = {
   ...overview,
   ...deploys,
   ...diagnosis,
+  ...logs,
   ...settings,
   ...start,
   // Last: it adds the `values` answer to boards of other areas.

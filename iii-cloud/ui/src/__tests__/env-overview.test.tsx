@@ -396,7 +396,8 @@ describe('the environment page', () => {
     // Something serves: its machines and its logs join the strip; how dev deploys moves beside the card.
     expect(liveNow).toContain('Machines3 groups · 1x, 0.25x · 4 replicasroom for 3 groups, up to 4x')
     expect(liveNow).toContain('Logs, last 7 days6 errors · 227 warnings · Read them')
-    expect(byText('a', 'Read them')?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev/logs')
+    // It opens the page's own Logs, warnings and errors (logs.test.tsx); only the Logs page links to the console.
+    expect(byText('button', 'Read them')).toBeTruthy()
     expect(liveNow).not.toContain('Deploys from')
     expect(card()?.querySelector('.iii-cloud-next-aside')?.textContent).toBe(
       "Deploys from this machine, after the check.A push to dev's branch deploys without it.",

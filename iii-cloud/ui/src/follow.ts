@@ -14,6 +14,8 @@ export type LogLine = {
   worker: string | null
   level?: string
   message: string
+  trace_id?: string | null
+  span_id?: string | null
 }
 
 /** `iii-cloud::on-log`: a line, a gap (lines dropped) or the end, with the reason it ended. */

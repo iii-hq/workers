@@ -1,6 +1,8 @@
 // Copied from tech-specs/2026-11-iii-cloud-worker/spec.md §11; the golden
 // schemas in iii-cloud/tests/golden/schemas are the source of truth.
 
+import type { LogLine } from './follow'
+
 export type WorkerError = {
   code: string
   message: string
@@ -116,9 +118,7 @@ export type CloudDeployment = {
   }[]
 }
 /** `/logs`, newest first. */
-export type CloudLogPage = {
-  lines: { time?: string; source?: string; group?: string | null; worker: string | null; message: string }[]
-}
+export type CloudLogPage = { lines: LogLine[]; next_cursor?: string | null }
 export type DeploymentList = { deployments: CloudDeployment[]; next_cursor?: string | null }
 export type Members = { members: { user: { id: string; email: string; name?: string; github_login?: string } }[] }
 

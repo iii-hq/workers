@@ -27,6 +27,29 @@ export type Route =
   | { at: 'env'; env: string; deploy?: string; note?: string; newEnv?: boolean | string }
   /** The environment's secrets and variables. */
   | { at: 'secrets'; env: string }
+  /** The environment's lines, as filtered (`LogsFilter`); `trace` is the lines of one trace id. */
+  | ({ at: 'logs'; env: string } & LogsFilter)
+
+export const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const
+export const LOG_SOURCES = ['build', 'provisioning', 'release', 'engine', 'worker'] as const
+export const LOG_PERIODS = ['live', '1h', '24h', '3d', '7d'] as const
+
+/**
+ * What the Logs page asks iii cloud for. `level` is "this level and above"; `deploy` a deployment id; `period` a
+ * shortcut ending now (`live`: since the serving deployment went live), `since` / `until` a window of their own
+ * (a bar of the histogram, "Lines around it"). No period: 3 days, or 7 with a deploy or a trace.
+ */
+export type LogsFilter = {
+  q?: string
+  level?: (typeof LOG_LEVELS)[number]
+  source?: (typeof LOG_SOURCES)[number]
+  worker?: string
+  deploy?: string
+  trace?: string
+  period?: (typeof LOG_PERIODS)[number]
+  since?: string
+  until?: string
+}
 
 export type RouteAt<A extends Route['at']> = Extract<Route, { at: A }>
 
@@ -81,6 +104,20 @@ export function routeFromContext(ctx: unknown): Route | null {
       return { at: 'deploy', env: str(c.env) ?? '', deploy: str(c.deploy) }
     case 'secrets':
       return { at: 'secrets', env: str(c.env) ?? '' }
+    case 'logs':
+      return {
+        at: 'logs',
+        env: str(c.env) ?? '',
+        q: str(c.q),
+        level: oneOf(c.level, LOG_LEVELS),
+        source: oneOf(c.source, LOG_SOURCES),
+        worker: str(c.worker),
+        deploy: str(c.deploy),
+        trace: str(c.trace),
+        period: oneOf(c.period, LOG_PERIODS),
+        since: str(c.since),
+        until: str(c.until),
+      }
     case 'env':
       if (c.tab === 'settings') return { at: 'secrets', env: str(c.env) ?? '' }
       return {
@@ -150,6 +187,8 @@ export function pathOf(r: Route, s: Status, narrow = false): PathItem[] {
     }
     case 'secrets':
       return [projects, env(r.env), { label: 'Secrets and variables' }]
+    case 'logs':
+      return [projects, env(r.env), { label: 'Logs' }]
     case 'setup':
       return known(s) || r.adding
         ? [projects, { label: 'Add a project' }]

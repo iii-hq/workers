@@ -149,6 +149,15 @@ export function FailureCard({
   const serving =
     servingNumber === undefined ? (servingDeploy(status, deploy.environment_id)?.number ?? null) : servingNumber
   const lines = failureTail(deploy)
+  const readLines = go ? (
+    <button
+      type="button"
+      className="iii-cloud-linkbtn iii-cloud-small"
+      onClick={() => go({ at: 'logs', env: deploy.environment_id, deploy: deploy.id })}
+    >
+      {`Lines of #${deploy.number} here`}
+    </button>
+  ) : null
   const diagnosis = useCloud<DiagnosisView>(host, status, deploy.environment_id, `/deployments/${deploy.id}/diagnoses`)
   const names = useCloud<VariableNames>(
     host,
@@ -305,6 +314,7 @@ export function FailureCard({
                 {missing ? `Set ${missing} in ${env}, then deploy #${deploy.number} again.` : diag.nextStep}
               </p>
               <span className="iii-cloud-diag-note">{missing ? only : why}</span>
+              {readLines}
               <a className="iii-cloud-link iii-cloud-small" href={deploy.console_url} target="_blank" rel="noreferrer">
                 Full log in iii cloud
               </a>
@@ -347,6 +357,7 @@ export function FailureCard({
         </div>
         <div className="iii-cloud-stopped-foot">
           {narrow ? null : <span className="iii-cloud-desc">{why}</span>}
+          {readLines}
           <a className="iii-cloud-link iii-cloud-small" href={deploy.console_url} target="_blank" rel="noreferrer">
             Full log in iii cloud
           </a>
