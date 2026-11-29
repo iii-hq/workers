@@ -295,3 +295,327 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-envhead .iii-cloud-desc {
   white-space: nowrap;
 }
+
+/* A deployment someone pushed from another machine: their initial, the card, and its stages to the same scale. */
+[data-iii-ui='iii-cloud'] .iii-cloud-next[data-state='elsewhere'] {
+  flex-wrap: wrap;
+  row-gap: 16px;
+  column-gap: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next[data-state='elsewhere'] > .iii-cloud-next-text {
+  flex: 1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  font-size: 14px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-bar {
+  flex: 0 0 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next-bar[data-indent] {
+  padding-left: 50px;
+  box-sizing: border-box;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next-so {
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next-left {
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* A worker keeps restarting: a warn card with the two ways out. */
+[data-iii-ui='iii-cloud'] .iii-cloud-warncard {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 16px 16px 18px;
+  border-radius: var(--radius-xl);
+  background: var(--color-warn-muted);
+  flex-shrink: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-warncard-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
+  color: var(--color-warn);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-warncard-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-warncard-detail {
+  margin: 0;
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-warncard > button {
+  flex-shrink: 0;
+}
+@container iii-cloud-mng (max-width: 639px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-warncard {
+    flex-wrap: wrap;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-warncard > .iii-cloud-next-text {
+    flex: 1 1 calc(100% - 50px);
+  }
+}
+
+/* The first 10 minutes: a timeline with a mark at each restart, then the workers by group. */
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-line {
+  padding: 18px 22px 6px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-track {
+  position: relative;
+  height: 58px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-track > span {
+  position: absolute;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-time {
+  top: 0;
+  transform: translateX(-50%);
+  font: 400 11px var(--font-mono);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-track > .iii-cloud-watch-low {
+  top: 42px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-track > .iii-cloud-watch-low[data-now] {
+  font-weight: 500;
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-rail,
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-done {
+  top: 24px;
+  left: 0;
+  height: 6px;
+  border-radius: var(--radius-full);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-rail {
+  right: 0;
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-done {
+  background: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-live {
+  top: 20px;
+  left: -7px;
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  border: 2px solid var(--color-panel-raised);
+  border-radius: var(--radius-full);
+  background: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-mark {
+  top: 19px;
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  box-sizing: border-box;
+  border: 3px solid var(--color-panel-raised);
+  border-radius: var(--radius-full);
+  background: var(--color-warn);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-now {
+  top: 15px;
+  width: 2px;
+  height: 24px;
+  margin-left: -1px;
+  background: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-groups {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  padding: 10px 22px 18px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-gname {
+  font-weight: 500;
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-tile {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-tile[data-bad] {
+  background: var(--color-warn-muted);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-tile .iii-cloud-mono {
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-n {
+  font-size: 12px;
+  color: var(--color-ink);
+}
+@container iii-cloud-mng (max-width: 639px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-watch-groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The rollback dialog: 640 wide, in bands (head, the well with the two cards and the bars, the lists, the warning, the foot). */
+[data-iii-ui='iii-cloud'] .iii-cloud-rb {
+  width: min(640px, calc(100vw - 32px));
+  max-width: none;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 22px 24px 18px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-well {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin: 0 24px;
+  padding: 18px;
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 32px minmax(0, 1fr);
+  align-items: stretch;
+  gap: 10px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-id {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-num {
+  font-size: 13px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-sha {
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-msg {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-bars {
+  display: grid;
+  grid-template-columns: 118px minmax(0, 1fr) 88px;
+  column-gap: 12px;
+  row-gap: 10px;
+  align-items: center;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-time {
+  font-size: 12px;
+  text-align: right;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-this {
+  font-size: 12px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-lists {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 24px;
+  padding: 20px 24px 4px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-col ul {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-item[data-kind='stay'] svg {
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-pad {
+  margin: 18px 24px 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 24px 22px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-rb-only {
+  flex: 1;
+}

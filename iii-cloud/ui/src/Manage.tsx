@@ -1,15 +1,28 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, EmptyState, PageMain, Skeleton } from '@iii-dev/console-ui'
+import { useState } from 'react'
 import { useCloud } from './api'
 import { DeploymentRecord, Deployments, useMembers } from './EnvDeploys'
-import { LiveNow, liveOf, NextCard, nextAction, StateChip, servingOf, useDeployments } from './EnvOverview'
+import {
+  LiveNow,
+  liveOf,
+  NextCard,
+  nextAction,
+  StateChip,
+  servingOf,
+  useDeployments,
+  useWatch,
+  WatchPanel,
+  WatchWarn,
+} from './EnvOverview'
 import { EnvSettings } from './EnvSettings'
 import { useActions, useLocked, useStale } from './hub'
-import { deletionsUrl, deployState, envPageUrl, servingId, shortDate, signInRequired } from './model'
+import { deletionsUrl, deployState, envPageUrl, rollbackTarget, servingId, shortDate, signInRequired } from './model'
 import { ErrorPanel, Fresh, Notice, PathBar, StaleNotice, useSwitch } from './parts'
+import { RollbackDialog } from './RollbackDialog'
 import { type AreaProps, envState, pathOf, type Route, type RouteAt } from './route'
 import { useEnvTabs } from './Sidebar'
-import type { Status, WorkerError } from './types'
+import type { CloudDeployment, Status, WorkerError } from './types'
 import { useValues } from './ValuesEditor'
 
 type ManageProps = AreaProps<RouteAt<'env' | 'secrets'>>
@@ -193,11 +206,48 @@ function EnvHome({
     valuesPending: first && !!c && !values.data,
   })
   const url = envPageUrl(status, '', status.project?.environments.find((e) => e.id === envId)?.name)
+  // The first 10 minutes of what went live are watched: the panel stands in for Live now, and a worker that keeps
+  // restarting takes the Next card's place with the two ways out.
+  const watch = useWatch(host, status, envId, live)
+  const [rollingBack, setRollingBack] = useState<CloudDeployment | null>(null)
+  const target = rollbackTarget(cloud?.deployments)
+  const restarting = !!watch.open && !!watch.seen?.names.length
   return (
     <>
-      <NextCard host={host} status={status} envId={envId} next={next} go={go} />
-      <LiveNow host={host} status={status} envId={envId} feed={feed} narrow={narrow} />
-      <Deployments host={host} status={status} envId={envId} cloud={cloud} go={go} />
+      {restarting ? (
+        <WatchWarn
+          host={host}
+          status={status}
+          envId={envId}
+          watch={watch}
+          target={target}
+          onRollback={setRollingBack}
+          go={go}
+        />
+      ) : (
+        <NextCard host={host} status={status} envId={envId} next={next} go={go} />
+      )}
+      {watch.open && !narrow ? (
+        <WatchPanel watch={watch} />
+      ) : (
+        <LiveNow host={host} status={status} envId={envId} feed={feed} narrow={narrow} />
+      )}
+      <Deployments host={host} status={status} envId={envId} cloud={cloud} go={go} onRollback={setRollingBack} />
+      {rollingBack ? (
+        <RollbackDialog
+          host={host}
+          status={status}
+          envId={envId}
+          target={rollingBack}
+          cloud={cloud}
+          restarting={watch.seen?.names ?? []}
+          onClose={() => setRollingBack(null)}
+          onDone={() => {
+            setRollingBack(null)
+            feed.refetch()
+          }}
+        />
+      ) : null}
       <p className="iii-cloud-desc iii-cloud-envfoot">
         <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'secrets', env: envId })}>
           Secrets and variables
@@ -209,7 +259,7 @@ function EnvHome({
             </a>
           ) : (
             <span>
-              Machines, domains, rollback and a new environment are in{' '}
+              Machines, domains and a new environment are in{' '}
               <a className="iii-cloud-link" href={url} target="_blank" rel="noreferrer">
                 iii cloud's console
               </a>

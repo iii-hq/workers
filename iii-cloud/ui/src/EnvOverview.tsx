@@ -1,27 +1,40 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Panel, Skeleton } from '@iii-dev/console-ui'
+import { RotateCcw, TriangleAlert } from 'lucide-react'
 import { useCloud } from './api'
 import { clock } from './asked'
+import { useMembers } from './EnvDeploys'
 import { failedLine } from './FailureCard'
 import { needsYou } from './findings'
+import { handOff } from './handoff'
 import { useActions, useLocked } from './hub'
 import {
   agentAsks,
   agentWorking,
+  barLeft,
+  barParts,
+  barTotal,
   deployOrigin,
   deployRows,
   fixBranch,
   isFailedDeploy,
+  LIST_SHOWN,
   liveOf,
   minutesLabel,
   needsAction,
   plural,
   roleOf,
+  SIZE_MEMORY,
+  sendLabel,
   servingDeploy,
   sha7,
   sourceLabel,
   type Tone,
+  took,
+  usualOf,
+  WATCH_MS,
   waitsFor,
+  watchOf,
   wayOf,
   when,
   withAppFile,
@@ -36,9 +49,21 @@ import {
   StatePill,
   secretsNote,
   uncommittedCount,
+  useNow,
 } from './parts'
 import type { EnvTabProps, Route } from './route'
-import type { CloudDeployment, DeploymentList, Members, Status, Values, WorkerError } from './types'
+import { barScale, StageBar } from './StageBar'
+import type {
+  CloudDeployment,
+  Deploy,
+  DeploymentList,
+  Health,
+  Machines,
+  Members,
+  Status,
+  Values,
+  WorkerError,
+} from './types'
 
 // The deployment types, the one-source functions and the Feeds context live in the foundation; re-exported
 // so the pages keep importing them from here.
@@ -48,13 +73,9 @@ export type { CloudDeployment, DeploymentList, Members } from './types'
 
 /** The shared pieces (parts.tsx) under the names the pages already use. */
 export const StateChip = ({ live }: { live: { label: string; tone: Tone } }) => <StatePill state={live} />
-export { Section }
 
-export type Health = {
-  status: 'healthy' | 'degraded' | 'down' | 'stopped'
-  checked_at: string
-  workers: { worker: string; ready: boolean }[]
-}
+export type { Health }
+export { Section }
 
 /** "11 of 11 workers up", or that it is stopped, with the dot it gets. */
 export function healthOf(h: Health, envName: string): { text: string; tone: Tone } {
@@ -78,6 +99,7 @@ export type NextState =
   | 'failed'
   | 'pull-request'
   | 'deploy'
+  | 'elsewhere'
   | 'empty'
   | 'current'
 
@@ -96,6 +118,8 @@ export type Next = {
   title: string
   detail: string
   action?: NextButton
+  /** `elsewhere`: the one who pushed (their initial leads the card) and the deployment whose stages it draws. */
+  elsewhere?: { initial: string | null; deployId: string }
 }
 
 const sameCommit = (a: string, b: string) => !!a && !!b && (a.startsWith(b) || b.startsWith(a))
@@ -106,7 +130,7 @@ const stays = (n: number) => `${plural(n, 'uncommitted change')} ${n === 1 ? 'st
 /**
  * The one thing to do next in the selected environment `envId`, the first that holds, in this order:
  *  1. held: a deployment iii cloud holds for the person's approval
- *  2. running: a deployment is going
+ *  2. running: a deployment is going (`elsewhere` when a push from another machine started it)
  *  3. you: the latest check has problems only the person can solve
  *  4. agent: the agent is working, or the check is running, and nothing needs the person
  *  5. passed: a check passed on a commit the environment does not serve (not one whose deployment just failed)
@@ -154,6 +178,24 @@ export function nextAction(
   }
   const running = mine.find((d) => d.outcome === 'running')
   if (running) {
+    const o = deployOrigin(
+      s,
+      running,
+      opts.cloud?.find((d) => d.id === running.id),
+      opts.members,
+    )
+    if (o.from === 'push') {
+      const said = running.commit.message?.split('\n')[0]
+      return {
+        state: 'elsewhere',
+        wait: true,
+        primary: true,
+        title: `${o.by ?? 'Someone'} pushed to ${name}'s branch, and it's deploying without a check`,
+        detail: `${sha7(running.commit.sha)}${said ? ` ${said}` : ''}, as deployment #${running.number}.${serves ? ` ${name} serves #${liveNumber} until it's live.` : ''}`,
+        action: { label: `Watch #${running.number}`, kind: 'go', to: { at: 'deploy', env: envId, deploy: running.id } },
+        elsewhere: { initial: o.by ? o.by.charAt(0).toLowerCase() : null, deployId: running.id },
+      }
+    }
     const stage = deployRows(running).find((r) => r.tone === 'live')
     return {
       state: 'running',
@@ -322,6 +364,19 @@ export function nextAction(
   }
 }
 
+/** Every bar of the environment's list, drawn to one scale (the Next card's too): the stages, the scale, and the time now. */
+export function useBars(status: Status, envId: string) {
+  const mine = status.deploys.filter((d) => d.environment_id === envId)
+  const now = useNow(mine.some((d) => d.outcome === 'running') ? 1000 : 60_000)
+  const usual = usualOf(mine)
+  const parts = (d: Deploy) => barParts(d, usual, now)
+  return {
+    now,
+    parts,
+    scaleMs: barScale(mine.slice(0, LIST_SHOWN).map((d) => barTotal(parts(d)))),
+  }
+}
+
 /** The next-action card: the title, one sentence, and one action or none. */
 export function NextCard({
   host,
@@ -337,6 +392,10 @@ export function NextCard({
   go: (r: Route) => void
 }) {
   const { call } = useActions(host)
+  const bars = useBars(status, envId)
+  const going = next.elsewhere ? status.deploys.find((d) => d.id === next.elsewhere?.deployId) : undefined
+  const parts = going ? bars.parts(going) : []
+  const left = barLeft(parts)
   const locked = useLocked(host, status)
   const act = next.action
   const press = () => {
@@ -351,6 +410,7 @@ export function NextCard({
     go({ at: 'deploy', env: envId })
   }
   const variant = next.primary ? 'primary' : 'secondary'
+  const stage = going ? deployRows(going).find((r) => r.tone === 'live') : undefined
   return (
     <section
       className="iii-cloud-next"
@@ -359,6 +419,11 @@ export function NextCard({
       data-wait={next.wait ? '' : undefined}
       data-failed={next.state === 'failed' ? '' : undefined}
     >
+      {next.elsewhere?.initial ? (
+        <span className="iii-cloud-avatar" aria-hidden>
+          {next.elsewhere.initial}
+        </span>
+      ) : null}
       <div className="iii-cloud-next-text">
         <span className="iii-cloud-next-label">Next</span>
         <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
@@ -379,6 +444,22 @@ export function NextCard({
           {act.label}
         </Button>
       ) : null}
+      {going ? (
+        <div className="iii-cloud-next-bar" data-indent={next.elsewhere?.initial ? '' : undefined}>
+          <StageBar parts={parts} scaleMs={bars.scaleMs} size="card" label={`Stages of deployment #${going.number}`} />
+          <span className="iii-cloud-mono iii-cloud-next-so">
+            {took(bars.now - Date.parse(going.created_at))} so far
+          </span>
+          <span className="iii-cloud-desc">
+            {stage ? `${stage.label}${stage.detail ? `, ${stage.detail}` : ''}` : ''}
+          </span>
+          <span className="iii-cloud-desc iii-cloud-next-left">
+            {left > 0 && parts.some((p) => p.state !== 'done')
+              ? `about ${took(Math.max(10_000, Math.round(left / 10_000) * 10_000))} left`
+              : ''}
+          </span>
+        </div>
+      ) : null}
     </section>
   )
 }
@@ -395,11 +476,41 @@ export function servingOf(s: Status, envId: string, cloud: CloudDeployment[] | n
       sha: c.commit.sha,
       message: c.commit.message ?? null,
       since: c.finished_at ?? c.created_at,
+      rollbackOf: c.type === 'rollback' ? (c.rollback_of ?? null) : null,
     }
   const l = servingDeploy(s, envId)
   return l
-    ? { id: l.id, number: l.number, sha: l.commit.sha, message: l.commit.message, since: l.finished_at ?? l.created_at }
+    ? {
+        id: l.id,
+        number: l.number,
+        sha: l.commit.sha,
+        message: l.commit.message,
+        since: l.finished_at ?? l.created_at,
+        rollbackOf: null as string | null,
+      }
     : null
+}
+
+/** "deployment #6, since 14:34", and for a rollback "#7, your rollback to #5, since 14:41". */
+function servingLine(
+  s: Status,
+  serving: NonNullable<ReturnType<typeof servingOf>>,
+  feed: DeploymentList | null,
+  members: Members | null,
+): string {
+  const since = `since ${when(serving.since)}`
+  if (!serving.rollbackOf) return `deployment #${serving.number}, ${since}`
+  const back =
+    s.deploys.find((d) => d.id === serving.rollbackOf)?.number ??
+    feed?.deployments.find((d) => d.id === serving.rollbackOf)?.number
+  const by = deployOrigin(
+    s,
+    { id: serving.id, type: 'rollback' },
+    feed?.deployments.find((d) => d.id === serving.id),
+    members,
+  ).by
+  const whose = by === 'you' ? 'your' : by ? `${by}'s` : 'a'
+  return `#${serving.number}, ${whose} rollback${back ? ` to #${back}` : ''}, ${since}`
 }
 
 /** Live now: one card of three cells: what serves, its health, and how a deployment starts. */
@@ -418,6 +529,7 @@ export function LiveNow({
   const env = p?.environments.find((e) => e.id === envId)
   const serving = servingOf(status, envId, feed.data?.deployments)
   const health = useCloud<Health>(host, status, envId, serving ? '/health' : null)
+  const members = useMembers(host, status, feed.data)
   if (!env) return null
   const h = health.data ? healthOf(health.data, env.name) : null
   const way = wayOf(status, env)
@@ -478,9 +590,7 @@ export function LiveNow({
             <span className="iii-cloud-cell-value">
               <Mono>{sha7(serving.sha)}</Mono> {serving.message?.split('\n')[0] ?? ''}
             </span>
-            <span className="iii-cloud-desc">
-              deployment #{serving.number}, since {when(serving.since)}
-            </span>
+            <span className="iii-cloud-desc">{servingLine(status, serving, feed.data, members)}</span>
           </>
         ) : (
           <span className="iii-cloud-cell-value">Nothing is live yet</span>
@@ -497,7 +607,14 @@ export function LiveNow({
             <span className="iii-cloud-cell-value">
               {h.tone === 'ok' ? null : <Dot tone={h.tone} />} {h.text}
             </span>
-            <span className="iii-cloud-desc">checked {clock(health.data.checked_at)}</span>
+            <span className="iii-cloud-desc">
+              {serving && health.data.events
+                ? (() => {
+                    const last = watchOf(health.data, serving.since).last
+                    return last ? `last restart ${clock(last)}` : `no restart since ${clock(serving.since)}`
+                  })()
+                : `checked ${clock(health.data.checked_at)}`}
+            </span>
           </>
         ) : (
           <Skeleton className="iii-cloud-skeleton-row" />
@@ -509,5 +626,178 @@ export function LiveNow({
         <span className="iii-cloud-desc">{words.detail}</span>
       </div>
     </Panel>
+  )
+}
+
+// ---- the watch: the first 10 minutes of what went live ----
+
+type Serving = NonNullable<ReturnType<typeof servingOf>>
+
+/**
+ * What iii cloud says about the serving deployment's workers for `WATCH_MS` after it went live. The worker reaches
+ * iii cloud with request and answer only (no stream), so the health (restarts, crash loop) and the machines are
+ * read again every 15 s while the window is open, and not at all after it.
+ */
+export function useWatch(host: Host, status: Status, envId: string, serving: Serving | null) {
+  const now = useNow(5000)
+  const until = serving ? Date.parse(serving.since) + WATCH_MS : 0
+  const open = !!serving && now < until
+  const poll = { pollMs: 15_000 }
+  const health = useCloud<Health>(host, status, envId, open ? '/health' : null, poll)
+  const machines = useCloud<Machines>(host, status, envId, open ? '/machines' : null, poll)
+  const seen = serving ? watchOf(health.data, serving.since) : null
+  return { open, now, until, serving, health: health.data, machines: machines.data, seen }
+}
+export type Watch = ReturnType<typeof useWatch>
+
+const listOf = (names: string[]) => (names.length > 2 ? `${names.length} workers` : names.join(' and '))
+
+/** The card at the top while a worker keeps restarting: what it is, and the two ways out. */
+export function WatchWarn({
+  host,
+  status,
+  envId,
+  watch,
+  target,
+  onRollback,
+  go,
+}: {
+  host: Host
+  status: Status
+  envId: string
+  watch: Watch
+  target: CloudDeployment | null
+  onRollback: (to: CloudDeployment) => void
+  go: (r: Route) => void
+}) {
+  const locked = useLocked(host, status)
+  const { seen, serving, health } = watch
+  if (!seen || !serving || !seen.names.length) return null
+  const names = seen.names
+  const one = names.length === 1
+  const others = (health?.workers ?? []).filter((w) => !names.includes(w.worker) && w.ready).length
+  const first = names[0]
+  const why = seen.why(first) ?? `${plural(seen.count(first), 'restart')} since #${serving.number} went live.`
+  const title = `${listOf(names)} ${one ? 'keeps' : 'keep'} restarting since #${serving.number} went live`
+  const detail = `${why} Calls to ${listOf(names)} fail while ${one ? 'it restarts' : 'they restart'}${others ? `; the other ${plural(others, 'worker')} ${others === 1 ? 'is' : 'are'} fine` : ''}.`
+  const fix = () => {
+    const sentence = `${title} on ${status.project?.environments.find((e) => e.id === envId)?.name ?? 'the environment'}. ${why} Find the cause and fix it.`
+    void handOff(host, status, 'deploy_fix', servingDeploy(status, envId) ?? undefined, undefined, sentence).then(
+      (ok) => ok && go({ at: 'deploy', env: envId }),
+    )
+  }
+  return (
+    <section className="iii-cloud-warncard" aria-label="Next">
+      <span className="iii-cloud-warncard-icon" aria-hidden>
+        <TriangleAlert size={18} />
+      </span>
+      <div className="iii-cloud-next-text">
+        <h3 className="iii-cloud-warncard-title">{title}</h3>
+        <p className="iii-cloud-desc iii-cloud-warncard-detail">{detail}</p>
+      </div>
+      <Button variant="secondary" disabled={locked || !host.chat?.compose} onClick={fix}>
+        {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
+      </Button>
+      {target ? (
+        <Button variant="primary" disabled={locked} onClick={() => onRollback(target)}>
+          <RotateCcw size={16} aria-hidden />
+          {`Roll back to #${target.number}`}
+        </Button>
+      ) : null}
+    </section>
+  )
+}
+
+/** "Watching #6 for its first 10 minutes": the timeline with a mark at each restart, and the workers by group. */
+export function WatchPanel({ watch }: { watch: Watch }) {
+  const { serving, seen, now, until, machines, health } = watch
+  if (!serving || !seen) return null
+  const since = Date.parse(serving.since)
+  const at = (t: number) => `${Math.max(0, Math.min(100, ((t - since) / WATCH_MS) * 100)).toFixed(1)}%`
+  const marks = seen.marks.map((m) => ({ ...m, left: at(Date.parse(m.at)) }))
+  const nowAt = at(now)
+  const left = Math.max(1, Math.ceil((until - now) / 60_000))
+  const tile = (w: string) => {
+    const state = health?.workers.find((x) => x.worker === w)
+    const n = seen.count(w)
+    return { name: w, restarts: n, bad: seen.names.includes(w) || state?.ready === false }
+  }
+  // The machines say what runs where; before they answer, the health's own groups stand in.
+  const groups = machines
+    ? machines.groups
+        .filter((g) => g.current_workers?.length)
+        .map((g) => ({
+          name: g.name,
+          machines: g.replicas.current,
+          size: g.effective_size ?? g.size,
+          workers: g.current_workers ?? [],
+        }))
+    : [...new Set((health?.workers ?? []).map((w) => w.group ?? ''))].map((g) => ({
+        name: g,
+        machines: null as number | null,
+        size: null as string | null,
+        workers: (health?.workers ?? []).filter((w) => (w.group ?? '') === g).map((w) => w.worker),
+      }))
+  return (
+    <Section
+      title={`Watching #${serving.number} for its first 10 minutes`}
+      flush
+      note={`${seen.marks.length ? plural(seen.marks.length, 'restart') : 'No restarts'} so far · ${left} min left`}
+    >
+      <div className="iii-cloud-watch-line">
+        <div className="iii-cloud-watch-track">
+          {marks.map((m) => (
+            <span key={m.at} className="iii-cloud-watch-time" style={{ left: m.left }}>
+              {clock(m.at)}
+            </span>
+          ))}
+          <span className="iii-cloud-watch-rail" />
+          <span className="iii-cloud-watch-done" style={{ width: nowAt }} />
+          <span className="iii-cloud-watch-live" />
+          {marks.map((m) => (
+            <span
+              key={m.at}
+              className="iii-cloud-watch-mark"
+              style={{ left: m.left }}
+              title={`${m.worker} restarted`}
+            />
+          ))}
+          <span className="iii-cloud-watch-now" style={{ left: nowAt }} />
+          <span className="iii-cloud-watch-time iii-cloud-watch-low" style={{ left: 0, transform: 'none' }}>
+            {clock(serving.since)} live
+          </span>
+          <span className="iii-cloud-watch-time iii-cloud-watch-low" data-now="" style={{ left: nowAt }}>
+            now {clock(new Date(now).toISOString())}
+          </span>
+          <span
+            className="iii-cloud-watch-time iii-cloud-watch-low"
+            style={{ right: 0, left: 'auto', transform: 'none' }}
+          >
+            {clock(new Date(until).toISOString())}
+          </span>
+        </div>
+      </div>
+      <div className="iii-cloud-watch-groups">
+        {groups.map((g) => (
+          <div key={g.name} className="iii-cloud-watch-group">
+            <span className="iii-cloud-desc">
+              <span className="iii-cloud-watch-gname">{g.name}</span>
+              {g.machines != null
+                ? ` · ${plural(g.machines, 'machine')}${g.size && g.workers.some((w) => seen.names.includes(w)) ? `, ${SIZE_MEMORY[g.size] ?? g.size}` : ''}`
+                : ''}
+            </span>
+            <div className="iii-cloud-watch-tiles">
+              {g.workers.map(tile).map((t) => (
+                <span key={t.name} className="iii-cloud-watch-tile" data-bad={t.bad || undefined}>
+                  <Dot tone={t.bad ? 'warn' : 'ok'} />
+                  <span className="iii-cloud-mono">{t.name}</span>
+                  {t.restarts ? <span className="iii-cloud-watch-n">{plural(t.restarts, 'restart')}</span> : null}
+                </span>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </Section>
   )
 }

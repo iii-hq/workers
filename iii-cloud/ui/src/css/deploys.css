@@ -10,10 +10,40 @@
 /* "#6", its word, then the title and its line; Open at the end of a failed one. */
 [data-iii-ui='iii-cloud'] .iii-cloud-dep {
   display: grid;
-  grid-template-columns: 28px 96px minmax(0, 1fr) auto;
+  grid-template-columns: 28px 104px minmax(0, 1fr) 190px 96px 56px;
   align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
+  column-gap: 12px;
+  padding: 11px 16px;
+}
+/* The deployment going: a surface under its row. */
+[data-iii-ui='iii-cloud'] .iii-cloud-dep[data-going] {
+  background: var(--color-surface);
+}
+/* Its stages to one scale, how long it took (so far, for one going), and its action at the end. */
+[data-iii-ui='iii-cloud'] .iii-cloud-dep-bar {
+  display: flex;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dep-time {
+  font-size: 12px;
+  text-align: right;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dep[data-going] .iii-cloud-dep-time,
+[data-iii-ui='iii-cloud'] .iii-cloud-dep:not([data-past]) .iii-cloud-dnum {
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dep[data-past] .iii-cloud-dep-time,
+[data-iii-ui='iii-cloud'] .iii-cloud-dep[data-past] .iii-cloud-dnum {
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dep > .iii-cloud-linkbtn {
+  justify-self: end;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dep > .iii-cloud-linkbtn:disabled {
+  color: var(--color-ink-faint);
+  cursor: default;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dep + .iii-cloud-dep {
   border-top: 1px solid var(--color-edge);
@@ -51,6 +81,10 @@
     grid-template-areas:
       'text pill'
       'text open';
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-dep-bar,
+  [data-iii-ui='iii-cloud'] .iii-cloud-dep-time {
+    display: none;
   }
   [data-iii-ui='iii-cloud'] .iii-cloud-dep {
     min-height: 64px;

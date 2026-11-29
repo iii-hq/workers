@@ -101,7 +101,10 @@ export type CloudDeployment = {
   current: boolean
   commit: { sha: string; branch?: string; message?: string }
   triggered_by: { user_id: string | null; api_key_id: string | null }
+  /** The deployment a rollback brings back (`type: 'rollback'`); null for any other. */
+  rollback_of?: string | null
   created_at: string
+  started_at?: string | null
   finished_at: string | null
 }
 export type DeploymentList = { deployments: CloudDeployment[]; next_cursor?: string | null }
@@ -591,3 +594,37 @@ export type ConfigImportWorker = {
 /** `not_a_worker`: no container iii cloud runs has that config entry; `not_a_plain_file`: a link or outside the
     repository; `too_large`: over 1 MiB; `unreadable`: not a configuration entry (`id`, `name`, `description`, `value`). */
 export type ConfigSkipReason = 'not_a_worker' | 'not_a_plain_file' | 'too_large' | 'unreadable'
+
+/** `GET /health`: each worker's readiness and restarts, and the restart, crashloop, scale and engine events. */
+export type Health = {
+  status: 'healthy' | 'degraded' | 'down' | 'stopped'
+  checked_at: string
+  workers: { worker: string; ready: boolean; group?: string; restarts?: number; crashloop?: boolean }[]
+  events?: {
+    at: string
+    type: 'restart' | 'crashloop' | 'scale' | 'engine_restart'
+    group?: string
+    worker?: string
+    detail: string
+  }[]
+}
+
+/** `GET /machines`, the groups only: what runs where, and at what size. */
+export type Machines = {
+  groups: {
+    name: string
+    current_workers: string[] | null
+    effective_size: string | null
+    size: string
+    replicas: { current: number }
+  }[]
+}
+
+/** `GET /deployments/{id}/rollback`: what a rollback to that deployment brings back, and what it doesn't. */
+export type RollbackPreview = {
+  target: { id: string; number: number; commit: string }
+  returns: string[]
+  stays: string[]
+  side_effects: string[]
+  queue: string | null
+}
