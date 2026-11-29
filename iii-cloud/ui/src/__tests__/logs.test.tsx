@@ -75,6 +75,9 @@ describe('the filter, as iii cloud is asked', () => {
     expect(plain('2026-11-27T10:56:51.643576Z ERROR iii_helpers::observability: engine WebSocket connect failed')).toBe(
       'engine WebSocket connect failed',
     )
+    expect(plain('[07:56:43.513 PM] [INFO] iii_http::handler [CALLED] Endpoint GET /health 200 (2ms)')).toBe(
+      '[CALLED] Endpoint GET /health 200 (2ms)',
+    )
     expect(plain('GET /v1 took 2 s')).toBe('GET /v1 took 2 s')
     expect(plain('{"timestamp":"2026-11-27T10:59:30.5Z","level":"WARN","fields":{"message":"Worker WebSocket read failed","peer":"10.0.0.1"},"target":"iii::engine"}')).toBe('Worker WebSocket read failed')
     expect(plain('{not json')).toBe('{not json')

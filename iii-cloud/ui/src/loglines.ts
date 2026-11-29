@@ -63,7 +63,7 @@ export const lineKey = (l: LogLine) =>
 
 /**
  * What a row says of a line: the text of a JSON log line (`{"fields":{"message":…}}`, the engine's), or a tracing
- * logger's line without its `<timestamp> LEVEL target: `. The opened line says all of it.
+ * logger's line without its `<timestamp> LEVEL target: ` (or the http worker's `[time] [LEVEL] target `). The opened line says all of it.
  */
 export function plain(message: string): string {
   if (message.startsWith('{')) {
@@ -75,7 +75,9 @@ export function plain(message: string): string {
       // not JSON after all: the line as it is
     }
   }
-  return message.replace(/^\S+Z\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+[\w:]+:\s+/, '')
+  return message
+    .replace(/^\S+Z\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+[\w:]+:\s+/, '')
+    .replace(/^\[[^\]]+\]\s+\[(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR)\]\s+[\w:]+\s+/, '')
 }
 
 // ---- time, in the person's own ----
