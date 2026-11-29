@@ -790,9 +790,16 @@
   padding: 0;
   list-style: none;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-addr {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+/* The name keeps its line; what is said about it fills the rest, to the right. */
 [data-iii-ui='iii-cloud'] .iii-cloud-siderow {
   display: grid;
-  grid-template-columns: 10px minmax(0, 1fr) auto;
+  grid-template-columns: 10px auto minmax(0, 1fr);
   align-items: baseline;
   gap: 8px;
   padding: 9px 16px;

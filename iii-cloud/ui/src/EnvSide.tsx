@@ -224,7 +224,7 @@ export function AddressPanel({
   const console = envPageUrl(status, '', envName)
   return (
     <SectionCard title="Address">
-      <div className="iii-cloud-stack">
+      <div className="iii-cloud-addr">
         {url ? (
           <a className="iii-cloud-mono iii-cloud-url iii-cloud-link" href={url} target="_blank" rel="noreferrer">
             {url.replace(/^https?:\/\//, '')}
