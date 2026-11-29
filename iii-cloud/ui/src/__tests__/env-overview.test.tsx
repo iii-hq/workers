@@ -1,6 +1,6 @@
 // An environment's page (Env1, Env2): the next-action card, one state at a time and in a fixed order; Live now;
 // and what is no longer on this page (machines, domains, restart, stop).
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { clock } from '../asked'
 import { type Next, nextAction } from '../EnvOverview'
 import { valueName, needsYou as youOf } from '../findings'
@@ -23,6 +23,12 @@ const settle = async () => {
 }
 const path = () => el.querySelector('[role=toolbar] nav')?.textContent
 const card = () => el.querySelector('section[aria-label=Next]')
+/** The clock 30 min on: what went live in the fixtures is past its first 10 minutes, so Live now is the strip again. */
+const later = () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(Date.now() + 30 * 60_000)
+}
+afterEach(() => vi.useRealTimers())
 
 // ---- the pure function ----
 
@@ -64,7 +70,9 @@ const failed7 = deploy(7, {
     log_tail: [],
   },
 })
+// Started from this page (a check of its own): a push from another machine reads differently.
 const running7 = deploy(7, {
+  check_id: 'chk-7',
   stages: [{ name: 'workers', status: 'in_progress', detail: '2 of 3 ready', started_at: T(1), finished_at: null }],
 })
 const held7 = deploy(7, { status: 'needs_action' })
@@ -374,12 +382,13 @@ describe('the next-action card: when two states apply, the first of the order wi
 
 describe('the environment page', () => {
   it('the card, Live now and the footer: Env1', async () => {
+    later()
     await board('env-page')
     await settle()
     expect(card()?.textContent).toContain("1 commit on feat/search-rank isn't on dev")
     const liveNow = el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
     expect(liveNow).toContain('Serving9c04e7f Search: rank by starsdeployment #6, since')
-    expect(liveNow).toContain('Health 11 of 11 workers upchecked')
+    expect(liveNow).toContain('Health 11 of 11 workers upno restart since')
     // A healthy environment says it with no dot; the commit in the card is mono; "Next" is the label, not a note.
     expect(el.querySelector('section[aria-label="Live now"] [data-dot]')).toBeNull()
     expect(card()?.querySelector('.iii-cloud-mono')?.textContent).toBe('2be71d0')
@@ -388,7 +397,7 @@ describe('the environment page', () => {
       'Deploys froman assisted deployto dev; a push to it from anywhere else deploys without the check',
     )
     expect(text()).toContain('Secrets and variables')
-    expect(text()).toContain("Machines, domains, rollback and a new environment are in iii cloud's console.")
+    expect(text()).toContain("Machines, domains and a new environment are in iii cloud's console.")
     expect(byText('a', "iii cloud's console")?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev')
     // Every link to the console is a page it has: never `/<team>/<project>` and never `/variables`.
     const hrefs = [...el.querySelectorAll('a')]
@@ -485,14 +494,17 @@ describe('the environment page', () => {
     expect(card()?.hasAttribute('data-failed')).toBe(true)
   })
 
-  it('no machines, domains, restart, stop or rollback here, and none is read from iii cloud', async () => {
+  it('no machines, domains, restart or stop here, and none is read from iii cloud once the first 10 minutes are over', async () => {
+    later()
     const h = await board('env-page')
     await settle()
-    for (const gone of ['Restart a group', 'Add a domain', 'Stop dev', 'Roll back', 'Your domains', 'Change…']) {
+    for (const gone of ['Restart a group', 'Add a domain', 'Stop dev', 'Your domains', 'Change…']) {
       expect(text()).not.toContain(gone)
     }
     const reads = h.calls.filter((c) => c.id === 'iii-cloud::api').map((c) => String(c.payload?.path))
     expect(reads.filter((p) => /machines|domains|rollback|logs/.test(p))).toEqual([])
+    // Rolling back is on this page now, as the person's action: its way is in the list, not in the console's words.
+    expect(btn('Roll back to #5')).toBeTruthy()
     expect(h.calls.filter((c) => c.id === 'iii-cloud::api::write')).toEqual([])
   })
 })

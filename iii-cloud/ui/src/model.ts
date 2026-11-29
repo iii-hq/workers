@@ -10,6 +10,7 @@ import type {
   DiagnosisEvidence,
   DiagnosisView,
   HandoffKind,
+  Health,
   Members,
   Problem,
   Run,
@@ -475,8 +476,10 @@ export function deployOrigin(
   const pr = local?.pr ?? null
   // `check_id` is set only by the worker's own deploy; an approval it made, or a record it created, say the same.
   const machine = !!local && (!!local.check_id || local.approved_by_worker || local.from_console === false)
-  const from: Origin['from'] = pr != null ? 'merge' : machine ? 'machine' : type === 'push' ? 'push' : 'console'
   const named = whoStarted(cloud, s, members)
+  // A rollback is the person's action on this page (nowhere else offers it): theirs reads "from this page".
+  const mine = type === 'rollback' && named === 'you'
+  const from: Origin['from'] = pr != null ? 'merge' : machine || mine ? 'machine' : type === 'push' ? 'push' : 'console'
   // The worker deployed it with the person's credentials: an API key or no name from iii cloud is still "you".
   const by =
     from === 'machine' || (from === 'merge' && local?.approved_by_worker)
@@ -729,7 +732,7 @@ export function deployRows(d: Deploy): DeployRow[] {
 }
 
 /** The canvas's five stages: the cloud's seven steps (config, secrets and the release command share one). */
-const STAGE_GROUPS: [key: string, short: string, names: string[]][] = [
+export const STAGE_GROUPS: [key: string, short: string, names: string[]][] = [
   ['plan', 'Plan', ['validation']],
   ['build', 'Build', ['build']],
   ['data', 'Database and secrets', ['resources', 'config_secrets', 'release']],
@@ -1265,3 +1268,118 @@ export function missingVariable(d: Diagnosed, names: string[]): string | null {
     named(d.cause).find((n) => !names.includes(n) && logs.some((l) => NOT_SET.test(l) && named(l).includes(n))) ?? null
   )
 }
+
+// ---- stage bars, the rollback and the watch (canvas "Next") ----
+
+/** 3 min 14 s, 58 s. */
+export function took(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000))
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`
+}
+
+/** How long each canvas stage (`STAGE_GROUPS` key) usually takes. */
+export type Usual = Record<string, number>
+
+const groupSteps = (d: Deploy, names: string[]) => d.stages.filter((x) => names.includes(x.name))
+const groupMs = (d: Deploy, names: string[]) =>
+  groupSteps(d, names).reduce(
+    (sum, x) => sum + (x.started_at && x.finished_at ? Date.parse(x.finished_at) - Date.parse(x.started_at) : 0),
+    names.includes('release') ? (d.release_row?.duration_ms ?? 0) : 0,
+  )
+
+/** The mean of each stage over the last five deployments that built and went ready (newest first). */
+export function usualOfDeploys(deploys: Deploy[]): Usual {
+  const done = deploys.filter((d) => d.outcome === 'ready' && d.type !== 'rollback').slice(0, 5)
+  const out: Usual = {}
+  for (const [key, , names] of STAGE_GROUPS) {
+    const ms = done.map((d) => groupMs(d, names)).filter((m) => m > 0)
+    if (ms.length) out[key] = ms.reduce((a, b) => a + b, 0) / ms.length
+  }
+  return out
+}
+
+/**
+ * A deployment's stages as the bar draws them: what each took; the one going, to what it usually takes (or what
+ * it already took, if more) with the share spent; those still to come, to what they usually take. A stage that
+ * never ran (a rollback builds nothing, a failure stops the rest) is not drawn.
+ */
+export function barParts(d: Deploy, usual: Usual = {}, now = Date.now()): BarPart[] {
+  const running = d.outcome === 'running'
+  const parts: BarPart[] = []
+  for (const r of stageRows(d)) {
+    const names = STAGE_GROUPS.find(([k]) => k === r.key)?.[2] ?? [r.key]
+    const steps = groupSteps(d, names)
+    if (steps.length && steps.every((x) => x.status === 'skipped')) continue
+    const state = r.tone === 'ok' ? 'done' : r.tone === 'live' ? 'run' : r.tone === 'alert' ? 'failed' : 'next'
+    if (state === 'next' && !running) continue
+    if (state === 'done' || state === 'failed') {
+      parts.push({ key: r.key, ms: groupMs(d, names), state })
+    } else if (state === 'run') {
+      const started = steps.map((x) => x.started_at).filter((t): t is string => !!t)
+      const spent = started.length ? Math.max(0, now - Math.min(...started.map((t) => Date.parse(t)))) : 0
+      const ms = Math.max(usual[r.key] ?? 10_000, spent)
+      parts.push({ key: r.key, ms, state, fill: spent / ms })
+    } else {
+      parts.push({ key: r.key, ms: usual[r.key] ?? 10_000, state })
+    }
+  }
+  return parts
+}
+
+export const barTotal = (parts: BarPart[]) => parts.reduce((sum, p) => sum + p.ms, 0)
+
+/** What is left of a bar's usual times: the going stage's unspent share and the stages to come. */
+export const barLeft = (parts: BarPart[]) =>
+  parts.reduce((sum, p) => sum + (p.state === 'run' ? p.ms * (1 - (p.fill ?? 0)) : p.state === 'next' ? p.ms : 0), 0)
+
+/** The time a row of the list shows: so far for one going, else what its stages took (the bar's own total); '' when unknown. */
+export function dealtIn(d: Deploy, now = Date.now()): string {
+  if (d.outcome === 'running') return took(now - Date.parse(d.created_at))
+  const stages = STAGE_GROUPS.reduce((sum, [, , names]) => sum + groupMs(d, names), 0)
+  if (stages > 0) return took(stages)
+  return d.finished_at ? took(Date.parse(d.finished_at) - Date.parse(d.created_at)) : ''
+}
+
+/** How long a deployment is watched after it goes live. */
+export const WATCH_MS = 600_000
+
+/** Restarts of the workers since `since`, from iii cloud's health: the marks on the timeline, and how many per worker. */
+export function watchOf(h: Health | null | undefined, since: string) {
+  const at = Date.parse(since)
+  const events = (h?.events ?? []).filter((e) => e.worker && Date.parse(e.at) >= at)
+  const marks = events
+    .filter((e) => e.type === 'restart')
+    .map((e) => ({ at: e.at, worker: e.worker as string }))
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+  const count = (w: string) => marks.filter((m) => m.worker === w).length
+  const looping = (h?.workers ?? []).filter((w) => w.crashloop).map((w) => w.worker)
+  // Restarting: twice in the window, or iii cloud says it loops. Most restarts first.
+  const names = [...new Set([...marks.map((m) => m.worker), ...looping])]
+    .filter((w) => count(w) >= 2 || looping.includes(w))
+    .sort((a, b) => count(b) - count(a))
+  const why = (w: string) => [...events].reverse().find((e) => e.worker === w && e.type !== 'restart')?.detail ?? null
+  return { marks, count, names, why, last: marks.at(-1)?.at ?? null }
+}
+
+/** The memory of a group size (cloud-v1.yaml, Size). */
+export const SIZE_MEMORY: Record<string, string> = {
+  '0.25x': '500 MiB',
+  '0.5x': '1 GiB',
+  '1x': '2 GiB',
+  '2x': '4 GiB',
+  '4x': '8 GiB',
+}
+
+/**
+ * The deployment a rollback from the page goes back to: the newest one that went live before the one serving.
+ * None while a deployment is going or waits (the list then has no way back drawn), or when nothing served.
+ */
+export function rollbackTarget(cloud: CloudDeployment[] | null | undefined): CloudDeployment | null {
+  const live = cloud?.find((d) => d.current)
+  if (!cloud || !live) return null
+  if (cloud.some((d) => ['queued', 'in_progress', 'needs_action'].includes(d.status))) return null
+  return cloud.find((d) => d.status === 'ready' && !d.current && d.number < live.number) ?? null
+}
+
+/** How many deployments the environment's list shows. */
+export const LIST_SHOWN = 10

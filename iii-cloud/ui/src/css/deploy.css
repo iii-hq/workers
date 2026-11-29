@@ -203,7 +203,7 @@
   height: 28px;
   padding: 0 10px;
   border: 1px solid var(--color-edge);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--color-panel);
   font: 500 12px var(--font-mono);
 }

@@ -101,7 +101,10 @@ export type CloudDeployment = {
   current: boolean
   commit: { sha: string; branch?: string; message?: string }
   triggered_by: { user_id: string | null; api_key_id: string | null }
+  /** The deployment a rollback brings back (`type: 'rollback'`); null for any other. */
+  rollback_of?: string | null
   created_at: string
+  started_at?: string | null
   finished_at: string | null
   /** The cloud's stages with their times; the list carries them. */
   stages?: {
@@ -635,3 +638,37 @@ export type DiagnosisView = {
 }
 /** `GET .../variables`: names only here, never a value. */
 export type VariableNames = { variables: { name: string }[] }
+
+/** `GET /health`: each worker's readiness and restarts, and the restart, crashloop, scale and engine events. */
+export type Health = {
+  status: 'healthy' | 'degraded' | 'down' | 'stopped'
+  checked_at: string
+  workers: { worker: string; ready: boolean; group?: string; restarts?: number; crashloop?: boolean }[]
+  events?: {
+    at: string
+    type: 'restart' | 'crashloop' | 'scale' | 'engine_restart'
+    group?: string
+    worker?: string
+    detail: string
+  }[]
+}
+
+/** `GET /machines`, the groups only: what runs where, and at what size. */
+export type Machines = {
+  groups: {
+    name: string
+    current_workers: string[] | null
+    effective_size: string | null
+    size: string
+    replicas: { current: number }
+  }[]
+}
+
+/** `GET /deployments/{id}/rollback`: what a rollback to that deployment brings back, and what it doesn't. */
+export type RollbackPreview = {
+  target: { id: string; number: number; commit: string }
+  returns: string[]
+  stays: string[]
+  side_effects: string[]
+  queue: string | null
+}
