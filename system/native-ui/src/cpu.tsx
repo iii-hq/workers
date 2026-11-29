@@ -327,6 +327,7 @@ function PressureView() {
               icon="hourglass"
               title="No pressure figures"
               text="Linux reports them (PSI) from kernel 4.20; this machine doesn't."
+              brief="Linux 4.20 and later report them."
             />
           }
         >

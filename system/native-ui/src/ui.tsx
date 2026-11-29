@@ -55,8 +55,8 @@ export function Ready(props: { tag: string; ready: boolean; error: string; child
   )
 }
 
-/** What a machine without the hardware shows (`<tag>-empty`). */
-export function Missing(props: { tag: string; icon: string; title: string; text: string }) {
+/** What a machine without the hardware shows (`<tag>-empty`); `brief` is the reason in an S cell's two lines. */
+export function Missing(props: { tag: string; icon: string; title: string; text: string; brief?: string }) {
   // Not an EmptyState: its icon tile and title alone fill an S or M cell, and the reason would not show.
   const w = useWidget()
   const small = () => w.size() === 'S'
@@ -67,7 +67,7 @@ export function Missing(props: { tag: string; icon: string; title: string; text:
         {props.title}
       </Text>
       <Text testTag={`${props.tag}-empty-text`} role="small" tone="muted" align="center" maxLines={small() ? 2 : 3}>
-        {props.text}
+        {(small() && props.brief) || props.text}
       </Text>
     </Column>
   )

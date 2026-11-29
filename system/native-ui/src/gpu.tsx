@@ -147,6 +147,7 @@ function GpuView() {
                 icon="gpu"
                 title="GPU not found"
                 text={`${id()} is not on this machine anymore: pick another in the widget's settings.`}
+                brief={`${id()} is gone: pick another.`}
               />
             ) : (
               <Missing
@@ -154,6 +155,7 @@ function GpuView() {
                 icon="gpu"
                 title="No GPU"
                 text="The worker finds no GPU it can read on this machine."
+                brief="None the worker can read."
               />
             )
           }
@@ -245,6 +247,7 @@ function PowerView() {
               icon="zap"
               title="No power readings"
               text="The worker reads a GPU's watts from its driver, and the CPU's only when it runs as root."
+              brief="A GPU's driver, or root for the CPU."
             />
           }
         >

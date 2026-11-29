@@ -72,6 +72,11 @@ describe('the GPU widget', () => {
     const gone = await start('gpu', { params: { gpu: 'card9' } })
     expect(gone.host.prop('gpu-empty-title', 'text')).toBe('GPU not found')
     expect(gone.host.prop('gpu-empty-text', 'text')).toMatch(/^card9 is not on this machine/)
+    // An S cell has two lines for the reason.
+    await resize(gone, 'S')
+    expect(gone.host.prop('gpu-empty-text', 'text')).toBe('card9 is gone: pick another.')
+    await resize(none, 'S')
+    expect(none.host.prop('gpu-empty-text', 'text')).toBe('None the worker can read.')
   })
 
   it('a worker that fails says so, and the first sample draws again', async () => {
