@@ -85,6 +85,14 @@
   outline: 2px solid var(--nui-input-edge);
   outline-offset: 2px;
 }
+/* The text block: label, value, unit, delta, detail. It never shrinks: a backdrop takes what it leaves. */
+.nui-root .nui-stat-text {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
 .nui-root .nui-stat-head {
   display: flex;
   align-items: center;
@@ -130,6 +138,35 @@
   inset: 0;
   display: block;
   overflow: visible;
+}
+
+/*
+ * chart: backdrop (catalogue 4). The padding moves to the text, and the chart is below it in the flow, never behind
+ * it: edge to edge, from 4 px under the text to the bottom edge, with the height the text leaves (32 px at the
+ * Stat's own height). The Stat's own corners clip it; the readout bubble floats free.
+ */
+.nui-root .nui-stat.nui-stat-backdropped {
+  gap: 0;
+  padding: 0;
+}
+.nui-root .nui-stat-backdropped > .nui-stat-text {
+  padding: 12px 12px 0;
+}
+.nui-root .nui-stat-backdrop {
+  position: relative;
+  flex: 1 1 32px;
+  min-height: 0;
+  margin-top: 4px;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.nui-root .nui-stat-backdrop > svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  /* The Stat's inner corners (its radius less the 1 px border). */
+  clip-path: inset(0 round 0 0 calc(var(--nui-radius-lg) - 1px) calc(var(--nui-radius-lg) - 1px));
 }
 
 /* ── Chart ──────────────────────────────────────────────────────────────── */

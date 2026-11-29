@@ -233,6 +233,69 @@ export function runs(values: (number | null)[]): [number, number][] {
   return out
 }
 
+/**
+ * The tangents of the monotone cubic through points (X, Y) (Fritsch-Carlson, catalog.json › Chart.curve): the
+ * secant slopes, each inner point's mean of the two around it (0 at a peak, a dip or a flat side), each segment's
+ * pair set to 0 on a flat segment and scaled back into the circle of radius 3 so the curve never overshoots.
+ * The same in data or screen coordinates. X must increase.
+ */
+export function monotoneTangents(X: readonly number[], Y: readonly number[]): number[] {
+  const n = X.length
+  if (n < 2) return n ? [0] : []
+  const d: number[] = []
+  for (let i = 0; i < n - 1; i++) d.push((Y[i + 1] - Y[i]) / (X[i + 1] - X[i]))
+  const m = new Array<number>(n)
+  m[0] = d[0]
+  m[n - 1] = d[n - 2]
+  for (let i = 1; i < n - 1; i++) m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2
+  for (let i = 0; i < n - 1; i++) {
+    if (d[i] === 0) {
+      m[i] = 0
+      m[i + 1] = 0
+      continue
+    }
+    const a = m[i] / d[i]
+    const b = m[i + 1] / d[i]
+    const s = a * a + b * b
+    if (s > 9) {
+      const t = 3 / Math.sqrt(s)
+      m[i] = t * a * d[i]
+      m[i + 1] = t * b * d[i]
+    }
+  }
+  return m
+}
+
+/**
+ * An SVG path through points (X, Y), in screen coordinates: straight segments, or with `smooth` the monotone cubic
+ * (each segment a Bézier with the control points a third of the way along, on the tangents). One point is a bare
+ * move, and two are a straight segment either way.
+ */
+export function linePath(X: readonly number[], Y: readonly number[], smooth: boolean): string {
+  const n = X.length
+  if (!n) return ''
+  const r = (v: number) => Number(v.toFixed(2))
+  let path = `M${r(X[0])} ${r(Y[0])}`
+  if (!smooth || n < 3) {
+    for (let i = 1; i < n; i++) path += `L${r(X[i])} ${r(Y[i])}`
+    return path
+  }
+  const m = monotoneTangents(X, Y)
+  for (let i = 0; i < n - 1; i++) {
+    const h = (X[i + 1] - X[i]) / 3
+    path += `C${r(X[i] + h)} ${r(Y[i] + m[i] * h)} ${r(X[i + 1] - h)} ${r(Y[i + 1] - m[i + 1] * h)} ${r(X[i + 1])} ${r(Y[i + 1])}`
+  }
+  return path
+}
+
+/** An area's fill at its line: about 52 % of the hue alone, 24 % with other series (catalog.json › Chart.kind). */
+export function areaOpacity(series: number): number {
+  return series > 1 ? 0.24 : 0.52
+}
+
+/** Below this a Stat's backdrop is not drawn (catalog.json › Stat.chart). */
+export const BACKDROP_MIN = 24
+
 /** A rect with its corners rounded on one side: the top (a bar going up) or the bottom (going down). */
 export function barPath(left: number, top: number, width: number, height: number, radius: number, up: boolean): string {
   const r = Math.max(0, Math.min(radius, width / 2, height))
