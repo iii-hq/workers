@@ -152,7 +152,10 @@ so in `host` (`"virtual": "container" | "vm"` when it can tell).
 - `sysinfo` 0.38 is already in every worker's dependency graph through
   `iii-helpers` 0.27 (`cron/Cargo.lock`). On macOS it covers CPU, memory,
   disks, networks and temperatures (Apple Silicon included) without a
-  subprocess. Its refresh cost is measured before it is adopted.
+  subprocess. Its refresh cost is measured before it is adopted. (Measured:
+  the worker keeps it for CPU, memory and temperatures, and reads disk
+  counters from IOKit's `IOBlockStorageDriver` and interface counters with
+  one `NET_RT_IFLIST2` sysctl; see Measurements.)
 - Load through `getloadavg`; the GPU through IOKit's `IOAccelerator`
   `PerformanceStatistics` ("Device Utilization %", and the in-use memory).
 - Tested on the Mac mini (Apple Silicon, macOS 27).
@@ -228,3 +231,55 @@ system/
   the pull request; the targets are 8 MB, 0.2 % of one core and 5 MB.
 - The page and the widget in the native-ui test host (every size, every
   parameter), and in the app once milestone 2 lands.
+
+## Measurements
+
+Release binary (`opt-level = "s"`, fat LTO, one codegen unit, stripped),
+one observer of `system::on-sample` at 1 Hz (`examples/observe.rs`), a
+scratch engine (0.26.0) on its own port. CPU is utime + stime over wall
+time; RSS is `VmRSS` on Linux and `ps -o rss` on macOS.
+
+**Linux**, this workstation (Ryzen 7 9800X3D, 16 threads, Ubuntu 26.04.1,
+kernel 7.0.0-43; two GPUs, two disks, 111 interfaces of which two physical,
+two volumes; 26 series), 2026-11-29:
+
+| | Result | Target |
+|---|---|---|
+| Binary | 4,810,088 bytes (4.6 MiB) | 5 MB |
+| CPU, 10 min observed (600 samples delivered) | 0.198 % of one core | 0.2 % |
+| CPU, idle (a sample every 10 s) | 0.033 % | |
+| RSS, observed | 8.1 MiB at the start, 8.5 MiB at the end | 8 MB |
+
+The RSS is mostly code: 2.1 MB is anonymous (heap and stacks); the rest is
+clean file-backed pages, the binary's 3.9 MB and libc's 1.8 MB. The SDK's
+OpenTelemetry, on by default as in every worker, accounts for 0.05 % and
+1.4 MB: with `OTEL_ENABLED=false` the same run is 0.150 % and 7.1 MiB. The
+sampler alone (`--soak 60`, no engine) uses 0.06 s of CPU a minute,
+start-up and discovery included. Per sample the costliest read is
+`/proc/net/dev` (95 µs with 111 interfaces), then `/proc/diskstats` (14 µs)
+and `/proc/stat` (10 µs); each other file is 0.3 to 2 µs.
+
+**macOS**, a Mac mini (Apple M5 Pro, 18 cores, 64 GB, macOS 27.2.1; one
+GPU, one disk, 28 interfaces of which eight physical `en*`, one volume; 33
+series), 2026-11-29. The scratch engine is `iiii` 0.26.0, since the mini's
+`iii` is 0.25.1. The mini runs other projects' engines and builds, so its
+1-minute load went from 2 to 15 during the runs:
+
+| | Result | Target |
+|---|---|---|
+| Binary | 4,270,880 bytes (4.1 MiB) | 5 MB |
+| CPU, 150 s observed (151 samples delivered) | 0.166 % of one core | 0.2 % |
+| CPU, idle (a sample every 10 s) | 0.050 % | |
+| RSS (`ps`), observed | 11.9 MiB at the start, 12.3 MiB at the end | 8 MB |
+| Physical footprint (`vmmap`), observed | 5.5 MiB | |
+
+On macOS the RSS counts the pages of the system frameworks (CoreFoundation,
+IOKit) the process maps from the shared cache; the physical footprint, what
+Activity Monitor shows as its memory, is 5.5 MiB. With
+`OTEL_ENABLED=false` the observed run is 0.106 %. The sampler alone
+(`--soak 60`) uses 0.04 s of CPU a minute and 9 MiB of RSS. Two reads
+dominated the first runs (0.41 %): every HID temperature sensor of the CPU
+(14 on the M5, now four of them, spread over the die), and sysinfo's network
+list, which calls `if_indextoname` (a `getifaddrs`, that is, a sysctl of the
+whole interface list) once per interface. One `NET_RT_IFLIST2` sysctl per
+sample now reads every interface's counters.
