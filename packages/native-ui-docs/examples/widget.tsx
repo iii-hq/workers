@@ -1,8 +1,10 @@
 /**
  * A Home widget (catalogue 4): Machine draws a host's load at each size, S
- * to XL, with a per-size limit on its metrics (sparklines only at L, where
- * they fit). Pick a size above the
- * preview; a tap opens the app's root page, and Back comes back.
+ * to XL, with a per-size limit on its metrics. Its Stats fill the cell with
+ * their series behind them (chart="backdrop"); at XL a `chart` parameter,
+ * offered only at that size (`sizes`), puts an area chart beside them. Pick
+ * a size above the preview; a tap opens the app's root page, and Back comes
+ * back.
  */
 import {
   Chart,
@@ -47,6 +49,8 @@ const machine = defineWidget({
       { label: 'Metrics', default: ['cpu', 'ram', 'temp', 'gpu'], min: 1, max: { S: 1, M: 2, L: 4, XL: 4 } },
     ),
     window: param.one(['1m', '15m', '1h'], { label: 'History', default: '15m' }),
+    // The form offers it only at XL, the one size with room for a chart.
+    chart: param.toggle({ label: 'CPU chart', default: true, sizes: ['XL'] }),
   },
   view: () => {
     const w = useWidget<typeof machine>()
@@ -55,17 +59,17 @@ const machine = defineWidget({
         .params()
         .metrics.slice(0, w.max('metrics'))
         .map((k) => METRICS[k as Key])
-    // Two to a row; sparklines only where they fit (L).
+    // Two to a row; each row takes its share of the height, each Stat's chart what its text leaves.
     const rows = () => [shown().slice(0, 2), shown().slice(2)].filter((row) => row.length)
     return (
       <Widget subtitle={`workstation · ${w.params().window}`} badge="24%">
         <Show
-          when={w.size() === 'XL'}
+          when={w.size() === 'XL' && w.params().chart}
           fallback={
-            <Column gap={8}>
+            <Column gap={8} weight={1}>
               <For each={rows()}>
                 {(row) => (
-                  <Row gap={8}>
+                  <Row gap={8} weight={1} align="stretch">
                     <For each={row}>
                       {(m) => (
                         <Stat
@@ -75,7 +79,8 @@ const machine = defineWidget({
                           unit={m.unit}
                           icon={m.icon}
                           hue={m.hue}
-                          series={w.size() === 'L' ? [...m.series] : null}
+                          series={[...m.series]}
+                          chart="backdrop"
                         />
                       )}
                     </For>

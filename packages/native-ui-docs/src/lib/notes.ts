@@ -105,9 +105,21 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
   Chart: `
 - Pressing or dragging along the plot shows the readout (with a mouse, hovering does); letting go sends \`select [index]\`.
 - \`series\` is \`number[]\` or \`number[][]\`; \`null\` values are gaps. Past 8 series or 512 points the host keeps the first series and the last points.
+- \`curve\` (catalogue 4) is how a line or an area joins its points: \`smooth\` (the default) is a monotone curve through every point that never overshoots them, so a flat run stays flat and a peak stays where the data is; \`straight\` is segments. A gap breaks the curve, a lone point is a dot, and bars ignore it.
+- An area's fill fades from its line (about 52 %, 24 % with several series) down to the plot's bottom, the same in light and dark, and every line is drawn over every fill.
 `,
   Stat: `
-- The sparkline keeps the last 120 points; with \`onSelect\` it scrubs like a Chart.
+- The sparkline keeps the last 120 points; with \`onSelect\` it scrubs like a Chart. Its line or area is always smooth.
+- \`chart="backdrop"\` (catalogue 4) puts the series behind the Stat, edge to edge, from just below the text down to the Stat's bottom edge: the text never sits on the chart. The Stat takes the height its parent gives it (a weighted child, a Row with \`align="stretch"\`, a Widget's body) and the chart takes what the text leaves; at its natural height it is 32 tall, and with less than about 24 left it is not drawn and the text stays. \`seriesKind\` still picks line, area or bars.
+
+\`\`\`tsx
+<Row gap={8} height={120} align="stretch">
+  <Stat weight={1} label="CPU" value="24" unit="%" hue="blue" series={cpu} chart="backdrop" />
+  <Stat weight={1} label="Memory" value="18.4" unit="GB" hue="purple" series={ram} seriesKind="line" chart="backdrop" />
+</Row>
+\`\`\`
+
+- On a page it needs \`catalog: 4\`; in a widget's view it needs nothing more (a widget is catalogue 4). A host of catalogue 3 draws the sparkline under the text instead.
 `,
   Steps: `
 - \`select\` sends the step tapped. Horizontal steps scroll sideways and keep the active one in view.
@@ -157,7 +169,14 @@ defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
 - **The host draws the frame.** The header is the declaration's icon, then \`title\` (default: the declaration's), \`subtitle\` and \`badge\`. \`tone\` colours the badge, and the frame too when it is attention or danger. A tap opens \`open\` (default \`root\`) with \`openParams\`, on the worker's app.
 - **Nothing scrolls.** The body fills the rest of the cell and is cut at its edge: a Scroll there is a plain column. Use a [List](/list) with \`fit\` for rows: the host draws the ones that fit, then "+N more".
 - **\`useWidget()\`** gives \`size()\`, \`box()\` (the cell in px), \`params()\` (filled in from the declaration's defaults) and \`max(key)\`, a many parameter's limit at the current size. A new size or new parameters come in place, without a remount.
-- **Parameters** are the widget's form on Home: \`param.one\`, \`param.many\` (ordered, with \`min\` and a \`max\` per size), \`param.toggle\`, \`param.text\`, \`param.number\` and \`param.from(fn)\`, whose options come from a function of the worker's own namespace answering \`{ options: [{ value, label, detail? }] }\`, called when the form opens. \`when: { key: value }\` shows a parameter only while another has that value.
+- **Parameters** are the widget's form on Home: \`param.one\`, \`param.many\` (ordered, with \`min\` and a \`max\` per size), \`param.toggle\`, \`param.text\`, \`param.number\` and \`param.from(fn)\`, whose options come from a function of the worker's own namespace answering \`{ options: [{ value, label, detail? }] }\`, called when the form opens. \`when: { key: value }\` shows a parameter only while another is shown and has that value (or, a many, contains it); \`sizes: ['L', 'XL']\` shows it only at those of the widget's sizes, the one it is at or the one the form is setting. A parameter the form hides keeps its value, and the view still gets it, so the view decides what a value means at a size:
+
+\`\`\`tsx
+layout: param.one(['tiles', 'chart'], { label: 'Layout', default: 'tiles', sizes: ['L', 'XL'] }),
+threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layout: 'chart' } }), // hidden with layout at S and M
+\`\`\`
+
+- An invalid \`sizes\` fails the build: it must be a non-empty list of the widget's sizes, in S M L XL order, without repeats. So does a \`when\` that leads back to its own parameter.
 - The same widget can be on Home several times with other parameters: each one is its own mount.
 - The build writes the declarations next to the bundle (\`native.widgets.json\` beside \`native.js\`) for the worker's descriptor, so Home lists the widgets before the app runs; an invalid declaration fails the build.
 - A widget is catalogue 4 whatever the app's pages declare: a host of catalogue 3 shows the app's pages and no widgets.

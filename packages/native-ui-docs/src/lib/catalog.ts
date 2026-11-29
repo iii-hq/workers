@@ -119,6 +119,8 @@ export const SINCE: Readonly<Record<string, number>> = {
   'List.onStartReached': 3,
   Widget: 4,
   'List.fit': 4,
+  'Stat.chart': 4,
+  'Chart.curve': 4,
 }
 
 export function sinceOf(key: string): number {
@@ -147,9 +149,9 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
   },
   {
     version: 4,
-    title: 'Home widgets',
+    title: 'Home widgets and the chart style',
     added:
-      "Widget and List.fit, with the protocol feature widget.v1: an app declares widgets (defineApp({ widgets })) that the iii app's Home shows in S, M, L and XL cells, each with a parameter form. Seven icons for machine metrics: arrow-down-up, ethernet-port, fan, gpu, memory-stick, microchip, thermometer.",
+      "Widget and List.fit, with the protocol feature widget.v1: an app declares widgets (defineApp({ widgets })) that the iii app's Home shows in S, M, L and XL cells, each with a parameter form whose parameters can follow another's value (when) and the widget's size (sizes). Stat.chart (backdrop: the series fills the Stat below its text) and Chart.curve (smooth by default, or straight); every area fades from its line down to the plot's bottom. Seven icons for machine metrics: arrow-down-up, ethernet-port, fan, gpu, memory-stick, microchip, thermometer.",
   },
 ]
 
@@ -225,7 +227,7 @@ export const SUMMARY: Record<string, string> = {
   ListRow: "The app's list row: an icon or a leading slot, a title, a subtitle, trailing content and a chevron.",
   Card: "The app's relief card: a column of children on a raised surface, selectable, pressable, with a tone.",
   Lanes: 'Lanes side by side when they fit (a board), else one per page under tabs; the host decides from its width.',
-  Stat: 'A metric tile: a label, a value with its unit, a delta, a detail and a sparkline.',
+  Stat: 'A metric tile: a label, a value with its unit, a delta, a detail and a sparkline, under the text or behind it.',
   Chart: 'A line, area or bar chart of one or more series, with axes, thresholds, a legend and a readout.',
   Gauge: 'A value out of a range as a ring or a half ring, turning warning and danger at its thresholds.',
   Meter: 'A bar split into segments that add up to a whole (disk use, a budget), with a legend.',
