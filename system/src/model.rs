@@ -81,10 +81,11 @@ pub struct SampleEvent {
     pub at: i64,
     /// Every series known this time: `cpu`, `ram`, `swap`, `gpu`, `vram`,
     /// `space`, `psi.cpu`, `psi.mem`, `psi.io`, `battery` (%), `load`,
-    /// `temp` (°C), `power.gpu`, `power.cpu` (W), `disk.read`,
+    /// `temp` (°C), `power.gpu` (every GPU), `power.cpu` (W), `disk.read`,
     /// `disk.write`, `net.rx`, `net.tx` (bytes a second), and
-    /// `<key>:<device>` per device (`cpu:3`, `temp:nvme0`, `fan:gpu0` in
-    /// RPM, `power.gpu:card1`). A series with no value this time is absent.
+    /// `<key>:<device>` per device (`cpu:3`, `temp:nvme0`, `temp:gpu:card1`,
+    /// `fan:gpu:card1` in RPM, `power.gpu:card1`). A series with no value
+    /// this time is absent.
     pub values: BTreeMap<String, f64>,
 }
 
@@ -96,7 +97,8 @@ pub struct Options {
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct OptionItem {
-    /// What the series keys use after the colon (`gpu:<value>`).
+    /// What the series keys use after the colon (`gpu:<value>`); `""` for
+    /// the choice that stands for them all (`gpu`, `net.rx`, `disk.read`).
     pub value: String,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -55,6 +55,13 @@ fn put(root: &Path, rel: &str, text: &str) {
     std::fs::write(root.join(rel), text).unwrap();
 }
 
+/// Writes `rel`, its directories made first.
+fn create(root: &Path, rel: &str, text: &str) {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
 /// Two samples a second apart, `between` run in between.
 fn two_samples(root: &Path, between: impl FnOnce()) -> State {
     let mut state = State::new(Config::default(), probe(root));
@@ -114,6 +121,61 @@ fn the_workstation_has_two_gpus_two_disks_two_interfaces() {
     let mounts: Vec<&str> = devices.volumes.iter().map(|v| v.mount.as_str()).collect();
     assert_eq!(mounts, ["/", "/boot/efi"]);
     assert!(devices.cpu_temp);
+}
+
+#[test]
+fn the_listers_offer_the_choice_of_all_first() {
+    let mut state = State::new(Config::default(), probe(&fixture("workstation")));
+    let options = |list: iii_system::model::Options| -> Vec<(String, String, Option<String>)> {
+        list.options
+            .into_iter()
+            .map(|o| (o.value, o.label, o.detail))
+            .collect()
+    };
+    let gpus = options(state.gpu_options());
+    assert_eq!(
+        gpus[0],
+        (
+            String::new(),
+            "Automatic".into(),
+            Some("the GPU with the most memory".into())
+        )
+    );
+    let values: Vec<&str> = gpus.iter().map(|o| o.0.as_str()).collect();
+    assert_eq!(values, ["", "card1", "card2"]);
+    assert_eq!(gpus[1].2.as_deref(), Some("16 GB"));
+    let nets = options(state.interface_options());
+    let values: Vec<(&str, &str)> = nets.iter().map(|o| (o.0.as_str(), o.1.as_str())).collect();
+    assert_eq!(
+        values,
+        [
+            ("", "All interfaces"),
+            ("enp8s0", "enp8s0"),
+            ("wlp9s0", "wlp9s0")
+        ]
+    );
+    assert_eq!(nets[0].2, None);
+    assert_eq!(nets[1].2.as_deref(), Some("Ethernet"));
+    let disks = options(state.disk_options());
+    let values: Vec<(&str, &str)> = disks.iter().map(|o| (o.0.as_str(), o.1.as_str())).collect();
+    assert_eq!(
+        values,
+        [("", "All disks"), ("nvme0n1", "nvme0n1"), ("sda", "sda")]
+    );
+    // The sensors have no such choice: the CPU's first.
+    let sensors = options(state.sensor_options());
+    assert_eq!(sensors[0].0, "cpu");
+    assert!(sensors.iter().any(|o| o.0 == "gpu:card1"));
+}
+
+#[test]
+fn a_machine_without_disks_or_interfaces_lists_no_choice_of_all() {
+    let dir = tempfile::tempdir().unwrap();
+    create(dir.path(), "proc/stat", "cpu  1 0 1 10 0 0 0 0 0 0\n");
+    let mut state = State::new(Config::default(), probe(dir.path()));
+    assert!(state.gpu_options().options.is_empty());
+    assert!(state.interface_options().options.is_empty());
+    assert!(state.disk_options().options.is_empty());
 }
 
 #[test]
@@ -198,6 +260,18 @@ fn the_workstation_snapshot_describes_the_host_and_its_sensors() {
     assert!(ids.contains(&"board1-vrm"), "{ids:?}");
     // The unplugged T_Sensor (-62 °C) is not a temperature.
     assert!(!ids.iter().any(|i| i.contains("t-sensor")), "{ids:?}");
+    // Each GPU's own sensor is named after it, its others after both.
+    for id in [
+        "gpu:card1",
+        "gpu:card1.junction",
+        "gpu:card1.mem",
+        "gpu:card2",
+    ] {
+        assert!(ids.contains(&id), "{id} in {ids:?}");
+    }
+    let temp = |id: &str| s.temps.iter().find(|t| t.id == id).map(|t| t.c);
+    assert_eq!(temp("gpu:card1"), s.gpus[0].c);
+    assert_eq!(temp("gpu:card2"), s.gpus[1].c);
     let gpu = &s.gpus[0];
     assert_eq!(gpu.id, "card1");
     assert_eq!(gpu.vram_total, Some(17_095_983_104));
@@ -452,7 +526,7 @@ fn the_workstation_has_series_for_each_core_sensor_fan_power_and_stall() {
     assert_eq!(devices.pressure, [true, true, true]);
     assert!(!devices.battery);
     let fans: Vec<&str> = devices.fans.iter().map(|f| f.id.as_str()).collect();
-    assert_eq!(fans, ["gpu0"]);
+    assert_eq!(fans, ["gpu:card1"]);
     assert!(devices.gpus.iter().all(|g| g.power));
 
     let keys: Vec<String> = state.event().values.keys().cloned().collect();
@@ -462,11 +536,13 @@ fn the_workstation_has_series_for_each_core_sensor_fan_power_and_stall() {
         "temp:cpu",
         "temp:nvme0",
         "temp:memory0",
-        "temp:gpu0-edge",
+        "temp:gpu:card1",
+        "temp:gpu:card1.junction",
+        "temp:gpu:card2",
         "power.gpu",
         "power.gpu:card1",
         "power.gpu:card2",
-        "fan:gpu0",
+        "fan:gpu:card1",
         "psi.cpu",
         "psi.mem",
         "psi.io",
@@ -478,9 +554,10 @@ fn the_workstation_has_series_for_each_core_sensor_fan_power_and_stall() {
     }
     assert_eq!(value(&state, "temp:cpu"), value(&state, "temp"));
     assert_eq!(value(&state, "temp:nvme0"), Some(38.8));
-    assert_eq!(value(&state, "fan:gpu0"), Some(0.0));
-    // amdgpu's power1_average (card1) and power1_input (card2), µW.
-    assert_eq!(value(&state, "power.gpu"), Some(16.0));
+    assert_eq!(value(&state, "fan:gpu:card1"), Some(0.0));
+    // amdgpu's power1_average (card1) and power1_input (card2), µW; the
+    // `power.gpu` series is every GPU's together.
+    assert_eq!(value(&state, "power.gpu"), Some(16.1));
     assert_eq!(value(&state, "power.gpu:card1"), Some(16.0));
     assert_eq!(value(&state, "power.gpu:card2"), Some(0.1));
     // 5 ms of CPU stall, none of memory and 250 ms of I/O, over a second.
@@ -507,14 +584,14 @@ fn the_workstation_snapshot_has_limits_fans_power_pressure_and_no_battery() {
     assert_eq!(max("cpu"), None);
     assert!(max("nvme0").is_some_and(|m| (88.0..89.0).contains(&m)));
     assert_eq!(max("memory0"), Some(85.0));
-    assert_eq!(max("gpu0-edge"), Some(110.0));
-    assert_eq!(max("gpu0-mem"), Some(108.0));
+    assert_eq!(max("gpu:card1"), Some(110.0));
+    assert_eq!(max("gpu:card1.mem"), Some(108.0));
     let labels: Vec<&str> = s.temps.iter().map(|t| t.label.as_str()).collect();
     // The board's empty `asus` chip does not make the `asusec` one "Board 2".
     assert!(labels.contains(&"Board (VRM)"), "{labels:?}");
     assert!(labels.contains(&"Memory 1") && labels.contains(&"Memory 2"));
     assert_eq!(s.fans.len(), 1);
-    assert_eq!(s.fans[0].id, "gpu0");
+    assert_eq!(s.fans[0].id, "gpu:card1");
     assert_eq!(s.fans[0].rpm, 0.0);
     let power: Vec<(&str, f64)> = s.power.iter().map(|p| (p.id.as_str(), p.w)).collect();
     assert_eq!(power, [("gpu:card1", 16.0), ("gpu:card2", 0.1)]);
@@ -598,7 +675,10 @@ fn a_board_chip_lists_only_the_fans_that_spin() {
     // among those with fans.
     assert_eq!(
         fans,
-        [("gpu0", "GPU fan"), ("board2-cpu-fan", "Board (CPU_FAN)")]
+        [
+            ("gpu:card1", "GPU fan"),
+            ("board2-cpu-fan", "Board (CPU_FAN)")
+        ]
     );
 }
 
@@ -690,57 +770,69 @@ fn missing_files_leave_series_out_and_never_fail() {
 
 // ── Which widgets each machine shows ───────────────────────────────────────
 
-fn widgets_shown(root: &Path) -> Vec<String> {
+/// The 17 widgets of `native.widgets.json`, in its order.
+const WIDGETS: [&str; 17] = [
+    "machine",
+    "gpu",
+    "temps",
+    "traffic",
+    "volumes",
+    "health",
+    "processes",
+    "workers",
+    "load",
+    "host",
+    "cores",
+    "power",
+    "fans",
+    "pressure",
+    "battery",
+    "ssd",
+    "containers",
+];
+
+/// The widgets left out on the machine at `root`.
+fn widgets_dropped(root: &Path) -> Vec<String> {
     let mut p = probe(root);
     let devices = p.discover(&Config::default());
     let containers = Cgroups::new(Root::new(root)).supported();
     let hardware = Hardware::of(&devices, containers);
-    let ids = [
-        "cpu",
-        "memory",
-        "battery",
-        "fans",
-        "power",
-        "gpu",
-        "containers",
-        "pressure",
-        "processes",
-    ];
-    let all: Vec<serde_json::Value> = ids
+    let all: Vec<serde_json::Value> = WIDGETS
         .iter()
         .map(|id| serde_json::json!({ "id": id }))
         .collect();
     let all = serde_json::Value::Array(all).to_string();
     let shown: Vec<serde_json::Value> =
         serde_json::from_str(&available_widgets(&all, &hardware)).unwrap();
-    shown
-        .into_iter()
-        .map(|v| v["id"].as_str().unwrap().to_string())
+    let shown: Vec<&str> = shown.iter().filter_map(|v| v["id"].as_str()).collect();
+    WIDGETS
+        .iter()
+        .filter(|id| !shown.contains(id))
+        .map(|id| id.to_string())
         .collect()
 }
 
 #[test]
 fn each_machine_shows_the_widgets_its_hardware_has() {
+    // No battery.
+    assert_eq!(widgets_dropped(&fixture("workstation")), ["battery"]);
+    // An Intel iGPU (no busy figure), no PSI, no cgroup v2.
     assert_eq!(
-        widgets_shown(&fixture("workstation")),
+        widgets_dropped(&fixture("laptop-intel")),
+        ["gpu", "pressure", "containers"]
+    );
+    // A board with an SD card and a CPU sensor.
+    assert_eq!(
+        widgets_dropped(&fixture("arm-board")),
         [
-            "cpu",
-            "memory",
-            "fans",
-            "power",
             "gpu",
-            "containers",
+            "power",
+            "fans",
             "pressure",
-            "processes"
+            "battery",
+            "ssd",
+            "containers"
         ]
-    );
-    assert_eq!(
-        widgets_shown(&fixture("laptop-intel")),
-        ["cpu", "memory", "battery", "fans", "power", "processes"]
-    );
-    assert_eq!(
-        widgets_shown(&fixture("arm-board")),
-        ["cpu", "memory", "processes"]
     );
 }
 
@@ -889,4 +981,25 @@ fn without_cgroup_v2_containers_are_unsupported() {
         .unwrap();
     let event = runtime.block_on(scanning.containers_event());
     assert!(event.unsupported && event.containers.is_empty());
+}
+
+#[test]
+fn cgroup_v2_without_a_container_runtime_is_unsupported_too() {
+    let dir = tempfile::tempdir().unwrap();
+    create(
+        dir.path(),
+        "sys/fs/cgroup/cgroup.controllers",
+        "cpu io memory pids\n",
+    );
+    create(
+        dir.path(),
+        "sys/fs/cgroup/system.slice/ssh.service/cpu.stat",
+        "usage_usec 100\n",
+    );
+    let cgroups = Cgroups::new(Root::new(dir.path()));
+    assert!(!cgroups.supported());
+    // Podman installed, no daemon: its containers will be under
+    // `user.slice`.
+    create(dir.path(), "usr/bin/podman", "");
+    assert!(cgroups.supported());
 }

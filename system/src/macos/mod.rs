@@ -201,6 +201,14 @@ impl Probe {
         }
         let (gpu_infos, gpus): (Vec<GpuInfo>, Vec<_>) = gpus.into_iter().unzip();
         self.gpus = gpus;
+        // The SoC's GPU sensors are its integrated GPU's (`gpu:gpu0`).
+        if let Some(soc) = gpu_infos.iter().find(|g| g.vram_total.is_none()) {
+            for group in &mut self.temps {
+                if group.info.id == "gpu" {
+                    group.info.id = format!("gpu:{}", soc.id);
+                }
+            }
+        }
 
         let mut disks = Vec::new();
         let mut disk_names = Vec::new();
@@ -273,6 +281,7 @@ impl Probe {
             cpu_power: false,
             pressure: [false, self.pressure, false],
             battery: self.battery.is_some(),
+            ssd: smart::any(),
         }
     }
 
@@ -530,7 +539,6 @@ impl Probe {
         self.sys.refresh_cpu_frequency();
         let temps = self.temperatures();
         let cpus = self.sys.cpus();
-        let gpu_temp = temps.iter().find(|t| t.id == "gpu").map(|t| t.c);
         let memsize = self.sys.total_memory();
         Details {
             host: HostInfo {
@@ -557,11 +565,12 @@ impl Probe {
                 .max()
                 .filter(|&f| f > 0)
                 .map(|f| f as u32),
-            // Apple Silicon's GPU sensors are the one GPU's.
-            gpu_temps: self
-                .gpus
-                .iter()
-                .map(|g| if g.vram.is_none() { gpu_temp } else { None })
+            // Apple Silicon's GPU sensors are its one GPU's.
+            gpu_temps: (0..self.gpus.len())
+                .map(|i| {
+                    let id = format!("gpu:gpu{i}");
+                    temps.iter().find(|t| t.id == id).map(|t| t.c)
+                })
                 .collect(),
             gpu_vram_total: self.gpus.iter().map(|g| g.vram.or(Some(memsize))).collect(),
             temps,

@@ -9,6 +9,11 @@
 //! modules (`spd5118`, `jc42`), the board. A sensor's limit is its
 //! `temp<n>_crit`, else its `temp<n>_max`.
 //!
+//! A chip under a GPU's `/sys/class/drm/card<n>/device/hwmon/` is named
+//! after that GPU: its first input (amdgpu's `edge`, the one the GPU's own
+//! `c` reads) is `gpu:card<n>`, the others `gpu:card<n>.junction`,
+//! `gpu:card<n>.mem`; its fan is `gpu:card<n>` too.
+//!
 //! Fans are every `fan<n>_input` (RPM): the GPU's, a laptop's, the board's.
 //! A board's Super-I/O chip lists a header for every fan it could drive, so
 //! a board fan that reads 0 RPM at discovery is taken for an empty header
@@ -193,6 +198,55 @@ fn chips(root: &Root) -> Vec<(String, PathBuf)> {
     chips
 }
 
+/// The GPU each hwmon chip belongs to, as `(hwmon<n>, card<m>)`: the
+/// chips under `/sys/class/drm/card<m>/device/hwmon/`.
+fn gpu_cards(root: &Root) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root.path("sys/class/drm")) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let card = entry.file_name().to_string_lossy().into_owned();
+        // `card1`, not a connector (`card1-DP-1`) or a render node.
+        if card
+            .strip_prefix("card")
+            .is_none_or(|n| n.parse::<u32>().is_err())
+        {
+            continue;
+        }
+        let Ok(chips) = std::fs::read_dir(entry.path().join("device/hwmon")) else {
+            continue;
+        };
+        for chip in chips.flatten() {
+            out.push((
+                chip.file_name().to_string_lossy().into_owned(),
+                card.clone(),
+            ));
+        }
+    }
+    out
+}
+
+/// The GPU card the chip at `dir` belongs to.
+fn card_of<'a>(cards: &'a [(String, String)], dir: &Path) -> Option<&'a str> {
+    let name = dir.file_name()?.to_str()?;
+    cards
+        .iter()
+        .find(|(chip, _)| chip == name)
+        .map(|(_, card)| card.as_str())
+}
+
+/// An input's id: after its GPU's card when the chip is a GPU's (the first
+/// input the GPU's own, the others by label), else after its chip.
+fn input_id(card: Option<&str>, first: bool, single: bool, chip: &str, name: &str) -> String {
+    match card {
+        Some(card) if first => format!("gpu:{card}"),
+        Some(card) => format!("gpu:{card}.{}", slug(name)),
+        None if single => chip.to_string(),
+        None => format!("{chip}-{}", slug(name)),
+    }
+}
+
 /// The thermal zone that is the CPU's, as `(type, temp file)`.
 fn cpu_zone(root: &Root) -> Option<(String, PathBuf)> {
     const TYPES: [&str; 6] = [
@@ -237,9 +291,11 @@ impl Sensors {
             .map(|(_, dir)| !inputs(dir).is_empty())
             .collect();
         let names = numbered(&chips, &has);
+        let cards = gpu_cards(root);
         let mut cpu: Option<Sensor> = None;
         let mut list = Vec::new();
         for ((chip, dir), (prefix, pretty, n)) in chips.iter().zip(&names) {
+            let card = card_of(&cards, dir);
             let mut found = inputs(dir);
             if chip == "nvme" && found.iter().any(|f| f.2.as_deref() == Some("Composite")) {
                 found.retain(|f| f.2.as_deref() == Some("Composite"));
@@ -263,11 +319,7 @@ impl Sensors {
                 let max = limit(&dir.join(format!("temp{num}_crit")))
                     .or_else(|| limit(&dir.join(format!("temp{num}_max"))));
                 let sensor = Sensor {
-                    id: if single {
-                        format!("{prefix}{n}")
-                    } else {
-                        format!("{prefix}{n}-{}", slug(&name))
-                    },
+                    id: input_id(card, i == 0, single, &format!("{prefix}{n}"), &name),
                     label: match &label {
                         Some(label) => format!("{pretty} ({label})"),
                         None => pretty.clone(),
@@ -412,19 +464,17 @@ impl Fans {
             .map(|(_, dir)| !fan_inputs(dir).is_empty())
             .collect();
         let names = numbered(&chips, &has);
+        let cards = gpu_cards(root);
         let mut list = Vec::new();
         for ((chip, dir), (prefix, pretty, n)) in chips.iter().zip(&names) {
+            let card = card_of(&cards, dir);
             let found = fan_inputs(dir);
             let super_io = super_io(chip);
             let single = found.len() == 1;
-            for (num, path, label) in found {
+            for (i, (num, path, label)) in found.into_iter().enumerate() {
+                let name = label.clone().unwrap_or_else(|| format!("fan{num}"));
                 let fan = Fan {
-                    id: if single {
-                        format!("{prefix}{n}")
-                    } else {
-                        let name = label.clone().unwrap_or_else(|| format!("fan{num}"));
-                        format!("{prefix}{n}-{}", slug(&name))
-                    },
+                    id: input_id(card, i == 0, single, &format!("{prefix}{n}"), &name),
                     label: match (&label, single) {
                         (Some(label), _) => format!("{pretty} ({label})"),
                         (None, true) => format!("{pretty} fan"),

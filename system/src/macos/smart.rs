@@ -148,6 +148,17 @@ fn read_log(device: &Io) -> Option<[u8; 512]> {
     }
 }
 
+/// Whether any drive serves its NVMe health log.
+pub fn any() -> bool {
+    let capable = Key::new("NVMe SMART Capable");
+    Io::services(c"IOBlockStorageDevice").iter().any(|device| {
+        device
+            .property(&capable)
+            .and_then(|v| v.value().bool())
+            .unwrap_or(false)
+    })
+}
+
 /// Each NVMe drive's health, by its whole disk's name (`disk0`).
 pub fn read_all() -> Vec<SsdInfo> {
     let capable = Key::new("NVMe SMART Capable");

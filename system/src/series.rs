@@ -8,7 +8,7 @@
 //! | `load` | — | 1-minute load average |
 //! | `temp` | °C | the CPU sensor; `temp:<id>` every sensor |
 //! | `gpu`, `vram` | % | the first GPU; `gpu:<id>`, `vram:<id>` for each |
-//! | `power.gpu` | W | the first GPU; `power.gpu:<id>` for each |
+//! | `power.gpu` | W | every GPU together; `power.gpu:<id>` for each |
 //! | `power.cpu` | W | the CPU package (RAPL) |
 //! | `fan:<id>` | RPM | each fan |
 //! | `psi.cpu`, `psi.mem`, `psi.io` | % | of the time some task stalled |
@@ -35,7 +35,8 @@ pub enum Source {
     Fan(usize),
     Gpu(usize),
     Vram(usize),
-    GpuPower(usize),
+    /// `None`: the sum of every GPU that says.
+    GpuPower(Option<usize>),
     CpuPower,
     Pressure(usize),
     Battery,
@@ -124,12 +125,12 @@ impl Layout {
                 add(format!("gpu:{}", gpu.id), Source::Gpu(i));
                 add(format!("vram:{}", gpu.id), Source::Vram(i));
             }
-            if devices.gpus[0].power {
-                add("power.gpu".into(), Source::GpuPower(0));
+            if devices.gpus.iter().any(|g| g.power) {
+                add("power.gpu".into(), Source::GpuPower(None));
             }
             for (i, gpu) in devices.gpus.iter().enumerate() {
                 if gpu.power {
-                    add(format!("power.gpu:{}", gpu.id), Source::GpuPower(i));
+                    add(format!("power.gpu:{}", gpu.id), Source::GpuPower(Some(i)));
                 }
             }
         }
@@ -220,7 +221,15 @@ pub fn value(source: Source, r: &Reading, rates: &Rates) -> f32 {
         Source::Core(i) => at(&r.cores, i).unwrap_or(f32::NAN),
         Source::Temp(i) => at(&r.temps, i).unwrap_or(f32::NAN),
         Source::Fan(i) => at(&r.fans, i).unwrap_or(f32::NAN),
-        Source::GpuPower(i) => at(&r.gpus, i).and_then(|g| g.power).unwrap_or(f32::NAN),
+        Source::GpuPower(None) => {
+            let mut watts = r.gpus.iter().filter_map(|g| g.power).peekable();
+            if watts.peek().is_some() {
+                watts.sum()
+            } else {
+                f32::NAN
+            }
+        }
+        Source::GpuPower(Some(i)) => at(&r.gpus, i).and_then(|g| g.power).unwrap_or(f32::NAN),
         Source::CpuPower => rates.cpu_power as f32,
         Source::Pressure(k) => rates.pressure[k] as f32,
         Source::Battery => r.battery,
@@ -287,7 +296,7 @@ mod tests {
                     id: "card2".into(),
                     name: "AMD Radeon Graphics".into(),
                     vram_total: Some(2),
-                    power: false,
+                    power: true,
                 },
             ],
             disks: vec!["nvme0n1".into()],
@@ -306,10 +315,11 @@ mod tests {
             cpu_temp: true,
             cores: vec![0, 1],
             temps: vec![sensor("cpu"), sensor("nvme0")],
-            fans: vec![sensor("gpu0")],
+            fans: vec![sensor("gpu:card1")],
             cpu_power: true,
             pressure: [true, true, false],
             battery: true,
+            ssd: true,
         }
     }
 
@@ -336,8 +346,9 @@ mod tests {
                 "vram:card2",
                 "power.gpu",
                 "power.gpu:card1",
+                "power.gpu:card2",
                 "power.cpu",
-                "fan:gpu0",
+                "fan:gpu:card1",
                 "psi.cpu",
                 "psi.mem",
                 "battery",
@@ -384,6 +395,10 @@ mod tests {
             vram_total: Some(16),
             power: Some(15.5),
         };
+        reading.gpus[1] = GpuNow {
+            power: Some(0.5),
+            ..GpuNow::default()
+        };
         reading.volumes[0] = Some(Space {
             total: 100,
             used: 50,
@@ -407,10 +422,12 @@ mod tests {
         assert_eq!(get("temp:nvme0"), 40.0);
         assert_eq!(get("cpu:0"), 10.0);
         assert!(get("cpu:1").is_nan());
-        assert_eq!(get("fan:gpu0"), 1200.0);
+        assert_eq!(get("fan:gpu:card1"), 1200.0);
         assert_eq!(get("battery"), 87.0);
-        assert_eq!(get("power.gpu"), 15.5);
+        // Every GPU's together; each its own.
+        assert_eq!(get("power.gpu"), 16.0);
         assert_eq!(get("power.gpu:card1"), 15.5);
+        assert_eq!(get("power.gpu:card2"), 0.5);
         assert_eq!(get("power.cpu"), 42.0);
         assert_eq!(get("psi.cpu"), 1.5);
         assert_eq!(get("psi.mem"), 0.0);
@@ -435,7 +452,7 @@ mod tests {
         assert_eq!(decimals("net.rx:enp8s0"), 0);
         assert_eq!(decimals("load"), 2);
         assert_eq!(decimals("space:/"), 1);
-        assert_eq!(decimals("fan:gpu0"), 0);
+        assert_eq!(decimals("fan:gpu:card1"), 0);
         assert_eq!(decimals("battery"), 0);
         assert_eq!(decimals("power.gpu"), 1);
         assert_eq!(decimals("psi.io"), 1);

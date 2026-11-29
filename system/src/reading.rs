@@ -34,6 +34,8 @@ pub struct Devices {
     pub pressure: [bool; 3],
     /// Whether the machine has a battery.
     pub battery: bool,
+    /// Whether it has an NVMe drive, whose health the snapshot reports.
+    pub ssd: bool,
 }
 
 impl Devices {

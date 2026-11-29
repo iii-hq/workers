@@ -509,55 +509,53 @@ impl State {
         }
     }
 
-    /// The GPUs (`gpu:<value>`), the one `gpu` follows first; the detail is
-    /// its memory.
+    /// The GPUs (`gpu:<value>`), after `Automatic` (`""`: the `gpu`
+    /// series, the GPU with the most memory) and in its order; the detail
+    /// is the memory.
     pub fn gpu_options(&mut self) -> Options {
+        let gpus = self.found().gpus.iter().map(|g| OptionItem {
+            value: g.id.clone(),
+            label: g.name.clone(),
+            detail: Some(match g.vram_total {
+                Some(bytes) => gpu_memory(bytes),
+                None => "Shared memory".into(),
+            }),
+        });
         Options {
-            options: self
-                .found()
-                .gpus
-                .iter()
-                .map(|g| OptionItem {
-                    value: g.id.clone(),
-                    label: g.name.clone(),
-                    detail: Some(match g.vram_total {
-                        Some(bytes) => gpu_memory(bytes),
-                        None => "Shared memory".into(),
-                    }),
-                })
-                .collect(),
+            options: aggregate(
+                "Automatic",
+                Some("the GPU with the most memory"),
+                gpus.collect(),
+            ),
         }
     }
 
-    /// The physical interfaces (`net.rx:<value>`); the detail is Wi-Fi or
-    /// Ethernet and the link speed when the system says.
+    /// The physical interfaces (`net.rx:<value>`), after `All interfaces`
+    /// (`""`: the `net.rx` series); the detail is Wi-Fi or Ethernet and the
+    /// link speed when the system says.
     pub fn interface_options(&mut self) -> Options {
         let nets = self.found().nets.clone();
+        let nets = nets.into_iter().map(|id| OptionItem {
+            detail: self.probe.net_detail(&id),
+            label: id.clone(),
+            value: id,
+        });
         Options {
-            options: nets
-                .into_iter()
-                .map(|id| OptionItem {
-                    detail: self.probe.net_detail(&id),
-                    label: id.clone(),
-                    value: id,
-                })
-                .collect(),
+            options: aggregate("All interfaces", None, nets.collect()),
         }
     }
 
-    /// The physical disks (`disk.read:<value>`); the detail is the model and
-    /// size.
+    /// The physical disks (`disk.read:<value>`), after `All disks` (`""`:
+    /// the `disk.read` series); the detail is the model and size.
     pub fn disk_options(&mut self) -> Options {
         let disks = self.found().disks.clone();
+        let disks = disks.into_iter().map(|id| OptionItem {
+            detail: self.probe.disk_detail(&id),
+            label: id.clone(),
+            value: id,
+        });
         Options {
-            options: disks
-                .into_iter()
-                .map(|id| OptionItem {
-                    detail: self.probe.disk_detail(&id),
-                    label: id.clone(),
-                    value: id,
-                })
-                .collect(),
+            options: aggregate("All disks", None, disks.collect()),
         }
     }
 
@@ -577,6 +575,22 @@ impl State {
                 .collect(),
         }
     }
+}
+
+/// `devices` after the option that stands for them all (value `""`), when
+/// there is one at least.
+fn aggregate(label: &str, detail: Option<&str>, devices: Vec<OptionItem>) -> Vec<OptionItem> {
+    if devices.is_empty() {
+        return devices;
+    }
+    let mut options = Vec::with_capacity(devices.len() + 1);
+    options.push(OptionItem {
+        value: String::new(),
+        label: label.into(),
+        detail: detail.map(Into::into),
+    });
+    options.extend(devices);
+    options
 }
 
 /// A GPU's memory as its maker says it: binary gigabytes (`16 GB`).

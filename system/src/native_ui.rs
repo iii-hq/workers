@@ -53,10 +53,13 @@ pub struct Hardware {
     /// Any power reading (a GPU's or the CPU package's).
     pub power: bool,
     pub gpu: bool,
-    /// cgroup v2 (never on macOS, whose containers run in a VM).
+    /// cgroup v2 and a container runtime (never on macOS, whose containers
+    /// run in a VM).
     pub containers: bool,
     /// PSI, or macOS's memory pressure level.
     pub pressure: bool,
+    /// An NVMe drive, whose health the snapshot reports.
+    pub ssd: bool,
 }
 
 impl Hardware {
@@ -68,6 +71,7 @@ impl Hardware {
         gpu: true,
         containers: true,
         pressure: true,
+        ssd: true,
     };
 
     pub fn of(devices: &Devices, containers: bool) -> Self {
@@ -78,6 +82,7 @@ impl Hardware {
             gpu: !devices.gpus.is_empty(),
             containers,
             pressure: devices.has_pressure(),
+            ssd: devices.ssd,
         }
     }
 
@@ -91,6 +96,7 @@ impl Hardware {
             "gpu" => self.gpu,
             "containers" => self.containers,
             "pressure" => self.pressure,
+            "ssd" => self.ssd,
             _ => true,
         }
     }
@@ -181,18 +187,20 @@ mod tests {
 
     #[test]
     fn widgets_whose_hardware_is_missing_are_dropped() {
+        // The 17 widgets, in the order of `native.widgets.json`, and one
+        // not known yet.
         let all = [
             "machine",
             "gpu",
             "temps",
             "traffic",
             "volumes",
-            "load",
-            "host",
             "health",
-            "cores",
             "processes",
             "workers",
+            "load",
+            "host",
+            "cores",
             "power",
             "fans",
             "pressure",
@@ -208,8 +216,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ids(&available_widgets(&json, &Hardware::ALL)), all);
-        // A desktop without a battery, fans or power, under macOS: no GPU
-        // either.
+        // The Mac mini: no battery, fans, power figure or containers.
         let mac_mini = Hardware {
             battery: false,
             fans: false,
@@ -217,22 +224,27 @@ mod tests {
             gpu: true,
             containers: false,
             pressure: true,
+            ssd: true,
         };
-        let kept = ids(&available_widgets(&json, &mac_mini));
-        for gone in ["battery", "fans", "power", "containers"] {
-            assert!(!kept.iter().any(|k| k == gone), "{gone} in {kept:?}");
-        }
-        for stays in [
-            "machine",
-            "gpu",
-            "pressure",
-            "processes",
-            "workers",
-            "ssd",
-            "someday",
-        ] {
-            assert!(kept.iter().any(|k| k == stays), "{stays} not in {kept:?}");
-        }
+        assert_eq!(
+            ids(&available_widgets(&json, &mac_mini)),
+            [
+                "machine",
+                "gpu",
+                "temps",
+                "traffic",
+                "volumes",
+                "health",
+                "processes",
+                "workers",
+                "load",
+                "host",
+                "cores",
+                "pressure",
+                "ssd",
+                "someday",
+            ]
+        );
         let bare = Hardware {
             battery: false,
             fans: false,
@@ -240,11 +252,29 @@ mod tests {
             gpu: false,
             containers: false,
             pressure: false,
+            ssd: false,
         };
-        assert_eq!(ids(&available_widgets(&json, &bare)).len(), all.len() - 6);
-        // Widgets that are not declared yet are simply not there; the
-        // built file filters like any other.
-        assert_eq!(ids(&available_widgets(WIDGETS, &bare)), ["machine"]);
+        assert_eq!(
+            ids(&available_widgets(&json, &bare)),
+            [
+                "machine",
+                "temps",
+                "traffic",
+                "volumes",
+                "health",
+                "processes",
+                "workers",
+                "load",
+                "host",
+                "cores",
+                "someday",
+            ]
+        );
+        // The built file filters like any other.
+        let built = ids(WIDGETS);
+        let kept = ids(&available_widgets(WIDGETS, &bare));
+        assert!(kept.iter().all(|id| built.contains(id)));
+        assert!(kept.iter().all(|id| bare.shows(id)), "{kept:?}");
         // Not a list: left for NativeUi::widgets to report.
         assert_eq!(available_widgets("{}", &bare), "{}");
     }
@@ -254,11 +284,13 @@ mod tests {
         let mut devices = Devices::default();
         let none = Hardware::of(&devices, false);
         assert!(!none.battery && !none.fans && !none.power && !none.gpu && !none.pressure);
+        assert!(!none.ssd && !none.containers);
         devices.pressure = [false, true, false];
         devices.cpu_power = true;
         devices.battery = true;
+        devices.ssd = true;
         let some = Hardware::of(&devices, true);
-        assert!(some.pressure && some.power && some.battery && some.containers);
+        assert!(some.pressure && some.power && some.battery && some.containers && some.ssd);
     }
 
     #[test]

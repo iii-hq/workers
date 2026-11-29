@@ -356,20 +356,27 @@ async fn the_listers_name_gpus_interfaces_disks_and_sensors() {
     let worker = boot::start(owner.clone(), config(), &engine::ws_url());
     tokio::time::sleep(Duration::from_millis(300)).await;
     let snapshot = call(&client, "system::snapshot", json!({})).await;
-    for (function, key) in [
-        ("system::gpus", "gpus"),
-        ("system::interfaces", "net"),
-        ("system::disks", "disks"),
-        ("system::sensors", "temps"),
+    // The first option of three stands for them all (`""`).
+    for (function, key, all) in [
+        ("system::gpus", "gpus", Some("Automatic")),
+        ("system::interfaces", "net", Some("All interfaces")),
+        ("system::disks", "disks", Some("All disks")),
+        ("system::sensors", "temps", None),
     ] {
         let list = call(&client, function, json!({})).await;
         let options = list["options"].as_array().expect("options");
-        let ids: Vec<&str> = snapshot[key]
+        let mut ids: Vec<&str> = snapshot[key]
             .as_array()
             .unwrap()
             .iter()
             .filter_map(|v| v["id"].as_str())
             .collect();
+        if let Some(all) = all
+            && !ids.is_empty()
+        {
+            ids.insert(0, "");
+            assert_eq!(options[0]["label"], all, "{function}: {list}");
+        }
         let values: Vec<&str> = options.iter().filter_map(|o| o["value"].as_str()).collect();
         assert_eq!(values, ids, "{function}: {list}");
         for option in options {

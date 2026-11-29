@@ -47,10 +47,10 @@ pub const SNAPSHOT_DESCRIPTION: &str = "The machine the engine runs on, now: hos
 pub const HISTORY_DESCRIPTION: &str = "History of the machine's series for a window: 1m (a point a \
      second, only while system::on-sample is observed), 15m (10 s), 1h (1 min) or 24h (15 min). \
      Keys: cpu, ram, swap, gpu, vram, space, psi.cpu, psi.mem, psi.io, battery (%), load, temp \
-     (°C), power.gpu, power.cpu (W), disk.read, disk.write, net.rx, net.tx (B/s), and \
-     <key>:<device> per device (cpu:3, temp:nvme0, fan:gpu0 in RPM, gpu:card1, \
-     power.gpu:card1, space:/, net.rx:enp8s0). A series the machine lacks is absent. Empty \
-     series: all. Gaps are null; memory only, a restart starts empty.";
+     (°C), power.gpu (every GPU), power.cpu (W), disk.read, disk.write, net.rx, net.tx (B/s), \
+     and <key>:<device> per device (cpu:3, temp:nvme0, temp:gpu:card1, fan:gpu:card1 in RPM, \
+     gpu:card1, power.gpu:card1, space:/, net.rx:enp8s0). A series the machine lacks is absent. \
+     Empty series: all. Gaps are null; memory only, a restart starts empty.";
 
 pub const ON_SAMPLE_DESCRIPTION: &str = "One call per sample of the machine: { at, values: { <key>: \
      number } } with the keys of system::history. Observed, the worker samples every second and \
@@ -60,14 +60,18 @@ pub const ON_SAMPLE_DESCRIPTION: &str = "One call per sample of the machine: { a
 pub const VOLUMES_DESCRIPTION: &str = "The volumes (real filesystems, one per device, / first) as \
      options: { options: [{ value: <mount point>, label, detail: '<fs> · <used> of <size>' }] }.";
 
-pub const GPUS_DESCRIPTION: &str = "The GPUs as options, the one the gpu series follows first: \
-     { options: [{ value: <id in gpu:<id>>, label: <name>, detail: <memory, e.g. '16 GB'> }] }.";
+pub const GPUS_DESCRIPTION: &str = "The GPUs as options: { options: [{ value: '', label: \
+     'Automatic', detail: 'the GPU with the most memory' } (the gpu series), then each GPU, that \
+     one first: { value: <id in gpu:<id>>, label: <name>, detail: <memory, e.g. '16 GB'> }] }; \
+     empty without a GPU.";
 
 pub const INTERFACES_DESCRIPTION: &str = "The physical network interfaces as options: { options: \
-     [{ value: <id in net.rx:<id>>, label, detail?: 'Wi-Fi' | 'Ethernet · 1 Gb/s' }] }.";
+     [{ value: '', label: 'All interfaces' } (the net.rx series), then each: { value: <id in \
+     net.rx:<id>>, label, detail?: 'Wi-Fi' | 'Ethernet · 1 Gb/s' }] }; empty without one.";
 
-pub const DISKS_DESCRIPTION: &str = "The physical disks as options: { options: [{ value: <id in \
-     disk.read:<id>>, label, detail?: '<model> · <size>' }] }.";
+pub const DISKS_DESCRIPTION: &str = "The physical disks as options: { options: [{ value: '', \
+     label: 'All disks' } (the disk.read series), then each: { value: <id in disk.read:<id>>, \
+     label, detail?: '<model> · <size>' }] }; empty without one.";
 
 pub const SENSORS_DESCRIPTION: &str = "The temperature sensors as options, the CPU's first: { \
      options: [{ value: <id in temp:<id>>, label, detail?: 'limit 89 °C' }] }.";
@@ -85,7 +89,8 @@ pub const ON_WORKERS_DESCRIPTION: &str = "Every 3 seconds while observed (and ne
 pub const ON_CONTAINERS_DESCRIPTION: &str = "Every 3 seconds while observed (and never \
      otherwise): { at, containers: [{ id, name, cpu, mem }], unsupported? }, each container's \
      cgroup (Docker, Podman, systemd-nspawn, LXC): cpu % of one core, mem bytes. unsupported: \
-     true without cgroup v2 (macOS). Only the system worker calls it.";
+     true without cgroup v2 or without a container runtime (and on macOS). Only the system \
+     worker calls it.";
 
 /// The observer a call of `system::on-sample` is for: its metadata's
 /// `for_observer`. `None` for a sample every observer receives.

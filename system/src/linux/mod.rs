@@ -34,7 +34,9 @@ use std::time::{Duration, Instant};
 
 use crate::config::Config;
 use crate::model::{human_bytes, link_speed};
-use crate::reading::{Details, Devices, GpuInfo, GpuNow, PressureNow, Reading, SsdInfo};
+use crate::reading::{
+    Details, Devices, GpuInfo, GpuNow, PressureNow, Reading, SensorInfo, SsdInfo, TempInfo,
+};
 
 /// Where `/proc`, `/sys` and `/etc` are: `/` on a machine, a fixture
 /// directory in the tests.
@@ -212,6 +214,9 @@ pub struct Probe {
     amd: Vec<gpu_amd::AmdGpu>,
     nvml: Option<nvml::Nvml>,
     nvml_tried: bool,
+    /// The NVIDIA devices that read a temperature, after the hwmon sensors
+    /// in [`Devices::temps`] (`gpu:nvidia0`).
+    nv_temps: Vec<usize>,
     /// What each entry of [`Devices::gpus`] is.
     gpus: Vec<GpuRef>,
     pci_names: gpu_amd::PciNames,
@@ -256,6 +261,7 @@ impl Probe {
             amd: Vec::new(),
             nvml: None,
             nvml_tried: false,
+            nv_temps: Vec::new(),
             gpus: Vec::new(),
             pci_names: gpu_amd::PciNames::default(),
             disks: Vec::new(),
@@ -284,7 +290,6 @@ impl Probe {
         self.fans = hwmon::Fans::discover(&self.root, &mut self.buf);
         self.rapl = power::Rapl::open(&self.root, &mut self.buf);
         self.battery = battery::Battery::find(&self.root);
-        self.held_temps = vec![f32::NAN; self.sensors.len()];
         self.held_fans = vec![f32::NAN; self.fans.len()];
         self.held_battery = f32::NAN;
         self.slow_at = None;
@@ -300,6 +305,21 @@ impl Probe {
             self.nvml_tried = true;
             self.nvml = nvml::Nvml::load();
         }
+        let mut temps = self.sensors.infos();
+        self.nv_temps.clear();
+        if let Some(nvml) = &self.nvml {
+            for (i, gpu) in nvml.devices().iter().enumerate() {
+                if nvml.temperature(i).is_some() {
+                    self.nv_temps.push(i);
+                    temps.push(SensorInfo {
+                        id: format!("gpu:{}", gpu.id),
+                        label: gpu.name.clone(),
+                        max: None,
+                    });
+                }
+            }
+        }
+        self.held_temps = vec![f32::NAN; temps.len()];
         let mut gpus: Vec<(GpuInfo, u64, GpuRef)> = Vec::new();
         for (i, gpu) in self.amd.iter().enumerate() {
             gpus.push((gpu.info(), gpu.vram_total, GpuRef::Amd(i)));
@@ -329,11 +349,12 @@ impl Probe {
             volumes: self.volumes.iter().map(|v| v.info()).collect(),
             cpu_temp: self.sensors.has_cpu(),
             cores: self.cores.clone(),
-            temps: self.sensors.infos(),
+            temps,
             fans: self.fans.infos(),
             cpu_power: self.rapl.is_some(),
             pressure,
             battery: self.battery.is_some(),
+            ssd: !nvme::controllers(&self.root).is_empty(),
         }
     }
 
@@ -419,8 +440,15 @@ impl Probe {
         let first_slow = usize::from(self.sensors.has_cpu());
         if slow {
             self.slow_at = Some(Instant::now());
-            for i in first_slow..self.held_temps.len() {
+            for i in first_slow..self.sensors.len() {
                 self.held_temps[i] = self.sensors.read(i, &mut self.buf);
+            }
+            for (k, &i) in self.nv_temps.iter().enumerate() {
+                self.held_temps[self.sensors.len() + k] = self
+                    .nvml
+                    .as_ref()
+                    .and_then(|n| n.temperature(i))
+                    .unwrap_or(f32::NAN);
             }
             for i in 0..self.held_fans.len() {
                 self.held_fans[i] = self.fans.read(i, &mut self.buf);
@@ -513,6 +541,26 @@ impl Probe {
         }
     }
 
+    /// Every sensor that reads a plausible temperature now: hwmon's, then
+    /// each NVIDIA GPU's.
+    fn temperatures(&mut self) -> Vec<TempInfo> {
+        let mut temps = self.sensors.read_all(&mut self.buf);
+        if let Some(nvml) = &self.nvml {
+            for &i in &self.nv_temps {
+                let gpu = &nvml.devices()[i];
+                if let Some(c) = nvml.temperature(i) {
+                    temps.push(TempInfo {
+                        id: format!("gpu:{}", gpu.id),
+                        label: gpu.name.clone(),
+                        c,
+                        max: None,
+                    });
+                }
+            }
+        }
+        temps
+    }
+
     /// What only the snapshot needs.
     pub fn details(&mut self) -> Details {
         let stat = std::fs::read(self.root.path("proc/stat")).unwrap_or_default();
@@ -521,7 +569,7 @@ impl Probe {
             cpu_model: host::cpu_model(&self.root),
             threads: cpu::count_threads(&stat),
             mhz: cpu::max_mhz(&self.root),
-            temps: self.sensors.read_all(&mut self.buf),
+            temps: self.temperatures(),
             fans: self.fans.read_all(&mut self.buf),
             battery: self.battery.as_ref().and_then(|b| b.details(&mut self.buf)),
             gpu_temps: self

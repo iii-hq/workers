@@ -12,7 +12,9 @@
 //! | systemd-nspawn, libvirt | `machine.slice/machine-<name>.scope`, `machine.slice/systemd-nspawn@<name>.service` |
 //! | LXC | `lxc.payload.<name>` |
 //!
-//! Kubernetes pods (`kubepods.slice`) are left out. iii's own sandboxes
+//! Without cgroup v2, or without any container runtime, there is nothing
+//! to measure (`unsupported`). Kubernetes pods (`kubepods.slice`) are left
+//! out. iii's own sandboxes
 //! are libkrun microVMs, child processes of the `sandbox-libkrun` worker
 //! rather than cgroups: they show in `system::on-workers`, in that
 //! worker's tree.
@@ -179,9 +181,24 @@ impl Cgroups {
         ]
     }
 
-    /// Whether the machine has a unified (v2) cgroup hierarchy.
+    /// Whether the machine has a unified (v2) cgroup hierarchy and a
+    /// container runtime: Docker's or Podman's socket or program, LXC or
+    /// Incus, or systemd-machined's `machine.slice` (nspawn, libvirt).
     pub fn supported(&self) -> bool {
+        const RUNTIMES: [&str; 10] = [
+            "var/run/docker.sock",
+            "run/docker.sock",
+            "run/podman/podman.sock",
+            "sys/fs/cgroup/docker",
+            "sys/fs/cgroup/machine.slice",
+            "sys/fs/cgroup/lxc.pivot",
+            "usr/bin/docker",
+            "usr/bin/podman",
+            "usr/bin/lxc-start",
+            "usr/bin/incus",
+        ];
         self.root.exists("sys/fs/cgroup/cgroup.controllers")
+            && RUNTIMES.iter().any(|path| self.root.exists(path))
     }
 
     /// Every container's cgroup now.
