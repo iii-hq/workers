@@ -323,7 +323,7 @@
   flex-direction: column;
   gap: 14px;
   padding: 18px 20px 20px;
-  background: var(--color-bg);
+  background: var(--color-panel);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-diag-step-text {
   margin: 0;
@@ -350,4 +350,18 @@
   [data-iii-ui='iii-cloud'] .iii-cloud-diag-legend {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-diag-pill {
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-full);
+  background: var(--color-panel);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-diag-todo > .iii-cloud-link {
+  font-size: 12px;
 }

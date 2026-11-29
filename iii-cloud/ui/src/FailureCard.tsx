@@ -253,7 +253,11 @@ export function FailureCard({
             </div>
           </div>
         </SectionCard>
-        <SectionCard title="Likely cause" end={<Chip>iii cloud's diagnosis, not tried yet</Chip>} flush>
+        <SectionCard
+          title="Likely cause"
+          end={<Chip className="iii-cloud-diag-pill">iii cloud's diagnosis, not tried yet</Chip>}
+          flush
+        >
           <div className="iii-cloud-diag-cols">
             <div className="iii-cloud-diag-cause">
               <p className="iii-cloud-text">{diag.cause}</p>
