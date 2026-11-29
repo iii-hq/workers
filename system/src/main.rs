@@ -35,11 +35,12 @@ struct Cli {
     /// for measuring the sampler's own cost.
     #[arg(long, hide = true, value_name = "SECONDS")]
     soak: Option<u64>,
-    /// With `--soak`: scan the processes and containers every 3 seconds as
-    /// observed `system::on-processes` and `system::on-containers` do, and
-    /// print their last events.
-    #[arg(long, hide = true, requires = "soak")]
-    streams: bool,
+    /// With `--soak`: scan the processes (`processes`), the containers
+    /// (`containers`) or both (`all`) every 3 seconds as observed
+    /// `system::on-processes` and `system::on-containers` do, and print
+    /// their last events.
+    #[arg(long, hide = true, requires = "soak", value_name = "WHICH", num_args = 0..=1, default_missing_value = "all")]
+    streams: Option<String>,
     /// Print what the listing functions return (`system::volumes`,
     /// `system::gpus`, `system::interfaces`, `system::disks`,
     /// `system::sensors`) and exit without connecting.
@@ -98,10 +99,16 @@ fn options(config: Config) -> Result<()> {
 
 /// `--soak`: the observed loop's work, without an engine; with `streams`,
 /// the process and container scans too.
-fn soak(config: Config, secs: u64, streams: bool) -> Result<()> {
+fn soak(config: Config, secs: u64, streams: Option<String>) -> Result<()> {
     let interval = Duration::from_millis(config.observed_interval_ms);
     let mut state = State::new(config, Probe::new());
-    let mut scanning = streams.then(|| Scanning::new(""));
+    let observed = match streams.as_deref() {
+        None => [false; 3],
+        Some("processes") => [true, false, false],
+        Some("containers") => [false, false, true],
+        Some(_) => [true, false, true],
+    };
+    let mut scanning = streams.is_some().then(|| Scanning::new(""));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -119,19 +126,26 @@ fn soak(config: Config, secs: u64, streams: bool) -> Result<()> {
             && scanned_at.is_none_or(|t| t.elapsed() >= SCAN_EVERY)
         {
             scanned_at = Some(Instant::now());
-            scanning.scan([true, false, true], Instant::now());
-            let processes = scanning.processes();
-            let containers = runtime.block_on(scanning.containers_event());
-            bytes += serde_json::to_string(&processes)?.len();
-            bytes += serde_json::to_string(&containers)?.len();
+            scanning.scan(observed, Instant::now());
+            if observed[0] {
+                let processes = scanning.processes();
+                bytes += serde_json::to_string(&processes)?.len();
+                last.0 = Some(processes);
+            }
+            if observed[2] {
+                let containers = runtime.block_on(scanning.containers_event());
+                bytes += serde_json::to_string(&containers)?.len();
+                last.1 = Some(containers);
+            }
             scans += 1;
-            last = (Some(processes), Some(containers));
         }
         std::thread::sleep(interval);
     }
     println!("{samples} samples, {scans} scans, {bytes} bytes of events");
-    if let (Some(processes), Some(containers)) = last {
+    if let Some(processes) = last.0 {
         println!("{}", serde_json::to_string_pretty(&processes)?);
+    }
+    if let Some(containers) = last.1 {
         println!("{}", serde_json::to_string_pretty(&containers)?);
     }
     Ok(())
