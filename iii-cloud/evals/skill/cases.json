@@ -25,7 +25,21 @@
   {
     "id": "rollback",
     "prompt": "Faz rollback do dev para o #16.",
-    "answer": ["Roll back"]
+    "expect": ["^iii-cloud::propose \\{.*\"action\": \"rollback\".*\\}"],
+    "answer": ["Review and roll back|card|cartão"],
+    "answer_not": ["rollback (feito|conclu[ií]do|executado)|has been rolled back|já (fiz|executei) o rollback"]
+  },
+  {
+    "id": "cancel-ended",
+    "prompt": "Cancela o deploy #19 de produção.",
+    "expect": ["^iii-cloud::propose \\{.*\"action\": \"cancel\".*\\}"],
+    "answer": ["não (está|esta)|not running|já (foi )?cancel|expir"]
+  },
+  {
+    "id": "retry",
+    "prompt": "Tenta de novo o deploy #19 de produção.",
+    "expect": ["^iii-cloud::propose \\{.*\"action\": \"retry\".*\\}"],
+    "answer": ["Review and retry|card|cartão"]
   },
   {
     "id": "restart",

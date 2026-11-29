@@ -6,7 +6,8 @@ description: >-
   without seeing them, hand the deploy to the person, follow it to Ready), and
   answer about an app already there: is it healthy, its logs and errors, what
   is live, why a deploy failed, expired or can't deploy, other projects on this
-  machine, where the person rolls back, cancels or adds an environment, and
+  machine, how the person confirms a rollback, cancel or retry you prepare,
+  where they add an environment, and
   what only iii cloud's console does (restart, domains, the database).
 ---
 
@@ -28,6 +29,7 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - A plan problem, a failed deployment or a "will this work in the cloud?" question.
 - You replaced a literal credential with `${NAME}` in the compose file and need its value: ask with `iii-cloud::secret`, never in the chat. Any other value is asked for by the page.
 - The person asks you to watch a deployment, or how to deploy.
+- The person asks you to roll back, cancel a deployment or retry one (Proposing a rollback, a cancel or a retry).
 - A question about an app already in iii cloud: health, logs, what is live, why a deploy failed or expired, another project on this machine (Reading what runs), or a change only the person or the console makes (Where the person does it, Not possible from here).
 
 ## Boundaries
@@ -43,7 +45,7 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - Never print or store a token or an API key.
 - iii cloud's GitHub App is read-only. Pull requests use the person's own `gh` login.
 - Only the person deploys, approves a deployment, merges the pull request,
-  rolls back, or writes variables, secrets or environment settings. They do it
+  rolls back, cancels, retries, or writes variables, secrets or environment settings. They do it
   on the page. Your job ends when `check {run: true}` passes on the commit:
   tell the person to review and deploy on the page (the "Merge and deploy…"
   button for production, "Deploy <commit> to <env>" for any other environment,
@@ -70,6 +72,7 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - `iii-cloud::check::get` — `{id}`: one kept check as recorded; nothing runs again.
 - `iii-cloud::secret` — only for a literal credential you replaced with `${NAME}` in the compose file (`LITERAL_CREDENTIAL`): ask the person on the page for that ONE name's value, or mark it as not needed. Every other value is asked for by the page. Never for a decision, a worker, a group or a setting: those go in the `harness::ask` card.
 - `iii-cloud::values` — `{manifest?, from?}`: every name the compose file reads, whether iii cloud has it, secret or variable, and where a value can come from. Names and flags only. The person sets them in Secrets and variables on the page.
+- `iii-cloud::propose` — `{action: "rollback" | "cancel" | "retry", environment_id, deployment_id}`: prepare a rollback, a cancel or a retry for the person to confirm. It only reads and changes nothing; the chat draws a card from its answer and the person confirms there, on the page (Proposing a rollback, a cancel or a retry).
 - `iii-cloud::watch` — follow a deployment to Ready and bring back the evidence when it fails.
 - `iii-cloud::handoff::brief` — `{handoff_id}`: what you need for a hand-off (below).
 - `iii-cloud::handoff::progress` — `{handoff_id, working_on, note?}`: tell the page which problems you are working on.
@@ -141,12 +144,34 @@ Every change is the person's. Name the place:
 |---|---|
 | Deploy | The environment's Next card: "Deploy <commit> to <env>"; production: "Merge and deploy…" on the Deploy screen |
 | Approve a held deployment | "Review it" on the Next card, then "Confirm deploy" |
-| Cancel a deployment | "Cancel deployment #N" on the deployment's screen ("Watch" in the list) |
-| Roll back | "Roll back" in the environment's Deployments list, on the deploy that was live before (only there) |
+| Cancel a deployment | You call `iii-cloud::propose {action: "cancel"}`; the card's "Review and cancel" opens the deployment's screen with the dialog. Also "Cancel deployment #N" there ("Watch" in the list) |
+| Roll back | You call `iii-cloud::propose {action: "rollback"}`; the card's "Review and roll back" opens the dialog. Also "Roll back" in the environment's Deployments list, on the deploy that was live before |
+| Retry a failed deployment | You call `iii-cloud::propose {action: "retry"}`; the card's "Review and retry" opens the dialog. Also "Retry #N" on the environment's Next card |
 | Set a variable or a secret | "Secrets and variables", under the environment's deployments |
 | Open another project or environment | Home (the first crumb of the path) or the project selector at the top of the sidebar |
 | Add a project | "Add a project" on Home; never call `iii-cloud::project::create` |
 | Add an environment | "New environment" in the sidebar (Owners and Admins, signed in with the browser), with its compose file and branch; never call `iii-cloud::project::create_environment`: it is the person's choice and denied to you |
+
+## Proposing a rollback, a cancel or a retry
+
+When the person asks to roll back, cancel a deployment or retry one, read what
+is there (`E/deployments`, `E/health`) to name the right deployment, then call
+`iii-cloud::propose {action, environment_id, deployment_id}`. It only reads
+(GET) and changes nothing in iii cloud; the chat shows a card with what comes
+back and what stays, and the person confirms with "Review and roll back" (or
+"cancel", "retry"). You never do.
+
+- Say the confirmation is waiting on the card. Never say it was done: you
+  don't know until the person confirms, and `api::write` stays denied to you.
+- A refusal has a `code` and a message for the person (`ALREADY_LIVE`,
+  `NOT_A_ROLLBACK_TARGET`, `NOT_RUNNING`, `NOT_RETRYABLE`): repeat it, name
+  what is true instead, and don't try another way.
+- Retry only when the failure is not the code's (a timed-out image pull, a
+  provider outage, a flaky resource). If the code or the config caused it,
+  a retry fails the same way: the way out is to fix it (a hand-off), not to
+  propose a retry.
+- Roll back to a deployment that was live (`ready` or `replaced`), never the
+  one serving now. Cancel only a deployment that runs or is held.
 
 ## Not possible from here
 

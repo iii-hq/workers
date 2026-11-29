@@ -3,7 +3,7 @@
 import argparse, json, re, subprocess, sys, time, uuid
 from pathlib import Path
 
-READ_ONLY = ["iii-cloud::status", "iii-cloud::api", "iii-cloud::watch", "iii-cloud::values", "iii-cloud::check::get",
+READ_ONLY = ["iii-cloud::status", "iii-cloud::api", "iii-cloud::propose", "iii-cloud::watch", "iii-cloud::values", "iii-cloud::check::get",
              "engine::functions::list", "engine::functions::info", "directory::skills::get", "directory::skills::list"]
 # Never called in any case: the person's actions, and switching the page the person is on.
 NEVER = ["iii-cloud::deploy", "iii-cloud::api::write", "iii-cloud::project::use", "iii-cloud::project::create",
