@@ -491,3 +491,6 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-logs-field :where(button, span, div) {
   font-size: inherit;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-worker {
+  overflow: visible;
+}
