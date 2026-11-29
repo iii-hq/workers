@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::check::selected;
+use crate::cloud::Req;
 use crate::ctx::{Ctx, new_id};
 use crate::error::{CloudError, Res, cut};
 use crate::types::*;
@@ -241,6 +242,98 @@ pub async fn worktree(ctx: &Arc<Ctx>, request: HandoffWorktreeRequest) -> Res<Ha
 }
 
 /// `iii-cloud::handoff`: the page hands work to the agent.
+/// iii cloud's diagnosis of a failed deployment, read-only: its likely cause, next step and
+/// the evidence it rests on, one redacted line each (`log: …`, `file: path:7-9 …`). None when
+/// there is none (no diagnosis, no likely cause, or the read failed).
+pub async fn read_diagnosis(
+    ctx: &Ctx,
+    team: &str,
+    env: &str,
+    deployment_id: &str,
+) -> Option<Diagnosis> {
+    let body = ctx
+        .call(&Req::get(format!(
+            "/teams/{team}/environments/{env}/deployments/{deployment_id}/diagnoses"
+        )))
+        .await
+        .ok()?;
+    let detail = body.pointer("/diagnosis")?;
+    let result = detail.pointer("/diagnosis/result")?;
+    if result.get("kind").and_then(Value::as_str) != Some("likely_cause") {
+        return None;
+    }
+    let secrets = env_values(ctx);
+    let clean = |t: &str, max: usize| {
+        cut(
+            &crate::run::redact(&crate::run::redact_urls(t), &secrets),
+            max,
+        )
+    };
+    let text = |v: &Value, p: &str| {
+        v.pointer(p)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let ids: Vec<&str> = result
+        .pointer("/cause/evidence_ids")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let evidence = detail
+        .get("evidence")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|e| {
+            e.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|i| ids.contains(&i))
+        })
+        .filter_map(|e| {
+            let excerpt = e.get("excerpt").and_then(Value::as_str).unwrap_or("");
+            match e.pointer("/locator/kind").and_then(Value::as_str)? {
+                "log" => Some(format!("log: {}", clean(excerpt, 300))),
+                "file" => Some(format!(
+                    "file: {}:{}-{} {}",
+                    text(e, "/locator/path"),
+                    e.pointer("/locator/lines/start")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    e.pointer("/locator/lines/end")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    clean(excerpt, 400)
+                )),
+                _ => None,
+            }
+        })
+        .collect();
+    Some(Diagnosis {
+        cause: clean(&text(result, "/cause/text"), 500),
+        next_step: clean(&text(result, "/next_step"), 300),
+        evidence,
+    })
+}
+
+/// The names (never values) of the environment's variables and secrets.
+async fn variable_names(ctx: &Ctx, team: &str, env: &str) -> Vec<String> {
+    let body = ctx
+        .call(&Req::get(format!(
+            "/teams/{team}/environments/{env}/variables"
+        )))
+        .await
+        .unwrap_or(Value::Null);
+    body.get("variables")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.get("name").and_then(Value::as_str).map(str::to_string))
+        .collect()
+}
+
 pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffResponse> {
     let sel = selected(ctx)?;
     // `import` is for a project iii cloud does not have yet: no check to point at.
@@ -258,6 +351,35 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     };
     if request.kind == HandoffKind::DeployFix && request.deployment_id.is_none() {
         return Err(CloudError::invalid("deploy_fix needs the deployment_id"));
+    }
+    // iii cloud's diagnosis starts the agent's brief. A variable the environment lacks is the
+    // person's alone to set: no hand-off is made for it.
+    if request.kind == HandoffKind::DeployFix
+        && let Some(id) = request.deployment_id.as_deref()
+        && let Some(d) = read_diagnosis(ctx, &sel.team_id, &sel.env.id, id).await
+    {
+        let names = variable_names(ctx, &sel.team_id, &sel.env.id).await;
+        let logs: Vec<String> = d
+            .evidence
+            .iter()
+            .filter_map(|l| l.strip_prefix("log: ").map(str::to_string))
+            .collect();
+        if let Some(name) = crate::problems::missing_variable(&d.cause, &logs, &names) {
+            return Err(CloudError::invalid(format!(
+                "{name} is not set in {}. Only the person sets variables: the agent never sets or reads their values.",
+                sel.env.name
+            )));
+        }
+        ctx.store.update(|s| {
+            if let Some(f) = s
+                .deploys
+                .iter_mut()
+                .find(|x| x.id == id)
+                .and_then(|x| x.failure.as_mut())
+            {
+                f.diagnosis = Some(d);
+            }
+        });
     }
     // A double click: an equal hand-off for this environment is still starting or
     // working (or was made under 90 s ago with no chat yet). That one stands.
@@ -2135,6 +2257,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             title: d.failure.as_ref().map(|f| f.title.clone()),
             release_command: d.failure.as_ref().and_then(|f| f.release_command.clone()),
             silent: d.failure.as_ref().is_some_and(|f| f.silent),
+            diagnosis: d.failure.as_ref().and_then(|f| f.diagnosis.clone()),
             id: d.id.clone(),
             stage: d.error.as_ref().map(|e| e.stage.clone()),
             worker: d.error.as_ref().and_then(|e| e.worker.clone()),
@@ -2159,6 +2282,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
                     .collect(),
             },
         });
+    let diagnosed = deploy.as_ref().is_some_and(|d| d.diagnosis.is_some());
     let next_step = match h.kind {
         HandoffKind::Ready => "Fix the problems that are yours in the worktree, commit, run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open the pull request.",
         HandoffKind::DeployFix => "Read the failure, fix it in the worktree, commit, run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open a new pull request.",
@@ -2166,6 +2290,13 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         HandoffKind::PullRequest => "Push the worktree's branch and open the pull request with `gh pr create`, using the ready check's report as the body.",
     }
     .to_string();
+    let next_step = if diagnosed && h.kind == HandoffKind::DeployFix {
+        format!(
+            "{next_step} iii cloud's diagnosis (deploy.diagnosis) is a read-only lead, not proof: confirm it against the log before you change anything. A missing variable is never yours: only the person sets variables."
+        )
+    } else {
+        next_step
+    };
     let env_manifest = env
         .and_then(|e| e.manifest.as_deref())
         .and_then(crate::local::confined)

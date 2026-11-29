@@ -617,6 +617,18 @@ pub struct BriefDeploy {
     pub release_command: Option<String>,
     #[serde(default)]
     pub silent: bool,
+    /// iii cloud's diagnosis, read when the hand-off was made (`None`: it had no likely cause).
+    #[serde(default)]
+    pub diagnosis: Option<Diagnosis>,
+}
+
+/// iii cloud's read-only diagnosis of a failed deployment: a lead, not proof.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Diagnosis {
+    pub cause: String,
+    pub next_step: String,
+    /// What it rests on, one line each (a log line, a file and its lines), redacted.
+    pub evidence: Vec<String>,
 }
 
 /// A failed deploy in plain words (spec: readable failures).
@@ -636,6 +648,9 @@ pub struct DeployFailure {
     /// The release command from the manifest, for a release failure.
     #[serde(default)]
     pub release_command: Option<String>,
+    /// iii cloud's diagnosis of the failure, when it has a likely cause.
+    #[serde(default)]
+    pub diagnosis: Option<Diagnosis>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
