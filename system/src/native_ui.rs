@@ -99,7 +99,12 @@ mod tests {
     fn descriptor_lists_the_machine_widget_at_catalogue_4() {
         let meta = native_ui().metadata();
         let widgets = meta["native_ui"]["widgets"].as_array().expect("widgets");
-        assert_eq!(widgets.len(), 1);
+        let ids: Vec<&str> = widgets.iter().filter_map(|w| w["id"].as_str()).collect();
+        assert_eq!(
+            ids.join(" "),
+            "machine gpu temps traffic volumes health processes workers load host \
+             cores power fans pressure battery ssd containers"
+        );
         let machine = &widgets[0];
         assert_eq!(machine["id"], "machine");
         assert_eq!(machine["catalog"], 4);

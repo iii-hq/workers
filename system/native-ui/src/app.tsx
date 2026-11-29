@@ -8,9 +8,15 @@
  * Published by src/native_ui.rs as system/native.js; catalogue 3 (Chart,
  * Stat, Meter).
  *
- * The Machine widget for the iii app's Home is src/machine.tsx (catalogue
- * 4, declared with the page below; each widget carries its own catalogue);
- * it follows the worker with src/follow.ts.
+ * The widgets for the iii app's Home (catalogue 4, declared with the page
+ * below; each widget carries its own catalogue): Machine (src/machine.tsx),
+ * and one per figure the worker measures: GPU and Power (src/gpu.tsx),
+ * Temperatures and Fans (src/sensors.tsx), Traffic, Volumes and SSD health
+ * (src/storage.tsx), Health (src/health.tsx), Load, Cores and Pressure
+ * (src/cpu.tsx), This machine and Battery (src/host.tsx), Processes, iii
+ * workers and Containers (src/tables.tsx). They share the follow logic of
+ * src/follow.ts. The worker leaves out of its descriptor the ones whose
+ * hardware the machine lacks.
  */
 
 import {
@@ -36,6 +42,7 @@ import {
   Stat,
   Text,
 } from '@iii-dev/native-ui'
+import { cores, load, pressure } from './cpu'
 import {
   bytesText,
   type History,
@@ -52,7 +59,13 @@ import {
   uptime,
   WINDOWS,
 } from './data'
+import { gpu, power } from './gpu'
+import { health } from './health'
+import { battery, host } from './host'
 import { machine } from './machine'
+import { fans, temps } from './sensors'
+import { ssd, traffic, volumes } from './storage'
+import { containers, processes, workers } from './tables'
 
 const CPU_LINE = 85
 
@@ -328,4 +341,28 @@ function Root() {
   )
 }
 
-defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
+// In the gallery's order. An iii app that keeps only the first eight (an
+// older Android parser) keeps these first.
+defineApp({
+  catalog: 3,
+  pages: { root: Root },
+  widgets: {
+    machine,
+    gpu,
+    temps,
+    traffic,
+    volumes,
+    health,
+    processes,
+    workers,
+    load,
+    host,
+    cores,
+    power,
+    fans,
+    pressure,
+    battery,
+    ssd,
+    containers,
+  },
+})
