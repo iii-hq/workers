@@ -82,7 +82,8 @@ Nothing is configured. In this order:
   pinned commit, the one the templates were built and tested with (fetched by its id and checked, recorded in
   `vendor/native-ui/SOURCE`, with the repository's license), with a `pnpm-workspace.yaml` that carries that commit's
   catalog. A folder that already is a pnpm workspace is left alone (the agent is told what to add), and a
-  `vendor/native-ui` that differs (edits, another commit) is replaced only after the user's yes.
+  `vendor/native-ui` that differs (edits, another commit; its `node_modules/` does not count) is replaced only after
+  the user's yes.
 - **App:** templates for a complete small app (a list, a field, a button, a change event observed), its build
   (`buildNativeUi`: type check, 256 KiB limit, a smoke run) and its tests in the SDK's test host.
 - **Worker:** `serveNativeUi` registers the internal `<ns>::native-ui` with the descriptor (title, icon, blurb, the

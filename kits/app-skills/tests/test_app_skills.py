@@ -53,6 +53,7 @@ def blocks(skill):
     for body in re.findall(r"```bash\n(.*?)```", text, re.S):
         title = body.split("\n", 1)[0]
         assert title.startswith("# "), f"a bash block of {skill} does not start with a `# <title>` line"
+        assert title[2:] not in found, f"{skill} has two bash blocks titled {title[2:]!r}"
         found[title[2:]] = body
     return found
 
@@ -580,7 +581,9 @@ class UploadTests(FakeEngineCase):
     def test_the_upload_never_hangs_on_a_stalled_link_and_has_no_total_cap(self):
         upload = blocks("iii-storage")[UPLOAD]
         self.assertIn("--connect-timeout 30 --speed-limit 1 --speed-time 120 -X PUT", upload)
-        self.assertNotIn("--max-time", upload.split("-X PUT", 1)[1].split("\n", 2)[0])
+        put = [c for c in upload.replace("\\\n", " ").splitlines() if "-X PUT" in c]
+        self.assertEqual(len(put), 1, put)
+        self.assertIsNone(re.search(r"--max-time|\s-m\s|\s-m[0-9]", put[0]), put[0])
 
     def test_a_short_upload_stops(self):
         self.scenario({"49200": STORAGE}, size_delta=-1)
@@ -775,7 +778,7 @@ class DatabaseTests(FakeEngineCase):
             self.assertEqual(self.db_run(shell, DB_WRITE, CONN="app", STATEMENTS=statements),
                              (0, "committed: 2 statement(s)\n  1: 1 row(s), returned [[7]]\n  2: 1 row(s)\n"))
             payload = json.loads(self.calls()[-1][self.calls()[-1].index("--json") + 1])
-            self.assertEqual(payload["statements"][0], "INSERT INTO notes (body) VALUES ('first')")
+            self.assertEqual(payload, {"db": "app", "statements": json.loads(statements)})
         self.answers["database::executeBatch"] = {"committed": False, "failed_index": 1,
                                                   "error": {"code": "DRIVER_ERROR", "message": "no such column: bdy"}}
         self.db(self.connections)
@@ -815,13 +818,14 @@ class DatabaseTests(FakeEngineCase):
                          (0, "rolled back, nothing changed: statement 1 failed: no such table: t\n"))
 
     def test_a_write_that_timed_out_has_an_unknown_outcome(self):
-        self.db(self.connections, timeouts=["database::executeBatch"])
         for shell in SHELLS:
+            self.db(self.connections, timeouts=["database::executeBatch"])   # a new call log per shell
             self.assertEqual(self.db_run(shell, DB_WRITE, CONN="app", STATEMENTS='["INSERT INTO t VALUES (1)"]'), (1, (
                 "unknown: no answer in time, so the batch may or may not have committed. Read the data first;\n"
                 "  never run the batch again blindly\n")))
-        write = [c for c in self.calls() if c[1:2] == ["database::executeBatch"]][-1]
-        self.assertEqual(write[write.index("--timeout-ms") + 1], "120000")
+            writes = [c for c in self.calls() if c[1:2] == ["database::executeBatch"]]
+            self.assertEqual(len(writes), 1, (shell, writes))
+            self.assertEqual(writes[0][writes[0].index("--timeout-ms") + 1], "120000")
 
     def test_destructive_statements_need_the_code_of_a_yes(self):
         self.answers["database::executeBatch"] = {"committed": True, "results": [{"affected_rows": 3, "rows": []}]}
@@ -1010,9 +1014,17 @@ class NativeUiTests(FakeEngineCase):
                          ("demo-notes.js", False), ("demo-notes/a/b.js", True), ("demo-notes//x.js", True)):
             row = descriptor("demo-notes")
             row["metadata"]["native_ui"]["bundle"]["path"] = path
-            self.engine_with(row)
-            code, out = self.check(SHELLS[0])
-            self.assertEqual("problem: bundle.path must be" in out, not ok, (path, out))
+            self.engine_with(row, serve={"demo-notes": {"content": BUNDLE, "path": path}})
+            for shell in SHELLS:
+                code, out = self.check(shell)
+                self.assertEqual("problem: bundle.path must be" in out, not ok, (path, out))
+                fetches = [c for c in self.calls() if c[:2] == ["trigger", "demo-notes::native-ui"]]
+                if ok:
+                    self.assertEqual(code, 0, (path, out))
+                    self.assertIn(f"bundle: {path}, {len(BUNDLE.encode())} bytes, sha256 matches\n", out)
+                    self.assertEqual(json.loads(fetches[-1][fetches[-1].index("--json") + 1]), {"path": path})
+                else:
+                    self.assertEqual((code, fetches), (1, []), (path, out))
 
     def test_v_catalog_and_size_are_whole_numbers_as_the_host_reads_them(self):
         cases = [({"v": "1"}, "problem: v is \"1\"; it must be the number 1"),
@@ -1182,7 +1194,10 @@ class NativeUiTests(FakeEngineCase):
                     "catalog:\n  '@babel/core': ^7.29.0\n  esbuild: ^0.25.0\n  solid-js: ^1.9.17\n\n"
                     "# esbuild installs its binary in a postinstall script.\n"
                     "allowBuilds:\n  esbuild: true\nonlyBuiltDependencies:\n  - esbuild\n"))
-                # Again, unchanged: nothing to do; the workspace (maybe edited since) is kept.
+                # Again, unchanged (after `pnpm install` filled vendor/native-ui/node_modules): nothing to do;
+                # the workspace (maybe edited since) is kept.
+                (vendor / "node_modules" / "solid-js").mkdir(parents=True)
+                (vendor / "node_modules" / "solid-js" / "package.json").write_text("{}")
                 (worker / "pnpm-workspace.yaml").write_text("packages:\n  - native-ui\n  - vendor/native-ui\n# mine\n")
                 self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(worker)), (0, (
                     f"sdk: {vendor} is already the SDK at {self.REF}\nworkspace: {worker}/pnpm-workspace.yaml\n")))
@@ -1195,6 +1210,7 @@ class NativeUiTests(FakeEngineCase):
                 worker = self.work / f"w-{shell}"
                 vendor = worker / "vendor" / "native-ui"
                 self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(worker))[0], 0)
+                (vendor / "node_modules").mkdir()
                 (vendor / "src" / "index.ts").write_text("my local fix")
                 code, out = self.run_block(shell, NUI_COPY, WORKER=str(worker))
                 self.assertEqual(code, 1, out)
@@ -1203,6 +1219,7 @@ class NativeUiTests(FakeEngineCase):
                     f"packages/native-ui at {self.REF}).\n  Replacing it loses those differences, local edits "
                     "included: ask the user; set REPLACE='yes' only if they agree.\n"), out)
                 self.assertIn("index.ts", out)
+                self.assertNotIn("node_modules", out)
                 self.assertEqual((vendor / "src" / "index.ts").read_text(), "my local fix")
                 self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(worker), REPLACE="yes"), (0, (
                     f"sdk: {vendor} replaced by the SDK at {self.REF}\nworkspace: {worker}/pnpm-workspace.yaml\n")))
