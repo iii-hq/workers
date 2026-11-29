@@ -1278,8 +1278,14 @@ export function took(ms: number): string {
 export type Usual = Record<string, number>
 
 const groupSteps = (d: Deploy, names: string[]) => d.stages.filter((x) => names.includes(x.name))
-const groupMs = (d: Deploy, names: string[]) =>
-  groupSteps(d, names).reduce(
+/** What `dealtIn` reads: the worker's record or iii cloud's list (Home has only the latter). */
+type Timed = Pick<Deploy, 'created_at' | 'finished_at'> & {
+  stages?: { name: string; started_at: string | null; finished_at: string | null }[]
+  release_row?: Deploy['release_row']
+  outcome?: string
+}
+const groupMs = (d: Timed, names: string[]) =>
+  (d.stages ?? []).filter((x) => names.includes(x.name)).reduce(
     (sum, x) => sum + (x.started_at && x.finished_at ? Date.parse(x.finished_at) - Date.parse(x.started_at) : 0),
     names.includes('release') ? (d.release_row?.duration_ms ?? 0) : 0,
   )
@@ -1344,7 +1350,7 @@ export const barLeft = (parts: BarPart[]) =>
   parts.reduce((sum, p) => sum + (p.state === 'run' ? p.ms * (1 - (p.fill ?? 0)) : p.state === 'next' ? p.ms : 0), 0)
 
 /** The time a row of the list shows: so far for one going, else what its stages took (the bar's own total); '' when unknown. */
-export function dealtIn(d: Deploy, now = Date.now()): string {
+export function dealtIn(d: Timed, now = Date.now()): string {
   if (d.outcome === 'running') return took(now - Date.parse(d.created_at))
   const stages = STAGE_GROUPS.reduce((sum, [, , names]) => sum + groupMs(d, names), 0)
   if (stages > 0) return took(stages)

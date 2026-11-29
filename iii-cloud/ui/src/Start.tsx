@@ -31,6 +31,7 @@ import {
   usualOf,
   whatWaits,
   when,
+  dealtIn,
   took,
 } from './model'
 import {
@@ -698,8 +699,6 @@ function latestDeploys(s: Status, snaps: Record<string, Snapshot>, now: number) 
     // `status.deploys` holds the selected environment's only: another one's origin is unknown, so only who started it.
     const o = deployOrigin(s, { id: d.id, type: d.type }, d)
     const origin = o.from === 'console' && !s.deploys.some((x) => x.id === d.id) ? o.by : o.origin
-    // What its stages took, as the environment's list says; the wall time only when no stage has times.
-    const ms = d.finished_at ? barTotal(bars[i]) || Date.parse(d.finished_at) - since : null
     return {
       key: d.id,
       tone: st.tone,
@@ -711,7 +710,7 @@ function latestDeploys(s: Status, snaps: Record<string, Snapshot>, now: number) 
       label: `${name} #${d.number}`,
       line: running
         ? `deploying · ${stage ? `${stage.toLowerCase()}, ` : ''}${minutesLabel(now - since)} so far`
-        : [st.label.toLowerCase(), origin, ms != null ? took(ms) : null].filter(Boolean).join(' · '),
+        : [st.label.toLowerCase(), origin, dealtIn(d)].filter(Boolean).join(' · '),
     }
   })
   return { rows, scaleMs }
