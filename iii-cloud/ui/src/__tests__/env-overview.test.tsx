@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { clock } from '../asked'
 import { type Next, nextAction } from '../EnvOverview'
 import { valueName, needsYou as youOf } from '../findings'
-import { agent, apiPath, base, check, DEPLOY_BASE, ENV, pr, problems, ready, T } from '../fixtures/base'
+import { agent, apiPath, base, check, DEPLOY_BASE, ENV, pr, problems, ready, request, T } from '../fixtures/base'
 import { DEV, devDeploys } from '../fixtures/deploys'
 import { NEW_SHA } from '../fixtures/manage'
 import { envPageStatus } from '../fixtures/overview'
@@ -606,5 +606,20 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
     const h = await board('env-page')
     await settle()
     expect(reads(h).filter((p) => p.endsWith('/plan'))).toEqual([])
+  })
+})
+
+describe('the plan blocks the branch while something else comes first', () => {
+  it('Next keeps what waits for you; what blocks main follows as Also, with Check again and no second action', async () => {
+    const { boards } = await import('../fixtures')
+    const b = boards['env-blocked']
+    const status = { ...b.status, secrets: [request('SESSION_SECRET', 'ask', 'waiting', '')], check: check(false, false) }
+    await mount(status as Status, ctx({ at: 'env', env: ENV.id }), cloudAnswers(b.cloud ?? {}))
+    await settle()
+    expect(el.querySelector('section[aria-label=Next]')?.getAttribute('data-state')).not.toBe('blocked')
+    const also = el.querySelector('section[aria-label=Also]')
+    expect(also?.getAttribute('data-state')).toBe('blocked')
+    expect(also?.querySelectorAll('.iii-cloud-planissue')).toHaveLength(2)
+    expect([...(also?.querySelectorAll('button') ?? [])].map((x) => x.textContent)).toEqual(['Check again'])
   })
 })

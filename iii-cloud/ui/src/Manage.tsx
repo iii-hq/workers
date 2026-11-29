@@ -5,6 +5,7 @@ import { useCloud } from './api'
 import { DeploymentRecord, Deployments, useMembers } from './EnvDeploys'
 import { ActivityPanel, AddressPanel, DataPanel, PlanIssues, usePlanBlock, WorkersPanel } from './EnvSide'
 import {
+  blockedNext,
   deploysFrom,
   LiveNow,
   liveOf,
@@ -278,6 +279,24 @@ function EnvHome({
           {next.state === 'blocked' && plan.issues ? <PlanIssues issues={plan.issues} /> : null}
         </NextCard>
       )}
+      {/* Something else comes first (the check waits for you, a deploy goes): what blocks the branch still shows. */}
+      {plan.issues && next.state !== 'blocked' && !restarting ? (
+        <NextCard
+          host={host}
+          status={status}
+          envId={envId}
+          next={{
+            ...blockedNext(status, envId, { issues: plan.issues, source: plan.source }),
+            action: undefined,
+            wait: false,
+          }}
+          go={go}
+          onAgain={plan.refetch}
+          label="Also"
+        >
+          <PlanIssues issues={plan.issues} />
+        </NextCard>
+      ) : null}
       {watch.open && !narrow ? (
         <WatchPanel watch={watch} />
       ) : (

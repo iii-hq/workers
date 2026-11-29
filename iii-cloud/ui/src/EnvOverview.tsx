@@ -136,6 +136,28 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 const stays = (n: number) => `${plural(n, 'uncommitted change')} ${n === 1 ? 'stays' : 'stay'} in your folder`
 
+/** The card for a branch iii cloud's plan blocks: where it checked, how many problems, and where they are fixed. */
+export function blockedNext(
+  s: Status,
+  envId: string,
+  block: { issues: PlanIssue[]; source: CloudPlan['plan']['source'] | null },
+): Next {
+  const env = s.project?.environments.find((e) => e.id === envId)
+  const name = env?.name ?? 'this environment'
+  const n = block.issues.length
+  const src = block.source
+  const br = src?.branch ?? env?.branch ?? 'the branch'
+  const they = n === 1 ? 'It is' : 'They are'
+  return {
+    state: 'blocked',
+    wait: true,
+    primary: true,
+    title: `${br} can't deploy to ${name}`,
+    detail: `iii cloud checked ${br}${src?.commit ? ` at ${sha7(src.commit)}` : ''}${src?.manifest ? ` with ${src.manifest}` : ''}: ${plural(n, 'problem')} ${n === 1 ? 'blocks' : 'block'} a deploy. ${they} in the repository, so ${they.toLowerCase()} fixed in your folder and merged into ${br}.`,
+    action: { label: `Ask your agent to fix ${n === 1 ? 'it' : 'them'}`, kind: 'check' },
+  }
+}
+
 /**
  * The one thing to do next in the selected environment `envId`, the first that holds, in this order:
  *  1. held: a deployment iii cloud holds for the person's approval
@@ -328,20 +350,7 @@ export function nextAction(
   }
 
   const block = opts.blocked?.issues.length ? opts.blocked : null
-  if (block) {
-    const n = block.issues.length
-    const src = block.source
-    const br = src?.branch ?? env?.branch ?? 'the branch'
-    const they = n === 1 ? 'It is' : 'They are'
-    return {
-      state: 'blocked',
-      wait: true,
-      primary: true,
-      title: `${br} can't deploy to ${name}`,
-      detail: `iii cloud checked ${br}${src?.commit ? ` at ${sha7(src.commit)}` : ''}${src?.manifest ? ` with ${src.manifest}` : ''}: ${plural(n, 'problem')} ${n === 1 ? 'blocks' : 'block'} a deploy. ${they} in the repository, so ${they.toLowerCase()} fixed in your folder and merged into ${br}.`,
-      action: { label: `Ask your agent to fix ${n === 1 ? 'it' : 'them'}`, kind: 'check' },
-    }
-  }
+  if (block) return blockedNext(s, envId, block)
 
   if (!live && env?.production && s.pr?.state === 'OPEN') {
     const role = roleOf(s)
@@ -415,6 +424,7 @@ export function NextCard({
   aside,
   children,
   onAgain,
+  label = 'Next',
 }: {
   host: Host
   status: Status
@@ -427,6 +437,8 @@ export function NextCard({
   children?: ReactNode
   /** A second, plain button that reads again what the card says. */
   onAgain?: () => void
+  /** A second card under the Next one is "Also". */
+  label?: string
 }) {
   const { call } = useActions(host)
   const bars = useBars(status, envId)
@@ -451,7 +463,7 @@ export function NextCard({
   return (
     <section
       className="iii-cloud-next"
-      aria-label="Next"
+      aria-label={label}
       data-state={next.state}
       data-wait={next.wait ? '' : undefined}
       data-failed={next.state === 'failed' ? '' : undefined}
@@ -462,7 +474,7 @@ export function NextCard({
         </span>
       ) : null}
       <div className="iii-cloud-next-text">
-        {next.state === 'elsewhere' ? null : <span className="iii-cloud-next-label">Next</span>}
+        {next.state === 'elsewhere' ? null : <span className="iii-cloud-next-label">{label}</span>}
         <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
         <p className="iii-cloud-desc">{monoShas(next.detail)}</p>
       </div>
@@ -655,7 +667,8 @@ export function LiveNow({
       </Panel>
     )
   }
-  const mine = status.deploys.filter((d) => d.environment_id === envId)
+  // iii cloud's list when it is read (the worker's records keep the latest of the project only).
+  const mine: { created_at: string }[] = feed.data?.deployments ?? status.deploys.filter((d) => d.environment_id === envId)
   const oldest = mine[mine.length - 1]
   const cells = serving ? 2 + (reads.machines?.groups.length ? 1 : 0) + (reads.histogram?.buckets.length ? 1 : 0) : 2 + (env.manifest ? 1 : 0)
   return (
@@ -682,7 +695,7 @@ export function LiveNow({
           <>
             <span className="iii-cloud-cell-value">Nothing is live yet</span>
             {oldest ? (
-              <span className="iii-cloud-desc">{`${plural(mine.length, 'deploy')} since ${when(oldest.created_at)}; none is live`}</span>
+              <span className="iii-cloud-desc">{`${plural(mine.length, 'deploy')}${feed.data?.next_cursor ? ' or more' : ''} since ${when(oldest.created_at)}; none is live`}</span>
             ) : null}
           </>
         )}

@@ -1354,6 +1354,8 @@ export function dealtIn(d: Timed, now = Date.now()): string {
   if (d.outcome === 'running') return took(now - Date.parse(d.created_at))
   const stages = STAGE_GROUPS.reduce((sum, [, , names]) => sum + groupMs(d, names), 0)
   if (stages > 0) return took(stages)
+  // Replaced or canceled before any stage ran (it waited for an action): no time was spent deploying.
+  if (d.outcome !== 'failed') return ''
   return d.finished_at ? took(Date.parse(d.finished_at) - Date.parse(d.created_at)) : ''
 }
 

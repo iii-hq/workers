@@ -273,7 +273,8 @@ export function ActivityPanel({ host, status, envId }: { host: Host; status: Sta
   const team = status.project?.team?.id
   const cp = status.project?.cloud_project?.id
   const a = useCloud<Activity>(host, status, null, team && cp ? `/teams/${team}/projects/${cp}/activity` : null).data
-  const mine = a?.entries.filter((e) => e.environment_id === envId) ?? []
+  // "#19 started" adds nothing to who started it: the start of a deployment is left out.
+  const mine = a?.entries.filter((e) => e.environment_id === envId && e.type !== 'deployment.start') ?? []
   if (!mine.length) return null
   const me = status.connection.user?.id
   return (
