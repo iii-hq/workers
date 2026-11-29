@@ -1,0 +1,49 @@
+{
+  "name": "@iii-dev/native-ui-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A browser host for native-ui bundles: runs a worker's native app (the exact output of buildNativeUi) in a Web Worker and draws its tree with React components for every catalogue type, in the iii app's look. The docs site's live previews use it.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": [
+    "*.css"
+  ],
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./host": {
+      "types": "./src/host/index.ts",
+      "default": "./src/host/index.ts"
+    },
+    "./highlight": "./src/render/highlight.ts",
+    "./icons": "./src/render/icons.generated.ts",
+    "./markdown": "./src/render/markdown.ts",
+    "./styles.css": "./src/styles.css"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "gen:icons": "node scripts/gen-icons.mjs"
+  },
+  "peerDependencies": {
+    "react": ">=19",
+    "react-dom": ">=19"
+  },
+  "dependencies": {
+    "@iii-dev/native-ui": "workspace:*",
+    "highlight.js": "^11.11.1",
+    "lucide-react": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "^25.8.0",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "jsdom": "^30.0.1",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

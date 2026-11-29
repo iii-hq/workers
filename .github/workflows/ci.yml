@@ -63,6 +63,7 @@ jobs:
       provider_contract: ${{ steps.bucket.outputs.provider_contract }}
       native_ui: ${{ steps.bucket.outputs.native_ui }}
       traces_ui: ${{ steps.bucket.outputs.traces_ui }}
+      native_ui_docs: ${{ steps.bucket.outputs.native_ui_docs }}
       ade_web: ${{ steps.bucket.outputs.ade_web }}
       any: ${{ steps.bucket.outputs.any }}
     steps:
@@ -1115,6 +1116,58 @@ jobs:
 
       - name: Build (what npm gets)
         run: pnpm --filter '@iii-dev/traces-ui' build
+
+  # ──────────────────────────────────────────────────────────────
+  # The native-ui web host and docs site: @iii-dev/native-ui-web (runs a
+  # native-ui bundle in a Web Worker and draws it with React) and
+  # @iii-dev/native-ui-docs (iii.dev/components, a Next.js site whose live
+  # examples are built with the SDK's buildNativeUi). Both are private: no
+  # worker bundles them and nothing publishes them. This job runs their biome,
+  # typecheck, tests and the site's build. discover's native_ui_docs gates it.
+  # ──────────────────────────────────────────────────────────────
+  native-ui-docs:
+    name: "native-ui-docs: web host + docs site"
+    needs: discover
+    if: needs.discover.outputs.native_ui_docs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # The examples' smoke runs keep the device's wall-time deadlines (see native-ui).
+      III_NATIVE_UI_BUDGET_SCALE: '4'
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Install the packages
+        run: pnpm --filter '@iii-dev/native-ui-docs...' install --frozen-lockfile
+
+      - name: Biome
+        run: npx --yes @biomejs/biome@2.4.10 ci packages/native-ui-web packages/native-ui-docs
+
+      - name: Web host typecheck
+        run: pnpm --filter '@iii-dev/native-ui-web' typecheck
+
+      - name: Web host tests
+        run: pnpm --filter '@iii-dev/native-ui-web' test
+
+      - name: Docs typecheck
+        run: pnpm --filter '@iii-dev/native-ui-docs' typecheck
+
+      - name: Docs tests
+        run: pnpm --filter '@iii-dev/native-ui-docs' test
+
+      - name: Docs build (every example through buildNativeUi, then next build)
+        run: pnpm --filter '@iii-dev/native-ui-docs' build
 
   # ──────────────────────────────────────────────────────────────
   # The ADE console's vitest suite (ade/web, chat-app) and ade/ui's tests. The

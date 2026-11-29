@@ -1,0 +1,9 @@
+/*
+ * @iii-dev/native-ui-web: the styles of every catalogue type, in the iii app's look. Import once
+ * (`import '@iii-dev/native-ui-web/styles.css'`). Everything is scoped under .nui-root and reads the
+ * --nui-* variables of render/tokens.css (dark and light).
+ */
+@import "./render/tokens.css";
+@import "./render/base.css";
+@import "./render/data.css";
+@import "./render/rich.css";
