@@ -129,7 +129,8 @@ export type Promote = {
   to: { id: string; name: string; branch: string }
   serving: { number: number; sha: string; since: string }
   /** The target's serving deployment. */
-  target: { number: number; sha: string }
+  /** What production serves, or while nothing does (`number` null) the head of its branch. */
+  target: { number: number | null; sha: string }
   commits: CloudCommit[]
   /** Restarts and errors of `from` since its serving deployment went live; null: not read. */
   restarts: number | null
@@ -412,7 +413,7 @@ export function nextAction(
       primary: true,
       promote: pro,
       title: `${pro.from.name} has ${plural(pro.commits.length, 'commit')} ${name} doesn't`,
-      detail: `${pro.from.name} serves #${pro.serving.number} (${sha7(pro.serving.sha)}) and has run it for ${ran >= 3_600_000 ? `${Math.round(ran / 3_600_000)} h` : minutesLabel(ran)}${clean}. ${name} serves #${pro.target.number} (${sha7(pro.target.sha)}, ${pro.to.branch}).`,
+      detail: `${pro.from.name} serves #${pro.serving.number} (${sha7(pro.serving.sha)}) and has run it for ${ran >= 3_600_000 ? `${Math.round(ran / 3_600_000)} h` : minutesLabel(ran)}${clean}. ${pro.target.number ? `${name} serves #${pro.target.number} (${sha7(pro.target.sha)}, ${pro.to.branch}).` : `Nothing is live on ${name}; ${pro.to.branch} is at ${sha7(pro.target.sha)}.`}`,
     }
   }
 

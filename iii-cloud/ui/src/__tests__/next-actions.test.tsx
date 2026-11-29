@@ -8,7 +8,7 @@ import { DEV } from '../fixtures/deploys'
 import { boards } from '../fixtures/index'
 import { plain } from '../loglines'
 import type { CloudCommit } from '../types'
-import { board, btn, byText, click, cloudAnswers, ctx, el, flush, usePage } from './util'
+import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, usePage } from './util'
 
 vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
 vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
@@ -234,6 +234,20 @@ describe('Env9: production takes what dev has run', () => {
     expect(nextAction(b.status, ENV.id, { live, promote }).detail).not.toContain('no restarts')
     expect(nextAction(b.status, ENV.id, { live, promote: null }).state).not.toBe('promote')
     expect(nextAction(boards['env-failed'].status, DEV.id, { promote }).state).not.toBe('promote')
+  })
+
+  it('production with nothing live yet: what dev has over the head of its branch', async () => {
+    const b = boards['env-promote']
+    const cloud = {
+      ...b.cloud,
+      [apiPath('/deployments', ENV.id)]: { deployments: [], next_cursor: null },
+      [apiPath('/commits', ENV.id)]: { commits: commitsOf('env-promote').slice(7) },
+    }
+    await mount({ ...b.status, deploys: [] }, ctx(b.context), cloudAnswers(cloud))
+    await settle()
+    expect(card()).toContain("dev has 7 commits production doesn't")
+    expect(card()).toContain('Nothing is live on production; main is at e3d145b.')
+    expect(btn("Open a pull request with dev's #21")).toBeTruthy()
   })
 
   it('without the commits between them, there is no promote card', async () => {

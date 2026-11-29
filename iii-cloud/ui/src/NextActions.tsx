@@ -45,13 +45,16 @@ export function usePromote(host: Host, status: Status, envId: string, serving: S
   const from = to?.production ? envs.find((e) => !e.production) : undefined
   const feed = useDeployments(host, status, from?.id ?? null)
   const dev = from ? servingOf(status, from.id, feed.data?.deployments) : null
-  const on = !!from && !!to && !!serving && !!dev
+  const on = !!from && !!to && !!dev
   const fromId = from?.id ?? null
+  // Nothing serves production yet: what dev has over it is what its branch has over `main`'s head.
+  const head = useCloud<CommitFeed>(host, status, envId, on && !serving ? '/commits' : null)
   const commits = useCloud<CommitFeed>(host, status, fromId, on ? '/commits' : null)
   const health = useCloud<Health>(host, status, fromId, on ? '/health' : null)
   const histogram = useCloud<LogHistogram>(host, status, fromId, on ? '/logs/histogram' : null)
-  if (!from || !to || !serving || !dev || !commits.data) return null
-  const ahead = between(commits.data.commits, dev.sha, serving.sha)
+  const target = serving ?? (head.data?.commits[0] ? { number: null, sha: head.data.commits[0].sha } : null)
+  if (!from || !to || !target || !dev || !commits.data) return null
+  const ahead = between(commits.data.commits, dev.sha, target.sha)
   if (!ahead?.length) return null
   const since = Date.parse(dev.since)
   const step = (histogram.data?.step_seconds ?? 0) * 1000
@@ -59,7 +62,7 @@ export function usePromote(host: Host, status: Status, envId: string, serving: S
     from: { id: from.id, name: from.name, branch: from.branch },
     to: { id: to.id, name: to.name, branch: to.branch },
     serving: { number: dev.number, sha: dev.sha, since: dev.since },
-    target: serving,
+    target,
     commits: ahead,
     restarts: health.data ? health.data.workers.reduce((n, w) => n + (w.restarts ?? 0), 0) : null,
     errors: histogram.data
