@@ -169,7 +169,7 @@ function ElsewhereEnv({ host, status, route, go }: ManageProps) {
         <EmptyState
           title="Not in a project on this machine"
           description="It may have been deleted, or it belongs to a project this machine hasn't used."
-          action={{ label: 'Projects', onClick: () => go({ at: 'start' }) }}
+          action={{ label: 'Back to Home', onClick: () => go({ at: 'start' }) }}
         />
       )}
       {dialog}

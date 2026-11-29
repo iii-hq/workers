@@ -179,9 +179,9 @@ describe('Manage', () => {
     const h = await mount(live, ctx({ at: 'env', env: 'nope' }))
     expect(text()).toContain('Not in a project on this machine')
     expect(uses(h)).toEqual([])
-    // No Home button in the sidebar: the header's iii cloud goes home.
+    // No Home button in the sidebar: the empty state's own action goes home.
     expect(el.querySelector('aside button[aria-label="Home"]')).toBeNull()
-    await click(btn('iii cloud'))
+    await click(btn('Back to Home'))
     expect(path()).toBe('Home')
   })
 

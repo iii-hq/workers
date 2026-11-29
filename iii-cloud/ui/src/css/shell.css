@@ -22,25 +22,11 @@
   font-size: 13px;
   font-weight: 500;
 }
-/* The top of the sidebar: the project selector (48, framed, name and team). Home is the header's iii cloud. */
+/* The top of the sidebar: the project selector (48, framed, name and team). Home is the path's first crumb. */
 [data-iii-ui='iii-cloud'] .iii-cloud-side-top {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-/* The header's iii cloud, icon and name: both go to Home. */
-[data-iii-ui='iii-cloud'] .iii-cloud-brand {
-  display: inline-flex;
-  align-items: center;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-brand:hover {
-  text-decoration: underline;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-sel {
   display: flex;

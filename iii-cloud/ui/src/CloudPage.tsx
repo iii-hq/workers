@@ -152,16 +152,8 @@ export function CloudPage({
   return (
     <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
       <PageHeader
-        icon={
-          <button type="button" className="iii-cloud-brand" tabIndex={-1} aria-hidden onClick={() => go({ at: 'start' })}>
-            <Cloud />
-          </button>
-        }
-        title={
-          <button type="button" className="iii-cloud-brand" onClick={() => go({ at: 'start' })}>
-            iii cloud
-          </button>
-        }
+        icon={<Cloud />}
+        title="iii cloud"
         description={status ? whoLine(status) : undefined}
         onClose={onRequestClose}
       />
