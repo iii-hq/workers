@@ -37,11 +37,19 @@ const machine = defineWidget({
     }),
     window: param.one(['1m', '15m', '1h', '24h'], { label: 'History', default: '15m' }),
     volume: param.from('demo::volumes', { label: 'Volume', when: { metrics: 'space' } }),
+    // Only at L and XL; columns only with the grid layout, so it hides with layout too.
+    layout: param.one(['tiles', 'grid'], { label: 'Layout', sizes: ['L', 'XL'] }),
+    columns: param.number({ label: 'Columns', min: 2, max: 4, default: 2, when: { layout: 'grid' } }),
   },
   view: () => {
     const w = useWidget<typeof machine>()
     return (
-      <Widget subtitle={`${w.params().window} · ${w.size()}`} badge={String(w.box().w)} open="root">
+      <Widget
+        title={`${w.params().layout} × ${w.params().columns}`}
+        subtitle={`${w.params().window} · ${w.size()}`}
+        badge={String(w.box().w)}
+        open="root"
+      >
         <Row gap={8}>
           <For each={w.params().metrics.slice(0, w.max('metrics'))}>{(m) => <Stat label={m} value="1" />}</For>
         </Row>

@@ -48,6 +48,15 @@ describe('widget declarations', () => {
         options: ['1m', '15m', '1h', '24h'].map((v) => ({ value: v, label: v })),
       },
       { key: 'volume', kind: 'from', label: 'Volume', default: '', fn: 'demo::volumes', when: { metrics: 'space' } },
+      {
+        key: 'layout',
+        kind: 'one',
+        label: 'Layout',
+        default: 'tiles',
+        sizes: ['L', 'XL'],
+        options: ['tiles', 'grid'].map((v) => ({ value: v, label: v })),
+      },
+      { key: 'columns', kind: 'number', label: 'Columns', default: 2, when: { layout: 'grid' }, min: 2, max: 4 },
     ])
     // Without M, a widget is added at its first size; the app's own catalog stays the pages'.
     expect(widgets[1]).toMatchObject({ sizes: ['S', 'L'], size: 'S' })
@@ -57,6 +66,33 @@ describe('widget declarations', () => {
   it('stay out of ready when the app has none', async () => {
     const h = await createTestHost({ bundle: await fixture('tree') })
     expect('widgets' in (h.ready as object)).toBe(false)
+  })
+})
+
+describe("a widget's form", () => {
+  it('shows a parameter with sizes only at those sizes, and what its when names only while that shows', async () => {
+    const h = await host()
+    expect(h.widgetForm('machine', 'M')).toEqual(['metrics', 'window'])
+    expect(h.widgetForm('machine', 'L')).toEqual(['metrics', 'window', 'layout'])
+    expect(h.widgetForm('machine', 'XL', { layout: 'grid', metrics: ['space'] })).toEqual([
+      'metrics',
+      'window',
+      'volume',
+      'layout',
+      'columns',
+    ])
+    // layout is hidden at M and keeps grid: columns, which follows it, hides with it.
+    expect(h.widgetForm('machine', 'M', { layout: 'grid' })).toEqual(['metrics', 'window'])
+    expect(() => h.widgetForm('notes', 'M')).toThrow('widget "notes" has no size M (its sizes: S L)')
+    expect(() => h.widgetForm('nope', 'M')).toThrow('declares no widget "nope"')
+  })
+
+  it('leaves a hidden parameter its value: the view still gets it', async () => {
+    const h = await host()
+    const inst = await h.mountWidget('machine', { layout: 'grid' }, { size: 'M', w: 358, h: 120 })
+    await h.setWidgetParams(inst, { layout: 'grid', columns: 3 })
+    expect(h.widgetForm('machine', 'M', { layout: 'grid', columns: 3 })).toEqual(['metrics', 'window'])
+    expect(h.tree(inst)!.props?.title).toBe('grid × 3')
   })
 })
 
@@ -146,6 +182,31 @@ describe('invalid widgets fail the build', () => {
       'a when on an unknown key',
       "widgets: { a: w({ params: { x: param.toggle({ label: 'X', when: { y: true } }) } }) }",
       /names "y", not another parameter/,
+    ],
+    [
+      'sizes it does not offer',
+      "widgets: { a: w({ sizes: ['S', 'M'], params: { x: param.toggle({ label: 'X', sizes: ['M', 'L'] }) } }) }",
+      /param "x" sizes: "L" is not one of the widget's sizes \(S M\)/,
+    ],
+    [
+      'no sizes',
+      "widgets: { a: w({ params: { x: param.toggle({ label: 'X', sizes: [] }) } }) }",
+      /param "x" sizes: must be a non-empty list of the widget's sizes \(S\)/,
+    ],
+    [
+      'sizes out of order',
+      "widgets: { a: w({ sizes: ['S', 'M', 'L'], params: { x: param.toggle({ label: 'X', sizes: ['L', 'M'] }) } }) }",
+      /param "x" sizes: must be in S M L XL order: M L, not L M/,
+    ],
+    [
+      'a size twice',
+      "widgets: { a: w({ sizes: ['S', 'M'], params: { x: param.toggle({ label: 'X', sizes: ['M', 'M'] }) } }) }",
+      /param "x" sizes: repeat "M"/,
+    ],
+    [
+      'a when that loops',
+      "widgets: { a: w({ params: { x: param.toggle({ label: 'X', when: { y: true } }), y: param.toggle({ label: 'Y', when: { x: true } }) } }) }",
+      /param "x" when: leads back to this parameter \(a loop\)/,
     ],
     [
       'a from of another namespace',

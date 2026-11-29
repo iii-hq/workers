@@ -410,8 +410,18 @@ defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
   form opens, from `fn` (a function of the app's own namespace) answering
   `{ options: [{ value, label, detail? }] }`. Options are strings or `{
   value, label, icon? }` (at most `limits.maxWidgetParamOptions`, 64).
-  Every kind takes `label`, `default` and `when: { key: value }` (shown
-  only while that parameter is the value, or a `many` holds it).
+  Every kind takes `label`, `default`, `when: { key: value }` (shown
+  only while that parameter is shown and is the value, or a `many` holds
+  it) and `sizes` (shown only while the widget is, or is being set, at one
+  of them: some of the widget's `sizes`, in S M L XL order; the build
+  refuses any other list). Both must hold. A hidden parameter keeps its
+  value, and `params()` still has it:
+
+  ```tsx
+  layout: param.one(['tiles', 'chart'], { label: 'Layout', sizes: ['L', 'XL'] }),
+  focus: param.one(['cpu', 'gpu'], { label: 'Chart of', when: { layout: 'chart' } }), // hides at S and M too
+  ```
+
   `params()` always has every key, filled in from the defaults; values the
   declaration doesn't allow are dropped.
 - **Several of one.** Home can hold the same widget more than once with
@@ -700,7 +710,9 @@ it; their args and filters are recorded, not evaluated), `press`,
 `items`, `keys`, `lanes`, `tree`, `memory`, `dispose`; for widgets,
 `mountWidget(id, params?, surface?)` (resolves with the instance; the
 surface defaults to `{ size: 'M', w: 358, h: 120 }`), `resizeWidget(inst,
-surface)`, `setWidgetParams(inst, params)` and `unmountWidget(inst)`; and
+surface)`, `setWidgetParams(inst, params)`, `unmountWidget(inst)` and
+`widgetForm(id, size, params?)` (the keys of the parameters the host's form
+shows at that size with those values, by `sizes` and `when`); and
 the records `messages`, `ops`, `toVm`, `transcript`,
 `requests`, `pending`, `logs`, `errors`, `exceptions`, `violations`,
 `toasts`, `menus`, `dialogs`, `clipboard`, `shared`, `saved`, `opened`,
@@ -782,6 +794,7 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog3.json` | Catalogue 3: every new display and data type; a Checkbox checked, then a step, a chart point, a code line and a waveform seek |
 | `toast-action.json` | Catalogue 3: a toast with Undo as a request, answered `{action: true}` |
 | `list-anchor.json` | Catalogue 3: a List anchored at the bottom; startReached brings older items in at index 0 |
+| `widget.json` | Catalogue 4: a widget declared with a parameter shown only at M and L (`sizes`), mounted in an M cell, resized to S and given new parameters in place |
 | `chart-style.json` | Catalogue 4: Stats with `chart` backdrop (area, line, bars) and under, Charts with `curve` straight and smooth; a press swaps them |
 
 ## The wire, as this SDK writes it

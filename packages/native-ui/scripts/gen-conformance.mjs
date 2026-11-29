@@ -317,12 +317,12 @@ export const FLOWS = [
     name: 'widget',
     app: 'widget',
     description:
-      'Catalogue 4, a widget (widget.v1): ready carries the declaration of "load" (sizes S M L, a many with a per-size max, a one, a toggle; catalog 4). The host mounts it in an M cell ([6, inst, "load", {}, {kind: "widget", size: "M", w: 358, h: 120}]): the root is a Widget (42: subtitle, badge, tone attention, open "detail" with openParams) over a Row of two Stats and a List with fit (24). surface [10, inst, {size: "S", …}] leaves one Stat, in place; params [11, inst, {…}] turns on the List\'s row and changes the window, in place.',
+      'Catalogue 4, a widget (widget.v1): ready carries the declaration of "load" (sizes S M L, a many with a per-size max, a one, a toggle, and a one shown only at M and L: sizes ["M", "L"]; catalog 4). The host mounts it in an M cell ([6, inst, "load", {}, {kind: "widget", size: "M", w: 358, h: 120}]): the root is a Widget (42: subtitle, badge, tone attention, open "detail" with openParams) over a stretching Row of two Stats with their series as the backdrop (Stat.chart 26 = 1) and a List with fit (24). surface [10, inst, {size: "S", …}] leaves one Stat, in place; params [11, inst, {…}] turns on the List\'s row, changes the window and sets chart (hidden at S, its value kept) to under, in place: at S the Stat keeps the backdrop.',
     host: { ns: 'demo', ...HOST },
     async run(h) {
       const inst = await h.mountWidget('load', {}, { size: 'M', w: 358, h: 120 })
       await h.resizeWidget(inst, { size: 'S', w: 170, h: 120 })
-      await h.setWidgetParams(inst, { metrics: ['gpu', 'cpu'], window: '1m', top: true })
+      await h.setWidgetParams(inst, { metrics: ['gpu', 'cpu'], window: '1m', top: true, chart: 'under' })
     },
   },
   {

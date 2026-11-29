@@ -194,8 +194,9 @@ impl NativeUi {
     /// An empty array means none.
     ///
     /// Panics when the JSON is not a list of widget declarations (catalog.json
-    /// `widget.declaration`), or when a `from` parameter names a function
-    /// outside `<ns>::`.
+    /// `widget.declaration`), when a `from` parameter names a function
+    /// outside `<ns>::`, or when a parameter's `sizes` are not some of the
+    /// widget's sizes, in their order.
     pub fn widgets(mut self, json: &str) -> Self {
         let widgets = parse_widgets(&self.ns, json)
             .unwrap_or_else(|e| panic!("NativeUi::new(\"{}\").widgets: {e}", self.ns));
@@ -491,6 +492,25 @@ fn parse_widgets(ns: &str, json: &str) -> Result<Option<Value>, String> {
                 if !p["fn"].as_str().is_some_and(|f| f.starts_with(&own)) {
                     return Err(format!(
                         "widget \"{id}\" param \"{key}\": fn must be a function of {ns} ({own}…)"
+                    ));
+                }
+            }
+            // Shown only at these sizes: some of the widget's, in its order.
+            if let Some(given) = p.get("sizes") {
+                // Every entry a string, or none at all.
+                let given: Vec<&str> = given
+                    .as_array()
+                    .and_then(|a| a.iter().map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let ordered: Vec<&str> = sizes
+                    .iter()
+                    .copied()
+                    .filter(|s| given.contains(s))
+                    .collect();
+                if given.is_empty() || ordered != given {
+                    return Err(format!(
+                        "widget \"{id}\" param \"{key}\": sizes must be some of the widget's sizes ({}), in that order",
+                        sizes.join(" ")
                     ));
                 }
             }
@@ -823,7 +843,8 @@ mod tests {
 
     const WIDGETS: &str = r#"[{"id":"machine","title":"Machine","icon":"cpu","blurb":"","sizes":["S","M","XL"],"size":"M","catalog":4,
       "params":[{"key":"metrics","kind":"many","label":"Metrics","default":["cpu"],"options":[{"value":"cpu","label":"CPU"}]},
-                {"key":"volume","kind":"from","label":"Volume","default":"","fn":"browser::volumes"}]}]"#;
+                {"key":"volume","kind":"from","label":"Volume","default":"","fn":"browser::volumes"},
+                {"key":"layout","kind":"toggle","label":"Grid","default":false,"sizes":["M","XL"]}]}]"#;
 
     #[test]
     fn widgets_go_in_the_descriptor() {
@@ -831,6 +852,7 @@ mod tests {
         let widgets = &meta["native_ui"]["widgets"];
         assert_eq!(widgets[0]["id"], "machine");
         assert_eq!(widgets[0]["params"][1]["fn"], "browser::volumes");
+        assert_eq!(widgets[0]["params"][2]["sizes"], json!(["M", "XL"]));
         // The rest of the descriptor is what it was: an app before widgets reads it the same.
         assert_eq!(meta["native_ui"]["v"], 1);
         assert_eq!(meta["native_ui"]["catalog"], 1);
@@ -863,6 +885,22 @@ mod tests {
             (
                 r#"[{"id":"a","title":"A","icon":"box","blurb":"","sizes":["S"],"size":"S","catalog":4,"params":[{"key":"x","kind":"slider"}]}]"#,
                 "unknown kind",
+            ),
+            (
+                r#"[{"id":"a","title":"A","icon":"box","blurb":"","sizes":["S","M"],"size":"S","catalog":4,"params":[{"key":"x","kind":"toggle","sizes":["L"]}]}]"#,
+                "param \"x\": sizes must be some of the widget's sizes (S M), in that order",
+            ),
+            (
+                r#"[{"id":"a","title":"A","icon":"box","blurb":"","sizes":["S","M"],"size":"S","catalog":4,"params":[{"key":"x","kind":"toggle","sizes":["M","S"]}]}]"#,
+                "in that order",
+            ),
+            (
+                r#"[{"id":"a","title":"A","icon":"box","blurb":"","sizes":["S","M"],"size":"S","catalog":4,"params":[{"key":"x","kind":"toggle","sizes":[]}]}]"#,
+                "sizes must be some",
+            ),
+            (
+                r#"[{"id":"a","title":"A","icon":"box","blurb":"","sizes":["S","M"],"size":"S","catalog":4,"params":[{"key":"x","kind":"toggle","sizes":["M","M"]}]}]"#,
+                "sizes must be some",
             ),
         ];
         for (json, error) in cases {

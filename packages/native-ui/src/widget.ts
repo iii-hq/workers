@@ -38,6 +38,12 @@ interface ParamCommon<V> {
   label: string
   default?: V
   when?: ParamWhen
+  /**
+   * Shown only while the widget is (or is being set) at one of these sizes:
+   * some of the widget's own `sizes`, in S M L XL order (a `layout` that
+   * only means something at L and XL). Hidden, it keeps its value.
+   */
+  sizes?: readonly WidgetSize[]
 }
 
 export interface OneParam extends ParamCommon<string> {
@@ -173,6 +179,7 @@ export interface ParamDeclaration {
   label: string
   default: JsonValue
   when?: ParamWhen
+  sizes?: WidgetSize[]
   options?: ParamOption[]
   min?: number
   max?: number | Partial<Record<WidgetSize, number>>
@@ -251,6 +258,7 @@ function paramDeclaration(widget: string, key: string, p: ParamSpec): ParamDecla
     if (!p.when || typeof p.when !== 'object' || Array.isArray(p.when)) fail(where, 'when is {<key>: <value>}')
     out.when = { ...p.when }
   }
+  if (p.sizes !== undefined) out.sizes = p.sizes as WidgetSize[]
   switch (p.kind) {
     case 'one': {
       out.options = options(where, p.options)
@@ -353,8 +361,43 @@ export function widgetDeclaration(id: string, w: WidgetDefinition, appCatalog: n
       if (!['string', 'number', 'boolean'].includes(typeof value))
         fail(`"${id}" param "${p.key}" when`, 'values are strings, numbers or booleans')
     }
+    if (p.sizes) p.sizes = paramSizes(`"${id}" param "${p.key}" sizes`, p.sizes, sizes)
   }
+  const looped = params.find((p) => whenLoops(params, p.key))
+  if (looped) fail(`"${id}" param "${looped.key}" when`, 'leads back to this parameter (a loop)')
   return { id, title, icon: w.icon, blurb, sizes, size, catalog: Math.max(appCatalog, WIDGET_CATALOG), params }
+}
+
+/** A parameter's `sizes`: some of the widget's sizes, in S M L XL order, each once. */
+function paramSizes(where: string, given: unknown, offered: readonly WidgetSize[]): WidgetSize[] {
+  if (!Array.isArray(given) || given.length === 0)
+    fail(where, `must be a non-empty list of the widget's sizes (${offered.join(' ')})`)
+  const seen = new Set<string>()
+  for (const s of given) {
+    if (!offered.includes(s))
+      fail(where, `${JSON.stringify(s)} is not one of the widget's sizes (${offered.join(' ')})`)
+    if (seen.has(s)) fail(where, `repeat "${s}"`)
+    seen.add(s)
+  }
+  const ordered = WIDGET_SIZES.filter((s) => seen.has(s))
+  if (ordered.some((s, i) => s !== given[i]))
+    fail(where, `must be in S M L XL order: ${ordered.join(' ')}, not ${given.join(' ')}`)
+  return ordered
+}
+
+/** Whether following `when` from parameter `key` comes back to it. */
+function whenLoops(params: readonly ParamDeclaration[], key: string): boolean {
+  const byKey = new Map(params.map((p) => [p.key, p]))
+  const seen = new Set<string>()
+  const next = [...Object.keys(byKey.get(key)?.when ?? {})]
+  while (next.length) {
+    const k = next.pop() as string
+    if (k === key) return true
+    if (seen.has(k)) continue
+    seen.add(k)
+    next.push(...Object.keys(byKey.get(k)?.when ?? {}))
+  }
+  return false
 }
 
 // ── Values ──────────────────────────────────────────────────────────────────

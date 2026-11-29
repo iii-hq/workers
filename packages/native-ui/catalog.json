@@ -702,7 +702,7 @@
     },
     "idPattern": "^[a-z][a-z0-9-]{0,31}$",
     "declaration": "{id, title (1-40), icon (an icons name), blurb (0-120), sizes: [size…] (non-empty, in S M L XL order), size (the one it is added at), catalog (the lowest catalogue its view needs: 4 or more), params: [param…] (at most limits.maxWidgetParams)}",
-    "param": "{key (the idPattern), kind, label (1-40), default?, when?, …the kind's own fields}. when: {<key>: <value>}: shown only while that parameter equals the value, or (a many) contains it; a hidden parameter keeps its value.",
+    "param": "{key (the idPattern), kind, label (1-40), default?, when?, sizes?, …the kind's own fields}. The form shows a parameter only while both of these hold (each when present): sizes includes the widget's size, the one it is at or the one the form is setting (changing the size in the form shows and hides parameters at once); and when holds. when: {<key>: <value>}: that parameter is shown and equals the value, or (a many) contains it, so a parameter whose when names a hidden one hides with it (a when never leads back to its own parameter). sizes: [size…], some of the declaration's sizes, non-empty, in S M L XL order (a layout that only means something at L and XL). A hidden parameter keeps its value: the form saves it unchanged, and the view still gets it in params.",
     "paramKinds": {
       "one": { "value": "string", "fields": "options: [{value, label, icon?}] (1 to limits.maxWidgetParamOptions)", "control": "a segmented control up to 4 options, else a menu" },
       "many": { "value": "string[] (ordered)", "fields": "options; min? (default 0); max? (a number, or {S, M, L, XL})", "control": "a checklist the person reorders" },

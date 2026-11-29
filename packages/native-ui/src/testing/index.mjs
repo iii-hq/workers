@@ -65,6 +65,24 @@ const pointCount = (series) => {
 const lineCount = (text) => (typeof text === 'string' ? text.split('\n').length : 1)
 
 /**
+ * Whether a widget's form shows parameter `key` at `size` with these
+ * values (catalog.json widget.param): its `sizes`, when it has them,
+ * include the size, and every parameter its `when` names is shown and
+ * equals the value (a `many` contains it). `seen` stops a loop.
+ */
+function paramShown(decl, key, size, values, seen = new Set()) {
+  const p = decl.params.find((x) => x.key === key)
+  if (!p || seen.has(key)) return false
+  if (Array.isArray(p.sizes) && !p.sizes.includes(size)) return false
+  const next = new Set(seen).add(key)
+  return Object.entries(p.when ?? {}).every(([k, want]) => {
+    if (!paramShown(decl, k, size, values, next)) return false
+    const v = values[k]
+    return Array.isArray(v) ? v.includes(want) : v === want
+  })
+}
+
+/**
  * The `select` of the catalogue 3 data types (nothing shown optimistically):
  * why `value` is not one the host would send, or null. `prop(name)` reads
  * the node's prop.
@@ -660,6 +678,24 @@ class TestHost {
     w.params = params
     this._enqueue([11, inst, params])
     await this.settle()
+  }
+
+  /**
+   * The keys of the parameters the host's form shows for widget `id` (a
+   * declared one) at `size`, one of its sizes, with these values (missing
+   * keys at their defaults), in declaration order: a parameter shows while
+   * its `sizes` include the size and its `when` holds, and a `when` naming
+   * a hidden parameter does not. The form keeps a hidden one's value.
+   */
+  widgetForm(id, size, params = {}) {
+    const decl = this.ready?.widgets?.find((w) => w.id === id)
+    if (!decl) throw new Error(`widgetForm: the bundle declares no widget "${id}"`)
+    if (!decl.sizes.includes(size)) {
+      throw new Error(`widgetForm: widget "${id}" has no size ${size} (its sizes: ${decl.sizes.join(' ')})`)
+    }
+    const values = {}
+    for (const p of decl.params) values[p.key] = params[p.key] !== undefined ? params[p.key] : p.default
+    return decl.params.filter((p) => paramShown(decl, p.key, size, values)).map((p) => p.key)
   }
 
   /** The widget's cell left the screen: `unmount`. */

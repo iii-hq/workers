@@ -53,7 +53,8 @@ What `register` does:
   `widgets` is the list `buildNativeUi` wrote next to the bundle, present
   only when the app declares any, so the app lists them before it runs
   the bundle (`.widgets(json)` panics on a list that is not widget
-  declarations, or a `from` parameter outside `<ns>::`);
+  declarations, a `from` parameter outside `<ns>::`, or a parameter whose
+  `sizes` are not some of the widget's sizes, in S M L XL order);
 - the handler answers `{path}` with `{content, hash, size}` (it ignores the
   engine's `_caller_worker_id`) and any other path with the error code
   `UNKNOWN_NATIVE_UI_ASSET`;
