@@ -583,14 +583,22 @@ rules:
   - tmux::status
   - tmux::sessions::list
   - tmux::ports::list
-  # system: reading the machine (now, its history, its volumes) is safe. The
-  # native app's bundle and the on-sample event function, which only the
-  # worker calls for its observers, are plumbing.
+  # system: reading the machine (now, its history, its volumes, GPUs,
+  # interfaces, disks and sensors) is safe. The native app's bundle and the
+  # on-* event functions, which only the worker calls for its observers, are
+  # plumbing.
   - '!system::native-ui'
   - '!system::on-sample'
+  - '!system::on-processes'
+  - '!system::on-workers'
+  - '!system::on-containers'
   - system::snapshot
   - system::history
   - system::volumes
+  - system::gpus
+  - system::interfaces
+  - system::disks
+  - system::sensors
   # tailscale: read-only status/configuration are safe; share publishes the
   # Console on a new listener and stop tears a route down, so both stay
   # approval-gated. Config-reload callback and Console asset are bus-internal.
