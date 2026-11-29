@@ -79,7 +79,8 @@ pub struct Probe {
     /// sensors, or on chips with none in reach (M3 and later) the power
     /// manager's die sensors; empty when neither is there.
     cpu_group: String,
-    /// Indexes into `components` of that group's sensors.
+    /// Indexes into `components` of the sensors of that group read for it
+    /// (at most [`CPU_SENSORS_READ`], spread over the group).
     cpu_sensors: Vec<usize>,
     cpu_primed: bool,
     gpus: Vec<Gpu>,
@@ -119,9 +120,10 @@ impl Probe {
             .find(|g| groups.iter().any(|x| x == g))
             .unwrap_or_default()
             .to_string();
-        self.cpu_sensors = (0..groups.len())
+        let in_group: Vec<usize> = (0..groups.len())
             .filter(|&i| !self.cpu_group.is_empty() && groups[i] == self.cpu_group)
             .collect();
+        self.cpu_sensors = spread(&in_group, CPU_SENSORS_READ);
 
         let mut gpus: Vec<(GpuInfo, Gpu)> = Io::services(c"IOAccelerator")
             .into_iter()
@@ -339,13 +341,20 @@ impl Probe {
         let mut groups: Vec<(String, String, f32, u32)> = Vec::new();
         let mut cpu = (0f32, 0u32);
         let cpu_group = self.cpu_group.as_str();
-        for c in self.components.list_mut() {
+        let cpu_sensors = &self.cpu_sensors;
+        for (i, c) in self.components.list_mut().iter_mut().enumerate() {
+            let (group, label) = sensor_group(c.label());
+            // The CPU's figure is the sensors the series reads, so the two
+            // agree; the group's other sensors are left out.
+            let for_cpu = group == cpu_group;
+            if for_cpu && !cpu_sensors.contains(&i) {
+                continue;
+            }
             c.refresh();
             let Some(t) = c.temperature().filter(|t| plausible(*t)) else {
                 continue;
             };
-            let (group, label) = sensor_group(c.label());
-            if group == cpu_group {
+            if for_cpu {
                 cpu.0 += t;
                 cpu.1 += 1;
                 continue;
@@ -383,6 +392,19 @@ impl Default for Probe {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// How many of the CPU group's sensors a sample reads. Each read is a
+/// round trip to the HID event system (Apple Silicon has 14 die sensors on
+/// an M5 Pro): a few spread over the die cost a fraction and move together.
+const CPU_SENSORS_READ: usize = 4;
+
+/// At most `n` of `list`, spread evenly from its first.
+fn spread(list: &[usize], n: usize) -> Vec<usize> {
+    if list.len() <= n {
+        return list.to_vec();
+    }
+    (0..n).map(|k| list[k * list.len() / n]).collect()
 }
 
 fn plausible(c: f32) -> bool {
@@ -536,6 +558,14 @@ mod tests {
             sensor_group("PMU tdie5"),
             ("pmu-tdie".into(), "Power manager (PMU tdie)".into())
         );
+    }
+
+    #[test]
+    fn a_few_cpu_sensors_spread_over_the_group() {
+        let all: Vec<usize> = (10..24).collect();
+        assert_eq!(spread(&all, 4), [10, 13, 17, 20]);
+        assert_eq!(spread(&all[..3], 4), [10, 11, 12]);
+        assert!(spread(&[], 4).is_empty());
     }
 
     #[test]
