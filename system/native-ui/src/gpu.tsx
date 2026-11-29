@@ -31,10 +31,20 @@ function pickGpu(s: Snapshot | null, id: string) {
   return [...all].sort((a, b) => (b.vram_total ?? 0) - (a.vram_total ?? 0))[0] ?? null
 }
 
-/** Its temperature sensor, when the snapshot lists one under the GPU's id. */
+/** Its temperature sensor, `gpu:<id>` (series `temp:gpu:<id>`), when the snapshot lists one. */
 function gpuSensor(s: Snapshot | null, id: string | undefined) {
   if (!s || !id) return null
-  return s.temps.find((t) => t.id === `gpu:${id}` || t.id === id) ?? null
+  return (s.temps ?? []).find((t) => t?.id === `gpu:${id}`) ?? null
+}
+
+/**
+ * Its power series. `power.gpu` is the sum of every GPU, so a GPU of several reads `power.gpu:<id>`; the
+ * sum stands for it only when it is the only one (or before the snapshot names it).
+ */
+function powerKey(s: Snapshot | null, chosen: string): string {
+  if (chosen) return `power.gpu:${chosen}`
+  const card = pickGpu(s, '')
+  return card && (s?.gpus.length ?? 0) > 1 ? `power.gpu:${card.id}` : 'power.gpu'
 }
 
 export const gpu = defineWidget({
@@ -58,7 +68,7 @@ function GpuView() {
     series: (f) => {
       if (!f.snapshot() && !f.error()) return null
       const t = sensorOf(f)
-      return [key('gpu'), key('vram'), key('power.gpu'), ...(t ? [`temp:${t.id}`] : [])]
+      return [key('gpu'), key('vram'), powerKey(f.snapshot(), id()), ...(t ? [`temp:${t.id}`] : [])]
     },
     snapshot: true,
     // The temperature without a sensor of its own, and VRAM's total.
@@ -66,6 +76,7 @@ function GpuView() {
   })
   const card = () => pickGpu(feed.snapshot(), id())
   const sensor = () => sensorOf(feed)
+  const watt = () => powerKey(feed.snapshot(), id())
   const temp = () => {
     const t = sensor()
     return (t ? feed.now(`temp:${t.id}`) : null) ?? card()?.c ?? null
@@ -104,9 +115,9 @@ function GpuView() {
         return {
           key: k,
           label: 'Power',
-          value: watts(feed.now(key('power.gpu'))),
+          value: watts(feed.now(watt())),
           hue: 'green',
-          series: feed.points(key('power.gpu')),
+          series: feed.points(watt()),
         }
     }
   }
@@ -116,7 +127,7 @@ function GpuView() {
       if (w.size() === 'M') return ['busy', 'vram']
       const out = ['busy', 'vram']
       if (temp() !== null) out.push('temp')
-      if (feed.reports(key('power.gpu')) && feed.now(key('power.gpu')) !== null) out.push('power')
+      if (feed.reports(watt()) && feed.now(watt()) !== null) out.push('power')
       return out
     },
     [],

@@ -34,9 +34,17 @@ describe('the GPU widget', () => {
     expect(labels(host)).toEqual(['Busy', 'VRAM', 'Temperature', 'Power'])
     expect(host.find('gpu-temp').props).toMatchObject({ value: '52', unit: '°C' })
     expect(host.prop('gpu-temp', 'series')).toHaveLength(90)
-    expect(host.find('gpu-power').props).toMatchObject({ value: '90', unit: 'W' })
-    // The default GPU follows the unsuffixed series; its sensor is named in the snapshot.
-    expect(s.histories.at(-1)?.series).toEqual(['gpu', 'vram', 'power.gpu', 'temp:gpu:card1'])
+    expect(host.find('gpu-power').props).toMatchObject({ value: '149', unit: 'W' })
+    // The default GPU follows the unsuffixed series, but not power.gpu, the sum of both GPUs; its sensor is
+    // gpu:<id>.
+    expect(s.histories.at(-1)?.series).toEqual(['gpu', 'vram', 'power.gpu:card1', 'temp:gpu:card1'])
+  })
+
+  it('the only GPU reads power.gpu, the sum that is its own', async () => {
+    const one = snapshot({ gpus: [snapshot().gpus[0]] })
+    const { histories, host } = await start('gpu', { size: 'L', snapshot: one })
+    expect(histories[0].series).toEqual(['gpu', 'vram', 'power.gpu', 'temp:gpu:card1'])
+    expect(host.prop('gpu-power', 'value')).toBe('90')
   })
 
   it('another GPU reads its own series, and its temperature from the snapshot when no sensor is its', async () => {

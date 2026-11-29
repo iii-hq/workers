@@ -189,9 +189,27 @@ export async function start(id: string, o: FakeOptions = {}): Promise<Started> {
         }
       },
       'system::volumes': { options: [{ value: '/', label: '/' }] },
-      'system::gpus': { options: [{ value: 'card1', label: 'AMD Radeon RX 9070' }] },
-      'system::interfaces': { options: [{ value: 'enp8s0', label: 'enp8s0' }] },
-      'system::disks': { options: [{ value: 'nvme0n1', label: 'nvme0n1' }] },
+      // As the worker answers: the "every one" or "automatic" choice first, its value empty.
+      'system::gpus': {
+        options: [
+          { value: '', label: 'Automatic' },
+          { value: 'card1', label: 'AMD Radeon RX 9070' },
+          { value: 'card2', label: 'AMD Radeon 610M' },
+        ],
+      },
+      'system::interfaces': {
+        options: [
+          { value: '', label: 'All interfaces' },
+          { value: 'enp8s0', label: 'enp8s0' },
+        ],
+      },
+      'system::disks': {
+        options: [
+          { value: '', label: 'All disks' },
+          { value: 'nvme0n1', label: 'nvme0n1' },
+          { value: 'sda', label: 'sda' },
+        ],
+      },
       'system::sensors': { options: [{ value: 'cpu', label: 'CPU (Tctl)' }] },
     },
   })
