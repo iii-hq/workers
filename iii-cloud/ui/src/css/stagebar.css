@@ -19,13 +19,13 @@
   height: 100%;
   overflow: hidden;
   border-radius: var(--radius-xs);
-  background: var(--color-ink-faint);
+  background: var(--color-ink-ghost);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-sbar[data-size='row'] .iii-cloud-sbar-part {
   border-radius: var(--radius-xs);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-sbar[data-past] .iii-cloud-sbar-part[data-state='done'] {
-  background: var(--color-edge);
+  background: color-mix(in oklab, var(--color-ink-ghost) 35%, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-sbar-part[data-state='next'],
 [data-iii-ui='iii-cloud'] .iii-cloud-sbar-part[data-state='run'] {
