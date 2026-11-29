@@ -199,6 +199,11 @@
   font-size: 13px;
   font-weight: 600;
 }
+/* Home1's Add a project: 28 px in the 40 px header, 6 px clear on top, bottom and right (the header pads 12). */
+[data-iii-ui='iii-cloud'] .iii-cloud-panel-head .iii-cloud-head-btn {
+  height: 28px;
+  margin-right: -6px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-panel-end {
   display: inline-flex;
   align-items: center;

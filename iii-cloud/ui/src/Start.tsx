@@ -793,7 +793,12 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
     </List>
   )
   const add = (size: 'sm' | 'lg', variant: 'primary' | 'secondary') => (
-    <Button size={size} variant={variant} onClick={() => go(addRoute)}>
+    <Button
+      size={size}
+      variant={variant}
+      className={size === 'sm' ? 'iii-cloud-head-btn' : undefined}
+      onClick={() => go(addRoute)}
+    >
       Add a project
     </Button>
   )
