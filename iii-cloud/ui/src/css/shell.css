@@ -359,3 +359,13 @@
     width: 100%;
   }
 }
+/* Home3: the title at 16/600, and the copy source chosen by its surface (selection is a fill, not an ink stroke). */
+[data-iii-ui='iii-cloud'] .iii-cloud-ned .iii-cloud-ned-title {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ned .iii-cloud-choice[aria-checked='true'] {
+  border-color: var(--color-edge);
+  background: var(--color-surface-selected);
+}

@@ -75,7 +75,7 @@ export function NewEnvDialog({
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent className="iii-cloud-ned" showCloseButton={false}>
-        <DialogTitle>{`New environment in ${cp.name}`}</DialogTitle>
+        <DialogTitle className="iii-cloud-ned-title">{`New environment in ${cp.name}`}</DialogTitle>
         <DialogDescription>
           {"It runs the project's compose file, "}
           <Mono>{composeFile(p.environment?.manifest)}</Mono>
