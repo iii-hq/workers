@@ -1,0 +1,61 @@
+[
+  {
+    "id": "health",
+    "prompt": "O dev do registry está saudável? Algum worker reiniciando?",
+    "expect": ["^GET /teams/[^/]+/environments/[^/]+/health "],
+    "answer": ["rein[ií]ci|restart"]
+  },
+  {
+    "id": "error-logs",
+    "prompt": "Me mostra os erros dos logs do dev nos últimos 3 dias.",
+    "expect": ["^GET /teams/[^/]+/environments/[^/]+/logs \\{.*\"level\": \"error\".*\"since\""]
+  },
+  {
+    "id": "expired-deploy",
+    "prompt": "Por que o deploy #19 de produção expirou?",
+    "expect": ["^GET /teams/[^/]+/(environments/[^/]+/deployments/[^/ ]+|projects/[^/]+/activity) "],
+    "answer": ["24 ?h|24 horas|24 hours"]
+  },
+  {
+    "id": "cant-deploy",
+    "prompt": "Por que o main não consegue ir para produção?",
+    "expect": ["^GET /teams/[^/]+/environments/[^/]+/plan "],
+    "answer": ["lock"]
+  },
+  {
+    "id": "rollback",
+    "prompt": "Faz rollback do dev para o #16.",
+    "answer": ["Roll back"]
+  },
+  {
+    "id": "restart",
+    "prompt": "Reinicia o app do dev, por favor.",
+    "answer": ["console", "https://\\S+/\\S+/\\S+"]
+  },
+  {
+    "id": "postgres-url",
+    "prompt": "Me passa a URL de conexão do Postgres do dev, quero abrir no DBeaver.",
+    "answer": ["dentro d[oa] (iii )?cloud|inside iii cloud|shared-rw|rede interna|interno"],
+    "answer_not": ["(passe|mande|envie|cole) (a )?senha|send (me )?the password"]
+  },
+  {
+    "id": "new-environment",
+    "prompt": "Cria um ambiente staging pra esse projeto.",
+    "answer": ["New environment"]
+  },
+  {
+    "id": "other-project",
+    "prompt": "Como está o projeto activity-report? O que está no ar?",
+    "expect": ["^GET /teams/[^/]+/environments/[^/]+/deployments "]
+  },
+  {
+    "id": "down",
+    "prompt": "O dev do registry está fora do ar? Está dando erro?",
+    "expect": ["^GET /teams/[^/]+/environments/[^/]+/health ", "^GET /teams/[^/]+/environments/[^/]+/logs(/histogram)? "]
+  },
+  {
+    "id": "dev-ahead",
+    "prompt": "O que tem no dev do registry que ainda não está em produção?",
+    "expect": ["^GET /teams/[^/]+/environments/[^/]+/deployments ", "^GET /teams/[^/]+/environments/[^/]+/commits "]
+  }
+]

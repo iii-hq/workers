@@ -95,22 +95,43 @@ switches the page the person is on.
 | One deployment | `E/deployments/{id}` | `stages` (name, status, times), `error` |
 | Are the workers up | `E/health` | `status`, `workers[]` (`ready`, `restarts`, `crashloop`), `events[]` (restarts, engine restarts) |
 | Machines | `E/machines` | `groups[]` (workers, `size`, `replicas`), `limits` |
-| Logs | `E/logs` | `query`: `level` (this and above: `debug`, `info`, `warn`, `error`), `source` (`build`, `provisioning`, `release`, `engine`, `worker`), `worker`, `deployment_id`, `since`/`until` (ISO), `q` (text), `cursor`; 1,000 lines a page |
+| Did it scale | `E/machines/scale-events` | `events[]` (`at`, `group`, `from`, `to`, `reason`), newest first |
+| Logs | `E/logs` | `query`: `level` (this and above: `debug`, `info`, `warn`, `error`), `source` (`build`, `provisioning`, `release`, `engine`, `worker`), `worker`, `deployment_id`, `since`/`until` (ISO), `q` (text), `trace_id` or `span_id` (one request's lines), `cursor`; 1,000 lines a page |
 | How noisy, over time | `E/logs/histogram` | `buckets[]` of `error`/`warn`/`info` per `step_seconds` (7 days) |
 | Why the branch can't deploy | `E/plan` | `can_deploy`; `plan.issues[]` with `severity: block`, `location` (file, line), `context.message`; `plan.source` (branch, commit, compose file) |
 | What the branch has | `E/commits` | the branch's latest commits |
 | Database, state, storage | `E/resources` | `kind`, `alias`, `status`, `tier`, `used_by` (the workers) |
 | Its address | `E` and `E/domains` | the environment; `domains[]` (`hostname`, `status`) |
+| What changed in its configuration | `E/config/versions`, then `E/config/versions/{number}/diff` | `versions[]` (`number`, `status` good/failed/pending, `deployment_id`, `applied_by`, `applied_at`, `restarts`), newest first; the diff's `changes[]` (`worker`, `key`, `before`, `after`) against the version before, or `query: {against}` |
 | Variables | `E/variables` | names, `type` (`variable`, `secret`, `builtin`), `status`; a secret's value is never there |
 | Who did what | `P/activity` | `entries[]` (`type`, `summary`, `actor`, `environment_id`, `at`), newest first |
 | The project's environments | `P/environments` | id, name, `production`, `branch`, `manifest` |
 | Deleted projects | `/teams/{team}/deletions` | what can be restored, until when |
+| Who is on the team, who can deploy | `/teams/{team}/members` | `members[]` (`user`, `role`), `invitations[]`, `roles[]`, and `matrix[]` (each `action` with what each role may do) |
 
 A failed deployment: `iii-cloud::watch` brings the evidence, and `E/logs` with
 its `deployment_id` the lines. iii cloud's own diagnosis
 (`…/deployments/{id}/diagnoses`) answers 403 to the worker: don't call it.
 Say what the data says, with times and numbers; never guess a cause the logs
-don't show.
+don't show. Give times in the person's local time (the machine's time zone),
+not UTC. A route that answers `BROWSER_SESSION_ONLY` is the console's only: say
+so, with the console link, and don't call it again.
+
+**"It's down" or "it errors".** In this order, and stop when one explains it:
+
+1. `E/health`: workers not ready, `restarts`, `crashloop`, and the `events`.
+2. `E/logs/histogram`: when the errors started.
+3. `E/logs` with `level: warn` from just before that time (or since the live
+   deployment's `created_at`): the first lines that went wrong.
+4. `E/deployments` and `E/config/versions`: did a deploy or a configuration
+   change land when it started? If so, say which, and that the person can
+   "Roll back" to the deploy before it (Where the person does it).
+
+**"What is on dev and not in production?"** The `current: true` deployment of
+each environment gives the commit each serves. `E/commits` of the environment
+that is ahead lists its branch's commits: the ones above the other's commit are
+the difference. When the list doesn't reach it, `git log <behind>..<ahead>` in
+the person's folder answers.
 
 ## Where the person does it
 
@@ -124,13 +145,16 @@ Every change is the person's. Name the place:
 | Roll back | "Roll back" in the environment's Deployments list, on the deploy that was live before (only there) |
 | Set a variable or a secret | "Secrets and variables", under the environment's deployments |
 | Open another project or environment | Home (the first crumb of the path) or the project selector at the top of the sidebar |
-| Add a project | "Add a project" on Home |
-| Add an environment | "New environment" in the sidebar (Owners and Admins, signed in with the browser), with its compose file and branch |
+| Add a project | "Add a project" on Home; never call `iii-cloud::project::create` |
+| Add an environment | "New environment" in the sidebar (Owners and Admins, signed in with the browser), with its compose file and branch; never call `iii-cloud::project::create_environment`: it is the person's choice and denied to you |
 
 ## Not possible from here
 
 These are in iii cloud's console, not on the page and not through you. Say so
-and give the link: `connection.cloud_url`, then `/<team slug>/<project slug>/<env name>`.
+and always give the environment's own link, never the console's home: from
+`iii-cloud::status`, `connection.cloud_url` + `/` + `project.team.slug` + `/` +
+`project.cloud_project.slug` + `/` + the environment's name (for example
+`https://cloud.iii.dev/acme/shop-2/dev`).
 
 - Restart, stop or resize machines, and scaling (iii cloud takes these from a browser session only).
 - Add or check a domain.
@@ -256,6 +280,7 @@ A call fails with a coded error:
 
 - `NOT_CONNECTED`, `NO_PROJECT`, `NOT_READY`, `PLAN_CHANGED`, `MAIN_MOVED`, `PR_HEAD_CHANGED`, `SOURCE_CHANGED`, `PR_NOT_MERGEABLE`: the state is old or missing; fix it and call again.
 - `PERSON_ONLY`: the person changes it on the page.
+- `BROWSER_SESSION_ONLY`: only iii cloud's console does it; give the person the console link (Not possible from here).
 - `NOT_SAVED`: a secret went nowhere (an API key without cloud write, or a tracked `.env`). Tell the person to set it in the console.
 - `PUSH_REFUSED`: `check {push: true}` pushes only your fix branch, or GitHub refused. `MERGE_CONFLICT`: the person's commits conflict with the environment's branch, so `use {from: "checkout"}` left the worktree at the environment's head: in the worktree, `git merge <their branch>`, resolve the files the message lists, commit, check again. `MERGE_IN_PROGRESS`: finish the merge (commit). `WORKTREE_PATH_TAKEN`: the fix branch is checked out elsewhere; tell the person.
 - `RUN_PANIC`, `RUN_REPLACED`, `WORKER_RESTARTED`, and the stage codes of a failed local run: `iii-cloud/plan-codes`.
