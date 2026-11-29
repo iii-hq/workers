@@ -1,6 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, EmptyState, PageMain, Skeleton } from '@iii-dev/console-ui'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useCloud } from './api'
 import { DeploymentRecord, Deployments, useMembers } from './EnvDeploys'
 import {
@@ -24,6 +24,7 @@ import { type AreaProps, envState, pathOf, type Route, type RouteAt } from './ro
 import { useEnvTabs } from './Sidebar'
 import type { CloudDeployment, Status, WorkerError } from './types'
 import { useValues } from './ValuesEditor'
+import { setRestarting } from './watched'
 
 type ManageProps = AreaProps<RouteAt<'env' | 'secrets'>>
 
@@ -212,6 +213,9 @@ function EnvHome({
   const [rollingBack, setRollingBack] = useState<CloudDeployment | null>(null)
   const target = rollbackTarget(cloud?.deployments)
   const restarting = !!watch.open && !!watch.seen?.names.length
+  const names = restarting ? (watch.seen?.names ?? []) : []
+  useEffect(() => setRestarting(envId, names), [envId, names.join()])
+  useEffect(() => () => setRestarting(envId, []), [envId])
   return (
     <>
       {restarting ? (

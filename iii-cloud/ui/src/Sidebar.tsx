@@ -26,6 +26,7 @@ import { Dot, moving, Notice, useSwitch } from './parts'
 import type { Route } from './route'
 import { chipOf, nameOf, openPayload, type Place, placesOf, usePlaceRead } from './Start'
 import type { DeploymentList, Status } from './types'
+import { useRestarting } from './watched'
 
 const EnvTabs = createContext<ReactNode>(null)
 /** The narrow pane's environment tabs (null on a wide one): the page puts them right under its path bar. */
@@ -53,12 +54,25 @@ function FeedReader({
 }
 
 /** "Live · 9c04e7f", "Not deployed yet · PR #170", "deploying #7": the state line under an environment's name. */
-function stateLine(feed: Feed | undefined, s: Status, env: Env): { tone: Tone; text: string } {
+function stateLine(
+  feed: Feed | undefined,
+  s: Status,
+  env: Env,
+  restarting: string[] = [],
+): { tone: Tone; text: string } {
   const run = s.deploys.find((d) => d.environment_id === env.id && d.outcome === 'running' && !needsAction(d))
-  if (run) return { tone: 'live', text: `deploying #${run.number}` }
+  // A push to the environment's branch deploys without this page: the line says so (board Next4).
+  if (run)
+    return { tone: 'live', text: `Deploying #${run.number}${run.type === 'push' && !run.check_id ? ', a push' : ''}` }
   const live = liveOf(feed?.data?.deployments, feed?.data?.next_cursor)
   const pr = s.project?.environment?.id === env.id && s.pr?.state === 'OPEN' ? s.pr : null
   const label = live?.label === 'Nothing live yet' ? 'Not deployed yet' : live?.label
+  // Its first 10 minutes, a worker that keeps restarting (board Next2): "Live, search restarting".
+  if (restarting.length && live?.tone === 'ok')
+    return {
+      tone: 'warn',
+      text: `${label}, ${restarting.length > 2 ? `${restarting.length} workers` : restarting.join(' and ')} restarting`,
+    }
   const text = [label, live?.sha ? sha7(live.sha) : null, pr ? `PR #${pr.number}` : null].filter(Boolean).join(' · ')
   return { tone: live?.tone ?? 'ghost', text }
 }
@@ -161,7 +175,12 @@ export function ProjectShell({
     setTried(label)
     switchTo(pl.key, label, openPayload(pl, envId), pl.envName)
   }
-  const envs = project.environments.map((e) => ({ e, line: stateLine(feeds[e.id], status, e) }))
+  const selectedEnv = status.project?.environment?.id ?? ''
+  const restarting = useRestarting(selectedEnv)
+  const envs = project.environments.map((e) => ({
+    e,
+    line: stateLine(feeds[e.id], status, e, e.id === selectedEnv ? restarting : []),
+  }))
   const readers = deleted
     ? null
     : project.environments.map((e) => (

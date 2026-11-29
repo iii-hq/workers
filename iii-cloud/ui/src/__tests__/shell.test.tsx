@@ -239,9 +239,9 @@ describe('no deploy pill in the path bar (no board has one; Projects says which 
     expect(el.querySelector('[role=toolbar]')?.textContent).not.toMatch(/deploying|needs you/i)
   })
 
-  it('the Manage sidebar: the env deploying has a live dot and "deploying #6"', async () => {
+  it('the Manage sidebar: the env deploying has a live dot and "Deploying #6"', async () => {
     await board('manage-overview-deploying')
-    const env = row('devdeploying #6')
+    const env = row('devDeploying #6')
     expect(env?.querySelector('[data-dot]')?.getAttribute('data-pulse')).toBe('')
   })
 })
@@ -518,5 +518,21 @@ describe('the hand-over between places, end to end', () => {
       expect(path()).toMatch(shown)
       expect(text()).not.toContain('Not in a project on this machine')
     }
+  })
+})
+
+describe('the sidebar line, boards Next2 and Next4', () => {
+  it('says a push deploys, and names the workers that keep restarting in the first 10 minutes', async () => {
+    const { setRestarting } = await import('../watched')
+    const b = boards['next-elsewhere']
+    await mount(b.status, b.context ? ctx(b.context) : {}, cloudAnswers(b.cloud ?? {}))
+    await flush()
+    expect(text()).toContain('Deploying #8, a push')
+    const w = boards['next-watching']
+    await mount(w.status, w.context ? ctx(w.context) : {}, cloudAnswers(w.cloud ?? {}))
+    await flush()
+    act(() => setRestarting(w.status.project?.environment?.id ?? '', ['search']))
+    await flush()
+    expect(text()).toContain('Live, search restarting')
   })
 })
