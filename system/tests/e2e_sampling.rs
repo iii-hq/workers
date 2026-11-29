@@ -76,7 +76,7 @@ async fn an_observer_turns_the_idle_cadence_into_the_observed_one_and_back() {
     let Some(client) = engine::connect_fresh_named("system-e2e-cadence-client").await else {
         return;
     };
-    let worker = boot::start(owner.clone(), config());
+    let worker = boot::start(owner.clone(), config(), &engine::ws_url());
     let sampler = worker.sampler.clone();
 
     // No observer: a sample every 2 s, none published.
@@ -160,7 +160,7 @@ async fn a_second_observer_gets_its_own_first_sample_and_the_first_no_extra() {
     // A long observed interval, so a first sample stands out.
     let config =
         Config::from_yaml("observed_interval_ms: 3000\nidle_interval_ms: 10000\n").unwrap();
-    let worker = boot::start(owner.clone(), config);
+    let worker = boot::start(owner.clone(), config, &engine::ws_url());
 
     let a = recorder(&client, "system-e2e::a");
     let b = recorder(&client, "system-e2e::b");
@@ -194,7 +194,7 @@ async fn snapshot_history_and_volumes_answer_as_the_page_reads_them() {
     let Some(client) = engine::connect_fresh_named("system-e2e-fns-client").await else {
         return;
     };
-    let worker = boot::start(owner.clone(), config());
+    let worker = boot::start(owner.clone(), config(), &engine::ws_url());
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let s = call(&client, "system::snapshot", json!({})).await;
@@ -246,6 +246,136 @@ async fn snapshot_history_and_volumes_answer_as_the_page_reads_them() {
         "{v}"
     );
 
+    worker.shutdown().await;
+    client.shutdown_async().await;
+    owner.shutdown_async().await;
+}
+
+/// The latest event a recorder holds, waiting up to `secs` for one.
+async fn first_event(received: &Received, secs: u64) -> Option<Value> {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(secs) {
+        if let Some((_, payload)) = received.lock().unwrap().last() {
+            return Some(sample_or_input(payload).clone());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    None
+}
+
+/// The event an observed payload carries (the call's input).
+fn sample_or_input(payload: &Value) -> &Value {
+    if payload.get("at").is_some() {
+        payload
+    } else {
+        &payload["input"]
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn the_observed_streams_report_processes_workers_and_containers() {
+    let Some(owner) = engine::connect_fresh_named("system-e2e-streams-owner").await else {
+        return;
+    };
+    let Some(client) = engine::connect_fresh_named("system-e2e-streams-client").await else {
+        return;
+    };
+    let worker = boot::start(owner.clone(), config(), &engine::ws_url());
+
+    let processes = recorder(&client, "system-e2e::processes");
+    let workers = recorder(&client, "system-e2e::workers");
+    let containers = recorder(&client, "system-e2e::containers");
+    let handles = [
+        client.observe(
+            Source::function("system::on-processes"),
+            "system-e2e::processes",
+        ),
+        client.observe(
+            Source::function("system::on-workers"),
+            "system-e2e::workers",
+        ),
+        client.observe(
+            Source::function("system::on-containers"),
+            "system-e2e::containers",
+        ),
+    ];
+    for handle in &handles {
+        handle.ready().await.expect("observer");
+    }
+
+    // The first event as soon as a second scan measured something.
+    let p = first_event(&processes, 4)
+        .await
+        .expect("no processes event");
+    let rows = p["processes"].as_array().expect("processes");
+    assert!(!rows.is_empty() && rows.len() <= 20, "{p}");
+    for row in rows {
+        assert!(row["pid"].as_u64().is_some(), "{row}");
+        assert!(row["name"].as_str().is_some_and(|n| !n.is_empty()), "{row}");
+        assert!(row["mem"].as_u64().is_some(), "{row}");
+    }
+
+    let w = first_event(&workers, 6).await.expect("no workers event");
+    let rows = w["workers"].as_array().expect("workers");
+    // This test's two connections are one process: one row.
+    let me = std::process::id();
+    let own = rows
+        .iter()
+        .find(|r| r["pids"][0].as_u64() == Some(u64::from(me)))
+        .unwrap_or_else(|| panic!("this process in {w}"));
+    let name = own["name"].as_str().unwrap();
+    assert!(name.contains("system-e2e-streams-owner"), "{name}");
+    assert!(name.contains("system-e2e-streams-client"), "{name}");
+
+    let c = first_event(&containers, 4)
+        .await
+        .expect("no containers event");
+    assert!(c["containers"].is_array(), "{c}");
+    if cfg!(target_os = "macos") {
+        assert_eq!(c["unsupported"], true, "{c}");
+    }
+
+    for handle in handles {
+        handle.dispose().await.ok();
+    }
+    worker.shutdown().await;
+    client.shutdown_async().await;
+    owner.shutdown_async().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn the_listers_name_gpus_interfaces_disks_and_sensors() {
+    let Some(owner) = engine::connect_fresh_named("system-e2e-lists-owner").await else {
+        return;
+    };
+    let Some(client) = engine::connect_fresh_named("system-e2e-lists-client").await else {
+        return;
+    };
+    let worker = boot::start(owner.clone(), config(), &engine::ws_url());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let snapshot = call(&client, "system::snapshot", json!({})).await;
+    for (function, key) in [
+        ("system::gpus", "gpus"),
+        ("system::interfaces", "net"),
+        ("system::disks", "disks"),
+        ("system::sensors", "temps"),
+    ] {
+        let list = call(&client, function, json!({})).await;
+        let options = list["options"].as_array().expect("options");
+        let ids: Vec<&str> = snapshot[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["id"].as_str())
+            .collect();
+        let values: Vec<&str> = options.iter().filter_map(|o| o["value"].as_str()).collect();
+        assert_eq!(values, ids, "{function}: {list}");
+        for option in options {
+            assert!(option["label"].as_str().is_some(), "{option}");
+        }
+    }
     worker.shutdown().await;
     client.shutdown_async().await;
     owner.shutdown_async().await;

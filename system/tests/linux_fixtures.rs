@@ -10,10 +10,16 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use iii_system::config::Config;
+use iii_system::linux::cgroups::Cgroups;
+use iii_system::linux::procs::Scanner as ProcScanner;
 use iii_system::linux::{Probe, Root};
-use iii_system::model::{HistoryRequest, Snapshot, WindowName};
-use iii_system::reading::Reading;
+use iii_system::model::{HistoryRequest, Snapshot, Ssd, WindowName};
+use iii_system::native_ui::{Hardware, available_widgets};
+use iii_system::procs::Table;
+use iii_system::reading::{Reading, SsdError};
+use iii_system::roster::{Member, Roster};
 use iii_system::sampler::State;
+use iii_system::streams::{Scanning, workers_event};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -123,7 +129,7 @@ fn the_workstation_reads_its_gauges_and_counters() {
     assert_eq!(memory.available, 34_757_244 * 1024);
     assert_eq!(memory.swap_free, 3_944 * 1024);
     assert_eq!(r.load, [8.75, 4.96, 3.86]);
-    assert_eq!(r.cpu_temp, 79.25);
+    assert_eq!(r.cpu_temp(&devices), 79.25);
     assert_eq!(r.gpus[0].busy, Some(0.0));
     assert_eq!(r.gpus[0].vram_used, Some(2_384_572_416));
     assert_eq!(r.gpus[0].vram_total, Some(17_095_983_104));
@@ -416,4 +422,471 @@ fn a_missing_proc_reads_nothing_and_does_not_panic() {
     assert_eq!(s.memory.total, 0);
     assert!(s.temps.is_empty() && s.gpus.is_empty() && s.disks.is_empty());
     assert!(state.event().values.is_empty() || !state.event().values.contains_key("ram"));
+}
+
+// ── Cores, sensors' limits, fans, power, pressure ──────────────────────────
+
+/// The workstation's second reading of `/proc/stat` and the PSI files.
+fn next_workstation(root: &Path) {
+    for rel in [
+        "proc/stat",
+        "proc/diskstats",
+        "proc/net/dev",
+        "proc/pressure/cpu",
+        "proc/pressure/memory",
+        "proc/pressure/io",
+    ] {
+        std::fs::copy(root.join("next").join(rel), root.join(rel)).unwrap();
+    }
+}
+
+#[test]
+fn the_workstation_has_series_for_each_core_sensor_fan_power_and_stall() {
+    let dir = scratch("workstation");
+    let root = dir.path().to_path_buf();
+    let state = two_samples(&root, || next_workstation(&root));
+    let devices = state.devices();
+    assert_eq!(devices.cores, (0..16).collect::<Vec<u32>>());
+    // RAPL is there but root's only: no CPU power.
+    assert!(!devices.cpu_power);
+    assert_eq!(devices.pressure, [true, true, true]);
+    assert!(!devices.battery);
+    let fans: Vec<&str> = devices.fans.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(fans, ["gpu0"]);
+    assert!(devices.gpus.iter().all(|g| g.power));
+
+    let keys: Vec<String> = state.event().values.keys().cloned().collect();
+    for key in [
+        "cpu:0",
+        "cpu:15",
+        "temp:cpu",
+        "temp:nvme0",
+        "temp:memory0",
+        "temp:gpu0-edge",
+        "power.gpu",
+        "power.gpu:card1",
+        "power.gpu:card2",
+        "fan:gpu0",
+        "psi.cpu",
+        "psi.mem",
+        "psi.io",
+    ] {
+        assert!(keys.iter().any(|k| k == key), "{key} in {keys:?}");
+    }
+    for gone in ["power.cpu", "battery", "cpu:16"] {
+        assert!(!keys.iter().any(|k| k == gone), "{gone} in {keys:?}");
+    }
+    assert_eq!(value(&state, "temp:cpu"), value(&state, "temp"));
+    assert_eq!(value(&state, "temp:nvme0"), Some(38.8));
+    assert_eq!(value(&state, "fan:gpu0"), Some(0.0));
+    // amdgpu's power1_average (card1) and power1_input (card2), µW.
+    assert_eq!(value(&state, "power.gpu"), Some(16.0));
+    assert_eq!(value(&state, "power.gpu:card1"), Some(16.0));
+    assert_eq!(value(&state, "power.gpu:card2"), Some(0.1));
+    // 5 ms of CPU stall, none of memory and 250 ms of I/O, over a second.
+    assert_eq!(value(&state, "psi.cpu"), Some(0.5));
+    assert_eq!(value(&state, "psi.mem"), Some(0.0));
+    assert_eq!(value(&state, "psi.io"), Some(25.0));
+    // Each core's share of the same `/proc/stat` pair.
+    for n in 0..16 {
+        let v = value(&state, &format!("cpu:{n}")).unwrap();
+        assert!((0.0..=100.0).contains(&v), "cpu:{n} {v}");
+    }
+}
+
+#[test]
+fn the_workstation_snapshot_has_limits_fans_power_pressure_and_no_battery() {
+    let dir = scratch("workstation");
+    let root = dir.path().to_path_buf();
+    let mut state = two_samples(&root, || next_workstation(&root));
+    let s = state.snapshot(true);
+    assert_eq!(s.cpu.cores.len(), 16);
+    assert!(s.cpu.cores.iter().all(|c| c.is_some()));
+    let max = |id: &str| s.temps.iter().find(|t| t.id == id).and_then(|t| t.max);
+    // `temp*_crit` before `temp*_max`; k10temp has neither.
+    assert_eq!(max("cpu"), None);
+    assert!(max("nvme0").is_some_and(|m| (88.0..89.0).contains(&m)));
+    assert_eq!(max("memory0"), Some(85.0));
+    assert_eq!(max("gpu0-edge"), Some(110.0));
+    assert_eq!(max("gpu0-mem"), Some(108.0));
+    let labels: Vec<&str> = s.temps.iter().map(|t| t.label.as_str()).collect();
+    // The board's empty `asus` chip does not make the `asusec` one "Board 2".
+    assert!(labels.contains(&"Board (VRM)"), "{labels:?}");
+    assert!(labels.contains(&"Memory 1") && labels.contains(&"Memory 2"));
+    assert_eq!(s.fans.len(), 1);
+    assert_eq!(s.fans[0].id, "gpu0");
+    assert_eq!(s.fans[0].rpm, 0.0);
+    let power: Vec<(&str, f64)> = s.power.iter().map(|p| (p.id.as_str(), p.w)).collect();
+    assert_eq!(power, [("gpu:card1", 16.0), ("gpu:card2", 0.1)]);
+    let pressure = s.pressure.unwrap();
+    assert_eq!(pressure.cpu, Some(0.5));
+    assert_eq!(pressure.mem, Some(0.0));
+    assert_eq!(pressure.io, Some(25.0));
+    assert!(s.battery.is_none());
+    // No /dev/nvme0 under the fixture: the log cannot be asked for.
+    assert_eq!(s.ssd.len(), 1);
+    match &s.ssd[0] {
+        Ssd::Unavailable {
+            id,
+            model,
+            error,
+            c,
+        } => {
+            assert_eq!(id, "nvme0");
+            assert_eq!(model, "Corsair MP700 PRO");
+            assert_eq!(error, "unsupported");
+            assert_eq!(*c, Some(38.8));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_nvme_log_refused_says_permission_and_one_read_gives_health() {
+    let mut p = probe(&fixture("workstation"));
+    p.discover(&Config::default());
+    let denied = p.ssd_with(|_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
+    assert_eq!(denied[0].health, Err(SsdError::Permission));
+    assert_eq!(denied[0].model, "Corsair MP700 PRO");
+    assert_eq!(denied[0].c, Some(38.85));
+
+    // A fresh probe (the answer is kept an hour): a log page that reads.
+    let mut p = probe(&fixture("workstation"));
+    p.discover(&Config::default());
+    let mut page = vec![0u8; 512];
+    page[1..3].copy_from_slice(&312u16.to_le_bytes());
+    page[5] = 3;
+    page[48..56].copy_from_slice(&20_000_000u64.to_le_bytes());
+    page[128..136].copy_from_slice(&4_321u64.to_le_bytes());
+    page[160..168].copy_from_slice(&2u64.to_le_bytes());
+    let read = p.ssd_with(|dev| {
+        assert!(dev.ends_with("dev/nvme0"), "{dev:?}");
+        Ok(page.clone())
+    });
+    let health = read[0].health.unwrap();
+    assert_eq!(health.wear_pct, 3);
+    assert_eq!(health.written_bytes, 20_000_000 * 512_000);
+    assert_eq!(health.power_on_h, 4_321);
+    assert_eq!(health.errors, 2);
+    // The controller's sensor now, over the log's.
+    assert_eq!(read[0].c, Some(38.85));
+    // Kept: a second call does not ask again.
+    let again = p.ssd_with(|_| panic!("asked again"));
+    assert_eq!(again[0].health, Ok(health));
+}
+
+#[test]
+fn a_board_chip_lists_only_the_fans_that_spin() {
+    let dir = scratch("workstation");
+    let chip = dir.path().join("sys/class/hwmon/hwmon8");
+    std::fs::create_dir_all(&chip).unwrap();
+    put(dir.path(), "sys/class/hwmon/hwmon8/name", "nct6798\n");
+    put(dir.path(), "sys/class/hwmon/hwmon8/fan1_input", "0\n");
+    put(dir.path(), "sys/class/hwmon/hwmon8/fan2_input", "1184\n");
+    put(dir.path(), "sys/class/hwmon/hwmon8/fan2_label", "CPU_FAN\n");
+    put(dir.path(), "sys/class/hwmon/hwmon8/fan3_input", "65535\n");
+    let mut p = probe(dir.path());
+    let devices = p.discover(&Config::default());
+    let fans: Vec<(&str, &str)> = devices
+        .fans
+        .iter()
+        .map(|f| (f.id.as_str(), f.label.as_str()))
+        .collect();
+    // The GPU's idle fan stays (its own chip lists it); the header with
+    // nothing plugged in and the bogus 65535 go. The id numbers the chip
+    // among the board's three (`asus`, `asusec`, this one); the label only
+    // among those with fans.
+    assert_eq!(
+        fans,
+        [("gpu0", "GPU fan"), ("board2-cpu-fan", "Board (CPU_FAN)")]
+    );
+}
+
+// ── A laptop: battery, fans, RAPL ──────────────────────────────────────────
+
+#[test]
+fn a_laptop_has_a_battery_a_fan_and_package_power_but_no_stall_figures() {
+    let dir = scratch("laptop-intel");
+    let root = dir.path().to_path_buf();
+    let state = two_samples(&root, || {
+        // 12.5 J in the second between.
+        put(
+            &root,
+            "sys/class/powercap/intel-rapl:0/energy_uj",
+            "135956789\n",
+        );
+    });
+    let devices = state.devices();
+    assert!(devices.battery);
+    assert!(devices.cpu_power);
+    assert_eq!(devices.pressure, [false; 3]);
+    assert_eq!(devices.cores, (0..8).collect::<Vec<u32>>());
+    assert_eq!(value(&state, "battery"), Some(76.0));
+    assert_eq!(value(&state, "power.cpu"), Some(12.5));
+    let fan = &devices.fans[0];
+    assert_eq!(value(&state, &format!("fan:{}", fan.id)), Some(2_735.0));
+    let keys: Vec<String> = state.event().values.keys().cloned().collect();
+    assert!(!keys.iter().any(|k| k.starts_with("psi.")), "{keys:?}");
+    assert!(!keys.iter().any(|k| k.starts_with("power.gpu")), "{keys:?}");
+}
+
+#[test]
+fn a_laptop_snapshot_describes_its_battery() {
+    let dir = scratch("laptop-intel");
+    let root = dir.path().to_path_buf();
+    let mut state = two_samples(&root, || {
+        put(
+            &root,
+            "sys/class/powercap/intel-rapl:0/energy_uj",
+            "135956789\n",
+        );
+    });
+    let s = state.snapshot(true);
+    let battery = s.battery.unwrap();
+    assert_eq!(battery.pct, 76.0);
+    assert_eq!(battery.state, "discharging");
+    // 38 Wh left at 9.5 W.
+    assert_eq!(battery.time_s, Some(4 * 3_600));
+    assert_eq!(battery.health_pct, Some(87.7));
+    assert_eq!(battery.cycles, Some(211));
+    assert_eq!(s.temps[0].max, Some(100.0));
+    let power: Vec<(&str, f64)> = s.power.iter().map(|p| (p.id.as_str(), p.w)).collect();
+    assert_eq!(power, [("cpu", 12.5)]);
+    assert!(s.pressure.is_none());
+    assert_eq!(s.fans.len(), 1);
+    assert_eq!(s.fans[0].rpm, 2_735.0);
+    match &s.ssd[0] {
+        Ssd::Unavailable { id, model, .. } => {
+            assert_eq!(id, "nvme0");
+            assert_eq!(model, "SAMSUNG MZVL2512HCJQ-00BL7");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_mouse_battery_is_not_the_machines() {
+    let dir = scratch("laptop-intel");
+    std::fs::remove_dir_all(dir.path().join("sys/class/power_supply/BAT0")).unwrap();
+    let mut p = probe(dir.path());
+    assert!(!p.discover(&Config::default()).battery);
+}
+
+#[test]
+fn missing_files_leave_series_out_and_never_fail() {
+    // The ARM board has no PSI, RAPL, battery, fans or NVMe.
+    let mut state = State::new(Config::default(), probe(&fixture("arm-board")));
+    let s = state.snapshot(false);
+    assert!(s.fans.is_empty() && s.power.is_empty() && s.ssd.is_empty());
+    assert!(s.pressure.is_none() && s.battery.is_none());
+    let keys: Vec<String> = state.event().values.keys().cloned().collect();
+    for prefix in ["fan:", "power.", "psi.", "battery"] {
+        assert!(
+            !keys.iter().any(|k| k.starts_with(prefix)),
+            "{prefix} in {keys:?}"
+        );
+    }
+}
+
+// ── Which widgets each machine shows ───────────────────────────────────────
+
+fn widgets_shown(root: &Path) -> Vec<String> {
+    let mut p = probe(root);
+    let devices = p.discover(&Config::default());
+    let containers = Cgroups::new(Root::new(root)).supported();
+    let hardware = Hardware::of(&devices, containers);
+    let ids = [
+        "cpu",
+        "memory",
+        "battery",
+        "fans",
+        "power",
+        "gpu",
+        "containers",
+        "pressure",
+        "processes",
+    ];
+    let all: Vec<serde_json::Value> = ids
+        .iter()
+        .map(|id| serde_json::json!({ "id": id }))
+        .collect();
+    let all = serde_json::Value::Array(all).to_string();
+    let shown: Vec<serde_json::Value> =
+        serde_json::from_str(&available_widgets(&all, &hardware)).unwrap();
+    shown
+        .into_iter()
+        .map(|v| v["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn each_machine_shows_the_widgets_its_hardware_has() {
+    assert_eq!(
+        widgets_shown(&fixture("workstation")),
+        [
+            "cpu",
+            "memory",
+            "fans",
+            "power",
+            "gpu",
+            "containers",
+            "pressure",
+            "processes"
+        ]
+    );
+    assert_eq!(
+        widgets_shown(&fixture("laptop-intel")),
+        ["cpu", "memory", "battery", "fans", "power", "processes"]
+    );
+    assert_eq!(
+        widgets_shown(&fixture("arm-board")),
+        ["cpu", "memory", "processes"]
+    );
+}
+
+// ── Processes, workers and containers (observed only) ─────────────────────
+
+fn scanning(root: &Path) -> Scanning {
+    Scanning::with(
+        ProcScanner::new(Root::new(root)),
+        Cgroups::new(Root::new(root)),
+        Roster::new(""),
+    )
+}
+
+fn next_procs(root: &Path) {
+    for pid in ["1", "2000", "2100", "2200", "2201", "3000", "3001", "3002"] {
+        let rel = format!("proc/{pid}/stat");
+        std::fs::copy(root.join("next").join(&rel), root.join(&rel)).unwrap();
+    }
+}
+
+#[test]
+fn the_busiest_and_largest_processes_from_two_scans() {
+    let dir = scratch("workstation");
+    let root = dir.path().to_path_buf();
+    let mut scanning = scanning(&root);
+    let t0 = Instant::now();
+    assert_eq!(scanning.scan([true, false, false], t0), [false; 3]);
+    next_procs(&root);
+    let measured = scanning.scan([true, false, false], t0 + Duration::from_secs(1));
+    assert_eq!(measured, [true, false, false]);
+    let event = scanning.processes();
+    let rows: Vec<(u32, &str, f64)> = event
+        .processes
+        .iter()
+        .map(|p| (p.pid, p.name.as_str(), p.cpu))
+        .collect();
+    // 180 ticks of java in a second; the zombie is left out; qemu's name
+    // is cut at 15 bytes by the kernel and taken whole from its command.
+    assert_eq!(
+        rows,
+        [
+            (3000, "java", 180.0),
+            (2201, "esbuild", 30.0),
+            (2200, "node", 10.0),
+            (2000, "iii", 5.0),
+            (3002, "qemu-system-x86_64", 3.0),
+            (1, "systemd", 1.0),
+            (2100, "system", 1.0),
+        ]
+    );
+    let java = &event.processes[0];
+    assert_eq!(java.mem, 512_000 * 4096);
+}
+
+#[test]
+fn each_worker_counts_its_own_tree() {
+    let dir = scratch("workstation");
+    let root = dir.path().to_path_buf();
+    let mut scanner = ProcScanner::new(Root::new(&root));
+    let mut table = Table::default();
+    let t0 = Instant::now();
+    scanner.scan(&mut table.procs);
+    table.measure(t0);
+    next_procs(&root);
+    scanner.scan(&mut table.procs);
+    table.measure(t0 + Duration::from_secs(1));
+    let member = |name: &str, pid: u32, engine: bool| Member {
+        name: name.into(),
+        pid,
+        engine,
+        since_ms: 0,
+    };
+    let event = workers_event(
+        &table,
+        &[
+            member("engine", 2000, true),
+            member("system", 2100, false),
+            member("node-worker", 2200, false),
+            // Not running here (another machine's worker).
+            member("remote", 9999, false),
+        ],
+    );
+    let rows: Vec<(&str, &str, Vec<u32>, f64)> = event
+        .workers
+        .iter()
+        .map(|w| (w.name.as_str(), w.kind.as_str(), w.pids.clone(), w.cpu))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("node-worker", "worker", vec![2200, 2201], 40.0),
+            ("engine", "engine", vec![2000], 5.0),
+            ("system", "worker", vec![2100], 1.0),
+        ]
+    );
+    assert_eq!(event.workers[0].mem, (25_600 + 5_120) * 4096);
+}
+
+#[test]
+fn containers_from_their_cgroups_named_by_short_id_without_docker() {
+    let dir = scratch("workstation");
+    let root = dir.path().to_path_buf();
+    let mut scanning = scanning(&root);
+    assert!(scanning.containers_supported());
+    let t0 = Instant::now();
+    scanning.scan([false, false, true], t0);
+    let docker = "sys/fs/cgroup/system.slice/docker-5d1c0ffee0d15ea5e5eed5a7b0a710e5c0de5d1c0ffee0d15ea5e5eed5a7b0a7.scope/cpu.stat";
+    put(&root, docker, "usage_usec 56221394\n");
+    put(
+        &root,
+        "sys/fs/cgroup/machine.slice/machine-qemu\\x2d1\\x2dwin11.scope/cpu.stat",
+        "usage_usec 11000000\n",
+    );
+    let measured = scanning.scan([false, false, true], t0 + Duration::from_secs(1));
+    assert_eq!(measured, [false, false, true]);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let event = runtime.block_on(scanning.containers_event());
+    assert!(!event.unsupported);
+    let rows: Vec<(&str, &str, f64, u64)> = event
+        .containers
+        .iter()
+        .map(|c| (c.id.as_str(), c.name.as_str(), c.cpu, c.mem))
+        .collect();
+    // ssh.service is not a container; the VM's scope name is unescaped.
+    assert_eq!(
+        rows,
+        [
+            ("qemu-1-win11", "qemu-1-win11", 200.0, 4_294_967_296),
+            ("5d1c0ffee0d1", "5d1c0ffee0d1", 50.0, 24_567_808),
+        ]
+    );
+}
+
+#[test]
+fn without_cgroup_v2_containers_are_unsupported() {
+    let mut scanning = scanning(&fixture("laptop-intel"));
+    assert!(!scanning.containers_supported());
+    let measured = scanning.scan([false, false, true], Instant::now());
+    assert_eq!(measured, [false, false, true]);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let event = runtime.block_on(scanning.containers_event());
+    assert!(event.unsupported && event.containers.is_empty());
 }
