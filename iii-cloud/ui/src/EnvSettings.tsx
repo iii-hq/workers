@@ -34,6 +34,7 @@ import { Ellipsis } from 'lucide-react'
 import { Fragment, type ReactNode, useId, useState } from 'react'
 import { cloudWrite, useCloud } from './api'
 import { clock } from './asked'
+import { ConfigHistory } from './ConfigHistory'
 import { preselected, valuesPlan } from './findings'
 import { useActions } from './hub'
 import { plainMessage, plural, servingDeploy, valueMessage, when } from './model'
@@ -212,7 +213,7 @@ function takesText(r: Row): string {
  * value goes only through `iii-cloud::secret::provide` (`SecretEntry`), a variable's through `api::write`, a
  * pasted .env through `iii-cloud::values::save`.
  */
-export function EnvSettings({ host, status, narrow, paneKey, envId }: EnvTabProps) {
+export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTabProps) {
   const vars = useCloud<{ variables: CloudVariable[] }>(host, status, envId, '/variables')
   const values = useValues(host, status, {})
   const [dismissed, setDismissed] = usePaneState<string[]>(`iii-cloud:settings-dismissed:${paneKey}`, [])
@@ -493,6 +494,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId }: EnvTabProp
           </TableViewport>
         )}
       </Panel>
+      <ConfigHistory host={host} status={status} envId={envId} envName={c.envName} narrow={narrow} go={go} />
       <p className="iii-cloud-desc iii-cloud-set-note">
         This is the only place that lists every name. A value you type, or one read from a .env file, is saved as a
         secret; a row's menu turns it into a variable. Secret values are never shown here.

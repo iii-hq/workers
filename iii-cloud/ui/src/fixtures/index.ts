@@ -4,6 +4,7 @@ import type { RunningDeploy } from '../types'
 import { boards as alerts } from './alerts'
 import { type Board, ENV } from './base'
 import { boards as check } from './check'
+import { boards as config } from './config'
 import { boards as deploy, running6 } from './deploy'
 import { boards as deploys } from './deploys'
 import { boards as diagnosis } from './diagnosis'
@@ -54,6 +55,7 @@ const startB: Board = start.start
 export const boards = {
   ...alerts,
   ...check,
+  ...config,
   ...setup,
   ...deploy,
   ...manage,

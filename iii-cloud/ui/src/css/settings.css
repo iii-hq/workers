@@ -121,3 +121,134 @@
   padding: 0;
   list-style: none;
 }
+
+/* Configuration history (Config1, Phone-Config): a row per version, its diff under it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-hist {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-vrow {
+  display: grid;
+  grid-template-columns: 56px 84px 56px 96px 112px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 14px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-vrow.iii-cloud-vhead {
+  min-height: 32px;
+  border-top: 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] [data-open] > .iii-cloud-vrow,
+[data-iii-ui='iii-cloud'] [data-open] > .iii-cloud-vdiff {
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-num {
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-groups,
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-end {
+  justify-content: flex-end;
+  gap: 8px;
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-ext {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-ext svg {
+  width: 12px;
+  height: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-foot {
+  padding: 10px 14px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-vdiff {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 14px 14px 82px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dtab {
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-panel-raised);
+  overflow: hidden;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dwk {
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dline {
+  display: grid;
+  grid-template-columns: 160px auto 20px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  padding: 8px 12px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dval {
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dval[data-side='before'] {
+  background: var(--color-surface);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dval[data-side='after'] {
+  background: var(--color-ok-muted);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dval[data-unset] {
+  font-family: inherit;
+}
+/* Phone: a card per version, the diff inside it, the key above its change. */
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-card .iii-cloud-vdiff {
+  padding: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-card .iii-cloud-dline {
+  grid-template-columns: auto 16px minmax(0, 1fr);
+  padding: 10px 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-card .iii-cloud-dline > :first-child {
+  grid-column: 1 / -1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-card .iii-cloud-hist-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-vrow > .iii-cloud-linkbtn {
+  justify-self: start;
+}

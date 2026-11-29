@@ -83,7 +83,7 @@ describe('the list', () => {
     }
     const reads = h.calls.filter((c) => c.id === 'iii-cloud::api').map((c) => String(c.payload?.path))
     expect(reads).toContain(apiPath('/variables', DEV.id))
-    expect(reads.filter((p) => /resources|config|machines|domains/.test(p) || p.endsWith(DEV.id))).toEqual([])
+    expect(reads.filter((p) => /resources|config(?!\/versions$)|machines|domains/.test(p) || p.endsWith(DEV.id))).toEqual([])
   })
 
   it('name, kind, value or where it came from, when it takes effect, and one action', async () => {
