@@ -78,14 +78,14 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
     expect(h.calls.filter((c) => c.id === 'iii-cloud::api::write')).toEqual([])
   })
 
-  it('after the 10 minutes the watch is over: Live now is back and nothing more is read', async () => {
+  it('after the 10 minutes the watch is over: Live now is back and the machines are read once, not every 15 s', async () => {
     at(WATCHING_AT + 5 * 60_000)
     const h = await board('next-watching')
     await settle()
     expect(el.querySelector('section[aria-label^="Watching"]')).toBeNull()
     expect(el.querySelector('section[aria-label="Live now"]')).not.toBeNull()
     expect(card()).not.toContain('keeps restarting')
-    expect(reads(h).filter((p) => /machines/.test(p))).toEqual([])
+    expect(reads(h).filter((p) => /machines/.test(p))).toHaveLength(1)
   })
 })
 
@@ -163,18 +163,22 @@ describe('board 4: a deployment that did not start here', () => {
 
     expect(rows().map((r) => r.querySelector('.iii-cloud-mono')?.textContent)).toEqual(['#8', '#7', '#6', '#5'])
     expect(rowOf(8)?.textContent).toContain('Deploying')
-    expect(rowOf(8)?.textContent).toContain('16:10 · a push to GitHub by bruno, not checked')
+    expect(rowOf(8)?.textContent).toContain('16:10 · a push to GitHub by bruno')
     expect(rowOf(8)?.textContent).toContain('2 min 40 s')
     expect(rowOf(7)?.textContent).toContain('Rolled back to #5')
     expect(rowOf(7)?.textContent).toContain('14:41 · you, from this page · nothing built')
     expect(rowOf(7)?.textContent).toContain('58 s')
     expect(rowOf(5)?.textContent).toContain('02:18 · you, from this machine · live again as #7')
     expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-label')).toBeNull()
-    expect(live).toContain("This machine, after the checka push to dev's branch deploys without it")
-    // Going: no way back is drawn; the window of #7 is long over, so nothing is watched.
+    // How dev deploys is said beside the card now that the strip has the machines and the logs.
+    expect(live).not.toContain('Deploys from')
+    expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-aside')?.textContent).toBe(
+      "Deploys from this machine, after the check.A push to dev's branch deploys without it.",
+    )
+    // Going: no way back is drawn; the window of #7 is long over, so nothing is watched: the machines are read once.
     expect(btn('Roll back to #5')).toBeNull()
     expect(el.querySelector('section[aria-label^="Watching"]')).toBeNull()
-    expect(reads(h).filter((p) => /machines/.test(p))).toEqual([])
+    expect(reads(h).filter((p) => /machines/.test(p))).toHaveLength(1)
 
     await click(btn('Watch #8'))
     await settle()

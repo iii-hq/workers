@@ -2,7 +2,7 @@
 // dev serves #6, the folder has one commit it doesn't serve, #2 failed earlier).
 
 import type { Deploy, Status } from '../types'
-import { apiPath, type Board, base, DEPLOY_BASE, TEAM } from './base'
+import { apiPath, type Board, base, DEPLOY_BASE, ENV, TEAM } from './base'
 import { DEV as DEV_DEPLOYS, devDeploys, devList, devProject } from './deploys'
 import { DEV, health, home, homeCloud, NEW_SHA } from './manage'
 
@@ -358,10 +358,85 @@ const nextElsewhere: Board = {
   },
 }
 
+// ---- Environment, redesigned (canvas Env5, Env6) ----
+// Env5: dev serves; the strip adds its machines and its logs, the side its workers, data and address.
+// Env6: production on main, which iii cloud's plan blocks; nothing serves it, its activity says what happened.
+
+const hours7 = 7 * 3600
+/** 24 buckets of 7 h ending now; `marks` puts [warn, error] on a bucket by index. */
+const histogram = (marks: Record<number, [number, number]>) => ({
+  step_seconds: hours7,
+  buckets: Array.from({ length: 24 }, (_, i) => ({
+    start: new Date(Date.now() - (24 - i) * hours7 * 1000).toISOString(),
+    debug: 0,
+    info: marks[i] ? 400 : 0,
+    warn: marks[i]?.[0] ?? 0,
+    error: marks[i]?.[1] ?? 0,
+  })),
+})
+const envReads = (env: string) => ({
+  [apiPath('/machines', env)]: machines,
+  [apiPath('/logs/histogram', env)]: histogram({ 13: [40, 0], 15: [51, 1], 17: [136, 5] }),
+  [apiPath('/resources', env)]: {
+    resources: [
+      { id: 'r-db', kind: 'database', alias: 'primary', status: 'ready', tier: 'shared', used_by: ['database'] },
+      { id: 'r-state', kind: 'state', alias: 'default', status: 'ready', used_by: ['state'] },
+    ],
+  },
+  [apiPath('/domains', env)]: { domains: [] },
+  [apiPath('/variables', env)]: { variables: Array.from({ length: 22 }, (_, i) => ({ name: `VAR_${i}` })) },
+})
+
+const TEAMMATE = { id: 'u-sergio', name: 'Sérgio', type: 'user' }
+const SYSTEM = { id: null, name: 'iii cloud', type: 'system' }
+const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString()
+export const blockedPlan = {
+  can_deploy: false,
+  fingerprint: 'f',
+  plan: {
+    deploy_issues: [],
+    issues: [
+      { code: 'LOCK_MISSING', kind: 'fix_in_repo', severity: 'block', location: { file: 'api/worker-compose-prod.lock' } },
+      {
+        code: 'INVALID_COMPOSE_FILE',
+        kind: 'fix_in_repo',
+        severity: 'block',
+        location: { file: 'api/worker-compose-prod.yaml', line: 21, path: 'containers.http.worker' },
+        context: {
+          iii_code: 'MISSING_WORKER_DIRECTORY',
+          message: "container 'http': worker directory api/workers/http does not exist",
+        },
+      },
+      { code: 'LITERAL_CREDENTIAL', kind: 'fix_in_repo', severity: 'warn', location: { file: 'api/.env' } },
+    ],
+    source: { branch: 'main', commit: 'a9f74adebe9c8685cd3d87ae9e4192646f62a321', manifest: 'api/worker-compose-prod.yaml' },
+  },
+}
+const envBlocked: Board = {
+  status: { ...base, check: null, deploys: [] },
+  context: { at: 'env', env: ENV.id },
+  cloud: {
+    [apiPath('/deployments')]: { deployments: [], next_cursor: null },
+    [apiPath('/plan')]: blockedPlan,
+    [apiPath('/resources')]: { resources: [] },
+    [`/teams/${TEAM.id}/projects/p1/activity`]: {
+      next_cursor: null,
+      entries: [
+        { id: 'a1', at: ago(60 * 24), type: 'deployment.expire', summary: 'Deployment #19 expired after 24 hours.', environment_id: ENV.id, actor: SYSTEM },
+        { id: 'a2', at: ago(60 * 48), type: 'deployment.need_action', summary: 'Deployment #19 needs your action.', environment_id: ENV.id, actor: SYSTEM },
+        { id: 'a3', at: ago(60 * 48 + 1), type: 'deployment.create', summary: 'Started deployment #19 of a9f74ad.', environment_id: ENV.id, actor: TEAMMATE },
+        { id: 'a4', at: ago(60 * 49), type: 'deployment.create', summary: 'Started deployment #17 of 98a3223.', environment_id: 'e-other', actor: { id: 'u1', name: 'you', type: 'user' } },
+        { id: 'a5', at: ago(60 * 50), type: 'environment.update', summary: 'Changed settings of production.', environment_id: ENV.id, actor: { id: 'u1', name: 'you', type: 'user' } },
+      ],
+    },
+  },
+}
+
 // Keyed by literal ids so `board('manage-overview')` type-checks.
 export const boards = {
   'manage-overview': manageOverview,
-  'env-page': envPage,
+  'env-page': { ...envPage, cloud: { ...envPage.cloud, ...envReads(DEV_DEPLOYS.id) } },
+  'env-blocked': envBlocked,
   'next-watching': nextWatching,
   'next-rollback': nextRollback,
   'next-elsewhere': nextElsewhere,

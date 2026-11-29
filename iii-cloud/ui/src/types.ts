@@ -657,6 +657,51 @@ export type Machines = {
     size: string
     replicas: { min: number; max: number; current: number }
   }[]
+  /** What the team's plan allows: how many groups, replicas per group, and the sizes. */
+  limits?: { groups: number; replicas_per_group: number; sizes: string[] }
+}
+
+/** One issue of a cloud plan (`GET /plan`); `block` stops a deploy. */
+export type PlanIssue = {
+  code: string
+  kind?: string
+  severity: string
+  location?: { file?: string; line?: number; path?: string } | null
+  context?: { message?: string } | null
+  message?: string | null
+  hint?: string | null
+}
+/** `GET /plan`: the plan of the environment's branch head, computed without side effects. */
+export type CloudPlan = {
+  can_deploy: boolean
+  plan: {
+    issues: PlanIssue[]
+    deploy_issues?: PlanIssue[]
+    source?: { branch?: string; commit?: string; manifest?: string; detected_manifests?: string[] }
+  }
+}
+/** `GET /logs/histogram`: lines per level, in buckets of `step_seconds` (7 days by default). */
+export type LogHistogram = {
+  step_seconds: number
+  buckets: { start: string; error: number; warn: number; info: number; debug?: number }[]
+}
+/** `GET /resources`: what iii cloud made for the environment (a database, state). */
+export type Resources = {
+  resources: { id: string; kind: string; alias: string; status: string; tier?: string | null; used_by?: string[] }[]
+}
+/** `GET /domains`: the environment's own domains. */
+export type Domains = { domains: { id: string; hostname: string; status: string }[] }
+/** `GET /projects/{id}/activity`: who did what, newest first. */
+export type Activity = {
+  entries: {
+    id: string
+    at: string
+    type: string
+    summary: string
+    environment_id: string | null
+    actor: { id: string | null; name: string; type: string }
+  }[]
+  next_cursor: string | null
 }
 
 /** `GET /deployments/{id}/rollback`: what a rollback to that deployment brings back, and what it doesn't. */

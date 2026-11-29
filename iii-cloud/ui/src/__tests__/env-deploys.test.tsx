@@ -42,7 +42,9 @@ describe('Deployments', () => {
       // The word is deployState's (never Ready or Superseded), the line is deployOrigin's.
       expect(row?.querySelector('[data-chip]')?.textContent).toBe(deployState(d, live).label)
       const o = deployOrigin(envPageStatus, d, devList.deployments.find((x) => x.id === d.id) as never)
-      expect(row?.textContent).toContain(`${when(d.created_at)} · ${o.line}`)
+      // "not checked" is said once, in how the environment deploys; a checked deployment says so on its row.
+      expect(row?.textContent).toContain(`${when(d.created_at)} · ${o.origin}${o.checked ? ' · checked' : ''}`)
+      expect(row?.textContent).not.toContain('not checked')
     }
     expect(rowOf(6)?.textContent).toContain('Live')
     expect(rowOf(6)?.textContent).toContain('Search: rank by stars')
@@ -123,7 +125,7 @@ describe('Deployments', () => {
   it('its header goes to iii cloud for the full list and the logs; with none yet it says so', async () => {
     await board('env-page')
     await settle()
-    expect(byText('a', 'All deployments and logs in iii cloud')?.getAttribute('href')).toBe(
+    expect(byText('a', 'All, with their logs, in iii cloud')?.getAttribute('href')).toBe(
       'https://cloud.iii.dev/iii/registry/dev/deployments',
     )
     await mount({ ...envPageStatus, deploys: [] }, ctx({ at: 'env', env: DEV.id }, 2), cloudAnswers({}))

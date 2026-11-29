@@ -66,7 +66,8 @@ export function deployMeta(s: Status, d: Deploy, cloud: DeploymentList | null, m
       ? `${o.origin} · nothing built`
       : again
         ? o.origin
-        : `${o.line}${note && o.checked ? `, ${note}` : ''}`
+        : // "not checked" is said once, in how the environment deploys; a checked one says so.
+          `${o.origin}${o.checked ? ` · checked${note ? `, ${note}` : ''}` : ''}`
   const replaced =
     d.outcome === 'canceled' && d.replaced_by
       ? `#${s.deploys.find((x) => x.id === d.replaced_by)?.number ?? sha7(d.replaced_by)} replaced it before approval`
@@ -91,6 +92,7 @@ export function Deployments({
   cloud,
   go,
   onRollback,
+  foot,
 }: {
   host: Host
   status: Status
@@ -99,6 +101,8 @@ export function Deployments({
   go: (r: Route) => void
   /** Rolling back is the person's action, on this page: the dialog that asks. Without it the list has no way back. */
   onRollback?: (to: CloudDeployment) => void
+  /** A last line under the rows: how many more, and the way to the secrets and variables. */
+  foot?: ReactNode
 }) {
   const deploys = status.deploys.filter((d) => d.environment_id === envId).slice(0, LIST_SHOWN)
   const members = useMembers(host, status, cloud)
@@ -116,7 +120,7 @@ export function Deployments({
       end={
         url ? (
           <a className="iii-cloud-link" href={url} target="_blank" rel="noreferrer">
-            All deployments and logs in iii cloud
+            All, with their logs, in iii cloud
           </a>
         ) : undefined
       }
@@ -204,6 +208,7 @@ export function Deployments({
           })}
         </ul>
       )}
+      {foot ? <div className="iii-cloud-depfoot">{foot}</div> : null}
     </SectionCard>
   )
 }

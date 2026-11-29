@@ -205,7 +205,8 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-live,
 [data-iii-ui='iii-cloud'] .iii-cloud-cells {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* Live now has as many cells as it has reads (--iii-cloud-cells); a record has three. */
+  grid-template-columns: repeat(var(--iii-cloud-cells, 3), minmax(0, 1fr));
   margin: 0;
   overflow: hidden;
   /* In the page's column: never squeezed by its height; the page scrolls. */
@@ -624,4 +625,182 @@
   font-size: 16px;
   font-weight: 600;
   line-height: 1.4;
+}
+
+/* Next: how the environment deploys, beside the text; what blocks a deploy, under it (canvas Env5, Env6). */
+[data-iii-ui='iii-cloud'] .iii-cloud-next:has(> .iii-cloud-next-more) {
+  flex-wrap: wrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-text {
+  flex: 1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next-aside {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  text-align: right;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-more {
+  flex: 0 0 100%;
+}
+/* A phone's card is one column: nothing wraps into a second one, and the text takes only its height. */
+@container iii-cloud-mng (max-width: 639px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-next:has(> .iii-cloud-next-more) {
+    flex-wrap: nowrap;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-text,
+  [data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-more {
+    flex: none;
+  }
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next[data-state='blocked'] {
+  border-color: var(--color-warn);
+  background: var(--color-warn-muted);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-planissues {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-planissue {
+  display: grid;
+  grid-template-columns: minmax(0, 300px) minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-planissue + .iii-cloud-planissue {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-planissue > .iii-cloud-mono {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+@container iii-cloud-mng (max-width: 639px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-planissue {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+}
+
+/* Logs, last 7 days: a bar per bucket, the errors at its top. */
+[data-iii-ui='iii-cloud'] .iii-cloud-spark {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 22px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-spark-bar {
+  display: flex;
+  flex-direction: column;
+  width: 4px;
+  background: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-spark-bar[data-empty] {
+  height: 1px;
+  background: var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-spark-err {
+  display: block;
+  background: var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alert-text {
+  color: var(--color-alert);
+  font-weight: 500;
+}
+
+/* The deployments, and beside them Workers, Data, Address or Activity; one column below 960 px. */
+[data-iii-ui='iii-cloud'] .iii-cloud-envcols {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
+  align-items: start;
+  gap: 12px;
+  flex-shrink: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-envcols:has(> .iii-cloud-envside:empty) {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-envside {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-envside:empty {
+  display: none;
+}
+@container iii-cloud-mng (max-width: 959px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-envcols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-envside {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    align-items: start;
+  }
+}
+/* Beside the side column the row is narrower: the state, the bar and the time keep their room, the text wraps. */
+@container iii-cloud-mng (min-width: 960px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-envcols:not(:has(> .iii-cloud-envside:empty)) .iii-cloud-dep {
+    grid-template-columns: 28px 88px minmax(0, 1fr) 88px 72px 64px;
+  }
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-depfoot {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 38px;
+  padding: 0 16px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-depfoot > .iii-cloud-linkbtn {
+  font-size: 12px;
+}
+
+/* Workers: one chip each; Data and Activity: one row each. */
+[data-iii-ui='iii-cloud'] .iii-cloud-workers {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-worker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-size: 12px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-siderows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-siderow {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  padding: 9px 16px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-siderow + .iii-cloud-siderow {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-siderow > .iii-cloud-desc {
+  text-align: right;
 }

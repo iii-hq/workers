@@ -3,7 +3,9 @@ import { Button, EmptyState, PageMain, Skeleton } from '@iii-dev/console-ui'
 import { useEffect, useState } from 'react'
 import { useCloud } from './api'
 import { DeploymentRecord, Deployments, useMembers } from './EnvDeploys'
+import { ActivityPanel, AddressPanel, DataPanel, PlanIssues, usePlanBlock, WorkersPanel } from './EnvSide'
 import {
+  deploysFrom,
   LiveNow,
   liveOf,
   NextCard,
@@ -11,13 +13,25 @@ import {
   StateChip,
   servingOf,
   useDeployments,
+  useEnvReads,
   useWatch,
   WatchPanel,
   WatchWarn,
 } from './EnvOverview'
 import { EnvSettings } from './EnvSettings'
 import { useActions, useLocked, useStale } from './hub'
-import { deletionsUrl, deployState, envPageUrl, rollbackTarget, servingId, shortDate, signInRequired } from './model'
+import {
+  deletionsUrl,
+  deployState,
+  envPageUrl,
+  LIST_SHOWN,
+  rollbackTarget,
+  servingId,
+  shortDate,
+  signInRequired,
+  wayOf,
+  when,
+} from './model'
 import { ErrorPanel, Fresh, Notice, PathBar, StaleNotice, useSwitch } from './parts'
 import { RollbackDialog } from './RollbackDialog'
 import { type AreaProps, envState, pathOf, type Route, type RouteAt } from './route'
@@ -177,6 +191,13 @@ function ElsewhereEnv({ host, status, route, go }: ManageProps) {
   )
 }
 
+/** Under the list: how many deployments it doesn't show, since when. */
+function moreLine(s: Status, envId: string): string {
+  const mine = s.deploys.filter((d) => d.environment_id === envId)
+  const more = mine.length - LIST_SHOWN
+  return more > 0 ? `${more} more, since ${when(mine[mine.length - 1].created_at)}` : ''
+}
+
 /** An environment: what to do next, what is live, its deployments, and the way to its secrets and variables. */
 function EnvHome({
   host,
@@ -195,6 +216,10 @@ function EnvHome({
   const cloud = feed.data
   const members = useMembers(host, status, cloud)
   const live = servingOf(status, envId, cloud?.deployments)
+  const env = status.project?.environments.find((e) => e.id === envId)
+  // A branch that deploys by pull request isn't checked on this machine: iii cloud's plan says what blocks it.
+  const plan = usePlanBlock(host, status, envId, !!env && wayOf(status, env).way === 'pull_request')
+  const vars = useCloud<{ variables: unknown[] }>(host, status, envId, '/variables').data
   // The Deploy screen's count groups what a .env can fill on a first deploy: the card reads the same values.
   const c = status.check?.environment_id === envId ? status.check : null
   const first = !status.deploys.some((d) => d.environment_id === envId)
@@ -205,11 +230,15 @@ function EnvHome({
     members,
     values: values.data,
     valuesPending: first && !!c && !values.data,
+    blocked: plan.issues ? { issues: plan.issues, source: plan.source } : null,
   })
-  const url = envPageUrl(status, '', status.project?.environments.find((e) => e.id === envId)?.name)
   // The first 10 minutes of what went live are watched: the panel stands in for Live now, and a worker that keeps
   // restarting takes the Next card's place with the two ways out.
   const watch = useWatch(host, status, envId, live)
+  // While the watch is open it reads the health and the machines itself, every 15 s: the side uses those.
+  const reads = useEnvReads(host, status, envId, !!live && !watch.open)
+  const health = watch.open ? watch.health : reads.health.data
+  const machines = watch.open ? watch.machines : reads.machines
   const [rollingBack, setRollingBack] = useState<CloudDeployment | null>(null)
   const target = rollbackTarget(cloud?.deployments)
   const restarting = !!watch.open && !!watch.seen?.names.length
@@ -229,14 +258,55 @@ function EnvHome({
           go={go}
         />
       ) : (
-        <NextCard host={host} status={status} envId={envId} next={next} go={go} />
+        <NextCard
+          host={host}
+          status={status}
+          envId={envId}
+          next={next}
+          go={go}
+          aside={
+            live && env && !narrow
+              ? deploysFrom(status, env).aside.map((l) => (
+                  <span key={l} className="iii-cloud-line">
+                    {l}
+                  </span>
+                ))
+              : undefined
+          }
+          onAgain={next.state === 'blocked' ? plan.refetch : undefined}
+        >
+          {next.state === 'blocked' && plan.issues ? <PlanIssues issues={plan.issues} /> : null}
+        </NextCard>
       )}
       {watch.open && !narrow ? (
         <WatchPanel watch={watch} />
       ) : (
-        <LiveNow host={host} status={status} envId={envId} feed={feed} narrow={narrow} />
+        <LiveNow host={host} status={status} envId={envId} feed={feed} narrow={narrow} reads={reads} />
       )}
-      <Deployments host={host} status={status} envId={envId} cloud={cloud} go={go} onRollback={setRollingBack} />
+      <div className="iii-cloud-envcols">
+        <Deployments
+          host={host}
+          status={status}
+          envId={envId}
+          cloud={cloud}
+          go={go}
+          onRollback={setRollingBack}
+          foot={
+            <>
+              <span className="iii-cloud-grow">{moreLine(status, envId)}</span>
+              <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'secrets', env: envId })}>
+                {`Secrets and variables${vars ? ` · ${vars.variables.length}` : ''}`}
+              </button>
+            </>
+          }
+        />
+        <div className="iii-cloud-envside">
+          {live ? <WorkersPanel health={health} machines={machines} /> : null}
+          <DataPanel host={host} status={status} envId={envId} />
+          {live && env ? <AddressPanel host={host} status={status} envId={envId} envName={env.name} /> : null}
+          {live ? null : <ActivityPanel host={host} status={status} envId={envId} />}
+        </div>
+      </div>
       {rollingBack ? (
         <RollbackDialog
           host={host}
@@ -252,26 +322,6 @@ function EnvHome({
           }}
         />
       ) : null}
-      <p className="iii-cloud-desc iii-cloud-envfoot">
-        <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'secrets', env: envId })}>
-          Secrets and variables
-        </button>
-        {url ? (
-          narrow ? (
-            <a className="iii-cloud-link" href={url} target="_blank" rel="noreferrer">
-              More in iii cloud
-            </a>
-          ) : (
-            <span>
-              Machines, domains and a new environment are in{' '}
-              <a className="iii-cloud-link" href={url} target="_blank" rel="noreferrer">
-                iii cloud's console
-              </a>
-              .
-            </span>
-          )
-        ) : null}
-      </p>
     </>
   )
 }
