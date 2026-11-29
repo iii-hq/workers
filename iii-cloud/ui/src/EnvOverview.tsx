@@ -33,11 +33,12 @@ import {
   sourceLabel,
   type Tone,
   took,
-  usualOfDeploys,
+  usualOf,
   WATCH_MS,
   waitsFor,
   watchOf,
   wayOf,
+  wentLiveOf,
   when,
   withAppFile,
   workingOnIds,
@@ -370,7 +371,7 @@ export function nextAction(
 export function useBars(status: Status, envId: string) {
   const mine = status.deploys.filter((d) => d.environment_id === envId)
   const now = useNow(mine.some((d) => d.outcome === 'running') ? 1000 : 60_000)
-  const usual = usualOfDeploys(mine)
+  const usual = usualOf(wentLiveOf(mine))
   const parts = (d: Deploy) => barParts(d, usual, now)
   return {
     now,

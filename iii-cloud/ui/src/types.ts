@@ -115,12 +115,6 @@ export type CloudDeployment = {
     finished_at: string | null
   }[]
 }
-/** `/machines`, what the page reads of it: each group's saved workers (what this deploy runs) and its replicas. */
-export type MachineGroups = {
-  groups: { name: string; workers: string[]; replicas?: { min: number; max: number; current: number } }[]
-}
-/** `/health`: each worker's readiness (a worker the deploy has not started yet is not listed). */
-export type CloudHealth = { status: string; workers: { group: string; worker: string; ready: boolean }[] }
 /** `/logs`, newest first. */
 export type CloudLogPage = {
   lines: { time?: string; source?: string; group?: string | null; worker: string | null; message: string }[]
@@ -653,14 +647,15 @@ export type Health = {
   }[]
 }
 
-/** `GET /machines`, the groups only: what runs where, and at what size. */
+/** `GET /machines`, the groups only: what runs where, and at what size. `workers` is what the deploy saved, `current_workers` what runs. */
 export type Machines = {
   groups: {
     name: string
+    workers: string[]
     current_workers: string[] | null
     effective_size: string | null
     size: string
-    replicas: { current: number }
+    replicas: { min: number; max: number; current: number }
   }[]
 }
 

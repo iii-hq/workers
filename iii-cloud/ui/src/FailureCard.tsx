@@ -7,6 +7,7 @@ import { clock, useLaunch } from './asked'
 import { handOff, openAgentChat } from './handoff'
 import {
   activeSameKind,
+  barParts,
   diagnosed,
   failedStage,
   failureWords,
@@ -15,8 +16,9 @@ import {
   sendLabel,
   servingDeploy,
   sha7,
-  stageBarParts,
   stageRows,
+  usualOf,
+  wentLiveOf,
 } from './model'
 import { Dot, Mono, SectionCard } from './parts'
 import type { Route } from './route'
@@ -189,10 +191,8 @@ export function FailureCard({
   )
   if (diag) {
     const rows = stageRows(deploy)
-    const parts = stageBarParts(
-      deploy,
-      status.deploys.filter((x) => x.environment_id === deploy.environment_id),
-    )
+    const usual = usualOf(wentLiveOf(status.deploys.filter((x) => x.environment_id === deploy.environment_id)))
+    const parts = barParts(deploy, usual, undefined, true)
     const worker = deploy.error?.worker ?? f?.worker
     const secrets = () => go?.({ at: 'secrets', env: deploy.environment_id })
     // A missing variable is the person's alone: the action opens the variables, never the agent.

@@ -852,11 +852,11 @@ function listedMs(stages: NonNullable<CloudDeployment['stages']>): Record<string
   return STAGE_KEYS.every((k) => ms[k] != null) ? ms : null
 }
 
-/** The last `n` deployments of the list that went live (`ready`, newest first) other than `except`, with all five times. */
+/** The last `n` deployments of the list that went live (`ready`, newest first by when it was created) other than `except`, with all five times. */
 export function lastWentLive(list: CloudDeployment[] | undefined, except: string | null, n = 3): WentLive[] {
   return (list ?? [])
     .filter((d) => d.status === 'ready' && d.id !== except)
-    .sort((a, b) => b.number - a.number)
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
     .flatMap((d) => {
       const ms = d.stages ? listedMs(d.stages) : null
       return ms ? [{ number: d.number, ms, total: Object.values(ms).reduce((a, b) => a + b, 0) }] : []
@@ -864,14 +864,27 @@ export function lastWentLive(list: CloudDeployment[] | undefined, except: string
     .slice(0, n)
 }
 
-/** "Usually": the median of each stage over those deploys. */
-export function usualOf(past: WentLive[]): Record<string, number> {
-  const out: Record<string, number> = {}
+/** "Usually": the median of each stage over the last 3 deploys that went live; a stage none timed is not listed (bars draw 10 s). */
+export function usualOf(past: WentLive[]): Usual {
+  const out: Usual = {}
   for (const key of STAGE_KEYS) {
     const v = past.map((p) => p.ms[key]).sort((a, b) => a - b)
     if (v.length) out[key] = Math.round((v[Math.floor((v.length - 1) / 2)] + v[Math.floor(v.length / 2)]) / 2)
   }
   return out
+}
+
+/** The same, from the page's own deployments (`Deploy`, newest first): ready, not a rollback, all five stages timed. */
+export function wentLiveOf(deploys: Deploy[], n = 3): WentLive[] {
+  return deploys
+    .filter((d) => d.outcome === 'ready' && d.type !== 'rollback')
+    .flatMap((d) => {
+      const ms = Object.fromEntries(STAGE_GROUPS.map(([key, , names]) => [key, groupMs(d, names)]))
+      return STAGE_KEYS.every((k) => ms[k] > 0)
+        ? [{ number: d.number, ms, total: Object.values(ms).reduce((a, b) => a + b, 0) }]
+        : []
+    })
+    .slice(0, n)
 }
 
 /** "2 min 50 s to 3 min 20 s": the shortest and the longest of those deploys; null when they agree or are fewer than two. */
@@ -1228,26 +1241,6 @@ export function whatWaits(s: Status): string[] {
   ].filter((w): w is string => !!w)
 }
 
-/** One part of the stage bar per stage the deployment has; a stage not run is drawn for what it usually takes in `others`. */
-export function stageBarParts(d: Deploy, others: Deploy[]): BarPart[] {
-  const usual = (key: string) => {
-    const took = others
-      .filter((o) => o.id !== d.id && o.outcome === 'ready')
-      .flatMap((o) =>
-        stageRows(o)
-          .filter((r) => r.key === key && r.ms != null)
-          .map((r) => r.ms as number),
-      )
-      .sort((a, b) => a - b)
-    return took.length ? took[Math.floor(took.length / 2)] : 10_000
-  }
-  return stageRows(d).map((r) => ({
-    key: r.key,
-    ms: r.ms ?? usual(r.key),
-    state: r.tone === 'alert' ? 'failed' : r.tone === 'ok' ? 'done' : r.tone === 'live' ? 'run' : 'next',
-  }))
-}
-
 export type Diagnosed = { cause: string; nextStep: string; evidence: DiagnosisEvidence[] }
 /** The diagnosis when it has a likely cause and is done; the evidence it names, in the order it names it. */
 export function diagnosed(view: DiagnosisView | null | undefined): Diagnosed | null {
@@ -1289,23 +1282,12 @@ const groupMs = (d: Deploy, names: string[]) =>
     names.includes('release') ? (d.release_row?.duration_ms ?? 0) : 0,
   )
 
-/** The mean of each stage over the last five deployments that built and went ready (newest first). */
-export function usualOfDeploys(deploys: Deploy[]): Usual {
-  const done = deploys.filter((d) => d.outcome === 'ready' && d.type !== 'rollback').slice(0, 5)
-  const out: Usual = {}
-  for (const [key, , names] of STAGE_GROUPS) {
-    const ms = done.map((d) => groupMs(d, names)).filter((m) => m > 0)
-    if (ms.length) out[key] = ms.reduce((a, b) => a + b, 0) / ms.length
-  }
-  return out
-}
-
 /**
  * A deployment's stages as the bar draws them: what each took; the one going, to what it usually takes (or what
  * it already took, if more) with the share spent; those still to come, to what they usually take. A stage that
- * never ran (a rollback builds nothing, a failure stops the rest) is not drawn.
+ * never ran (a rollback builds nothing, a failure stops the rest) is not drawn, unless `drawRest`: the failure's bar shows all five.
  */
-export function barParts(d: Deploy, usual: Usual = {}, now = Date.now()): BarPart[] {
+export function barParts(d: Deploy, usual: Usual = {}, now = Date.now(), drawRest = false): BarPart[] {
   const running = d.outcome === 'running'
   const parts: BarPart[] = []
   for (const r of stageRows(d)) {
@@ -1313,7 +1295,7 @@ export function barParts(d: Deploy, usual: Usual = {}, now = Date.now()): BarPar
     const steps = groupSteps(d, names)
     if (steps.length && steps.every((x) => x.status === 'skipped')) continue
     const state = r.tone === 'ok' ? 'done' : r.tone === 'live' ? 'run' : r.tone === 'alert' ? 'failed' : 'next'
-    if (state === 'next' && !running) continue
+    if (state === 'next' && !running && !drawRest) continue
     if (state === 'done' || state === 'failed') {
       parts.push({ key: r.key, ms: groupMs(d, names), state })
     } else if (state === 'run') {
@@ -1326,6 +1308,23 @@ export function barParts(d: Deploy, usual: Usual = {}, now = Date.now()): BarPar
     }
   }
   return parts
+}
+
+/** A deployment of iii cloud's list as the page's own `Deploy`, for the bar: what `barParts` reads of it. */
+export function barPartsOfCloud(d: CloudDeployment, usual: Usual, now: number): BarPart[] {
+  const deploy = {
+    ...d,
+    stages: (d.stages ?? []).map((x) => ({
+      name: x.name,
+      status: x.status,
+      detail: x.detail ?? null,
+      started_at: x.started_at ?? null,
+      finished_at: x.finished_at ?? null,
+    })),
+    release_row: null,
+    outcome: d.status === 'failed' ? 'failed' : d.status === 'ready' || d.status === 'replaced' ? 'ready' : 'running',
+  } as unknown as Deploy
+  return barParts(deploy, usual, now)
 }
 
 export const barTotal = (parts: BarPart[]) => parts.reduce((sum, p) => sum + p.ms, 0)
@@ -1395,4 +1394,10 @@ export const DOING: Record<string, string> = {
   release: 'Running the release command',
   workers: 'Starting the workers',
   routes_tls: 'Setting up the address',
+}
+
+/** The same for a canvas stage (`STAGE_GROUPS` key); the data stage says what it does last, config and secrets. */
+export const doingOfGroup = (key: string): string | undefined => {
+  const names = STAGE_GROUPS.find(([k]) => k === key)?.[2]
+  return DOING[names?.[key === 'data' ? 1 : 0] ?? '']
 }

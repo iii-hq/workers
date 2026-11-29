@@ -9,7 +9,7 @@ import { useState } from 'react'
 import { cloudWrite, useCloud } from './api'
 import { servingOf } from './EnvOverview'
 import { useLocked } from './hub'
-import { barParts, barTotal, dealtIn, STAGE_GROUPS, sha7, took, usualOfDeploys, when } from './model'
+import { barParts, barTotal, dealtIn, STAGE_GROUPS, sha7, took, usualOf, wentLiveOf, when } from './model'
 import { Dot, ErrorPanel, Notice } from './parts'
 import { barScale, StageBar } from './StageBar'
 import type { CloudDeployment, DeploymentList, RollbackPreview, Status, WorkerError } from './types'
@@ -49,7 +49,7 @@ export function RollbackDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<WorkerError | null>(null)
   const mine = status.deploys.filter((d) => d.environment_id === envId)
-  const usual = usualOfDeploys(mine)
+  const usual = usualOf(wentLiveOf(mine))
   const now = Date.now()
   const nextNumber = Math.max(0, ...(cloud?.deployments ?? []).map((d) => d.number), ...mine.map((d) => d.number)) + 1
 

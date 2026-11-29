@@ -42,6 +42,7 @@ import {
   COMPOSE_ISSUE,
   cloudStageLabel,
   composeFile,
+  DOING,
   deployOrigin,
   deployState,
   deployWord,
@@ -82,29 +83,18 @@ import {
 } from './parts'
 import { type AreaProps, envState, pathOf, type RouteAt } from './route'
 import { barScale, StageBar } from './StageBar'
-import type { BranchRef, CloudHealth, CloudLogPage, Deploy, MachineGroups, Status } from './types'
+import type { BranchRef, CloudLogPage, Deploy, Health, Machines, Status } from './types'
 
 type Act = ReturnType<typeof useActions>
 
 const span = (from: string, to: string) => Date.parse(to) - Date.parse(from)
-/** "stopped while starting the workers": the cloud's stage names, as an activity. */
-const WHILE: Record<string, string> = {
-  validation: 'validating the plan',
-  build: 'building the image',
-  resources: 'creating resources',
-  config_secrets: 'applying config and secrets',
-  release: 'running the release command',
-  workers: 'starting the workers',
-  routes_tls: 'setting up the address',
-}
-
 const DONE: Record<string, string> = {
   build: 'Built the image',
   data: 'Database, secrets and settings',
   workers: 'Started the workers',
   routes: 'Address and certificate',
 }
-const DOING: Record<string, string> = { ...DONE, build: 'Building the image', workers: 'Starting the workers' }
+const SAYS: Record<string, string> = { ...DONE, build: 'Building the image', workers: 'Starting the workers' }
 /** A stage row's words, as the canvas has them: done in the past tense, the one going or stopped in the present. */
 function stageSays(r: StageRow, d: Deploy, env: string, machine: boolean): ReactNode {
   const sha = sha7(d.commit.sha)
@@ -121,7 +111,7 @@ function stageSays(r: StageRow, d: Deploy, env: string, machine: boolean): React
       </>
     )
   }
-  return (r.tone === 'ok' ? DONE : DOING)[r.key] ?? r.short
+  return (r.tone === 'ok' ? DONE : SAYS)[r.key] ?? r.short
 }
 
 /** A choice: its action, and one line under it saying what it does. */
@@ -503,8 +493,8 @@ function Watching({
   now: number
   live: boolean
   past: WentLive[]
-  health: CloudHealth | null
-  machines: Cloud<MachineGroups>
+  health: Health | null
+  machines: Cloud<Machines>
   logs: CloudLogPage | null
   prev: Deploy | undefined
   onCancel: (() => void) | null
@@ -787,8 +777,8 @@ function Follow({
   // page yet (the worker reads events once, not as a stream), so these read again every 5 s while it runs.
   const poll = running ? { pollMs: 5000 } : {}
   const logs = useCloud<CloudLogPage>(host, status, envId, watching ? `/logs?deployment_id=${d.id}` : null, poll)
-  const health = useCloud<CloudHealth>(host, status, envId, watching ? '/health' : null, poll)
-  const machines = useCloud<MachineGroups>(host, status, envId, watching ? '/machines' : null)
+  const health = useCloud<Health>(host, status, envId, watching ? '/health' : null, poll)
+  const machines = useCloud<Machines>(host, status, envId, watching ? '/machines' : null)
   const env = status.project?.environment
   const address = env?.url ?? null
   const copy = useCopyFlash(address ?? '')
@@ -815,7 +805,9 @@ function Follow({
   // Held, and its plan has blocking problems (an error of the validation stage): it can never be confirmed.
   const blocked = held && d.error?.stage === 'validation'
   const stage = d.failure?.stage ?? d.error?.stage ?? null
-  const stageWords = stage ? `while ${WHILE[stage] ?? cloudStageLabel(stage).toLowerCase()}` : null
+  const stageWords = stage
+    ? `while ${(DOING[stage] ?? cloudStageLabel(stage)).replace(/^./, (c) => c.toLowerCase())}`
+    : null
   const title = blocked
     ? `Deployment #${d.number} can't start as it is`
     : elsewhere

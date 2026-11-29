@@ -7,13 +7,15 @@ import { Cloud, User } from 'lucide-react'
 import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { useCloud } from './api'
 import { ConnectView } from './ConnectView'
-import { barOf, typicalStages } from './homeBars'
 import { useActions, useLocked } from './hub'
 import {
-  DOING,
+  barPartsOfCloud,
+  barTotal,
   deletionsUrl,
   deployOrigin,
   deployState,
+  doingOfGroup,
+  lastWentLive,
   liveOf,
   minutesLabel,
   needsAction,
@@ -26,6 +28,7 @@ import {
   stageRows,
   type Tone,
   tilde,
+  usualOf,
   whatWaits,
   when,
 } from './model'
@@ -77,15 +80,6 @@ function teamByName(s: Status, name: string | null | undefined): string | null {
  * The rows, in order: the project in use, the recent ones (newest first), then the other cloud projects of
  * this folder's repository; one per folder and cloud project, at most nine. An API key reaches one row.
  */
-/** What a canvas stage is doing, for a running row's line ("starting the workers"). */
-const DOING_GROUP: Record<string, string | undefined> = {
-  plan: DOING.validation,
-  build: DOING.build,
-  data: DOING.config_secrets,
-  workers: DOING.workers,
-  routes: DOING.routes_tls,
-}
-
 export function placesOf(s: Status): Place[] {
   const p = s.project
   const out: Place[] = []
@@ -692,18 +686,20 @@ function latestDeploys(s: Status, snaps: Record<string, Snapshot>, now: number) 
   const all = Object.values(snaps).flatMap((sn) =>
     sn.envs.flatMap((e) => (e.list ?? []).map((d) => ({ name: `${nameOf(s, sn.place)} · ${e.name}`, d }))),
   )
-  const typical = typicalStages(
-    all.map((x) => x.d),
-    now,
+  const usual = usualOf(
+    lastWentLive(
+      all.map((x) => x.d),
+      null,
+    ),
   )
   const top = [...all].sort((a, b) => Date.parse(b.d.created_at) - Date.parse(a.d.created_at)).slice(0, 5)
-  const bars = top.map((x) => barOf(x.d, typical, now))
-  const scaleMs = barScale(bars.map((b) => b.totalMs))
+  const bars = top.map((x) => barPartsOfCloud(x.d, usual, now))
+  const scaleMs = barScale(bars.map(barTotal))
   const rows = top.map(({ name, d }, i) => {
     const running = d.status === 'queued' || d.status === 'in_progress'
     const st = deployState(d)
     const since = Date.parse(d.started_at ?? d.created_at)
-    const stage = DOING_GROUP[bars[i].parts.find((x) => x.state === 'run')?.key ?? '']
+    const stage = doingOfGroup(bars[i].find((x) => x.state === 'run')?.key ?? '')
     // `status.deploys` holds the selected environment's only: another one's origin is unknown, so only who started it.
     const o = deployOrigin(s, { id: d.id, type: d.type }, d)
     const origin = o.from === 'console' && !s.deploys.some((x) => x.id === d.id) ? o.by : o.origin
@@ -714,7 +710,7 @@ function latestDeploys(s: Status, snaps: Record<string, Snapshot>, now: number) 
       name,
       number: d.number,
       time: when(d.created_at),
-      parts: bars[i].parts,
+      parts: bars[i],
       past: !running && !d.current,
       label: `${name} #${d.number}`,
       line: running
