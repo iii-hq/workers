@@ -18,11 +18,11 @@
   min-width: 4px;
   height: 100%;
   overflow: hidden;
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   background: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-sbar[data-size='row'] .iii-cloud-sbar-part {
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-sbar[data-past] .iii-cloud-sbar-part[data-state='done'] {
   background: var(--color-edge);
