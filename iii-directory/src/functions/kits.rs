@@ -660,13 +660,18 @@ pub fn register(
                             req.plan_id
                         ))
                     })?;
-                // Bodies only: who used the Claude Code folders is the apply's.
+                // Bodies only: who used the Claude Code folders, and the
+                // backups an earlier attempt made, are the apply's.
                 let mut contents = record.contents;
                 contents.claude_owners.clear();
+                let mut progress = record.progress;
+                if let Some(p) = progress.as_mut() {
+                    p.backups.clear();
+                }
                 Ok::<_, Error>(PlanGetOutput {
                     contents: req.contents.unwrap_or(false).then_some(contents),
                     plan: record.plan,
-                    progress: record.progress,
+                    progress,
                 })
             }
         })

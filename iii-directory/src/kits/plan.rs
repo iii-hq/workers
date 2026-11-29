@@ -1278,7 +1278,7 @@ fn claude_still_used(
         )),
         FolderOwner::ThisKit { others } => others
             .iter()
-            .find(|o| o.unknown() || o.files.contains_key(path))
+            .find(|o| o.may_use_any() || o.files.contains_key(path))
             .map(|o| format!("also installed by {}", o.describe())),
         // Another kit's install replaced the folder (an overwrite moves the
         // marker): its files are that kit's now, even where they match ours.
@@ -1817,7 +1817,9 @@ where
 }
 
 /// What the apply checks before it deletes from a Claude Code skill folder:
-/// who used each folder this plan may delete from.
+/// who used each folder this plan may delete from, and which of its files
+/// another owner used (`shared`: an explicit `remove` of those was made
+/// knowing).
 fn record_claude_owners(
     view: &LocalView<'_>,
     kit: &str,
@@ -1835,14 +1837,22 @@ fn record_claude_owners(
         let Some(name) = claude::skill_of(&file.path) else {
             continue;
         };
-        if contents.claude_owners.contains_key(name) {
-            continue;
-        }
         let owner = owners
             .entry(name.to_string())
             .or_insert_with(|| view.claude_owner(root, name, kit));
-        if let Some(seen) = claude::FolderView::of(owner, kit) {
+        if !contents.claude_owners.contains_key(name)
+            && let Some(seen) = claude::FolderView::of(owner, kit)
+        {
             contents.claude_owners.insert(name.to_string(), seen);
+        }
+        let used = match &*owner {
+            FolderOwner::ThisKit { others } => others
+                .iter()
+                .any(|o| o.may_use_any() || o.files.contains_key(&file.path)),
+            _ => false,
+        };
+        if used && let Some(seen) = contents.claude_owners.get_mut(name) {
+            seen.shared.insert(file.path.clone());
         }
     }
 }

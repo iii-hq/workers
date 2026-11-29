@@ -518,17 +518,23 @@ makes it project-scoped. The key hot-reloads.
   `claude_marker_not_updated`.
 - Before deleting, an apply checks each folder again under its marker lock:
   a project the plan did not know about (one that installed, or registered,
-  since), or one it knew that now records a file the plan found nobody else
-  recording, makes it `replanned`, with nothing deleted. A project that
-  starts using the folder in the instant between that check and the deletion
-  keeps the files too: they stay, this project no longer manages them, and
-  the report's `warnings` carry `claude_skill_shared_remove`.
+  since), or one it knew that now records — or, its apply still under way,
+  may be writing — a file the review did not know to be shared, makes it
+  `replanned`, with nothing deleted. (An explicit `remove` of a file the
+  review showed as shared still deletes it.) A project that starts using the
+  folder in the instant between that check and the deletion keeps the files
+  too: they stay, this project no longer manages them, and the report's
+  `warnings` carry `claude_skill_shared_remove`. Each file is read again right
+  before it is deleted; one whose bytes changed since the review stays, with
+  an `edited_file_kept` warning in the report.
 - Owners count as live unless they are surely gone: a `kits.lock` absent
   from a project folder that exists, or one that no longer records the kit
   with files in that folder — and no registration of the last hour. Every
   change to a marker drops those. An owner whose `kits.lock` cannot be read,
   whose project folder cannot be reached (moved, deleted, on a disk that is
-  not mounted, no permission) or that is still `pending` keeps the files.
+  not mounted, no permission) or that is still `pending` keeps the files
+  (a pending owner's `kits.lock`, even one listing other files, is not
+  trusted to say which: its apply may be writing more).
 - A project moved or deleted keeps its old path in the markers (its folder
   cannot be reached): other projects' removals keep the files and say why;
   choosing `remove` deletes them anyway. The moved project records its new
@@ -549,9 +555,16 @@ makes it project-scoped. The key hot-reloads.
   `claude_skill_shared`. Content an overwrite replaces is saved first under
   `.iii/directory/claude-replaced/<plan_id>/` next to the compose file (never
   inside the skills folder, where Claude Code would load it) and listed in the
-  apply report's `backups`. A file is replaced only while it still holds the
-  bytes that decision was made on (an edit saved in between is judged and
-  saved again), and a file that was absent is created only if it still is.
+  apply report's `backups`. Right before the rename, the file is read again,
+  and it is replaced only if it still holds the bytes that decision was made
+  on: an edit seen then is judged and saved again. A file that was absent is
+  created only if it still is (a hard link, or a rename that never replaces;
+  on a file system with neither the write fails and writes nothing).
+  **Limit:** an edit saved in the instant between that last read and the
+  rename (or the deletion) is still replaced (or deleted) without a copy. No
+  portable OS operation renames or deletes only if the content is unchanged,
+  and editors take no lock the apply could wait on. Close the file in your
+  editor before applying a kit that replaces it.
 - Links below `claude_skills_folder` (the folder itself may be a link),
   folders or unreadable files in a skill file's place, and skill folders whose
   marker cannot be read are never followed, written or removed: the plan
