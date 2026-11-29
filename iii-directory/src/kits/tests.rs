@@ -38,6 +38,8 @@ struct MockRegistry {
     versions: Mutex<BTreeMap<String, Version>>,
     log: Arc<Mutex<Vec<String>>>,
     updates: Mutex<Vec<UpdateAnswer>>,
+    /// `blob` requests, kept apart from `log` (which tests count).
+    blob_calls: Mutex<usize>,
 }
 
 fn frontmatter_field(content: &str, key: &str) -> Option<String> {
@@ -249,6 +251,7 @@ impl KitRegistry for MockRegistry {
         Ok(self.updates.lock().unwrap().clone())
     }
     async fn blob(&self, sha: &str) -> Result<Option<String>, String> {
+        *self.blob_calls.lock().unwrap() += 1;
         let versions = self.versions.lock().unwrap();
         Ok(versions
             .values()
@@ -1292,6 +1295,21 @@ async fn get_reports_file_states_and_diff_serves_both_sides() {
     assert_eq!(sides.base.as_deref(), Some(FLOW_V1));
     assert_eq!(sides.local.as_deref(), Some("# Flow edited\n"));
     assert_eq!(sides.state, FileState::Edited);
+
+    // The state comes from the bytes, as `kits::get` counts it: a file that
+    // is not UTF-8 is edited (shown lossily), never missing; the kit's own
+    // bytes are intact.
+    std::fs::write(&flow, b"# Flow \xff\n").unwrap();
+    let sides = service::file_sides(&p.env, &p.registry, KIT, &flow_f.path)
+        .await
+        .unwrap();
+    assert_eq!(sides.state, FileState::Edited);
+    assert_eq!(sides.local.as_deref(), Some("# Flow \u{fffd}\n"));
+    std::fs::write(&flow, FLOW_V1).unwrap();
+    let sides = service::file_sides(&p.env, &p.registry, KIT, &flow_f.path)
+        .await
+        .unwrap();
+    assert_eq!(sides.state, FileState::Intact);
 }
 
 #[tokio::test]
@@ -1419,8 +1437,15 @@ async fn claude_install_writes_both_copies_and_records_them() {
         .find(|f| f.path == "claude-skills/iii-storage/reference.md")
         .unwrap();
     assert_eq!(reference.id, "iii-storage/reference");
-    // Review order: iii skills before Claude Code skills.
-    assert!(plan.files.last().unwrap().target.is_some());
+    // Review order: iii skills before Claude Code skills, never mixed.
+    let first_claude = plan.files.iter().position(|f| f.target.is_some()).unwrap();
+    assert!(first_claude > 0, "ordinary entries come first");
+    assert!(
+        plan.files[first_claude..]
+            .iter()
+            .all(|f| f.target.is_some()),
+        "no ordinary entry after the first Claude Code one"
+    );
     assert!(plan.files.iter().any(|f| f.path
         == "skills/acme/team/claude-code/iii-storage/SKILL.md"
         && f.target.is_none()));
@@ -1965,11 +1990,13 @@ async fn claude_folder_rule_holds_for_a_lone_identical_file() {
     let out = download(&p, KIT, true).await;
     assert_eq!(out.status, PlanStatus::Planned);
     let plan = out.plan.unwrap();
-    for f in claude_files(&plan)
-        .into_iter()
-        .filter(|f| f.claude_skill.as_deref() == Some("iii-storage"))
-    {
-        assert_eq!(f.default, None, "{}", f.path);
+    // Both rows are there: the identical file is not left out of the
+    // folder's decision.
+    for path in [
+        "claude-skills/iii-storage/SKILL.md",
+        "claude-skills/iii-storage/reference.md",
+    ] {
+        assert_eq!(file_of(&plan, path).default, None, "{path}");
     }
 }
 
@@ -2196,12 +2223,39 @@ async fn claude_unreadable_marker_keeps_files_on_remove() {
         .unwrap()
         .plan
         .unwrap();
-    for f in claude_files(&plan)
+    // Blocked (§4.8): `keep` only, never offered as a removal.
+    let storage: Vec<_> = claude_files(&plan)
         .into_iter()
         .filter(|f| f.claude_skill.as_deref() == Some("iii-storage"))
-    {
+        .collect();
+    assert_eq!(storage.len(), 2);
+    for f in storage {
         assert_eq!(f.default, Some(Decision::Keep), "{}", f.path);
+        assert_eq!(f.options, vec![Decision::Keep], "{}", f.path);
+        assert_eq!(f.local, LocalState::Occupied, "{}", f.path);
+        assert!(
+            f.note
+                .as_deref()
+                .unwrap()
+                .starts_with("left as it is: its ownership marker cannot be read"),
+            "{:?}",
+            f.note
+        );
     }
+    let codes: Vec<_> = plan
+        .warnings
+        .iter()
+        .filter(|w| w.path.as_deref() == Some("claude-skills/iii-storage/"))
+        .map(|w| w.code.as_str())
+        .collect();
+    assert_eq!(codes, vec!["claude_skill_blocked"]);
+    let remove = [(
+        "claude-skills/iii-storage/SKILL.md".to_string(),
+        DecisionInput::Choice(Decision::Remove),
+    )]
+    .into();
+    let err = apply(&p, &plan.plan_id, remove).await.unwrap_err();
+    assert!(err.contains("D513"), "{err}");
     let out = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
     assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
     assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
@@ -2535,6 +2589,162 @@ async fn claude_a_marker_that_changes_after_planning_replans() {
     );
 }
 
+/// An overwrite reviewed against one owner (another kit's marker, or files
+/// without one) never takes the folder from someone else: a third kit that
+/// took it after the review makes the apply replan.
+#[tokio::test]
+async fn claude_an_overwrite_takes_a_folder_only_from_the_owner_the_review_saw() {
+    for reviewed in [Some("acme/other"), None] {
+        let p = project();
+        publish_claude_v1(&p);
+        download(&p, KIT, true).await;
+        let root = claude_root(&p);
+        let marker = root.join("iii-storage/.iii-kit.json");
+        match reviewed {
+            Some(_) => other_kits_marker(&p, "iii-storage"),
+            None => std::fs::remove_file(&marker).unwrap(),
+        }
+        publish_claude_v2(&p);
+        let plan = download(&p, KIT, false).await.plan.unwrap();
+        let skill = file_of(&plan, "claude-skills/iii-storage/SKILL.md");
+        assert_eq!(skill.collision.as_ref().unwrap().kit.as_deref(), reviewed);
+
+        write(
+            &marker,
+            r#"{"kit":"acme/third","owners":["/nowhere/kits.lock"]}"#,
+        );
+        let out = apply(
+            &p,
+            &plan.plan_id,
+            folder_key("iii-storage", Decision::Overwrite),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            out.status,
+            PlanStatus::Replanned,
+            "{reviewed:?}: {}",
+            out.message
+        );
+        assert!(read(&marker).contains("acme/third"));
+        assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V1);
+        assert!(!root.join("iii-storage/examples").exists());
+        let plan = out.plan.unwrap();
+        let skill = file_of(&plan, "claude-skills/iii-storage/SKILL.md");
+        assert_eq!(
+            skill.collision.as_ref().unwrap().kit.as_deref(),
+            Some("acme/third")
+        );
+    }
+}
+
+/// A folder key decides the files the version writes; a file the version
+/// drops keeps its own choice (`remove` / `keep`), so `overwrite` on a
+/// foreign folder that loses a file applies instead of failing.
+#[tokio::test]
+async fn claude_a_folder_key_leaves_the_files_a_version_drops_to_their_own_choice() {
+    let p = project();
+    publish_claude_v1(&p);
+    download(&p, KIT, true).await;
+    let root = claude_root(&p);
+    other_kits_marker(&p, "iii-storage");
+    p.registry.publish(
+        "1.2.0",
+        &[
+            ("skills/claude-code/iii-storage/SKILL.md", STORAGE_V2),
+            ("skills/claude-code/iii-database/SKILL.md", DATABASE),
+        ],
+        &[],
+    );
+    let plan = download(&p, KIT, false).await.plan.unwrap();
+    let dropped = file_of(&plan, "claude-skills/iii-storage/reference.md");
+    assert_eq!(dropped.change, Change::Removed);
+    assert_eq!(dropped.default, Some(Decision::Keep));
+    assert!(!dropped.options.contains(&Decision::Overwrite));
+
+    let out = apply(
+        &p,
+        &plan.plan_id,
+        folder_key("iii-storage", Decision::Overwrite),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/SKILL.md")), STORAGE_V2);
+    assert_eq!(read(&root.join("iii-storage/reference.md")), STORAGE_REF);
+    assert_eq!(
+        marker_owners(&p, "iii-storage"),
+        vec![claude::owner_key(&p.env.lock_path)]
+    );
+    // A folder key no file of the folder can take is still an error.
+    let plan = service::plan_remove(&p.env, &p.compose, KIT)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    let err = apply(
+        &p,
+        &plan.plan_id,
+        folder_key("iii-storage", Decision::Overwrite),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.contains("D513") && err.contains("no file of the folder"),
+        "{err}"
+    );
+}
+
+/// A file the removal plan found nobody else recording is not deleted once
+/// a project the plan knew about records it too (it updated meanwhile):
+/// the apply replans and the file is kept for that project.
+#[tokio::test]
+async fn claude_remove_replans_when_a_known_owner_starts_recording_a_file() {
+    let a = project();
+    publish_claude_v1(&a);
+    download(&a, KIT, true).await;
+    let b = neighbour(&a);
+    publish_claude_v1(&b);
+    download(&b, KIT, true).await;
+    publish_claude_v2(&a);
+    assert_eq!(download(&a, KIT, true).await.status, PlanStatus::Applied);
+    let root = claude_root(&a);
+    let upload = "claude-skills/iii-storage/examples/upload.md";
+
+    let plan = service::plan_remove(&a.env, &a.compose, KIT)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    assert_eq!(file_of(&plan, upload).default, Some(Decision::Remove));
+    assert_eq!(
+        file_of(&plan, "claude-skills/iii-storage/SKILL.md").default,
+        Some(Decision::Keep)
+    );
+
+    // b, which the plan knew about, updates and records upload.md too.
+    publish_claude_v2(&b);
+    assert_eq!(download(&b, KIT, true).await.status, PlanStatus::Applied);
+    assert!(
+        KitsLock::read(&b.env.lock_path).unwrap().kits[KIT]
+            .files
+            .contains_key(upload)
+    );
+    let out = apply(&a, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Replanned, "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/examples/upload.md")), UPLOAD);
+
+    let plan = out.plan.unwrap();
+    assert_eq!(file_of(&plan, upload).default, Some(Decision::Keep));
+    let out = apply(&a, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&root.join("iii-storage/examples/upload.md")), UPLOAD);
+    assert_eq!(
+        marker_owners(&a, "iii-storage"),
+        vec![claude::owner_key(&b.env.lock_path)]
+    );
+}
+
 #[tokio::test]
 async fn claude_a_busy_marker_fails_the_apply_before_anything_is_written() {
     let p = project();
@@ -2555,6 +2765,7 @@ async fn claude_a_busy_marker_fails_the_apply_before_anything_is_written() {
         err.starts_with("D517") && err.contains("Nothing was written"),
         "{err}"
     );
+    assert!(err.ends_with("again in a moment."), "{err}");
     assert!(!folder.join("SKILL.md").exists());
     assert!(!p.env.lock_path.exists());
     assert!(!p.env.skills_folder.join("acme/team").exists());
@@ -2718,6 +2929,7 @@ async fn claude_target_off_listings_do_not_report_missing_files() {
             .iter()
             .all(|f| !f.path.starts_with("claude-skills/"))
     );
+    let blobs = *p.registry.blob_calls.lock().unwrap();
     let err = service::file_sides(
         &p.env,
         &p.registry,
@@ -2727,6 +2939,11 @@ async fn claude_target_off_listings_do_not_report_missing_files() {
     .await
     .unwrap_err();
     assert!(err.starts_with("D510") && err.contains("off"), "{err}");
+    assert_eq!(
+        *p.registry.blob_calls.lock().unwrap(),
+        blobs,
+        "no registry request for a file that has no side here"
+    );
 }
 
 #[cfg(unix)]

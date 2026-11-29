@@ -1291,6 +1291,27 @@ fn claude_still_used(
     }
 }
 
+/// Why a Claude Code skill folder is blocked because its marker cannot be
+/// read (§4.8); `None` for any other owner. (A marker being changed by
+/// another apply is waited for: [`retry_while_busy`].)
+fn claude_marker_unreadable(
+    view: &LocalView<'_>,
+    kit: &str,
+    name: &str,
+    owners: &mut BTreeMap<String, FolderOwner>,
+) -> Option<String> {
+    let root = view.env.claude_skills_folder.as_deref()?;
+    let owner = owners
+        .entry(name.to_string())
+        .or_insert_with(|| view.claude_owner(root, name, kit));
+    match owner {
+        FolderOwner::Unreadable(reason) => {
+            Some(format!("its ownership marker cannot be read ({reason})"))
+        }
+        _ => None,
+    }
+}
+
 /// The live owner (`~/projects/acme (1.1.0)`) whose recorded copy of a
 /// Claude Code file is the one on disk; `None` when no owner's lock records
 /// these bytes (an edit of the user's).
@@ -2573,6 +2594,25 @@ fn build_remove_plan_once(
         };
         let state = file_state_of(entry, local.as_deref());
         if state == FileState::Missing {
+            continue;
+        }
+        // A folder whose marker cannot be read is blocked (§4.8): who else
+        // uses it cannot be known, and the apply would not delete from it.
+        if let Some(name) = &claude_name
+            && let Some(reason) = claude_marker_unreadable(view, kit, name, &mut owners)
+        {
+            let mut file = blocked_claude_file(
+                kit,
+                &KitDetail::default(),
+                path,
+                &source,
+                Change::Removed,
+                None,
+                &reason,
+            );
+            file.base = Some(entry.sha256.clone());
+            files.push(file);
+            blocked.entry(name.clone()).or_insert(reason);
             continue;
         }
         let differs = state == FileState::Edited;

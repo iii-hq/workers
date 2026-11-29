@@ -1035,11 +1035,12 @@ pub async fn file_sides(
         .files
         .get(path)
         .ok_or_else(|| format!("D510 not_found: {path} is not a file of {kit}."))?;
-    let base = registry.blob(&entry.sha256).await?;
     // A Claude Code file follows the planner's rules: a link, a folder in
     // its place or a file that cannot be read is not what the kit wrote
-    // (`edited`, with no local side), never `missing`.
-    let (local, unreadable) = match (
+    // (`edited`, with no local side), never `missing`. The state comes from
+    // the bytes on disk, as the planner hashes them; only the text shown is
+    // decoded (lossily).
+    let (bytes, unreadable) = match (
         claude::is_claude_path(path),
         env.claude_skills_folder.as_deref(),
         env.abs(path),
@@ -1056,14 +1057,12 @@ pub async fn file_sides(
             ));
         }
         (true, Some(root), Some(abs)) => match claude::read_text(root, &abs) {
-            Ok(bytes) => (
-                bytes.map(|b| String::from_utf8_lossy(&b).into_owned()),
-                false,
-            ),
+            Ok(bytes) => (bytes, false),
             Err(_) => (None, true),
         },
-        (false, _, abs) => (abs.and_then(|p| std::fs::read_to_string(p).ok()), false),
+        (false, _, abs) => (abs.and_then(|p| std::fs::read(p).ok()), false),
     };
+    let base = registry.blob(&entry.sha256).await?;
     let state = if unreadable {
         if entry.skipped {
             FileState::Skipped
@@ -1073,12 +1072,10 @@ pub async fn file_sides(
     } else {
         file_state(
             entry,
-            local
-                .as_deref()
-                .map(|t| super::lock::sha256_hex(t.as_bytes()))
-                .as_deref(),
+            bytes.as_deref().map(super::lock::sha256_hex).as_deref(),
         )
     };
+    let local = bytes.map(|b| String::from_utf8_lossy(&b).into_owned());
     Ok(FileSides {
         kit: kit.to_string(),
         path: path.to_string(),

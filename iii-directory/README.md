@@ -509,17 +509,20 @@ makes it project-scoped. The key hot-reloads.
 - An apply registers this project in the marker of every folder it writes
   into before it writes anything, as a `pending` owner (with the time). When
   the marker is held by another apply or cannot be written, it fails with
-  `D517`; when another kit took the folder after the plan was made, the plan
-  comes back `replanned`; either way the registrations it already made are
+  `D517`; when the folder no longer belongs to the owner the plan saw
+  (another kit took it, or a marker appeared, after the plan was made), the
+  plan comes back `replanned`; either way the registrations it already made are
   put back and nothing is written. After `kits.lock` is written it confirms
   (no longer pending) or releases this project's ownership; if that fails,
   the files stay and the report's `warnings` carry
   `claude_marker_not_updated`.
 - Before deleting, an apply checks each folder again under its marker lock:
   a project the plan did not know about (one that installed, or registered,
-  since) makes it `replanned`, with nothing deleted. A project that starts
-  using the folder in the instant between that check and the deletion keeps
-  the files too (a `claude_skill_shared_remove` warning in the report).
+  since), or one it knew that now records a file the plan found nobody else
+  recording, makes it `replanned`, with nothing deleted. A project that
+  starts using the folder in the instant between that check and the deletion
+  keeps the files too: they stay, this project no longer manages them, and
+  the report's `warnings` carry `claude_skill_shared_remove`.
 - Owners count as live unless they are surely gone: a `kits.lock` absent
   from a project folder that exists, or one that no longer records the kit
   with files in that folder — and no registration of the last hour. Every
@@ -539,18 +542,22 @@ makes it project-scoped. The key hot-reloads.
   "keep" }`. Every file of a folder under a decision, those already
   identical on disk included, offers both and takes the folder's default;
   `keep` writes nothing in the folder, leaves its marker as it is and records
-  the skill's files `skipped`. A folder without this kit's marker (yours, or another kit's), or
+  the skill's files `skipped`. A file the version drops keeps its own
+  `remove` / `keep` choice under a folder `overwrite`. A folder without this kit's marker (yours, or another kit's), or
   one holding a file that no owner installed (you edited it), never has a
   default: `claude_skill_exists` / `claude_skill_edited` /
   `claude_skill_shared`. Content an overwrite replaces is saved first under
   `.iii/directory/claude-replaced/<plan_id>/` next to the compose file (never
   inside the skills folder, where Claude Code would load it) and listed in the
-  apply report's `backups`.
+  apply report's `backups`. A file is replaced only while it still holds the
+  bytes that decision was made on (an edit saved in between is judged and
+  saved again), and a file that was absent is created only if it still is.
 - Links below `claude_skills_folder` (the folder itself may be a link),
   folders or unreadable files in a skill file's place, and skill folders whose
   marker cannot be read are never followed, written or removed: the plan
   offers only `keep` (`claude_skill_blocked`). A folder holding only a marker
-  and files a crashed write left (`.<file>.<pid>.<uuid>.tmp`) counts as free.
+  and files a crashed write left (`.<file>.<pid>.<uuid>.tmp`, `<file>` cut to
+  64 bytes) counts as free.
   Install paths read back from `kits.lock` are checked like the kit's own:
   a name that is not a valid skill name, or a path with `..` or an absolute
   part, is ignored.
@@ -561,7 +568,8 @@ makes it project-scoped. The key hot-reloads.
   `claude_skills` / `claude_files` (never as missing, and not in `get`'s file
   list), and `directory::kits::diff` on one answers `D510`.
 - Plans carry `claude_code: { enabled, folder, display, detected }` (`display`
-  is `~/.claude/skills`-style for messages; `detected`: the folder exists) and
+  is `~/.claude/skills`-style for messages; `detected`: the folder, or the
+  folder it would be created in, exists) and
   count `claude_skills` / `claude_files`; their files carry `target:
   "claude_code"` and `claude_skill: <name>`. `directory::kits::list` adds
   `claude_code` and per-kit `claude_skills`, `claude_files`, `claude_missing`;
@@ -818,8 +826,10 @@ Errors: `D510` unknown kit or version, `D511` malformed kit ref, `D512`
 expired or unknown plan, `D513` missing or invalid decisions, `D514` blocked
 plan (Compose not running, deprecated kit), `D515` Compose operation failed,
 `D516` the registry served different content than the plan reviewed, `D517`
-a Claude Code skill's ownership marker was held by another apply for 5 s or
-could not be written (no plan was made, or nothing was written: try again),
+a Claude Code skill's ownership marker was held by another apply for 5 s (no
+plan was made, or nothing was written: try again in a moment) or could not be
+written (nothing was written: fix the problem the message names, then try
+again),
 `D520`
 registry unreachable, `D521` the kit (the requested version, or every version a range
 matches) does not run on the iii that is running; the registry's message names the required

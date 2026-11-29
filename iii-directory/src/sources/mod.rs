@@ -139,12 +139,22 @@ pub fn back_up(path: &Path, contents: &[u8]) -> Result<PathBuf, String> {
     Ok(backup)
 }
 
+/// The longest part of a file's name [`staging_name`] keeps, in bytes.
+const STAGING_FILE_BYTES: usize = 64;
+
 /// The name a write of `file_name` stages under: `.<file>.<pid>.<uuid>.tmp`.
 /// Hidden, unique (two writers never share one) and never ending in `.md`,
-/// so no scanner (nor Claude Code) takes a leftover for content.
+/// so no scanner (nor Claude Code) takes a leftover for content. `<file>`
+/// is cut to its first [`STAGING_FILE_BYTES`] bytes, so a file whose name is
+/// near the file system's 255-byte limit can still be staged.
 pub fn staging_name(file_name: &str) -> String {
+    let mut end = file_name.len().min(STAGING_FILE_BYTES);
+    while !file_name.is_char_boundary(end) {
+        end -= 1;
+    }
     format!(
-        ".{file_name}.{}.{}.tmp",
+        ".{}.{}.{}.tmp",
+        &file_name[..end],
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     )
@@ -325,6 +335,18 @@ mod tests {
             let name = staging_name(file);
             assert!(name.starts_with('.') && name.ends_with(".tmp"), "{name}");
             assert!(!name.ends_with(".md"), "{name}");
+            assert!(is_staging_name(&name), "{name}");
+        }
+        // A long name (bytes, multi-byte characters included) is cut, so the
+        // staging name stays within the 255-byte limit of file systems.
+        for file in [
+            format!("{}.md", "a".repeat(250)),
+            format!("{}.md", "é".repeat(125)),
+        ] {
+            assert!(file.len() <= 255);
+            let name = staging_name(&file);
+            assert!(name.len() <= 255, "{} bytes", name.len());
+            assert!(name.starts_with(&format!(".{}", &file[..64])), "{name}");
             assert!(is_staging_name(&name), "{name}");
         }
         for other in [
