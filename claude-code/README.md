@@ -565,6 +565,8 @@ approval_gate: false           # route tool permissions through policy::check_pe
 claude_executable: ""          # path to the claude CLI; empty = SDK default resolution
 external_sessions: false       # claude::agents::list shows every session on the terminal host, and
                                # allows reading assistant replies and opening/stopping background sessions
+host_bridge: false             # run each headless turn on the host's `claude`, as a job of the ide worker
+                               # (shown in shell::list as claude-bridge-<uuid>), not in this worker
 
 terminal:                      # the console terminal page — a DIFFERENT host: the ide worker's
   executable: ""               # path to `claude` there; empty = resolve on PATH there

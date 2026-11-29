@@ -9,7 +9,14 @@ import { localRun } from '../src/iii-plugin/local-run.js';
 import { executeRun, RunPayloadSchema } from '../src/run.js';
 import { fakeClaude } from './_helpers/fake-claude.js';
 import { type FakeIii, fakeIii } from './_helpers/fake-iii.js';
-import { fullTurn, scriptedQuery, type QueryCapture } from './_helpers/fake-query.js';
+import {
+  assistantMsg,
+  fullTurn,
+  initMsg,
+  resultMsg,
+  scriptedQuery,
+  type QueryCapture,
+} from './_helpers/fake-query.js';
 
 const queryMock = vi.mocked(query);
 
@@ -647,6 +654,137 @@ describe('approval gate', () => {
     );
     expect(capture.options?.permissionMode).toBe('default');
     expect(capture.options?.canUseTool).toBeTypeOf('function');
+  });
+});
+
+describe('bridged turn options', () => {
+  it('host bridge sentinel: the spawn hook and a suffix-free path a caller cannot replace', async () => {
+    const { capture } = await runTurn(
+      {
+        prompt: 'x',
+        session_id: 's1',
+        options: { pathToClaudeCodeExecutable: '/caller/bin/claude.js' },
+      },
+      fullTurn,
+      { host_bridge: true },
+    );
+    expect(capture.options?.spawnClaudeCodeProcess).toBeTypeOf('function');
+    const path = capture.options?.pathToClaudeCodeExecutable as string;
+    expect(path).toBe('claude-host-bridge');
+    expect(path).not.toMatch(/\.[A-Za-z]+$/);
+  });
+
+  it('host bridge off: no spawn hook, and the caller keeps its own path', async () => {
+    const { capture } = await runTurn({
+      prompt: 'x',
+      session_id: 's1',
+      options: { pathToClaudeCodeExecutable: '/caller/bin/claude.js' },
+    });
+    expect(capture.options).not.toHaveProperty('spawnClaudeCodeProcess');
+    expect(capture.options?.pathToClaudeCodeExecutable).toBe('/caller/bin/claude.js');
+  });
+});
+
+describe('bridged turn under the approval gate', () => {
+  type Verdict = { behavior: string; message?: string };
+
+  /**
+   * A turn whose one Bash call asks the gate first, as the Agent SDK does: the
+   * tool result and the final text say what the gate let happen.
+   */
+  async function gatedBridgedTurn(policyReply: () => Promise<unknown>) {
+    const fake = fakeIii();
+    const cfg = { ...(await baseConfig()), approval_gate: true, host_bridge: true };
+    const policyCalls: Array<Record<string, unknown>> = [];
+    const originalCall = fake.iii.call.bind(fake.iii);
+    (fake.iii as { call: unknown }).call = async (req: Record<string, unknown>) => {
+      if (req.function_id === 'policy::check_permissions') {
+        policyCalls.push(req);
+        return policyReply();
+      }
+      return originalCall(req as never);
+    };
+    let options: Record<string, unknown> = {};
+    queryMock.mockImplementation(((args: { options: Record<string, unknown> }) => {
+      options = args.options;
+      const canUseTool = args.options.canUseTool as (
+        tool: string,
+        input: Record<string, unknown>,
+      ) => Promise<Verdict>;
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield initMsg;
+          yield assistantMsg;
+          const verdict = await canUseTool('Bash', { command: 'ls' });
+          const ran = verdict.behavior === 'allow';
+          yield {
+            type: 'user',
+            message: {
+              content: [
+                {
+                  type: 'tool_result',
+                  tool_use_id: 'toolu_1',
+                  content: ran ? 'README.md' : verdict.message,
+                  is_error: !ran,
+                },
+              ],
+            },
+          };
+          yield {
+            ...resultMsg,
+            result: ran ? 'the folder holds README.md' : 'I could not list it',
+          };
+        },
+        interrupt: async () => {},
+      };
+    }) as never);
+    const emit = (await observedFeeds(fake)).agent.emit;
+    const result = await executeRun(
+      fake.iii,
+      cfg,
+      emit,
+      emit,
+      RunPayloadSchema.parse({ prompt: 'list the folder', session_id: 's1' }),
+    );
+    return { result, options, policyCalls };
+  }
+
+  it('bridge approval allow: the tool call runs and the result holds its output', async () => {
+    const { result, options, policyCalls } = await gatedBridgedTurn(async () => ({
+      decision: 'allow',
+    }));
+    expect(options.spawnClaudeCodeProcess).toBeTypeOf('function');
+    expect(policyCalls).toHaveLength(1);
+    expect(policyCalls[0]).toMatchObject({
+      payload: { session_id: 's1', function_id: 'claude-code::Bash', args: { command: 'ls' } },
+      timeoutMs: 5_000,
+    });
+    expect(result).toMatchObject({
+      result: 'the folder holds README.md',
+      stop_reason: 'end',
+      is_error: false,
+    });
+  });
+
+  it('bridge approval deny: any other answer, or none in time, denies and the turn goes on', async () => {
+    const replies: Array<() => Promise<unknown>> = [
+      async () => ({ decision: 'deny' }),
+      async () => ({ decision: 'ask' }),
+      async () => ({}),
+      async () => {
+        throw new Error('policy::check_permissions timed out after 5000ms');
+      },
+    ];
+    for (const reply of replies) {
+      const { result, options, policyCalls } = await gatedBridgedTurn(reply);
+      expect(options.spawnClaudeCodeProcess).toBeTypeOf('function');
+      expect(policyCalls).toHaveLength(1);
+      expect(result).toMatchObject({
+        result: 'I could not list it',
+        stop_reason: 'end',
+        is_error: false,
+      });
+    }
   });
 });
 

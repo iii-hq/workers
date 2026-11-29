@@ -180,6 +180,12 @@ pub struct ExecBgRequest {
     /// sandbox); omit to leave stdin at /dev/null.
     #[serde(default)]
     pub stdin: Option<String>,
+    /// Stream mode (host only, S210 on sandbox): the response carries a `stdin`
+    /// write ref and a `stdout` read ref. Stdout goes to that stream whole
+    /// instead of the job record, and its last message is
+    /// `{"exit_code": <int or null>}`. Not with a `stdin` string.
+    #[serde(default)]
+    pub stream: bool,
     /// Where to run: the host (default) or { kind: "sandbox", sandbox_id }.
     #[serde(default)]
     pub target: Target,
@@ -219,6 +225,14 @@ impl From<ExecOutcome> for ExecResponse {
 pub struct ExecBgResponse {
     pub job_id: String,
     pub argv: Vec<String>,
+    /// Stream mode only: the write end of the child's stdin. Closing it is the
+    /// child's EOF.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stdin: Option<crate::fs::ContentRef>,
+    /// Stream mode only: the read end of the child's stdout, whose last
+    /// message is `{"exit_code": <int or null>}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stdout: Option<crate::fs::ContentRef>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

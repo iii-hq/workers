@@ -801,5 +801,282 @@ async fn fs_handler_rejects_bad_payload_shape() {
     }
 }
 
+/// What a streamed job sent to its stdout pipe, in order.
+#[derive(Debug, Clone, PartialEq)]
+enum Sent {
+    Bytes(Vec<u8>),
+    Text(String),
+}
+
+/// The read side of a streamed job's stdout pipe, as a test sees it.
+#[derive(Default)]
+struct Collected {
+    frames: std::sync::Mutex<Vec<Sent>>,
+    closed: std::sync::atomic::AtomicBool,
+}
+
+impl Collected {
+    /// Everything sent, once the job closed the stream.
+    async fn finished(&self) -> Vec<Sent> {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the job closes its stdout stream");
+        self.frames.lock().unwrap().clone()
+    }
+}
+
+fn bytes_of(frames: &[Sent]) -> Vec<u8> {
+    frames
+        .iter()
+        .flat_map(|frame| match frame {
+            Sent::Bytes(bytes) => bytes.clone(),
+            Sent::Text(_) => Vec::new(),
+        })
+        .collect()
+}
+
+#[async_trait::async_trait]
+impl functions::exec_bg::StreamSink for Collected {
+    async fn write(&self, data: &[u8]) -> Result<(), String> {
+        self.frames.lock().unwrap().push(Sent::Bytes(data.to_vec()));
+        Ok(())
+    }
+    async fn send_text(&self, text: &str) -> Result<(), String> {
+        self.frames.lock().unwrap().push(Sent::Text(text.into()));
+        Ok(())
+    }
+    async fn close(&self) {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// In-process pipes in place of the engine's: the test holds the write end of
+/// stdin and reads what reached stdout.
+struct TestPipes {
+    stdin: std::sync::Mutex<Option<tokio::io::DuplexStream>>,
+    stdout: Arc<Collected>,
+    opened: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl functions::exec_bg::StreamMaker for TestPipes {
+    async fn open(&self) -> Result<functions::exec_bg::StreamEnds, String> {
+        self.opened
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let stdin = self.stdin.lock().unwrap().take().expect("opened once");
+        Ok(functions::exec_bg::StreamEnds {
+            stdin: Box::new(stdin),
+            stdout: self.stdout.clone(),
+            stdin_ref: ide::fs::ContentRef {
+                channel_id: "test-stdin".into(),
+                access_key: "k".into(),
+                direction: ide::fs::ContentDirection::Write,
+            },
+            stdout_ref: ide::fs::ContentRef {
+                channel_id: "test-stdout".into(),
+                access_key: "k".into(),
+                direction: ide::fs::ContentDirection::Read,
+            },
+        })
+    }
+}
+
+/// The pipes of one streamed job, the write end of its stdin, and its stdout.
+fn stream_pipes() -> (TestPipes, tokio::io::DuplexStream, Arc<Collected>) {
+    let (writer, reader) = tokio::io::duplex(64 * 1024);
+    let stdout = Arc::new(Collected::default());
+    let pipes = TestPipes {
+        stdin: std::sync::Mutex::new(Some(reader)),
+        stdout: stdout.clone(),
+        opened: std::sync::atomic::AtomicUsize::new(0),
+    };
+    (pipes, writer, stdout)
+}
+
+fn stream_job_id(name: &str) -> String {
+    format!("fn-stream-{name}-{}", uuid::Uuid::new_v4())
+}
+
+#[tokio::test]
+async fn exec_bg_stream_round_trip() {
+    use tokio::io::AsyncWriteExt;
+
+    let (pipes, mut stdin, stdout) = stream_pipes();
+    let r = resp(
+        functions::exec_bg::handle_with(
+            cfg_with_deny(&[]),
+            fresh_iii(),
+            typed(json!({
+                "command": "cat",
+                "args": [],
+                "stream": true,
+                "job_id": stream_job_id("cat"),
+            })),
+            &pipes,
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(r["stdin"]["channel_id"], "test-stdin");
+    assert_eq!(r["stdin"]["direction"], "write");
+    assert_eq!(r["stdout"]["channel_id"], "test-stdout");
+    assert_eq!(r["stdout"]["direction"], "read");
+
+    stdin.write_all(b"hello\nworld\n").await.unwrap();
+    stdin.shutdown().await.unwrap();
+    drop(stdin);
+
+    let frames = stdout.finished().await;
+    assert_eq!(bytes_of(&frames), b"hello\nworld\n");
+    assert_eq!(
+        frames.last(),
+        Some(&Sent::Text(r#"{"exit_code":0}"#.into())),
+        "the exit message comes last: {frames:?}"
+    );
+}
+
+#[tokio::test]
+async fn exec_bg_stream_ignores_output_cap() {
+    // cfg_with_deny keeps 4096 bytes of a job's output; the child writes 100000.
+    let (pipes, stdin, stdout) = stream_pipes();
+    let id = stream_job_id("cap");
+    functions::exec_bg::handle_with(
+        cfg_with_deny(&[]),
+        fresh_iii(),
+        typed(json!({
+            "command": "sh",
+            "args": ["-c", "head -c 100000 /dev/zero | tr '\\0' x"],
+            "stream": true,
+            "job_id": id,
+        })),
+        &pipes,
+    )
+    .await
+    .unwrap();
+    drop(stdin);
+
+    let frames = stdout.finished().await;
+    let bytes = bytes_of(&frames);
+    assert_eq!(bytes.len(), 100_000);
+    assert!(bytes.iter().all(|b| *b == b'x'));
+    let record = finished_job(&id).await;
+    assert!(!record.stdout_truncated);
+}
+
+#[tokio::test]
+async fn exec_bg_stream_killed_sends_null_exit() {
+    // The stdin end stays open: a killed job must not wait for its caller.
+    let (pipes, _stdin, stdout) = stream_pipes();
+    let id = stream_job_id("kill");
+    functions::exec_bg::handle_with(
+        cfg_with_deny(&[]),
+        fresh_iii(),
+        typed(json!({
+            "command": "sleep",
+            "args": ["30"],
+            "stream": true,
+            "job_id": id,
+        })),
+        &pipes,
+    )
+    .await
+    .unwrap();
+    let killed = resp(
+        functions::kill::handle(typed::<KillRequest>(json!({"job_id": id})))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(killed["killed"], true);
+
+    let frames = stdout.finished().await;
+    assert_eq!(
+        frames.last(),
+        Some(&Sent::Text(r#"{"exit_code":null}"#.into())),
+        "{frames:?}"
+    );
+    assert_eq!(finished_job(&id).await.status, JobStatus::Killed);
+}
+
+#[tokio::test]
+async fn exec_bg_stream_refuses_sandbox() {
+    let (pipes, _stdin, _stdout) = stream_pipes();
+    let id = stream_job_id("sandbox");
+    let error = functions::exec_bg::handle_with(
+        cfg_with_deny(&[]),
+        fresh_iii(),
+        typed(json!({
+            "command": "cat",
+            "args": [],
+            "stream": true,
+            "job_id": id,
+            "target": {"kind": "sandbox", "sandbox_id": uuid::Uuid::new_v4().to_string()},
+        })),
+        &pipes,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("S210"), "{error}");
+    assert!(error.contains("host-only"), "{error}");
+    assert!(jobs::get(&id).await.is_none(), "nothing started");
+    assert_eq!(pipes.opened.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn exec_bg_stream_refuses_stdin_string() {
+    for stdin in ["input", ""] {
+        let (pipes, _stdin, _stdout) = stream_pipes();
+        let id = stream_job_id("stdin");
+        let error = functions::exec_bg::handle_with(
+            cfg_with_deny(&[]),
+            fresh_iii(),
+            typed(json!({
+                "command": "cat",
+                "args": [],
+                "stream": true,
+                "stdin": stdin,
+                "job_id": id,
+            })),
+            &pipes,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("invalid arguments"), "{error}");
+        assert!(error.contains("stdin"), "{error}");
+        assert!(jobs::get(&id).await.is_none(), "nothing started");
+        assert_eq!(pipes.opened.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn exec_bg_stream_keeps_stdout_out_of_record() {
+    let (pipes, stdin, stdout) = stream_pipes();
+    let id = stream_job_id("record");
+    functions::exec_bg::handle_with(
+        cfg_with_deny(&[]),
+        fresh_iii(),
+        typed(json!({
+            "command": "sh",
+            "args": ["-c", "echo out; echo err >&2"],
+            "stream": true,
+            "job_id": id,
+        })),
+        &pipes,
+    )
+    .await
+    .unwrap();
+    drop(stdin);
+
+    let frames = stdout.finished().await;
+    assert_eq!(bytes_of(&frames), b"out\n");
+    let record = finished_job(&id).await;
+    assert_eq!(record.stdout, "");
+    assert_eq!(record.stderr, "err\n");
+    assert_eq!(record.exit_code, Some(0));
+}
+
 #[allow(dead_code)]
 fn _unused_value_marker(_: Value) {}

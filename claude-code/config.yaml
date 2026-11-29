@@ -37,6 +37,12 @@ claude_executable: ""
 # callers can read assistant reply text and open or stop background sessions.
 external_sessions: false
 
+# Where a headless turn's Claude Code process runs. Off: in this worker, from
+# the Claude Code bundled with it. On: on the host, as a background job of the
+# ide worker (`claude` resolved on ide's PATH, with the host's own login and
+# settings); the job shows in shell::list with an id starting `claude-bridge-`.
+host_bridge: false
+
 # The console terminal page: what runs when a person opens `claude` in the
 # console. This is a DIFFERENT host from the settings above — the `shell`
 # worker owns the session, so the binary, the workspace, and the login are

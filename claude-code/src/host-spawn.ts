@@ -1,0 +1,216 @@
+/**
+ * The Agent SDK's `spawnClaudeCodeProcess` hook over the `ide` worker: the
+ * turn's Claude Code process runs on the host as a streamed `shell::exec_bg`
+ * job, and this side holds the two ends of its stdin and stdout.
+ */
+
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { PassThrough, type Writable } from 'node:stream';
+import type { SpawnedProcess, SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
+import type { IIIClient, StreamFrame } from 'iii-sdk';
+
+/** How a bridged job is told apart in `shell::list`, which shows no argv. */
+export const HOST_BRIDGE_JOB_PREFIX = 'claude-bridge-';
+
+const SPAWN_TIMEOUT_MS = 30_000;
+const KILL_TIMEOUT_MS = 10_000;
+
+/**
+ * The exact names `ide` refuses in a per-call env (its `DANGEROUS_ENV_KEYS`);
+ * the `LD_*` and `DYLD_*` families are matched by prefix. One such key fails
+ * the whole `shell::exec_bg` call.
+ */
+const REFUSED_ENV_KEYS = new Set([
+  'PATH',
+  'IFS',
+  'HOME',
+  'GCONV_PATH',
+  'GETCONF_DIR',
+  'HOSTALIASES',
+  'NIS_PATH',
+  'MALLOC_TRACE',
+  'RES_OPTIONS',
+  'LOCALDOMAIN',
+  'BASH_ENV',
+  'ENV',
+  'PYTHONSTARTUP',
+  'PERL5OPT',
+  'RUBYOPT',
+  'NODE_OPTIONS',
+]);
+
+/** `ide` would pass these on, but this worker's identity is not the host child's. */
+const IDENTITY_ENV_KEYS = new Set(['III_WORKER_NAME', 'III_NAMESPACE']);
+
+/** The only shape of name `ide` accepts. */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** The part of the SDK's env that `ide` accepts and the host child may see. */
+export function hostEnv(env: SpawnOptions['env']): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    if (!ENV_NAME.test(key)) continue;
+    if (key.startsWith('LD_') || key.startsWith('DYLD_')) continue;
+    if (REFUSED_ENV_KEYS.has(key) || IDENTITY_ENV_KEYS.has(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+type WriteEnd = { toWritable(): Writable };
+type ReadEnd = { frames(): AsyncIterable<StreamFrame> };
+
+const isWriteEnd = (value: unknown): value is WriteEnd =>
+  typeof (value as WriteEnd | undefined)?.toWritable === 'function';
+const isReadEnd = (value: unknown): value is ReadEnd =>
+  typeof (value as ReadEnd | undefined)?.frames === 'function';
+
+/** The exit message `ide` sends last, or null for any other text frame. */
+function exitCodeOf(text: string): { code: number | null } | null {
+  let message: unknown;
+  try {
+    message = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof message !== 'object' || message === null || !('exit_code' in message)) return null;
+  const code = message.exit_code;
+  return code === null || typeof code === 'number' ? { code } : null;
+}
+
+/** Resolves when `stream` takes more, or is gone. */
+function drained(stream: PassThrough): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      stream.off('drain', done);
+      stream.off('close', done);
+      resolve();
+    };
+    stream.once('drain', done);
+    stream.once('close', done);
+  });
+}
+
+class HostProcess extends EventEmitter implements SpawnedProcess {
+  readonly stdin = new PassThrough();
+  readonly stdout = new PassThrough();
+  killed = false;
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  private readonly iii: IIIClient;
+  private readonly jobId: string;
+  /** `shell::exec_bg` answered with a job: only then is there one to kill. */
+  private started = false;
+  private ended = false;
+  private killSent = false;
+
+  constructor(iii: IIIClient, jobId: string) {
+    super();
+    this.iii = iii;
+    this.jobId = jobId;
+    // An `error` nobody listens for would throw out of the background task.
+    this.on('error', () => {});
+  }
+
+  start(options: SpawnOptions): void {
+    const signal = options.signal;
+    if (signal?.aborted) this.kill('SIGKILL');
+    else signal?.addEventListener('abort', () => this.kill('SIGKILL'), { once: true });
+    this.run(options).catch((error) => this.fail(error));
+  }
+
+  /** `ide` kills the job's whole process group, whatever the signal asked for. */
+  kill(_signal: NodeJS.Signals): boolean {
+    if (this.ended) return false;
+    this.killed = true;
+    if (this.started) this.sendKill();
+    return true;
+  }
+
+  private async run(options: SpawnOptions): Promise<void> {
+    const job = await this.iii.call<unknown, { stdin?: unknown; stdout?: unknown }>({
+      function_id: 'shell::exec_bg',
+      payload: {
+        // `options.command` is a path in this worker's own filesystem.
+        command: 'claude',
+        args: options.args,
+        ...(options.cwd ? { cwd: options.cwd } : {}),
+        env: hostEnv(options.env),
+        stream: true,
+        job_id: this.jobId,
+      },
+      timeoutMs: SPAWN_TIMEOUT_MS,
+    });
+    const remoteStdin = job?.stdin;
+    const remoteStdout = job?.stdout;
+    if (!isWriteEnd(remoteStdin) || !isReadEnd(remoteStdout)) {
+      throw new Error('ide does not support stream');
+    }
+    this.started = true;
+    if (this.killed) this.sendKill();
+
+    const sink = remoteStdin.toWritable();
+    // A child that exited first fails this end; its exit message says so.
+    sink.on('error', () => {});
+    this.stdin.pipe(sink);
+
+    // One reader for bytes and for the exit message: a stream has one.
+    for await (const frame of remoteStdout.frames()) {
+      if (frame.type === 'binary') {
+        if (!this.stdout.write(frame.value)) await drained(this.stdout);
+        continue;
+      }
+      const exit = exitCodeOf(frame.value);
+      if (!exit) continue;
+      this.finish(exit.code);
+      return;
+    }
+    throw new Error('host process ended without an exit code');
+  }
+
+  private sendKill(): void {
+    if (this.killSent) return;
+    this.killSent = true;
+    this.iii
+      .call({
+        function_id: 'shell::kill',
+        payload: { job_id: this.jobId },
+        timeoutMs: KILL_TIMEOUT_MS,
+      })
+      .catch(() => {
+        // Not delivered: the next kill() tries again.
+        this.killSent = false;
+      });
+  }
+
+  private finish(code: number | null): void {
+    this.ended = true;
+    this.stdout.end();
+    this.exitCode = code;
+    // No exit code means the job was killed.
+    if (code === null) this.signalCode = 'SIGKILL';
+    this.emit('exit', code, this.signalCode);
+  }
+
+  private fail(error: unknown): void {
+    this.ended = true;
+    this.stdout.end();
+    this.emit('error', error instanceof Error ? error : new Error(String(error)));
+  }
+}
+
+/**
+ * A `spawnClaudeCodeProcess` that starts `claude` on the host through `ide`.
+ * It returns at once; the job starts in the background, and a failure to start
+ * it arrives as the process's `error` event.
+ */
+export function hostSpawner(iii: IIIClient): (options: SpawnOptions) => SpawnedProcess {
+  return (options) => {
+    // A new id per spawn: `ide` refuses one a retained job still holds.
+    const process = new HostProcess(iii, `${HOST_BRIDGE_JOB_PREFIX}${randomUUID()}`);
+    process.start(options);
+    return process;
+  };
+}

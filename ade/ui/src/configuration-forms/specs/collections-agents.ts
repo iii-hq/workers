@@ -113,6 +113,11 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             'External sessions',
             'List every Claude Code session on the terminal host, not only this worker’s, and let background ones there be opened and stopped.',
           ),
+          toggle(
+            'host_bridge',
+            'Host bridge',
+            'Run each headless turn on the host’s own claude, as a job of the ide worker, instead of inside this worker.',
+          ),
         ],
       },
       {
@@ -142,6 +147,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'iii_context',
       'claude_executable',
       'external_sessions',
+      'host_bridge',
       'terminal.executable',
       'terminal.args[]',
       'terminal.workspace_dir',

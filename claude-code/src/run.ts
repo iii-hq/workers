@@ -11,6 +11,7 @@ import type { IIIClient } from 'iii-sdk';
 import { z } from 'zod';
 import type { Config } from './config.js';
 import type { Emit } from './agent-feed.js';
+import { hostSpawner } from './host-spawn.js';
 import { fetchIiiContext } from './iii-context.js';
 import { headlessPlugin } from './iii-plugin/headless.js';
 import { pluginLoaded } from './iii-plugin/install.js';
@@ -247,6 +248,9 @@ export function extractPrompt(payload: RunPayload): string {
     .filter(Boolean)
     .join('\n');
 }
+
+/** What the Agent SDK is told to run on a bridged turn: `ide` resolves the real `claude`. */
+const HOST_BRIDGE_EXECUTABLE = 'claude-host-bridge';
 
 function gatedCanUseTool(iii: IIIClient, session_id: string) {
   return async (toolName: string, input: Record<string, unknown>): Promise<PermissionResult> => {
@@ -526,6 +530,15 @@ async function runReserved(
       // caller's options, so a caller can still turn it off.
       ...(sink?.streaming ? { includePartialMessages: true } : {}),
       ...callerOptions(payload, cfg),
+      // After the caller's options: they are spread over the worker's own
+      // executable path and would replace this one too. The path only has to
+      // be non-empty and without a script suffix; the spawner never runs it.
+      ...(cfg.host_bridge
+        ? {
+            spawnClaudeCodeProcess: hostSpawner(iii),
+            pathToClaudeCodeExecutable: HOST_BRIDGE_EXECUTABLE,
+          }
+        : {}),
       ...(cfg.approval_gate ? { canUseTool: gatedCanUseTool(iii, session_id) } : {}),
     };
 

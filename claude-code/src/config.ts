@@ -66,6 +66,12 @@ const ConfigSchema = z.object({
     .describe(
       'List all Claude Code sessions on the terminal host, allow callers to read assistant reply text from listed terminal sessions, and allow opening and stopping background sessions',
     ),
+  host_bridge: z
+    .boolean()
+    .default(false)
+    .describe(
+      'Run each headless turn on the host’s own `claude`, started through the ide worker, instead of the Claude Code bundled with this worker',
+    ),
   terminal: z
     .object({
       executable: z
