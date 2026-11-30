@@ -80,7 +80,7 @@ async fn main() -> Result<()> {
 
     // 3. Register schema + fetch authoritative config (REQUIRED).
     let seed = match cli.config.as_deref() {
-        Some(path) => match load_seed(path) {
+        Some(path) => match load_seed(path, &cli.url) {
             Ok(c) => {
                 tracing::info!(path = %path, "loaded seed config for initial registration");
                 Some(c)
@@ -146,11 +146,11 @@ async fn main() -> Result<()> {
 /// Load a one-time seed config from a YAML file. It is read like a stored
 /// entry ([`WorkerConfig::from_json`]), so a seed written for an earlier
 /// proxy loads too.
-fn load_seed(path: &str) -> Result<WorkerConfig> {
+fn load_seed(path: &str, control_url: &str) -> Result<WorkerConfig> {
     let contents = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
     let raw: serde_json::Value =
         serde_yaml_ng::from_str(&contents).with_context(|| format!("parsing {path}"))?;
-    WorkerConfig::from_json(&raw)
+    WorkerConfig::from_json_with_control_url(&raw, control_url)
         .map_err(anyhow::Error::msg)
         .with_context(|| format!("parsing {path}"))
 }

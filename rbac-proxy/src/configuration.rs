@@ -94,7 +94,7 @@ pub async fn fetch_config(
         tracing::info!("no configuration value found; using built-in default configuration");
         return Ok(default_config(default_engine_url));
     }
-    WorkerConfig::from_json(&value)
+    WorkerConfig::from_json_with_control_url(&value, default_engine_url)
 }
 
 /// The built-in default, with `engine_url` defaulted to the control
@@ -548,6 +548,29 @@ mod tests {
         assert!(!stopped.ok, "reload reopened deliberately stopped server");
         assert_eq!(stopped.bound_port, 0);
         rpc.abort();
+    }
+
+    #[test]
+    fn partial_config_inherits_control_url() {
+        let control_url = "ws://127.0.0.1:45045";
+        let c = WorkerConfig::from_json_with_control_url(
+            &json!({"host": "127.0.0.1", "port": 43007}),
+            control_url,
+        )
+        .unwrap();
+        assert_eq!(c.engine_url, control_url);
+        assert_eq!(c.port, 43007);
+    }
+
+    #[test]
+    fn explicit_upstream_takes_precedence_over_control_url() {
+        let explicit = "ws://127.0.0.1:49134";
+        let c = WorkerConfig::from_json_with_control_url(
+            &json!({"engine_url": explicit}),
+            "ws://127.0.0.1:45045",
+        )
+        .unwrap();
+        assert_eq!(c.engine_url, explicit);
     }
 
     #[test]
