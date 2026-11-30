@@ -33,6 +33,14 @@ describe('automatic Voice setup', () => {
       .toEqual([whisper.id, detector.id, turbo.id])
   })
 
+  it('recommends Parakeet v3 and includes Orukeet for Portuguese', () => {
+    const v3 = { ...parakeet, id: 'parakeet-tdt-0.6b-v3', languages: ['en', 'pt'] }
+    const orukeet = { ...v3, id: 'orukeet' }
+    const options = voiceSetupTranscriptionOptions([...catalog, v3, orukeet], 'pt')
+    expect(options.slice(0, 2).map(({ model }) => model.id)).toEqual([v3.id, orukeet.id])
+    expect(options[0].description).toBe('Recommended')
+  })
+
   it('recommends Parakeet v2 for English and selects its embedded recognizer', () => {
     const plan = voiceSetupPlan({ ...portuguese, language: 'en' }, catalog, live.id, ['en-US'])
     expect(plan.transcription).toEqual(parakeet)

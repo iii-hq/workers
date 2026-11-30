@@ -191,7 +191,7 @@ export function ModelsSection({
             Listening models
           </span>
         }
-        description="Speech to text for Dictate and Transcribe. Zipformer shows live words. Parakeet refines English, and embedded Whisper supports multiple languages."
+        description="Speech to text for Dictate and Transcribe. Zipformer shows live words. Parakeet, Orukeet, and Whisper produce final transcripts."
         actions={installedCount(visibleListening)}
       >
         <Facts>

@@ -195,8 +195,8 @@ an empty-text error instead of generating audio for formatting symbols.
 The Models page separates model selection and downloads into two independent
 sections rather than a single Speech models list:
 
-- **Listening models · Speech to text**: Zipformer (live dictation), Parakeet
-  and Whisper (final transcription). These process microphone or recorded audio
+- **Listening models · Speech to text**: Zipformer (live dictation), Parakeet,
+  Orukeet, and Whisper (final transcription). These process microphone or recorded audio
   into text; translation into another language is not configured on this page.
 - **Reading models · Text to speech**: Piper voices used by Read aloud and
   Voice chat to speak text in the requesting browser. The language filter is
@@ -216,7 +216,8 @@ the microphone and speak a full sentence. The worker
 downloads Whisper tiny if needed and detects the spoken language locally.
 
 Review the detected language and choose a transcription model. Setup recommends
-Parakeet TDT 0.6B v2 for English and Whisper base for other languages. It also
+Parakeet TDT 0.6B v2 for English and Parakeet v3 for the other languages it
+supports. For other languages, Setup recommends Whisper base. It also
 shows compatible alternatives with their sizes and installed status. Voice
 selects the embedded recognizer when you choose a model. Select
 **Download selected models** to see
@@ -491,9 +492,10 @@ page observes `voice::on-model-progress` and `voice::on-hotkey`, and
 
 ## Limits
 
-- The streaming Zipformer and Parakeet transcription models are English-only.
-  Multilingual transcription uses whisper.cpp or a remote backend; Piper reading
-  voices cover the languages listed in the catalog.
+- Zipformer live words and Parakeet v2 are English-only. Parakeet v3 and Orukeet
+  produce final transcripts in 25 European languages, including Portuguese.
+  Whisper and remote backends offer additional transcription languages. Piper
+  reading voices cover the languages listed in the catalog.
 - WAV is the only container decoded. Convert other formats first, for
   example `ffmpeg -i in.m4a -ac 1 -ar 16000 out.wav`.
 - Every read-aloud backend returns audio to the requesting browser; nothing

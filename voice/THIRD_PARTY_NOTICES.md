@@ -28,14 +28,15 @@ The worker never redistributes model files. On first use (bundled ONNX models) o
 | --- | --- | --- | --- | --- |
 | Zipformer streaming 20M (`zipformer-en-20m`) | k2-fsa, trained with icefall on LibriSpeech | Apache-2.0 | https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17 | int8 ONNX export published by the sherpa-onnx project |
 | Parakeet TDT 0.6B v2 (`parakeet-tdt-0.6b-v2`) | NVIDIA | CC BY 4.0 | https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8 (export of https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) | int8 ONNX export published by the sherpa-onnx project; the worker makes no further changes |
-
+| Parakeet TDT 0.6B v3 (`parakeet-tdt-0.6b-v3`) | NVIDIA | CC BY 4.0 | https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8 (export of https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | int8 ONNX export published by the sherpa-onnx project, downloaded unchanged |
+| Orukeet (`orukeet`) | Oruk AI, based on NVIDIA Parakeet TDT v3 | CC BY-SA 4.0 | https://huggingface.co/oruk/orukeet | Oruk AI's sherpa-onnx int8 export, downloaded unchanged with the publisher's license and notice |
 | Whisper tiny, base, small, medium, large-v3-turbo (`whisper-*`) | OpenAI; GGML conversion by whisper.cpp | MIT | https://huggingface.co/ggerganov/whisper.cpp (original models: https://github.com/openai/whisper) | Published multilingual GGML files, downloaded unchanged and SHA-256 verified |
 
-Attribution for the CC BY 4.0 model, to keep with any copy of its files:
+Attribution for the CC BY 4.0 models, to keep with copies of their files:
 
-> "Parakeet TDT 0.6B v2" by NVIDIA, https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2, licensed under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/. Converted to ONNX and quantized to int8 by the sherpa-onnx project.
+> "Parakeet TDT 0.6B v2" and "Parakeet TDT 0.6B v3" by NVIDIA, https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2 and https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3, licensed under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/. Converted to ONNX and quantized to int8 by the sherpa-onnx project.
 
-CC BY 4.0 covers the model weights. Text the model produces is not covered by the model's license.
+CC BY 4.0 covers the model weights. Text these models produce is not covered by the weights' license.
 
 ## Started as separate processes
 

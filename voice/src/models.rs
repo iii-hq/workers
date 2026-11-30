@@ -8,7 +8,7 @@
 //! place only after its hash matched.
 //!
 //! The catalog includes streaming and offline ONNX transducers, plus GGML
-//! weights for a separately installed whisper-cli. GGML models download only
+//! weights for Whisper. GGML models download only
 //! when explicitly requested; the whisper.cpp backend never fetches weights.
 
 use std::path::{Path, PathBuf};
@@ -31,7 +31,7 @@ pub enum ModelKind {
     StreamingTransducer,
     /// NeMo offline transducer: one decode per finished utterance.
     OfflineNemoTransducer,
-    /// GGML weights loaded by a separate whisper-cli process.
+    /// GGML weights loaded by embedded Whisper or a configured external command.
     WhisperGgml,
     /// Neural text-to-speech loaded by the separately installed Piper process.
     PiperOnnx,
@@ -173,7 +173,78 @@ static PARAKEET_TDT_06B_V2_FILES: [ModelFile; 4] = [
     },
 ];
 
-static CATALOG: [ModelSpec; 9] = [
+const PARAKEET_V3_LANGUAGES: &[&str] = &[
+    "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt",
+    "pl", "pt", "ro", "ru", "sk", "sl", "es", "sv", "uk",
+];
+
+static PARAKEET_TDT_06B_V3_FILES: [ModelFile; 4] = [
+    ModelFile {
+        name: "encoder.int8.onnx",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/encoder.int8.onnx",
+        sha256: "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479",
+        size_bytes: 652_282_294,
+    },
+    ModelFile {
+        name: "decoder.int8.onnx",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/decoder.int8.onnx",
+        sha256: "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
+        size_bytes: 11_845_274,
+    },
+    ModelFile {
+        name: "joiner.int8.onnx",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/joiner.int8.onnx",
+        sha256: "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
+        size_bytes: 6_355_277,
+    },
+    ModelFile {
+        name: "tokens.txt",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/tokens.txt",
+        sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+        size_bytes: 93_939,
+    },
+];
+
+static ORUKEET_FILES: [ModelFile; 6] = [
+    ModelFile {
+        name: "encoder.int8.onnx",
+        url: "https://huggingface.co/oruk/orukeet/resolve/1fb87865d4f49b9b8b805e8c70d38200a229a07d/onnx/sherpa-v0.1.0-int8/encoder.int8.onnx",
+        sha256: "7b55f2a504a20a8e462899f5befd45f4a1784948d76ed0127902d9cf39405487",
+        size_bytes: 653_182_378,
+    },
+    ModelFile {
+        name: "decoder.int8.onnx",
+        url: "https://huggingface.co/oruk/orukeet/resolve/1fb87865d4f49b9b8b805e8c70d38200a229a07d/onnx/sherpa-v0.1.0-int8/decoder.int8.onnx",
+        sha256: "c185c2afb4c77c94bb1314807ecb3dc1623057a3dc540b83e10301af9bf4cfca",
+        size_bytes: 11_845_332,
+    },
+    ModelFile {
+        name: "joiner.int8.onnx",
+        url: "https://huggingface.co/oruk/orukeet/resolve/1fb87865d4f49b9b8b805e8c70d38200a229a07d/onnx/sherpa-v0.1.0-int8/joiner.int8.onnx",
+        sha256: "1a7e90abf7172d926dd7e2edac2a5d5035c24dfb641a15e131d57b6a5f63cdd3",
+        size_bytes: 6_355_335,
+    },
+    ModelFile {
+        name: "tokens.txt",
+        url: "https://huggingface.co/oruk/orukeet/resolve/1fb87865d4f49b9b8b805e8c70d38200a229a07d/onnx/sherpa-v0.1.0-int8/tokens.txt",
+        sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+        size_bytes: 93_939,
+    },
+    ModelFile {
+        name: "LICENSE-WEIGHTS",
+        url: "https://huggingface.co/oruk/orukeet/resolve/1fb87865d4f49b9b8b805e8c70d38200a229a07d/onnx/sherpa-v0.1.0-int8/LICENSE-WEIGHTS",
+        sha256: "23ee78c8bae49cf08ea2f0c84945c66b987ebe4520881fb51b3dad4fb43d07c2",
+        size_bytes: 20_137,
+    },
+    ModelFile {
+        name: "NOTICE.md",
+        url: "https://huggingface.co/oruk/orukeet/resolve/1fb87865d4f49b9b8b805e8c70d38200a229a07d/onnx/sherpa-v0.1.0-int8/NOTICE.md",
+        sha256: "440361d963edd9621e744f251332b47f2c4de2e2594ecfe42b215e3f6223fa44",
+        size_bytes: 5_271,
+    },
+];
+
+static CATALOG: [ModelSpec; 11] = [
     ModelSpec {
         id: "piper-pt-br-faber-medium",
         name: "Piper Faber · Brazilian Portuguese (neural)",
@@ -225,6 +296,34 @@ static CATALOG: [ModelSpec; 9] = [
         author: "NVIDIA",
         source: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8",
         files: &PARAKEET_TDT_06B_V2_FILES,
+        encoder: "encoder.int8.onnx",
+        decoder: "decoder.int8.onnx",
+        joiner: "joiner.int8.onnx",
+        tokens: "tokens.txt",
+    },
+    ModelSpec {
+        id: "parakeet-tdt-0.6b-v3",
+        name: "Parakeet TDT 0.6B v3",
+        kind: ModelKind::OfflineNemoTransducer,
+        languages: PARAKEET_V3_LANGUAGES,
+        license: "CC-BY-4.0",
+        author: "NVIDIA",
+        source: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+        files: &PARAKEET_TDT_06B_V3_FILES,
+        encoder: "encoder.int8.onnx",
+        decoder: "decoder.int8.onnx",
+        joiner: "joiner.int8.onnx",
+        tokens: "tokens.txt",
+    },
+    ModelSpec {
+        id: "orukeet",
+        name: "Orukeet",
+        kind: ModelKind::OfflineNemoTransducer,
+        languages: PARAKEET_V3_LANGUAGES,
+        license: "CC-BY-SA-4.0",
+        author: "Oruk AI",
+        source: "https://huggingface.co/oruk/orukeet",
+        files: &ORUKEET_FILES,
         encoder: "encoder.int8.onnx",
         decoder: "decoder.int8.onnx",
         joiner: "joiner.int8.onnx",
