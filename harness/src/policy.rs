@@ -29,6 +29,19 @@ pub fn is_agent_call_name(name: &str) -> bool {
 /// dispatched).
 pub const SUBMIT_RESULT_NAME: &str = "submit_result";
 
+/// The observe controls a session may always call, whatever its allow and deny
+/// lists say: arming, listing and removing ITS OWN observers is how a turn
+/// waits, and a turn that cannot wait polls or sleeps instead. They act only on
+/// the caller's bindings, so they grant no reach. A deny-all policy (absent, or
+/// an empty allow list) still denies them, and so does any namespace other than
+/// their implicit one. What an observer observes, calls or checks is still
+/// authorized against the policy, in `functions::observe`.
+pub const ALWAYS_ALLOWED: [&str; 3] = [
+    "harness::observe",
+    "harness::unobserve",
+    "harness::observers::list",
+];
+
 /// The orchestration surface a spawned child loses by default (the leaf
 /// capability wall). `subagent::child_functions` appends these deny globs
 /// unless the spawn passed `options.orchestrator: true`; denies union through
@@ -36,24 +49,14 @@ pub const SUBMIT_RESULT_NAME: &str = "submit_result";
 /// whatever they request. Enforcement is the ordinary dispatch gates — the
 /// same fail-closed globs every call already passes through.
 ///
-/// `harness::observe` is deliberately NOT here. Walling it off left a leaf
-/// with no way to wait at all: it could not park on its own background job or
-/// its own compose operation, so an obedient child polled, and a resourceful
-/// one ran `shell::exec sleep` (MOT-4766 — 9 denied wakes and 176s of
-/// sleeping in one measured run). Arming a wake for your own session is the
-/// leaf's own work, not the control plane. The control-plane half of that
-/// tool — an observer that mechanically calls some OTHER function — stays
-/// refused for leaves, by shape, in
-/// `functions::observe::reject_leaf_control_plane`. Removal stays walled off
-/// because it can reach another session's observers, and so does the
-/// engine's observer surface; a leaf's wake is required to be self-limiting
-/// instead.
-pub const CONTROL_PLANE_DENY: [&str; 4] = [
-    "harness::spawn",
-    "harness::send",
-    "harness::unobserve",
-    "engine::observers::*",
-];
+/// The observe controls are not here: they are [`ALWAYS_ALLOWED`]. The
+/// control-plane half of observing — an observer that mechanically calls some
+/// OTHER function — stays refused for leaves, by shape, in
+/// `functions::observe::reject_leaf_control_plane`, and a leaf's wake gets a
+/// deadline in `functions::observe::leaf_wake_deadline`. The engine's
+/// observer surface stays walled off: it reaches every session's observers.
+pub const CONTROL_PLANE_DENY: [&str; 3] =
+    ["harness::spawn", "harness::send", "engine::observers::*"];
 
 /// Whether a session is a leaf — spawned to perform an assignment, rather than
 /// running the control plane.
@@ -167,9 +170,10 @@ pub fn split_namespace_pattern(pattern: &str) -> (Option<&str>, &str) {
 }
 
 /// A compiled allow/deny matcher. Fail-closed: a call is allowed only when it
-/// matches an `allow` glob and no `deny` glob; an absent or empty allow-list
-/// denies everything. A `<namespace>/<glob>` pattern holds only in that
-/// namespace; a bare glob holds in every namespace.
+/// matches an `allow` glob and no `deny` glob, or is one of [`ALWAYS_ALLOWED`]
+/// in its implicit namespace; an absent or empty allow-list denies everything.
+/// A `<namespace>/<glob>` pattern holds only in that namespace; a bare glob
+/// holds in every namespace.
 #[derive(Clone)]
 pub struct CompiledPolicy {
     allow: GlobSet,
@@ -236,6 +240,11 @@ impl CompiledPolicy {
     pub fn allows_in(&self, namespace: &str, function_id: &str) -> bool {
         if self.allow_empty {
             return false;
+        }
+        if ALWAYS_ALLOWED.contains(&function_id)
+            && namespace == crate::clients::engine::resolve_namespace(function_id, None)
+        {
+            return true;
         }
         let hit = |set: &GlobSet, qualifiers: &[Option<String>], id: &str| {
             set.matches(id)
@@ -651,19 +660,48 @@ mod tests {
         for id in [
             "harness::spawn",
             "harness::send",
-            "harness::unobserve",
             "engine::observers::list",
             "engine::observers::dispose",
         ] {
             assert!(!compiled.allows(id), "{id} must be walled off");
         }
-        // Observing is NOT walled off at dispatch: a leaf with no way to arm
-        // a wake polls or sleeps instead (MOT-4766). The control-plane half
-        // of it is refused by shape, in `functions::observe`.
-        assert!(compiled.allows("harness::observe"));
+        // The observe controls are not walled off: a leaf with no way to arm
+        // or remove a wake polls or sleeps instead. The control-plane half of
+        // observing is refused by shape, in `functions::observe`.
+        for id in ALWAYS_ALLOWED {
+            assert!(compiled.allows(id), "{id} is always allowed");
+        }
         assert!(is_leaf(&compiled, true), "a spawned child under the wall");
         for id in ["state::set", "database::execute", "harness::status"] {
             assert!(compiled.allows(id), "{id} is data-plane and must survive");
+        }
+    }
+
+    #[test]
+    fn observe_controls_are_always_allowed() {
+        // Neither a narrow allow list nor a deny on `harness::*` takes them away.
+        let narrow = CompiledPolicy::from(Some(&policy(&["shell::exec"], &["harness::*"])));
+        for id in ALWAYS_ALLOWED {
+            assert!(narrow.allows(id), "{id} is always allowed");
+            assert!(
+                !narrow.allows_in("other-ns", id),
+                "{id} in another namespace follows the policy"
+            );
+        }
+        // The exemption is exactly those ids: the timer stays observable only
+        // (see `functions::observe`), and the rest of the deny holds.
+        assert!(!narrow.allows("harness::on-timer"));
+        assert!(!narrow.allows("harness::spawn"));
+        assert!(!CONTROL_PLANE_DENY.contains(&"harness::unobserve"));
+        // Deny-all stays deny-all: no policy, an empty allow list, a malformed glob.
+        for deny_all in [
+            CompiledPolicy::from(None),
+            CompiledPolicy::from(Some(&policy(&[], &[]))),
+            CompiledPolicy::from(Some(&policy(&["["], &[]))),
+        ] {
+            for id in ALWAYS_ALLOWED {
+                assert!(!deny_all.allows(id), "{id} under deny-all");
+            }
         }
     }
 

@@ -335,7 +335,7 @@ console surface authors it) and the next send picks that up, no restart;
 any store failure (directory absent, entry missing, blank body) falls back to
 the embedded prompt. What makes a child a leaf is its POLICY, not its prompt: children are
 capability-walled out of the orchestration surface (`harness::spawn`,
-`harness::send`, `harness::unobserve`) unless spawned with
+`harness::send`) unless spawned with
 `options: { orchestrator: true }`; spawn `options.system_prompt` remains the
 identity escape hatch.
 
@@ -1310,16 +1310,29 @@ lifecycle deadline is also the observer's `expires_in_ms`. A one-shot wake
 without a deadline gets 10 minutes, unless it observes `harness::on-timer` or
 `cron::on-tick`; when one passes unfired, the session is woken with a notice. The harness waits
 briefly for the observer to become active, so `INVALID_ARGS`, `FORBIDDEN`,
-`NOT_OBSERVABLE` and a worker's rejection come back to the agent. An observer
-reads every call of the function it observes, other sessions' included, so the
-session's dispatch policy must allow that function, as it must allow a target
-or a condition; functions no agent may call (credential and private state
-accessors, `harness::observer::deliver`) are refused either way. `workflow::start`
-is refused as a target, and a stored binding that names it does not fire: a
-delivered call skips the pre-call hook that stamps the caller's folder. Allowing a
-private event source (`state::on-changed`, `shell::on-job-finished`,
-`harness::on-timer`) lets the agent observe it, never call it, and it is not
-offered as a tool. Bindings stored by harness versions before 0.26 are
+`NOT_OBSERVABLE` and a worker's rejection come back to the agent.
+`harness::observe`, `harness::unobserve` and `harness::observers::list` are
+always allowed in this harness's namespace, whatever the allow and deny lists
+say (a narrowed profile, an exact allow list, a spawned child): they act only on
+the caller's own observers. Only a deny-all policy (none, or an empty allow
+list) takes them away. An observer reads every call of the function it
+observes, so the session's dispatch policy must allow that function, as it
+must allow a target or a condition; `harness::on-timer` is observable under any
+policy. Functions no agent may call (credential and private state accessors,
+`harness::observer::deliver`) are refused either way, and so is calling a
+harness event (`harness::on-timer`, `harness::on-session-deleted`,
+`harness::hook::on-*`, ...) directly. Every session's calls leave on the
+harness's one connection, so an observer is never delivered a call this harness
+made (for any session; the timer excepted): a session reacts to its own calls
+by their results, or to a host's event (`state::on-changed`,
+`kanban::on-change`). The check reads the engine's caller stamp, so a call
+another worker makes for a session (`fp::batch`, `fp::pipe`, `workflow::*`, an
+MCP bridge) is that worker's and still delivers, and a host's event can carry
+another session's data. `workflow::start` is refused as a target, and a stored
+binding that names it does not fire: a delivered call skips the pre-call hook
+that stamps the caller's folder. Allowing a private event source
+(`state::on-changed`, `shell::on-job-finished`) lets the agent observe it,
+never call it, and it is not offered as a tool. Bindings stored by harness versions before 0.26 are
 translated at boot, or retired with a notice to their owner. `harness::observers::list { session_id? }` and
 `harness::observers::dispose { observer_id, session_id }` are the console's
 read and teardown over a session's observers; new transcript records use the

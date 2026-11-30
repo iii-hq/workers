@@ -3229,8 +3229,9 @@ mod tests {
 
     /// The production gate is `turn_loop`'s `if !policy.allows_in(&namespace, &call.function_id)`,
     /// which answers `denied_result` before `observe::invoke` can intercept:
-    /// both exposures must plan the control under its own id, and that id must
-    /// fail the gate. (End to end, AC3 of MOT-4861 was observed live.)
+    /// both exposures must plan the control under its own id, and under
+    /// deny-all that id must fail the gate. A `harness::*` deny does not take
+    /// the always-allowed controls away.
     #[test]
     fn denied_controls_in_both_exposures_fail_the_turn_loop_gate_under_their_own_id() {
         use crate::types::{
@@ -3238,15 +3239,15 @@ mod tests {
             turn::{ExposeMode, FunctionPolicy},
         };
         for expose in [ExposeMode::Native, ExposeMode::AgentCall] {
-            for raw_policy in [
-                None,
-                Some(FunctionPolicy {
-                    allow: vec!["*".into()],
-                    deny: vec!["harness::*".into()],
-                    expose,
-                }),
-                Some(FunctionPolicy::default()),
-            ] {
+            let denies_harness = CompiledPolicy::from(Some(&FunctionPolicy {
+                allow: vec!["*".into()],
+                deny: vec!["harness::*".into()],
+                expose,
+            }));
+            for id in crate::policy::ALWAYS_ALLOWED {
+                assert!(denies_harness.allows(id), "{id} is always allowed");
+            }
+            for raw_policy in [None, Some(FunctionPolicy::default())] {
                 let policy = CompiledPolicy::from(raw_policy.as_ref());
                 for id in ["harness::observe", "harness::unobserve"] {
                     let args = json!({

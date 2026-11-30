@@ -6,8 +6,8 @@
 //!
 //! * its `lifecycle.expires_at` passes — the binding's own deadline timer
 //!   ([`arm`]) fires at that instant;
-//! * a lineage session removes it out from under the parked owner
-//!   (`harness::unobserve` from a child cleaning up the run).
+//! * something outside the owner's turn removes it out from under the parked
+//!   owner (`harness::observers::dispose` from the console).
 //!
 //! Both end in [`notify_wake_lost`]: a `[notification]` message into the
 //! session the wake would have delivered to, plus the same durable

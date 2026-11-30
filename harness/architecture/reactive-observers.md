@@ -173,7 +173,9 @@ delivered call is checked against what you could call *when you observed*, not
 against a policy that widened later), and creates the observer itself. An
 identical observe in the same session returns the standing observer instead of
 a twin. Cap: 64 live observers per session. Removal is
-`harness::unobserve { id }`, owner-scoped. A sub-agent (a leaf) may arm wakes
+`harness::unobserve { id }`, owner-scoped. `harness::observe`,
+`harness::unobserve` and `harness::observers::list` are always allowed, whatever
+your allow and deny lists say. A sub-agent (a leaf) may arm and remove wakes
 for itself but may not create call observers, and every leaf wake carries a
 deadline.
 

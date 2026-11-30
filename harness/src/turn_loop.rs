@@ -5225,28 +5225,28 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
     let over = allow.len() > MAX_LISTED;
     let shown = allow[..allow.len().min(MAX_LISTED)].join(", ");
     let ellipsis = if over { ", …" } else { "" };
-    let deny = if p.deny.is_empty() {
+    let always = crate::policy::ALWAYS_ALLOWED;
+    // A deny naming an always-allowed control takes nothing away, so it is not shown.
+    let deny: Vec<&str> = p
+        .deny
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !always.contains(id))
+        .collect();
+    let deny = if deny.is_empty() {
         String::new()
     } else {
-        format!(" Deny-listed on top: {}.", p.deny.join(", "))
+        format!(" Deny-listed on top: {}.", deny.join(", "))
     };
-    // The built-in prompt says to observe future work and not to poll; it stays
-    // byte-identical across policies (shared cache prefix), so a turn that cannot
-    // observe gets the correction here instead.
-    let observe = if CompiledPolicy::from(Some(p)).allows("harness::observe") {
-        ""
-    } else {
-        " harness::observe is not available in this turn, so the guidance to observe future \
-         work and not to poll does not apply: if an outcome depends on future events, wait for \
-         it inside your allowed calls before you end the turn."
-    };
+    let always = always.join(", ");
     Some(format!(
-        "Your dispatch policy allows ONLY these functions: {shown}{ellipsis}.{deny} This \
+        "Your dispatch policy allows ONLY these functions: {shown}{ellipsis}. Always allowed on \
+         top: {always}.{deny} This \
          narrowed-policy instruction OVERRIDES the general discovery requirement for this turn: \
          call the listed target ids directly when the task already supplies their arguments. \
          Anything else — including discovery (engine::functions::list / ::info) unless listed \
          above — is denied. Do not probe: if the task genuinely needs an unlisted function or an \
-         unknown contract, report that blocker and finish.{observe}"
+         unknown contract, report that blocker and finish."
     ))
 }
 
@@ -6497,20 +6497,20 @@ mod tests {
                 deny: vec![],
                 expose: Default::default(),
             }));
-        let descriptors = vec![
-            crate::clients::FunctionDescriptor {
-                function_id: "db::x".into(),
-                namespace: "default".into(),
-                description: None,
-                parameters: None,
-            },
-            crate::clients::FunctionDescriptor {
-                function_id: "directory::skills::get".into(),
-                namespace: "default".into(),
-                description: None,
-                parameters: None,
-            },
-        ];
+        // `harness::observers::list` is a registered public function: always
+        // allowed, so it is listed next to the intercepted observe controls.
+        let descriptors = [
+            "db::x",
+            "directory::skills::get",
+            "harness::observers::list",
+        ]
+        .map(|id| crate::clients::FunctionDescriptor {
+            function_id: id.into(),
+            namespace: "default".into(),
+            description: None,
+            parameters: None,
+        })
+        .to_vec();
         let hidden = vec!["directory::skills::get".to_string()];
         let names: Vec<_> =
             concrete_allowed_tools(&policy, &descriptors, &hidden, ExposeMode::AgentCall)
@@ -6518,7 +6518,16 @@ mod tests {
                 .into_iter()
                 .map(|tool| tool.name)
                 .collect();
-        assert_eq!(names, vec!["db::x"], "the grant is not a tool");
+        assert_eq!(
+            names,
+            vec![
+                "db::x",
+                "harness::observe",
+                "harness::observers::list",
+                "harness::unobserve"
+            ],
+            "the grant is not a tool"
+        );
         assert!(
             policy.allows("directory::skills::get"),
             "but it is still callable by id"
@@ -6666,6 +6675,9 @@ mod tests {
         assert_eq!(
             tool_names,
             vec![
+                "harness::observe",
+                "harness::observers::list",
+                "harness::unobserve",
                 "my-box-1::shell::exec",
                 shortened.as_str(),
                 "shell::exec",
@@ -6714,9 +6726,10 @@ mod tests {
             ExposeMode::Native,
         );
         // llm-router sends `::` as `__`, so `zz::b::exec` would reach the provider as the own tool's name.
+        // The other three are the always-allowed observe controls.
         let wire: std::collections::BTreeSet<String> =
             tools.iter().map(|t| t.name.replace("::", "__")).collect();
-        assert_eq!(wire.len(), 2);
+        assert_eq!(wire.len(), 5);
         // A reply for the own tool decodes to `zz::b::exec`; it must not reach zz's copy.
         assert_eq!(names.get("zz::b::exec"), None);
         assert_eq!(
@@ -6756,8 +6769,11 @@ mod tests {
             &[],
             ExposeMode::Native,
         );
-        let wire: std::collections::BTreeSet<String> =
-            tools.iter().map(|t| t.name.replace("::", "__")).collect();
+        let wire: std::collections::BTreeSet<String> = tools
+            .iter()
+            .map(|t| t.name.replace("::", "__"))
+            .filter(|name| !name.starts_with("harness__"))
+            .collect();
         assert_eq!(wire.len(), 3);
         // A call to the own `reserved` tool must not be sent to zz.
         assert_eq!(names.get(&reserved), None);
@@ -6795,6 +6811,7 @@ mod tests {
         );
         let tools: Vec<(&str, &str)> = tools
             .iter()
+            .filter(|t| !crate::policy::ALWAYS_ALLOWED.contains(&t.name.as_str()))
             .map(|t| (t.name.as_str(), t.description.as_str()))
             .collect();
         assert_eq!(
@@ -7089,7 +7106,11 @@ mod tests {
         let public_catalog = crate::discovery::snapshot_of(vec![]);
         let (tools, _) =
             concrete_allowed_tools(&policy, &public_catalog.functions, &[], ExposeMode::Native);
-        assert_eq!(tools.len(), 2, "both controls are effectively offered");
+        assert_eq!(
+            tools.len(),
+            3,
+            "every control is offered without a catalog entry"
+        );
         let frozen = tools
             .iter()
             .map(|tool| {
@@ -7752,40 +7773,20 @@ mod tests {
         // Narrowed: the exact surface is spelled out, discovery is called out.
         let narrowed = FunctionPolicy {
             allow: vec!["state::set".into(), "state::get".into()],
-            deny: vec!["state::delete".into()],
+            deny: vec!["state::delete".into(), "harness::observe".into()],
             ..Default::default()
         };
         let aid = super::policy_aid(Some(&narrowed)).unwrap();
         assert!(aid.contains("ONLY these functions: state::get, state::set"));
-        assert!(aid.contains("Deny-listed on top: state::delete"));
+        // A deny of an always-allowed control is not shown: it takes nothing away.
+        assert!(aid.contains("Deny-listed on top: state::delete."));
         assert!(aid.contains("engine::functions::list"));
         assert!(aid.contains("OVERRIDES the general discovery requirement"));
-        // A narrowed turn that cannot observe is told the no-poll guidance is void.
-        let observe_note = "harness::observe is not available in this turn, so the guidance to \
-                            observe future work and not to poll does not apply: if an outcome \
-                            depends on future events, wait for it inside your allowed calls \
-                            before you end the turn.";
-        assert!(aid.ends_with(&format!(" {observe_note}")));
-        // An allow glob covering harness::observe drops the note; a deny entry wins.
-        let observes = FunctionPolicy {
-            allow: vec!["state::get".into(), "harness::*".into()],
-            ..Default::default()
-        };
-        assert!(
-            !super::policy_aid(Some(&observes))
-                .unwrap()
-                .contains(observe_note)
-        );
-        let denied = FunctionPolicy {
-            allow: vec!["harness::*".into()],
-            deny: vec!["harness::observe".into()],
-            ..Default::default()
-        };
-        assert!(
-            super::policy_aid(Some(&denied))
-                .unwrap()
-                .contains(observe_note)
-        );
+        // The observe controls ride on top of any narrowed list.
+        assert!(aid.contains(
+            "Always allowed on top: harness::observe, harness::unobserve, \
+             harness::observers::list."
+        ));
         // Long allow-lists are capped, not dumped.
         let long = FunctionPolicy {
             allow: (0..40).map(|i| format!("w{i:02}::fn")).collect(),
@@ -7795,59 +7796,6 @@ mod tests {
         assert!(aid.contains("w00::fn"));
         assert!(!aid.contains("w39::fn"));
         assert!(aid.contains("…"));
-    }
-
-    /// Prevents: a turn whose policy denies harness::observe following the
-    /// built-in "observe, do not poll" guidance into a dead end, or the fix
-    /// forking the built-in prompt prefix sessions share.
-    #[test]
-    fn observe_note_rides_the_runtime_aid_only_when_observe_is_denied() {
-        use crate::types::turn::FunctionPolicy;
-        let note = "harness::observe is not available in this turn";
-        let aid = |functions: Option<&FunctionPolicy>| {
-            super::runtime_context_aid(
-                "s_1",
-                None,
-                crate::filesystem_scope::FilesystemBoundary::Workspace,
-                None,
-                functions,
-                None,
-                None,
-            )
-        };
-        let denies = FunctionPolicy {
-            allow: vec!["state::get".into()],
-            ..Default::default()
-        };
-        let allows = FunctionPolicy {
-            allow: vec!["state::get".into(), "harness::observe".into()],
-            ..Default::default()
-        };
-        let full = FunctionPolicy {
-            allow: vec!["*".into()],
-            ..Default::default()
-        };
-        assert!(aid(Some(&denies)).contains(note));
-        assert!(!aid(Some(&allows)).contains(note));
-        assert!(!aid(Some(&full)).contains(note));
-
-        let record: crate::types::turn::TurnRecord = serde_json::from_value(serde_json::json!({
-            "turn_id": "t_1", "session_id": "s_1", "status": "running",
-            "step": 0, "turn_count": 0, "depth": 1,
-            "options": { "model": "m", "max_turns": 16 },
-            "created_at": 1, "updated_at": 1
-        }))
-        .unwrap();
-        let builtin = crate::prompt::DEFAULT.to_string();
-        let (denied_stable, denied_full) =
-            super::with_runtime_context(Some(builtin.clone()), &record, &[], &aid(Some(&denies)));
-        let (full_stable, _) =
-            super::with_runtime_context(Some(builtin.clone()), &record, &[], &aid(Some(&full)));
-        assert_eq!(denied_stable, full_stable);
-        assert_eq!(denied_stable, builtin.trim_end_matches('\n'));
-        let denied_full = denied_full.unwrap();
-        let (_, rest) = super::split_prompt_sections(&denied_full, &denied_stable).unwrap();
-        assert!(rest.contains(note));
     }
 
     #[test]
@@ -8140,6 +8088,20 @@ mod tests {
                     .contains("now available")
             );
             assert!(stale(Some(&missing), &snap(&live), &CompiledPolicy::from(None)).is_none());
+            if id != "engine::functions::info" {
+                let denied = CompiledPolicy::from(Some(&FunctionPolicy {
+                    allow: vec!["*".into()],
+                    deny: vec![id.into(), "engine::functions::info".into()],
+                    ..Default::default()
+                }));
+                assert!(stale(Some(&missing), &with_info, &denied).is_none());
+                let notice = stale(Some(&frozen), &with_info, &denied).unwrap();
+                assert!(notice.contains("not permitted in this session"));
+                assert!(
+                    !notice.contains("engine::functions::info"),
+                    "present but denied introspection is not recommended: {notice}"
+                );
+            }
         }
         for id in ["harness::observe", "harness::unobserve"] {
             let effective = effective_contract(id, &all, &snap(&[])).unwrap();
@@ -8178,12 +8140,11 @@ mod tests {
                 deny: vec![id.into(), "engine::functions::info".into()],
                 ..Default::default()
             }));
-            assert!(stale(Some(&missing), &with_info, &denied).is_none());
-            let notice = stale(Some(&frozen), &with_info, &denied).unwrap();
-            assert!(notice.contains("not permitted in this session"));
+            // A deny does not take an always-allowed control away.
             assert!(
-                !notice.contains("engine::functions::info"),
-                "present but denied introspection is not recommended: {notice}"
+                stale(Some(&frozen), &with_info, &denied)
+                    .is_none_or(|notice| !notice.contains("not permitted")),
+                "{id} stays permitted"
             );
         }
     }

@@ -1278,20 +1278,31 @@ mod tests {
                 deny: vec!["harness::unobserve".into()],
                 ..Default::default()
             }));
+        let mut walled = agent.clone();
         attach_preloaded_functions(&deps, &mut agent, &policy).await;
         assert!(
             agent
                 .prompt
                 .starts_with("Identity.\n\n<preloaded_functions>")
         );
+        // A deny does not take an always-allowed control away.
         assert!(agent.prompt.contains("### `harness::observe`"));
-        assert!(!agent.prompt.contains("### `harness::unobserve`"));
+        assert!(agent.prompt.contains("### `harness::unobserve`"));
+        assert!(agent.contract_digests["harness::unobserve"].is_some());
+        // Deny-all still does.
+        attach_preloaded_functions(
+            &deps,
+            &mut walled,
+            &crate::policy::CompiledPolicy::from(None),
+        )
+        .await;
+        assert!(!walled.prompt.contains("### `harness::unobserve`"));
         assert!(
-            agent
+            walled
                 .prompt
-                .contains("NOT available in this session — do not call: `harness::unobserve`")
+                .contains("NOT available in this session — do not call:")
         );
-        assert_eq!(agent.contract_digests["harness::unobserve"], None);
+        assert_eq!(walled.contract_digests["harness::unobserve"], None);
     }
 
     fn d(ns: &str, id: &str) -> crate::clients::FunctionDescriptor {

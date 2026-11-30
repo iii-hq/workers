@@ -834,24 +834,21 @@ impl Request {
         self
     }
 
+    /// Native exposure publishes the harness's always-allowed observe controls
+    /// (`observe::native_control_tools`, plus the registered
+    /// `harness::observers::list`) next to the registry functions this turn's
+    /// policy allows; tools are sorted by name, and the fixture ids sort after
+    /// `harness::`. The controls' descriptions and
+    /// schemas are harness prose, so they are pinned by name while the
+    /// registry tools that follow stay byte-exact. Still an exact match on the
+    /// list as a whole: an unexpected extra tool keeps its prose and fails the
+    /// comparison.
     pub(super) fn tools_exact(mut self, tools: impl IntoIterator<Item = Value>) -> Self {
-        self.tools = Some(exact(Value::Array(tools.into_iter().collect())));
-        self
-    }
-
-    /// Native exposure publishes the harness's intercepted observe controls
-    /// (`observe::native_control_tools`) AHEAD of the registry
-    /// functions this turn's policy allows. Their descriptions and schemas
-    /// live in the harness crate, which fixtures cannot import, so the leading
-    /// control tools are pinned by name while the registry tools that follow
-    /// stay byte-exact. Still an exact match on the list as a whole: an
-    /// unexpected extra tool keeps its prose and fails the comparison.
-    pub(super) fn tools_exact_after_controls(
-        mut self,
-        controls: impl IntoIterator<Item = &'static str>,
-        tools: impl IntoIterator<Item = Value>,
-    ) -> Self {
-        let controls: Vec<&str> = controls.into_iter().collect();
+        let controls = [
+            harness::functions::observe::OBSERVE_ID,
+            harness::functions::observers_list::OBSERVERS_LIST_ID,
+            harness::functions::observe::UNOBSERVE_ID,
+        ];
         let normalize = (0..controls.len())
             .flat_map(|index| {
                 ["description", "parameters"].map(|field| JsonNormalizerV1 {
@@ -1871,23 +1868,15 @@ fn system_prompt(allowed_functions: &[String], model: &str) -> String {
     let policy = if allowed_functions.is_empty() {
         "Function dispatch is entirely disabled this turn — do not call any function.".to_string()
     } else {
-        // Scenario allow lists are exact ids with no deny list, so `contains`
-        // matches the harness policy matcher here.
-        let observe = if allowed_functions.iter().any(|id| id == "harness::observe") {
-            ""
-        } else {
-            " harness::observe is not available in this turn, so the guidance to observe future \
-             work and not to poll does not apply: if an outcome depends on future events, wait for \
-             it inside your allowed calls before you end the turn."
-        };
         format!(
-            "Your dispatch policy allows ONLY these functions: {}. This narrowed-policy \
-             instruction OVERRIDES the general discovery requirement for this turn: call the \
+            "Your dispatch policy allows ONLY these functions: {}. Always allowed on top: {}. \
+             This narrowed-policy instruction OVERRIDES the general discovery requirement for this turn: call the \
              listed target ids directly when the task already supplies their arguments. Anything \
              else — including discovery (engine::functions::list / ::info) unless listed above — \
              is denied. Do not probe: if the task genuinely needs an unlisted function or an \
-             unknown contract, report that blocker and finish.{observe}",
-            ALLOWED_FUNCTIONS_MARKER
+             unknown contract, report that blocker and finish.",
+            ALLOWED_FUNCTIONS_MARKER,
+            harness::policy::ALWAYS_ALLOWED.join(", ")
         )
     };
     // The response-language line sits between the session id and the policy,

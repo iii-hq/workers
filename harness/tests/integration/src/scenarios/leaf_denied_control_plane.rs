@@ -8,12 +8,12 @@
 //! deny globs the spawn appends because `options.orchestrator` was not passed,
 //! and is missing from the child's native toolset for the same reason.
 //!
-//! Observing is NOT taken back. Walling it off left a leaf with no way to
-//! wait for anything — not its own background job, not its own compose
-//! operation — so it polled or ran `shell::exec sleep` instead (MOT-4766). The
-//! control-plane half of it is refused where it actually lives: an observer that
-//! mechanically calls another function installs durable machinery the leaf does
-//! not own and cannot remove.
+//! Observing is NOT taken back: the observe controls are always allowed.
+//! Walling them off left a leaf with no way to wait for anything — not its own
+//! background job, not its own compose operation — so it polled or ran
+//! `shell::exec sleep` instead. The control-plane half of it is refused where it
+//! actually lives: an observer that mechanically calls another function
+//! installs durable machinery that outlives the leaf's assignment.
 //!
 //! So this scenario pins three outcomes in a row from one child: a self-wake
 //! SUCCEEDS, a mechanical-call binding is refused, a spawn is refused — and the
@@ -96,7 +96,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             )),
     )
     // The child's opening step may race the parent's post-spawn step. Its
-    // visible tools are the recorder plus the observe control: the leaf
+    // visible tools are the recorder plus the observe controls: the leaf
     // deny globs filtered `harness::spawn` out of the native toolset even
     // though the inherited allow covers it, and left observing in — this
     // tools_exact IS acceptance criterion 4.
@@ -107,7 +107,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request_step(0)
                     .system_prompt_regex("You are an iii agent")
                     .messages_subset([json!({ "role": "user" })])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact([record.tool()]),
             )
             .respond(Response::function_call_raw(
                 "call-reg",
@@ -156,7 +156,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "function_result", "function_call_id": "call-reg",
                                 "is_error": false }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact([record.tool()]),
             )
             .respond(Response::function_call_raw(
                 "call-bind",
@@ -171,7 +171,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             )),
     )
     // GATE 2 — the half it does not. Naming a `target` asks for durable
-    // machinery pointed at another function, which a leaf cannot remove.
+    // machinery pointed at another function, which outlives the leaf's assignment.
     .generation(
         Generation::new(5)
             .expect(
@@ -188,7 +188,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "function_result", "function_call_id": "call-bind",
                                 "is_error": true }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact([record.tool()]),
             )
             .respond(Response::function_call_raw(
                 "call-nested",
@@ -216,7 +216,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "function_result", "function_call_id": "call-nested",
                                 "is_error": true }),
                     ])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact([record.tool()]),
             )
             .respond(Response::function_call(
                 "call-record",
@@ -233,7 +233,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request_step(4)
                     .system_prompt_regex("You are an iii agent")
                     .messages_subset([json!({ "role": "user" })])
-                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+                    .tools_exact([record.tool()]),
             )
             .respond(Response::text("probe finished", 12, 3)),
     )

@@ -182,8 +182,8 @@ pub async fn spawn_child(
 /// options, else the read-only baseline. Then the capability wall: unless the
 /// spawn opted into `orchestrator: true`, the child's deny globs gain
 /// [`policy::CONTROL_PLANE_DENY`] — a leaf performs its assignment and updates
-/// the shared medium; it cannot spawn, message sessions, or remove
-/// observers, whatever its prompt says. Denies union through subsetting,
+/// the shared medium; it cannot spawn or message sessions, whatever its
+/// prompt says. Denies union through subsetting,
 /// so a leaf's own children stay leaves. Any real whitelist then keeps the
 /// contract-discovery pair ([`policy::CHILD_DISCOVERY_ALLOW`]) and the skills
 /// fetch ([`policy::CHILD_SKILLS_ALLOW`]): the sub-agent contract makes a
@@ -1839,21 +1839,15 @@ mod tests {
         let leaf = child_functions(&cfg, Some(&parent), None, false).policy;
         let compiled = policy::CompiledPolicy::from(leaf.as_ref());
         assert!(compiled.allows("state::set"), "data-plane must survive");
-        for id in [
-            "harness::spawn",
-            "harness::send",
-            "harness::unobserve",
-            "engine::observers::list",
-        ] {
+        for id in ["harness::spawn", "harness::send", "engine::observers::list"] {
             assert!(!compiled.allows(id), "{id} must be denied to a leaf child");
         }
-        // A leaf keeps `harness::observe` so it can park on its own work
-        // instead of polling for it; `functions::observe` refuses the
-        // control-plane shapes of it. See MOT-4766.
-        assert!(
-            compiled.allows("harness::observe"),
-            "a leaf must be able to arm its own wake"
-        );
+        // A leaf keeps the observe controls so it can park on its own work
+        // instead of polling for it, and remove its own wake;
+        // `functions::observe` refuses the control-plane shapes of it.
+        for id in crate::policy::ALWAYS_ALLOWED {
+            assert!(compiled.allows(id), "a leaf keeps {id}");
+        }
     }
 
     #[test]
@@ -1931,8 +1925,9 @@ mod tests {
         // the whole index and the child runs with zero skill tokens.
         assert!(compiled.allows("directory::skills::get"));
         // The union grants the metadata plane only — the leaf wall and the
-        // whitelist still hold.
-        assert!(!compiled.allows("harness::observe"));
+        // whitelist still hold. The observe controls are always allowed.
+        assert!(!compiled.allows("harness::spawn"));
+        assert!(compiled.allows("harness::observe"));
         assert!(!compiled.allows("database::execute"));
     }
 
@@ -2304,7 +2299,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn final_leaf_policy_filters_profile_and_seed_without_granting_controls() {
+    async fn final_child_policy_keeps_the_observe_controls_in_profile_and_seed() {
         let deps = crate::functions::observe::tests::disconnected_deps();
         let cfg = WorkerConfig::default();
         let requested = FunctionPolicy {
@@ -2317,13 +2312,14 @@ mod tests {
             let ids = vec!["harness::observe".into(), "harness::unobserve".into()];
             let (profile, unavailable, _) =
                 crate::agents::preload_contracts(&deps, &ids, &policy).await;
-            assert_eq!(profile.len(), if orchestrator { 2 } else { 1 });
-            assert_eq!(unavailable.is_empty(), orchestrator);
+            // A leaf keeps both observe controls, like an orchestrator.
+            assert_eq!(profile.len(), 2);
+            assert!(unavailable.is_empty());
             let (seed, digests) = seed_contracts(&deps, ids, &policy).await;
             let seed = seed.unwrap();
             assert!(seed.contains("### `harness::observe`"));
-            assert_eq!(seed.contains("### `harness::unobserve`"), orchestrator);
-            assert_eq!(digests.contains_key("harness::unobserve"), orchestrator);
+            assert!(seed.contains("### `harness::unobserve`"));
+            assert!(digests.contains_key("harness::unobserve"));
             assert!(policy.allows("engine::functions::info"));
             assert!(
                 child

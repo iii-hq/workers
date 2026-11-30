@@ -113,7 +113,17 @@ impl JsonSchema for DeliverInput {
 /// observer, and is the event as the source sent it: the top-level
 /// `_caller_worker_id` the engine stamps on every call through an observer
 /// (the host's connection id) is removed.
-pub fn delivered(input: Value, metadata: Option<&Value>) -> (Option<String>, Value) {
+///
+/// An envelope of a call this harness made (`caller.worker_name` is
+/// `own_worker_name`, stamped by the engine) is stopped, the timer's excepted:
+/// every session's calls go out on the harness's one connection, so the
+/// observed call may be another session's, and its payload is that session's
+/// data. A host's event is called by the host and still delivers.
+pub fn delivered(
+    input: Value,
+    metadata: Option<&Value>,
+    own_worker_name: &str,
+) -> Result<(Option<String>, Value), DeliverResult> {
     let sidecar = metadata
         .and_then(|metadata| metadata.get("__binding"))
         .and_then(Value::as_str);
@@ -122,15 +132,27 @@ pub fn delivered(input: Value, metadata: Option<&Value>) -> (Option<String>, Val
         .filter(|envelope| sidecar.is_none_or(|binding| envelope.observer_id == binding));
     match envelope {
         Some(envelope) => {
+            // shortcut: an engine that sends no `caller` leaves this unscoped.
+            let ours = envelope
+                .caller
+                .as_ref()
+                .and_then(|caller| caller.worker_name.as_deref())
+                == Some(own_worker_name);
+            if ours && envelope.function_id != crate::timer::ON_TIMER_FN {
+                return Err(DeliverResult::stopped(
+                    "caller",
+                    "a call this harness made (for any session) is never delivered to an observer",
+                ));
+            }
             let binding = sidecar.map_or_else(|| envelope.observer_id.clone(), str::to_string);
-            (Some(binding), observed_event(&envelope))
+            Ok((Some(binding), observed_event(&envelope)))
         }
         None => {
             let mut event = input;
             if let Some(object) = event.as_object_mut() {
                 object.remove(CALLER_STAMP);
             }
-            (sidecar.map(str::to_string), event)
+            Ok((sidecar.map(str::to_string), event))
         }
     }
 }
@@ -145,7 +167,11 @@ pub async fn deliver(
     input: DeliverInput,
     metadata: Option<Value>,
 ) -> Result<DeliverResult, crate::error::HarnessError> {
-    let (binding, event) = delivered(input.0, metadata.as_ref());
+    let (binding, event) = match delivered(input.0, metadata.as_ref(), &crate::engine_worker_name())
+    {
+        Ok(delivered) => delivered,
+        Err(stopped) => return Ok(stopped),
+    };
     handle(
         deps,
         event,
@@ -1555,7 +1581,9 @@ mod tests {
         let (binding, event) = delivered(
             envelope_of("sub_1", output.clone()),
             Some(&json!({ "__binding": "sub_1" })),
-        );
+            "harness",
+        )
+        .unwrap();
         assert_eq!(binding.as_deref(), Some("sub_1"));
         assert_eq!(event, output);
     }
@@ -1564,7 +1592,8 @@ mod tests {
     /// carries (a binding's observer id is its binding id).
     #[test]
     fn an_envelope_without_a_sidecar_names_its_binding_by_observer_id() {
-        let (binding, event) = delivered(envelope_of("sub_2", json!({ "n": 2 })), None);
+        let (binding, event) =
+            delivered(envelope_of("sub_2", json!({ "n": 2 })), None, "harness").unwrap();
         assert_eq!(binding.as_deref(), Some("sub_2"));
         assert_eq!(event, json!({ "n": 2 }));
     }
@@ -1581,18 +1610,67 @@ mod tests {
             json!([1, 2, 3]),
             Value::Null,
         ] {
-            let (binding, event) = delivered(payload.clone(), Some(&sidecar));
+            let (binding, event) = delivered(payload.clone(), Some(&sidecar), "harness").unwrap();
             assert_eq!(binding.as_deref(), Some("sub_3"));
             assert_eq!(event, payload);
         }
         // Without a sidecar a payload names no binding.
-        assert_eq!(delivered(json!({ "k": 1 }), None).0, None);
+        assert_eq!(
+            delivered(json!({ "k": 1 }), None, "harness").unwrap().0,
+            None
+        );
         // The engine's caller stamp on the call is not part of the event.
         let (_, event) = delivered(
             json!({ "ticket_id": "T-1", "_caller_worker_id": "conn-1" }),
             Some(&sidecar),
-        );
+            "harness",
+        )
+        .unwrap();
         assert_eq!(event, json!({ "ticket_id": "T-1" }));
+    }
+
+    /// Every session's calls leave on the harness's one connection: an
+    /// envelope of a call it made may carry another session's data, so it
+    /// never delivers. The timer, a host's event and an unstamped envelope do.
+    #[test]
+    fn an_envelope_of_a_call_this_harness_made_is_stopped() {
+        let sidecar = json!({ "__binding": "sub_5" });
+        let called_by = |function_id: &str, worker_name: Option<&str>| {
+            let mut envelope = envelope_of("sub_5", json!({ "n": 5 }));
+            envelope["function_id"] = json!(function_id);
+            if let Some(name) = worker_name {
+                envelope["caller"] = json!({ "worker_id": "w-1", "worker_name": name });
+            }
+            delivered(envelope, Some(&sidecar), "harness")
+        };
+        let stopped = called_by("coder::read-file", Some("harness")).unwrap_err();
+        assert!(!stopped.delivered);
+        assert_eq!(stopped.gate.as_deref(), Some("caller"));
+        // Another harness name (a managed `III_WORKER_NAME`) is matched as given.
+        assert!(
+            delivered(
+                {
+                    let mut e = envelope_of("sub_5", json!({}));
+                    e["caller"] = json!({ "worker_name": "harness-2" });
+                    e
+                },
+                Some(&sidecar),
+                "harness-2",
+            )
+            .is_err()
+        );
+        assert!(called_by(crate::timer::ON_TIMER_FN, Some("harness")).is_ok());
+        assert!(called_by("state::on-changed", Some("state")).is_ok());
+        assert!(called_by("coder::read-file", None).is_ok());
+        // A payload through the observer is not an envelope: no caller to read.
+        assert!(
+            delivered(
+                json!({ "caller": { "worker_name": "harness" } }),
+                Some(&sidecar),
+                "harness"
+            )
+            .is_ok()
+        );
     }
 
     /// A payload that happens to decode as an envelope of another observer
@@ -1601,7 +1679,12 @@ mod tests {
     #[test]
     fn an_envelope_of_another_observer_is_a_payload() {
         let forwarded = envelope_of("someone_else", json!({ "n": 4 }));
-        let (binding, event) = delivered(forwarded.clone(), Some(&json!({ "__binding": "sub_4" })));
+        let (binding, event) = delivered(
+            forwarded.clone(),
+            Some(&json!({ "__binding": "sub_4" })),
+            "harness",
+        )
+        .unwrap();
         assert_eq!(binding.as_deref(), Some("sub_4"));
         assert_eq!(event, forwarded);
     }

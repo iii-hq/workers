@@ -189,7 +189,9 @@ pub const OBSERVE_TOOL_DESC: &str = "Observe a function for the current harness 
      `input.<field>` to choose calls. Set `lifecycle.expires_in_ms` on every wake except a timer, \
      to how long the work should take; a one-shot wake without it expires after 10 minutes with a \
      notice. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was \
-     created either way. Call-target results are discarded and do not return to this session.";
+     created either way. Call-target results are discarded and do not return to this session. \
+     An observer never fires on a call made from a harness session, yours or your children's: \
+     observe the host's event instead (`state::on-changed`, `shell::on-job-finished`).";
 pub const UNOBSERVE_TOOL_DESC: &str = "Remove an observer the current harness session created (`id` is the observer_id \
      harness::observe returned).";
 
@@ -204,6 +206,11 @@ pub fn control_contract(function_id: &str) -> Option<(&'static str, Value)> {
             UNOBSERVE_TOOL_DESC,
             crate::surface::schema_value::<UnobserveRequest>(),
         )),
+        crate::functions::observers_list::OBSERVERS_LIST_ID => Some((
+            crate::functions::observers_list::OBSERVERS_LIST_DESC,
+            crate::surface::schema_value::<crate::functions::observers_list::ObserversListRequest>(
+            ),
+        )),
         _ => None,
     }
 }
@@ -216,6 +223,11 @@ pub fn control_response_schema(function_id: &str) -> Option<Value> {
     match function_id {
         OBSERVE_ID => Some(crate::surface::schema_value::<ObserveResponse>()),
         UNOBSERVE_ID => Some(crate::surface::schema_value::<UnobserveResponse>()),
+        crate::functions::observers_list::OBSERVERS_LIST_ID => {
+            Some(crate::surface::schema_value::<
+                crate::functions::observers_list::ObserversListResponse,
+            >())
+        }
         _ => None,
     }
 }
@@ -231,6 +243,12 @@ pub fn native_control_tools(policy: &CompiledPolicy) -> Vec<AgentFunction> {
             UNOBSERVE_ID,
             UNOBSERVE_TOOL_DESC,
             crate::surface::schema_value::<UnobserveRequest>(),
+        ),
+        (
+            crate::functions::observers_list::OBSERVERS_LIST_ID,
+            crate::functions::observers_list::OBSERVERS_LIST_DESC,
+            crate::surface::schema_value::<crate::functions::observers_list::ObserversListRequest>(
+            ),
         ),
     ]
     .into_iter()
@@ -294,7 +312,7 @@ pub async fn invoke(
     caller_holds_session_lock: bool,
     caller: Option<CallerModel<'_>>,
 ) -> ResultData {
-    if agent_call_forbidden(function_id) {
+    if agent_call_forbidden(function_id) || is_harness_event(function_id) {
         return call::denied_result(function_id);
     }
     // A control this harness answers itself, named in another namespace, would
@@ -421,6 +439,20 @@ pub fn is_locally_intercepted(
         || matches!(function_id, OBSERVE_ID | UNOBSERVE_ID)
 }
 
+/// A harness-hosted event, hook or internal trigger target (`harness::on-timer`,
+/// `harness::on-session-deleted`, `harness::hook::on-pre-call`, ...). Its
+/// handler trusts its input, and an agent call carries the harness worker's
+/// authority, so a direct call would forge the event for every session that
+/// reacts to it (a forged timer fires other sessions' wakes). Agents may
+/// observe the timer; they never call any of these.
+fn is_harness_event(function_id: &str) -> bool {
+    function_id.starts_with("harness::")
+        && function_id
+            .rsplit("::")
+            .next()
+            .is_some_and(|segment| segment.starts_with("on-"))
+}
+
 /// Agent calls carry the harness worker's authority. Private state accessors
 /// do not check their caller, so neither those nor credential-management RPCs
 /// may be reached by agents, even with `allow = ["*"]`. Namespace claims are
@@ -435,6 +467,10 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::state::CLAIM_NAMESPACE_ID
         || function_id == crate::bindings::OBSERVERS_DISPOSE_ID
         || function_id == crate::functions::EDIT_QUEUED_ID
+        // Console controls that name any session: removing another session's
+        // queued message, or disposing a whole session tree's observers.
+        || function_id == crate::functions::UNQUEUE_ID
+        || function_id == crate::functions::TEARDOWN_ID
         // `harness::function::call` takes the session lock a running step
         // already holds: an agent calling it for its own session deadlocks,
         // and recursive pipeline invocation is never an agent need.
@@ -1002,9 +1038,9 @@ async fn handle(
         prewritten_key_advisory(deps, &req).await,
         standing_binding_advisory(&req, once),
         state_catchall_advisory(&req, once),
-        default_deadline.and(expires_at).map(|at| {
-            default_deadline_advisory(&req, at.saturating_sub(now_ms), policy.allows(UNOBSERVE_ID))
-        }),
+        default_deadline
+            .and(expires_at)
+            .map(|at| default_deadline_advisory(&req, at.saturating_sub(now_ms))),
     ]
     .into_iter()
     .flatten()
@@ -1013,7 +1049,7 @@ async fn handle(
     Ok(ObserveResponse {
         observer_id: binding.id,
         once,
-        note: compose_note(notes, policy.allows(UNOBSERVE_ID)),
+        note: compose_note(notes),
     })
 }
 
@@ -1087,18 +1123,13 @@ fn require_reserved(outcome: ReserveOutcome) -> Result<(), HarnessError> {
 /// binding, re-rolled the same request twice, then tore down its whole watch
 /// set — the notes never said the observer had been created, so starting
 /// over looked mandatory.
-fn compose_note(notes: Vec<String>, can_unobserve: bool) -> Option<String> {
+fn compose_note(notes: Vec<String>) -> Option<String> {
     if notes.is_empty() {
         return None;
     }
-    let or_unobserve = if can_unobserve {
-        " (or unobserve it)"
-    } else {
-        ""
-    };
     Some(format!(
         "observer CREATED; everything below is advisory, not an error. Apply a named fix to THIS \
-         observer{or_unobserve} rather than starting over. {}",
+         observer (or unobserve it) rather than starting over. {}",
         notes.join(" ")
     ))
 }
@@ -1196,7 +1227,7 @@ fn reject_leaf_control_plane(
     if let Some(target) = explicit_target {
         return Err(HarnessError::InvalidRequest(format!(
             "a sub-agent cannot bind a mechanical call to `{target}`: that installs durable \
-             machinery it does not own and cannot remove. Omit `target` to observe as a wake for \
+             machinery that outlives its assignment. Omit `target` to observe as a wake for \
              your own session instead — the event comes back to you as a message and you make the \
              call yourself."
         )));
@@ -1208,15 +1239,15 @@ fn reject_leaf_control_plane(
 ///
 /// `once: true` is NOT one. It caps how many times a binding may fire, not how
 /// long it waits, so a `once` wake that never fires is exactly as eternal as an
-/// open-ended one — and a leaf cannot remove it. A child that armed two `once`
-/// Compose wakes and ended its turn hung forever, and because an incomplete
-/// child keeps `tree_complete` false it hung the whole run with it: 15 idle
-/// minutes and a RESOURCE LIMIT on a run whose work was done (MOT-4766).
+/// open-ended one — and a leaf that ended its turn no longer removes anything. A
+/// child that armed two `once` Compose wakes and ended its turn hung forever,
+/// and because an incomplete child keeps `tree_complete` false it hung the
+/// whole run with it: 15 idle minutes and a RESOURCE LIMIT on a run whose work
+/// was done.
 ///
 /// A root keeps its own deadline, or the one [`default_wake_deadline`] gave it —
-/// it can unobserve, and whoever drives it has its own timeout. The leaf's cap is
-/// the harness's existing patience
-/// for pending work, so its wake can never outlive that.
+/// whoever drives it has its own timeout. The leaf's cap is the harness's
+/// existing patience for pending work, so its wake can never outlive that.
 fn leaf_wake_deadline(
     policy: &CompiledPolicy,
     has_parent: bool,
@@ -1357,11 +1388,7 @@ fn default_wake_deadline(req: &ObserveRequest, once: bool, now_ms: i64) -> Optio
 /// an orchestrator armed `report_ready` while its finalizer's task never
 /// mentioned the key, and a finisher wrote a DATABASE table named like the state
 /// scope: same word, disjoint worlds, the wake never fired.
-fn default_deadline_advisory(
-    req: &ObserveRequest,
-    expires_in_ms: i64,
-    can_unobserve: bool,
-) -> String {
+fn default_deadline_advisory(req: &ObserveRequest, expires_in_ms: i64) -> String {
     // A leaf's cap can make this shorter than the default.
     let minutes = (expires_in_ms / 60_000).max(1);
     let fan_in = if req.conditions.is_empty() {
@@ -1372,15 +1399,11 @@ fn default_deadline_advisory(
     };
     // Observing again without removing this one would leave two wakes armed, and
     // removing it first would miss whatever happens before the new one is armed.
-    let extend = if can_unobserve {
-        " If the work should take longer, observe again with `expires_in_ms` set to how long it \
-         should take, then unobserve this observer."
-    } else {
-        ""
-    };
     let expiry = format!(
         "note: no `lifecycle.expires_in_ms` was set, so this one-shot wake expires in {minutes} \
-         minutes and wakes this session with a notice if nothing fired.{extend}{fan_in}"
+         minutes and wakes this session with a notice if nothing fired. If the work should take \
+         longer, observe again with `expires_in_ms` set to how long it should take, then \
+         unobserve this observer.{fan_in}"
     );
     if req.function_id != STATE_ON_CHANGED_FN {
         return expiry;
@@ -1817,12 +1840,22 @@ impl SourceHost {
 }
 
 /// Refuse observing `function_id` in `namespace` (its implicit one when none)
-/// unless the policy allows calling it there.
+/// unless the policy allows calling it there. The harness's own timer is
+/// observable under any policy that allows observing: a deadline is how a turn
+/// waits, and the timer carries no other session's data. Calling it directly
+/// stays refused ([`is_harness_event`]).
 fn authorize_source(
     policy: &CompiledPolicy,
     namespace: Option<&str>,
     function_id: &str,
 ) -> Result<(), HarnessError> {
+    if function_id == crate::timer::ON_TIMER_FN
+        && namespace.is_none_or(|namespace| {
+            namespace == crate::clients::engine::resolve_namespace(function_id, None)
+        })
+    {
+        return Ok(());
+    }
     let allowed = match namespace {
         Some(namespace) => policy.allows_in(namespace, function_id),
         None => policy.allows(function_id),
@@ -2261,14 +2294,12 @@ pub(crate) mod tests {
         assert_eq!(DEFAULT_WAKE_EXPIRY_MS, 600_000, "10 minutes in the text");
         assert!(OBSERVE_TOOL_DESC.contains("expires after 10 minutes"));
         assert!(
-            default_deadline_advisory(&req(state(None, Some("k"))), DEFAULT_WAKE_EXPIRY_MS, true)
+            default_deadline_advisory(&req(state(None, Some("k"))), DEFAULT_WAKE_EXPIRY_MS)
                 .contains("10 minutes")
         );
-        // A leaf's cap below the default is what the note must state, and a leaf
-        // cannot unobserve, so it must not be told to.
-        let leaf = default_deadline_advisory(&req(state(None, Some("k"))), 120_000, false);
+        // A leaf's cap below the default is what the note must state.
+        let leaf = default_deadline_advisory(&req(state(None, Some("k"))), 120_000);
         assert!(leaf.contains("expires in 2 minutes"), "got: {leaf}");
-        assert!(!leaf.contains("unobserve"), "got: {leaf}");
     }
 
     #[test]
@@ -2276,7 +2307,6 @@ pub(crate) mod tests {
         let note = default_deadline_advisory(
             &req(state(Some("run-1"), Some("report_ready"))),
             DEFAULT_WAKE_EXPIRY_MS,
-            true,
         );
         assert!(note.contains("run-1/report_ready"), "got: {note}");
         // The discovery-run failure mode, named: a DATABASE table with the
@@ -2304,7 +2334,7 @@ pub(crate) mod tests {
         let mut gated = state(Some("run-1"), Some("report_ready"));
         gated["conditions"] =
             json!([{ "function_id": "state::barrier", "config": { "id": "b", "expect": ["a"] } }]);
-        let gated = default_deadline_advisory(&req(gated), DEFAULT_WAKE_EXPIRY_MS, true);
+        let gated = default_deadline_advisory(&req(gated), DEFAULT_WAKE_EXPIRY_MS);
         assert!(gated.contains("that passes its conditions"));
         assert!(
             gated.contains("outlast the whole fan-in"),
@@ -2316,7 +2346,6 @@ pub(crate) mod tests {
         let job = default_deadline_advisory(
             &req(json!({ "function_id": "shell::on-job-finished" })),
             DEFAULT_WAKE_EXPIRY_MS,
-            true,
         );
         assert!(job.contains("expires_in_ms"), "got: {job}");
         assert!(!job.contains("database"), "got: {job}");
@@ -2461,15 +2490,12 @@ pub(crate) mod tests {
     /// warning reads as a redo order and the model starts over.
     #[test]
     fn composed_notes_lead_with_the_outcome() {
-        assert!(compose_note(vec![], true).is_none());
-        let note = compose_note(vec!["warning: x.".into(), "note: y.".into()], true).unwrap();
+        assert!(compose_note(vec![]).is_none());
+        let note = compose_note(vec!["warning: x.".into(), "note: y.".into()]).unwrap();
         assert!(note.starts_with("observer CREATED"), "got: {note}");
         assert!(note.contains("rather than starting over"), "got: {note}");
         assert!(note.contains("warning: x.") && note.contains("note: y."));
         assert!(note.contains("unobserve it"), "got: {note}");
-        // A leaf is denied unobserve, so the note must not offer it.
-        let leaf = compose_note(vec!["note: y.".into()], false).unwrap();
-        assert!(!leaf.contains("unobserve"), "got: {leaf}");
     }
 
     /// The barrier-armed-late shape: a keyed state observer is checkable for
@@ -2680,38 +2706,46 @@ pub(crate) mod tests {
         let both = policy_allowing(&[OBSERVE_ID, UNOBSERVE_ID]);
         let tools = native_control_tools(&both);
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, [OBSERVE_ID, UNOBSERVE_ID]);
+        assert_eq!(
+            names,
+            [
+                OBSERVE_ID,
+                UNOBSERVE_ID,
+                crate::functions::observers_list::OBSERVERS_LIST_ID
+            ]
+        );
         assert!(
             tools
                 .iter()
                 .all(|t| t.execution_mode.as_deref() == Some("sequential"))
         );
 
-        let observe_only = policy_allowing(&[OBSERVE_ID]);
-        let names: Vec<String> = native_control_tools(&observe_only)
-            .into_iter()
-            .map(|t| t.name)
-            .collect();
-        assert_eq!(names, [OBSERVE_ID]);
-
-        let mut walled = policy_allowing(&["*"]);
-        assert!(native_control_tools(&walled).len() == 2);
-        // Under the leaf wall the toolset keeps observe and loses unobserve:
-        // a leaf arms its own wake but cannot retract anyone's observer, which
-        // is why its wake must be self-limiting (MOT-4766).
-        walled = CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
-            allow: vec!["*".into()],
-            deny: crate::policy::CONTROL_PLANE_DENY
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
+        // The observe controls are always allowed: a narrow policy, a deny on
+        // them and the leaf wall all keep the three tools.
+        let names = |policy: &CompiledPolicy| -> Vec<String> {
+            native_control_tools(policy)
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
+        let denied = CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
+            allow: vec!["shell::exec".into()],
+            deny: vec![OBSERVE_ID.into(), UNOBSERVE_ID.into()],
             expose: Default::default(),
         }));
-        let names: Vec<String> = native_control_tools(&walled)
-            .into_iter()
-            .map(|t| t.name)
-            .collect();
-        assert_eq!(names, [OBSERVE_ID]);
+        for policy in [policy_allowing(&["shell::exec"]), denied, leaf_policy()] {
+            assert_eq!(
+                names(&policy),
+                [
+                    OBSERVE_ID,
+                    UNOBSERVE_ID,
+                    crate::functions::observers_list::OBSERVERS_LIST_ID
+                ]
+            );
+        }
+        // Deny-all lists none.
+        assert!(names(&CompiledPolicy::from(None)).is_empty());
+        assert!(names(&policy_allowing(&[])).is_empty());
     }
 
     fn leaf_policy() -> CompiledPolicy {
@@ -2799,7 +2833,7 @@ pub(crate) mod tests {
     }
 
     // `once: true` caps deliveries, not time: the run-30 hang was two `once`
-    // Compose wakes that never fired, on a child that cannot unobserve. Every
+    // Compose wakes that never fired, on a child that had ended its turn. Every
     // leaf wake gets a deadline whether it asked or not.
     #[test]
     fn a_leaf_wake_always_carries_a_deadline() {
@@ -2881,6 +2915,9 @@ pub(crate) mod tests {
         // send a stored secret, and a sign-in mints a credential.
         "mcp-client::servers::approve",
         "mcp-client::login::start",
+        // Console controls that take any session's id.
+        crate::functions::UNQUEUE_ID,
+        crate::functions::TEARDOWN_ID,
     ];
 
     pub(crate) fn disconnected_deps() -> Deps {
@@ -2895,6 +2932,49 @@ pub(crate) mod tests {
             crate::events::TurnEvents::register(&iii),
             crate::hooks::HookRegistry::register(&iii),
         )
+    }
+
+    /// A harness event's handler trusts its input: a direct agent call would
+    /// forge it for every session (a forged timer fires their wakes, a forged
+    /// session deletion drops another session's bindings).
+    #[tokio::test]
+    async fn harness_events_are_never_called_directly() {
+        let deps = disconnected_deps();
+        let engine = deps.engine().await;
+        let policy = policy_allowing(&["*"]);
+        for id in [
+            crate::timer::ON_TIMER_FN,
+            "harness::on-turn-completed",
+            "harness::on-session-deleted",
+            "harness::on-session-tree-deletion",
+            "harness::hook::on-post-turn",
+            "harness::projects::on-changed",
+            "harness::on-engine-change",
+            "harness::on-compose-operation",
+            "harness::on-config-change",
+        ] {
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                invoke(
+                    &deps,
+                    &engine,
+                    &policy,
+                    id,
+                    None,
+                    &json!({ "scheduled_at": 1 }),
+                    "owner",
+                    false,
+                    None,
+                ),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{id} escaped the agent guard"));
+            assert!(result.is_error, "{id} must be denied");
+            assert_eq!(result.details["error"], "policy_denied", "{id}");
+        }
+        // Not every id with an `on-` in it is an event.
+        assert!(!is_harness_event("harness::delete-session-tree"));
+        assert!(!is_harness_event("shell::on-job-finished"));
     }
 
     #[tokio::test]
@@ -3162,6 +3242,15 @@ pub(crate) mod tests {
         let error = result.details["error"].as_str().unwrap();
         assert!(error.contains("dispatch policy"), "{error}");
         assert!(error.contains("router::provider::stream"), "{error}");
+        // The harness's own timer is observable under any policy, in its
+        // implicit namespace only; other sources still need the policy.
+        let narrow = policy_allowing(&["shell::exec"]);
+        let timer = crate::timer::ON_TIMER_FN;
+        assert!(authorize_source(&narrow, None, timer).is_ok());
+        let implicit = crate::clients::engine::resolve_namespace(timer, None);
+        assert!(authorize_source(&narrow, Some(&implicit), timer).is_ok());
+        assert!(authorize_source(&narrow, Some("other-ns"), timer).is_err());
+        assert!(authorize_source(&narrow, None, "router::provider::stream").is_err());
     }
 
     /// A deny in the old mesh spelling or the `<namespace>/` form still
