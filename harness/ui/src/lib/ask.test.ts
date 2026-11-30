@@ -16,6 +16,7 @@ import {
   sendLanded,
   settlementsOf,
   SKIPPED_ANSWER,
+  splitQuestion,
   type TurnPosition,
   turnPositionOf,
   watchAskSession,
@@ -326,6 +327,29 @@ describe('formatAnswer', () => {
     expect(
       formatAnswer(viewOf(APPROACH, CHANNELS), [{ picked: [], skipped: true }, { picked: [] }]),
     ).toBeNull()
+  })
+})
+
+describe('splitQuestion', () => {
+  it('ends the heading at the first question mark that more text follows', () => {
+    expect(splitQuestion('Build this? You get: all 22 items. Left out: tests?')).toEqual({
+      lead: 'Build this?',
+      detail: 'You get: all 22 items. Left out: tests?',
+    })
+  })
+
+  it('keeps a lone question whole', () => {
+    expect(splitQuestion('  How should builds run?  ')).toEqual({ lead: 'How should builds run?', detail: '' })
+  })
+
+  it('keeps a short statement whole', () => {
+    expect(splitQuestion('Pick a runner. Both work.')).toEqual({ lead: 'Pick a runner. Both work.', detail: '' })
+  })
+
+  it('splits a long statement at its first sentence end', () => {
+    const rest =
+      'The second sentence carries the context: which files change, which tickets run first, and what is left out of the plan for the time being.'
+    expect(splitQuestion(`Choose how the work lands. ${rest}`)).toEqual({ lead: 'Choose how the work lands.', detail: rest })
   })
 })
 
