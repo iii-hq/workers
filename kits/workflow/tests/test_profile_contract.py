@@ -71,9 +71,15 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll({line.strip() for line in self.profile.splitlines()},
                           ["Orchestrator session: <own>"])
 
+    def test_every_start_is_titled_for_its_wake(self):
+        self.assertHasAll(self.profile, ['- passes `"title"`: what the run does',
+                                         'top-level keys: `idempotency_key`, `title`,',
+                                         '"title":"KAN-12 Summarize the API"',
+                                         '"action":"Workflow finished: <the title it was started with>"'])
+
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.17", "harness: ^1.10.0", "kanban: ^0.2.7"])
+                          ["version: 0.1.19", "harness: ^1.10.0", "kanban: ^0.2.7"])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
         self.assertHasAll(self.readme, [f"`{function}`" for function in NEW_FUNCTIONS])
@@ -264,6 +270,39 @@ class ProfileContractTests(unittest.TestCase):
             self.assertEqual(self.profile.count(gone), 0, gone)
         self.assertIn("runs only those nodes once more, on the next model", self.readme)
         self.assertEqual(self.readme.count("runs once more before the orchestrator plans"), 0)
+
+    def test_each_node_runs_on_the_stage_its_job_needs(self):
+        slots = dict(re.findall(
+            r'"([a-z<>-]+)":\{"profile":"workflow-[a-z]+","model":"<([a-z]+) model>"', self.profile))
+        self.assertEqual(slots, {
+            "explore-<angle>": "read", "design-<stance>": "plan", "refute-<stance>": "check",
+            "plan": "plan", "cards": "check", "<k>-work": "work", "<k>-check": "check",
+            "<k>-code": "code", "batch-work": "code", "batch-check": "check",
+            "critic": "check", "refute": "check"})
+        self.assertIn('one node `baseline` = `{"profile":"workflow-verifier","model":"<work model>"',
+                      self.profile)
+        # The work model's one round goes up to the code model; only a stalled repair reaches plan.
+        self.assertHasAll(self.profile, [
+            "passes `<plan model>` instead when its task carries a `Retry: Stalled:` line",
+            "passes `<code model>` instead (your own when `workflow-impl` is pinned) when it is the `<k>-work` node of a ticket whose card has a `Hard` bullet",
+            "- `plan_model`: the model of the design and plan nodes and of a stalled batch's repair; empty = the listed model, else your own.",
+            "one with no `read` cell its `work` cell",
+            # Refute and explore nodes no longer share the plan node's model.
+            "A plan stands when explore or refute nodes failed (they read `null`): nothing runs again",
+            "when the failure just put a model of this run's nodes in `skip_models` (Models: the `<plan model>`, or the `<check model>` of its refute nodes or the `<read model>` of its explore nodes)"])
+
+        table = (KIT / "agents/workflow-models.md").read_text()
+        rows = {cells[0]: cells for cells in (
+            [c.strip() for c in line.strip("|").split("|")]
+            for line in table.splitlines() if line.startswith("| "))}
+        self.assertEqual(rows["provider"][1:], ["plan", "code", "check", "work", "read"])
+        first = {provider: [cell.split(",")[0].split("/")[-1] for cell in rows[provider][1:]]
+                 for provider in ("claude-code", "anthropic", "openai-codex", "openai")}
+        claude = ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5",
+                  "claude-sonnet-5-5", "claude-haiku-5-5"]
+        openai = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-terra", "gpt-6-luna"]
+        self.assertEqual(first, {"claude-code": claude, "anthropic": claude,
+                                 "openai-codex": openai, "openai": openai})
 
 if __name__ == "__main__":
     unittest.main()

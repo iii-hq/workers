@@ -950,7 +950,7 @@
 [data-iii-ui="harness"] .harness-ui-ask {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   min-width: 0;
   padding: 12px;
   border-radius: var(--radius-xl);
@@ -967,20 +967,43 @@
   padding: 0;
   border: 0;
 }
+/* A hairline between questions, so the person can see where one ends and
+   the next begins. Its own element: a fieldset's legend notches a border. */
+[data-iii-ui="harness"] .harness-ui-ask-divider {
+  width: 100%;
+  height: 0;
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--color-edge);
+}
 [data-iii-ui="harness"] .harness-ui-ask-legend {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 8px;
-  margin: 0 0 4px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin: 0 0 2px;
   padding: 0;
 }
-/* A long header ends in an ellipsis; the chip's title shows the whole text. */
-[data-iii-ui="harness"] .harness-ui-ask-header {
-  max-width: 32ch;
+/* "Question 2 of 3 · Header": a label, not a control. */
+[data-iii-ui="harness"] .harness-ui-ask-eyebrow {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--color-ink-faint);
 }
-[data-iii-ui="harness"] .harness-ui-ask-header-text {
-  display: block;
+[data-iii-ui="harness"] .harness-ui-ask-count {
+  flex: none;
+}
+[data-iii-ui="harness"] .harness-ui-ask-count + .harness-ui-ask-header::before {
+  content: "·";
+  margin-inline-end: 6px;
+}
+/* A long header ends in an ellipsis; its title shows the whole text. */
+[data-iii-ui="harness"] .harness-ui-ask-header {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -988,10 +1011,55 @@
 }
 [data-iii-ui="harness"] .harness-ui-ask-question {
   min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* The context after the question: smaller, and three lines until opened. */
+[data-iii-ui="harness"] .harness-ui-ask-detail-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-ask-detail {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-ink-faint);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+[data-iii-ui="harness"] .harness-ui-ask-detail[data-folded] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+/* A text link, not a button chip: it belongs to the paragraph above. */
+[data-iii-ui="harness"] .harness-ui-ask-more {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
   font-size: 13px;
   font-weight: 500;
   line-height: 1.55;
-  overflow-wrap: anywhere;
+  color: var(--color-ink);
+  cursor: pointer;
+}
+[data-iii-ui="harness"] .harness-ui-ask-more:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+[data-iii-ui="harness"] .harness-ui-ask-more:focus-visible {
+  border-radius: var(--radius-sm);
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
 }
 [data-iii-ui="harness"] .harness-ui-ask-note {
   margin: 0;
@@ -1088,11 +1156,15 @@
   flex: 1 1 auto;
   min-width: 0;
 }
+/* The buttons answer the whole card, so they sit under their own hairline
+   rather than reading as part of the last question. */
 [data-iii-ui="harness"] .harness-ui-ask-foot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-edge);
 }
 /* The note keeps at least 12rem beside the buttons; with less, it takes its
    own line and the buttons stay at the end of the next one, instead of the
@@ -1172,6 +1244,7 @@
     min-height: 44px;
   }
   [data-iii-ui="harness"] .harness-ui-ask-skip,
+  [data-iii-ui="harness"] .harness-ui-ask-more,
   [data-iii-ui="harness"] .harness-ui-ask-foot button {
     min-height: 44px;
   }

@@ -114,6 +114,29 @@ export function parseAsk(message: Pick<FunctionCallMessage, 'output'>): AskView 
   }
 }
 
+/** Longest question text shown whole; longer context folds behind Show more. */
+export const DETAIL_FOLD_CHARS = 240
+
+/** Shortest text that splits at a sentence end when it holds no question mark. */
+const SPLIT_SENTENCE_CHARS = 160
+
+/**
+ * A question's heading and the context after it. Agents often lead with the
+ * question and follow it with a paragraph ("Build this? You get: ..."), so the
+ * first `?` followed by more text ends the heading. Text with no `?` splits at
+ * its first sentence end only when it is long; a short question stays whole.
+ */
+export function splitQuestion(text: string): { lead: string; detail: string } {
+  const trimmed = text.trim()
+  const asked = /^([^?]*\?)\s+(\S[\s\S]*)$/.exec(trimmed)
+  if (asked) return { lead: asked[1], detail: asked[2] }
+  if (trimmed.length >= SPLIT_SENTENCE_CHARS) {
+    const sentence = /^(.+?[.!])\s+([A-Z0-9§"'(][\s\S]*)$/.exec(trimmed)
+    if (sentence) return { lead: sentence[1], detail: sentence[2] }
+  }
+  return { lead: trimmed, detail: '' }
+}
+
 /**
  * What the card holds for one question; `formatAnswer` takes one per
  * question, by position.

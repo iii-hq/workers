@@ -1,8 +1,22 @@
 # Changelog
 
+## 0.1.19
+
+- **A run's wake reads its title, not its id.** In the chat, the observer row a finished workflow run fired read `workflow r_2746898a9abb4778b5fa59206a2a2bc6`: the wake's `label`, which the agent matches notifications by. The workflow worker's `next` observe now carries an `action` built from the run's title (`Workflow finished: <title>`, or `Workflow finished` for an untitled run), and so does the wake a resume arms for a run it adopts. Every start the orchestrator makes now passes a `title` in the board's words (`KAN-12 Summarize the API`, `Validation of KAN-12, KAN-13`, `Branch review`), so the row reads `Workflow finished: KAN-12 Summarize the API`. Before, its starts had no `title`: the worker filled one from the call's description only when the provider sent one, so most runs were untitled. The label is unchanged.
+
 ## 0.1.18
 
-- **A run's wake reads its title, not its id.** In the chat, the observer row a finished workflow run fired read `workflow r_2746898a9abb4778b5fa59206a2a2bc6`: the wake's `label`, which the agent matches notifications by. The workflow worker's `next` observe now carries an `action` built from the run's title (`Workflow finished: <title>`, or `Workflow finished` for an untitled run), and so does the wake a resume arms for a run it adopts. The label is unchanged.
+- **Each stage runs on the smallest model that does its job well.** The model table put its most expensive model on seven kinds of node: the design, refute and plan nodes, the card check, the review's refuters, a hard ticket's work and a stalled batch's repair. On Claude Code, Fable refuted while every ticket check and the critic ran on Opus. The stages now follow one rule, the same on Claude and OpenAI:
+  - `plan` (Fable; Astra on OpenAI): the design and plan nodes, and the one repair of a batch whose check stalled, after two passes on the code model fixed nothing.
+  - `code` (Opus; Sol): every node that changes files, a hard ticket's work, and the nodes the work model gets one round on (a retry, every ticket of the last round, the synthesis).
+  - `check` (Sonnet; Terra): every ticket, batch and card check, the critic and every refuter.
+  - `work` (Sonnet; Terra): the baseline and the plain flow's work.
+  - `read` (Haiku; Luna): the explore nodes. A new column; a table edited before it existed uses its `work` cell.
+- **Rows for the API providers.** `anthropic` and `openai` get the same rows as `claude-code` and `openai-codex`, so a run on an API key follows the rule instead of the automatic choice.
+- **`plan_model` covers only the design, the plan and a stalled batch's repair**, and no longer falls back to `check_model`. `check_model` now covers the refuters and the card check too.
+- **A design run left without a plan reruns when any of its models was skipped**, not only the plan model, since the refute and explore nodes no longer share it. A plan made while some explore or refute nodes failed stands: nothing runs again, and each lost node goes under the run ticket's Notes.
+- **The work model's one round goes to the code model**, not the check model: the check model is now the smaller one. On a provider with no row nothing changes, since both were the orchestrator's model.
+- Reasoning effort is unchanged: it is still each profile's `reasoning_effort`. A node cannot set its own: `workflow::start` takes no effort, and the harness lets a profile's effort win over a send's.
 
 ## 0.1.17
 
