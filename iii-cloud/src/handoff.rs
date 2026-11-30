@@ -2054,7 +2054,7 @@ fn own_run<'a>(s: &'a crate::store::State, h: &'a Handoff) -> Option<&'a Run> {
 }
 
 /// The person has something open on this check that also fails the local run: a value, a check
-/// of this machine (a runtime's lock, the local iii), or a runtime iii cloud does not build. The
+/// of this machine (the local iii), or a runtime iii cloud does not build. The
 /// input of `run_ask` and of the turn-end poll, the same in every place. A setting of iii cloud's
 /// (a worker's group, the web part, the branch) never keeps a run's failure from the agent.
 pub fn person_blocks(c: &Check) -> bool {

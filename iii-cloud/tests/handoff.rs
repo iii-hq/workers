@@ -3403,8 +3403,8 @@ async fn a_failed_run_carries_whose_it_is_and_whether_the_worker_holds_it_back()
         owner_of("DOCKER_MISSING", true),
         (Some(RunOwner::Person), false)
     );
-    // Only what fails the run too holds it back: a check of this machine does (a runtime's
-    // lock), a setting of iii cloud's (a worker in no group, blocking) does not.
+    // Only what fails the run too holds it back: a check of this machine does (the local
+    // iii), a setting of iii cloud's (a worker in no group, blocking) does not.
     let held = |code: &str, source: Source| {
         let mut run = failed_run(&id, "abc");
         run.error.as_mut().unwrap().code = "WORKERS_NOT_READY".into();
@@ -3418,7 +3418,7 @@ async fn a_failed_run_carries_whose_it_is_and_whether_the_worker_holds_it_back()
         .unwrap();
         c.run.unwrap().error.unwrap().withheld
     };
-    assert!(held("RUNTIME_LOCK_MISSING", Source::CheckHere));
+    assert!(held("LOCAL_ENGINE_VERSION", Source::CheckHere));
     assert!(held("RUNTIME_UNSUPPORTED", Source::CloudPlan));
     assert!(!held("UNGROUPED_WORKER", Source::CloudPlan));
 }

@@ -684,6 +684,8 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
         by("RUNTIME_LOCK_MISSING").title,
         "Runs with node, but the repository has only a bun.lock lock"
     );
+    // Its install writes it: the agent's, not a decision of the person's.
+    assert_eq!(by("RUNTIME_LOCK_MISSING").owner, Owner::Agent);
     assert_eq!(
         by("RELEASE_IN_CI").detail.as_deref(),
         Some(".github/workflows/ci.yml runs db:migrate; it moves to cloud.release.")

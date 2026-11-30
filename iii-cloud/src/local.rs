@@ -1112,7 +1112,9 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
                             .collect::<Vec<_>>()
                             .join(" or ")
                     )),
-                    Owner::Person,
+                    // The agent's: the install of the package manager the repository already uses
+                    // writes it; changing the runtime is the only decision, and it has that default.
+                    Owner::Agent,
                     None,
                 ));
             }
