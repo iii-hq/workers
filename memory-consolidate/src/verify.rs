@@ -38,7 +38,8 @@ prefix: the words that conflict with the note. A notice line is context, never a
 contradicts and keep the rest as written. Use only numbers that appear in the message text of \
 the lines, never one from a date bracket.";
 
-const MAX_OUTPUT_TOKENS: u32 = 1_024;
+/// Public so the live golden (`tests/judge_golden.rs`) truncates like the tier.
+pub const MAX_OUTPUT_TOKENS: u32 = 1_024;
 /// A correction changes only what the transcript contradicts; extraction
 /// writes notes of at most 200 chars.
 const MAX_GROWTH_CHARS: usize = 200;

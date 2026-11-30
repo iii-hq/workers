@@ -1,6 +1,6 @@
 # memory-consolidate
 
-Scheduled hygiene sibling of the [`memory`](https://github.com/iii-hq/workers/tree/main/memory) worker. Finds near-duplicate memories in every bank and merges them: the duplicate retires with a `superseded_by` pointer (never a delete), the survivor absorbs the observation as corroboration. A memory from the user always survives over a note an agent saved from a turn, and that note never retires it. An alias tier retags memories whose entity handle is another spelling of a handle the bank already uses. An opt-in verify tier checks notes against their source transcript and replaces a note the transcript contradicts. Every write goes through memory's supersede, update and correct seams (`memory::supersede`, `memory::update`, `memory::correct`), pinned memories untouchable, every change visible as a `memory::on-item-changed` event. Install, stop, or remove it without touching stored memory.
+Scheduled hygiene sibling of the [`memory`](https://github.com/iii-hq/workers/tree/main/memory) worker. Finds near-duplicate memories in every bank and merges them: the duplicate retires with a `superseded_by` pointer (never a delete), the survivor absorbs the observation as corroboration. A memory from the user always survives over a note an agent saved from a turn, and that note never retires it. An alias tier retags memories whose entity handle is another spelling of a handle the bank already uses. An opt-in verify tier checks extraction fidelity: it compares each note with the span of conversation it was extracted from and replaces a note that span contradicts. Every write goes through memory's supersede, update and correct seams (`memory::supersede`, `memory::update`, `memory::correct`), pinned memories untouchable, every change visible as a `memory::on-item-changed` event. Install, stop, or remove it without touching stored memory.
 
 ## Install
 
@@ -130,7 +130,9 @@ III_NAMESPACE=<ns> cargo test --test judge_golden -- --ignored --nocapture
 
 ## The verify tier (opt-in, off by default)
 
-`verify_enabled` (off by default) runs one more tier per bank, after the semantic tier. For each note it reads the conversation the note came from and asks a `router::complete` judge whether that conversation contradicts the note. A contradicted note is replaced by a corrected one. The old note retires with a `superseded_by` pointer and stays visible with `include_superseded: true`.
+`verify_enabled` (off by default) runs one more tier per bank, after the semantic tier. It checks extraction fidelity: for each note it reads the note's own span, the lines the note was extracted or saved from, and asks a `router::complete` judge whether that span contradicts the note. A contradicted note is replaced by a corrected one. The old note retires with a `superseded_by` pointer and stays visible with `include_superseded: true`.
+
+The tier catches a note that misstates its own source. It does not catch a note that went out of date later: it never reads a conversation after the span, a span that does not mention the note counts as support, and a reinforced note is skipped.
 
 - **Transcript.** The tier never calls session-manager. It asks memory for the note's source through `memory::transcript`, which returns the user, assistant and notice lines of that span, redacted, a long line as its head and tail. An extracted note's span runs from the first to the last entry of its extraction run. A note an agent saved from a turn is read as that turn, plus the user message right before it.
 - **Order.** Priority notes go first: corrections this tier wrote, `inferred` notes, and `stated` notes saved from a turn. Plain extracted notes follow, with what is left of `verify_max_per_run`. Pinned notes are never checked.
@@ -168,6 +170,12 @@ III_NAMESPACE=<ns> cargo test --test judge_golden -- --ignored --nocapture
 - **Dry runs** skip this tier.
 
 Both memory functions are internal, and memory refuses them, like `memory::supersede` and `memory::rule::set`, from inside an agent turn: only this worker calls them, from a pass that carries no turn baggage. A `memory-consolidate::run` started from inside a turn carries that turn's baggage into every memory call it makes, so memory refuses its writes and `memory::transcript` with `forbidden`. Each refusal is a bank error (the verify tier stops there, its cursor where it was), so that pass is not checkpointed and the scheduled pass still runs when due.
+
+**Verify eval.** `verify_golden_cases` in `tests/judge_golden.rs` runs the real verify prompt, verdict parser and correction guards over one extracted span and three notes: one the span supports, one it contradicts, and one it never mentions. Each note is judged `VERIFY_REPEATS` times (default 5). The test prints the correction rate per note and fails if the supported or the unmentioned note is ever corrected, or if any reply gives no verdict (truncated or unparseable), so a run that measured nothing never passes. It has not been run yet, so there is no measured rate.
+
+```bash
+VERIFY_REPEATS=10 III_NAMESPACE=<ns> cargo test --test judge_golden verify_golden -- --ignored --nocapture
+```
 
 ## What counts as a duplicate
 
