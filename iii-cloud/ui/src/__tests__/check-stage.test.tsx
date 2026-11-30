@@ -2003,6 +2003,16 @@ describe("a local run that failed at the release stage is the agent's to fix", (
   // The run's trouble is the foot of its line, in the check.
   const stop = () => el.querySelector('.iii-cloud-cs-lfoot[data-for=run]')
 
+  it("with Deploy open, the agent's failed run and its question are not problems before the environment", async () => {
+    // iii cloud's plan is clean; only the local run failed (the agent's), and the agent asks the person something.
+    const st = release({ ...note, question: 'Keep MCP private?', question_source: 'agent' as const })
+    const clean = { ...st, check: { ...st.check!, plan: { ...st.check!.plan, status: 'clean' as const } } }
+    await stage(clean)
+    expect(title()).not.toContain('problem')
+    expect(title()).toContain("iii cloud's plan accepts")
+    expect(title()).toContain('your agent asks you one thing')
+  })
+
   it("the failed stage says its sentence once, under the stage in plain type; the foot doesn't repeat it", async () => {
     const st = release(note)
     const run = st.check!.run!

@@ -1631,6 +1631,9 @@ export function CheckStage(props: CheckStageProps) {
   const prWords = pr
     ? { passing: 'passed', failing: 'failed', pending: 'are running', none: 'have not run' }[pr.checks]
     : null
+  // What the title counts "before <env>": with Deploy open, only what is the person's (the agent's failed run blocks
+  // nothing: the line under the title says what was not checked).
+  const blocking = deployable ? youN : problemsN
   const title = replaced
     ? `Check ${source} for ${env}`
     : running && !working
@@ -1646,18 +1649,23 @@ export function CheckStage(props: CheckStageProps) {
                 : `${env} deploys through a pull request`
           }`
         : // Deploy is open and what is listed is not what it waits for (the agent's failed run): say what was not checked.
-          (deployable ? youN : problemsN) || missing.length || needsAsk
+          blocking || missing.length || needsAsk
           ? [
-              problemsN ? `${plural(problemsN, 'problem')} before ${env}` : null,
-              youN && lines.length ? `${youN} ${youN === 1 ? 'is' : 'are'} yours` : null,
+              blocking
+                ? `${plural(blocking, 'problem')} before ${env}`
+                : deployable
+                  ? `iii cloud's plan accepts ${sha} · ${cause.title}`
+                  : null,
+              !deployable && youN && lines.length ? `${youN} ${youN === 1 ? 'is' : 'are'} yours` : null,
               missing.length
-                ? `${plural(missing.length, 'value')} iii cloud needs${problemsN ? '' : ` before ${env}`}`
+                ? `${plural(missing.length, 'value')} iii cloud needs${blocking ? '' : ` before ${env}`}`
                 : null,
               needsAsk ? 'your agent asks you one thing' : null,
             ]
               .filter(Boolean)
               .join(' · ')
-              .replace(/^./, (ch) => ch.toUpperCase())
+              // A sentence starts upper case, but "iii cloud" is always written lower case.
+              .replace(/^(?!iii )./, (ch) => ch.toUpperCase())
           : deployable
             ? `iii cloud's plan accepts ${sha} · ${cause.title}`
             : `Not ready for ${env} yet`
