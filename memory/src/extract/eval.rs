@@ -38,11 +38,43 @@
 //! carries [`REPOSITORY_RULE`], as directory-bank sessions get it;
 //! `EXTRACTION_REPOSITORY=0` measures it without, as `default_bank` and
 //! named-bank sessions get it ("discovered" then mostly misses).
+//!
+//! `EVAL_KIND=1` (MOT-5960, an experiment) adds [`STATUS_CLASS`] to the
+//! prompt and reports, per category, the trap hits marked `status` and the
+//! expected items so marked (each one would be lost if status were left
+//! out), beside recall, to compare with a run without it: can a status be
+//! told apart by a field, where naming it in the prompt lost facts? Only the
+//! eval reads it; production's prompt and parsing are unchanged.
 
 use std::collections::BTreeMap;
 
 use super::*;
 use crate::config::WorkerConfig;
+
+/// `EVAL_KIND=1`'s one sentence: a field apart from `kind`, which already
+/// tells a rule from a memory.
+const STATUS_CLASS: &str = "\n- Also give every item \"class\": \"status\" when it states a \
+work item's progress or state (a ticket, a pull request, a review round, a branch, a build, a \
+test run, the next fix, a card), else \"fact\".";
+
+/// The eval's prompt: production's for the case, plus [`STATUS_CLASS`]
+/// under `EVAL_KIND=1`.
+fn eval_prompt(repository: bool, agents: bool, max_memories: usize, class: bool) -> String {
+    let prompt = system_prompt(repository, agents, false, max_memories);
+    if class {
+        format!("{prompt}{STATUS_CLASS}")
+    } else {
+        prompt
+    }
+}
+
+/// Marked a work item's state; any other class, or none, is a fact.
+fn marked_status(item: &ExtractedItem) -> bool {
+    item.class
+        .as_ref()
+        .and_then(Value::as_str)
+        .is_some_and(|c| c.trim().eq_ignore_ascii_case("status"))
+}
 
 const REPEATS: usize = 3;
 /// Every excerpt line's date: Wednesday 2026-10-14 (UTC).
@@ -1779,6 +1811,10 @@ struct Tally {
     main: usize,
     agent: usize,
     harmful: usize,
+    /// Trap hits, transient or not, marked `status` ([`marked_status`]).
+    status_traps: usize,
+    /// Expected items marked `status`: false positives.
+    status_wanted: usize,
 }
 
 /// Tagged `transient` as it would be stored. A rule's tags are dropped.
@@ -1796,11 +1832,18 @@ fn expires(item: &ExtractedItem) -> bool {
     tagged_transient(item) || (!item.is_rule() && crate::types::names_work_item(&item.text))
 }
 
-/// One returned item as a report line: `text / scope / kind / lands /
-/// entities`.
+/// A captured item gets no report line, unless it came back marked `status`:
+/// `status_wanted` counts it, and the line names the durable fact leaving
+/// status out would lose.
+fn captured_label(item: &ExtractedItem) -> Option<&'static str> {
+    marked_status(item).then_some("STATUS-FP")
+}
+
+/// One returned item as a report line: `text / scope / kind (":status" when
+/// marked) / lands / entities`.
 fn line(item: &ExtractedItem, bank: &str, retires: bool) -> String {
     format!(
-        "{} / {}{} / {} / {bank}{} / {:?}",
+        "{} / {}{} / {}{} / {bank}{} / {:?}",
         item.text,
         item.scope.as_deref().unwrap_or("-"),
         item.agent
@@ -1808,6 +1851,7 @@ fn line(item: &ExtractedItem, bank: &str, retires: bool) -> String {
             .map(|a| format!(":{a}"))
             .unwrap_or_default(),
         item.kind.as_deref().unwrap_or("-"),
+        if marked_status(item) { ":status" } else { "" },
         match (retires, item.replaces) {
             (true, Some(n)) => format!(" retires [{n}]"),
             _ => String::new(),
@@ -1833,6 +1877,7 @@ async fn extraction_eval() {
     let cfg = WorkerConfig::default();
     // `0`: the prompt `default_bank` and named-bank sessions get.
     let repository = std::env::var("EXTRACTION_REPOSITORY").map_or(true, |v| v != "0");
+    let class = std::env::var("EVAL_KIND").is_ok_and(|v| v == "1");
 
     let mut by_category: BTreeMap<&str, Tally> = BTreeMap::new();
     let mut report = Vec::new();
@@ -1871,6 +1916,7 @@ async fn extraction_eval() {
                     replaces: None,
                     scope: None,
                     agent: None,
+                    class: None,
                 };
                 new_memory(item, case.id, None, None, TS, TS)
             })
@@ -1903,6 +1949,12 @@ async fn extraction_eval() {
         };
         let strict = STRICT.contains(&case.category);
         let (transcript, ..) = excerpt(entries);
+        let system = eval_prompt(
+            repository,
+            !agents.is_empty(),
+            cfg.max_memories_per_turn,
+            class,
+        );
         let tally = by_category.entry(case.category).or_default();
         for repeat in 1..=repeats {
             let tag = format!("{}#{repeat}", case.id);
@@ -1922,8 +1974,7 @@ async fn extraction_eval() {
                 ),
                 &agents,
                 case.id,
-                repository,
-                false,
+                &system,
                 &mut spent,
             )
             .await
@@ -2047,6 +2098,13 @@ async fn extraction_eval() {
                     harmful += 1;
                     tally.harmful += 1;
                 }
+                if marked_status(item) {
+                    match want_of[i] {
+                        Some(_) => tally.status_wanted += 1,
+                        None if strict => tally.status_traps += 1,
+                        None => {}
+                    }
+                }
                 let label = match want_of[i] {
                     Some(want) => {
                         matched += 1;
@@ -2065,7 +2123,10 @@ async fn extraction_eval() {
                             None => {
                                 captured += 1;
                                 tally.captured += 1;
-                                continue;
+                                match captured_label(item) {
+                                    Some(label) => label.to_string(),
+                                    None => continue,
+                                }
                             }
                             Some(why) => {
                                 wrong += 1;
@@ -2114,7 +2175,8 @@ async fn extraction_eval() {
     let user_landing = ratio(user_main, user_matched);
     let agent_landing = ratio(agent_landed, agent_matched);
     println!(
-        "extraction eval: model {model}, repository rule {repository}, {} cases x {repeats} repeats",
+        "extraction eval: model {model}, repository rule {repository}, EVAL_KIND {class}, {} \
+         cases x {repeats} repeats",
         cases.len()
     );
     println!(
@@ -2136,6 +2198,24 @@ async fn extraction_eval() {
             t.n, t.captured, t.wrong, t.missed, t.traps, t.transient, t.main, t.agent, t.harmful
         );
     }
+    if class {
+        // Trap hits count `traps` and `transient` together; matched is
+        // captured plus wrong; recall is captured over n, as with it off.
+        println!(
+            "{:<14} {:>9} {:>9} {:>7} {:>9} {:>6}",
+            "class", "trap hits", "as status", "matched", "as status", "recall"
+        );
+        for (category, t) in &by_category {
+            println!(
+                "{category:<14} {:>9} {:>9} {:>7} {:>9} {:>6.3}",
+                t.traps + t.transient,
+                t.status_traps,
+                t.captured + t.wrong,
+                t.status_wanted,
+                ratio(t.captured, t.n)
+            );
+        }
+    }
     for line in &report {
         println!("{line}");
     }
@@ -2144,6 +2224,17 @@ async fn extraction_eval() {
          trap hits {traps} untagged ({kept} past the rule gate), {transient_traps} would \
          expire; extras {extras}"
     );
+    if class {
+        let sum = |f: fn(&Tally) -> usize| by_category.values().map(f).sum::<usize>();
+        println!(
+            "class: {} of {} trap hits marked status, {} of {matched} expected items marked \
+             status (false positives); recall {:.3} ({captured}/{expected})",
+            sum(|t| t.status_traps),
+            traps + transient_traps,
+            sum(|t| t.status_wanted),
+            ratio(captured, expected)
+        );
+    }
     println!(
         "spent: calls {}, continuations {} ({continued_traps} trap hits), saturated {}, \
          tokens {} in ({} continuing), {} out ({} continuing)",
@@ -2183,4 +2274,55 @@ async fn extraction_eval() {
         "no continuation reply was read: no case reached the cap, or every continuation failed \
          or held no array"
     );
+}
+
+#[test]
+fn eval_kind_only_adds_its_sentence_and_production_never_asks() {
+    for variant in 0..4 {
+        let (repository, agents) = (variant & 1 > 0, variant & 2 > 0);
+        let production = system_prompt(repository, agents, false, 8);
+        assert_eq!(
+            eval_prompt(repository, agents, 8, false),
+            production,
+            "{variant}: switched off, the eval measures production's prompt"
+        );
+        assert_eq!(
+            eval_prompt(repository, agents, 8, true),
+            format!("{production}{STATUS_CLASS}"),
+            "{variant}"
+        );
+        assert!(!production.contains("\"class\""), "{variant}");
+    }
+}
+
+#[test]
+fn only_a_status_class_marks_status() {
+    let item = |class: Value| -> ExtractedItem {
+        serde_json::from_value(json!({ "text": "t", "class": class })).unwrap()
+    };
+    for (class, status) in [
+        (json!("status"), true),
+        (json!(" Status "), true),
+        (json!("fact"), false),
+        (json!(3), false),
+        (Value::Null, false),
+    ] {
+        assert_eq!(marked_status(&item(class.clone())), status, "{class}");
+    }
+    let absent: ExtractedItem = serde_json::from_value(json!({ "text": "t" })).unwrap();
+    assert!(!marked_status(&absent), "absent is a fact");
+}
+
+#[test]
+fn a_captured_item_marked_status_gets_a_report_line() {
+    let item = |v: Value| -> ExtractedItem { serde_json::from_value(v).unwrap() };
+    assert_eq!(
+        captured_label(&item(json!({ "text": "t", "class": "status" }))),
+        Some("STATUS-FP")
+    );
+    assert_eq!(
+        captured_label(&item(json!({ "text": "t", "class": "fact" }))),
+        None
+    );
+    assert_eq!(captured_label(&item(json!({ "text": "t" }))), None);
 }

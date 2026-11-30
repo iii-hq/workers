@@ -193,6 +193,8 @@ III_NAMESPACE=<ns> cargo test --test recall_quality -- --ignored embed_golden_se
 
 Run it before and after a prompt change; it needs an engine with a router and a provider, and no memory worker. It measures the prompt directory-bank sessions get; `EXTRACTION_REPOSITORY=0` measures the one `default_bank` and named-bank sessions get, without the project-knowledge clause.
 
+`EVAL_KIND=1` is an experiment (MOT-5960): can a work item's state be told apart by a field on the item, where naming it in the prompt lost durable facts? It adds one sentence to the eval's prompt, asking every item for `"class"`: `"status"` for a work item's progress or state (a ticket, a pull request, a review round, a branch, a build, a test run, the next fix, a card), `"fact"` otherwise (`kind` already tells a rule from a memory, and an item without a class is a fact). The report then adds a table with, per category: the trap hits (`traps` plus `transient`) and how many came back marked `status`, the expected items matched (captured or wrong) and how many came back marked `status` (false positives: each would be lost if status were dropped), and recall (captured over expected, scored as without the switch). A `class:` line gives the totals, report lines show `:status` after the kind, and a captured item marked `status` gets a `STATUS-FP` line, so the run names each false positive. Compare a run with it against one without. Only the eval reads it: production's prompt and parsing are unchanged, and production never asks for, keeps or stores a class.
+
 ```bash
 III_URL=ws://127.0.0.1:<port> III_NAMESPACE=<ns> EXTRACTION_MODEL=<id> cargo test -p memory --lib extract::eval -- --ignored --nocapture
 ```

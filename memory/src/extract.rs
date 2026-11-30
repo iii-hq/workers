@@ -199,6 +199,12 @@ struct ExtractedItem {
     scope: Option<String>,
     #[serde(default)]
     agent: Option<String>,
+    /// The eval's status class (`EVAL_KIND`, MOT-5960), apart from `kind`,
+    /// which already tells a rule from a memory. Test builds only, and never
+    /// serialized, so production parses, plans and stores what it did.
+    #[cfg(test)]
+    #[serde(default, skip_serializing)]
+    class: Option<Value>,
 }
 
 /// A decision is reusable only for its exact, redacted source and schema.
@@ -2112,6 +2118,12 @@ async fn execute_run(
             };
             handles(&known, in_bank, in_layer)
         };
+        let system = system_prompt(
+            layer_name.is_some(),
+            !agents.is_empty(),
+            !instructions.is_empty(),
+            cfg.max_memories_per_turn,
+        );
         // Every piece sees the same known and learned lines, so `replaces`
         // holds across them; items keep piece order in the one plan.
         // shortcut: a failed piece re-asks every piece of its message (every
@@ -2135,8 +2147,7 @@ async fn execute_run(
                 ),
                 &agents,
                 session_id,
-                layer_name.is_some(),
-                !instructions.is_empty(),
+                &system,
                 tally,
             )
             .await
@@ -3639,12 +3650,11 @@ fn listed_agents(reply: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// One piece's extraction: the production prompt over `input` (with the agent
-/// scope when it lists `agents`), its items. `repository`: the pass writes
-/// into a repository bank ([`REPOSITORY_RULE`]); `instructions`: `input`
-/// gives the user's own ([`EXTRACT_INSTRUCTIONS`]). Each call's memories are
-/// cut to `max_memories`, and a call that reaches it is followed by up to
-/// [`MAX_CONTINUATIONS`] more over the same input and [`continuation_note`].
+/// One piece's extraction: the `system` prompt ([`system_prompt`] in
+/// production; the eval may add to it) over `input`, its items. Each call's
+/// memories are cut to `max_memories`, and a call that reaches it is
+/// followed by up to [`MAX_CONTINUATIONS`] more over the same input and
+/// [`continuation_note`].
 #[allow(clippy::too_many_arguments)]
 async fn extract_items(
     iii: &IIIClient,
@@ -3654,11 +3664,9 @@ async fn extract_items(
     input: String,
     agents: &[String],
     session_id: &str,
-    repository: bool,
-    instructions: bool,
+    system: &str,
     tally: &mut PassTally,
 ) -> Result<Vec<ExtractedItem>, String> {
-    let system = system_prompt(repository, !agents.is_empty(), instructions, max_memories);
     let call = |text: String| CallRequest {
         function_id: "router::complete".into(),
         payload: json!({
@@ -4053,6 +4061,25 @@ mod tests {
             ["The user lives in Porto.", "ledger-sync uses pnpm."]
         );
         assert_eq!(items[1].replaces, Some(1));
+    }
+
+    #[test]
+    fn the_eval_class_is_optional_and_never_reaches_the_plan() {
+        // A reply without it parses as before; with it, in any shape, no item
+        // is lost, and no item written to a plan (whose keys a replay checks)
+        // carries it.
+        let raw = r#"[
+            {"text": "The user lives in Porto."},
+            {"text": "PR 12 is in review.", "class": "status"},
+            {"text": "ledger-sync uses pnpm.", "class": 3}
+        ]"#;
+        let items = parse(raw).unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].class, None);
+        assert_eq!(items[1].class, Some(json!("status")));
+        for item in serde_json::to_value(&items).unwrap().as_array().unwrap() {
+            assert!(item.get("class").is_none(), "{item}");
+        }
     }
 
     #[test]
@@ -4823,6 +4850,7 @@ mod tests {
             replaces: None,
             scope: None,
             agent: None,
+            class: None,
         };
         new_memory(item, "s", None, None, 1, 1)
     }
@@ -6315,6 +6343,7 @@ mod tests {
             replaces: None,
             scope: None,
             agent: None,
+            class: None,
         };
         let m = new_memory(item, "s_1", Some("e_2"), Some("e_9"), 42, 42);
         assert_eq!(m.text, "user prefers tea");
@@ -6345,6 +6374,7 @@ mod tests {
             replaces: None,
             scope: None,
             agent: None,
+            class: None,
         };
         let m = new_memory(item, "s", Some("e_1"), Some("e_1"), now, now - 3 * day);
         assert_eq!(
