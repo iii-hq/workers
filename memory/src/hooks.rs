@@ -1764,6 +1764,28 @@ pub struct SessionDeletedInput {
     pub session_id: String,
 }
 
+/// What memory reads of a `kanban::on-change` delivery: a ticket event's name,
+/// key, status and time, or `config.updated` (no ticket). The rest of the
+/// event is ignored.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TicketChangedInput {
+    #[serde(default)]
+    pub event: String,
+    #[serde(default)]
+    pub ticket_key: Option<String>,
+    #[serde(default)]
+    pub ticket: Option<TicketState>,
+    #[serde(default)]
+    pub at: Option<String>,
+}
+
+/// The ticket's column, the only field of it memory reads.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TicketState {
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
 /// GC the per-session extraction cursor and state (pending slot, ranges,
 /// history ledger, plans). Memories keep their provenance ids (history), but
 /// the operational state has nothing left to point at.

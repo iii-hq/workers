@@ -219,10 +219,12 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     let d = deps.clone();
     iii.register_function(
         hooks::TICKET_CHANGED_FN,
-        RegisterFunction::new_async(move |event: Value| {
+        RegisterFunction::new_async(move |input: hooks::TicketChangedInput| {
             let observed = iii_sdk::current_invocation()
                 .is_some_and(|ctx| d.hook_binding.matches(&ctx, &d.iii));
             let d = d.clone();
+            // Typed for the worker interface; `resolved` reads the same fields.
+            let event = serde_json::to_value(&input).unwrap_or_default();
             async move {
                 if !observed {
                     return Err(not_delivered(hooks::TICKET_CHANGED_FN));
