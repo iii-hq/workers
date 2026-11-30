@@ -280,7 +280,10 @@ class ProfileContractTests(unittest.TestCase):
             "passes `<plan model>` instead when its task carries a `Retry: Stalled:` line",
             "passes `<code model>` instead (your own when `workflow-impl` is pinned) when it is the `<k>-work` node of a ticket whose card has a `Hard` bullet",
             "- `plan_model`: the model of the design and plan nodes and of a stalled batch's repair; empty = the listed model, else your own.",
-            "one with no `read` cell its `work` cell"])
+            "one with no `read` cell its `work` cell",
+            # Refute and explore nodes no longer share the plan node's model.
+            "A plan stands when explore or refute nodes failed (they read `null`): nothing runs again",
+            "when the failure just put a model of this run's nodes in `skip_models` (Models: the `<plan model>`, or the `<check model>` of its refute nodes or the `<read model>` of its explore nodes)"])
 
         table = (KIT / "agents/workflow-models.md").read_text()
         rows = {cells[0]: cells for cells in (

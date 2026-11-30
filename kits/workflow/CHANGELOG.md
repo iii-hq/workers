@@ -10,6 +10,7 @@
   - `read` (Haiku; Luna): the explore nodes. A new column; a table edited before it existed uses its `work` cell.
 - **Rows for the API providers.** `anthropic` and `openai` get the same rows as `claude-code` and `openai-codex`, so a run on an API key follows the rule instead of the automatic choice.
 - **`plan_model` covers only the design, the plan and a stalled batch's repair**, and no longer falls back to `check_model`. `check_model` now covers the refuters and the card check too.
+- **A design run left without a plan reruns when any of its models was skipped**, not only the plan model, since the refute and explore nodes no longer share it. A plan made while some explore or refute nodes failed stands: nothing runs again, and each lost node goes under the run ticket's Notes.
 - **The work model's one round goes to the code model**, not the check model: the check model is now the smaller one. On a provider with no row nothing changes, since both were the orchestrator's model.
 - Reasoning effort is unchanged: it is still each profile's `reasoning_effort`. A node cannot set its own: `workflow::start` takes no effort, and the harness lets a profile's effort win over a send's.
 
