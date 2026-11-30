@@ -485,6 +485,8 @@ fn forbidden_unprefixed_step(
         || function_id.starts_with("shell::pty::")
         || function_id.starts_with("shell::ui-state::")
         || function_id.ends_with("::ui-content")
+        // A worker's native-app bundle, for the iii app (`<ns>::native-ui`).
+        || function_id.ends_with("::native-ui")
         || matches!(
             function_id,
             "stories::ui-file"
@@ -1575,6 +1577,7 @@ mod tests {
             ("shell::pty::sessions", "terminal"),
             ("shell::ui-state::set", "console UI"),
             ("kanban::ui-content", "console UI"),
+            ("system::native-ui", "console UI"),
             ("stories::ui-file", "console UI"),
             ("browser::pick::start", "console UI"),
             ("computer::frame", "console UI"),
