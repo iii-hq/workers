@@ -3590,6 +3590,51 @@ async fn a_new_hand_off_never_puts_the_pages_text_onto_an_open_ask_of_the_old_ch
 }
 
 #[tokio::test]
+async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check() {
+    // The check's hand-off asks the person something; the person asks to fix a failed deployment.
+    let (h, _ws, w, _keep) = ended_agent().await;
+    *w.question.lock().unwrap() = Some("Which role do you want?".into());
+    until(&h, "a real ask", |a| {
+        a.question_source == Some(QuestionSource::Agent)
+    })
+    .await;
+    let (old_id, old_session) = h.ctx.store.read(|s| {
+        (
+            s.handoffs[0].id.clone(),
+            s.handoffs[0].agent.session_id.clone(),
+        )
+    });
+    let before = sent(&h).len();
+    let made = create(
+        &h.ctx,
+        HandoffRequest {
+            check_id: Some("chk".into()),
+            kind: HandoffKind::DeployFix,
+            deployment_id: Some("d1".into()),
+            text: Some("PAGE TEXT: deployment #68 failed at Build".into()),
+            candidate: None,
+        },
+    )
+    .await
+    .unwrap();
+    // A new hand-off, in the same chat, with the question set aside in words.
+    assert!(
+        !made.asks && !made.reused && made.delivered && made.id != old_id,
+        "{made:?}"
+    );
+    assert_eq!(made.session_id, old_session);
+    let new: Vec<String> = sent(&h).into_iter().skip(before).collect();
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert!(new[0].contains("PAGE TEXT") && new[0].contains("not an answer to your question"));
+    // It replaced the check's hand-off: the page follows the fix now.
+    let kinds: Vec<HandoffKind> = h
+        .ctx
+        .store
+        .read(|s| s.handoffs.iter().map(|x| x.kind).collect());
+    assert_eq!(kinds, vec![HandoffKind::DeployFix]);
+}
+
+#[tokio::test]
 async fn a_double_click_is_one_hand_off_until_it_ends() {
     let (h, _s, _r, _ws) = setup().await;
     let w = world();

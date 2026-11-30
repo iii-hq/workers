@@ -29,6 +29,8 @@ const RUN_LOG_LINES: usize = 40;
 const MAX_CONTINUES: u32 = 3;
 /// Failed fast checks in a row (other than the agent's own mistake) before it stalls.
 const MAX_CHECK_FAILURES: u32 = 3;
+/// Put before a new request that reaches a chat whose question about something else is open.
+const SET_ASIDE: &str = "This is not an answer to your question: the person asks for this first. Ask it again when this is done, if it still matters.\n";
 
 fn rfc3339(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
@@ -449,13 +451,17 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         Some(h) if hand_off_alive(ctx, &h).await => Some(h),
         _ => None,
     };
-    // A real ask of the agent's is open on another hand-off of this environment (another kind, or
-    // one quiet for long): it is not replaced; the answer says it asks, with its chat.
+    // A real ask of the agent's is open on a hand-off for the same thing (the same kind and
+    // deployment, quiet for long, so not reused above): it is not replaced; the answer says it
+    // asks, with its chat. A request about something else (a failed deployment while a check's
+    // question is open) is the person's choice: it goes into that chat as a new hand-off, below.
     let asking = ctx.store.read(|s| {
         s.handoffs
             .iter()
             .find(|h| {
                 h.environment_id == sel.env.id
+                    && h.kind == request.kind
+                    && h.deployment_id == request.deployment_id
                     && h.agent.session_id.is_some()
                     && h.agent.state == AgentPhase::WaitingForYou
                     && h.agent.question_source == Some(QuestionSource::Agent)
@@ -590,15 +596,27 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     // that chat streams.
     let mut handoff = handoff;
     let mut delivered_to = None;
-    // A live ask never gets here (`asking` answered it): an old chat that is gone delivers nothing.
+    // A live ask about the same thing never gets here (`asking` answered it); one about something
+    // else is set aside, in words, so the agent does not read this as its answer. An old chat that
+    // is gone delivers nothing.
     let previous = ctx.store.read(|s| {
         s.handoffs
             .iter()
             .find(|h| h.environment_id == handoff.environment_id)
-            .and_then(|h| h.agent.session_id.clone())
+            .and_then(|h| {
+                let asks = h.agent.state == AgentPhase::WaitingForYou
+                    && h.agent.question_source == Some(QuestionSource::Agent);
+                h.agent.session_id.clone().map(|s| (s, asks))
+            })
     });
-    if let (Some(session), Some(text)) = (previous, request.text.as_deref())
-        && deliver(ctx, &session, &format!("{marker}\n{text}"), &id).await
+    if let (Some((session, asks)), Some(text)) = (previous, request.text.as_deref())
+        && deliver(
+            ctx,
+            &session,
+            &format!("{marker}\n{}{text}", if asks { SET_ASIDE } else { "" }),
+            &id,
+        )
+        .await
     {
         handoff.agent.session_id = Some(session.clone());
         delivered_to = Some(session);
