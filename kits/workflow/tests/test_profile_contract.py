@@ -400,6 +400,12 @@ class ProfileContractTests(unittest.TestCase):
             "a resume keeps the bullet it reads",
             "With the board off there is no R: the plan message carries the bullet as one line `Review: …`"])
         self.assertEqual(self.profile.count("review: not run (<one verified ticket | critic=off>)"), 0)
+    def test_the_card_check_may_add_a_hard_mark_and_never_removes_one(self):
+        self.assertHasAll(self.profile, [
+            "(marked by card check)", "A card check never removes or changes a `Hard` bullet."])
+        self.assertHasAll(self.verifier, [
+            "`<KEY>: hard: <signal>: \"<the card's words that meet it>\"`",
+            "Never a reason to remove a `Hard` bullet."])
 
 if __name__ == "__main__":
     unittest.main()
