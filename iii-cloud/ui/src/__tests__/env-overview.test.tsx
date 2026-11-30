@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { clock } from '../asked'
 import { type Next, nextAction } from '../EnvOverview'
 import { valueName, needsYou as youOf } from '../findings'
+import { hubOf } from '../hub'
 import { agent, apiPath, base, check, DEPLOY_BASE, ENV, pr, problems, ready, request, T } from '../fixtures/base'
 import { DEV, devDeploys } from '../fixtures/deploys'
 import { NEW_SHA } from '../fixtures/manage'
@@ -461,6 +462,17 @@ describe('the environment page', () => {
     expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
     expect(path()).toBe('Home / registry · dev / Deploy')
     expect(text()).toContain('Commit something first')
+  })
+
+  it('Deploy to dev checks the compose file picked when the project was put on iii cloud', async () => {
+    const h = await board('env-page')
+    hubOf(h.host).setPickedManifest(envPageStatus.project!.environment!.id, 'worker-compose-picked.yaml')
+    await settle()
+    await click(btn('Deploy to dev'))
+    expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({
+      manifest: 'worker-compose-picked.yaml',
+    })
+    hubOf(h.host).setPickedManifest(envPageStatus.project!.environment!.id, null)
   })
 
   it('Deploy to dev starts the check and goes to the Deploy place', async () => {

@@ -4,10 +4,12 @@ import { RotateCcw, TriangleAlert } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useEffect } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
+import { retryPayload } from './CheckStage'
 import { sameCommit } from './commits'
 import { useMembers } from './EnvDeploys'
-import { useMachinesStream } from './follow'
+import { LogsCell, MachinesCell } from './EnvSide'
 import { needsYou } from './findings'
+import { useMachinesStream } from './follow'
 import { handOff } from './handoff'
 import { useActions, useLocked } from './hub'
 import {
@@ -22,7 +24,6 @@ import {
   deployRows,
   failedStage,
   failureWords,
-  fixBranch,
   isFailedDeploy,
   LIST_SHOWN,
   liveOf,
@@ -44,7 +45,6 @@ import {
   wayOf,
   wentLiveOf,
   when,
-  withAppFile,
   workingOnIds,
 } from './model'
 import {
@@ -60,7 +60,6 @@ import {
 } from './parts'
 import type { EnvTabProps, Route } from './route'
 import { barScale, StageBar } from './StageBar'
-import { LogsCell, MachinesCell } from './EnvSide'
 import type {
   CloudCommit,
   CloudDeployment,
@@ -506,11 +505,8 @@ export function NextCard({
     if (act?.kind === 'go') return go(act.to)
     if (act?.kind !== 'check') return
     // The check runs on; the Deploy place shows it from the hub's `checking` count.
-    void call(
-      'check',
-      'iii-cloud::check',
-      withAppFile(status, { run: true, from_page: true, ...(fixBranch(status) ? { push: true } : {}) }),
-    )
+    // The compose file picked when the project was put on iii cloud, until a newer check answers it.
+    void call('check', 'iii-cloud::check', retryPayload(host, status))
     go({ at: 'deploy', env: envId })
   }
   const variant = next.primary ? 'primary' : 'secondary'
