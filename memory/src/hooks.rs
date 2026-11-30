@@ -1073,11 +1073,12 @@ fn two_subjects(a: &Memory, b: &Memory) -> bool {
 /// the current statement takes its place, whatever the newer's own rank or
 /// relevance. `seen` holds the memory lines the window shows: a rewording of
 /// one is not sent again. `pinned` holds the ids of the pinned lines the turn
-/// opens with, and of the expired lines it never tells (unpinned): they rank
-/// like any hit, so a line they supersede is still not told, but take no place
-/// in the pool (up to as many again) or a slot, and an expired one sets no bar
-/// or subject. Those that stand come last, so [`with_updates`] still links
-/// their newer statements; the caller drops them.
+/// opens with, and of the expired lines it never tells (unpinned). A pinned
+/// line ranks like any hit but takes no place in the quota or a slot; those
+/// that stand come last, so [`with_updates`] still links their newer
+/// statements, and the caller drops them. An expired line stays out of the
+/// pool and sets no bar or subject: it only hides the older lines it
+/// supersedes, or passes them on to its own newer statement.
 pub fn select(
     hits: Vec<(Memory, f32)>,
     evidence: &HashMap<String, Evidence>,
@@ -1113,26 +1114,27 @@ pub fn select(
     }
     // `pool`, then the expired lines: an index past `pool` is a line told to no one.
     let lines: Vec<&Memory> = pool.iter().map(|(m, _)| m).chain(&expired).collect();
-    // Each stale line's newest superseder in `lines` (reversed: a tie goes to the better-ranked).
-    let newest: Vec<Option<usize>> = pool
-        .iter()
-        .map(|(old, _)| {
-            if old.pinned {
-                return None;
-            }
-            let newer = lines.iter().enumerate().filter(|(_, new)| {
-                new.last_stated() > old.last_stated()
-                    && !unrelated(old, new)
-                    // An older line answering a word the newer lacks stays.
-                    && within(ev(old), ev(new))
-                    && extract::supersedes(&old.text, &new.text)
-            });
-            newer
-                .rev()
-                .max_by_key(|(_, new)| new.last_stated())
-                .map(|(j, _)| j)
-        })
-        .collect();
+    // A stale line's newest superseder in `lines` (reversed: a tie goes to the better-ranked).
+    let superseder = |k: usize| {
+        let old = lines[k];
+        if old.pinned {
+            return None;
+        }
+        let newer = lines.iter().enumerate().filter(|(_, new)| {
+            new.last_stated() > old.last_stated()
+                && !unrelated(old, new)
+                // An older line answering a word the newer lacks stays.
+                && within(ev(old), ev(new))
+                && extract::supersedes(&old.text, &new.text)
+        });
+        newer
+            .rev()
+            .max_by_key(|(_, new)| new.last_stated())
+            .map(|(j, _)| j)
+    };
+    // For the pool only: an expired line's superseder is looked up when a chain
+    // reaches it, so the expired lines are never compared with one another.
+    let newest: Vec<Option<usize>> = (0..pool.len()).map(superseder).collect();
     // Without the stale lines, so a stale best hit never sets the bar. Visible
     // hits count: a strong one already shown still sets it.
     let best = pool
@@ -1213,7 +1215,12 @@ pub fn select(
     let mut order: Vec<usize> = Vec::new();
     for (i, (m, _)) in pool.iter().enumerate() {
         let mut current = i;
-        while let Some(newer) = newest.get(current).copied().flatten() {
+        // Each step is a newer statement, so the chain ends.
+        while let Some(newer) = newest
+            .get(current)
+            .copied()
+            .unwrap_or_else(|| superseder(current))
+        {
             current = newer;
         }
         if current < pool.len() && stands(m) && !order.contains(&current) {
@@ -5591,6 +5598,67 @@ Formal."
         let hidden: HashSet<String> = hits[..11].iter().map(|(m, _)| m.id.clone()).collect();
         let told = select(hits, &evidence, &HashSet::new(), &hidden, 1);
         assert!(told.is_empty(), "{told:?}");
+    }
+
+    #[test]
+    fn a_change_told_through_an_expired_line_reaches_its_current_statement() {
+        let at = |days: u64| Some(now_ms() - days * 86_400_000);
+        let (old, mid, new) = (
+            "The nightly backup runs at 02:00.",
+            "KAN-158 moved the nightly backup job to 04:00 now.",
+            "The backup job now starts at 05:00.",
+        );
+        // Only through the expired line does the oldest reach the newest.
+        assert!(extract::supersedes(old, mid) && extract::supersedes(mid, new));
+        assert!(!extract::supersedes(old, new));
+        let hits = vec![
+            (
+                memory(
+                    "fp-coffee",
+                    "The office coffee machine is on the third floor.",
+                ),
+                1.0,
+            ),
+            (
+                Memory {
+                    stated_at: at(30),
+                    ..memory("fp-02", old)
+                },
+                0.9,
+            ),
+            (
+                Memory {
+                    stated_at: at(10),
+                    ..memory("fp-04", mid)
+                },
+                0.8,
+            ),
+            (
+                Memory {
+                    stated_at: at(2),
+                    ..memory("fp-05", new)
+                },
+                0.3,
+            ),
+        ];
+        // The newest line is too weak to stand on its own beside the coffee line.
+        let evidence: HashMap<String, Evidence> = hits
+            .iter()
+            .map(|(m, _)| {
+                let relevance = if m.id == "fp-05" { 0.1 } else { 1.0 };
+                (m.id.clone(), words(1, 3, relevance))
+            })
+            .collect();
+        let hidden: HashSet<String> = HashSet::from(["fp-04".to_string()]);
+        let ids: Vec<String> = select(hits, &evidence, &HashSet::new(), &hidden, 2)
+            .into_iter()
+            .map(|(m, _)| m.id)
+            .collect();
+        assert!(ids.contains(&"fp-05".to_string()), "{ids:?}");
+        assert!(
+            !ids.iter().any(|id| id == "fp-02" || id == "fp-04"),
+            "{ids:?}"
+        );
     }
 
     #[test]
