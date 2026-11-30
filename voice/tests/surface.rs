@@ -16,6 +16,7 @@ fn the_catalog_lists_every_public_function_in_order() {
             "voice::dictation::stop",
             "voice::dictation::list",
             "voice::transcribe",
+            "voice::setup::detect_language",
             "voice::speak",
             "voice::speech::prepare",
             "voice::speak::stop",

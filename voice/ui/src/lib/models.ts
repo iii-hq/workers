@@ -28,8 +28,12 @@ export function splitModelsByPurpose(models: readonly ModelInfo[]) {
 
 export function modelUseLabel(model: ModelInfo): string {
   if (model.kind === 'piper_onnx') return 'Use for read aloud'
-  if (model.kind === 'whisper_ggml' || model.kind === 'offline_nemo_transducer') return 'Use for transcription'
+  if (isTranscriptionModel(model)) return 'Use for transcription'
   return 'Use for live dictation'
+}
+
+export function isTranscriptionModel(model: ModelInfo): boolean {
+  return model.kind === 'whisper_ggml' || model.kind === 'offline_nemo_transducer'
 }
 
 /** A catalog choice only changes the backend when that model requires it. */
@@ -38,7 +42,9 @@ export function useModelConfig(current: JsonObject, model: ModelInfo): JsonObjec
     return setPath(setPath(current, ['tts', 'backend'], 'piper'), ['tts', 'piper', 'model'], model.id)
   }
   if (model.kind === 'whisper_ggml') {
-    return setPath(setPath(current, ['stt', 'backend'], 'whisper_cpp'), ['stt', 'whisper_cpp', 'model'], model.id)
+    let next = setPath(current, ['stt', 'backend'], 'whisper_cpp')
+    next = setPath(next, ['stt', 'whisper_cpp', 'model'], model.id)
+    return setPath(next, ['stt', 'whisper_cpp', 'command'], '')
   }
   if (model.kind === 'offline_nemo_transducer') {
     return setPath(setPath(current, ['stt', 'backend'], 'local'), ['stt', 'final_model'], model.id)

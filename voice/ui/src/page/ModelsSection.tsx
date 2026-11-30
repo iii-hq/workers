@@ -89,7 +89,7 @@ export function ModelsSection({
           m.kind === 'piper_onnx'
             ? 'neural read aloud · requires Piper'
             : m.kind === 'whisper_ggml'
-              ? 'multilingual transcripts · requires whisper-cli'
+              ? 'multilingual transcripts · embedded Whisper'
               : m.kind === 'offline_nemo_transducer'
                 ? 'accurate transcripts, punctuation'
                 : 'live words while speaking'
@@ -171,7 +171,7 @@ export function ModelsSection({
             Listening models
           </span>
         }
-        description="Speech to text for Dictate and Transcribe. Zipformer shows live words; Parakeet refines English; Whisper is multilingual and needs whisper-cli."
+        description="Speech to text for Dictate and Transcribe. Zipformer shows live words. Parakeet refines English, and embedded Whisper supports multiple languages."
         actions={installedCount(listening)}
       >
         {!models ? (

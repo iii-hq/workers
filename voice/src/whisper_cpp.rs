@@ -454,7 +454,7 @@ fn preferred_device(_: WhisperDevice) -> ComputeDevice {
     ComputeDevice::Cpu
 }
 
-fn check_embedded_cpu() -> Result<(), &'static str> {
+pub(crate) fn check_embedded_cpu() -> Result<(), &'static str> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     if !(std::is_x86_feature_detected!("avx")
         && std::is_x86_feature_detected!("avx2")

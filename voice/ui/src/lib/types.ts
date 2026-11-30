@@ -87,6 +87,12 @@ export interface TranscribeResponse {
   backend: 'local' | 'whisper_cpp' | 'openai' | 'router'
 }
 
+export interface SetupLanguageResponse {
+  language: string
+  model: string
+  piper_available: boolean
+}
+
 export type SpeakRequest = {
   text: string
   /** Markdown prose by default; plain preserves already-rendered selections. */

@@ -208,7 +208,25 @@ Choosing a listening model preserves the configured reading voice and vice versa
 Download, progress, error and removal controls remain available in both groups.
 This is a model-configuration layout change, not a new microphone/playback mode.
 
-### Choose your language before downloading
+### Set up Voice with the microphone
+
+The Voice page opens Setup for a fresh default installation. You can also open
+**Voice → Setup**, the first item in the sidebar, to configure an existing
+installation. Start the microphone and speak a full sentence. The worker
+downloads Whisper tiny if needed and detects the spoken language locally.
+
+Review the detected language and choose a transcription model. Setup recommends
+Parakeet TDT 0.6B v2 for English and Whisper base for other languages. It also
+shows compatible alternatives with their sizes and installed status. Voice
+selects the embedded recognizer when you choose a model. Select
+**Download selected models** to see
+progress for the chosen transcription model and the live dictation model.
+When Piper is available, Setup recommends a read-aloud voice for the detected
+language and prefers your browser's region when it matches the language. Setup
+applies the settings after the downloads finish. You can change the speech model
+later in **Voice → Overview → Transcription model**.
+
+### Choose a read-aloud voice manually
 
 Piper is not limited to Brazilian Portuguese. In Overview → Neural voice,
 Settings → Read aloud, or Models, the **What language do you speak?** field

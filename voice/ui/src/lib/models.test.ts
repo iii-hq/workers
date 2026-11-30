@@ -35,11 +35,11 @@ describe('voice model choices', () => {
   it('does not duplicate the selected catalog model', () => {
     expect(modelOptions([model], model.id)).toHaveLength(1)
   })
-  it('switches Whisper backend without losing language, command or unrelated settings', () => {
+  it('uses embedded Whisper for a catalog choice while preserving language and unrelated settings', () => {
     const current = { tts: { backend: 'host' }, stt: { backend: 'local', model: 'zipformer-en-20m',
       whisper_cpp: { model: '/custom.bin', language: 'pt', command: '/bin/whisper-cli' } } }
     expect(useModelConfig(current, model)).toEqual({ ...current, stt: { ...current.stt,
-      backend: 'whisper_cpp', whisper_cpp: { ...current.stt.whisper_cpp, model: model.id } } })
+      backend: 'whisper_cpp', whisper_cpp: { ...current.stt.whisper_cpp, model: model.id, command: '' } } })
     expect(current.stt.whisper_cpp.model).toBe('/custom.bin')
   })
   it('switches back to local for Parakeet', () => {
