@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.18
+
+- **Each stage runs on the smallest model that does its job well.** The model table put its most expensive model on seven kinds of node: the design, refute and plan nodes, the card check, the review's refuters, a hard ticket's work and a stalled batch's repair. On Claude Code, Fable refuted while every ticket check and the critic ran on Opus. The stages now follow one rule, the same on Claude and OpenAI:
+  - `plan` (Fable; Astra on OpenAI): the design and plan nodes, and the one repair of a batch whose check stalled, after two passes on the code model fixed nothing.
+  - `code` (Opus; Sol): every node that changes files, a hard ticket's work, and the nodes the work model gets one round on (a retry, every ticket of the last round, the synthesis).
+  - `check` (Sonnet; Terra): every ticket, batch and card check, the critic and every refuter.
+  - `work` (Sonnet; Terra): the baseline and the plain flow's work.
+  - `read` (Haiku; Luna): the explore nodes. A new column; a table edited before it existed uses its `work` cell.
+- **Rows for the API providers.** `anthropic` and `openai` get the same rows as `claude-code` and `openai-codex`, so a run on an API key follows the rule instead of the automatic choice.
+- **`plan_model` covers only the design, the plan and a stalled batch's repair**, and no longer falls back to `check_model`. `check_model` now covers the refuters and the card check too.
+- **The work model's one round goes to the code model**, not the check model: the check model is now the smaller one. On a provider with no row nothing changes, since both were the orchestrator's model.
+- Reasoning effort is unchanged: it is still each profile's `reasoning_effort`. A node cannot set its own: `workflow::start` takes no effort, and the harness lets a profile's effort win over a send's.
+
 ## 0.1.17
 
 - **A model that fails runs again only the nodes it lost.** On Claude Code, a lean design run had its baseline and its three explore nodes done when the plan node failed: the plan model's account had reached its usage limit. The kit then started the whole design run once more on the next model, so the three explore nodes ran again on the same input before the plan did: 2.4M tokens and 3m48s, where the plan node alone had cost 309k tokens and 1m52s. Now, when nodes fail on a model the kit skips (a usage limit, a refused or unknown model, or a model that failed every node on it; never a cancel, a timeout, a failed command or a wrong result), the kit starts one run of only those nodes and the nodes that read them, on the next model, labelled the failed run's label with `-2`. A rerun node that read nodes that finished gets their results as its input, read once from the failed run, and keeps its task. It is the one rerun of that run: a second model failure goes the old way (the orchestrator plans the tickets itself; a lost refuter's finding goes to the Follow-ups ticket). This covers the design run, lean and panel (a failed plan runs alone; a failed design runs with its refute and the plan, and, since a run has one input, with the other designs and refutes the plan reads), and the branch review, whose refuters lost to a model run again over their own findings instead of counting as unsure, while the critic's result stays. A node error that names a usage limit, or a refused or unknown model, now skips that model even when other nodes on it finished. Measured on an isolated Codex stack with a plan model that failed on quota: the old kit reran the three explore nodes and the plan (64k tokens, 52 s); this one reran the plan alone with the explore results as its input (15k to 17k tokens, 21 to 32 s, in 4 of 4 cases), and every session went on to its cards.
