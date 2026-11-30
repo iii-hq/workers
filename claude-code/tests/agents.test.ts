@@ -1598,6 +1598,55 @@ describe('a conversation open on the terminal host', () => {
   });
 });
 
+describe('a turn bridged to the terminal host', () => {
+  const CS = 'b0000000-0000-4000-8000-000000000001';
+  const bridged = (status: SessionRecord['status']) => ({
+    ...record('h-bridged', status, CS),
+    bridged: true,
+  });
+  const rowsOf = (agents: AgentRow[]) => agents.filter((a) => a.claude_session_id === CS);
+
+  it.each([true, false])('bridged turn is not a terminal row (external %s)', async (external) => {
+    live.add('h-bridged');
+    const fake = host(ok([interactive(CS, 'busy')]), { external, tracked: [CS] });
+    fake.state.set('claude_sessions/h-bridged', bridged('working'));
+    const { agents } = (await list(fake, { all: true })) as unknown as { agents: AgentRow[] };
+    expect(rowsOf(agents).map((a) => a.kind)).toEqual(['headless']);
+  });
+
+  it('bridged turn listed once: its host claude is its headless row, never interactive or background', async () => {
+    live.add('h-bridged');
+    const fake = host(ok([interactive(CS, 'busy'), background(CS, 'working')]), {
+      external: true,
+    });
+    fake.state.set('claude_sessions/h-bridged', bridged('working'));
+    const { agents } = (await list(fake, { all: true })) as unknown as { agents: AgentRow[] };
+    expect(rowsOf(agents)).toEqual([
+      expect.objectContaining({ id: 'h-bridged', kind: 'headless', alive: true }),
+    ]);
+  });
+
+  it('replyRow rejects an own session while its turn runs and after it ended', async () => {
+    const fake = host(ok([interactive(CS, 'idle')]), { external: true });
+    fake.state.set('claude_sessions/h-bridged', bridged('working'));
+    live.add('h-bridged');
+    await expect(fake.replyRow(CS)).rejects.toThrow('session not listed');
+    live.clear();
+    fake.state.set('claude_sessions/h-bridged', bridged('done'));
+    await expect(fake.replyRow(CS)).rejects.toThrow('session not listed');
+    // A record whose turns ran in this worker does not hide the CLI row.
+    fake.state.set('claude_sessions/h-bridged', record('h-bridged', 'done', CS));
+    expect((await fake.replyRow(CS)).row).toMatchObject({ kind: 'interactive' });
+  });
+
+  it('heldElsewhere refuses a held session, a bridged one included', async () => {
+    const fake = host(ok([interactive(CS, 'idle')]), { external: true });
+    fake.state.set('claude_sessions/h-bridged', bridged('done'));
+    expect(await fake.heldElsewhere(CS)).toBe(true);
+    expect(await fake.heldElsewhere('b0000000-0000-4000-8000-000000000002')).toBe(false);
+  });
+});
+
 describe('ended interactive sessions from transcripts', () => {
   const ELSEWHERE = 'This session is open in another terminal. Close it there to resume it.';
   const DAY = 86_400_000;
@@ -1791,5 +1840,21 @@ describe('ended interactive sessions from transcripts', () => {
     await expect(
       fake.resolveOpen(uuid(1), { mode: 'resume', claude_session_id: uuid(1), guard: 'g' }),
     ).rejects.toThrow(new Error(ELSEWHERE));
+  });
+
+  it('ended list omits bridged session, whatever entrypoint its transcript records', async () => {
+    await session(uuid(1), DAY);
+    await session(uuid(2), DAY, { entrypoint: 'sdk-ts' });
+    await session(uuid(3), DAY);
+    const fake = endedHost(() => []);
+    for (const n of [1, 2]) {
+      fake.state.set(`claude_sessions/h-${n}`, {
+        ...record(`h-${n}`, 'done', uuid(n)),
+        bridged: true,
+      });
+    }
+    const agents = await agentsOf(fake);
+    expect(agents.filter((a) => a.ended).map((a) => a.id)).toEqual([uuid(3)]);
+    expect(agents.filter((a) => a.kind !== 'headless').map((a) => a.id)).toEqual([uuid(3)]);
   });
 });

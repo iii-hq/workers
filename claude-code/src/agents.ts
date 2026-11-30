@@ -546,6 +546,15 @@ export function registerAgents(
       replies ? null : claudePtys(iii),
       endedRead,
     ]);
+    // Conversations a bridged turn of this worker created run in a `claude` on
+    // the terminal host too, but are never read as external sessions, live or
+    // ended; a record whose turns ran here does not hide a CLI row.
+    const bridged = new Set(
+      records
+        .filter((record) => record.bridged === true)
+        .map((record) => record.claude_session_id)
+        .filter((id): id is string => !!id),
+    );
     const merge = (externalVisibility = showAll, tmuxOf?: (pid: number) => TmuxPane | undefined) =>
       mergeInventory({
         // Older headless records must not shadow an explicitly listed CLI row.
@@ -553,7 +562,11 @@ export function registerAgents(
         records: replies ? records.filter((record) => isLive(record.session_id)) : records,
         isLive,
         cliRows: replies
-          ? snapshot.rows.filter((row) => row.kind === 'interactive' || row.kind === 'background')
+          ? snapshot.rows.filter(
+              (row) =>
+                (row.kind === 'interactive' || row.kind === 'background') &&
+                !bridged.has(str(row.sessionId) ?? ''),
+            )
           : snapshot.rows,
         known: (id) => tracker.has(id) || hooked.has(id),
         ptyOf: (pid) => str(ptys?.find((pty) => pty.pid === pid && livePty(pty))?.session_id),
@@ -930,9 +943,15 @@ export function registerAgents(
       }
       const host = current();
       const listed = lease.read(() => replyRow(id, host));
+      // A conversation a bridged turn of this worker created is never read,
+      // not even ahead of the inventory that refuses it.
+      const bridgedHere = listSessions(iii).then((records) =>
+        records.some((record) => record.bridged === true && record.claude_session_id === id),
+      );
       // The live grant permits a bounded read, but neither its result nor
       // its error is published until fresh inventory confirms the exact ID.
       const data = (async () => {
+        if (await bridgedHere) return null;
         const since = boundary
           ? await lease.read(() => readTranscript(iii, host.env, id, 'recent', boundary))
           : undefined;

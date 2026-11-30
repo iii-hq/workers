@@ -370,6 +370,24 @@ function callerOptions(payload: RunPayload, cfg: Config): Partial<Options> {
   return opts;
 }
 
+/**
+ * The Claude session id a turn runs under, known before it starts: the
+ * caller's `sessionId` or `resume`, else the stored one it resumes. A fork, or
+ * a new session, gets a fresh id passed as `sessionId` (`generated`). With
+ * `continue` and nothing to resume, the CLI picks the conversation: no id.
+ */
+export function headlessId(
+  caller: Partial<Options>,
+  stored: string | undefined,
+): { id?: string; generated?: string } {
+  if (caller.sessionId) return { id: caller.sessionId };
+  const resume = caller.resume ?? stored;
+  if (resume && !caller.forkSession) return { id: resume };
+  if (!resume && caller.continue) return {};
+  const generated = randomUUID();
+  return { id: generated, generated };
+}
+
 export async function executeRun(
   iii: IIIClient,
   cfg: Config,
@@ -601,6 +619,8 @@ async function runReserved(
     // The runtime text teaches the `iii` CLI as the only way in: with
     // mcp-server, default-mcp and the iii tools take its place.
     const runtime = iiiContext && withMcp ? '' : (context?.text ?? '');
+    const caller = callerOptions(payload, cfg);
+    const own = headlessId(caller, prior?.claude_session_id ?? undefined);
     const append = [runtime, plugin.mode, userAppend].filter(Boolean).join('\n\n');
     const options: Options = {
       env: plugin.env,
@@ -634,7 +654,9 @@ async function runReserved(
       // A child session renders its turn live: ask for the stream. Before the
       // caller's options, so a caller can still turn it off.
       ...(sink?.streaming ? { includePartialMessages: true } : {}),
-      ...callerOptions(payload, cfg),
+      ...caller,
+      // Never one the caller set: `own.generated` is only made when it did not.
+      ...(own.generated ? { sessionId: own.generated } : {}),
       // After the caller's options: they are spread over the worker's own
       // executable path and would replace this one too. The path only has to
       // be non-empty and without a script suffix; the spawner never runs it.
@@ -651,6 +673,9 @@ async function runReserved(
     // interrupted one (stop_reason `interrupted`, not an error). No await sits
     // between this check and the handle's promotion, so no stop slips between.
     const stoppedEarly = handle.stopped === true;
+    // Marked before the process starts: its first hook can arrive before the
+    // init message, and must not read as a terminal session.
+    if (own.id) markHeadless(own.id);
     const q = stoppedEarly ? null : query({ prompt, options });
     /** The turn's result has arrived: the SDK closes the process's input with it. */
     let outcomeSeen = false;
@@ -682,6 +707,12 @@ async function runReserved(
     // only from the host.
     if (host) record.bridged = true;
     else if (record.bridged) record.bridged = false;
+    // The listing skips the host's own row for this conversation only once the
+    // record names it. A turn that sends no init message gets the stored id
+    // back at its end: its process may never have written this one.
+    const storedId = record.claude_session_id;
+    let initSeen = false;
+    if (own.id) record.claude_session_id = own.id;
     record.updated_at_ms = Date.now();
     await saveSession(iii, record);
 
@@ -711,6 +742,7 @@ async function runReserved(
         await rawFeed(session_id, msg);
         if (msg.type === 'system' && msg.subtype === 'init') {
           markHeadless(msg.session_id);
+          initSeen = true;
           record.claude_session_id = msg.session_id;
           await saveSession(iii, record);
         } else if (msg.type === 'assistant') {
@@ -761,6 +793,7 @@ async function runReserved(
             });
           }
         } else if (msg.type === 'result') {
+          if (msg.session_id) initSeen = true;
           record.claude_session_id = msg.session_id ?? record.claude_session_id;
           record.turns += msg.num_turns ?? 1;
           record.total_cost_usd += msg.total_cost_usd ?? 0;
@@ -801,6 +834,7 @@ async function runReserved(
     }
     // slot release is handled by executeRun's finally (covers setup throws too)
 
+    if (!initSeen) record.claude_session_id = storedId;
     record.status = isError ? 'error' : 'done';
     record.stop_reason = stopReason;
     record.updated_at_ms = Date.now();

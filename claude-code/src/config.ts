@@ -78,7 +78,7 @@ const ConfigSchema = z.object({
         .string()
         .default('')
         .describe(
-          'Path to the claude binary on the TERMINAL host. Empty: resolve `claude` on PATH there, installing it first when auto_install is on. Unrelated to claude_executable, which is this worker’s own host.',
+          'Path to the claude binary on the TERMINAL host: the one terminal sessions run, and also the one bridged headless turns run when host_bridge is on. Empty: resolve `claude` on PATH there, installing it first when auto_install is on. Unrelated to claude_executable, which is this worker’s own host.',
         ),
       args: z
         .array(z.string())

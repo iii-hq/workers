@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { context, trace } from '@opentelemetry/api';
 import { type IIIClient, registerWorker } from 'iii-sdk';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readTranscript } from '../src/terminal/external-transcript.js';
 import {
   compactBoundary,
@@ -35,6 +35,14 @@ import {
   summaryLine,
   withSyntheticHost,
 } from './_helpers/external-replies-host.js';
+
+// The runs this worker holds, without driving a real one.
+const live = vi.hoisted(() => new Set<string>());
+vi.mock('../src/run.js', async (original) => ({
+  ...(await original<typeof import('../src/run.js')>()),
+  isLive: (session: string) => live.has(session),
+}));
+beforeEach(() => live.clear());
 
 const GET = 'claude::agents::get';
 const ON = 'claude::agents::on-reply';
@@ -146,6 +154,42 @@ describe('lookup', () => {
         status: 'idle',
         last_reply: { id: recordId(1), text: 'fixture answer' },
       });
+    });
+  });
+
+  it('bridged session is never external: get, on-reply, follow-snapshot and the listing refuse it, running and ended', async () => {
+    await withSyntheticHost(async (s) => {
+      // The transcript a host `claude` writes, as an interactive one would.
+      await writeFile(
+        s.file,
+        lines({ ...record(1, null, 'assistant', 'bridged answer'), entrypoint: 'cli', cwd: '/w' }),
+      );
+      const own = { session_id: recordId(9), claude_session_id: id, cwd: '/w', bridged: true };
+      const follow = () =>
+        s.client.call({
+          function_id: 'claude::agents::follow-snapshot',
+          payload: { claude_session_id: id },
+        });
+      const refused = async (key: string) => {
+        // The listing below runs the ended-session reader: count only these three.
+        const before = reads(s).length;
+        await expect(lookup(s)).rejects.toThrow('session not listed');
+        await expect(observe(s, key)).rejects.toThrow('session not listed');
+        await expect(follow()).rejects.toThrow();
+        expect(reads(s)).toHaveLength(before);
+        const rows = (await s.list()).agents.filter((a) => a.claude_session_id === id);
+        expect(rows).toEqual([expect.objectContaining({ kind: 'headless' })]);
+      };
+      // While its turn runs: the host lists its process as an interactive row.
+      s.host.records.push({ ...own, status: 'working' });
+      live.add(recordId(9));
+      await refused('running');
+      // After it ended: no process, only its transcript on the host.
+      live.clear();
+      s.host.records[0] = { ...own, status: 'done' };
+      await refused('ended-listed');
+      s.host.cli.length = 0;
+      await refused('ended');
     });
   });
 
