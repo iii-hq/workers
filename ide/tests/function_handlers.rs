@@ -1155,6 +1155,57 @@ async fn exec_bg_stream_keep_alive_zero() {
     }
 }
 
+/// Wait for a streamed job's stream to close and its record to finalize, and
+/// assert it exited 0 on its own: `{"exit_code":0}` last on the stream,
+/// status `finished`, exit code 0.
+async fn assert_exits_on_its_own(id: &str, out: Arc<Collected>) {
+    let frames = out.finished().await;
+    assert_eq!(
+        frames.last(),
+        Some(&Sent::Text(r#"{"exit_code":0}"#.into())),
+        "{frames:?}"
+    );
+    let record = finished_job(id).await;
+    assert_eq!(record.status, JobStatus::Finished);
+    assert_eq!(record.exit_code, Some(0));
+}
+
+#[tokio::test]
+async fn exec_bg_stream_keep_alive_max() {
+    // A deadline past what the clock can hold is a watchdog that never fires.
+    let (id, _stdin, out) = sleeping_stream_job("max", "1", json!(u64::MAX)).await;
+    assert_exits_on_its_own(&id, out).await;
+}
+
+#[tokio::test]
+async fn exec_bg_stream_keep_alive_i64_max() {
+    let (id, _stdin, out) = sleeping_stream_job("i64-max", "1", json!(i64::MAX)).await;
+    assert_exits_on_its_own(&id, out).await;
+}
+
+#[tokio::test]
+async fn exec_bg_stream_keep_alive_max_refresh() {
+    let (id, _stdin, out) = sleeping_stream_job("max-refresh", "2", json!(u64::MAX)).await;
+    let status = functions::status::handle(typed::<StatusRequest>(json!({"job_id": id})))
+        .await
+        .unwrap();
+    assert_eq!(status.job.status, JobStatus::Running);
+    assert_exits_on_its_own(&id, out).await;
+}
+
+#[tokio::test]
+async fn exec_bg_keep_alive_out_of_range() {
+    let id = stream_job_id("out-of-range");
+    // `u64::MAX + 1` cannot be written with `json!`; parse it as a caller sends it.
+    let payload: Value = serde_json::from_str(&format!(
+        r#"{{"command":"sleep","args":["1"],"stream":true,"keep_alive_s":18446744073709551616,"job_id":"{id}"}}"#
+    ))
+    .unwrap();
+    let err = parse_err::<ExecBgRequest>(payload);
+    assert!(err.contains("u64"), "{err}");
+    assert!(jobs::get(&id).await.is_none(), "nothing started");
+}
+
 #[tokio::test]
 async fn exec_bg_keep_alive_without_stream() {
     let id = format!("fn-keep-alive-plain-{}", uuid::Uuid::new_v4());

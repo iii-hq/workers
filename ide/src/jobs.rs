@@ -123,9 +123,14 @@ pub struct KeepAlive {
 }
 
 impl KeepAlive {
-    /// When the job is killed unless a `shell::status` comes first.
-    pub fn deadline(&self) -> Instant {
-        *self.last_seen.lock().expect("keep-alive clock poisoned") + self.limit
+    /// When the job is killed unless a `shell::status` comes first; `None`
+    /// when that moment does not fit an [`Instant`], so the job is never
+    /// killed for being unseen.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.last_seen
+            .lock()
+            .expect("keep-alive clock poisoned")
+            .checked_add(self.limit)
     }
 
     pub fn limit(&self) -> Duration {

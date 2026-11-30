@@ -768,14 +768,17 @@ async fn join_drain(task: Option<tokio::task::JoinHandle<KeptOutput>>) -> Option
 }
 
 /// Resolves, with the job's `keep_alive_s`, once no `shell::status` refreshed
-/// the job within it; never without a keep-alive clock. The deadline is read
-/// again on each wake, since a status call moves it.
+/// the job within it; never without a keep-alive clock, nor when the deadline
+/// does not fit the clock (a `keep_alive_s` near `u64::MAX`). The deadline is
+/// read again on each wake, since a status call moves it.
 async fn caller_gone(clock: Option<Arc<jobs::KeepAlive>>) -> Duration {
     let Some(clock) = clock else {
         return std::future::pending().await;
     };
     loop {
-        let deadline = clock.deadline();
+        let Some(deadline) = clock.deadline() else {
+            return std::future::pending().await;
+        };
         if Instant::now() >= deadline {
             return clock.limit();
         }
