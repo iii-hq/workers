@@ -631,6 +631,54 @@ fn write(dir: &Path, file: &str, text: &str) {
 }
 
 #[test]
+fn a_worker_with_its_own_lock_needs_none_at_the_root() {
+    // Like the cloud's build: the worker's folder when it has a lock of its own, else the root. A repository of
+    // workers each with its own pnpm-lock.yaml (activity-report) has none at the root and is fine.
+    let ws = tempfile::tempdir().unwrap();
+    let dir = ws.path();
+    write(
+        dir,
+        "worker-compose.yaml",
+        "containers:\n  a:\n    worker: path://./workers/a\n  b:\n    worker: path://./workers/b\n  c:\n    worker: path://./workers/c\n",
+    );
+    for w in ["a", "b", "c"] {
+        write(dir, &format!("workers/{w}/package.json"), "{}");
+        write(
+            dir,
+            &format!("workers/{w}/iii.worker.yaml"),
+            "language: typescript\n",
+        );
+    }
+    write(dir, "workers/a/pnpm-lock.yaml", "");
+    write(dir, "workers/b/package-lock.json", "{}");
+    let manifest = Manifest::load(dir, None).unwrap();
+    let settings = json!({});
+    let check = || {
+        local_checks(&LocalInput {
+            workspace: dir,
+            manifest: Some(&manifest),
+            filled: &[],
+            cloud_set: &[],
+            settings: &settings,
+            matrix: None,
+            local_iii: None,
+            plan_status: PlanStatus::Unavailable,
+            plan_workers: None,
+        })
+    };
+    let lock = |ps: Vec<Problem>| ps.into_iter().find(|p| p.code == "RUNTIME_LOCK_MISSING");
+    // c alone has none, in its folder or at the root: named, with its folder.
+    let missing = lock(check()).expect("c has no lock");
+    assert_eq!(missing.title, "Runs with node, but c has no lock");
+    assert_eq!(missing.file.as_deref(), Some("workers/c"));
+    write(dir, "workers/c/yarn.lock", "");
+    assert!(
+        lock(check()).is_none(),
+        "every worker has a lock of its own"
+    );
+}
+
+#[test]
 fn the_checks_here_find_what_the_cloud_would_trip_on() {
     let ws = tempfile::tempdir().unwrap();
     let dir = ws.path();
@@ -682,7 +730,7 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
     assert_eq!(by("SDK_TOO_OLD").owner, Owner::Agent);
     assert_eq!(
         by("RUNTIME_LOCK_MISSING").title,
-        "Runs with node, but the repository has only a bun.lock lock"
+        "Runs with node, but api has only a bun.lock lock"
     );
     // Its install writes it: the agent's, not a decision of the person's.
     assert_eq!(by("RUNTIME_LOCK_MISSING").owner, Owner::Agent);

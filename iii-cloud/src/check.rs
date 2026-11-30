@@ -429,7 +429,7 @@ fn lower_first(s: &str) -> String {
         .unwrap_or_default()
 }
 
-fn join_and(items: &[String]) -> String {
+pub fn join_and(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),

@@ -2045,23 +2045,19 @@ impl Exec {
                 });
         let (manifest_dir_workers, unknown, root) = {
             let p = self.prep.as_ref().unwrap();
-            let mut runtimes: Vec<String> = vec![];
+            // Each path:// worker with its runtime and folder.
+            let mut workers: Vec<(String, String, PathBuf)> = vec![];
             let mut unknown: Vec<String> = vec![];
             for (name, c) in p.manifest.containers() {
                 let Some(dir) = p.manifest.path_worker_dir(c) else {
                     continue;
                 };
                 match worker_runtime(&p.manifest, &name, &dir, planned.as_deref()) {
-                    Some(r) => {
-                        let base = runtime_base(&r).to_string();
-                        if !runtimes.contains(&base) {
-                            runtimes.push(base);
-                        }
-                    }
+                    Some(r) => workers.push((name, runtime_base(&r).to_string(), dir)),
                     None => unknown.push(name),
                 }
             }
-            (runtimes, unknown, p.root.clone())
+            (workers, unknown, p.root.clone())
         };
         // A worker whose runtime is not known would be skipped without a word:
         // say so instead, since nothing would be installed for it.
@@ -2081,13 +2077,25 @@ impl Exec {
             });
         }
         let mut shown = vec![];
-        for runtime in manifest_dir_workers {
-            let lock = lock_for(&runtime, &root).ok_or_else(|| {
-                fail(
-                    "INSTALL_FAILED",
-                    format!("The repository has no lock for {runtime}."),
-                )
-            })?;
+        let mut done: Vec<PathBuf> = vec![];
+        for (name, runtime, dir) in manifest_dir_workers {
+            // Where the cloud installs: the worker's folder when it has a lock of its own, else the root
+            // (`crates/build/src/lib.rs`, `lockfile`).
+            let (lock, at) = lock_for(&runtime, &dir)
+                .map(|l| (l, dir.clone()))
+                .or_else(|| lock_for(&runtime, &root).map(|l| (l, root.clone())))
+                .ok_or_else(|| {
+                    fail(
+                        "INSTALL_FAILED",
+                        format!(
+                            "{name} has no lock for {runtime}: neither its folder nor the repository's root has one."
+                        ),
+                    )
+                })?;
+            if done.contains(&at) {
+                continue;
+            }
+            done.push(at.clone());
             let (cmd, extra) = install_command(lock);
             let bin = cmd.split_whitespace().next().unwrap_or("sh");
             if !on_path(bin) {
@@ -2101,11 +2109,18 @@ impl Exec {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect();
             let limit = Duration::from_secs(self.ctx.config().await.run_timeout_s);
-            let code = self.sh(cmd, &root, &extra, limit).await?;
+            let code = self.sh(cmd, &at, &extra, limit).await?;
+            let place = match at.strip_prefix(&root) {
+                Ok(r) if !r.as_os_str().is_empty() => format!(" in {}", r.display()),
+                _ => String::new(),
+            };
             if code != 0 {
-                return Err(fail("INSTALL_FAILED", format!("`{cmd}` exited {code}.")));
+                return Err(fail(
+                    "INSTALL_FAILED",
+                    format!("`{cmd}`{place} exited {code}."),
+                ));
             }
-            shown.push(cmd.to_string());
+            shown.push(format!("{cmd}{place}"));
         }
         passed(shown.join("; "))
     }
