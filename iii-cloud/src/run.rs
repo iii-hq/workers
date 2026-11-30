@@ -267,10 +267,12 @@ pub fn rewrite_run_copy(
                 set_override(c, &["host"], json!("127.0.0.1"));
             }
         }
-        // The ADE console would take 3113.
+        // The ADE console would take 3113, and the environment's console config may open it to
+        // every address (`http_host: 0.0.0.0`, which iii cloud needs): the run keeps it here.
         for c in containers.values_mut() {
             if Manifest::is_package(c, "ade") {
                 set_override(c, &["http_port"], json!(extra_port()));
+                set_override(c, &["http_host"], json!("127.0.0.1"));
             }
         }
         for db in dbs {
@@ -280,6 +282,47 @@ pub fn rewrite_run_copy(
         }
     }
     Ok(out)
+}
+
+/// The environment's console config (`GET …/config`, `ConfigView`) laid over the
+/// compose file as iii cloud lays it: each applied field set in the console
+/// (`source: ui`) becomes its container's `config_override`. Without it the run
+/// reads defaults the environment replaced (a worker's database name, say) and
+/// fails where the deployment would not. `rewrite_run_copy` comes after, so the
+/// run's own ports and databases win.
+pub fn apply_console(yaml: &mut Value, view: &Value) {
+    let Some(containers) = yaml.get_mut("containers").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for w in view
+        .get("workers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(c) = w
+            .get("name")
+            .and_then(Value::as_str)
+            .and_then(|n| containers.get_mut(n))
+            .filter(|c| c.is_object())
+        else {
+            continue;
+        };
+        for f in w
+            .get("fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let key = f.get("key").and_then(Value::as_str);
+            let value = f.get("value").filter(|v| !v.is_null());
+            if let (Some("ui"), Some(key), Some(value)) =
+                (f.get("source").and_then(Value::as_str), key, value)
+            {
+                set_override(c, &key.split('.').collect::<Vec<_>>(), value.clone());
+            }
+        }
+    }
 }
 
 /// The shapes the rewrite indexes into. A compose file that does not have
@@ -419,6 +462,8 @@ struct Exec {
     workspace: PathBuf,
     env: EnvironmentInfo,
     settings: Value,
+    /// The environment's console config (`ConfigView`), `Null` when iii cloud did not give it.
+    console: Value,
     problems: Vec<String>,
     /// Values the run must never show: `.env` values and bindings.
     secrets: Vec<String>,
@@ -1449,6 +1494,15 @@ async fn prepare(
         // No environment settings, no run: a null here would skip the release,
         // the root directory and the healthcheck without a word.
         .await?;
+    // What the console set on top of the file. Unreadable (iii cloud can't read the
+    // branch now), the run goes on the file alone, as before.
+    let console = ctx
+        .call(&crate::cloud::Req::get(format!(
+            "/teams/{}/environments/{}/config",
+            sel.team_id, sel.env.id
+        )))
+        .await
+        .unwrap_or(Value::Null);
     let dir = cfg.data_path().join("runs").join(id);
     std::fs::create_dir_all(&dir)
         .map_err(|e| CloudError::new("GIT_FAILED", format!("cannot create the run folder: {e}")))?;
@@ -1509,8 +1563,10 @@ async fn prepare(
         workspace: sel.workspace,
         env: sel.env,
         settings: env_body.get("settings").cloned().unwrap_or(Value::Null),
+        // A console value under a secret-shaped key (`api_key`) is never shown.
+        secrets: crate::console::secret_values(&console),
+        console,
         problems: check.problems.iter().map(|p| p.code.clone()).collect(),
-        secrets: vec![],
         named: vec![],
         prep: None,
         pg: vec![],
@@ -2236,13 +2292,11 @@ impl Exec {
         let mut extra = vec![];
         let rewritten = {
             let p = self.prep.as_ref().unwrap();
-            rewrite_run_copy(
-                &p.manifest.yaml,
-                p.engine_port,
-                &p.http_ports,
-                &p.dbs,
-                &mut || reserve_port(&ctx, &mut extra),
-            )
+            let mut yaml = p.manifest.yaml.clone();
+            apply_console(&mut yaml, &self.console);
+            rewrite_run_copy(&yaml, p.engine_port, &p.http_ports, &p.dbs, &mut || {
+                reserve_port(&ctx, &mut extra)
+            })
         };
         self.ports.extend(extra);
         let rewritten = rewritten.map_err(|m| fail("COMPOSE_FAILED", m))?;

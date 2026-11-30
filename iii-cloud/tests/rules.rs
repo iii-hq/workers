@@ -1794,6 +1794,43 @@ fn the_stream_worker_moves_even_without_a_port_in_the_file() {
     );
 }
 
+/// The environment's console config reaches the run as iii cloud lays it: an applied
+/// field set in the console, by its dotted key; never a default, a manifest or a draft-only
+/// field; and the run keeps the console it starts on loopback.
+#[test]
+fn the_run_reads_the_environments_console_config() {
+    let mut yaml: Value = serde_yaml_ng::from_str(
+        "containers:\n  app:\n    worker: path://./app\n  ade:\n    worker: package://ade\n",
+    )
+    .unwrap();
+    let view = json!({"version": 2, "workers": [
+        {"name": "app", "fields": [
+            {"key": "database", "value": "primary", "source": "ui"},
+            {"key": "sync.every", "value": 5, "source": "ui"},
+            {"key": "cohort", "value": "Real Users", "source": "default"},
+            {"key": "mode", "value": "fast", "source": "manifest"},
+            {"key": "draft_only", "value": null, "source": "ui"}
+        ]},
+        {"name": "ade", "fields": [{"key": "http_host", "value": "0.0.0.0", "source": "ui"}]},
+        {"name": "gone", "fields": [{"key": "x", "value": 1, "source": "ui"}]}
+    ]});
+    apply_console(&mut yaml, &view);
+    assert_eq!(
+        yaml["containers"]["app"]["config_override"],
+        json!({"database": "primary", "sync": {"every": 5}})
+    );
+    assert!(yaml["containers"].get("gone").is_none());
+    let copy = rewrite_run_copy(&yaml, 41_000, &[], &[], &mut || 50_001).unwrap();
+    assert_eq!(
+        copy["containers"]["ade"]["config_override"]["http_host"],
+        "127.0.0.1"
+    );
+    // No view (iii cloud did not answer): the file as it is.
+    let before = yaml.clone();
+    apply_console(&mut yaml, &Value::Null);
+    assert_eq!(yaml, before);
+}
+
 #[test]
 fn a_value_problem_carries_its_variable_itself() {
     let problems = plan_problems(&plan_fixture()["plan"]);

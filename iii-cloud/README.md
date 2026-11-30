@@ -54,9 +54,12 @@ iii call iii-cloud::check run=true
 ```
 
 The answer of `check` lists each problem with its file, line and who fixes it,
-and a `ready` flag. When it is ready, open a pull request (production) and press "Merge and
-deploy" on the `iii cloud` page. Any other environment gets an assisted deploy:
-press "Deploy <commit> to <env>".
+and a `ready` flag. Deploy needs only iii cloud's plan to accept the commit: the
+local run and the checks here inform, iii cloud runs its own stages and keeps what
+is live when a deployment fails them. Open a pull request (production) and press
+"Merge and deploy" on the `iii cloud` page. Any other environment gets an assisted
+deploy: press "Deploy <commit> to <env>". The local run reads the environment's
+console config over the compose file, as a deployment does.
 
 `manifest=<path>` checks another `worker-compose*.yaml` of the repository
 instead of the environment's; iii cloud changes nothing. Deploying a ready

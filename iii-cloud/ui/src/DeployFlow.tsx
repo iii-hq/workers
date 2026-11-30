@@ -838,7 +838,8 @@ function Follow({
   const ours = !!c && !elsewhere && (d.check_id === c.id || d.commit.sha === c.commit)
   // It carries this page's own marks: it was started here, and no passed check matches it any more.
   const startedHere = !!d.check_id || d.approved_by_worker
-  const confirmable = !!c?.ready && ours
+  // iii cloud's plan accepting the check is enough, as for Deploy: the local run only informs.
+  const confirmable = !!c && (c.ready || c.plan.status === 'clean') && ours
   // Held, and its plan has blocking problems (an error of the validation stage): it can never be confirmed.
   const blocked = held && d.error?.stage === 'validation'
   const stage = d.failure?.stage ?? d.error?.stage ?? null

@@ -710,14 +710,16 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
     let mut sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
     let cfg = ctx.config().await;
     ctx.credential().await?;
-    // 1. The check.
+    // 1. The check. iii cloud's plan is the one gate: what is checked here (the local run, its
+    // findings) only informs, since iii cloud runs its own stages and keeps what is live when
+    // a deployment fails them.
     let check = ctx.store.read(|s| s.find_check(&request.check_id).cloned());
     let check = check
-        .filter(|c| c.environment_id == sel.env.id && c.ready)
+        .filter(|c| c.environment_id == sel.env.id && c.plan.status == PlanStatus::Clean)
         .ok_or_else(|| {
             CloudError::new(
                 "NOT_READY",
-                "The check does not exist, is of another environment, or is not ready.",
+                "The check does not exist, is of another environment, or iii cloud's plan does not accept it.",
             )
         })?;
     // The source or compose file the check was made for is still the workspace's.

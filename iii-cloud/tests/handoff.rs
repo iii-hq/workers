@@ -3403,6 +3403,18 @@ async fn a_failed_run_carries_whose_it_is_and_whether_the_worker_holds_it_back()
         owner_of("DOCKER_MISSING", true),
         (Some(RunOwner::Person), false)
     );
+    // Only a value holds it back: a worker in no group (the person's, blocking) does not.
+    let mut run = failed_run(&id, "abc");
+    run.error.as_mut().unwrap().code = "WORKERS_NOT_READY".into();
+    let mut group = prob("group", "UNGROUPED_WORKER");
+    group.owner = Owner::Person;
+    let c = iii_cloud::check::update_check(&h.ctx, &id, |c| {
+        c.run = Some(run);
+        c.problems = vec![group];
+    })
+    .unwrap();
+    let e = c.run.unwrap().error.unwrap();
+    assert_eq!((e.owner, e.withheld), (Some(RunOwner::Agent), false));
 }
 
 #[tokio::test]

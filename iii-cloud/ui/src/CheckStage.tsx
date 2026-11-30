@@ -1201,6 +1201,9 @@ export function CheckStage(props: CheckStageProps) {
   // are folded under Details (closed) and the screen asks for a new check.
   const replaced = staleSource && !running
   const ready = !!c?.ready && !running && !deployFix && !staleSource
+  // Deploy needs only iii cloud's plan to accept the commit: the local run and what is checked here inform, and iii
+  // cloud runs its own stages, keeping what is live when a deployment fails them.
+  const deployable = ready || (!!c && c.plan.status === 'clean' && !running && !deployFix && !staleSource)
   // A hand-off exists (`engaged`); the agent works only while `starting` or `working`, else it waits for something.
   const engaged = fixing(s) && !ready
   const waits = engaged && s.agent?.state === 'waiting'
@@ -1522,7 +1525,7 @@ export function CheckStage(props: CheckStageProps) {
       ? `Deploy will refuse: ${p?.environments.find((e) => e.name !== p.environment?.name && e.branch === targetNow)?.name ?? 'another environment'} follows ${targetNow}.`
       : undefined
   const prLock =
-    !assisted && ready && (!pr || pr.main_moved)
+    !assisted && deployable && (!pr || pr.main_moved)
       ? 'Open the pull request, and check again if the branch moved.'
       : undefined
   const staleDeploy = !!error && CHECK_AGAIN.has(error.code)
@@ -1538,6 +1541,7 @@ export function CheckStage(props: CheckStageProps) {
 
   const youN = needItems.length + decide.length
   const secretsOnly = missing.length > 0 && !youN && !needsAsk
+  const notYet = deployable ? `iii cloud's plan accepts ${sha7(c?.commit ?? '')}` : `Not ready for ${env} yet`
   // The header: the next thing to do, said with the lists' own lengths.
   const title = replaced
     ? `Check ${source} for ${env}`
@@ -1573,8 +1577,8 @@ export function CheckStage(props: CheckStageProps) {
               ]
                 .filter(Boolean)
                 .join(' · ')
-                .replace(/^./, (ch) => ch.toUpperCase()) || `Not ready for ${env} yet`
-            : `Not ready for ${env} yet`
+                .replace(/^./, (ch) => ch.toUpperCase()) || notYet
+            : notYet
   const chip = running ? (
     <StatusChip live>Checking</StatusChip>
   ) : ready ? (
@@ -1632,35 +1636,53 @@ export function CheckStage(props: CheckStageProps) {
   let action: ReactNode
   let note: ReactNode = null
   let barNote: ReactNode = null
-  if (ready || runPending) {
+  // Not ready and no check in flight: checking again is always on screen, unless a panel below that checks again is
+  // the one place for it (the header does not say it twice).
+  const noneInFlight = !running && !hubChecking
+  const panelChecks = shownStops.some((x) => x.key === 'outdated' || x.acts.some((a) => a.onClick === checkAgain))
+  if (deployable) {
     // The same lock reason as every other control that sends `iii-cloud::deploy` (`deployLock`), plus this action's own.
-    const off = ready ? (lock ?? takenLock ?? prLock ?? deployLock) : undefined
-    action = ready ? (
+    const off = lock ?? takenLock ?? prLock ?? deployLock
+    const deployNow = (
       <PageAction disabled={!!off} onClick={startDeploy}>
         {assisted
           ? `Deploy ${c ? sha7(c.commit) : ''} to ${env}${production ? '…' : ''}`
           : `Merge to ${pr?.base ?? p?.environment?.branch} and deploy to ${env}${production ? '…' : ''}`}
       </PageAction>
-    ) : (
-      <PageAction disabled={running} onClick={checkAgain}>
-        Start the local run
-      </PageAction>
     )
-    note = off ?? null
-    barNote = off ?? (ready ? "Only you can confirm this; your agent can't." : null)
+    // Not passed here (the local run failed or never ran, something here is open): Deploy goes all the same.
+    const unproven = ready
+      ? null
+      : 'Not passed here yet. iii cloud runs its own checks, and what is live keeps serving if they fail.'
+    const beside = ready
+      ? null
+      : runPending
+        ? 'Start the local run'
+        : noneInFlight && !panelChecks
+          ? 'Check again'
+          : null
+    action = beside ? (
+      <span className="iii-cloud-row">
+        <Button variant="secondary" disabled={running} onClick={checkAgain}>
+          {beside}
+        </Button>
+        {deployNow}
+      </span>
+    ) : (
+      deployNow
+    )
+    note = off ?? unproven
+    barNote = off ?? unproven ?? "Only you can confirm this; your agent can't."
   } else {
-    // Not ready and no check in flight: checking again is always on screen. With nothing else for the person to do
-    // (the agent has nothing, no list for them) it is the primary action; otherwise it sits beside the locked Deploy.
-    const idle = !running && !hubChecking
+    // With nothing else for the person to do (the agent has nothing, no list for them) Check again is the primary
+    // action; otherwise it sits beside the locked Deploy.
     const nothingElse = replaced || (!needN && !lines.length && !engaged)
     const deployOff = <PageAction onClick={() => undefined} disabled>{`Deploy to ${env}`}</PageAction>
-    // A panel below that checks again is the one place for it: the header does not say it twice.
-    const panelChecks = shownStops.some((x) => x.key === 'outdated' || x.acts.some((a) => a.onClick === checkAgain))
     action = panelChecks ? (
       deployOff
-    ) : idle && nothingElse ? (
+    ) : noneInFlight && nothingElse ? (
       <PageAction onClick={checkAgain}>Check again</PageAction>
-    ) : idle ? (
+    ) : noneInFlight ? (
       <span className="iii-cloud-row">
         <Button variant="secondary" onClick={checkAgain}>
           Check again
@@ -2117,10 +2139,10 @@ export function CheckStage(props: CheckStageProps) {
           confirmLabel={pr ? 'Merge and deploy' : 'Deploy'}
           onConfirm={deploy}
           locked={
-            ready && confirmFor !== c.id
-              ? 'The ready check changed while this was open. Close it and deploy the new one.'
-              : !ready
-                ? 'This is no longer the check that was ready to deploy. Check again.'
+            deployable && confirmFor !== c.id
+              ? 'The check changed while this was open. Close it and deploy the new one.'
+              : !deployable
+                ? 'This is no longer the check that could deploy. Check again.'
                 : (lock ?? takenLock ?? prLock ?? deployLockReason(s, envId, { stale, sending: false }))
           }
         />

@@ -1755,8 +1755,8 @@ pub fn person_check_ended(ctx: &Ctx, check: &Check, workspace: &std::path::Path)
 }
 
 /// What the agent owns in that check: its blocking problems, and a failed local run
-/// that is its to fix (not while the person has a blocking problem open: a missing value
-/// of theirs makes the run fail too, as in the Done branch). Nothing when the check is ready
+/// that is its to fix (not while the person owes a value: a missing value makes the run
+/// fail too, as in the Done branch). Nothing when the check is ready
 /// or only the person's things are open. None while its run still goes: not yet.
 fn person_check_lines(ctx: &Ctx, check_id: &str) -> Option<Vec<(String, String)>> {
     ctx.store.read(|s| {
@@ -1985,8 +1985,8 @@ pub enum RunOwner {
 /// `withheld`), `person_check_lines` and the Done branch. None for a run that did not fail.
 pub struct RunAsk {
     pub owner: RunOwner,
-    /// The worker would not send it to the agent now: the person has a blocking problem open (a
-    /// missing value fails the run too), so it is theirs first.
+    /// The worker would not send it to the agent now: the person owes a value (a missing value
+    /// fails the run too), so it is theirs first.
     pub withheld: bool,
     /// The agent's line (`(code, text)`), if there is one to send.
     pub line: Option<(String, String)>,
@@ -2049,12 +2049,15 @@ fn own_run<'a>(s: &'a crate::store::State, h: &'a Handoff) -> Option<&'a Run> {
     own_check_run(s, h).map(|(_, r)| r)
 }
 
-/// The person has a blocking problem open on this check: the input of `run_ask`, the same in
-/// every place that calls it.
+/// The person owes a value on this check, the one thing of theirs that also fails the local run:
+/// the input of `run_ask`, the same in every place that calls it. Anything else of theirs (a
+/// group, a setting) never keeps a run's failure from the agent.
 pub fn person_blocks(c: &Check) -> bool {
-    c.problems
-        .iter()
-        .any(|p| p.owner == Owner::Person && p.severity == Severity::Block)
+    c.problems.iter().any(|p| {
+        p.owner == Owner::Person
+            && p.severity == Severity::Block
+            && VALUE_CODES.contains(&p.code.as_str())
+    })
 }
 
 /// A failed run as `(code, "<message> (stage <stage>)")`.

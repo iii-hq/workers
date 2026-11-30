@@ -20,6 +20,7 @@
   "containers": {
     "ade": {
       "config_override": {
+        "http_host": "127.0.0.1",
         "http_port": 40002
       },
       "worker": "package://ade"

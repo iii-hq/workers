@@ -487,10 +487,16 @@ describe('the review: what a check that is not ready still offers', () => {
   const deployButtons = () => [...el.querySelectorAll('button')].filter((b) => /^Deploy\b/.test(b.textContent ?? ''))
 
   it('Check again is on screen when nothing is in flight: primary with nothing else to do, beside Deploy otherwise', async () => {
-    const quiet = await stage(noAgent({ ...B('deploy-passed'), check: { ...passed, ready: false } }))
+    const blocked = { ...passed, ready: false, plan: { ...passed.plan, status: 'blocked' as const } }
+    const quiet = await stage(noAgent({ ...B('deploy-passed'), check: blocked }))
     expect(btn('Check again')?.getAttribute('data-variant')).toBe('primary')
     await click(btn('Check again'))
     expect(lastCall(quiet.calls)).toMatchObject({ id: 'iii-cloud::check', payload: { from_page: true } })
+    // iii cloud's plan accepts it but it did not pass here: Deploy is open, Check again beside it.
+    await stage(noAgent({ ...B('deploy-passed'), check: { ...passed, ready: false } }))
+    expect(btn('Check again')?.getAttribute('data-variant')).toBe('secondary')
+    expect(deployButtons().some((b) => !b.hasAttribute('disabled'))).toBe(true)
+    expect(text()).toContain('Not passed here yet. iii cloud runs its own checks')
     await stage(B('deploy-problems'))
     expect(btn('Check again')?.getAttribute('data-variant')).toBe('secondary')
     expect(deployButtons().every((b) => b.hasAttribute('disabled'))).toBe(true)
@@ -654,7 +660,7 @@ describe('the review: what a check that is not ready still offers', () => {
     expect(go()?.hasAttribute('disabled')).toBe(false)
     await act(async () => hubOf(h.host).used(s.check!.environment_id, true))
     expect(go()?.hasAttribute('disabled')).toBe(true)
-    expect(dialog()?.textContent).toContain('no longer the check that was ready')
+    expect(dialog()?.textContent).toContain('no longer the check that could deploy')
   })
 
   it('the production name dialog locks when a newer READY check arrives while it is open, with no other lock, and says to close it', async () => {
@@ -676,9 +682,7 @@ describe('the review: what a check that is not ready still offers', () => {
       record: { ...s.check!, id: 'chk-newer-ready', checked_at: new Date(Date.now() + 60_000).toISOString() },
     } as ChangeEvent)
     expect(go()?.hasAttribute('disabled')).toBe(true)
-    expect(dialog()?.textContent).toContain(
-      'The ready check changed while this was open. Close it and deploy the new one.',
-    )
+    expect(dialog()?.textContent).toContain('The check changed while this was open. Close it and deploy the new one.')
   })
 
   it('on a replaced source Details › Warnings offers no action of the old check', async () => {
@@ -1266,7 +1270,8 @@ describe('the check follows the canvas', () => {
     for (const panel of el.querySelectorAll('[role=status]')) {
       expect(panel.querySelector('button[data-variant=primary]')).toBeNull()
     }
-    expect(primaries()).toHaveLength(0)
+    // The one primary is Deploy: iii cloud's plan accepts the commit, so a stopped agent locks nothing.
+    expect(primaries().map((b) => b.textContent)).toEqual([expect.stringMatching(/deploy/i)])
   })
 
   it('the header says no "Unlocks when" line; the phone bar does, once', async () => {
