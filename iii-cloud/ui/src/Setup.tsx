@@ -44,9 +44,10 @@ import type { CloudProjectChoice, ComposeFile, DeploymentList, Project, Status }
 const appFiles = (s: Status): ComposeFile[] => s.project?.importable?.manifests ?? s.compose_files ?? []
 
 /** The picked compose file, else the recommended one: the environment's, else one with a cloud section. */
-function pickFile(s: Status, picked: string | null): ComposeFile | undefined {
+/** The file shown: the person's pick, else the environment's own (`own`: the one on screen, not the selection's). */
+function pickFile(s: Status, picked: string | null, own: string | null | undefined): ComposeFile | undefined {
   const ok = appFiles(s).filter((f) => f.choosable)
-  const current = composeFile(s.project?.environment?.manifest)
+  const current = composeFile(own)
   return (
     ok.find((f) => f.path === picked) ??
     ok.find((f) => f.path === current) ??
@@ -282,7 +283,7 @@ function Confirm({
     const reset = () => {
       setPath(dir)
       setManifest(null)
-      setCpPick(pinned?.id ?? null)
+      setCpPick(pinned?.id ?? (route.newProject ? NEW : null))
       setEnvPick(null)
       setLocalCps(null)
     }
@@ -351,8 +352,6 @@ function Confirm({
         envList.find((e) => !e.production) ??
         envList.find((e) => e.production) ??
         envList[0])
-  const file = pickFile(view, manifest)
-  const files = appFiles(view)
   const repoName = project?.repository.split('/').pop() ?? ''
   const team = np.team || project?.team?.id || teams[0]?.id || ''
   const envName = creatingProject ? np.env.trim() : creatingEnv ? ne.name.trim() : (env?.name ?? '')
@@ -366,6 +365,10 @@ function Confirm({
       : e?.id === project?.environment?.id
         ? project?.environment?.manifest
         : null
+  // The environment on screen decides the file, never the selection's (a folder read selects production first).
+  const ownFile = env ? manifestOf(env) : project?.environment?.manifest
+  const file = pickFile(view, manifest, ownFile)
+  const files = appFiles(view)
   const importChoice =
     (project?.importable?.manifests.length ?? 0) > 1 && file
       ? { path: file.path, environment: file.suggested_environment }
@@ -386,16 +389,16 @@ function Confirm({
     : pin
       ? `Pick the folder of ${pin.repository || pin.name} first.`
       : !project.team && project.teams.length > 0
-      ? 'Choose a team first.'
-      : noAccess
-        ? `iii cloud can't see ${project.repository} on GitHub yet.`
-        : creatingProject && (!team || !np.env.trim())
-          ? 'Name the first environment first.'
-          : creatingEnv && !newEnvReady(newEnv)
-            ? 'Name the new environment first.'
-            : !creatingProject && !creatingEnv && !env
-              ? 'Pick an environment first.'
-              : null
+        ? 'Choose a team first.'
+        : noAccess
+          ? `iii cloud can't see ${project.repository} on GitHub yet.`
+          : creatingProject && (!team || !np.env.trim())
+            ? 'Name the first environment first.'
+            : creatingEnv && !newEnvReady(newEnv)
+              ? 'Name the new environment first.'
+              : !creatingProject && !creatingEnv && !env
+                ? 'Pick an environment first.'
+                : null
   const busy = !!actions.busy || checking
 
   const go2 = async () => {
@@ -454,7 +457,8 @@ function Confirm({
     // The compose file the row shows is the one the later check uses, always: with none, the worker takes the
     // one the environment's newest check used, which can be another. An older pick (a refused Change) never
     // outlives it. Importing checks nothing: the environment's page has Deploy.
-    hubOf(host).setPickedManifest(envId, fileValue || null)
+    // An environment whose file is not known here keeps its own: nothing is picked for it.
+    hubOf(host).setPickedManifest(envId, file?.path ?? (ownFile || null))
     go({ at: 'env', env: envId })
   }
 
@@ -476,7 +480,7 @@ function Confirm({
       : env
         ? wayNote(env)
         : undefined
-  const fileValue = file?.path ?? composeFile(project?.environment?.manifest)
+  const fileValue = file?.path ?? composeFile(ownFile)
   // No file listed (a project already in iii cloud lists none here): the one shown is the environment's own.
   const fileNoteText = file
     ? fileNote(file, false, false)
@@ -498,7 +502,7 @@ function Confirm({
         emptyLabel="Choose folder"
         onChange={(dir) => pickFolder(dir)}
       />
-      {refused && !pin && !project ? <Refusal error={refused} onPath={pickFolder} /> : null}
+      {refused && !project ? <Refusal error={refused} onPath={(dir) => pickFolder(dir, pin)} /> : null}
       {project ? (
         <>
           <dl className="iii-cloud-facts">
@@ -546,7 +550,8 @@ function Confirm({
   )
 
   const here = new Set(cloudProjects.map((c) => c.id))
-  const others = account.projects.filter((p) => !here.has(p.id))
+  // One with no repository can't take any folder: the worker refuses every one.
+  const others = account.projects.filter((p) => !here.has(p.id) && p.repository)
   const manyTeams = new Set(others.map((p) => p.team.id)).size > 1
   const choosing = (id: string) => {
     setPin(null)
@@ -692,7 +697,7 @@ function Confirm({
         items={files.map((f) => ({
           id: f.path,
           label: <Mono>{f.path}</Mono>,
-          description: fileNote(f, f.path === pickFile(view, null)?.path),
+          description: fileNote(f, f.path === pickFile(view, null, ownFile)?.path),
           disabled: !f.choosable,
         }))}
         onPick={setManifest}

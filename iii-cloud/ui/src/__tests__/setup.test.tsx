@@ -387,6 +387,34 @@ describe('the button: imports only, then the environment page', () => {
     expect(of(h, 'iii-cloud::check')).toEqual([])
   })
 
+  it('the compose file is the own of the environment on screen, not of the one selected first', async () => {
+    // The folder read selects production; the Environment row shows dev, whose file is another.
+    const STAGING = 'api/worker-compose.staging.yaml'
+    const b = boards['setup-existing']
+    const envs = [registry.environments![0], { ...DEV, manifest: STAGING }]
+    const status = { ...b.status, project: { ...chosen, cloud_projects: [{ ...registry, environments: envs }] } }
+    const h = await mount(status, ctx(b.context!), cloudAnswers(b.cloud ?? {}))
+    expect(text()).toContain(STAGING)
+    await click(primary())
+    expect(hubOf(h.host).pickedManifest(DEV.id)).toBe(STAGING)
+  })
+
+  it('a project with no repository is not offered: no folder could be picked for it', async () => {
+    const b = boards['setup-existing']
+    const listed = (b.cloud as Record<string, { projects: unknown[] }>)[`/teams/${TEAM.id}/projects`]
+    await mount(
+      b.status,
+      ctx(b.context!),
+      cloudAnswers({
+        ...b.cloud,
+        [`/teams/${TEAM.id}/projects`]: { projects: [...listed.projects, { id: 'x9', name: 'loose-ends' }] },
+      }),
+    )
+    await click(changeOf('Project') ?? null)
+    expect(text()).toContain('docs-site')
+    expect(text()).not.toContain('loose-ends')
+  })
+
   it('a new project: create, then use the made ids; its first environment is the one opened', async () => {
     const made = {
       project_id: 'p-new',
