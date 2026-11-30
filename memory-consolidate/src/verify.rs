@@ -52,7 +52,7 @@ const CUT: &str = " … ";
 /// also match memory reporting that session-manager is the missing worker.
 const OLD_MEMORY: &str = "memory::transcript: remote error (function_not_found)";
 /// The code memory refuses a call from inside an agent turn with.
-const FORBIDDEN: &str = "forbidden: ";
+pub(crate) const FORBIDDEN: &str = "forbidden: ";
 
 pub struct VerifyOptions {
     pub model: String,

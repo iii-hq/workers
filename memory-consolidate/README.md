@@ -1,6 +1,6 @@
 # memory-consolidate
 
-Scheduled hygiene sibling of the [`memory`](https://github.com/iii-hq/workers/tree/main/memory) worker. Finds near-duplicate memories in every bank and merges them: the duplicate retires with a `superseded_by` pointer (never a delete), the survivor absorbs the observation as corroboration. A memory from the user always survives over a note an agent saved from a turn, and that note never retires it. An alias tier retags memories whose entity handle is another spelling of a handle the bank already uses. An opt-in verify tier checks extraction fidelity: it compares each note with the span of conversation it was extracted from and replaces a note that span contradicts. Every write goes through memory's supersede, update and correct seams (`memory::supersede`, `memory::update`, `memory::correct`), pinned memories untouchable, every change visible as a `memory::on-item-changed` event. Install, stop, or remove it without touching stored memory.
+Scheduled hygiene sibling of the [`memory`](https://github.com/iii-hq/workers/tree/main/memory) worker. Finds near-duplicate memories in every bank and merges them: the duplicate retires with a `superseded_by` pointer (never a delete), the survivor absorbs the observation as corroboration. A memory from the user always survives over a note an agent saved from a turn, and that note never retires it. An alias tier retags memories whose entity handle is another spelling of a handle the bank already uses. An opt-in promote tier rewrites a decision written with a ticket key without the key, which moves to its entities, so it outlives the ticket's status. An opt-in verify tier checks extraction fidelity: it compares each note with the span of conversation it was extracted from and replaces a note that span contradicts. Every write goes through memory's supersede, update and correct seams (`memory::supersede`, `memory::update`, `memory::correct`), pinned memories untouchable, every change visible as a `memory::on-item-changed` event. Install, stop, or remove it without touching stored memory.
 
 ## Install
 
@@ -18,7 +18,7 @@ Plan without writing; the `run` response is the plan:
 iii call memory-consolidate::run dry_run=true
 ```
 
-A dry run is read-only: it reports the deterministic groups and the alias pairs it would merge, skips the LLM, semantic and verify tiers and the alias judge (no recall, embedding, transcript, model or rule calls), and writes no memory, cursor, pass report or `last_run`, so `memory-consolidate::status` keeps showing the last real pass. The configured `dry_run: true` (scheduled planning mode) makes the same read-only plan but records it in `reports` and checkpoints `last_run`, so the schedule still waits `interval_hours` between passes.
+A dry run is read-only: it reports the deterministic groups and the alias pairs it would merge, skips the LLM, semantic, promote and verify tiers and the alias judge (no recall, embedding, transcript, model or rule calls), and writes no memory, cursor, pass report or `last_run`, so `memory-consolidate::status` keeps showing the last real pass. The configured `dry_run: true` (scheduled planning mode) makes the same read-only plan but records it in `reports` and checkpoints `last_run`, so the schedule still waits `interval_hours` between passes.
 
 Apply for one bank only:
 
@@ -49,13 +49,13 @@ Each observer stays `pending` until its function registers, so the cron, configu
 
 ## Configuration
 
-All fields hot-reload through the `configuration` worker: `enabled`, `interval_hours`, `dry_run` (scheduled passes plan-only), `banks` (allowlist, empty = all), `max_supersedes_per_run` (safety cap; remainder waits for the next pass), `max_llm_calls_per_run` (200: `router::complete` calls per pass, the judge, alias, semantic and verify tiers of every bank together; the rest waits for the next pass with a `deferred` note; 0 = no model calls), `alias_merge_enabled` (on by default, see the alias tier below), `verify_enabled` (off by default) and `verify_max_per_run` (20), see the verify tier below.
+All fields hot-reload through the `configuration` worker: `enabled`, `interval_hours`, `dry_run` (scheduled passes plan-only), `banks` (allowlist, empty = all), `max_supersedes_per_run` (safety cap; remainder waits for the next pass), `max_llm_calls_per_run` (200: `router::complete` calls per pass, the judge, alias, semantic, promote and verify tiers of every bank together; the rest waits for the next pass with a `deferred` note; 0 = no model calls), `alias_merge_enabled` (on by default, see the alias tier below), `promote_decisions_enabled` (off by default, see the promote tier below), `verify_enabled` (off by default) and `verify_max_per_run` (20), see the verify tier below.
 
-To run without model calls, set `max_llm_calls_per_run` to 0 (spelling aliases still merge, near pairs wait with a note), or turn off `alias_merge_enabled` and `semantic_enabled`; `llm_assist_enabled` and `verify_enabled` are off by default and call the model only when turned on.
+To run without model calls, set `max_llm_calls_per_run` to 0 (spelling aliases still merge, near pairs wait with a note), or turn off `alias_merge_enabled` and `semantic_enabled`; `llm_assist_enabled`, `promote_decisions_enabled` and `verify_enabled` are off by default and call the model only when turned on.
 
 ### The model
 
-`llm_model` serves the judge, alias, semantic and verify tiers. A pinned `provider::id` is used as written, and the router is not asked. Left empty, the model is automatic, by the same rule as memory's `extraction_model`:
+`llm_model` serves the judge, alias, semantic, promote and verify tiers. A pinned `provider::id` is used as written, and the router is not asked. Left empty, the model is automatic, by the same rule as memory's `extraction_model`:
 
 1. A provider is usable when it is available and signed in, or owns its sign-in (no credential env var).
 2. Tier 1: the default model of the first usable provider, by provider id.
@@ -128,6 +128,31 @@ Config: `semantic_batch` (8 memories per LLM call), `semantic_candidates` (4 per
 III_NAMESPACE=<ns> cargo test --test judge_golden -- --ignored --nocapture
 ```
 
+## The promote tier (opt-in, off by default)
+
+Memory stops giving a turn a line that names a work item (a ticket key, a pull request, a commit) 7 days after it was last stated: a ticket's status ends with the ticket. A decision, a pitfall or a way of doing something written with the key ("ficou decidido (premissa no KAN-156) que …") expires with it. `promote_decisions_enabled` (off by default) runs one more tier per bank, after the semantic tier and before the verify tier, on a fresh fetch: such a line is rewritten without the key, and the key moves to the line's `entities`, so the line stays in turns and stays linked to the ticket.
+
+- **Candidates.** Live, unpinned memories whose text names a ticket key, by memory's rule: `[A-Z]{2,10}-<digits>` as a whole word, less memory's list of standards and zones (`UTF-8`, `SHA-256`, `UTC-3`, `RFC-…`). Pull requests and commits are not keys. A note an agent saved from a turn is a candidate too, as in the verify tier.
+- **Judge.** One `router::complete` call per 10 candidates, oldest first, with a strict JSON reply. Anything else fails to parse.
+
+  ```json
+  {"lines":[{"line":"l1","kind":"status"},{"line":"l2","kind":"durable","text":"<the line without its keys>"}]}
+  ```
+
+  `status` is a work item's progress or state and is left alone. `durable` is a decision, a pitfall, a how-to or a fact that outlives the ticket. The judge is told to answer `status` when unsure. A line it does not answer is left alone.
+- **Check.** A durable rewrite is written only when it drops nothing but the ticket keys and the connector words next to them. Over normalized words (the normalization duplicates use, each symbol it would read as a space, such as `≤`, `≠`, `$` or `?`, a word of its own), the rewrite must be the old line with runs of words taken out. A run holds keys and these connector words: `a and ao as by card conforme da das de do dos e em for from in issue na nas no nos o of on os para pela pelo per premissa see the ticket ver via`. Each connector in it leads to a key (`premissa no KAN-156`, `in MOT-12 and KAN-3`), except `card`, `issue` or `ticket` right after one (`the KAN-1 ticket`). So no word or symbol is added, changed or moved, every number other than the keys' stays, and the rewrite is not empty. It names no ticket key by memory's rule, so a key inside a longer word (`KAN-2/KAN-3`) is refused too. A connector away from a key, or after it, is a word of the fact ("use no retries", "KAN-1: no retries") and is never dropped. The alignment tries every way to pair the words, so in `Decidido no KAN-1 no deploy` -> `Decidido no deploy` the first `no` goes with the key. `ficou decidido (premissa no KAN-156) que X` -> `ficou decidido que X` passes. A refused rewrite counts in `decisions_refused`, writes nothing, and ends in one note per bank, for example `promote: refused 1 (a number of the line is gone 1)`.
+- **The write.** First `memory::update { bank, id, entities, expected_memory, reason }` adds the keys, lowercased, to the line's entities, guarded with the line as this pass read it. Then `memory::correct` replaces the line with the rewrite, guarded with the record the update returned. The new record keeps the old one's entities (the keys included), tags, confidence, source and statement date, and the old one retires into it with a `superseded_by` pointer. The reason, for example `promoted off the ticket: kan-156 kept as an entity`, is stored as `source.correction_reason` and rides the events. When the rewrite already exists as a live memory, the line retires into that twin, which then gets the keys through the same guarded `memory::update`; a pinned twin, or one with no room for them, is left as it is with a note: ``promote: the record that took `<id>` does not carry kan-156``. When memory refuses the correction (`changed`, `edited`, `text_exists`, ...), the line stays as it was, with the key now also an entity, and a note counts it: `promote: skipped 1 (edited 1)`. A line whose keys are not all entities yet and would then carry more than eight handles is left alone (`more than 8 handles`). A line that also names a pull request or a commit still expires after the rewrite.
+- **Cursor.** A per-bank cursor in the state worker (scope `memory_consolidate`, key `promote_cursor:{bank}`), keyed by `(updated_at, id)` and saved after each batch, so a status line is judged once, and again only when it is rewritten.
+- **Caps.** Judge calls count in `llm_calls`, tokens and cost, and against `max_llm_calls_per_run`. Each promotion spends one unit of `max_supersedes_per_run` and counts in `decisions_promoted`, not `superseded`. When either cap runs out the tier is `deferred` with a note; a batch cut short by the write cap is judged again on the next pass. The model comes from `llm_model`.
+- **Failure handling.** A reply that does not parse or is cut short splits the batch in halves, down to one line, as in the semantic tier. A lone line whose reply is still unusable is passed once another reply of the pass has parsed (`promote: skipped 1 (no usable reply 1)`); while none has, a second such line or the batch's end stops the tier, the cursor before the batch. A transport error or a failed write stops the tier for that bank with a note, the cursor before the batch. Memory's `forbidden` (a run started inside an agent turn) is a bank error.
+- **Dry runs** make no model call and no write. The bank gets the note `dry-run: promote tier unevaluated; N unpinned memories name a ticket key`.
+
+**Judge eval.** `tests/promote_golden.rs` sends 10 labelled lines (4 status, 3 decisions, 3 pitfalls, in Portuguese and English) as one batch through the real prompt, parser and check. A status line rewritten is **harmful** and must be 0. A durable line left alone or refused is a miss. It has not been run yet.
+
+```bash
+III_NAMESPACE=<ns> cargo test --test promote_golden -- --ignored --nocapture
+```
+
 ## The verify tier (opt-in, off by default)
 
 `verify_enabled` (off by default) runs one more tier per bank, after the semantic tier. It checks extraction fidelity: for each note it reads the note's own span, the lines the note was extracted or saved from, and asks a `router::complete` judge whether that span contradicts the note. A contradicted note is replaced by a corrected one. The old note retires with a `superseded_by` pointer and stays visible with `include_superseded: true`.
@@ -135,7 +160,7 @@ III_NAMESPACE=<ns> cargo test --test judge_golden -- --ignored --nocapture
 The tier catches a note that misstates its own source. It does not catch a note that went out of date later: it never reads a conversation after the span, a span that does not mention the note counts as support, and a reinforced note is skipped.
 
 - **Transcript.** The tier never calls session-manager. It asks memory for the note's source through `memory::transcript`, which returns the user, assistant and notice lines of that span, redacted, a long line as its head and tail. An extracted note's span runs from the first to the last entry of its extraction run. A note an agent saved from a turn is read as that turn, plus the user message right before it.
-- **Order.** Priority notes go first: corrections this tier wrote, `inferred` notes, and `stated` notes saved from a turn. Plain extracted notes follow, with what is left of `verify_max_per_run`. Pinned notes are never checked.
+- **Order.** Priority notes go first: corrections this tier or the promote tier wrote, `inferred` notes, and `stated` notes saved from a turn. Plain extracted notes follow, with what is left of `verify_max_per_run`. Pinned notes are never checked.
 - **Cursor.** Each bank keeps two positions in the state worker (scope `memory_consolidate`, key `verify_cursor:{bank}`): one for priority notes, one for the rest, each keyed by `(updated_at, id)`. It is saved after each note that cost a call, so a crash never pays for a judge call twice. A note edited since (a tag or entity edit included) is checked again. A cursor that cannot be read or decoded stops the tier with a note.
 - **Judge reply.** Strict JSON, one of two shapes. Anything else fails to parse.
 
@@ -185,7 +210,7 @@ Normalization keeps operators and signs (`<`, `<=`, `!=`, `+`, `#`, `-5`) and an
 
 ## Boundaries
 
-- Never touches memory's files; every mutation goes through `memory::update` for an alias retag, `memory::supersede` (with `reinforce` on merges, so the survivor absorbs the duplicate's observations in the same call; never from an agent's note, which is not the user saying it again, nor from a `demoted-rule` line, so its count cannot carry a twin back into the rule), or `memory::correct` for the verify tier — the same append-only, last-wins contract as everything else. Every change carries a `reason` on its `memory::on-item-changed` events.
+- Never touches memory's files; every mutation goes through `memory::update` for an alias retag or a promoted line's key, `memory::supersede` (with `reinforce` on merges, so the survivor absorbs the duplicate's observations in the same call; never from an agent's note, which is not the user saying it again, nor from a `demoted-rule` line, so its count cannot carry a twin back into the rule), or `memory::correct` for the promote and verify tiers — the same append-only, last-wins contract as everything else. Every change carries a `reason` on its `memory::on-item-changed` events.
 - Pinned memories are never superseded, even inside a duplicate group, and never retagged.
 - Every `memory::supersede` carries `expected_memory` and `expected_superseded_by`, both records as this pass read them, so a memory worker that knows these guards refuses a record edited since; the pass reports the error and stays due. An older memory worker ignores the fields.
 - A memory worker whose `memory::recall` does not report `vector_coverage` is judged as before, with one note per bank: `memory worker did not report vector coverage; semantic tier judged without knowing it; upgrade memory`.

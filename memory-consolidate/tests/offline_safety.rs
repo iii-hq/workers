@@ -305,6 +305,19 @@ impl ConsolidationTransport for Boundary {
                         .iter()
                         .position(|r| r["id"] == payload["id"])
                         .unwrap();
+                    // Memory's twin path: a live record already holds the
+                    // text, so the old one retires into it as it is.
+                    let twin = inner
+                        .rows
+                        .iter()
+                        .find(|r| r["text"] == payload["text"] && r["invalid_at"].is_null())
+                        .cloned();
+                    if let Some(twin) = twin {
+                        inner.rows[old]["invalid_at"] = json!(100);
+                        inner.rows[old]["superseded_by"] = twin["id"].clone();
+                        let superseded = inner.rows[old].clone();
+                        return Ok(json!({"corrected":true,"memory":twin,"superseded":superseded}));
+                    }
                     let new_id = format!("{}-corrected", payload["id"].as_str().unwrap());
                     let mut fresh = inner.rows[old].clone();
                     fresh["id"] = json!(new_id);
@@ -3362,4 +3375,331 @@ async fn a_memory_with_more_than_eight_handles_is_never_retagged() {
     assert_eq!(undone.skipped, ["c"]);
     assert!(payloads(&boundary, "memory::update").is_empty());
     assert_eq!(entities_of(&boundary, "c"), json!(merged));
+}
+
+// ---- promote tier -----------------------------------------------------------
+
+fn promote_only() -> WorkerConfig {
+    WorkerConfig {
+        promote_decisions_enabled: true,
+        ..deterministic_only()
+    }
+}
+
+const DECISION: &str =
+    "Ficou decidido (premissa no KAN-156) que o consolidate nunca apaga memórias.";
+const PROMOTED: &str = "Ficou decidido que o consolidate nunca apaga memórias.";
+const STATUS: &str = "O KAN-158 teve veredito reprovado na rodada 14.";
+const RETRIES: &str = "Decided in MOT-12: retry 3 times.";
+
+/// Three unpinned lines that name a key, one that names none, one pinned.
+fn keyed_rows() -> Vec<Value> {
+    let mut decision = row("decision", DECISION, 1);
+    decision["entities"] = json!(["claude-code"]);
+    let mut pinned = row("pinned", "Decided in KAN-9: keep this pinned.", 5);
+    pinned["pinned"] = json!(true);
+    vec![
+        decision,
+        row("status", STATUS, 2),
+        row("retries", RETRIES, 3),
+        row("plain", "User drinks green tea every morning.", 4),
+        pinned,
+    ]
+}
+
+/// l1 durable, l2 status, l3 durable with a changed number.
+fn sort_lines(boundary: &Boundary) {
+    boundary.decision(json!({"lines":[
+        {"line":"l1","kind":"durable","text":PROMOTED},
+        {"line":"l2","kind":"status"},
+        {"line":"l3","kind":"durable","text":"Decided: retry 4 times."},
+    ]}));
+}
+
+fn promote_cursor(boundary: &Boundary) -> Value {
+    boundary.snapshot()["state"]["promote_cursor:offline"].clone()
+}
+
+fn row_of(boundary: &Boundary, id: &str) -> Value {
+    boundary
+        .0
+        .lock()
+        .unwrap()
+        .rows
+        .iter()
+        .find(|r| r["id"] == id)
+        .unwrap()
+        .clone()
+}
+
+#[tokio::test]
+async fn promote_rewrites_a_durable_line_without_its_key_kept_as_an_entity() {
+    let boundary = Boundary::with_rows(keyed_rows());
+    boundary.0.lock().unwrap().guarded = true;
+    sort_lines(&boundary);
+    let response = run(&boundary, promote_only(), false).await;
+    let bank = &response.banks[0];
+    assert!(bank.errors.is_empty(), "{bank:?}");
+    assert!(response.checkpointed);
+    assert_eq!((bank.decisions_promoted, bank.decisions_refused), (1, 1));
+    assert_eq!(
+        bank.notes,
+        ["promote: refused 1 (a number of the line is gone 1)"]
+    );
+    // One call for the unpinned lines that name a key, oldest first.
+    assert_eq!(
+        payloads(&boundary, "router::complete"),
+        [json!({"prompt": format!("l1: {DECISION}\nl2: {STATUS}\nl3: {RETRIES}\n")})]
+    );
+    // The key goes on the line first, guarded; the correction is guarded
+    // with the record that update returned, so the replacement inherits it.
+    let updates = payloads(&boundary, "memory::update");
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["id"], "decision");
+    assert_eq!(updates[0]["entities"], json!(["claude-code", "kan-156"]));
+    assert_eq!(updates[0]["expected_memory"]["revision"], 0);
+    let corrections = payloads(&boundary, "memory::correct");
+    assert_eq!(corrections.len(), 1);
+    assert_eq!(corrections[0]["id"], "decision");
+    assert_eq!(corrections[0]["text"], PROMOTED);
+    assert_eq!(
+        corrections[0]["reason"],
+        "promoted off the ticket: kan-156 kept as an entity"
+    );
+    assert_eq!(corrections[0]["expected_memory"]["revision"], 1);
+    let promoted = row_of(&boundary, "decision-corrected");
+    assert_eq!(promoted["text"], PROMOTED);
+    assert_eq!(promoted["entities"], json!(["claude-code", "kan-156"]));
+    assert!(promoted["invalid_at"].is_null());
+    // The status line and the refused rewrite are untouched.
+    for (id, text) in [("status", STATUS), ("retries", RETRIES)] {
+        let r = row_of(&boundary, id);
+        assert_eq!((&r["text"], &r["revision"]), (&json!(text), &json!(0)));
+        assert!(r["invalid_at"].is_null());
+    }
+    assert_eq!(
+        promote_cursor(&boundary),
+        json!({"updated_at":3,"id":"retries"})
+    );
+
+    // The next pass has no new line that names a key: no call.
+    let again = run(&boundary, promote_only(), false).await;
+    assert_eq!(model_calls(&boundary), 1);
+    assert_eq!(again.banks[0].decisions_promoted, 0);
+}
+
+#[tokio::test]
+async fn promote_leaves_a_line_with_no_room_for_its_key_alone() {
+    let mut full = row("decision", DECISION, 1);
+    full["entities"] = json!([
+        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "user"
+    ]);
+    let boundary = Boundary::with_rows(vec![full]);
+    boundary.decision(json!({"lines":[{"line":"l1","kind":"durable","text":PROMOTED}]}));
+    let response = run(&boundary, promote_only(), false).await;
+    let bank = &response.banks[0];
+    assert!(payloads(&boundary, "memory::update").is_empty());
+    assert!(payloads(&boundary, "memory::correct").is_empty());
+    assert_eq!(bank.decisions_promoted, 0);
+    assert_eq!(bank.notes, ["promote: skipped 1 (more than 8 handles 1)"]);
+
+    // Already an entity: no update to send, so no cap to apply.
+    let mut tagged = row("decision", DECISION, 1);
+    tagged["entities"] = json!([
+        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "kan-156", "user"
+    ]);
+    let boundary = Boundary::with_rows(vec![tagged]);
+    boundary.decision(json!({"lines":[{"line":"l1","kind":"durable","text":PROMOTED}]}));
+    let response = run(&boundary, promote_only(), false).await;
+    assert!(payloads(&boundary, "memory::update").is_empty());
+    assert_eq!(payloads(&boundary, "memory::correct").len(), 1);
+    assert_eq!(response.banks[0].decisions_promoted, 1);
+    assert!(response.banks[0].notes.is_empty());
+}
+
+#[tokio::test]
+async fn promote_links_a_live_twin_that_takes_the_line() {
+    let rows = || {
+        let mut decision = row("decision", DECISION, 1);
+        decision["entities"] = json!(["claude-code"]);
+        vec![decision, row("twin", PROMOTED, 2)]
+    };
+    let boundary = Boundary::with_rows(rows());
+    boundary.0.lock().unwrap().guarded = true;
+    boundary.decision(json!({"lines":[{"line":"l1","kind":"durable","text":PROMOTED}]}));
+    let response = run(&boundary, promote_only(), false).await;
+    let bank = &response.banks[0];
+    assert!(bank.errors.is_empty() && bank.notes.is_empty(), "{bank:?}");
+    assert_eq!(bank.decisions_promoted, 1);
+    let updates = payloads(&boundary, "memory::update");
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[1]["id"], "twin");
+    assert_eq!(updates[1]["entities"], json!(["kan-156"]));
+    assert_eq!(updates[1]["expected_memory"]["revision"], 0);
+    assert_eq!(row_of(&boundary, "decision")["superseded_by"], "twin");
+    assert_eq!(row_of(&boundary, "twin")["entities"], json!(["kan-156"]));
+
+    // A pinned twin is never retagged: the note says what it lacks.
+    let mut pinned = rows();
+    pinned[1]["pinned"] = json!(true);
+    let boundary = Boundary::with_rows(pinned);
+    boundary.decision(json!({"lines":[{"line":"l1","kind":"durable","text":PROMOTED}]}));
+    let response = run(&boundary, promote_only(), false).await;
+    assert_eq!(payloads(&boundary, "memory::update").len(), 1);
+    assert_eq!(
+        response.banks[0].notes,
+        ["promote: the record that took `decision` does not carry kan-156"]
+    );
+}
+
+#[tokio::test]
+async fn promote_stops_at_the_caps_with_the_rest_left_for_the_next_pass() {
+    let durable = |line: &str, text: &str| json!({"line":line,"kind":"durable","text":text});
+    let rows = vec![
+        row("decision", DECISION, 1),
+        row("pnpm", "Decided in KAN-7: use pnpm.", 2),
+    ];
+    let boundary = Boundary::with_rows(rows.clone());
+    boundary
+        .decision(json!({"lines":[durable("l1", PROMOTED), durable("l2", "Decided: use pnpm.")]}));
+    let one_write = WorkerConfig {
+        max_supersedes_per_run: 1,
+        ..promote_only()
+    };
+    let response = run(&boundary, one_write, false).await;
+    let bank = &response.banks[0];
+    assert_eq!((bank.decisions_promoted, bank.capped), (1, 1));
+    assert_eq!(
+        bank.notes,
+        ["promote tier deferred: per-run supersede cap reached"]
+    );
+    assert_eq!(payloads(&boundary, "memory::correct").len(), 1);
+    // The batch is not passed: its unwritten line is judged again.
+    assert!(promote_cursor(&boundary).is_null());
+
+    // A spent cap costs no call.
+    for (cfg, note) in [
+        (
+            WorkerConfig {
+                max_llm_calls_per_run: 0,
+                ..promote_only()
+            },
+            "promote tier deferred: per-run LLM call cap reached",
+        ),
+        (
+            WorkerConfig {
+                max_supersedes_per_run: 0,
+                ..promote_only()
+            },
+            "promote tier deferred: per-run supersede cap reached",
+        ),
+    ] {
+        let boundary = Boundary::with_rows(rows.clone());
+        let response = run(&boundary, cfg, false).await;
+        assert_eq!(model_calls(&boundary), 0);
+        assert_eq!(response.banks[0].notes, [note]);
+    }
+}
+
+#[tokio::test]
+async fn promote_holds_the_cursor_on_an_unusable_reply_and_errs_when_forbidden() {
+    let boundary = Boundary::with_rows(keyed_rows());
+    // The three lines, then halves: two lone lines and no reply parsed is
+    // the judge failing, not a poison line.
+    for _ in 0..4 {
+        boundary.decision(json!({"lines":[{"line":"l1","kind":"maybe"}]}));
+    }
+    let response = run(&boundary, promote_only(), false).await;
+    let bank = &response.banks[0];
+    assert_eq!(model_calls(&boundary), 4);
+    assert!(bank.errors.is_empty());
+    assert_eq!(bank.notes.len(), 1);
+    assert!(
+        bank.notes[0].starts_with("promote tier stopped: unparseable promote reply")
+            && bank.notes[0].ends_with("cursor held before `decision`"),
+        "{:?}",
+        bank.notes
+    );
+    assert!(payloads(&boundary, "memory::correct").is_empty());
+    assert!(promote_cursor(&boundary).is_null());
+
+    // A failed write stops the tier with a note, nothing corrected.
+    let boundary = Boundary::with_rows(keyed_rows());
+    sort_lines(&boundary);
+    boundary.fail_once("memory::update");
+    let failed = run(&boundary, promote_only(), false).await;
+    assert_eq!(
+        failed.banks[0].notes,
+        ["promote tier stopped: memory::update: injected transport failure"]
+    );
+    assert!(payloads(&boundary, "memory::correct").is_empty());
+    // Memory refuses a run from inside an agent turn: a bank error.
+    let boundary = Boundary::with_rows(keyed_rows());
+    boundary
+        .0
+        .lock()
+        .unwrap()
+        .replies
+        .push_back(Err("router::complete: forbidden: called from a turn".into()));
+    let refused = run(&boundary, promote_only(), false).await;
+    assert_eq!(
+        refused.banks[0].errors,
+        ["promote tier stopped: router::complete: forbidden: called from a turn"]
+    );
+    assert!(!refused.checkpointed);
+}
+
+#[tokio::test]
+async fn promote_splits_a_batch_whose_reply_is_unusable_and_passes_a_poison_line() {
+    let rows = vec![
+        row("decision", DECISION, 1),
+        row("pnpm", "Decided in KAN-7: use pnpm.", 2),
+    ];
+    let boundary = Boundary::with_rows(rows);
+    boundary.0.lock().unwrap().replies.push_back(Ok(json!({
+        "message":{"stop_reason":"length","content":[]}
+    })));
+    boundary.decision(json!({"lines":[{"line":"l1","kind":"durable","text":PROMOTED}]}));
+    boundary.0.lock().unwrap().replies.push_back(Ok(json!({
+        "message":{"stop_reason":"stop","content":[{"type":"text","text":"All status."}]}
+    })));
+    let response = run(&boundary, promote_only(), false).await;
+    let bank = &response.banks[0];
+    assert_eq!(model_calls(&boundary), 3);
+    assert_eq!(bank.decisions_promoted, 1);
+    assert_eq!(bank.notes, ["promote: skipped 1 (no usable reply 1)"]);
+    // Both lines are passed: the poison line costs no call on the next pass.
+    assert_eq!(promote_cursor(&boundary)["id"], "pnpm");
+    run(&boundary, promote_only(), false).await;
+    assert_eq!(model_calls(&boundary), 3);
+}
+
+#[tokio::test]
+async fn a_promote_dry_run_counts_the_lines_and_writes_nothing() {
+    let boundary = Boundary::with_rows(keyed_rows());
+    let before = boundary.snapshot();
+    let response = run(&boundary, promote_only(), true).await;
+    assert_eq!(model_calls(&boundary), 0);
+    assert!(payloads(&boundary, "memory::update").is_empty());
+    assert!(payloads(&boundary, "memory::correct").is_empty());
+    assert_eq!(before, boundary.snapshot());
+    assert_eq!(
+        response.banks[0].notes,
+        ["dry-run: promote tier unevaluated; 3 unpinned memories name a ticket key"]
+    );
+}
+
+#[tokio::test]
+async fn promote_is_off_by_default() {
+    let boundary = Boundary::with_rows(keyed_rows());
+    let cfg = deterministic_only();
+    assert!(!cfg.promote_decisions_enabled);
+    let response = run(&boundary, cfg, false).await;
+    assert_eq!(model_calls(&boundary), 0);
+    assert!(payloads(&boundary, "memory::correct").is_empty());
+    assert!(promote_cursor(&boundary).is_null());
+    let bank = serde_json::to_value(&response.banks[0]).unwrap();
+    for counter in ["decisions_promoted", "decisions_refused"] {
+        assert!(bank.get(counter).is_none(), "{bank}");
+    }
 }
