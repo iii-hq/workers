@@ -57,7 +57,7 @@ const title = () => el.querySelector('h2.iii-cloud-h')?.textContent
 const path = () => el.querySelector('[role=toolbar] nav')?.textContent
 const radio = (label: string) =>
   [...el.querySelectorAll('[role=radio]')].find((r) => r.textContent?.startsWith(label)) as HTMLElement | undefined
-const region = (name: string) => el.querySelector(`[role=region][aria-label="${name}"]`)
+const region = (name: string) => el.querySelector(`[role=region][aria-label="${name}"], section[aria-label="${name}"]`)
 const route = { at: 'deploy', env: DEV.id } as const
 
 describe('one screen, no step rail', () => {
@@ -71,7 +71,7 @@ describe('one screen, no step rail', () => {
   it('opening it with no check starts nothing: what goes, and Check', async () => {
     const h = await board('deploy-what')
     expect(title()).toBe('Check feat/search-rank for dev')
-    expect(text()).toContain('feat/search-rank: 3 commits, to dev')
+    expect(text()).toContain("feat/search-rank: 3 commits dev doesn't have, to dev")
     expect(worker(h.calls)).toEqual([])
     expect(btn('Deploy to dev')?.hasAttribute('disabled')).toBe(true)
     await click(btn('Check'))
@@ -83,13 +83,18 @@ describe('one screen, no step rail', () => {
 
   it('Ready: Deploy, then the same screen follows the deployment', async () => {
     const h = await board('deploy-review', {}, { 'iii-cloud::deploy': { ...running6 } })
-    expect(title()).toBe('Ready to deploy to dev')
-    const rows = region('What this deploy does')?.textContent ?? ''
-    expect(rows).toContain("6 commits dev doesn't have")
-    expect(rows).toContain('4 of yours, 2 fixes by your agent')
-    expect(rows).toContain('11 workers in 3 groups')
+    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
+    expect(text()).toContain("6 commits dev doesn't have, 2 by your agent")
+    // The plan's line opens in place: what it runs.
+    await click(
+      [...el.querySelectorAll('.iii-cloud-cs-cline')].find((l) => l.textContent?.includes("iii cloud's plan")),
+    )
+    expect(region("iii cloud's plan, open")?.textContent).toContain('11 workers in 3 groups')
     expect(el.querySelector('input[type=checkbox]')).toBeNull()
-    await click(btn('Deploy 9c04e7f to dev'))
+    await click(btn('Deploy to dev…'))
+    // The confirmation says what the deploy does; confirming sends it.
+    expect(el.querySelector('[role=dialog]')?.textContent).toContain("6 commits dev doesn't have, 2 by your agent")
+    await click([...el.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Deploy'))
     expect(h.calls.find((c) => c.id === 'iii-cloud::deploy')?.payload).toEqual({ check_id: 'chk-dev' })
   })
 
@@ -437,8 +442,9 @@ describe('the deployment', () => {
       },
     } as Status
     await mount(fixing, ctx({ at: 'deploy', env: DEV.id, deploy: 'dep-6' }))
-    expect(title()).toBe('Your agent is fixing 1')
-    expect(region('Your agent')?.textContent).toContain('The search worker ran out of memory while starting')
+    // Its bar says what it does; the failed deployment is the problem it works on.
+    expect(region('Your agent')?.textContent).toContain('Your agent is fixing 1 problem')
+    expect(region('Problems')?.textContent).toContain('The search worker ran out of memory while starting')
     expect(btn('Stop')).toBeTruthy()
   })
 
@@ -656,15 +662,15 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
       'iii-cloud::project::use': {},
       'iii-cloud::check': () => Promise.reject(Object.assign(new Error('x'), { code: 'NO_COMMITS' })),
     })
-    expect(title()).toBe('Ready to deploy to dev')
+    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
     await click(btn('Change'))
     await click(btn('Check this instead'))
     await flush()
-    expect(title()).not.toBe('Ready to deploy to dev')
+    expect(title()).not.toBe('9c04e7f passed · ready to deploy to dev')
     expect(text()).toContain('Commit something first')
     const deploys = [...el.querySelectorAll('button')].filter((b) => /^Deploy\b/.test(b.textContent ?? ''))
     expect(deploys.every((b) => b.hasAttribute('disabled'))).toBe(true)
-    expect(region('You')).toBeNull()
+    expect(region('Problems')).toBeNull()
     // A check with any other id is newer, whatever its clock says: Deploy is back.
     await act(async () =>
       h.handlers.get('iii::iii-cloud-ui::events::console-test')?.({
@@ -675,7 +681,7 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
         record: { ...ready.check!, id: 'chk-after', checked_at: new Date(Date.now() + 60_000).toISOString() },
       }),
     )
-    expect(title()).toBe('Ready to deploy to dev')
+    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
     // ...and the check that arrived replaced the kept refusal.
     expect(text()).not.toContain('Commit something first')
   })
@@ -706,7 +712,7 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     await act(async () => root.render(null))
     forgetHubMemory()
     await mount(ready, ctx(route, 2), refusedChange)
-    expect(title()).not.toBe('Ready to deploy to dev')
+    expect(title()).not.toBe('9c04e7f passed · ready to deploy to dev')
     expect(deployButtons().every((b) => b.hasAttribute('disabled'))).toBe(true)
     vi.unstubAllGlobals()
   })
@@ -716,11 +722,11 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     const base = boards['deploy-review'].status
     const ready = { ...base, check: { ...base.check!, environment_id: DEV.id } }
     await mount(ready, ctx(route))
-    expect(title()).toBe('Ready to deploy to dev')
+    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
     // The other tab changed the source: it wrote the mark; this tab is told by the browser.
     localStorage.setItem(`iii-cloud:moved:${DEV.id}`, ready.check.id)
     await act(async () => void window.dispatchEvent(new StorageEvent('storage', { key: `iii-cloud:moved:${DEV.id}` })))
-    expect(title()).not.toBe('Ready to deploy to dev')
+    expect(title()).not.toBe('9c04e7f passed · ready to deploy to dev')
     expect(deployButtons().every((b) => b.hasAttribute('disabled'))).toBe(true)
     vi.unstubAllGlobals()
   })
@@ -738,7 +744,7 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     await page(route, 3)
     await flush()
     expect(hubOf(h.host).movedFrom(DEV.id)).toBeNull()
-    expect(title()).toBe('Ready to deploy to dev')
+    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
   })
 
   it("after a refused Change, Check again checks the compose file that was picked, not the old check's", async () => {
@@ -791,7 +797,7 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     expect(text()).toContain('Deploying from the check replaces it.')
     await click(btn('Go to the check'))
     expect(path()).toBe('Home / registry · dev / Deploy')
-    expect(title()).toBe('Ready to deploy to dev')
+    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
   })
 
   it('Confirm deploy is off for every lock: signed out, a deploy-fix hand-off, another deployment running', async () => {

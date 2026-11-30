@@ -215,9 +215,9 @@ describe('check events', () => {
       problems: [],
     }
     const title = () => el.querySelector('h2.iii-cloud-h')?.textContent
-    expect(title()).toBe('2 things need you · 2 for your agent to fix')
+    expect(title()).toBe('4 problems before production · 2 are yours')
     await fire(older)
-    expect(title()).toBe('2 things need you · 2 for your agent to fix')
+    expect(title()).toBe('4 problems before production · 2 are yours')
     await fire({
       ...cur,
       id: 'chk-newer',
@@ -225,7 +225,7 @@ describe('check events', () => {
       ready: true,
       problems: [],
     })
-    expect(title()).toBe('Ready to deploy to production')
+    expect(title()).toBe('3c4d2e0 passed · production deploys through a pull request')
   })
 })
 
@@ -719,6 +719,6 @@ describe('Host without optional slots', () => {
       root.render(<CloudPage host={bare} panelSide="left" tabId="" {...ctx({ at: 'deploy', env: ENV.id })} />),
     )
     await flush()
-    expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe('2 things need you · 2 for your agent to fix')
+    expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe('4 problems before production · 2 are yours')
   })
 })

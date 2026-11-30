@@ -466,7 +466,15 @@ describe('the hand-over between places, end to end', () => {
 
   it('one count and one source label: the environment card and the Deploy screen say the same', async () => {
     const b = boards['deploy-problems']
+    // The card says "N things need you"; the screen counts the same: the "You N" of its problems, and the values iii cloud
+    // needs as one more thing (the title says them).
     const count = (s: string | null | undefined) => /^(\d+) (?:things?|values?) /.exec(s ?? '')?.[1]
+    const onScreen = () =>
+      String(
+        Number(
+          /You (\d+)/.exec(el.querySelector('[role=region][aria-label="Problems"]')?.textContent ?? '')?.[1] ?? 0,
+        ) + (/values? iii cloud needs/.test(el.querySelector('h2.iii-cloud-h')?.textContent ?? '') ? 1 : 0),
+      )
     const ws = b.status.project!.workspace!
     const status = {
       ...b.status,
@@ -486,7 +494,7 @@ describe('the hand-over between places, end to end', () => {
       },
     }
     await mount(status, ctx({ at: 'deploy', env: '' }), answers)
-    const onDeploy = count(el.querySelector('h2.iii-cloud-h')?.textContent)
+    const onDeploy = onScreen()
     expect(onDeploy).toBeDefined()
     expect(text()).not.toContain('iii-cloud/ready-')
     await mount(status, ctx({ at: 'env', env: '' }, 2), answers)

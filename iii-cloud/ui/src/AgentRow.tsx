@@ -27,7 +27,7 @@ function StopButton({
   const [confirm, setConfirm] = useState(false)
   return (
     <>
-      <Button size="sm" variant={variant} disabled={busy === 'stop'} onClick={() => setConfirm(true)}>
+      <Button variant={variant} disabled={busy === 'stop'} onClick={() => setConfirm(true)}>
         {label}
       </Button>
       {error ? <ErrorPanel error={error} /> : null}
@@ -52,27 +52,27 @@ function StopButton({
   )
 }
 
-/** "Open chat" and a visible "Stop": the end of the Your agent card's header. */
+/** The agent's two actions, together: its chat (`chat` is the button's words; false: none) and a visible "Stop". */
 export function AgentControls({
   host,
   agent,
   branch,
-  chat = true,
+  chat = 'Open chat',
 }: {
   host: Host
   agent: AgentRun
   branch?: string | null
-  /** The "Open chat" link (false: the screen already has a button for it). */
-  chat?: boolean
+  /** The chat button's label; false when the screen already has a button for it. */
+  chat?: string | false
 }) {
   const open =
     chat && agent.session_id && canOpenChat(host) ? () => openChatFor(host, agent.session_id as string) : null
   return (
     <span className="iii-cloud-agent-acts">
       {open ? (
-        <button type="button" className="iii-cloud-linkbtn iii-cloud-small" onClick={open}>
-          Open chat
-        </button>
+        <Button variant="secondary" onClick={open}>
+          {chat}
+        </Button>
       ) : null}
       {ACTIVE.includes(agent.state) ? (
         <StopButton host={host} agent={agent} branch={branch} label="Stop" variant="secondary" />

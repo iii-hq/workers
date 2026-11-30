@@ -229,8 +229,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-agent-acts {
   display: flex;
   flex: none;
-  flex-direction: column;
-  align-items: stretch;
+  align-items: center;
   gap: 8px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-agent > [role='status'] {
