@@ -43,6 +43,7 @@ import {
   envPageUrl,
   fixBranch,
   isFailedDeploy,
+  isPersonValue,
   lastWentLive,
   listMayHideServing,
   minutesLabel,
@@ -807,11 +808,14 @@ function ProblemRow({
 }
 
 /** A check line's opens, in words with its way on: the foot of its card. */
-function LineFoot({ stop, deployLocked }: { stop: Stop; deployLocked: boolean }) {
+function LineFoot({ stop, deployLocked, note }: { stop: Stop; deployLocked: boolean; note?: string }) {
   if (!stop.detail && !stop.acts.length) return null
   return (
     <div className="iii-cloud-cs-lfoot" role="status" data-for={stop.key}>
-      <p>{stop.detail}</p>
+      <p>
+        {stop.detail}
+        {note ? ` ${note}` : ''}
+      </p>
       <Acts acts={stop.acts} deployLocked={deployLocked} />
     </div>
   )
@@ -1054,6 +1058,11 @@ export function CheckStage(props: CheckStageProps) {
   useEffect(() => {
     if (checkId) setError(null)
   }, [checkId, setError])
+  // A new check (or run) opens its failed line again, whatever the person folded of the old one.
+  const runId = run?.id
+  useEffect(() => {
+    if (checkId || runId) setOpened({})
+  }, [checkId, runId])
   const shownError =
     error && !(refused && error.code === refused.code && error.message === refused.message) ? error : null
 
@@ -1331,7 +1340,7 @@ export function CheckStage(props: CheckStageProps) {
         key: 'docker',
         variant: 'alert',
         headline: "Docker isn't running on this machine",
-        detail: `The local run starts a database and your workers in containers.${cloudPending(c) ? '' : ` iii cloud's plan still ran: ${cloudN ? plural(cloudN, 'problem') : 'no problems'}.`}${deployableCheck(c) && !deployFix ? ' You can still deploy: the confirmation says what was not checked here.' : ''}`,
+        detail: `The local run starts a database and your workers in containers.${cloudPending(c) ? '' : ` iii cloud's plan still ran: ${cloudN ? plural(cloudN, 'problem') : 'no problems'}.`}`,
         acts: [
           { label: 'Run again', onClick: checkAgain, disabled: running },
           { label: 'How to start Docker', href: DOCKER_DOCS },
@@ -1412,6 +1421,10 @@ export function CheckStage(props: CheckStageProps) {
       })
     }
     const d = s.deploys.find((x) => x.environment_id === envId)
+    const openInCloud = (x: Deploy): Act[] => {
+      const url = envPageUrl(s, `deployments/${x.number}`)
+      return url ? [{ label: 'Open it in iii cloud', href: url }] : []
+    }
     if (d && heldElsewhere(d)) {
       // Waiting for confirmation in iii cloud, started elsewhere: nothing here can confirm it, and deploying replaces it.
       stops.push({
@@ -1419,16 +1432,28 @@ export function CheckStage(props: CheckStageProps) {
         variant: 'info',
         headline: `Deployment #${d.number} is waiting for confirmation in iii cloud`,
         detail: `Deploying ${env} replaces it.`,
-        acts: [],
+        acts: openInCloud(d),
       })
       // A deployment going locks Deploy whatever check it came from: its progress is the screen for that state.
     } else if (d?.outcome === 'running') {
+      // A held one this page started waits for the person: it is not "running".
+      const held = needsAction(d)
       stops.push({
         key: 'busy',
         variant: 'info',
-        ...deployBusy(s, d, env),
-        acts: [{ label: `Follow #${d.number}`, onClick: () => go({ at: 'deploy', env: envId, deploy: d.id }) }],
-        lock: `Unlocks when deployment #${d.number} is done.`,
+        ...(held
+          ? {
+              headline: `Deployment #${d.number} waits for your confirmation`,
+              detail: `Confirm or cancel it first. Starting yours now would replace it.`,
+            }
+          : deployBusy(s, d, env)),
+        acts: [
+          { label: `Follow #${d.number}`, onClick: () => go({ at: 'deploy', env: envId, deploy: d.id }) },
+          ...(held ? openInCloud(d) : []),
+        ],
+        lock: held
+          ? `Deployment #${d.number} waits for you: confirm or cancel it first.`
+          : `Unlocks when deployment #${d.number} is done.`,
       })
     } else if (d && d.check_id !== c.id && Date.parse(d.created_at) > Date.parse(c.checked_at)) {
       stops.push({
@@ -1498,15 +1523,22 @@ export function CheckStage(props: CheckStageProps) {
           detail: `Deploy will refuse: ${targetNow} cannot be followed by two environments. Change what ${env} or ${follower ?? 'the other one'} follows in iii cloud, then check again.`,
         }
       : null
-  // Production deploys through a pull request that merges: one that is behind its branch needs a new check.
-  const prLock = pr?.main_moved ? `${pr.base} moved since the pull request was checked. Check again.` : undefined
+  // Production deploys through a pull request that merges: without one there is nothing to merge, and one that is
+  // behind its branch needs a new check. Every control that deploys obeys it, "without it" and the dialog too.
+  const prLock =
+    !assisted && deployable && !pr
+      ? 'Production deploys through a pull request: open it first.'
+      : !assisted && pr?.main_moved
+        ? `${pr.base} moved since the pull request was checked. Check again.`
+        : undefined
   const staleDeploy = !!error && CHECK_AGAIN.has(error.code)
   // Every control that deploys obeys these: another deployment going, signed out, an out-of-date page, a deploy being
   // sent, the agent fixing a failed deployment. (Its own stop's lock, "Check X first", is the one it overrides.)
-  const deployLock =
+  const lockBesidesPr =
     stops.find((x) => x.lock && x.key !== 'outdated')?.lock ??
     (staleDeploy ? 'Check again first.' : null) ??
     deployLockReason(s, envId, { stale, sending: busy === 'deploy' })
+  const deployLock = lockBesidesPr ?? prLock ?? null
   const deployLocked = !!deployLock
 
   const youN = needItems.length + decide.length + (takenRow ? 1 : 0)
@@ -1516,6 +1548,8 @@ export function CheckStage(props: CheckStageProps) {
   const runPending = !!c && !running && c.plan.status === 'clean' && !run && !problemsN && !missing.length && !c.ready
   // Deploy stays open when the local checks could not finish: the page says what was not checked here.
   const unchecked = deployable && !ready && !running && !replaced
+  // Deploy is really open: no lock of any kind (the agent's pull request step is the next one in production).
+  const canDeployNow = deployable && !running && !(lock ?? takenLock ?? deployLock)
   const cause =
     err?.code === 'DOCKER_MISSING'
       ? {
@@ -1560,7 +1594,8 @@ export function CheckStage(props: CheckStageProps) {
                   : `pull request #${pr.number} is ready to merge`
                 : `${env} deploys through a pull request`
           }`
-        : problemsN || missing.length || needsAsk
+        : // Deploy is open and what is listed is not what it waits for (the agent's failed run): say what was not checked.
+          (deployable ? youN : problemsN) || missing.length || needsAsk
           ? [
               problemsN ? `${plural(problemsN, 'problem')} before ${env}` : null,
               youN && lines.length ? `${youN} ${youN === 1 ? 'is' : 'are'} yours` : null,
@@ -1602,7 +1637,12 @@ export function CheckStage(props: CheckStageProps) {
       {unchecked ? (
         <p className="iii-cloud-cs-sub iii-cloud-cs-warnline">
           <Dot tone="warn" />
-          Not everything was checked here: {cause.line}. You can still deploy.
+          Not everything was checked here: {cause.line}.
+          {canDeployNow
+            ? ' You can still deploy.'
+            : production && !pr && deployable && !(lock ?? takenLock ?? lockBesidesPr)
+              ? ' Your agent opens the pull request next.'
+              : ''}
         </p>
       ) : null}
     </>
@@ -1814,7 +1854,10 @@ export function CheckStage(props: CheckStageProps) {
   const planStop = stopOf('signin', 'plan')
   const runStop = stopOf('docker', 'run')
   const shown = c && fresh && !replaced ? c : null
-  const planBlock = shown ? open.filter((x) => x.source === 'cloud_plan' && x.severity === 'block').length : 0
+  // Every blocker of the plan itself, the person's values (SECRET_MISSING) included: they have their own panel.
+  const planBlocks = shown?.problems.filter((x) => x.source === 'cloud_plan' && x.severity === 'block') ?? []
+  const planValues = planBlocks.filter(isPersonValue).length
+  const planBlock = planBlocks.length - planValues
   const planWarn = shown ? shown.problems.filter((x) => x.source === 'cloud_plan' && x.severity === 'warn').length : 0
   const planWhy = shown?.plan.error
   const planLine: CheckLine = {
@@ -1851,8 +1894,16 @@ export function CheckStage(props: CheckStageProps) {
   } else {
     const rows = planRows(s, shown)
     Object.assign(planLine, {
-      mark: planBlock ? 'bad' : 'ok',
-      sub: `${planBlock ? `${plural(planBlock, 'problem')} ${planBlock === 1 ? 'blocks' : 'block'} the deploy` : 'No problems'}${shown.plan.at_least ? ', at least' : ''}${planWarn ? ` · ${plural(planWarn, 'warning')}` : ''}`,
+      mark: planBlocks.length ? 'bad' : 'ok',
+      sub: `${
+        planBlock && planValues
+          ? `${plural(planBlock, 'problem')} ${planBlock === 1 ? 'blocks' : 'block'} the deploy · ${plural(planValues, 'value')} iii cloud needs`
+          : planBlock
+            ? `${plural(planBlock, 'problem')} ${planBlock === 1 ? 'blocks' : 'block'} the deploy`
+            : planValues
+              ? `Blocked: ${plural(planValues, 'value')} iii cloud needs · in Secrets and variables`
+              : 'No problems'
+      }${shown.plan.at_least ? ', at least' : ''}${planWarn ? ` · ${plural(planWarn, 'warning')}` : ''}`,
       state: `done · ${duration(shown.duration_ms)}`,
       body: (
         <>
@@ -1970,7 +2021,18 @@ export function CheckStage(props: CheckStageProps) {
     }
   }
   // A replaced run is said by its line alone.
-  if (runStop && runLine.state !== 'replaced') runLine.foot = <LineFoot stop={runStop} deployLocked={deployLocked} />
+  if (runStop && runLine.state !== 'replaced' && !running)
+    runLine.foot = (
+      <LineFoot
+        stop={runStop}
+        deployLocked={deployLocked}
+        note={
+          runStop.key === 'docker' && canDeployNow
+            ? 'You can still deploy: the confirmation says what was not checked here.'
+            : undefined
+        }
+      />
+    )
   const checkLines = [planLine, runLine]
   const outdated = replaced ? null : stopOf('outdated')
 
@@ -2142,9 +2204,7 @@ export function CheckStage(props: CheckStageProps) {
                   ? `${plural(warnings.length, 'warning')} ${warnings.length === 1 ? "doesn't" : "don't"} block the deploy.`
                   : problemsN
                     ? 'No warnings.'
-                    : running
-                      ? 'Nothing found so far.'
-                      : 'Nothing blocks the deploy.'}
+                    : 'Nothing found so far.'}
               </span>
               {warnings.length ? (
                 <button

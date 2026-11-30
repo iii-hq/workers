@@ -458,9 +458,14 @@ describe('when the check cannot finish', () => {
     await stage(B('state-outdated'))
     // Said in the check's own header, with the way on.
     expect(region('The check')?.textContent).toContain('billing moved after the check')
-    expect(btn('Check 9c04e7f')).toBeNull()
-    expect(region('The check')?.querySelector('button[class=""], button')).toBeTruthy()
+    const tip = [...(region('The check')?.querySelectorAll('button') ?? [])].find((b) =>
+      /^Check [0-9a-f]{7}$/.test(b.textContent ?? ''),
+    )
+    expect(tip).toBeTruthy()
+    expect(tip?.hasAttribute('disabled')).toBe(false)
     expect(btn('Deploy to dev…')?.hasAttribute('disabled')).toBe(true)
+    // The lock says what to do first.
+    expect(text()).toMatch(/Check [0-9a-f]{7} first\./)
   })
 
   it('a quiet agent: no progress, with the chat and Stop', async () => {
@@ -1305,6 +1310,13 @@ describe('the check follows the canvas', () => {
       expect(youItems()).toHaveLength(0)
       expect(region('Problems')?.textContent ?? '').not.toContain('STRIPE_SECRET_KEY')
       expect(title()).toBe('1 value iii cloud needs before test')
+      // The plan line is not green: iii cloud's own plan is blocked by that value.
+      const planLine = [...el.querySelectorAll('.iii-cloud-cs-cline')].find((l) =>
+        l.textContent?.includes("iii cloud's plan"),
+      )
+      expect(planLine?.textContent).toContain('Blocked: 1 value iii cloud needs · in Secrets and variables')
+      expect(planLine?.textContent).not.toContain('No problems')
+      expect(planLine?.querySelector('[data-mark=bad]')).toBeTruthy()
       expect(card()?.textContent).toContain('STRIPE_SECRET_KEY has no value in test')
       expect(card()?.textContent).toContain('iii cloud needs a value before it deploys test')
       expect(card()?.textContent).toContain('Optional, except a secret iii cloud needs')
@@ -2535,5 +2547,100 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
     expect(youItems().map((i) => i.querySelector('.iii-cloud-cs-label')?.textContent)).toEqual([
       `staging follows ${target}`,
     ])
+  })
+
+  it('production with no pull request: no control deploys, not the main button, not "without it", not the dialog', async () => {
+    const s = B('state-outdated')
+    const prod = { ...s.project!, environment: { ...s.project!.environment!, production: true } }
+    await stage({ ...s, project: prod, pr: null })
+    const deploys = () =>
+      [...el.querySelectorAll('button')].filter((b) => /^(Deploy\b|Merge and deploy)/.test(b.textContent ?? ''))
+    expect(deploys().some((b) => /without it$/.test(b.textContent ?? ''))).toBe(true)
+    expect(deploys().every((b) => b.hasAttribute('disabled'))).toBe(true)
+    // Not even through the confirmation: it is locked with the reason.
+    await act(async () => void (deploys().find((b) => /without it$/.test(b.textContent ?? '')) as HTMLElement).click())
+    expect(el.querySelector('[role=dialog]')).toBeNull()
+  })
+
+  it('"You can still deploy" only when Deploy is open; with no pull request the next step is said instead', async () => {
+    const st = dockerOff()
+    await stage(st)
+    expect(text()).toContain('You can still deploy.')
+    expect(text()).toContain('You can still deploy: the confirmation says what was not checked here.')
+    const prod = { ...st.project!, environment: { ...st.project!.environment!, production: true } }
+    await stage({ ...st, project: prod, pr: null })
+    expect(text()).not.toContain('You can still deploy')
+    expect(text()).toContain('Your agent opens the pull request next.')
+    // Locked by a deployment going: nothing says it can deploy.
+    const going = boards['deploy-follow-running'].status.deploys[0]
+    await stage({
+      ...st,
+      deploys: [{ ...going, check_id: 'other', environment_id: st.project?.environment?.id ?? '' }],
+    })
+    expect(text()).not.toContain('You can still deploy')
+  })
+
+  it('the title is about what Deploy waits for: only the agent\'s failed run is not "N problems before dev"', async () => {
+    const st = dockerOff()
+    const failed = {
+      ...st,
+      check: {
+        ...st.check!,
+        run: { ...st.check!.run!, error: { stage: 'release', code: 'RELEASE_FAILED', message: 'x', owner: 'agent' } },
+      },
+    } as Status
+    await stage(failed)
+    expect(title()).toBe("iii cloud's plan accepts 9c04e7f · the local run didn't finish")
+    expect(region('Problems')?.textContent).toContain('The local run stopped at')
+    expect(deployButton()?.hasAttribute('disabled')).toBe(false)
+  })
+
+  it('a new check opens its failed line again after the person folded the old one; a running check shows no old failure', async () => {
+    const st = B('deploy-problems')
+    const h = await stage(st)
+    const run = () => lineOf('Local run')
+    expect(run().getAttribute('aria-expanded')).toBe('true')
+    await click(run())
+    expect(run().getAttribute('aria-expanded')).toBe('false')
+    await fire(h, {
+      kind: 'check',
+      id: 'chk-new',
+      terminal: true,
+      summary: '',
+      record: { ...st.check!, id: 'chk-new', checked_at: new Date(Date.now() + 60_000).toISOString() },
+    } as ChangeEvent)
+    expect(run().getAttribute('aria-expanded')).toBe('true')
+    // While a check is in flight the old run's failure is not shown as a foot.
+    const d = await stage(dockerOff())
+    expect(el.querySelector('.iii-cloud-cs-lfoot[data-for=docker]')).toBeTruthy()
+    await act(async () => hubOf(d.host).checking(1))
+    expect(el.querySelector('.iii-cloud-cs-lfoot[data-for=docker]')).toBeNull()
+  })
+
+  it('a deployment held in iii cloud says it waits for confirmation and offers to open it there', async () => {
+    const s = B('deploy-passed')
+    const held = {
+      ...serving5,
+      id: 'dep-held',
+      number: 11,
+      environment_id: s.check!.environment_id,
+      status: 'needs_action' as const,
+      outcome: 'running' as const,
+      finished_at: null,
+      check_id: s.check!.id,
+      approved_by_worker: true,
+    }
+    await stage({ ...s, deploys: [held, ...s.deploys] })
+    const notice = [...el.querySelectorAll('[role=status]')].find((n) => n.textContent?.includes('#11'))
+    expect(notice?.textContent).toContain('waits for your confirmation')
+    expect(notice?.textContent).not.toContain('already running')
+    expect([...(notice?.querySelectorAll('a') ?? [])].map((a) => a.textContent)).toEqual(['Open it in iii cloud'])
+    expect(notice?.querySelector('a')?.getAttribute('href')).toContain('/deployments/11')
+    // One started elsewhere: the same link.
+    await stage({ ...s, deploys: [{ ...held, check_id: null, approved_by_worker: false }, ...s.deploys] })
+    const other = [...el.querySelectorAll('[role=status]')].find((n) =>
+      n.textContent?.includes('is waiting for confirmation in iii cloud'),
+    )
+    expect([...(other?.querySelectorAll('a') ?? [])].map((a) => a.textContent)).toEqual(['Open it in iii cloud'])
   })
 })

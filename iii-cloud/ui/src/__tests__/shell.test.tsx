@@ -495,7 +495,7 @@ describe('the hand-over between places, end to end', () => {
     }
     await mount(status, ctx({ at: 'deploy', env: '' }), answers)
     const onDeploy = onScreen()
-    expect(onDeploy).toBeDefined()
+    expect(Number(onDeploy)).toBeGreaterThan(0)
     expect(text()).not.toContain('iii-cloud/ready-')
     await mount(status, ctx({ at: 'env', env: '' }, 2), answers)
     await settle()
