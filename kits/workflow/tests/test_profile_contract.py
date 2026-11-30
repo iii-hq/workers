@@ -415,7 +415,7 @@ class ProfileContractTests(unittest.TestCase):
             "and the second vote, when the run has one, is not `fail`",
             "a card whose `cards` entry is `pass` and that no `vote:` reason names",
             "`batch-vote` runs after the check whatever its verdict",
-            "`vote: <reason>`", '"on_error":"continue","read_only":true}', "`Vote: <reasons>`", "`second vote: not settled (<reason>)`",
+            "`vote: <reason>`", '"on_error":"continue","read_only":true<a B card has a Stack: item', "`Vote: <reasons>`", "`second vote: not settled (<reason>)`",
             "a run with a `batch-vote` node adds verify_deadline_min + 2"])
         self.assertHasAll(self.verifier, [
             "**A pass** (the task says `The input is a check's verdict`)",
@@ -438,6 +438,16 @@ class ProfileContractTests(unittest.TestCase):
         self.assertTrue(changelog.startswith(
             "# Changelog\n\n## 0.1.19\n\n- **A live criterion is checked inside the batch run, on a private stack.**"))
         self.assertNotRegex(changelog.split("\n## 0.1.18", 1)[0], r"\b(MOT|KAN)-\d")
+    def test_review_fixes_hold(self):
+        self.assertIn('"timeout_ms":…,"on_error":"continue","read_only":true<a B card has a Stack: item: ,"functions": the batch-check\'s>}', self.profile)
+        self.assertIn("Its end is read by this step's rules like a batch run's end (`status.result` is the verdict, or with the vote the object keyed by node id whose `batch-check` entry is):", self.profile)
+        self.assertHasAll(self.verifier, [
+            "Never call a worker's function, as a call of your own or through `iii`: show a flaw by the code and a test run by its name.",
+            "`<KEY>: verify: item <n>: no Verify call of its own` (a `Verify on the stack:` call is one)",
+            "or Compose's error names a listed `path://` folder (its manifest or its start command)"])
+        port, panic = (self.verifier.index("`MANAGED_ENGINE_LISTENER_UNAVAILABLE`, `cannot listen at`"),
+                       self.verifier.index("an error in a `path://` container's own log"))
+        self.assertLess(port, panic, "a taken port is read before the containers' logs, which may be an earlier pass's")
 
 if __name__ == "__main__":
     unittest.main()

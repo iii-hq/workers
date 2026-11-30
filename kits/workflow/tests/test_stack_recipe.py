@@ -40,6 +40,10 @@ class StackRecipeTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.p, True)
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
+    def answer(self, containers, file=None):
+        """A compose::status answer for these container entries, about this stack's file unless told."""
+        return f'{{"containers":[{containers}],"file":"{file or self.p + "/worker-compose.yaml"}"}}'
+
     def run_step(self, step, stdin="", **values):
         return subprocess.run(["sh", "-c", f"{self.lines['P']} {self.lines[step]}"], input=stdin,
                               env={**self.env, **values}, capture_output=True, text=True, timeout=30)
@@ -107,21 +111,47 @@ class StackRecipeTests(unittest.TestCase):
         for status, ms, code in (('{"state":"starting"}', "2000", 4), ('{"state": "ready"}', "5000", 0),
                                  ('{"state":"failed"}', "5000", 3), ('{"state":"stopped"}', "5000", 3)):
             with self.subTest(status=status):
-                self.status.write_text(status)
+                self.status.write_text(self.answer(status))
                 self.assertEqual(self.run_step("WAIT", WF_MS=ms).returncode, code)
-        self.assertIn(f"compose::status file={self.p}/worker-compose.yaml", self.log.read_text())
+        self.assertIn(f"argv call --engine ws://127.0.0.1:{self.port} --timeout-ms 4000 compose::status "
+                      f"file={self.p}/worker-compose.yaml", self.log.read_text())
         os.killpg(up.pid, signal.SIGKILL)
         up.wait()
-        self.status.write_text('{"state":"ready"}')
+        self.status.write_text(self.answer('{"state":"ready"}'))
         self.assertEqual(self.run_step("WAIT", WF_MS="5000").returncode, 3)
 
     def test_wait_needs_every_container_ready(self):
         self.start_up('  counter: {worker: "path:///w/counter"}\n'
                       '  greeter: {worker: "path:///w/greeter", start_after: [counter]}')
-        self.status.write_text('[{"name":"counter","state":"ready"}]')
+        self.status.write_text(self.answer('{"name":"counter","state":"ready"}'))
         self.assertEqual(self.run_step("WAIT", WF_MS="2000").returncode, 4)
-        self.status.write_text('[{"name":"counter","state":"ready"},{"name":"greeter","state":"ready"}]')
+        self.status.write_text(self.answer('{"name":"counter","state":"ready"},{"name":"greeter","state":"ready"}'))
         self.assertEqual(self.run_step("WAIT", WF_MS="5000").returncode, 0)
+
+    def test_wait_counts_the_dependencies_compose_adds(self):
+        # A package's own dependencies join the status: more ready entries than listed containers.
+        self.start_up()
+        self.status.write_text(self.answer('{"container":"state","state":"ready"},{"container":"counter","state":"ready"}'))
+        self.assertEqual(self.run_step("WAIT", WF_MS="5000").returncode, 0)
+        self.status.write_text(self.answer('{"container":"state","state":"starting"},{"container":"counter","state":"ready"}'))
+        self.assertEqual(self.run_step("WAIT", WF_MS="2000").returncode, 4)
+
+    def test_wait_ignores_another_stacks_answer(self):
+        # A port another worktree's engine holds answers for its own file: never read as this stack.
+        self.start_up()
+        self.status.write_text(self.answer('{"state":"ready"}', "/private/tmp/wf-stack-0/1/worker-compose.yaml"))
+        self.assertEqual(self.run_step("WAIT", WF_MS="2000").returncode, 4)
+        self.status.write_text(self.answer('{"state":"ready"}', f"/private{self.p}/worker-compose.yaml"))
+        self.assertEqual(self.run_step("WAIT", WF_MS="5000").returncode, 0)
+
+    def test_every_iii_runs_isolated_and_names_its_engine(self):
+        for name, line in self.lines.items():
+            with self.subTest(line=name):
+                self.assertEqual(re.findall(r"(?<!E )\biii\b", line), [])
+                self.assertEqual(re.findall(r'\biii call(?! --engine "ws://127\.0\.0\.1:)', line), [])
+        sweep = self.end_sweep()
+        self.assertEqual(re.findall(r'(?<!PATH="\$PATH" )\biii\b', sweep), [])
+        self.assertEqual(re.findall(r'\biii call(?! --engine "ws://127\.0\.0\.1:)', sweep), [])
 
     def test_two_worktrees_get_two_folders_and_two_ports(self):
         other = self.run_step("SWEEP", WF_W=self.w + "-2").stdout
