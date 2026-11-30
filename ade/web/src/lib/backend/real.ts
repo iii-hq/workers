@@ -753,6 +753,38 @@ async function realAskStates(
   return states
 }
 
+async function realDismissAsk(
+  sessionId: string,
+  questionId: string,
+): Promise<'dismissed' | 'no-entry'> {
+  const client = await getIiiClient()
+  const entries = await readAskEntries(client, sessionId)
+  const waiting = entries.get(questionId)
+  if (waiting === undefined) return 'no-entry'
+  // Settled meanwhile (another tab answered): nothing left to dismiss.
+  if (!waiting) return 'dismissed'
+  await client.call('harness::ask::answer', {
+    session_id: sessionId,
+    question_id: questionId,
+    dismissed: true,
+    by: { channel: 'chat' },
+  })
+  return 'dismissed'
+}
+
+async function realSettleAsk(
+  sessionId: string,
+  questionId: string,
+  outcome: 'answered' | 'dismissed',
+): Promise<void> {
+  const client = await getIiiClient()
+  await client.call('harness::ask::settle', {
+    session_id: sessionId,
+    question_id: questionId,
+    outcome,
+  })
+}
+
 /** Ask events for a session, with the same reconnect reseed as
  *  `realOnObserversChanged`. */
 function realOnAskChanged(sessionId: string, onEvent: () => void): () => void {
@@ -1003,6 +1035,8 @@ export const realBackend: ChatBackend = {
   onObserversChanged: realOnObserversChanged,
   askStates: realAskStates,
   onAskChanged: realOnAskChanged,
+  dismissAsk: realDismissAsk,
+  settleAsk: realSettleAsk,
   disposeObserver: realDisposeObserver,
   watchApprovals: realWatchApprovals,
   resolveApproval: realResolveApproval,

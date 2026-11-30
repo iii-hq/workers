@@ -71,7 +71,20 @@ export interface QuestionCardRef {
   title: string
   /** How many questions the card asks. */
   questionCount: number
+  /** The card may be dismissed without an answer: only `scope`, `routine`
+   *  and `run_health` questions (`about.class`, `scope` when absent), the
+   *  classes `harness::ask::answer` accepts `dismissed: true` for. */
+  dismissable: boolean
 }
+
+/** Classes of question the person may dismiss (harness `ask_store::reserve`). */
+const DISMISSABLE_ASK_CLASSES = new Set(['scope', 'routine', 'run_health'])
+
+/** What the agent reads when its question card is dismissed. The same words
+ *  as the harness (`ask_store::DISMISS_TEXT`) and the card
+ *  (`harness/ui` `DISMISS_TEXT`), so either path reads the same. */
+export const ASK_DISMISS_TEXT =
+  'I dismissed your questions without answering them. Go on with your best judgement; ask again later only if you really must.'
 
 function firstQuestion(details: Record<string, unknown>) {
   const questions = Array.isArray(details.questions) ? details.questions : []
@@ -107,6 +120,11 @@ export function questionCardsIn(
         header: first.header,
         title: first.question ?? description ?? 'Question from the agent',
         questionCount: Math.max(1, first.count),
+        dismissable: DISMISSABLE_ASK_CLASSES.has(
+          isRecord(details.about) && typeof details.about.class === 'string'
+            ? details.about.class
+            : 'scope',
+        ),
       })
     }
   })

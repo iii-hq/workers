@@ -35,9 +35,12 @@ export interface QuestionNoticeState {
  * wrapping after the last. With more than one, the chevron opens the list of
  * what each card asks, so any of them is one click away.
  *
- * The X dismisses what the notice lists (each list row has its own): an
- * old question the chat has moved past stops nagging. The card itself stays
- * in the transcript, still answerable.
+ * An X dismisses one question, as its card's "Let the agent decide" does:
+ * the card closes as dismissed and the agent goes on with its best
+ * judgement. With one question it sits on the row; with several, each row
+ * of the list has its own, so an X never takes more than the question it
+ * sits beside. Questions the harness will not let go unanswered (security,
+ * publish, cost, data) have none.
  *
  * Always mounted: the status line stays in the accessibility tree, so a
  * screen reader hears the notice appear and its count change while focus
@@ -47,11 +50,14 @@ export function QuestionNotice({
   questions,
   notice,
   onDismiss,
+  error,
 }: {
   questions: readonly AwaitingQuestion[]
   notice: QuestionNoticeState | null
-  /** Stop listing these `harness::ask` question ids. */
-  onDismiss?: (questionIds: readonly string[]) => void
+  /** Dismiss this question without answering it. */
+  onDismiss?: (question: AwaitingQuestion) => void
+  /** Why the last dismissal failed, shown under the row. */
+  error?: string | null
 }) {
   const [listOpen, setListOpen] = useState(false)
   const listId = useId()
@@ -96,17 +102,11 @@ export function QuestionNotice({
                 />
               </IconButton>
             ) : null}
-            {onDismiss ? (
-              <IconButton
-                data-question-dismiss=""
-                label={several ? 'Dismiss all questions' : 'Dismiss question'}
-                onClick={() => {
-                  setListOpen(false)
-                  onDismiss(questions.map((question) => question.questionId))
-                }}
-              >
-                <X aria-hidden="true" className="size-4" />
-              </IconButton>
+            {onDismiss && !several && questions[0].dismissable ? (
+              <DismissButton
+                id={questions[0].messageId}
+                onClick={() => onDismiss(questions[0])}
+              />
             ) : null}
           </div>
           {showList ? (
@@ -149,21 +149,40 @@ export function QuestionNotice({
                       {question.title}
                     </span>
                   </TrayButton>
-                  {onDismiss ? (
-                    <IconButton
-                      data-question-dismiss-one={question.messageId}
-                      label="Dismiss question"
-                      onClick={() => onDismiss([question.questionId])}
-                    >
-                      <X aria-hidden="true" className="size-4" />
-                    </IconButton>
+                  {onDismiss && question.dismissable ? (
+                    <DismissButton
+                      id={question.messageId}
+                      onClick={() => onDismiss(question)}
+                    />
                   ) : null}
                 </li>
               ))}
             </ul>
           ) : null}
+          {error ? (
+            <p
+              role="alert"
+              className="border-t border-border px-3 py-2 text-sm text-destructive"
+            >
+              {error}
+            </p>
+          ) : null}
         </Tray>
       ) : null}
     </>
+  )
+}
+
+/** One question's X: dismiss it, letting the agent decide. */
+function DismissButton({ id, onClick }: { id: string; onClick: () => void }) {
+  return (
+    <IconButton
+      data-question-dismiss={id}
+      label="Dismiss question"
+      tooltip="Dismiss and let the agent decide"
+      onClick={onClick}
+    >
+      <X aria-hidden="true" className="size-4" />
+    </IconButton>
   )
 }

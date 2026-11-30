@@ -156,7 +156,7 @@ describe('useAwaitingQuestions', () => {
     expect(seen.map((q) => q.messageId)).toEqual([])
   })
 
-  it('a dismissed card no longer waits, whatever the harness says', async () => {
+  it('a card being dismissed stops waiting before the harness confirms it', async () => {
     const askStates = vi.fn(
       async () =>
         new Map([

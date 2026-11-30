@@ -6,7 +6,12 @@ import type { Message } from '@/types/chat'
 /** A question card still waiting on the person, as the notice lists it. */
 export type AwaitingQuestion = Pick<
   QuestionCardRef,
-  'messageId' | 'questionId' | 'header' | 'title' | 'questionCount'
+  | 'messageId'
+  | 'questionId'
+  | 'header'
+  | 'title'
+  | 'questionCount'
+  | 'dismissable'
 >
 
 export interface AwaitingQuestionsOptions {
@@ -16,8 +21,8 @@ export interface AwaitingQuestionsOptions {
   /** The chat waits on the person's answer (`isWaitingOnAnswer`); a change
    *  is a turn boundary, which re-reads the harness. */
   waitingOnAnswer: boolean
-  /** `harness::ask` question ids the person dismissed from the notice
-   *  (`useDismissedQuestions`): they no longer count as waiting. */
+  /** `harness::ask` question ids being dismissed from the notice: they stop
+   *  counting as waiting at once, before the harness confirms it. */
   dismissed?: ReadonlySet<string>
 }
 
@@ -30,8 +35,8 @@ export interface AwaitingQuestionsOptions {
  * knows nothing about (asked through an agent's own tool path, or the read
  * failed) waits until the person says something after it: a reply in the
  * composer answers it as well as the card would, and an old card the chat
- * has long moved past is not news. A card the person dismissed from the
- * notice does not wait either.
+ * has long moved past is not news. A card being dismissed from the notice
+ * does not wait either.
  */
 export function useAwaitingQuestions({
   backend,
@@ -92,19 +97,27 @@ export function useAwaitingQuestions({
   const key = waiting
     .map(
       (card) =>
-        `${card.messageId}\u0000${card.questionId}\u0000${card.header}\u0000${card.title}`,
+        `${card.messageId}\u0000${card.questionId}\u0000${card.header}\u0000${card.title}\u0000${card.dismissable}`,
     )
     .join('\n')
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by content.
   return useMemo(
     () =>
       waiting.map(
-        ({ messageId, questionId, header, title, questionCount }) => ({
+        ({
           messageId,
           questionId,
           header,
           title,
           questionCount,
+          dismissable,
+        }) => ({
+          messageId,
+          questionId,
+          header,
+          title,
+          questionCount,
+          dismissable,
         }),
       ),
     [key],

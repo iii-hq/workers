@@ -149,6 +149,7 @@ describe('question cards in the transcript', () => {
         index: 0,
         title: 'Question from the agent',
         questionCount: 1,
+        dismissable: true,
       },
       {
         messageId: 'fc_2',
@@ -156,8 +157,32 @@ describe('question cards in the transcript', () => {
         index: 2,
         title: 'Question from the agent',
         questionCount: 1,
+        dismissable: true,
       },
     ])
+  })
+
+  it('only scope, routine and run_health questions may be dismissed', () => {
+    const about = (cls?: string) =>
+      call(`fc_${cls}`, {
+        status: 'awaiting_answer',
+        question_id: `q_${cls}`,
+        ...(cls ? { about: { class: cls } } : {}),
+      })
+    expect(
+      questionCardsIn(
+        [
+          undefined,
+          'scope',
+          'routine',
+          'run_health',
+          'security',
+          'publish',
+          'external_cost',
+          'data',
+        ].map(about),
+      ).map((card) => card.dismissable),
+    ).toEqual([true, true, true, true, false, false, false, false])
   })
 
   it('skips running, failed, rejected and other functions’ calls', () => {

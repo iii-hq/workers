@@ -425,6 +425,25 @@ export interface ChatBackend {
    */
   onAskChanged?(sessionId: string, onEvent: () => void): () => void
   /**
+   * Dismiss a question card without answering, as its own "Let the agent
+   * decide" does: the harness closes the ask entry as dismissed and tells
+   * the agent to go on with its best judgement. Resolves `'no-entry'` when
+   * the ask store has no entry for it (asked through an agent's own tool
+   * path): the caller then sends `ASK_DISMISS_TEXT` itself and records it
+   * with `settleAsk`.
+   */
+  dismissAsk?(
+    sessionId: string,
+    questionId: string,
+  ): Promise<'dismissed' | 'no-entry'>
+  /** Record what became of a card with no ask entry
+   *  (`harness::ask::settle`), so every client shows it settled. */
+  settleAsk?(
+    sessionId: string,
+    questionId: string,
+    outcome: 'answered' | 'dismissed',
+  ): Promise<void>
+  /**
    * The observers the session created — the harness's durable rows
    * (`harness::observers::list`), source-generic: the observed function
    * with its raw args and filters, delivery = notify-this-chat or

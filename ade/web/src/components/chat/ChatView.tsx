@@ -101,7 +101,11 @@ import type {
   ContextUsageReport,
   QueuedMessagePreview,
 } from '@/lib/backend/types'
-import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
+import {
+  ASK_DISMISS_TEXT,
+  isWaitingOnAnswer,
+  WAITING_ON_ANSWER_LABEL,
+} from '@/lib/chat-activity'
 import {
   AskInSideChatContext,
   dismissedPullRequests,
@@ -132,7 +136,6 @@ import {
   effectiveProvider,
 } from '@/lib/conversation-provider'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
-import { useDismissedQuestions } from '@/lib/dismissed-questions'
 import { syncEditorWorkspace } from '@/lib/editor-sync'
 import { errText } from '@/lib/errors'
 import type { FileMentionRef } from '@/lib/file-mention-token'
@@ -271,7 +274,10 @@ import {
   turnEstablishedFrom,
 } from './system-prompt-selection'
 import { deriveTurnVisualState } from './turn-visual-state'
-import { useAwaitingQuestions } from './use-awaiting-questions'
+import {
+  type AwaitingQuestion,
+  useAwaitingQuestions,
+} from './use-awaiting-questions'
 import { useModelSwitch } from './use-model-switch'
 import {
   type KeptReason,
@@ -3109,9 +3115,56 @@ export function ChatView({
   )
   // Question cards still waiting on the person: the list keeps them mounted
   // and offers a jump to any that scrolled out of view.
-  // The person can dismiss old ones from the notice; the cards stay put.
-  const { dismissed: dismissedQuestions, dismiss: dismissQuestions } =
-    useDismissedQuestions(conversation.id)
+  // Questions being dismissed from the notice: out of its count at once,
+  // while the harness settles them. Keyed to the chat they belong to.
+  const [dismissing, setDismissing] = useState<{
+    sessionId: string
+    ids: ReadonlySet<string>
+  }>(() => ({ sessionId: conversation.id, ids: new Set() }))
+  const dismissedQuestions =
+    dismissing.sessionId === conversation.id ? dismissing.ids : undefined
+  const [dismissError, setDismissError] = useState<{
+    sessionId: string
+    message: string
+  } | null>(null)
+  const { dismissAsk, settleAsk } = backend
+  // Dismiss as the card's own "Let the agent decide" does: the harness
+  // closes the ask and tells the agent; a card with no ask entry gets the
+  // same words sent as the person's reply, then a settlement so every
+  // client shows it dismissed.
+  const dismissQuestion = useCallback(
+    async (question: AwaitingQuestion) => {
+      if (!dismissAsk) return
+      const sessionId = conversation.id
+      const mark = (add: boolean) =>
+        setDismissing((current) => {
+          const ids = new Set(
+            current.sessionId === sessionId ? current.ids : [],
+          )
+          if (add) ids.add(question.questionId)
+          else ids.delete(question.questionId)
+          return { sessionId, ids }
+        })
+      mark(true)
+      setDismissError(null)
+      try {
+        if ((await dismissAsk(sessionId, question.questionId)) === 'no-entry') {
+          // The reply is what tells the agent: a chat that cannot send now
+          // (no model, setup missing) must not mark the card dismissed.
+          if (submitBlockedRef.current) throw new Error('send blocked')
+          await resendOriginal({ text: ASK_DISMISS_TEXT, attachments: [] })
+          await settleAsk?.(sessionId, question.questionId, 'dismissed')
+        }
+      } catch {
+        mark(false)
+        setDismissError({
+          sessionId,
+          message: 'Could not dismiss the question. Try again from its card.',
+        })
+      }
+    },
+    [dismissAsk, settleAsk, conversation.id, resendOriginal],
+  )
   const awaitingQuestions = useAwaitingQuestions({
     backend,
     sessionId: conversation.id,
@@ -4195,7 +4248,14 @@ export function ChatView({
               ) : null}
               <QuestionNotice
                 questions={awaitingQuestions}
-                onDismiss={dismissQuestions}
+                onDismiss={
+                  dismissAsk && !readOnly ? dismissQuestion : undefined
+                }
+                error={
+                  dismissError?.sessionId === conversation.id
+                    ? dismissError.message
+                    : null
+                }
                 notice={
                   offscreenQuestions
                     ? {

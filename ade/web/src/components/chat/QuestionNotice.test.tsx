@@ -25,6 +25,7 @@ afterEach(async () => {
 const question = (n: number, extra: Partial<AwaitingQuestion> = {}) => ({
   messageId: `fc_${n}`,
   questionId: `q_${n}`,
+  dismissable: true,
   title: `Question ${n}?`,
   questionCount: 1,
   ...extra,
@@ -123,58 +124,75 @@ describe('QuestionNotice', () => {
     expect(status?.textContent).toBe('1 unanswered question')
   })
 
-  it("the X dismisses every listed question, a list row's X just that one", async () => {
+  it('with several, only a list row has an X, and it dismisses just that question', async () => {
     const onDismiss = vi.fn()
     const jumps = { next: vi.fn(), jumpTo: vi.fn() }
     await act(() =>
       root.render(
         <QuestionNotice
-          questions={[question(1), question(2)]}
+          questions={[
+            question(1),
+            question(2),
+            question(3, { dismissable: false }),
+          ]}
           notice={{ next: 'fc_1', direction: 'up', jumps }}
           onDismiss={onDismiss}
         />,
       ),
     )
-    const all = container.querySelector<HTMLButtonElement>(
-      '[data-question-dismiss]',
-    )
-    expect(all?.getAttribute('aria-label')).toBe('Dismiss all questions')
+    // The row speaks for all of them, so it offers no X that could take them all.
+    expect(container.querySelector('[data-question-dismiss]')).toBeNull()
     await act(() =>
       container
         .querySelector<HTMLButtonElement>('button[aria-expanded]')
         ?.click(),
     )
-    await act(() =>
-      container
-        .querySelector<HTMLButtonElement>('[data-question-dismiss-one="fc_2"]')
-        ?.click(),
+    const xs = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '[data-question-dismiss]',
+      ),
+    ]
+    // A security/publish/cost/data question cannot be dismissed.
+    expect(xs.map((x) => x.dataset.questionDismiss)).toEqual(['fc_1', 'fc_2'])
+    await act(() => xs[1].click())
+    expect(onDismiss).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ questionId: 'q_2' }),
     )
-    expect(onDismiss).toHaveBeenLastCalledWith(['q_2'])
     expect(jumps.jumpTo).not.toHaveBeenCalled()
-
-    await act(() => all?.click())
-    expect(onDismiss).toHaveBeenLastCalledWith(['q_1', 'q_2'])
-    expect(jumps.next).not.toHaveBeenCalled()
   })
 
-  it('one question: the X says it dismisses that question', async () => {
+  it('one question: the X on the row dismisses it, unless it may not be dismissed', async () => {
+    const onDismiss = vi.fn()
+    const view = (q: AwaitingQuestion, error?: string) => (
+      <QuestionNotice
+        questions={[q]}
+        notice={{
+          next: 'fc_1',
+          direction: 'up',
+          jumps: { next: () => {}, jumpTo: () => {} },
+        }}
+        onDismiss={onDismiss}
+        error={error}
+      />
+    )
+    await act(() => root.render(view(question(1))))
+    const x = container.querySelector<HTMLButtonElement>(
+      '[data-question-dismiss]',
+    )
+    expect(x?.getAttribute('aria-label')).toBe('Dismiss question')
+    await act(() => x?.click())
+    expect(onDismiss).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ questionId: 'q_1' }),
+    )
+
     await act(() =>
       root.render(
-        <QuestionNotice
-          questions={[question(1)]}
-          notice={{
-            next: 'fc_1',
-            direction: 'up',
-            jumps: { next: () => {}, jumpTo: () => {} },
-          }}
-          onDismiss={() => {}}
-        />,
+        view(question(1, { dismissable: false }), 'Could not dismiss.'),
       ),
     )
-    expect(
-      container
-        .querySelector('[data-question-dismiss]')
-        ?.getAttribute('aria-label'),
-    ).toBe('Dismiss question')
+    expect(container.querySelector('[data-question-dismiss]')).toBeNull()
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'Could not dismiss.',
+    )
   })
 })
