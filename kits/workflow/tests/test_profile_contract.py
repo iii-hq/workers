@@ -297,6 +297,25 @@ class ProfileContractTests(unittest.TestCase):
         openai = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-terra", "gpt-6-luna"]
         self.assertEqual(first, {"claude-code": claude, "anthropic": claude,
                                  "openai-codex": openai, "openai": openai})
+    def test_stack_recipe_classifies_what_stopped_the_stack(self):
+        self.assertHasAll(self.verifier, [
+            "## Stack recipe",
+            "never on one that is already running",
+            "Never make that call as a call of your own (the run denies it)",
+            '"III_URL":"ws://127.0.0.1:1"',
+            "an `iii` without `--engine` then reaches no engine",
+            "escape each double quote and each backslash of the line",
+            "its key the `name:` of `<folder>/iii.worker.yaml`",
+            "`start_after` the listed containers that file's `dependencies` names",
+            "Keep its `job_id`, never observe it and never wait on it: it runs until DOWN.",
+            "`<KEY>: live: build <command>: <its key line>`",
+            "`<KEY>: live: <container> did not start: <the key line> (log: <that log>)`",
+            "`MANAGED_ENGINE_LISTENER_UNAVAILABLE`, `cannot listen at` or `Address already in use`",
+            "`<KEY>: live not checked: <cause>: <the key line>`",
+            "each Stack item is `unsure`, reason `not finished: stack`",
+            "`<KEY>: stack: <function id> is in no listed container`",
+            "No `compose::stop`: that port may answer for another worktree's stack.",
+            "`stack: down` (UP's job had ended) or `stack: killed`"])
 
 if __name__ == "__main__":
     unittest.main()
