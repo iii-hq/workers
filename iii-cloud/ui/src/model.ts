@@ -105,7 +105,7 @@ export function runLine(r: Run): string {
 
 const RUN_LABELS: Record<Stage['name'], string> = {
   install: 'Frozen install',
-  build: 'Build command',
+  build: 'Build the workers',
   release: 'Release command',
   compose_up: 'Compose up',
   workers: 'Workers registered their functions',
@@ -701,7 +701,7 @@ export function deployWay(
 export const wayOf = (s: Status, env: { name: string; production: boolean; branch: string }): DeployWay =>
   deployWay(defaultBranch(s), env, s.project?.environments ?? [])
 
-export const ASSISTED = 'Assisted deploy'
+export const ASSISTED = 'Check, then deploy'
 /** What an assisted deploy is, for the person. */
 export const assistedHow = () => 'Each deploy is checked here first, then goes live when you confirm it.'
 /** What a production environment is, for the person. */

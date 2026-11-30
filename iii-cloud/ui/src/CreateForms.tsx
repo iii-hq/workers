@@ -197,7 +197,7 @@ export function NewEnvironmentFields({
   const b = value.branch.trim()
   const badName = n !== '' && !validName(n)
   const where = n !== '' && !badName ? address?.(n) : null
-  // A new environment is never production here: it gets an assisted deploy, on its own branch when this one is shared.
+  // A new environment is never production here: it is deployed after a check, on its own branch when this one is shared.
   const way = deployWay(
     baseBranch ?? null,
     { name: n || '…', production: false, branch: b },
@@ -206,8 +206,8 @@ export function NewEnvironmentFields({
   const how = !b
     ? null
     : way.way === 'assisted' && way.own
-      ? `Its first assisted deploy gives it its own branch, ${way.own}. ${b} is never pushed.`
-      : `An assisted deploy sends the checked commit to ${b}. A push to ${b} from anywhere else deploys without the check.`
+      ? `Its first checked deploy gives it its own branch, ${way.own}. ${b} is never pushed.`
+      : `A deploy sends the checked commit to ${b}. A push to ${b} from anywhere else deploys without the check.`
   const choices: Choice[] = [
     ...sources.map((e) => ({
       value: e.id,

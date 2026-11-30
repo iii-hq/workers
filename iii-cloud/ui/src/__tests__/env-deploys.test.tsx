@@ -228,7 +228,7 @@ describe("a failed deployment's record (Env3)", () => {
     expect(text()).not.toMatch(/\d+ of \d+ steps failed/)
     expect(el.querySelector('pre.iii-cloud-log')?.textContent).toContain('group app has no http package')
     expect(byText('a', 'Full log in iii cloud')).not.toBeUndefined()
-    expect(btn('Lines of #2 here')).not.toBeNull()
+    expect(btn("Open #2's lines in Logs")).not.toBeNull()
   })
 
   it('nothing was live then: nobody saw an error', async () => {

@@ -3433,6 +3433,28 @@ pub async fn prune(runs: &Path, keep: usize) {
     }
 }
 
+/// The package script a build command runs (`pnpm build`, `npm run build`, `yarn build`, `bun run build`) when
+/// the folder's package.json has none by that name. `None`: another command, no package.json, or the script is there.
+pub fn missing_script(cmd: &str, dir: &Path) -> Option<String> {
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    let script = match words.as_slice() {
+        ["npm" | "pnpm" | "yarn" | "bun", "run", s] => *s,
+        ["pnpm" | "yarn", s]
+            if !s.starts_with('-') && !matches!(*s, "install" | "i" | "add" | "exec" | "dlx") =>
+        {
+            *s
+        }
+        _ => return None,
+    };
+    let text = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    let pkg: Value = serde_json::from_str(&text).ok()?;
+    let has = pkg
+        .get("scripts")
+        .and_then(Value::as_object)
+        .is_some_and(|s| s.contains_key(script));
+    (!has).then(|| script.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{recheck, redact, redact_named, save_left};
@@ -3585,26 +3607,4 @@ mod tests {
         let kept = std::fs::read_to_string(left.path().join("c.yaml")).unwrap();
         assert!(kept.contains("other") && !kept.contains("pg-pass-xyz"));
     }
-}
-
-/// The package script a build command runs (`pnpm build`, `npm run build`, `yarn build`, `bun run build`) when
-/// the folder's package.json has none by that name. `None`: another command, no package.json, or the script is there.
-pub fn missing_script(cmd: &str, dir: &Path) -> Option<String> {
-    let words: Vec<&str> = cmd.split_whitespace().collect();
-    let script = match words.as_slice() {
-        ["npm" | "pnpm" | "yarn" | "bun", "run", s] => *s,
-        ["pnpm" | "yarn", s]
-            if !s.starts_with('-') && !matches!(*s, "install" | "i" | "add" | "exec" | "dlx") =>
-        {
-            *s
-        }
-        _ => return None,
-    };
-    let text = std::fs::read_to_string(dir.join("package.json")).ok()?;
-    let pkg: Value = serde_json::from_str(&text).ok()?;
-    let has = pkg
-        .get("scripts")
-        .and_then(Value::as_object)
-        .is_some_and(|s| s.contains_key(script));
-    (!has).then(|| script.to_string())
 }

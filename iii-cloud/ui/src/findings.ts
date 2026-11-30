@@ -78,6 +78,13 @@ export function location(file: string | null, line: number | null, target: strin
   return [at, target].filter(Boolean).join(' · ') || null
 }
 
+/** Problems that say the same thing (same title and words) are one row: the first, with all of them. */
+export function groupSame(items: Item[]): Item[][] {
+  const by = new Map<string, Item[]>()
+  for (const i of items) by.set(`${i.title}|${i.detail ?? ''}`, [...(by.get(`${i.title}|${i.detail ?? ''}`) ?? []), i])
+  return [...by.values()]
+}
+
 const RANK: Record<Problem['severity'], number> = { block: 0, warn: 1, info: 2 }
 
 /** The same file, line and target twice (two codes for one line): keep the open one, then the most severe. */

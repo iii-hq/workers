@@ -303,8 +303,8 @@ describe('Change: each row opens in place, one at a time', () => {
     )
     expect(radios('Environment').map((r) => r.textContent)).toEqual([
       'productionDeploys when a pull request into main is merged.',
-      'devAssisted deployLive · 9c04e7f',
-      'New environmentYou pick a name. Its secrets and settings start as a copy, and it gets an assisted deploy.',
+      'devCheck, then deployLive · 9c04e7f',
+      'New environmentYou pick a name. Its secrets and settings start as a copy, and it is deployed after a check.',
     ])
     // The one sentence of the assisted deploy is said once, under the rows.
     expect(text()).toContain(assistedHow())
@@ -333,16 +333,16 @@ describe('Change: each row opens in place, one at a time', () => {
     const branch = el.querySelector('#iii-cloud-ne-branch')
     expect(el.querySelector('label[for=iii-cloud-ne-branch]')?.textContent).toBe('Branch')
     // The default branch: never pushed.
-    expect(hint()).toBe('Its first assisted deploy gives it its own branch, iii-cloud/staging. main is never pushed.')
+    expect(hint()).toBe('Its first checked deploy gives it its own branch, iii-cloud/staging. main is never pushed.')
     // A branch another environment follows (dev's).
     await type(branch, 'develop')
     expect(hint()).toBe(
-      'Its first assisted deploy gives it its own branch, iii-cloud/staging. develop is never pushed.',
+      'Its first checked deploy gives it its own branch, iii-cloud/staging. develop is never pushed.',
     )
     // A branch nobody follows.
     await type(branch, 'feature')
     expect(hint()).toBe(
-      'An assisted deploy sends the checked commit to feature. A push to feature from anywhere else deploys without the check.',
+      'A deploy sends the checked commit to feature. A push to feature from anywhere else deploys without the check.',
     )
   })
 

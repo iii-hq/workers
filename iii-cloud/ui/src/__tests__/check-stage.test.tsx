@@ -177,14 +177,35 @@ describe('You', () => {
     })
   })
 
-  it('any other problem says what, why and the fix: never only a path', async () => {
+  it("any other problem says what and why, never the agent's fix text, and never only a path", async () => {
     await stage(B('deploy-open-problem'))
     const row = youItems()[0]
     expect(row.textContent).toContain('A credential is written in your compose file')
     expect(row.textContent).toContain('anyone who reads the repository can read it')
-    expect(row.textContent).toContain('Move the key to a secret and have the file read that secret.')
+    expect(row.textContent).not.toContain('Move the key to a secret and have the file read that secret.')
     expect(row.textContent).toContain('api/worker-compose-prod.yaml:41')
     for (const r of youItems()) expect(r.querySelector('.iii-cloud-cs-label')?.textContent?.length).toBeGreaterThan(10)
+  })
+
+  it('problems with one code and no named worker are one row with a count and their places', async () => {
+    const st = structuredClone(B('deploy-open-problem'))
+    const base = st.check?.problems.find((p) => p.code === 'LITERAL_CREDENTIAL')
+    if (!st.check || !base) throw new Error('fixture')
+    const same = (id: string, line: number) => ({
+      ...base,
+      id,
+      code: 'UNGROUPED_WORKER',
+      title: 'A worker is in no group',
+      detail: null,
+      line,
+    })
+    st.check.problems = [same('g1', 10), same('g2', 20), same('g3', 30)]
+    await stage(st)
+    const rows = youItems().filter((r) => r.textContent?.includes('A worker is in no group'))
+    expect(rows).toHaveLength(1)
+    expect(rows[0].textContent).toContain('A worker is in no group (3)')
+    expect(rows[0].textContent).toContain(':10')
+    expect(rows[0].textContent).toContain(':30')
   })
 
   it('each row says who fixes it and where it is, and yours come first', async () => {
@@ -1523,7 +1544,7 @@ describe('small things the review found', () => {
     expect(row).toContain('release-control runs with bun, but its runtime is node')
     expect(row).toContain('The image has no bun binary.')
     await stage({ ...w, check: { ...w.check!, problems: [mk('p-bun2', { detail: null })] } })
-    expect(region('Problems')?.textContent).toContain('Run it with node, or use a runtime image that has bun.')
+    expect(region('Problems')?.textContent).not.toContain('Run it with node, or use a runtime image that has bun.')
   })
 
   it('the title is never empty, and a quiet note without a detail is a plain line', async () => {

@@ -23,7 +23,7 @@ import { AgentBar, AgentControls, StateMark } from './AgentRow'
 import { useDeployments } from './api'
 import { askedAt, clock, FOLDER_NOTE, useFolderNote, useLaunch } from './asked'
 import { ConfigImportDialog } from './ConfigImport'
-import { configAction, findings, type Item, location, needsYou } from './findings'
+import { configAction, findings, groupSame, type Item, location, needsYou } from './findings'
 import { canOpenChat, handOff, openAgentChat } from './handoff'
 import { hubOf, useActions, useCheckError, useChecking, useLocked, useMovedFrom } from './hub'
 import {
@@ -806,15 +806,25 @@ function DecisionRow({
 }
 
 /** Any other problem only the person can solve: what happened, why it matters, what to do. Never a bare path. */
-function PlainNeed({ item: i }: { item: Item }) {
-  const loc =
-    i.line == null && !i.target && i.file && i.detail?.includes(i.file) ? null : location(i.file, i.line, i.target)
+function PlainNeed({ items }: { items: Item[] }) {
+  const i = items[0]
+  // `fix` is written for the agent, never shown here: the title and the cloud's own words say it.
+  const places = [
+    ...new Set(
+      items.flatMap((x) => {
+        const l =
+          x.line == null && !x.target && x.file && x.detail?.includes(x.file)
+            ? null
+            : location(x.file, x.line, x.target)
+        return l ? [l] : []
+      }),
+    ),
+  ]
   return (
     <>
-      <span className="iii-cloud-cs-label">{i.title}</span>
+      <span className="iii-cloud-cs-label">{items.length > 1 ? `${i.title} (${items.length})` : i.title}</span>
       {i.detail ? <span className="iii-cloud-cs-detail">{i.detail}</span> : null}
-      {i.fix ? <span className="iii-cloud-cs-detail">{i.fix}</span> : null}
-      {loc ? <span className="iii-cloud-cs-loc">{loc}</span> : null}
+      {places.length ? <span className="iii-cloud-cs-loc">{places.join(' · ')}</span> : null}
     </>
   )
 }
@@ -1161,7 +1171,7 @@ export function CheckStage(props: CheckStageProps) {
     ...agentItems.map((i) => ({
       key: i.key,
       title: i.title,
-      detail: i.detail ?? i.fix,
+      detail: i.detail,
       id: i.problem?.id ?? null,
     })),
     ...decisions
@@ -2116,7 +2126,7 @@ export function CheckStage(props: CheckStageProps) {
     <Fact
       key={i.key}
       title={i.title}
-      sub={[i.detail, i.fix].filter(Boolean).join(' ')}
+      sub={i.detail ?? ''}
       end={
         i.skipped ? (
           <span className="iii-cloud-cs-acts-row">
@@ -2144,9 +2154,9 @@ export function CheckStage(props: CheckStageProps) {
   const showProblems = !replaced && !!c && (problemsN > 0 || warnings.length > 0 || running)
   const ownRows = !replaced && (
     <>
-      {needItems.map((i) => (
-        <ProblemRow key={i.key} owner="you" mark="alert" tag="You">
-          <PlainNeed item={i} />
+      {groupSame(needItems).map((g) => (
+        <ProblemRow key={g[0].key} owner="you" mark="alert" tag="You">
+          <PlainNeed items={g} />
         </ProblemRow>
       ))}
       {decide.map((o) => (

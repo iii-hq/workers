@@ -337,7 +337,7 @@ describe('the places that lead here', () => {
 
   it('a failed deployment’s record reads its own lines', async () => {
     const h = await board('manage-deploys-failed')
-    await click(byText('button', 'Lines of #2 here'))
+    await click(byText('button', "Open #2's lines in Logs"))
     expect(logsRead(h)?.deployment_id).toBe('dep-2')
     expect(logsRead(h)?.since).toBeUndefined()
   })

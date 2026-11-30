@@ -672,7 +672,7 @@ function Confirm({
                 id: NEW,
                 label: 'New environment',
                 description:
-                  'You pick a name. Its secrets and settings start as a copy, and it gets an assisted deploy.',
+                  'You pick a name. Its secrets and settings start as a copy, and it is deployed after a check.',
               },
             ]}
             onPick={setEnvPick}

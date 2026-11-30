@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { authorOf, between, compareUrl } from '../commits'
 import { nextAction } from '../EnvOverview'
 import { apiPath, ENV } from '../fixtures/base'
+import { found } from '../fixtures/check'
 import { DEV } from '../fixtures/deploys'
 import { boards } from '../fixtures/index'
 import { plain } from '../loglines'
@@ -64,6 +65,21 @@ describe('Env7: #20 failed at Build while dev still serves #17', () => {
     expect(btn('Retry #20')?.getAttribute('data-variant')).toBe('ghost')
     // The list is not Retry's: no row of Deployments offers it.
     expect([...el.querySelectorAll('li.iii-cloud-dep button')].map((b) => b.textContent).join()).not.toContain('Retry')
+  })
+
+  it('a check of another commit after the failure adds "Open the check", which goes to it', async () => {
+    const b = boards['env-failed'].status
+    const failed = b.deploys.find((d) => d.id === 'dep-20')!
+    const after = new Date(Date.parse(failed.created_at) + 60_000).toISOString()
+    const st = {
+      ...b,
+      check: { ...found, environment_id: failed.environment_id, commit: 'f'.repeat(40), checked_at: after },
+    }
+    await mount(st, ctx({ at: 'env', env: failed.environment_id }), cloudAnswers(boards['env-failed'].cloud ?? {}))
+    await settle()
+    expect(btn('Open the check')).not.toBeNull()
+    await click(btn('Open the check'))
+    expect(path()).toContain('Deploy')
   })
 
   it('lists the commits not live yet: five lines, how many more since when, and the comparison', async () => {

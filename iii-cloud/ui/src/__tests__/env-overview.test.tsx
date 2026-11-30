@@ -458,7 +458,7 @@ describe('the environment page', () => {
       return el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
     }
     expect(await liveNow(as('test', 'main'))).toContain(
-      'Deploys fromAn assisted deploythe first one moves test from main to its own branch, iii-cloud/test',
+      'Deploys fromA checked deploythe first one moves test from main to its own branch, iii-cloud/test',
     )
     expect(await liveNow(as('test', 'iii-cloud/test'))).toContain(
       "Deploys fromThis machine, after the checka push to test's branch deploys without it",

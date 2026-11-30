@@ -37,7 +37,7 @@ describe('a failed deployment with a diagnosis (Next5)', () => {
     ])
     expect(el.querySelector('pre.iii-cloud-log')?.textContent).toContain('REDIS_URL is not set')
     expect(t).toContain('Likely cause')
-    expect(t).toContain("iii cloud's diagnosis, not tried yet")
+    expect(t).toContain("iii cloud's guess, not confirmed")
     const steps = [...el.querySelectorAll('.iii-cloud-diag-step')].map((s) => s.textContent)
     expect(steps[0]).toBe('In the log, 16:12:31search  Error: REDIS_URL is not set')
     expect(steps[1]).toContain('In 5d0e3aa, src/search/cache.ts')
@@ -45,6 +45,8 @@ describe('a failed deployment with a diagnosis (Next5)', () => {
     expect(steps[1]).toContain('9await cache.connect()')
     expect(steps[2]).toBe("In dev's variables14 names, none of them REDIS_URLSee them")
     expect(t).toContain('What to do')
+    // The variable is the person's alone: the agent is not offered for it.
+    expect(t).not.toContain('Your agent can do this')
     expect(t).toContain('Set REDIS_URL in dev, then deploy #8 again.')
     expect(t).toContain('Only you set variables. Your agent never sets or reads their values.')
     expect(byText('a', 'Full log in iii cloud')).not.toBeUndefined()
@@ -75,6 +77,7 @@ describe('a failed deployment with a diagnosis (Next5)', () => {
     expect(btn('Fix with your agent')).not.toBeNull()
     expect(btn('Set REDIS_URL in dev')).toBeNull()
     expect(text()).toContain('Give search more memory.')
+    expect(text()).toContain('Your agent can do this: use Fix with your agent.')
   })
 
   it("without a diagnosis it is today's record", async () => {

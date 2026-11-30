@@ -8,7 +8,7 @@ import { useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { between } from './commits'
 import { type Promote, servingOf } from './EnvOverview'
-import { FixButton } from './FailureCard'
+import { FixButton, fixCheck } from './FailureCard'
 import { hubOf, useActions, useLocked } from './hub'
 import { ErrorPanel, Mono } from './parts'
 import type { Route } from './route'
@@ -86,8 +86,14 @@ export function FailedActions({
   onRetry: (d: Deploy) => void
 }) {
   const locked = useLocked(host, status)
+  const fix = fixCheck(status, deploy)
   return (
     <>
+      {fix ? (
+        <Button variant="secondary" onClick={() => go({ at: 'deploy', env: deploy.environment_id })}>
+          Open the check
+        </Button>
+      ) : null}
       <Button variant="secondary" onClick={() => go({ at: 'logs', env: deploy.environment_id, deploy: deploy.id })}>
         {`Read #${deploy.number}'s logs`}
       </Button>
