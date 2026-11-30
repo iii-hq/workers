@@ -1794,6 +1794,28 @@ fn the_stream_worker_moves_even_without_a_port_in_the_file() {
     );
 }
 
+/// An official package is one by its bare name or by the official registry's host,
+/// as the cloud reads it; another registry's package of the same name is not.
+#[test]
+fn an_official_package_is_known_with_or_without_the_registry_host() {
+    let c = |w: &str| json!({ "worker": w });
+    for w in [
+        "package://ade",
+        "package://ade@1.10.0",
+        "package://api.workers.iii.dev/ade",
+        "package://api.workers.iii.dev/ade@1.10.0",
+    ] {
+        assert!(Manifest::is_package(&c(w), "ade"), "{w}");
+    }
+    for w in [
+        "package://example.com/ade",
+        "package://api.workers.iii.dev/ade-x",
+        "path://./ade",
+    ] {
+        assert!(!Manifest::is_package(&c(w), "ade"), "{w}");
+    }
+}
+
 /// The environment's console config reaches the run as iii cloud lays it: an applied
 /// field set in the console, by its dotted key; never a default, a manifest or a draft-only
 /// field; and the run keeps the console it starts on loopback.
