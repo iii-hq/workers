@@ -1917,7 +1917,7 @@ export function CheckStage(props: CheckStageProps) {
   } else if (!replaced && lines.length && !running && !runHasFix) {
     bar = {
       mark: 'dashed',
-      title: `Your agent can fix ${lines.length === problemsN ? (lines.length === 1 ? 'this' : `all ${lines.length}`) : `${lines.length} of these`}`,
+      title: `Your agent can fix ${lines.length === problemsN ? (lines.length === 1 ? 'this' : lines.length === 2 ? 'both' : `all ${lines.length}`) : `${lines.length} of these`}`,
       sub: `It works in a separate copy of ${source} and checks again after each fix.`,
       acts: (
         <Button variant="primary" disabled={!canAsk} onClick={ask}>

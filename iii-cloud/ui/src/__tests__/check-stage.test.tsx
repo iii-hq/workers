@@ -2504,7 +2504,7 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
     ])
     // Not started: its one action is the screen's main one.
     await stage(B('deploy-problems'))
-    expect(region('Your agent')?.textContent).toContain('Your agent can fix all 2')
+    expect(region('Your agent')?.textContent).toContain('Your agent can fix both')
     expect(region('Your agent')?.querySelector('button')?.getAttribute('data-variant')).toBe('primary')
   })
 
