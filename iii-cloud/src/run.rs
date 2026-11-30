@@ -43,6 +43,10 @@ const TAIL: usize = 40;
 const CONTAINER_TAIL: usize = 10;
 /// Seconds in the workers stage with no new worker before the run says who it waits on.
 const NO_PROGRESS_S: u64 = 60;
+/// No worker connected for this long, and the ones missing wrote nothing for as long: they are
+/// stuck (one that printed why it will not serve, say), not starting. The run ends there instead
+/// of waiting out `startup_timeout` (15 min for some apps), which tells nothing more.
+const QUIET_S: u64 = 120;
 /// What a `check {run: true}` call waits for a run, under the harness's 300 s dispatch timeout.
 pub const CALL_WAIT: Duration = Duration::from_secs(240);
 /// Where `iii compose` keeps the run's namespace, under the compose file's folder.
@@ -2522,12 +2526,25 @@ impl Exec {
                 }
             } else {
                 stable_since = None;
+                let missing = self.missing(&connected);
+                if progress.elapsed() >= self.ctx.secs(QUIET_S)
+                    && missing
+                        .iter()
+                        .all(|n| self.quiet_for(n, self.ctx.secs(QUIET_S)))
+                {
+                    return Err(self.workers_fail(
+                        format!(
+                            "{} of {total} workers connected; the rest wrote nothing for {QUIET_S} s.",
+                            self.run.workers.ready
+                        ),
+                        &connected,
+                    ));
+                }
                 // Not a failure (the cloud waits the startup timeout too): say who it waits on
                 // and show their logs, so the caller can fix and check again.
                 if self.run.waiting_on.is_none()
                     && progress.elapsed() >= self.ctx.secs(NO_PROGRESS_S)
                 {
-                    let missing = self.missing(&connected);
                     for name in &missing {
                         for line in self.container_log(name) {
                             self.note(&format!("[{name}] {line}"));
@@ -2588,6 +2605,16 @@ impl Exec {
             .iter()
             .map(|l| l.to_string())
             .collect()
+    }
+
+    /// The container's log has not grown for `d`. No log (not started yet) is not quiet: it may
+    /// be waiting on another.
+    fn quiet_for(&self, name: &str, d: Duration) -> bool {
+        self.state_dir()
+            .and_then(|dir| std::fs::metadata(dir.join("logs").join(format!("{name}.log"))).ok())
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|e| e >= d)
     }
 
     /// Containers whose process is gone, by the pids `iii compose` keeps in its
