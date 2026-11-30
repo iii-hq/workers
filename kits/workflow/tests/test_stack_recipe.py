@@ -1,4 +1,4 @@
-import json, os, re, signal, subprocess, tempfile, time, unittest
+import json, os, re, shutil, signal, subprocess, tempfile, time, unittest
 from contextlib import suppress
 from pathlib import Path
 
@@ -35,6 +35,10 @@ class StackRecipeTests(unittest.TestCase):
         crc = subprocess.run(["sh", "-c", 'printf %s "$1" | cksum | cut -d" " -f1', "x", self.w],
                              capture_output=True, text=True).stdout.strip()
         self.p, self.port = f"/tmp/wf-stack-{os.getuid()}/{crc}", 47000 + int(crc) % 1000
+        # The recipe never deletes; the test removes only the two folders it made, checked by shape first.
+        self.assertRegex(self.p, r"^/tmp/wf-stack-\d+/\d+$")
+        self.addCleanup(shutil.rmtree, self.p, True)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def run_step(self, step, stdin="", **values):
         return subprocess.run(["sh", "-c", f"{self.lines['P']} {self.lines[step]}"], input=stdin,
@@ -121,6 +125,9 @@ class StackRecipeTests(unittest.TestCase):
 
     def test_two_worktrees_get_two_folders_and_two_ports(self):
         other = self.run_step("SWEEP", WF_W=self.w + "-2").stdout
+        second = other.strip().removeprefix("stack=")
+        self.assertRegex(second, r"^/tmp/wf-stack-\d+/\d+$")
+        self.addCleanup(shutil.rmtree, second, True)
         self.assertTrue(other.startswith(f"stack=/tmp/wf-stack-{os.getuid()}/"))
         self.assertNotIn(f"stack={self.p}\n", other)
         self.start_up()
