@@ -510,6 +510,34 @@ async fn a_minute_with_no_new_worker_says_who_it_waits_on_and_the_run_goes_on() 
     assert!(run.waiting_on.is_none());
 }
 
+/// A worker that never connects and went quiet ends the run after 2 minutes (1.2 s under the
+/// test tick), not at the compose file's 15 minutes (9 s).
+#[tokio::test]
+async fn a_missing_worker_that_went_quiet_ends_the_run_before_the_startup_timeout() {
+    let server = MockServer::start().await;
+    let quiet = SLOW_START.replace("120s", "15m");
+    let (h, _ws) = with_check(&server, &quiet).await;
+    let bin = fake_iii(&h, BETA_LOG);
+    use_iii(&h, &server, &bin).await;
+    set_workers(&h, ONLY_ALPHA);
+    let begun = Instant::now();
+    start(&h.ctx, "chk".into()).await.unwrap();
+    let run = ended(&h, "chk").await;
+    assert!(
+        begun.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        begun.elapsed()
+    );
+    let error = run.error.unwrap();
+    assert_eq!(error.code, "WORKERS_NOT_READY");
+    assert!(
+        error.message.contains("wrote nothing for 120 s")
+            && error.message.contains("Did not connect: beta."),
+        "{}",
+        error.message
+    );
+}
+
 #[tokio::test]
 async fn a_worker_that_connects_after_the_wait_clears_it_and_the_run_passes() {
     let server = MockServer::start().await;

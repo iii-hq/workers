@@ -684,6 +684,8 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
         by("RUNTIME_LOCK_MISSING").title,
         "Runs with node, but the repository has only a bun.lock lock"
     );
+    // Its install writes it: the agent's, not a decision of the person's.
+    assert_eq!(by("RUNTIME_LOCK_MISSING").owner, Owner::Agent);
     assert_eq!(
         by("RELEASE_IN_CI").detail.as_deref(),
         Some(".github/workflows/ci.yml runs db:migrate; it moves to cloud.release.")
@@ -1792,6 +1794,73 @@ fn the_stream_worker_moves_even_without_a_port_in_the_file() {
             .get("iii-http-functions")
             .is_none()
     );
+}
+
+/// An official package is one by its bare name or by the official registry's host,
+/// as the cloud reads it; another registry's package of the same name is not.
+#[test]
+fn an_official_package_is_known_with_or_without_the_registry_host() {
+    let c = |w: &str| json!({ "worker": w });
+    for w in [
+        "package://ade",
+        "package://ade@1.10.0",
+        "package://api.workers.iii.dev/ade",
+        "package://api.workers.iii.dev/ade@1.10.0",
+    ] {
+        assert!(Manifest::is_package(&c(w), "ade"), "{w}");
+    }
+    for w in [
+        "package://example.com/ade",
+        "package://api.workers.iii.dev/ade-x",
+        "path://./ade",
+    ] {
+        assert!(!Manifest::is_package(&c(w), "ade"), "{w}");
+    }
+}
+
+/// The environment's console config reaches the run as iii cloud lays it: an applied
+/// field set in the console, by its dotted key; never a default, a manifest or a draft-only
+/// field; and the run keeps the console it starts on loopback.
+#[test]
+fn the_run_reads_the_environments_console_config() {
+    let mut yaml: Value = serde_yaml_ng::from_str(
+        "containers:\n  app:\n    worker: path://./app\n  ade:\n    worker: package://ade\n  database:\n    worker: package://api.workers.iii.dev/database\n",
+    )
+    .unwrap();
+    let view = json!({"version": 2, "workers": [
+        {"name": "app", "fields": [
+            {"key": "database", "value": "primary", "source": "ui"},
+            {"key": "sync.every", "value": 5, "source": "ui"},
+            {"key": "cohort", "value": "Real Users", "source": "default"},
+            {"key": "mode", "value": "fast", "source": "manifest"},
+            {"key": "draft_only", "value": null, "source": "ui"},
+            {"key": "api_key", "value": "${OPENAI_API_KEY}", "source": "ui"}
+        ]},
+        {"name": "database", "fields": [{"key": "databases.primary.url", "value": "postgres://prod/db", "source": "ui"}]},
+        {"name": "ade", "fields": [{"key": "http_host", "value": "0.0.0.0", "source": "ui"}]},
+        {"name": "gone", "fields": [{"key": "x", "value": 1, "source": "ui"}]}
+    ]});
+    apply_console(&mut yaml, &view);
+    assert_eq!(
+        yaml["containers"]["app"]["config_override"],
+        json!({"database": "primary", "sync": {"every": 5}})
+    );
+    assert!(yaml["containers"].get("gone").is_none());
+    // A resource worker keeps the run's own connections, never the environment's.
+    assert!(
+        yaml["containers"]["database"]
+            .get("config_override")
+            .is_none()
+    );
+    let copy = rewrite_run_copy(&yaml, 41_000, &[], &[], &mut || 50_001).unwrap();
+    assert_eq!(
+        copy["containers"]["ade"]["config_override"]["http_host"],
+        "127.0.0.1"
+    );
+    // No view (iii cloud did not answer): the file as it is.
+    let before = yaml.clone();
+    apply_console(&mut yaml, &Value::Null);
+    assert_eq!(yaml, before);
 }
 
 #[test]

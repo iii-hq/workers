@@ -3403,6 +3403,40 @@ async fn a_failed_run_carries_whose_it_is_and_whether_the_worker_holds_it_back()
         owner_of("DOCKER_MISSING", true),
         (Some(RunOwner::Person), false)
     );
+    // Only what fails the run too holds it back: a check of this machine does (the local
+    // iii), a setting of iii cloud's (a worker in no group, blocking) does not.
+    let held = |code: &str, source: Source| {
+        let mut run = failed_run(&id, "abc");
+        run.error.as_mut().unwrap().code = "WORKERS_NOT_READY".into();
+        let mut p = prob("theirs", code);
+        p.owner = Owner::Person;
+        p.source = source;
+        let c = iii_cloud::check::update_check(&h.ctx, &id, |c| {
+            c.run = Some(run);
+            c.problems = vec![p];
+        })
+        .unwrap();
+        c.run.unwrap().error.unwrap().withheld
+    };
+    assert!(held("LOCAL_ENGINE_VERSION", Source::CheckHere));
+    assert!(held("RUNTIME_UNSUPPORTED", Source::CloudPlan));
+    assert!(!held("UNGROUPED_WORKER", Source::CloudPlan));
+}
+
+#[tokio::test]
+async fn a_setting_of_the_persons_does_not_keep_a_failed_run_from_the_agent() {
+    let mut group = prob("group", "UNGROUPED_WORKER");
+    group.owner = Owner::Person;
+    group.source = Source::CloudPlan;
+    let (_h, told) = person_check_while_waiting(
+        vec![group],
+        Some(failed_run("person-check", "abc")),
+        false,
+        1,
+    )
+    .await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("WORKERS_NOT_READY"), "{}", told[0]);
 }
 
 #[tokio::test]
@@ -3553,6 +3587,51 @@ async fn a_new_hand_off_never_puts_the_pages_text_onto_an_open_ask_of_the_old_ch
         !again.reused && !again.asks && again.id != old_id,
         "{again:?}"
     );
+}
+
+#[tokio::test]
+async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check() {
+    // The check's hand-off asks the person something; the person asks to fix a failed deployment.
+    let (h, _ws, w, _keep) = ended_agent().await;
+    *w.question.lock().unwrap() = Some("Which role do you want?".into());
+    until(&h, "a real ask", |a| {
+        a.question_source == Some(QuestionSource::Agent)
+    })
+    .await;
+    let (old_id, old_session) = h.ctx.store.read(|s| {
+        (
+            s.handoffs[0].id.clone(),
+            s.handoffs[0].agent.session_id.clone(),
+        )
+    });
+    let before = sent(&h).len();
+    let made = create(
+        &h.ctx,
+        HandoffRequest {
+            check_id: Some("chk".into()),
+            kind: HandoffKind::DeployFix,
+            deployment_id: Some("d1".into()),
+            text: Some("PAGE TEXT: deployment #68 failed at Build".into()),
+            candidate: None,
+        },
+    )
+    .await
+    .unwrap();
+    // A new hand-off, in the same chat, with the question set aside in words.
+    assert!(
+        !made.asks && !made.reused && made.delivered && made.id != old_id,
+        "{made:?}"
+    );
+    assert_eq!(made.session_id, old_session);
+    let new: Vec<String> = sent(&h).into_iter().skip(before).collect();
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert!(new[0].contains("PAGE TEXT") && new[0].contains("not an answer to your question"));
+    // It replaced the check's hand-off: the page follows the fix now.
+    let kinds: Vec<HandoffKind> = h
+        .ctx
+        .store
+        .read(|s| s.handoffs.iter().map(|x| x.kind).collect());
+    assert_eq!(kinds, vec![HandoffKind::DeployFix]);
 }
 
 #[tokio::test]

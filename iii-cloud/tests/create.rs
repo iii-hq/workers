@@ -269,6 +269,27 @@ async fn use_refuses_the_agents_copy_too_and_a_persons_own_linked_worktree_is_ac
 }
 
 #[tokio::test]
+async fn use_brings_the_environments_deployments_without_waiting_for_a_refresh() {
+    // A fresh machine knows none of them: the environment's page listed nothing until the next full refresh.
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = cloud(&server, true).await;
+    use_project(&h.ctx, use_req(&r.checkout, Some(P1), Some(E1)))
+        .await
+        .unwrap();
+    // In the background, each one recorded (and emitted) as it is read.
+    let mut seen = false;
+    for _ in 0..50 {
+        if h.ctx.store.read(|s| s.deploys.iter().any(|d| d.id == "d1")) {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(seen, "use records the environment's recent deployments");
+}
+
+#[tokio::test]
 async fn use_takes_a_project_an_environment_or_both_and_checks_they_belong_together() {
     let server = MockServer::start().await;
     let r = repo();

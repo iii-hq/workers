@@ -313,6 +313,10 @@ export function activeSameKind(s: Status, kind: HandoffKind): boolean {
   return (a.kind ?? s.handoff_brief?.kind ?? 'ready') === kind
 }
 
+/** The deploy-fix agent is on this deployment (an older worker's brief names none: then it is). */
+export const fixingThis = (s: Status, d: Deploy) =>
+  activeSameKind(s, 'deploy_fix') && (s.handoff_brief?.deploy?.id ?? d.id) === d.id
+
 /** The pull request that counts: a merged one, or an open one for the commit that was checked. A closed one is no pull request. */
 export function usablePr(s: Status): Status['pr'] {
   const p = s.pr
@@ -394,6 +398,21 @@ export function servingNamed(
   const number = c?.number ?? l?.number
   const sha = l?.commit.sha ?? c?.commit.sha
   return id && number != null && sha ? { number, sha } : null
+}
+
+/**
+ * The number serving an environment, for a failure's line ("production still serves #56"): by iii cloud's list (the
+ * worker keeps only its latest records); null when the list says nothing is live; undefined until it is read, or
+ * when its first page may hide it.
+ */
+export function servingNumberOf(
+  s: Status,
+  envId: string,
+  list: DeploymentList | null | undefined,
+): number | null | undefined {
+  if (!list) return undefined
+  const named = servingNamed(s, envId, list.deployments)
+  return named ? named.number : listMayHideServing(list) ? undefined : null
 }
 
 /** The word of a local deployment record; pass `serving` to tell Live from Replaced. */
@@ -506,23 +525,30 @@ export function deployOrigin(
 }
 
 // Colour codes (with or without their escape character), and the lines that are only drawing.
-const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]|\\[[0-9;]*m`, 'g')
+const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]|\\[[0-9;]*m(?![\\w.-]*\\])`, 'g')
 const DRAWING = /^[\s\-=_*#~.\u2500-\u257f]+$/
-const BARE_CODE = new RegExp(`(?<!${String.fromCharCode(27)})\\[[0-9;]*m`, 'g')
+// Not the `[m` that starts a container's prefix (`[mcp-server]`).
+const BARE_CODE = new RegExp(`(?<!${String.fromCharCode(27)})\\[[0-9;]*m(?![\\w.-]*\\])`, 'g')
 /** An identifier that names a variable: upper case with an underscore (`JWT_SECRET`), not a node error code or an HTTP status (`ERR_*`, `HTTP_*`). */
 const VARIABLE = /\b(?!ERR_|HTTP_)[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/
-const FAILURE = /invalid|missing|required|not set|error/i
+const FAILURE = /invalid|missing|required|not set|error|refus|forbidden|denied|not allowed|fatal|panic/i
 
 /** Each name as a whole word, any case: `port` is not in "report". */
 const wholeWords = (names: string[]) =>
   names.filter(Boolean).map((n) => new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'))
+
+/** The containers a failure of the workers stage names (the worker's `… Did not connect: a, b.`). */
+export const notConnected = (e: { message: string } | null | undefined): string[] =>
+  /Did not connect: ([^.]+)\./.exec(e?.message ?? '')?.[1].split(', ') ?? []
 
 /**
  * The run's last lines that say something, for a stop: no blanks or separators (`[worker] ` prefixes and colour codes
  * do not hide them), at most `max`, from the start of the last run of lines that name the failure.
  */
 export function runTail(log: string[], max = 6, names: string[] = []): string[] {
-  const kept = log
+  // A container that did not connect: its own lines (`[name] …`) say why, the compose file's progress lines do not.
+  const own = log.filter((raw) => names.some((n) => raw.startsWith(`[${n}] `)))
+  const kept = (own.length ? own : log)
     .map((raw) => ({
       raw: raw.replace(BARE_CODE, ''),
       plain: raw.replace(ANSI, '').replace(/^(?:\s*\[[^\]]*\])+\s*/, ''),
@@ -964,6 +990,20 @@ export const VALUE_CODES = new Set(['EMPTY_DEFAULT_VARIABLE', 'SECRET_MISSING', 
  */
 export const isPersonValue = (p: { code: string; owner: Problem['owner'] }) =>
   VALUE_CODES.has(p.code) && p.owner === 'person'
+
+/** Codes of the checks here about the local run only: none changes what a deployment does. Mirrors `RUN_ONLY` in the
+ * worker's `check.rs`. */
+const RUN_ONLY = new Set(['LOCAL_ENGINE_VERSION', 'LOCAL_VARIABLE_UNSET', 'UNCOMMITTED_CHANGES'])
+
+/** Deploy can go: iii cloud's plan accepts the commit and no check here blocks it, the run-only ones aside; the local
+ * run informs. Mirrors the worker's `check::is_deployable`, which `iii-cloud::deploy` applies. */
+export function deployableCheck(c: Check): boolean {
+  return (
+    c.ready ||
+    (c.plan.status === 'clean' &&
+      !c.problems.some((p) => p.source === 'check_here' && p.severity === 'block' && !RUN_ONLY.has(p.code)))
+  )
+}
 
 /**
  * The one list every count comes from: the current check's problems that still need someone, without the person's

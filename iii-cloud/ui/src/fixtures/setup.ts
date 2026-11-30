@@ -85,6 +85,15 @@ export const boards: Record<SetupBoard, Board> = {
     status: { ...base, project: chosen, check: null, compose_files: files },
     context: { at: 'setup', step: 'confirm' },
     cloud: {
+      // The projects of the person's team, as iii cloud lists them (Project › Change shows them all).
+      [`/teams/${TEAM.id}/projects`]: {
+        projects: [
+          { id: 'p1', name: 'registry', repository: { full_name: 'iii-hq/registry' }, environments: [{}, {}] },
+          { id: 'x1', name: 'hello-iii', repository: { full_name: 'iii-hq/hello-iii' }, environments: [{}] },
+          { id: 'x2', name: 'docs-site', repository: { full_name: 'iii-hq/docs-site' } },
+          { id: 'x3', name: 'learn-iii', repository: { full_name: 'iii-hq/learn-iii' }, environments: [{}, {}, {}] },
+        ],
+      },
       [apiPath('/deployments', DEV.id)]: {
         deployments: [
           {
@@ -93,6 +102,7 @@ export const boards: Record<SetupBoard, Board> = {
             status: 'ready',
             current: true,
             commit: { sha: '9c04e7f1a2b3c4d5e6f708192a3b4c5d6e7f8091' },
+            triggered_by: { user_id: 'u1', api_key_id: null },
           },
         ],
       },

@@ -16,27 +16,26 @@ const settle = async () => {
 }
 
 describe('a failed deployment with a diagnosis (Next5)', () => {
-  it('says the cause, where it stopped to scale, the evidence chain and what to do', async () => {
+  it('says the cause with Failed, what it was, where it stopped as lines with the log, the evidence chain and what to do', async () => {
     await board('next-diagnosis')
     await settle()
     expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe(
       "search stops at start: it needs REDIS_URL, and dev doesn't have it",
     )
+    expect(el.querySelector('.iii-cloud-rec-title')?.textContent).toContain('Failed')
     const t = text()
     expect(t).toContain('dev still serves #7. Nothing changed for your users.')
-    expect(t).toContain('A push by bruno at 16:10, not checked')
-    // The bar: five parts to one scale, the failed one alert.
-    const parts = [...el.querySelectorAll('.iii-cloud-sbar-part')]
-    expect(parts.map((p) => (p as HTMLElement).style.width)).toEqual(['1.36%', '55%', '2.27%', '29.55%', '5.45%'])
-    expect(parts[3].getAttribute('data-state')).toBe('failed')
-    const legend = [...el.querySelectorAll('.iii-cloud-diag-stage')].map((s) => s.textContent)
-    expect(legend).toEqual([
+    expect(t).toMatch(/#8 · 5d0e3aa · started .*16:10 · a push to GitHub by bruno · not checked first/)
+    // Where it stopped: the same lines as a plain failure, the failed one open with its log.
+    const lines = [...el.querySelectorAll('.iii-cloud-cs-cline')].map((l) => l.textContent)
+    expect(lines).toEqual([
       'Plan3 s',
       'Build2 min 1 s',
       'Database and secrets5 s',
-      'Workersstopped after 1 min 5 s · 10 of 11 up',
-      'Address and certificatenot run',
+      'Workers10 of 11 upfailed · 1 min 5 s',
+      "AddressDidn't runnot run",
     ])
+    expect(el.querySelector('pre.iii-cloud-log')?.textContent).toContain('REDIS_URL is not set')
     expect(t).toContain('Likely cause')
     expect(t).toContain("iii cloud's diagnosis, not tried yet")
     const steps = [...el.querySelectorAll('.iii-cloud-diag-step')].map((s) => s.textContent)

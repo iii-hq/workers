@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Once;
 use std::time::Duration;
 
-use iii_cloud::check::plan_part;
+use iii_cloud::check::{is_deployable, plan_part};
 use iii_cloud::deploy::deploy;
 use iii_cloud::project::use_project;
 use iii_cloud::secret::{ask, provide};
@@ -590,6 +590,10 @@ async fn a_waiting_deployment_is_confirmed_when_the_merge_was_made_on_github() {
         .expect(1)
         .mount(&s.server)
         .await;
+    // The local run did not pass: it deploys all the same, iii cloud's plan is the gate.
+    s.h.ctx
+        .store
+        .update(|st| st.check.as_mut().unwrap().ready = false);
     let d = deploy(
         &s.h.ctx,
         DeployRequest {
@@ -609,10 +613,12 @@ async fn a_waiting_deployment_is_confirmed_when_the_merge_was_made_on_github() {
 #[tokio::test]
 async fn deploy_refuses_what_moved_or_is_not_ready() {
     let s = setup(plan(false)).await;
-    // Not ready.
-    s.h.ctx
-        .store
-        .update(|st| st.check.as_mut().unwrap().ready = false);
+    // iii cloud's plan does not accept it.
+    s.h.ctx.store.update(|st| {
+        let c = st.check.as_mut().unwrap();
+        c.ready = false;
+        c.plan.status = PlanStatus::Blocked;
+    });
     let err = deploy(
         &s.h.ctx,
         DeployRequest {
@@ -625,9 +631,57 @@ async fn deploy_refuses_what_moved_or_is_not_ready() {
     .await
     .unwrap_err();
     assert_eq!(err.code, "NOT_READY");
-    s.h.ctx
-        .store
-        .update(|st| st.check.as_mut().unwrap().ready = true);
+    // The plan accepts it, but a check here blocks it (a command that prints the environment):
+    // the local run aside, what is found here still holds Deploy.
+    s.h.ctx.store.update(|st| {
+        let c = st.check.as_mut().unwrap();
+        c.plan.status = PlanStatus::Clean;
+        c.problems.push(Problem {
+            skipped: false,
+            variable: None,
+            id: "env".into(),
+            source: Source::CheckHere,
+            code: "COMMAND_PRINTS_ENVIRONMENT".into(),
+            cloud_code: None,
+            severity: Severity::Block,
+            owner: Owner::Agent,
+            title: "A command prints the whole environment".into(),
+            detail: None,
+            file: None,
+            line: None,
+            excerpt: None,
+            fix: None,
+        });
+    });
+    let deployable = || {
+        s.h.ctx
+            .store
+            .read(|st| is_deployable(st.check.as_ref().unwrap()))
+    };
+    assert!(!deployable());
+    let err = deploy(
+        &s.h.ctx,
+        DeployRequest {
+            handoff_id: None,
+            check_id: "chk".into(),
+            pr: Some(12),
+            deployment_id: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "NOT_READY");
+    // A check here about the local run only (a value it lacks) does not hold Deploy.
+    s.h.ctx.store.update(|st| {
+        let p = st.check.as_mut().unwrap().problems.last_mut().unwrap();
+        p.code = "LOCAL_VARIABLE_UNSET".into();
+    });
+    assert!(deployable());
+    s.h.ctx.store.update(|st| {
+        let c = st.check.as_mut().unwrap();
+        c.ready = true;
+        c.problems.retain(|p| p.id != "env");
+    });
     let err = deploy(
         &s.h.ctx,
         DeployRequest {

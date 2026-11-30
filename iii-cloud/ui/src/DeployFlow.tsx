@@ -3,17 +3,7 @@
 // Only the person deploys: every push to an environment's branch, merge and deploy here is one of their clicks.
 
 import type { Host } from '@iii-dev/console-ui'
-import {
-  Button,
-  ConfirmDialog,
-  EmptyState,
-  List,
-  ListItem,
-  PageMain,
-  Panel,
-  Skeleton,
-  TerminalStream,
-} from '@iii-dev/console-ui'
+import { Button, ConfirmDialog, EmptyState, List, ListItem, PageMain, Panel, Skeleton } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Check, Circle, CircleDot, Copy } from 'lucide-react'
 import { Fragment, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
@@ -31,19 +21,19 @@ import {
   ScreenHead,
   TypedConfirm,
 } from './CheckStage'
+import { useMembers } from './EnvDeploys'
 import { useDeployments } from './EnvOverview'
+import { FailureCard } from './FailureCard'
 import { type LogLine, useDeploymentEvents } from './follow'
-import { handOff, openAgentChat } from './handoff'
+import { handOff } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
 import { Deleted } from './Manage'
 import {
-  activeSameKind,
   ago,
   appFile,
   COMPOSE_ISSUE,
-  cloudStageLabel,
   composeFile,
-  DOING,
+  deployableCheck,
   deployOrigin,
   deployState,
   deployWord,
@@ -63,6 +53,7 @@ import {
   sendLabel,
   servingId,
   servingNamed,
+  servingNumberOf,
   sha7,
   stageKeyOf,
   stageRows,
@@ -134,11 +125,14 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
   const trigger = useRef<HTMLElement | null>(null)
   const checkAgain = () => void act.call('check', 'iii-cloud::check', retryPayload(host, status))
 
-  // The deployment the route names, if it is this environment's; a failed one the agent is already fixing goes
-  // back to the check, where the agent is.
+  // The deployment the route names, if it is this environment's. A failed one keeps its page while the agent fixes it:
+  // the agent's bar is there, and the check comes when its fix is checked.
   const asked = status.deploys.find((d) => d.id === route.deploy)
-  const shown =
-    asked && asked.environment_id === env && !(isFailedDeploy(asked) && activeSameKind(status, 'deploy_fix'))
+  // A failed one's page says what still serves and who started it, by iii cloud's list.
+  const failedAsked = !!asked && isFailedDeploy(asked)
+  const feed = useDeployments(host, status, failedAsked ? env : null)
+  const members = useMembers(host, status, feed.data ?? null)
+  const shown = asked && asked.environment_id === env
   const name = status.project?.environments.find((e) => e.id === env)?.name ?? 'the environment'
 
   // What the last check call of this environment was refused with: kept by the hub, so it shows after the card that
@@ -174,6 +168,27 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
         description={`It isn't a deployment of ${name} this page knows. Its environment has the list.`}
         action={{ label: `Back to ${name}`, onClick: () => go({ at: 'env', env }) }}
       />
+    )
+  } else if (shown && asked && isFailedDeploy(asked)) {
+    body = (
+      <>
+        {/* An agent's card proposed canceling it: it failed, so there is nothing to cancel. */}
+        {route.cancel ? <NothingToCancel n={asked.number} /> : null}
+        <FailureCard
+          host={host}
+          status={status}
+          deploy={asked}
+          narrow={narrow}
+          go={go}
+          servingNumber={servingNumberOf(status, env, feed.data)}
+          origin={deployOrigin(
+            status,
+            asked,
+            feed.data?.deployments.find((x) => x.id === asked.id),
+            members,
+          )}
+        />
+      </>
     )
   } else if (shown && asked) {
     body = (
@@ -762,6 +777,17 @@ function Watching({
 
 /* ── The deployment itself ─────────────────────────────────────────── */
 
+/** An agent proposed canceling a deployment that has ended since: nothing to cancel, nothing changed. */
+function NothingToCancel({ n }: { n: number }) {
+  return (
+    <Notice
+      variant="info"
+      headline={`#${n} is not running any more, so there is nothing to cancel`}
+      detail="It ended after the agent proposed canceling it. Nothing was changed."
+    />
+  )
+}
+
 function Follow({
   host,
   status,
@@ -793,6 +819,11 @@ function Follow({
   const canceling = cancelOpen
   const stale = useLocked(host, status)
   const envId = d.environment_id
+  // Checking here shows the check: staying on this deployment would show nothing of it while it runs.
+  const checkHere = () => {
+    checkAgain()
+    go({ at: 'deploy', env: envId })
+  }
   const running = d.outcome === 'running' && !needsAction(d)
   // Going on: the clock moves by the second; the screen is read now and then.
   const now = useNow(running ? 1000 : 15_000)
@@ -800,7 +831,6 @@ function Follow({
   const feed = useDeployments(host, status, envId)
   const live = d.outcome === 'ready' && d.id === servingId(status, envId, feed.data?.deployments)
   const held = needsAction(d)
-  const failed = isFailedDeploy(d)
   // The screen that watches the deploy (canvas Next1): going on, or just live.
   const watching = running || live
   // Lines, stages and statuses come from the deployment's event stream, pushed by the worker (the cloud keeps them,
@@ -838,13 +868,10 @@ function Follow({
   const ours = !!c && !elsewhere && (d.check_id === c.id || d.commit.sha === c.commit)
   // It carries this page's own marks: it was started here, and no passed check matches it any more.
   const startedHere = !!d.check_id || d.approved_by_worker
-  const confirmable = !!c?.ready && ours
+  // A deployable check is enough, as for Deploy: the local run only informs.
+  const confirmable = !!c && deployableCheck(c) && ours
   // Held, and its plan has blocking problems (an error of the validation stage): it can never be confirmed.
   const blocked = held && d.error?.stage === 'validation'
-  const stage = d.failure?.stage ?? d.error?.stage ?? null
-  const stageWords = stage
-    ? `while ${(DOING[stage] ?? cloudStageLabel(stage)).replace(/^./, (c) => c.toLowerCase())}`
-    : null
   const title = blocked
     ? `Deployment #${d.number} can't start as it is`
     : elsewhere
@@ -857,9 +884,7 @@ function Follow({
           ? `Deploying ${sha} to ${env.name}`
           : live
             ? `${env.name} is serving ${sha}`
-            : failed
-              ? `Deployment #${d.number} stopped${stageWords ? ` ${stageWords}` : ''}`
-              : `Deployment #${d.number}: ${deployWord(d)}`
+            : `Deployment #${d.number}: ${deployWord(d)}`
   const sub = blocked
     ? `Deployment #${d.number} · iii cloud holds it, and the plan's problems keep it from starting`
     : elsewhere
@@ -870,12 +895,7 @@ function Follow({
           ? `Deployment #${d.number} · started ${clock(d.created_at)} · ${minutesLabel(now - Date.parse(d.created_at))} so far`
           : live && d.finished_at
             ? `Deployment #${d.number} · live at ${clock(d.finished_at)} · took ${minutesLabel(span(d.created_at, d.finished_at))}`
-            : failed
-              ? prev
-                ? `${env.name} still serves #${prev.number}. Nothing changed for your users.`
-                : `Nothing was live on ${env.name} before it.`
-              : `Deployment #${d.number} · ${ago(d.finished_at ?? d.created_at)}`
-  const checkedSha = status.checks?.find((x) => x.id === d.check_id)?.commit ?? (ours ? c?.commit : null)
+            : `Deployment #${d.number} · ${ago(d.finished_at ?? d.created_at)}`
   const { resources, overrides } = (ours ? c?.plan.confirmations : null) ?? { resources: [], overrides: [] }
   const approves = [
     ...resources.map((r) => `a shared ${RESOURCE_KIND[r.kind] ?? r.kind} for ${r.binding ?? r.alias}`),
@@ -913,28 +933,9 @@ function Follow({
         ? `${env.name} keeps serving a deployment iii cloud's list does not show.`
         : `Nothing is live on ${env.name}, so nothing changes for your users.`
       : `iii cloud's list of ${env.name} is not read yet.`
-  const cloudLog = d.console_url || envPageUrl(status, 'deployments', env.name)
-  const chatOpen = activeSameKind(status, 'deploy_fix')
-
-  let action: ReactNode = null
-  if (live) action = <PageAction onClick={() => go({ at: 'env', env: envId })}>{`Back to ${env.name}`}</PageAction>
-  else if (failed)
-    action = chatOpen ? (
-      <PageAction onClick={() => openAgentChat(host, status)}>Open chat</PageAction>
-    ) : (
-      <PageAction
-        disabled={launching || !host.chat?.compose}
-        onClick={async () => {
-          // The fix goes through the check again, on this screen.
-          if (await handOff(host, status, 'deploy_fix', d)) go({ at: 'deploy', env: envId })
-        }}
-      >
-        {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
-      </PageAction>
-    )
-  const note = failed
-    ? 'Your agent works on your computer, in a separate copy. Its fix goes through the check, and you confirm the deploy.'
-    : null
+  const action: ReactNode = live ? (
+    <PageAction onClick={() => go({ at: 'env', env: envId })}>{`Back to ${env.name}`}</PageAction>
+  ) : null
 
   return (
     <div className="iii-cloud-cs" data-narrow={narrow ? '' : undefined}>
@@ -945,20 +946,14 @@ function Follow({
           sub={
             <>
               <p className="iii-cloud-cs-sub">{sub}</p>
-              {ours && !live && !failed ? <GoesSub s={status} c={c} env={env.name} /> : null}
+              {ours && !live ? <GoesSub s={status} c={c} env={env.name} /> : null}
             </>
           }
           action={action}
           narrow={narrow}
         />
       )}
-      {askCancel && !running && !held ? (
-        <Notice
-          variant="info"
-          headline={`#${d.number} is not running any more, so there is nothing to cancel`}
-          detail="It ended after the agent proposed canceling it. Nothing was changed."
-        />
-      ) : null}
+      {askCancel && !running && !held ? <NothingToCancel n={d.number} /> : null}
       {running && status.connection.status === 'expired' ? (
         <Notice
           variant="warn"
@@ -1002,7 +997,7 @@ function Follow({
                 </Button>
               </Choice>
               <Choice line="Lists every problem with its file and line. Nothing is deployed.">
-                <Button size="sm" variant="secondary" onClick={checkAgain}>
+                <Button size="sm" variant="secondary" onClick={checkHere}>
                   {`Check ${env.name} here`}
                 </Button>
               </Choice>
@@ -1057,7 +1052,7 @@ function Follow({
           action={
             <div className="iii-cloud-cs-decide">
               <Choice line="Runs iii cloud's plan and the local run on this environment. Nothing is deployed.">
-                <Button size="sm" variant="primary" onClick={checkAgain}>
+                <Button size="sm" variant="primary" onClick={checkHere}>
                   {`Check ${env.name} here`}
                 </Button>
               </Choice>
@@ -1065,32 +1060,6 @@ function Follow({
             </div>
           }
         />
-      ) : null}
-
-      {failed ? (
-        <Panel className="iii-cloud-panel" role="region" aria-label="What happened">
-          <div className="iii-cloud-cs-cause">
-            <span className="iii-cloud-cs-sub">
-              {`What happened${d.checked_ready ? ` · the check passed on ${checkedSha ? sha7(checkedSha) : 'this commit'}, and only the cloud could see this` : ''}`}
-            </span>
-            <h3>
-              {d.failure?.title ??
-                `The deployment stopped${stageWords ? ` ${stageWords}` : ''}${d.error ? `: ${failureWords(d.error)}` : ''}`}
-            </h3>
-            {(d.failure?.hint ?? d.error?.hint) ? <p>{d.failure?.hint ?? d.error?.hint}</p> : null}
-            <TerminalStream label="log" text={(d.failure?.log_tail ?? d.log_tail).join('\n')} />
-          </div>
-          <div className="iii-cloud-cs-causefoot">
-            <span className="iii-cloud-cs-sub">
-              Your agent gets these log lines. Its fix goes through the check again, on this screen.
-            </span>
-            {cloudLog ? (
-              <a className="iii-cloud-link iii-cloud-small" href={cloudLog} target="_blank" rel="noreferrer">
-                Full log in iii cloud
-              </a>
-            ) : null}
-          </div>
-        </Panel>
       ) : null}
 
       {watching ? (
@@ -1170,7 +1139,7 @@ function Follow({
           onConfirm={cancel}
         />
       ) : null}
-      <ActionBar narrow={narrow} action={action} note={note} />
+      <ActionBar narrow={narrow} action={action} />
       <TypedConfirm
         open={confirming}
         onOpenChange={setConfirming}

@@ -135,19 +135,37 @@ describe('Deployments', () => {
 })
 
 describe("a failed deployment's record (Env3)", () => {
-  it('the cause first, what still serves, the three cells, where it stopped and the full log', async () => {
+  it('the cause first with Failed, what it was and what still serves, the steps as lines, the failed one open', async () => {
     const h = await board('manage-deploys-failed')
     await settle()
     const t = text()
     const title = 'Your app starts its own web server; iii cloud only sends traffic to its http package'
     expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe(title)
+    expect(el.querySelector('.iii-cloud-rec-title')?.textContent).toContain('Failed')
+    // The three cells are one line under the title.
+    expect(el.querySelectorAll('.iii-cloud-cell')).toHaveLength(0)
+    expect(t).toMatch(/#2 · 86c49e1 · started .* · a push to GitHub by a teammate · not checked first/)
     expect(t).toContain('dev still serves #6. Nothing changed for your users.')
-    const cells = [...el.querySelectorAll('.iii-cloud-cell')].map((c) => c.textContent)
-    expect(cells[0]).toBe('Commit86c49e1 Ready the registry')
-    expect(cells[1]).toMatch(/^Started.* · a push to GitHub by a teammate$/)
-    expect(cells[2]).toBe('Checked firstNo.')
     expect(t).toContain('Where it stopped')
-    expect(t).toContain('Plan ✓ · Build ✓ · Database and secrets ✓ · Workers ✕ · Address not run')
+    const lines = [...el.querySelectorAll('.iii-cloud-cs-cline')]
+    expect(lines.map((l) => l.querySelector('.iii-cloud-cs-lname span')?.textContent)).toEqual([
+      'Plan',
+      'Build',
+      'Database and secrets',
+      'Workers',
+      'Address',
+    ])
+    // The failed step is open with its lines; the one after it did not run.
+    expect(lines[3].getAttribute('aria-expanded')).toBe('true')
+    expect(lines[3].textContent).toContain('failed')
+    expect(lines[4].textContent).toContain('not run')
+    // A step's detail is said once, beside its name; its time alone, in the canvas's one format ("1 min 50 s").
+    for (const l of lines) {
+      const sub = l.querySelector('.iii-cloud-cs-lsub')?.textContent ?? ''
+      const state = l.querySelector('.iii-cloud-cs-state')?.textContent ?? ''
+      if (sub) expect(state).not.toContain(sub)
+      expect(state).not.toMatch(/\d(m|s)\b|\d\.\ds/)
+    }
     expect(el.querySelector('pre.iii-cloud-log')?.textContent).toContain('group app has no http package')
     expect(byText('a', 'Full log in iii cloud')?.getAttribute('href')).toContain('/deployments/2')
     expect(el.querySelector('aside')).toBeNull()
@@ -157,6 +175,60 @@ describe("a failed deployment's record (Env3)", () => {
     expect(
       h.calls.filter((c) => c.id === 'iii-cloud::api').some((c) => /logs|rollback/.test(String(c.payload?.path))),
     ).toBe(false)
+  })
+
+  it('the agent bar is only on the deployment it fixes; another failure keeps its own button', async () => {
+    const brief = {
+      handoff_id: 'h1',
+      kind: 'deploy_fix',
+      agent_problems: [],
+      person_problems: [],
+      deploy: { id: 'dep-1', stage: null, worker: null, code: null, hint: null, log_tail: [] },
+    } as never
+    const status = {
+      ...envPageStatus,
+      agent: { ...agent('working'), kind: 'deploy_fix' as const },
+      handoff_brief: brief,
+    }
+    const h = await mount(status, ctx({ at: 'env', env: DEV.id, deploy: 'dep-2' }), {
+      ...cloud,
+      'iii-cloud::handoff': { id: 'h2', marker: '[h2]', reused: true, delivered: true, session_id: 's1' },
+    })
+    await settle()
+    expect(el.querySelector('section[aria-label="Your agent"]')).toBeNull()
+    // Another failure is handed off too (into the same agent), not only its chat opened.
+    expect(btn("Open your agent's chat")).toBeNull()
+    const send = [...el.querySelectorAll('button[data-variant=primary]')].find((b) =>
+      /your agent/.test(b.textContent ?? ''),
+    ) as HTMLElement
+    await click(send)
+    await settle()
+    expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({
+      kind: 'deploy_fix',
+      deployment_id: 'dep-2',
+    })
+    await mount(status, ctx({ at: 'env', env: DEV.id, deploy: 'dep-1' }, 2), cloud)
+    await settle()
+    expect(el.querySelector('section[aria-label="Your agent"]')?.textContent).toContain(
+      'Your agent is fixing this failure',
+    )
+  })
+
+  it('a failure with no failed step keeps its hint, its lines and the links, under the steps', async () => {
+    const two = envPageStatus.deploys.find((d) => d.id === 'dep-2')!
+    const noRoute = {
+      ...two,
+      outcome: 'no_route' as const,
+      stages: two.stages.map((x) => ({ ...x, status: 'passed' as const })),
+    }
+    const status = { ...envPageStatus, deploys: envPageStatus.deploys.map((d) => (d.id === 'dep-2' ? noRoute : d)) }
+    await mount(status, ctx({ at: 'env', env: DEV.id, deploy: 'dep-2' }), cloud)
+    await settle()
+    expect(text()).toContain('none marked failed')
+    expect(text()).not.toMatch(/\d+ of \d+ steps failed/)
+    expect(el.querySelector('pre.iii-cloud-log')?.textContent).toContain('group app has no http package')
+    expect(byText('a', 'Full log in iii cloud')).not.toBeUndefined()
+    expect(btn('Lines of #2 here')).not.toBeNull()
   })
 
   it('nothing was live then: nobody saw an error', async () => {
@@ -170,7 +242,7 @@ describe("a failed deployment's record (Env3)", () => {
     expect(text()).toContain('Nothing was live on dev then, so nobody saw an error.')
   })
 
-  it('Fix with your agent hands the failure to the agent, then goes to the Deploy place on that deployment', async () => {
+  it('Fix with your agent hands the failure to the agent, and the page stays: no jump to an older check', async () => {
     const h = await board('manage-deploys-failed')
     await settle()
     await click(btn('Fix with your agent'))
@@ -180,16 +252,44 @@ describe("a failed deployment's record (Env3)", () => {
       deployment_id: 'dep-2',
     })
     expect(h.compose.mock.calls[0][0].text).toContain('failed at Workers')
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deployment #2')
     expect(lastCall(h.calls).id).not.toBe('iii-cloud::deploy')
   })
 
-  it('with the agent already on it, the action opens its chat instead', async () => {
+  it('with the agent on it, its bar replaces the button: what it does, its chat and Stop, and what comes next', async () => {
     const status = { ...envPageStatus, agent: { ...agent('working'), kind: 'deploy_fix' as const } }
     await mount(status, ctx({ at: 'env', env: DEV.id, deploy: 'dep-2' }), cloud)
     await settle()
     expect(btn('Fix with your agent')).toBeNull()
-    expect(btn("Open your agent's chat")).not.toBeNull()
+    const bar = el.querySelector('section[aria-label="Your agent"]')
+    expect(bar?.textContent).toContain('Your agent is fixing this failure')
+    // Its chat button needs a console that opens chats (this one has none); Stop is always there.
+    expect([...(bar?.querySelectorAll('button') ?? [])].map((b) => b.textContent)).toContain('Stop')
+    expect(text()).toContain('Next: its fix is checked, then you confirm the deploy.')
+    // In production the person merges its pull request here.
+    const prodEnvs = status.project!.environments.map((e) => (e.id === DEV.id ? { ...e, production: true } : e))
+    await mount(
+      { ...status, project: { ...status.project!, environments: prodEnvs } },
+      ctx({ at: 'env', env: DEV.id, deploy: 'dep-2' }, 3),
+      cloud,
+    )
+    await settle()
+    expect(text()).toContain('Next: its fix is checked, then you merge its pull request here.')
+    // It asks: the bar says so, with its question.
+    const asks = {
+      ...status,
+      agent: {
+        ...status.agent,
+        state: 'waiting_for_you' as const,
+        question: 'Push it?',
+        question_source: 'agent' as const,
+      },
+    }
+    await mount(asks, ctx({ at: 'env', env: DEV.id, deploy: 'dep-2' }, 2), cloud)
+    await settle()
+    const asking = el.querySelector('section[aria-label="Your agent"]')
+    expect(asking?.textContent).toContain('Your agent is waiting for your answer')
+    expect(asking?.textContent).toContain('Push it?')
   })
 
   it('a deployment that did not fail shows its facts and the link, and no agent action', async () => {
@@ -214,13 +314,12 @@ describe("a failed deployment's record (Env3)", () => {
 })
 
 describe('on a narrow pane (Phone-Failed)', () => {
-  it('one column: the facts with where it stopped, and the action in a bar at the bottom', async () => {
+  it('one column: the facts line, where it stopped, and the action in a bar at the bottom', async () => {
     ui.narrow = true
     await board('manage-deploys-failed')
     await settle()
-    const cells = [...el.querySelectorAll('.iii-cloud-cell')].map((c) => c.textContent)
-    expect(cells).toHaveLength(4)
-    expect(cells[3]).toBe('Stopped atWorkers, the fourth of five stages')
+    expect(el.querySelectorAll('.iii-cloud-cell')).toHaveLength(0)
+    expect(text()).toContain('Where it stopped')
     const bar = el.querySelector('.iii-cloud-recbar')
     expect(bar?.querySelector('button')?.textContent).toBe('Fix with your agent')
     expect(el.querySelector('.iii-cloud-rec-head button')).toBeNull()

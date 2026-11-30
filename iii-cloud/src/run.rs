@@ -43,6 +43,10 @@ const TAIL: usize = 40;
 const CONTAINER_TAIL: usize = 10;
 /// Seconds in the workers stage with no new worker before the run says who it waits on.
 const NO_PROGRESS_S: u64 = 60;
+/// No worker connected for this long, and the ones missing wrote nothing for as long: they are
+/// stuck (one that printed why it will not serve, say), not starting. The run ends there instead
+/// of waiting out `startup_timeout` (15 min for some apps), which tells nothing more.
+const QUIET_S: u64 = 120;
 /// What a `check {run: true}` call waits for a run, under the harness's 300 s dispatch timeout.
 pub const CALL_WAIT: Duration = Duration::from_secs(240);
 /// Where `iii compose` keeps the run's namespace, under the compose file's folder.
@@ -267,19 +271,75 @@ pub fn rewrite_run_copy(
                 set_override(c, &["host"], json!("127.0.0.1"));
             }
         }
-        // The ADE console would take 3113.
+        // The ADE console would take 3113, and the environment's console config may open it to
+        // every address (`http_host: 0.0.0.0`, which iii cloud needs): the run keeps it here.
         for c in containers.values_mut() {
             if Manifest::is_package(c, "ade") {
                 set_override(c, &["http_port"], json!(extra_port()));
+                set_override(c, &["http_host"], json!("127.0.0.1"));
             }
         }
         for db in dbs {
             if let Some(c) = containers.get_mut(&db.container) {
                 set_override(c, &["databases", &db.alias, "url"], json!(db.url));
+                // The run's Postgres (docker, loopback) has no TLS; the worker's default is `require`.
+                set_override(
+                    c,
+                    &["databases", &db.alias, "tls", "mode"],
+                    json!("disable"),
+                );
             }
         }
     }
     Ok(out)
+}
+
+/// The environment's console config (`GET …/config`, `ConfigView`) laid over the
+/// compose file as iii cloud lays it: each applied field set in the console
+/// (`source: ui`) becomes its container's `config_override`. Without it the run
+/// reads defaults the environment replaced (a worker's database name, say) and
+/// fails where the deployment would not. `rewrite_run_copy` comes after, so the
+/// run's own ports and databases win. Left out: the resource workers (the run
+/// gives them its own connections, never the environment's) and a `${NAME}`
+/// (the vault's, which this machine does not have).
+/// ponytail: a field applied from the console whose draft reset it reads `source:
+/// default` here and is skipped; read the applied version if that matters.
+pub fn apply_console(yaml: &mut Value, view: &Value) {
+    let Some(containers) = yaml.get_mut("containers").and_then(Value::as_object_mut) else {
+        return;
+    };
+    const RESOURCES: [&str; 4] = ["database", "queue", "state", "storage"];
+    for w in view
+        .get("workers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(c) = w
+            .get("name")
+            .and_then(Value::as_str)
+            .and_then(|n| containers.get_mut(n))
+            .filter(|c| c.is_object() && !RESOURCES.iter().any(|r| Manifest::is_package(c, r)))
+        else {
+            continue;
+        };
+        for f in w
+            .get("fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let key = f.get("key").and_then(Value::as_str);
+            let value = f
+                .get("value")
+                .filter(|v| !v.is_null() && !v.to_string().contains("${"));
+            if let (Some("ui"), Some(key), Some(value)) =
+                (f.get("source").and_then(Value::as_str), key, value)
+            {
+                set_override(c, &key.split('.').collect::<Vec<_>>(), value.clone());
+            }
+        }
+    }
 }
 
 /// The shapes the rewrite indexes into. A compose file that does not have
@@ -419,6 +479,8 @@ struct Exec {
     workspace: PathBuf,
     env: EnvironmentInfo,
     settings: Value,
+    /// The environment's console config (`ConfigView`), `Null` when iii cloud did not give it.
+    console: Value,
     problems: Vec<String>,
     /// Values the run must never show: `.env` values and bindings.
     secrets: Vec<String>,
@@ -1441,14 +1503,21 @@ async fn prepare(
         .ok_or_else(|| CloudError::invalid("no such check"))?;
     let sel = sel.clone();
     let cfg = ctx.config().await;
-    let env_body = ctx
-        .call(&crate::cloud::Req::get(format!(
-            "/teams/{}/environments/{}",
-            sel.team_id, sel.env.id
-        )))
-        // No environment settings, no run: a null here would skip the release,
-        // the root directory and the healthcheck without a word.
-        .await?;
+    let env_path = format!("/teams/{}/environments/{}", sel.team_id, sel.env.id);
+    let (env_req, config_req) = (
+        crate::cloud::Req::get(env_path.clone()),
+        crate::cloud::Req::get(format!("{env_path}/config")),
+    );
+    // The settings and, beside them, what the console set on top of the file (it reads
+    // the branch, so it may be slow: 5 s at most, then the run goes on the file alone).
+    let (env_body, console) = tokio::join!(
+        ctx.call(&env_req),
+        tokio::time::timeout(Duration::from_secs(5), ctx.call(&config_req)),
+    );
+    // No environment settings, no run: a null here would skip the release,
+    // the root directory and the healthcheck without a word.
+    let env_body = env_body?;
+    let console = console.ok().and_then(Result::ok).unwrap_or(Value::Null);
     let dir = cfg.data_path().join("runs").join(id);
     std::fs::create_dir_all(&dir)
         .map_err(|e| CloudError::new("GIT_FAILED", format!("cannot create the run folder: {e}")))?;
@@ -1509,8 +1578,10 @@ async fn prepare(
         workspace: sel.workspace,
         env: sel.env,
         settings: env_body.get("settings").cloned().unwrap_or(Value::Null),
+        // A console value under a secret-shaped key (`api_key`) is never shown.
+        secrets: crate::console::secret_values(&console),
+        console,
         problems: check.problems.iter().map(|p| p.code.clone()).collect(),
-        secrets: vec![],
         named: vec![],
         prep: None,
         pg: vec![],
@@ -2223,9 +2294,14 @@ impl Exec {
         // login has fails here as it would there.
         let login_password = hex::encode(rand::random::<[u8; 12]>());
         self.secrets.push(login_password.clone());
-        setup_cloud_roles(&name, CLOUD_LOGIN, &login_password)
+        let vector = setup_cloud_roles(&name, CLOUD_LOGIN, &login_password)
             .await
             .map_err(|m| fail("RELEASE_FAILED", m))?;
+        if !vector {
+            self.note(&format!(
+                "{image} has no pgvector, so this database has no `vector` (iii cloud's has it); set postgres_image to pgvector/pgvector:pg17 to have it here"
+            ));
+        }
         Ok(format!(
             "postgres://{CLOUD_LOGIN}:{login_password}@127.0.0.1:{port}/app"
         ))
@@ -2236,13 +2312,11 @@ impl Exec {
         let mut extra = vec![];
         let rewritten = {
             let p = self.prep.as_ref().unwrap();
-            rewrite_run_copy(
-                &p.manifest.yaml,
-                p.engine_port,
-                &p.http_ports,
-                &p.dbs,
-                &mut || reserve_port(&ctx, &mut extra),
-            )
+            let mut yaml = p.manifest.yaml.clone();
+            apply_console(&mut yaml, &self.console);
+            rewrite_run_copy(&yaml, p.engine_port, &p.http_ports, &p.dbs, &mut || {
+                reserve_port(&ctx, &mut extra)
+            })
         };
         self.ports.extend(extra);
         let rewritten = rewritten.map_err(|m| fail("COMPOSE_FAILED", m))?;
@@ -2452,12 +2526,25 @@ impl Exec {
                 }
             } else {
                 stable_since = None;
+                let missing = self.missing(&connected);
+                if progress.elapsed() >= self.ctx.secs(QUIET_S)
+                    && missing
+                        .iter()
+                        .all(|n| self.quiet_for(n, self.ctx.secs(QUIET_S)))
+                {
+                    return Err(self.workers_fail(
+                        format!(
+                            "{} of {total} workers connected; the rest wrote nothing for {QUIET_S} s.",
+                            self.run.workers.ready
+                        ),
+                        &connected,
+                    ));
+                }
                 // Not a failure (the cloud waits the startup timeout too): say who it waits on
                 // and show their logs, so the caller can fix and check again.
                 if self.run.waiting_on.is_none()
                     && progress.elapsed() >= self.ctx.secs(NO_PROGRESS_S)
                 {
-                    let missing = self.missing(&connected);
                     for name in &missing {
                         for line in self.container_log(name) {
                             self.note(&format!("[{name}] {line}"));
@@ -2518,6 +2605,16 @@ impl Exec {
             .iter()
             .map(|l| l.to_string())
             .collect()
+    }
+
+    /// The container's log has not grown for `d`. No log (not started yet) is not quiet: it may
+    /// be waiting on another.
+    fn quiet_for(&self, name: &str, d: Duration) -> bool {
+        self.state_dir()
+            .and_then(|dir| std::fs::metadata(dir.join("logs").join(format!("{name}.log"))).ok())
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|e| e >= d)
     }
 
     /// Containers whose process is gone, by the pids `iii compose` keeps in its
@@ -2844,17 +2941,24 @@ async fn psql(container: &str, db: &str, sql: &str) -> Result<(), String> {
 /// the database `app` owned by a NOLOGIN role of the same name, `REVOKE ALL ON
 /// DATABASE FROM PUBLIC`, `vector` created in template1 only, and the app
 /// connecting as a separate login that is a member of the owner and whose
-/// sessions `SET role` to it, never as the superuser.
-pub async fn setup_cloud_roles(container: &str, login: &str, password: &str) -> Result<(), String> {
+/// sessions `SET role` to it, never as the superuser. `false`: the image has no
+/// pgvector (a `postgres_image` without it), so the database has no `vector`.
+pub async fn setup_cloud_roles(
+    container: &str,
+    login: &str,
+    password: &str,
+) -> Result<bool, String> {
     psql(container, "postgres", r#"CREATE ROLE "app" NOLOGIN"#).await?;
     // pgvector lives in template1, so the new database has it (as in the cloud).
-    // An image without it fails here: the cloud's Postgres always has it.
-    psql(
+    // An image without it is this machine's setting, not the app's fault: the run
+    // goes on without it, and only an app that needs `vector` fails, at its own use.
+    let vector = psql(
         container,
         "template1",
         "CREATE EXTENSION IF NOT EXISTS vector",
     )
-    .await?;
+    .await
+    .is_ok();
     psql(
         container,
         "postgres",
@@ -2884,7 +2988,8 @@ pub async fn setup_cloud_roles(container: &str, login: &str, password: &str) -> 
         "postgres",
         &format!(r#"ALTER ROLE "{login}" IN DATABASE "app" SET role = 'app'"#),
     )
-    .await
+    .await?;
+    Ok(vector)
 }
 
 /// Delete the run copy, its lock and the compose state of the run's namespace.

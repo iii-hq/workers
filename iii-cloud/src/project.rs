@@ -901,6 +901,14 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
         &project,
     );
     crate::watch::resume(ctx);
+    // The environment's recent deployments, console deploys included: its page lists them as they arrive (each
+    // is recorded and emitted). Until now only the page's full refresh read them, and a fresh machine knows none.
+    if let Some(team) = project.team.as_ref() {
+        let (ctx, team, env) = (ctx.clone(), team.id.clone(), env.clone());
+        tokio::spawn(async move {
+            crate::watch::refresh_recent(&ctx, &team, &env.id, &env.name).await;
+        });
+    }
     project.fell_back_from = fell_back_from;
     Ok(project)
 }

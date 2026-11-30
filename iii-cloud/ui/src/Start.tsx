@@ -715,10 +715,11 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
   const places = placesOf(status)
   const key = status.connection.api_key
   const offline = status.connection.status !== 'connected'
-  // Adding starts clean and keeps the project in use until the confirmation's button; with no project on this
-  // machine at all, it is the first time.
-  const addRoute: Route =
-    status.project?.workspace || places.length ? { at: 'setup', adding: true } : { at: 'setup', step: 'confirm' }
+  // Adding starts clean and keeps the project in use until the confirmation's button. The first project too: its
+  // first choice is a project already in iii cloud or a new one.
+  const addRoute: Route = { at: 'setup', adding: true }
+  // Adding needs iii cloud: an API key reaches one environment, and signed out the sign-in comes first.
+  const canAdd = !key && !offline
   const open: RowProps['open'] = (k, name, payload, envName) => {
     setTried(name)
     switchTo(k, name, payload, envName)
@@ -787,7 +788,7 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
         end={
           <>
             <Fresh host={host} status={status} narrow={narrow} />
-            {narrow || key || !places.length ? null : add('sm', 'primary')}
+            {narrow || !canAdd || !places.length ? null : add('sm', 'primary')}
           </>
         }
       >
@@ -858,14 +859,14 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
                 </a>
               </div>
             </div>
-            {narrow && !key ? <div className="iii-cloud-start-adds">{add('lg', 'secondary')}</div> : null}
+            {narrow && canAdd ? <div className="iii-cloud-start-adds">{add('lg', 'secondary')}</div> : null}
           </>
         ) : (
           <EmptyState
             icon={Cloud}
             title="No projects on this machine yet"
             description="Add the folder of a project. The page reads it and checks it before the first deploy."
-            action={key ? undefined : { label: 'Add a project', onClick: () => go(addRoute) }}
+            action={canAdd ? { label: 'Add a project', onClick: () => go(addRoute) } : undefined}
           />
         )}
       </div>

@@ -29,6 +29,8 @@ const RUN_LOG_LINES: usize = 40;
 const MAX_CONTINUES: u32 = 3;
 /// Failed fast checks in a row (other than the agent's own mistake) before it stalls.
 const MAX_CHECK_FAILURES: u32 = 3;
+/// Put before a new request that reaches a chat whose question about something else is open.
+const SET_ASIDE: &str = "This is not an answer to your question: the person asks for this first. Ask it again when this is done, if it still matters.\n";
 
 fn rfc3339(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
@@ -449,13 +451,17 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         Some(h) if hand_off_alive(ctx, &h).await => Some(h),
         _ => None,
     };
-    // A real ask of the agent's is open on another hand-off of this environment (another kind, or
-    // one quiet for long): it is not replaced; the answer says it asks, with its chat.
+    // A real ask of the agent's is open on a hand-off for the same thing (the same kind and
+    // deployment, quiet for long, so not reused above): it is not replaced; the answer says it
+    // asks, with its chat. A request about something else (a failed deployment while a check's
+    // question is open) is the person's choice: it goes into that chat as a new hand-off, below.
     let asking = ctx.store.read(|s| {
         s.handoffs
             .iter()
             .find(|h| {
                 h.environment_id == sel.env.id
+                    && h.kind == request.kind
+                    && h.deployment_id == request.deployment_id
                     && h.agent.session_id.is_some()
                     && h.agent.state == AgentPhase::WaitingForYou
                     && h.agent.question_source == Some(QuestionSource::Agent)
@@ -590,15 +596,27 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     // that chat streams.
     let mut handoff = handoff;
     let mut delivered_to = None;
-    // A live ask never gets here (`asking` answered it): an old chat that is gone delivers nothing.
+    // A live ask about the same thing never gets here (`asking` answered it); one about something
+    // else is set aside, in words, so the agent does not read this as its answer. An old chat that
+    // is gone delivers nothing.
     let previous = ctx.store.read(|s| {
         s.handoffs
             .iter()
             .find(|h| h.environment_id == handoff.environment_id)
-            .and_then(|h| h.agent.session_id.clone())
+            .and_then(|h| {
+                let asks = h.agent.state == AgentPhase::WaitingForYou
+                    && h.agent.question_source == Some(QuestionSource::Agent);
+                h.agent.session_id.clone().map(|s| (s, asks))
+            })
     });
-    if let (Some(session), Some(text)) = (previous, request.text.as_deref())
-        && deliver(ctx, &session, &format!("{marker}\n{text}"), &id).await
+    if let (Some((session, asks)), Some(text)) = (previous, request.text.as_deref())
+        && deliver(
+            ctx,
+            &session,
+            &format!("{marker}\n{}{text}", if asks { SET_ASIDE } else { "" }),
+            &id,
+        )
+        .await
     {
         handoff.agent.session_id = Some(session.clone());
         delivered_to = Some(session);
@@ -1379,9 +1397,13 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             // The hand-off's own local run, when the plan has nothing left to say.
             let mut run_going = false;
             let mut waiting: Option<((String, String), String)> = None;
+            // A setting of the person's (a group) does not keep the run from the agent: only what
+            // fails the run too (`person_blocks`), the one rule of `run_ask`.
             if forced.is_none()
                 && mine.is_empty()
-                && theirs.is_empty()
+                && !ctx
+                    .store
+                    .read(|s| own_checks(s, &handoff).next().is_some_and(person_blocks))
                 && !passed_run_here(ctx, &handoff)
             {
                 match run_judgment(ctx, &handoff) {
@@ -1755,8 +1777,8 @@ pub fn person_check_ended(ctx: &Ctx, check: &Check, workspace: &std::path::Path)
 }
 
 /// What the agent owns in that check: its blocking problems, and a failed local run
-/// that is its to fix (not while the person has a blocking problem open: a missing value
-/// of theirs makes the run fail too, as in the Done branch). Nothing when the check is ready
+/// that is its to fix (not while the person has something open that fails the run too:
+/// `person_blocks`, as in the Done branch). Nothing when the check is ready
 /// or only the person's things are open. None while its run still goes: not yet.
 fn person_check_lines(ctx: &Ctx, check_id: &str) -> Option<Vec<(String, String)>> {
     ctx.store.read(|s| {
@@ -1985,8 +2007,8 @@ pub enum RunOwner {
 /// `withheld`), `person_check_lines` and the Done branch. None for a run that did not fail.
 pub struct RunAsk {
     pub owner: RunOwner,
-    /// The worker would not send it to the agent now: the person has a blocking problem open (a
-    /// missing value fails the run too), so it is theirs first.
+    /// The worker would not send it to the agent now: the person has something open that fails
+    /// the run too (`person_blocks`), so it is theirs first.
     pub withheld: bool,
     /// The agent's line (`(code, text)`), if there is one to send.
     pub line: Option<(String, String)>,
@@ -2049,12 +2071,18 @@ fn own_run<'a>(s: &'a crate::store::State, h: &'a Handoff) -> Option<&'a Run> {
     own_check_run(s, h).map(|(_, r)| r)
 }
 
-/// The person has a blocking problem open on this check: the input of `run_ask`, the same in
-/// every place that calls it.
+/// The person has something open on this check that also fails the local run: a value, a check
+/// of this machine (the local iii), or a runtime iii cloud does not build. The
+/// input of `run_ask` and of the turn-end poll, the same in every place. A setting of iii cloud's
+/// (a worker's group, the web part, the branch) never keeps a run's failure from the agent.
 pub fn person_blocks(c: &Check) -> bool {
-    c.problems
-        .iter()
-        .any(|p| p.owner == Owner::Person && p.severity == Severity::Block)
+    c.problems.iter().any(|p| {
+        p.owner == Owner::Person
+            && p.severity == Severity::Block
+            && (p.source == Source::CheckHere
+                || VALUE_CODES.contains(&p.code.as_str())
+                || p.code == "RUNTIME_UNSUPPORTED")
+    })
 }
 
 /// A failed run as `(code, "<message> (stage <stage>)")`.

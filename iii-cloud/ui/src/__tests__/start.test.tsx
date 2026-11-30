@@ -292,13 +292,20 @@ describe('Home (desktop)', () => {
     expect(uses(h)).toEqual([])
   })
 
-  it('empty: says what this is and how to add a project', async () => {
+  it('empty: says what this is and how to add a project; the first one opens the same folder screen', async () => {
     await board('start-empty')
     expect(text()).toContain('No projects on this machine yet')
     expect(text()).toContain('Add the folder of a project.')
     await click(btn('Add a project'))
-    expect(path()).toBe('Put this project on iii cloud')
-    expect(el.querySelector('[data-directory-picker]')).not.toBeNull()
+    expect(path()).toBe('Home / Add a project')
+    expect(el.querySelector('.iii-cloud-setup-title')?.textContent).toBe("Choose your project's folder")
+    expect(text()).not.toContain('Choose how to start')
+  })
+
+  it('signed out: no Add a project, the sign-in instead', async () => {
+    await showStart({ ...startStatus, connection: signedOut })
+    expect(btn('Add a project')).toBeNull()
+    expect(btn('Sign in with your browser')).toBeTruthy()
   })
 })
 

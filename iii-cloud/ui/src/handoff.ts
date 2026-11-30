@@ -3,6 +3,7 @@ import { isLaunching, markAsked, markFolderNote, setLaunch } from './asked'
 import { hubOf } from './hub'
 import {
   activeSameKind,
+  fixingThis,
   fixMessage,
   followUp,
   HANDOFF_POINTER,
@@ -36,7 +37,13 @@ export async function handOff(
   if (!compose) return false
   // One launch at a time, and never a second session for a hand-off the agent is already on.
   if (isLaunching()) return false
-  if (!text && !more.call && activeSameKind(status, kind)) {
+  // The same hand-off is open: its chat. A deploy fix of another deployment is a new request, sent on.
+  if (
+    !text &&
+    !more.call &&
+    activeSameKind(status, kind) &&
+    (kind !== 'deploy_fix' || !deploy || fixingThis(status, deploy))
+  ) {
     openAgentChat(host, status)
     return true
   }

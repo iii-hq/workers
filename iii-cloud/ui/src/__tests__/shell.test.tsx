@@ -237,7 +237,8 @@ describe('Manage', () => {
     await click(btn('Add a project'))
     expect(el.querySelector('aside[aria-label="Setup steps"]')).toBeNull()
     expect(path()).toBe('Home / Add a project')
-    expect(text()).toContain('Use a project already in iii cloud')
+    expect(el.querySelector('.iii-cloud-setup-title')?.textContent).toBe("Choose your project's folder")
+    expect(text()).not.toContain('Choose how to start')
     await click(btn('Cancel'))
     expect(path()).toBe('Home')
     expect(uses(h)).toEqual([])
@@ -417,7 +418,7 @@ describe('the hand-over between places, end to end', () => {
     for (let i = 0; i < 5; i++) await flush()
   }
 
-  it('first time: Confirm takes the project up, starts the check, then opens the Deploy screen', async () => {
+  it('first time: Confirm takes the project up, checks nothing, then opens the environment', async () => {
     const b = boards['setup-existing']
     // The worker takes the project up on project::use: the status carries its environment from then on.
     let used = false
@@ -439,23 +440,15 @@ describe('the hand-over between places, end to end', () => {
         used = true
         return {}
       },
-      // The local run takes minutes: nothing waits for it before the Deploy screen opens.
-      'iii-cloud::check': () => new Promise(() => undefined),
     })
     // An older pick (a refused Change picked another file) must not outlive this Confirm.
     hubOf(h.host).setPickedManifest(DEV.id, 'api/old-pick.yaml')
     await click(el.querySelector('button[data-variant=primary]'))
     await settle()
     expect(hubOf(h.host).pickedManifest(DEV.id)).not.toBe('api/old-pick.yaml')
-    expect(calls(h, 'iii-cloud::project::use', 'iii-cloud::check')).toEqual([
-      'iii-cloud::project::use',
-      'iii-cloud::check',
-    ])
-    expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({
-      run: true,
-      manifest: expect.any(String),
-    })
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(calls(h, 'iii-cloud::project::use', 'iii-cloud::check')).toEqual(['iii-cloud::project::use'])
+    expect(hubOf(h.host).pickedManifest(DEV.id)).toBe(FILE)
+    expect(path()).toBe('Home / registry · dev')
   })
 
   it('the Deploy screen: Go to <env> returns to the environment', async () => {
@@ -466,7 +459,15 @@ describe('the hand-over between places, end to end', () => {
 
   it('one count and one source label: the environment card and the Deploy screen say the same', async () => {
     const b = boards['deploy-problems']
+    // The card says "N things need you"; the screen counts the same: the "You N" of its problems, and the values iii cloud
+    // needs as one more thing (the title says them).
     const count = (s: string | null | undefined) => /^(\d+) (?:things?|values?) /.exec(s ?? '')?.[1]
+    const onScreen = () =>
+      String(
+        Number(
+          /You (\d+)/.exec(el.querySelector('[role=region][aria-label="Problems"]')?.textContent ?? '')?.[1] ?? 0,
+        ) + (/values? iii cloud needs/.test(el.querySelector('h2.iii-cloud-h')?.textContent ?? '') ? 1 : 0),
+      )
     const ws = b.status.project!.workspace!
     const status = {
       ...b.status,
@@ -486,8 +487,8 @@ describe('the hand-over between places, end to end', () => {
       },
     }
     await mount(status, ctx({ at: 'deploy', env: '' }), answers)
-    const onDeploy = count(el.querySelector('h2.iii-cloud-h')?.textContent)
-    expect(onDeploy).toBeDefined()
+    const onDeploy = onScreen()
+    expect(Number(onDeploy)).toBeGreaterThan(0)
     expect(text()).not.toContain('iii-cloud/ready-')
     await mount(status, ctx({ at: 'env', env: '' }, 2), answers)
     await settle()
@@ -511,7 +512,7 @@ describe('the hand-over between places, end to end', () => {
     expect(path()).toBe('Home / registry · dev / Secrets and variables')
   })
 
-  it("a failed deployment's record: Fix with your agent hands off, then opens the Deploy screen", async () => {
+  it("a failed deployment's record: Fix with your agent hands off, and the record stays", async () => {
     const h = await board('manage-deploys-failed')
     await settle()
     expect(path()).toBe('Home / registry · dev / Deployment #2')
@@ -521,7 +522,7 @@ describe('the hand-over between places, end to end', () => {
       kind: 'deploy_fix',
       deployment_id: 'dep-2',
     })
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deployment #2')
   })
 
   it('chat cards open routes that exist: the check, the secrets page, a deployment followed, a deployment recorded', async () => {

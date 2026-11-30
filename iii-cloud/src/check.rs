@@ -392,6 +392,27 @@ fn empty_plan(status: PlanStatus, error: Option<CloudError>) -> PlanPart {
     }
 }
 
+/// Codes of the checks here that are about the local run only: none changes what a deployment
+/// does. Mirrored by `RUN_ONLY` in the page's `model.ts`.
+pub const RUN_ONLY: [&str; 3] = [
+    "LOCAL_ENGINE_VERSION",
+    "LOCAL_VARIABLE_UNSET",
+    "UNCOMMITTED_CHANGES",
+];
+
+/// What Deploy needs: iii cloud's plan accepts the commit and no check here blocks it, the
+/// run-only ones aside. The local run informs: iii cloud runs its own stages and keeps what is
+/// live when a deployment fails them. A ready check is always deployable.
+pub fn is_deployable(c: &Check) -> bool {
+    c.ready
+        || (c.plan.status == PlanStatus::Clean
+            && !c.problems.iter().any(|p| {
+                p.source == Source::CheckHere
+                    && p.severity == Severity::Block
+                    && !RUN_ONLY.contains(&p.code.as_str())
+            }))
+}
+
 /// `ready = plan clean, no blocking problem here, and a passed run for this commit`.
 pub fn is_ready(plan: &PlanPart, problems: &[Problem], run: Option<&Run>, commit: &str) -> bool {
     plan.status == PlanStatus::Clean

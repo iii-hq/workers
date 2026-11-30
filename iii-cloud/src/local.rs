@@ -56,13 +56,18 @@ impl Manifest {
         })
     }
 
+    /// The official registry's package `name`: `package://name` or
+    /// `package://api.workers.iii.dev/name` (a version after `@` either way), the
+    /// cloud's rule (`iii_plan::official_package`). Another registry's is not it.
     pub fn is_package(container: &Value, name: &str) -> bool {
         container
             .get("worker")
             .and_then(Value::as_str)
-            .is_some_and(|w| {
-                w.strip_prefix("package://")
-                    .is_some_and(|n| n.split(['@', '/']).next() == Some(name))
+            .and_then(|w| w.strip_prefix("package://"))
+            .map(|r| r.split('@').next().unwrap_or(r))
+            .is_some_and(|r| {
+                let (host, n) = r.rsplit_once('/').unwrap_or(("", r));
+                n == name && (host.is_empty() || host == "api.workers.iii.dev")
             })
     }
 
@@ -1107,7 +1112,9 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
                             .collect::<Vec<_>>()
                             .join(" or ")
                     )),
-                    Owner::Person,
+                    // The agent's: the install of the package manager the repository already uses
+                    // writes it; changing the runtime is the only decision, and it has that default.
+                    Owner::Agent,
                     None,
                 ));
             }
