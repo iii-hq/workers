@@ -9,7 +9,7 @@ import { setLaunch } from '../asked'
 import { CheckStage, deployLockReason, retryPayload } from '../CheckStage'
 import { findings } from '../findings'
 import { boards } from '../fixtures'
-import { agent, apiPath, base, pr, ready } from '../fixtures/base'
+import { agent, apiPath, base, failedDeploy, pr, ready } from '../fixtures/base'
 import { found, passed, rcFixing, rcFixingHere, rcVariables } from '../fixtures/check'
 import { DEV, live6, serving5 } from '../fixtures/deploy'
 import { rcValues, valueItem } from '../fixtures/values'
@@ -2527,6 +2527,19 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
       true,
     )
     expect(btn('Ask your agent to open the pull request')).toBeNull()
+  })
+
+  it("a deploy-fix agent locks only a check of the failed deployment's own commit; its fix's check is like any other", async () => {
+    const fixing = { ...agent('waiting_for_you'), kind: 'deploy_fix' as const }
+    // The agent's fix: a check of another commit, plan clean, while the agent waits for the person.
+    await stage(production({ agent: fixing, deploys: [failedDeploy] }))
+    expect(btn('Ask your agent to open the pull request')?.hasAttribute('disabled')).toBe(false)
+    // A check of the failed deployment's own commit is not a go-ahead.
+    await stage(
+      production({ agent: fixing, deploys: [failedDeploy], check: { ...ready, commit: failedDeploy.commit.sha } }),
+    )
+    expect(btn('Ask your agent to open the pull request')).toBeNull()
+    expect(deployButton()?.hasAttribute('disabled')).toBe(true)
   })
 
   it("what locks Deploy and is not the code is one notice above the agent's bar, with its action", async () => {

@@ -1165,9 +1165,11 @@ export function CheckStage(props: CheckStageProps) {
       detail: plainMessage(runError),
       id: null,
     })
-  // The agent fixing a failed deployment: the passed check is the failed deployment's, not a go-ahead.
+  // The agent fixing a failed deployment: a check of that deployment's own commit is not a go-ahead; a check of
+  // another commit (the agent's fix) is judged like any other.
   const deployFix = agentOn(s) && (s.agent?.kind ?? s.handoff_brief?.kind) === 'deploy_fix'
   const failedDeploy = deployFix ? s.deploys.find((d) => d.environment_id === envId && isFailedDeploy(d)) : undefined
+  const ofFailed = !!failedDeploy && c?.commit === failedDeploy.commit.sha
   if (failedDeploy && !lines.length) {
     lines.push({
       key: failedDeploy.id,
@@ -1182,10 +1184,10 @@ export function CheckStage(props: CheckStageProps) {
   // The check is of a source the person replaced: none of its lists, parts or numbers is the current state, so they
   // are folded under Details (closed) and the screen asks for a new check.
   const replaced = staleSource && !running
-  const ready = !!c?.ready && !running && !deployFix && !staleSource
+  const ready = !!c?.ready && !running && !ofFailed && !staleSource
   // Deploy needs only iii cloud's plan to accept the commit: the local run and what is checked here inform, and iii
   // cloud runs its own stages, keeping what is live when a deployment fails them.
-  const deployable = ready || (!!c && deployableCheck(c) && !running && !deployFix && !staleSource)
+  const deployable = ready || (!!c && deployableCheck(c) && !running && !ofFailed && !staleSource)
   // A hand-off exists (`engaged`); the agent works only while `starting` or `working`, else it waits for something.
   const engaged = fixing(s) && !ready
   // Its question stays on screen on a ready check too.
