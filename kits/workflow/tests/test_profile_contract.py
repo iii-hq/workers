@@ -316,6 +316,38 @@ class ProfileContractTests(unittest.TestCase):
             "`<KEY>: stack: <function id> is in no listed container`",
             "No `compose::stop`: that port may answer for another worktree's stack.",
             "`stack: down` (UP's job had ended) or `stack: killed`"])
+    STACK_ITEM = ("- [ ] <criterion>. Stack: <entry>, <entry>…. Verify on the stack: "
+                  "`<function id> <JSON args>` → <expected result>.")
+
+    def test_cards_that_call_a_worker_carry_a_complete_stack(self):
+        start = "When a dev card's user calls a function that a worker folder of the repository registers"
+        end = "(`curl --retry 10 --retry-connrefused --retry-delay 1 …`)."
+        spans = []
+        for name, text in (("workflow", self.profile), ("planner", self.planner)):
+            with self.subTest(profile=name):
+                self.assertHasAll(text, [start, self.STACK_ITEM, "The list is complete:",
+                                         "A key or a secret is never written on a card.",
+                                         "`(not checked live: <the reason on that line>)`", end])
+                at = text.index(start)
+                spans.append(text[at:text.index(end, at) + len(end)])
+        self.assertEqual(spans[0], spans[1], "the Stack rule differs between workflow.md and the planner")
+        self.assertHasAll(self.profile, [
+            "a change that has to be checked on a running copy (a worker's function called on an engine: a run's check starts a private one)",
+            "the `Stack:` line when the Stack probe below gives one",
+            "**Stack** (dev flow, once, after Browser)",
+            "git ls-files '*iii.worker.yaml' | grep -q . || exit 3",
+            "v=$(iii --version 2>&1 | head -n 1 | grep -oE '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1)",
+            "is older than 0.24.6",
+            "`Stack: available (iii <version>)`",
+            "`Stack: unavailable (<what it printed, ≤80 chars>)`",
+            "`- Live criteria are not checked on a running copy: <reason>. Install the iii CLI, then resume.`",
+            "`joined: item <n>`, `verify: item <n>`, `stack: item <n>` and `vague:` are fixed in the card's own words"])
+        self.assertHasAll(self.verifier, [
+            "`<KEY>: stack: item <n>: <what is wrong>`",
+            "a worker a listed folder's `dependencies` names that the list lacks",
+            "git grep -n '<function id>' -- $(git ls-files '*iii.worker.yaml' | xargs -n1 dirname)",
+            "An item with a `Serve:` call and a command for its Verify call"])
+        self.assertIn("gets that compile as its build, locked (`cargo build --locked`)", self.profile)
 
 if __name__ == "__main__":
     unittest.main()
