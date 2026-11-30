@@ -1,4 +1,4 @@
-import os, re, signal, subprocess, tempfile, time, unittest
+import json, os, re, signal, subprocess, tempfile, time, unittest
 from contextlib import suppress
 from pathlib import Path
 
@@ -126,6 +126,29 @@ class StackRecipeTests(unittest.TestCase):
         self.start_up()
         self.assertEqual((Path(self.p) / "port").read_text().strip(), str(self.port))
 
+    def end_sweep(self):
+        text = (KIT / "agents/workflow.md").read_text()
+        at = text.index("first the end sweep: `shell::exec ") + len("first the end sweep: `shell::exec ")
+        return json.JSONDecoder().raw_decode(text[at:])[0]["args"][1]
+
+    def run_end_sweep(self):
+        return subprocess.run(["sh", "-c", self.end_sweep()], env=self.env, capture_output=True,
+                              text=True, timeout=30).stdout.strip()
+
+    def test_end_sweep_is_clean_when_nothing_was_left(self):
+        self.run_step("SWEEP")
+        (Path(self.p) / "worker-compose.yaml").write_text("containers:\n")
+        self.assertEqual(self.run_end_sweep(), "clean")
+        self.assertIn(f"argv kill --compose {self.p}/worker-compose.yaml", self.log.read_text())
+
+    def test_end_sweep_names_a_process_left_in_the_stack_folder(self):
+        self.run_step("SWEEP")
+        (Path(self.p) / "worker-compose.yaml").write_text("containers:\n")
+        left = subprocess.Popen(["sh", "-c", "sleep 30; true", f"{self.p}/left-behind"], start_new_session=True)
+        self.addCleanup(lambda: (left.kill(), left.wait()))
+        out = self.run_end_sweep()
+        self.assertTrue(out.startswith(f"{self.p}: "), out)
+        self.assertIn(str(left.pid), out)
 
 if __name__ == "__main__":
     unittest.main()

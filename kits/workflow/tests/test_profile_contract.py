@@ -363,6 +363,17 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll((KIT / "agents/workflow-impl.md").read_text(), [
             "Never start an engine or a stack, and never make a `Verify on the stack:` call",
             "A reason that opens `live:` names the stack's log: read that log before you change code."])
+    def test_every_way_out_stops_the_stack(self):
+        self.assertHasAll(self.verifier, [
+            "DOWN runs on every way out, before you submit, whatever the verdict",
+            "on a `wake expired unfired` of WAIT, a build or a long CALL",
+            "the next pass's SWEEP, and the orchestrator's end sweep, stop the rest"])
+        self.assertHasAll(self.profile, [
+            "When it ends, and a B card has a `Stack:` item, first the end sweep: `shell::exec ",
+            "`- A test stack of <W> still runs: <what it printed>. Stop it with: iii kill --compose <the folder it printed>/worker-compose.yaml`",
+            "the stacks your run's checks started are your run's (Step E's end sweep)"])
+        for name, text in (("workflow", self.profile), ("verifier", self.verifier)):
+            self.assertEqual((text.count("pkill"), text.count("killall")), (0, 0), name)
 
 if __name__ == "__main__":
     unittest.main()
