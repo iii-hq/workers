@@ -348,6 +348,21 @@ class ProfileContractTests(unittest.TestCase):
             "git grep -n '<function id>' -- $(git ls-files '*iii.worker.yaml' | xargs -n1 dirname)",
             "An item with a `Serve:` call and a command for its Verify call"])
         self.assertIn("gets that compile as its build, locked (`cargo build --locked`)", self.profile)
+    def test_live_items_are_checked_in_the_batch_run_and_never_on_the_users_engine(self):
+        self.assertHasAll(self.profile, [
+            "and one with a live item gets 15 more minutes for its stack (CD, Step E)",
+            "a `batch-check` node of a batch with a `Stack:` item also has `functions` (Step E)",
+            "plus 15 when a B card has a `Stack:` item (the stack's start), and twice that when the pointer's `batch.timeouts` is 1 or more",
+            '<a B card has a Stack: item: ,"functions":{"allow":["*"],"deny":<DL, plus each function id of its Verify on the stack: calls that the verifier\'s own functions list does not name>}>',
+            "**Live not checked.** A B card whose `cards` entry is `unsure` and whose every reason opens `<KEY>: live not checked:`",
+            "To check a card, never build, copy or install a change into a copy the run did not start, never edit its compose file, never call `compose::*` or `configuration::set` on its engine, and never split a batch run's work and check into separate runs to change something between them: a card's live item is checked on the stack (Step E). `test it live`, `check it live` and the like ask for that stack, never for a change to the user's engine."])
+        self.assertIn("compose::*", self.dl)
+        self.assertHasAll(self.verifier, [
+            "A `Verify on the stack:` call is no command either: after them, check every Stack item of the Batch on one stack, by the Stack recipe.",
+            "Never start, call or stop an engine but the Stack recipe's, and never point `iii` at one without its `--engine`."])
+        self.assertHasAll((KIT / "agents/workflow-impl.md").read_text(), [
+            "Never start an engine or a stack, and never make a `Verify on the stack:` call",
+            "A reason that opens `live:` names the stack's log: read that log before you change code."])
 
 if __name__ == "__main__":
     unittest.main()
