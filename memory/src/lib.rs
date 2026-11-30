@@ -25,6 +25,7 @@ pub mod manifest;
 pub mod observed;
 mod query_projection;
 pub mod redact;
+pub mod retire;
 pub mod scope;
 pub mod store;
 pub mod types;

@@ -353,6 +353,8 @@ async fn main() -> Result<()> {
     // Catch-up vector backfill for memories saved while embeddings were
     // unavailable (delayed so the router and providers finish booting).
     memory::embed_client::backfill_all(deps.clone());
+    // Hourly: expired work-item lines past `retire_expired_after_days` are tombstoned.
+    memory::retire::retire_all(deps.clone());
 
     // Reuse the http worker: every public function is also a REST route
     // (`POST /memory/...`) served by `memory::rest`, which takes the
