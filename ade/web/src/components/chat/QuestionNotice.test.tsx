@@ -24,6 +24,7 @@ afterEach(async () => {
 
 const question = (n: number, extra: Partial<AwaitingQuestion> = {}) => ({
   messageId: `fc_${n}`,
+  questionId: `q_${n}`,
   title: `Question ${n}?`,
   questionCount: 1,
   ...extra,
@@ -120,5 +121,60 @@ describe('QuestionNotice', () => {
     // The same node, now carrying the words (and not the controls).
     expect(container.querySelector('[role="status"]')).toBe(status)
     expect(status?.textContent).toBe('1 unanswered question')
+  })
+
+  it("the X dismisses every listed question, a list row's X just that one", async () => {
+    const onDismiss = vi.fn()
+    const jumps = { next: vi.fn(), jumpTo: vi.fn() }
+    await act(() =>
+      root.render(
+        <QuestionNotice
+          questions={[question(1), question(2)]}
+          notice={{ next: 'fc_1', direction: 'up', jumps }}
+          onDismiss={onDismiss}
+        />,
+      ),
+    )
+    const all = container.querySelector<HTMLButtonElement>(
+      '[data-question-dismiss]',
+    )
+    expect(all?.getAttribute('aria-label')).toBe('Dismiss all questions')
+    await act(() =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-expanded]')
+        ?.click(),
+    )
+    await act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-question-dismiss-one="fc_2"]')
+        ?.click(),
+    )
+    expect(onDismiss).toHaveBeenLastCalledWith(['q_2'])
+    expect(jumps.jumpTo).not.toHaveBeenCalled()
+
+    await act(() => all?.click())
+    expect(onDismiss).toHaveBeenLastCalledWith(['q_1', 'q_2'])
+    expect(jumps.next).not.toHaveBeenCalled()
+  })
+
+  it('one question: the X says it dismisses that question', async () => {
+    await act(() =>
+      root.render(
+        <QuestionNotice
+          questions={[question(1)]}
+          notice={{
+            next: 'fc_1',
+            direction: 'up',
+            jumps: { next: () => {}, jumpTo: () => {} },
+          }}
+          onDismiss={() => {}}
+        />,
+      ),
+    )
+    expect(
+      container
+        .querySelector('[data-question-dismiss]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Dismiss question')
   })
 })

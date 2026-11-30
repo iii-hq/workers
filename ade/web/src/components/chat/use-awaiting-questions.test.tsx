@@ -155,4 +155,27 @@ describe('useAwaitingQuestions', () => {
     expect(askStates).not.toHaveBeenCalled()
     expect(seen.map((q) => q.messageId)).toEqual([])
   })
+
+  it('a dismissed card no longer waits, whatever the harness says', async () => {
+    const askStates = vi.fn(
+      async () =>
+        new Map([
+          ['q1', true],
+          ['q2', true],
+        ]),
+    )
+    await act(() =>
+      root.render(
+        <Probe
+          backend={{ askStates }}
+          sessionId="s1"
+          messages={[ask('fc_1', 'q1'), ask('fc_2', 'q2')]}
+          waitingOnAnswer
+          dismissed={new Set(['q1'])}
+        />,
+      ),
+    )
+    await flush()
+    expect(seen.map((q) => q.questionId)).toEqual(['q2'])
+  })
 })

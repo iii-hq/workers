@@ -132,6 +132,7 @@ import {
   effectiveProvider,
 } from '@/lib/conversation-provider'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { useDismissedQuestions } from '@/lib/dismissed-questions'
 import { syncEditorWorkspace } from '@/lib/editor-sync'
 import { errText } from '@/lib/errors'
 import type { FileMentionRef } from '@/lib/file-mention-token'
@@ -3108,11 +3109,15 @@ export function ChatView({
   )
   // Question cards still waiting on the person: the list keeps them mounted
   // and offers a jump to any that scrolled out of view.
+  // The person can dismiss old ones from the notice; the cards stay put.
+  const { dismissed: dismissedQuestions, dismiss: dismissQuestions } =
+    useDismissedQuestions(conversation.id)
   const awaitingQuestions = useAwaitingQuestions({
     backend,
     sessionId: conversation.id,
     messages: shownMessages,
     waitingOnAnswer,
+    dismissed: dismissedQuestions,
   })
   const awaitingQuestionIds = useMemo(
     () => awaitingQuestions.map((question) => question.messageId),
@@ -4190,6 +4195,7 @@ export function ChatView({
               ) : null}
               <QuestionNotice
                 questions={awaitingQuestions}
+                onDismiss={dismissQuestions}
                 notice={
                   offscreenQuestions
                     ? {

@@ -3,6 +3,7 @@ import {
   ArrowUp,
   ChevronDown,
   MessageCircleQuestionMark,
+  X,
 } from 'lucide-react'
 import { useId, useState } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
@@ -34,6 +35,10 @@ export interface QuestionNoticeState {
  * wrapping after the last. With more than one, the chevron opens the list of
  * what each card asks, so any of them is one click away.
  *
+ * The X dismisses what the notice lists (each list row has its own): an
+ * old question the chat has moved past stops nagging. The card itself stays
+ * in the transcript, still answerable.
+ *
  * Always mounted: the status line stays in the accessibility tree, so a
  * screen reader hears the notice appear and its count change while focus
  * stays in the composer. Only the words are announced, not the controls.
@@ -41,9 +46,12 @@ export interface QuestionNoticeState {
 export function QuestionNotice({
   questions,
   notice,
+  onDismiss,
 }: {
   questions: readonly AwaitingQuestion[]
   notice: QuestionNoticeState | null
+  /** Stop listing these `harness::ask` question ids. */
+  onDismiss?: (questionIds: readonly string[]) => void
 }) {
   const [listOpen, setListOpen] = useState(false)
   const listId = useId()
@@ -88,6 +96,18 @@ export function QuestionNotice({
                 />
               </IconButton>
             ) : null}
+            {onDismiss ? (
+              <IconButton
+                data-question-dismiss=""
+                label={several ? 'Dismiss all questions' : 'Dismiss question'}
+                onClick={() => {
+                  setListOpen(false)
+                  onDismiss(questions.map((question) => question.questionId))
+                }}
+              >
+                <X aria-hidden="true" className="size-4" />
+              </IconButton>
+            ) : null}
           </div>
           {showList ? (
             <ul
@@ -101,9 +121,13 @@ export function QuestionNotice({
               }}
             >
               {questions.map((question, index) => (
-                <li key={question.messageId}>
+                <li
+                  key={question.messageId}
+                  className="flex min-w-0 items-center pr-1"
+                >
                   <TrayButton
                     data-question-jump-to={question.messageId}
+                    className="flex-1"
                     onClick={() => notice.jumps.jumpTo(question.messageId)}
                     icon={
                       <span className="w-4 text-center tabular-nums">
@@ -125,6 +149,15 @@ export function QuestionNotice({
                       {question.title}
                     </span>
                   </TrayButton>
+                  {onDismiss ? (
+                    <IconButton
+                      data-question-dismiss-one={question.messageId}
+                      label="Dismiss question"
+                      onClick={() => onDismiss([question.questionId])}
+                    >
+                      <X aria-hidden="true" className="size-4" />
+                    </IconButton>
+                  ) : null}
                 </li>
               ))}
             </ul>
