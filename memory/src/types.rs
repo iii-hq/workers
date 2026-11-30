@@ -133,23 +133,33 @@ impl Memory {
 /// ends (a time-boxed status); a person or an agent sets it.
 pub const TRANSIENT_TAG: &str = "transient";
 
-/// Whether a text names a work item, whose state ends with the work: a ticket
-/// key (`KAN-158`), a pull request (`PR 12`, `#1895`) or a commit hash.
+/// The ticket keys a text names (`KAN-158`), in order: what a board's closed
+/// tickets are matched against ([`crate::resolved::ClosedTickets`]).
 // shortcut: a denylist keeps standards and zones (UTF-8, UTC-3) apart from
-// ticket keys, and `#` takes 2-5 digits so colours pass; a project key in the
-// list is missed, and a 3-digit colour ("#333") reads as a pull request.
-pub fn names_work_item(text: &str) -> bool {
+// ticket keys; a project key in the list is missed.
+pub fn ticket_keys(text: &str) -> Vec<String> {
     static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([A-Z]{2,10})-\d+\b").unwrap());
-    static PR: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(?:pr|pull request)\s*#?\d+\b|#\d{2,5}\b").unwrap());
-    static HASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[0-9a-f]{7,40}\b").unwrap());
     const STANDARDS: [&str; 34] = [
         "ADR", "AES", "BR", "COVID", "CRC", "CVE", "CWE", "ECMA", "EIP", "ERC", "ES", "FIPS",
         "GHSA", "GLM", "GMT", "GPT", "HTTP", "IE", "IEEE", "IPV", "ISO", "MD", "PEP", "PG", "RFC",
         "RSA", "RUSTSEC", "SHA", "SQL", "SSL", "TLS", "UTC", "UTF", "WCAG",
     ];
+    KEY.captures_iter(text)
+        .filter(|c| !STANDARDS.contains(&&c[1]))
+        .map(|c| c[0].to_string())
+        .collect()
+}
+
+/// Whether a text names a work item, whose state ends with the work: a ticket
+/// key ([`ticket_keys`]), a pull request (`PR 12`, `#1895`) or a commit hash.
+// shortcut: `#` takes 2-5 digits so colours pass; a 3-digit colour ("#333")
+// reads as a pull request.
+pub fn names_work_item(text: &str) -> bool {
+    static PR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(?:pr|pull request)\s*#?\d+\b|#\d{2,5}\b").unwrap());
+    static HASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[0-9a-f]{7,40}\b").unwrap());
     let bytes = text.as_bytes();
-    KEY.captures_iter(text).any(|c| !STANDARDS.contains(&&c[1]))
+    !ticket_keys(text).is_empty()
         || PR.is_match(text)
         || HASH.find_iter(text).any(|m| {
             let h = m.as_str();
@@ -266,6 +276,10 @@ mod tests {
         ] {
             assert!(!names_work_item(durable), "{durable}");
         }
+        assert_eq!(
+            ticket_keys("KAN-158 waits on MOT-5934 (UTF-8, UTC-3, GLM-4)."),
+            ["KAN-158", "MOT-5934"]
+        );
     }
 
     #[test]

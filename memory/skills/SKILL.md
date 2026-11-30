@@ -127,9 +127,11 @@ rule; point-in-time information belongs in memories.
   with absolute dates. A memory that names a ticket, a pull request or a
   commit, or is tagged `transient`, stops being given to turns 7 days after it
   was stated (a pinned one never); `memory::list` and `memory::get` still
-  return it. A ticket, pull request or commit line is retired 30 days after it
-  was stated by default (`retire_expired_after_days`): tombstoned like a
-  delete, unless tagged `transient` or stating a change ("now", "moved").
+  return it. With a kanban worker, one whose tickets are all done or canceled
+  on the board stops at once, and comes back if a ticket reopens. A ticket,
+  pull request or commit line is retired 30 days after it was stated by
+  default (`retire_expired_after_days`): tombstoned like a delete, unless
+  tagged `transient` or stating a change ("now", "moved").
 
 ## Functions
 
