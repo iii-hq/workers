@@ -28,6 +28,11 @@ import {
   SLOW_STEP_MS,
 } from './use-onboarding'
 
+const ENGINE_NAMES: Record<string, string> = {
+  lightpanda: 'Lightpanda',
+  obscura: 'Obscura',
+}
+
 const LEAD =
   'Agents open the pages they build in Chromium to make sure they work.'
 
@@ -83,7 +88,8 @@ export function BrowserStep({
   const readFailed =
     scanned && state === null && hasWorker && snapshot.browserError !== null
   const loading = state === null && !workerAbsent && !readFailed
-  const found = state?.found === true || state?.engine === 'lightpanda'
+  const found =
+    state?.found === true || (state !== null && state.engine !== 'chromium')
   const canInstall = state?.canInstall === true
 
   const download = async () => {
@@ -338,10 +344,11 @@ function ReadyPanel({
   installedHere: boolean
 }) {
   const name = 'Chromium'
-  if (state.engine === 'lightpanda' && !state.found) {
+  if (state.engine !== 'chromium' && !state.found) {
     return (
       <p className="rounded-xl bg-ok-muted px-4 py-3 font-sans text-sm text-ink">
-        The browser worker runs Lightpanda, which needs no Chromium.
+        The browser worker runs {ENGINE_NAMES[state.engine] ?? state.engine},
+        which needs no Chromium.
       </p>
     )
   }

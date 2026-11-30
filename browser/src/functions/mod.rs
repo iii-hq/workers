@@ -89,6 +89,47 @@ pub const NAVIGATE_DESC: &str = "Navigate a tab to a URL and wait for the page t
      call returns once the download begins, with `download` set, and the tab stays on its \
      page. Element refs from earlier snapshots are invalidated by navigation.";
 pub const SNAPSHOT_ID: &str = "browser::snapshot";
+/// A full-page capture without chromiumoxide's `full_page` path: Obscura
+/// sends `Page.getLayoutMetrics` integers as floats (`0.0`), which that path
+/// refuses to parse. Clip to the document's scroll size instead and let the
+/// engine paint beyond the viewport; no device-metrics override is touched.
+async fn clipped_full_page(
+    page: &chromiumoxide::Page,
+    png: bool,
+    quality: u64,
+) -> Result<Vec<u8>, String> {
+    let size: [f64; 2] = page
+        .evaluate("[document.documentElement.scrollWidth, document.documentElement.scrollHeight]")
+        .await
+        .map_err(|e| e.to_string())?
+        .into_value()
+        .map_err(|e| e.to_string())?;
+    let clip = cdp_page::Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: size[0].max(1.0),
+        height: size[1].max(1.0),
+        scale: 1.0,
+    };
+    let mut params = cdp_page::CaptureScreenshotParams::builder()
+        .clip(clip)
+        .capture_beyond_viewport(true);
+    params = if png {
+        params.format(CaptureScreenshotFormat::Png)
+    } else {
+        params
+            .format(CaptureScreenshotFormat::Jpeg)
+            .quality(quality as i64)
+    };
+    let shot = page
+        .execute(params.build())
+        .await
+        .map_err(|e| e.to_string())?;
+    STANDARD
+        .decode(String::from(shot.result.data))
+        .map_err(|e| format!("screenshot data: {e}"))
+}
+
 pub const SNAPSHOT_DESC: &str = "Read the page as an accessibility-tree outline. Lines carry [ref=eN] handles that \
      browser::act accepts; refs stay valid until the next navigation. Prefer this over \
      browser::screenshot; it is cheaper and machine-readable.";
@@ -959,12 +1000,20 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let params = params.build();
                 let full_page = req.full_page.unwrap_or(false);
                 let emulation = session.emulation.lock().await;
-                let shot = session.page.screenshot(params).await;
-                // A full-page capture sizes the page to its content and then
-                // clears every device-metrics override: put back the tab's
-                // own (a phone stays a phone, a pane-fitted tab keeps its
-                // size).
-                if full_page && cfg.engine != crate::config::BrowserEngine::Lightpanda {
+                let shot = if full_page && cfg.engine == crate::config::BrowserEngine::Obscura {
+                    clipped_full_page(&session.page, png, cfg.screenshot_quality).await
+                } else {
+                    session
+                        .page
+                        .screenshot(params)
+                        .await
+                        .map_err(|e| e.to_string())
+                };
+                // Chromium's full-page capture sizes the page to its content
+                // and then clears every device-metrics override: put back the
+                // tab's own (a phone stays a phone, a pane-fitted tab keeps
+                // its size).
+                if full_page && cfg.engine == crate::config::BrowserEngine::Chromium {
                     let _ = session.page.execute(session.device_metrics()).await;
                 }
                 drop(emulation);
