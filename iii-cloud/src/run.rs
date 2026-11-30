@@ -1274,7 +1274,6 @@ fn parents_are_directories(ws: &Path, rel: &str) -> bool {
 fn save_left(ws: &Path, dir: &Path, rel: &str, secrets: &[Named]) -> Option<(String, u64, bool)> {
     use sha2::{Digest, Sha256};
     use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let from = ws.join(rel);
     let meta = match std::fs::symlink_metadata(&from) {
         Ok(m) => m,
@@ -1289,11 +1288,11 @@ fn save_left(ws: &Path, dir: &Path, rel: &str, secrets: &[Named]) -> Option<(Str
         return None;
     }
     let to = dir.join(rel);
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(to.parent()?)
-        .ok()?;
+    let mut dirs = std::fs::DirBuilder::new();
+    dirs.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dirs, 0o700);
+    dirs.create(to.parent()?).ok()?;
     let bytes = std::fs::read(&from).ok()?;
     let text = std::str::from_utf8(&bytes).ok();
     let kept = match text {
@@ -1307,11 +1306,11 @@ fn save_left(ws: &Path, dir: &Path, rel: &str, secrets: &[Named]) -> Option<(Str
         .into_bytes(),
         None => bytes.clone(),
     };
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
         .open(&to)
         .and_then(|mut f| f.write_all(&kept))
         .ok()?;
@@ -1621,13 +1620,11 @@ impl Exec {
 
     fn note(&self, line: &str) {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .mode(0o600)
-            .create(true)
-            .append(true)
-            .open(self.dir.join("run.log"))
-        {
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        if let Ok(mut f) = options.open(self.dir.join("run.log")) {
             let _ = writeln!(f, "{}", self.redact(line));
         }
     }
@@ -3098,6 +3095,10 @@ pub fn redact_urls(text: &str) -> String {
 // ponytail: a value split across a 64 KiB line cut is not caught; values are short.
 /// Run folders are for the person who runs them: 0700, their logs 0600 (new ones and the older
 /// ones, at each run's start).
+#[cfg(not(unix))]
+fn harden_runs(_runs: &Path) {}
+
+#[cfg(unix)]
 fn harden_runs(runs: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(read) = std::fs::read_dir(runs) else {
@@ -3117,13 +3118,11 @@ fn harden_runs(runs: &Path) {
 
 async fn pump(out: impl tokio::io::AsyncRead + Unpin, file: PathBuf, secrets: Arc<Vec<String>>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let Ok(mut log) = tokio::fs::OpenOptions::new()
-        .mode(0o600)
-        .create(true)
-        .append(true)
-        .open(&file)
-        .await
-    else {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let Ok(mut log) = options.open(&file).await else {
         return;
     };
     let mut out = out;
