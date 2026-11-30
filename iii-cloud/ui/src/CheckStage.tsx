@@ -1681,6 +1681,7 @@ export function CheckStage(props: CheckStageProps) {
         {sendLabel(s, 'pull_request', 'Ask your agent to open the pull request')}
       </PageAction>
     )
+    barNote = 'Merging it here deploys; only you can confirm that.'
   } else if (deployable) {
     // The same lock reason as every other control that sends `iii-cloud::deploy` (`deployLock`), plus this action's own.
     const off = lock ?? takenLock ?? prLock ?? deployLock
