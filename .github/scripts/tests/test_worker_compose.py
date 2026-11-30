@@ -215,8 +215,17 @@ def test_worker_bundle_start_commands_target_packaged_entrypoints():
         )
         start = manifest["scripts"]["start"]
 
-        assert start.startswith("node ./"), worker_id
-        assert start.removeprefix("node ./") in worker["artifact"]["include"], worker_id
+        # A source checkout may build the bundle first, behind a guard on
+        # `src/` that a published artifact (no `src/`) skips. Whatever runs
+        # before it, the final launch must be the packaged entrypoint.
+        guard, _, launch = start.rpartition(" && ")
+        if guard:
+            assert guard.startswith("if [ -f src/"), worker_id
+            assert guard.endswith("; fi"), worker_id
+        launch = launch.strip().removeprefix("exec ")
+
+        assert launch.startswith("node ./"), worker_id
+        assert launch.removeprefix("node ./") in worker["artifact"]["include"], worker_id
 
 
 def test_hermes_release_image_supports_both_linux_architectures():
