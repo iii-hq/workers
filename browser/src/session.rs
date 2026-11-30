@@ -1,5 +1,6 @@
 //! The browser model: one shared browser process (a Chromium, or a
-//! `lightpanda serve` driven over CDP — see `config::BrowserEngine`) with
+//! `lightpanda serve` / `obscura serve` driven over CDP — see
+//! `config::BrowserEngine`) with
 //! one page per tab, the way a real browser works. A `Tab` is the durable
 //! record — url, title, history, back/forward stack — that survives the page
 //! being closed and, for regular tabs, the worker restarting (`tabs.json`
@@ -782,14 +783,14 @@ pub struct SharedBrowser {
     pub headless: bool,
     /// The `frame_density` this process was launched with
     /// (`--force-device-scale-factor`): the most device pixels per CSS
-    /// pixel its screencast frames can carry. 1 for Lightpanda.
+    /// pixel its screencast frames can carry. 1 for Lightpanda and Obscura.
     pub frame_density: f64,
     /// The browser's user agent with the `Headless` marker dropped, applied
     /// to every page: sites that refuse "HeadlessChrome" (x.com answers 400)
     /// then serve the page they serve any Chrome.
     user_agent: Mutex<String>,
     handler: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// The `lightpanda serve` process when the engine is Lightpanda:
+    /// The `lightpanda serve` / `obscura serve` process for those engines:
     /// chromiumoxide only *connected* to it, so closing the browser means
     /// ending this child ourselves (SIGTERM first, so it writes its cookie
     /// jar on the way out).
@@ -807,7 +808,7 @@ impl SharedBrowser {
     async fn close(&self) {
         let mut browser = self.browser.lock().await;
         if let Some(mut child) = self.child.lock().await.take() {
-            // A spawned `lightpanda serve` is ours to end: SIGTERM is its
+            // A spawned `serve` child is ours to end: SIGTERM is its
             // clean exit (the one that writes the cookie jar), and it does
             // not answer `Browser.close` — waiting on that would stall the
             // caller for chromiumoxide's whole request timeout.
@@ -831,8 +832,8 @@ impl SharedBrowser {
     }
 }
 
-/// SIGTERM, a short grace period, then SIGKILL — the sequence that lets
-/// `lightpanda serve` write its cookie jar on the way out.
+/// SIGTERM, a short grace period, then SIGKILL — the sequence that lets a
+/// spawned `serve` child write its cookie jar on the way out.
 async fn terminate_child(child: &mut tokio::process::Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
@@ -1483,6 +1484,16 @@ impl Session {
         self.anon_viewers.load(Ordering::Relaxed) > 0 || !self.viewers.lock().await.is_empty()
     }
 
+    /// The engine of the browser this page lives in: the one the shared
+    /// process launched with (a later config change waits for the next
+    /// launch), or Chromium for an attached tab of the user's own browser.
+    pub fn engine(&self) -> BrowserEngine {
+        match &self.backing {
+            Backing::Shared(shared) => shared.engine,
+            Backing::Own(_) => BrowserEngine::Chromium,
+        }
+    }
+
     /// True while `browser::resize` keeps the page in phone emulation.
     pub fn is_mobile(&self) -> bool {
         self.mobile.load(Ordering::Relaxed)
@@ -1818,6 +1829,12 @@ impl Sessions {
     /// profile since the formats share nothing.
     fn lightpanda_dir(&self) -> PathBuf {
         self.data_dir.join("lightpanda")
+    }
+
+    /// Obscura's profile: its `--storage-dir` (it keeps `cookies.json`
+    /// there), apart from Chromium's and Lightpanda's.
+    fn obscura_dir(&self) -> PathBuf {
+        self.data_dir.join("obscura")
     }
 
     fn downloads_dir(&self) -> PathBuf {
@@ -2257,11 +2274,27 @@ impl Sessions {
 
     /// The shared browser, launched on first use. `headful` overrides the
     /// configured mode for a Chromium launch; a running browser keeps its
-    /// mode, and Lightpanda has no window to show.
+    /// mode, and Lightpanda and Obscura have no window to show.
     async fn ensure_browser(
         self: &Arc<Self>,
         headful: Option<bool>,
     ) -> Result<Arc<SharedBrowser>, String> {
+        // A running browser is reused whatever the config says now.
+        if let Some(shared) = self.browser.lock().await.as_ref() {
+            return Ok(shared.clone());
+        }
+        // Nothing configured or on PATH: an Obscura installs itself first
+        // (the ~70 MB download), outside the browser slot so nothing else
+        // waits on it.
+        let cfg = self.config.load_full();
+        if cfg.engine == BrowserEngine::Obscura
+            && cfg.executable.is_empty()
+            && doctor::detect_executable(&cfg).is_none()
+        {
+            crate::obscura::install(false)
+                .await
+                .map_err(|e| format!("installing Obscura failed: {e}"))?;
+        }
         let mut slot = self.browser.lock().await;
         if let Some(shared) = slot.as_ref() {
             return Ok(shared.clone());
@@ -2269,7 +2302,7 @@ impl Sessions {
         let cfg = self.config.load_full();
         let frame_density = match cfg.engine {
             BrowserEngine::Chromium => cfg.frame_density(),
-            BrowserEngine::Lightpanda => 1.0,
+            BrowserEngine::Lightpanda | BrowserEngine::Obscura => 1.0,
         };
         let (browser, mut handler, child, headless) = match cfg.engine {
             BrowserEngine::Chromium => {
@@ -2282,8 +2315,11 @@ impl Sessions {
                 (browser, handler, None, headless)
             }
             BrowserEngine::Lightpanda => {
-                let (browser, handler, child) =
-                    launch_lightpanda(&cfg, &self.lightpanda_dir()).await?;
+                let (browser, handler, child) = launch_server(&cfg, &self.lightpanda_dir()).await?;
+                (browser, handler, Some(child), true)
+            }
+            BrowserEngine::Obscura => {
+                let (browser, handler, child) = launch_server(&cfg, &self.obscura_dir()).await?;
                 (browser, handler, Some(child), true)
             }
         };
@@ -3283,9 +3319,9 @@ impl Sessions {
         if session.is_mobile() == mobile {
             return Ok(false);
         }
-        // Lightpanda takes no input or agent emulation; its resize stays
-        // the device-metrics override it always was.
-        if matches!(&session.backing, Backing::Shared(shared) if shared.engine == BrowserEngine::Lightpanda)
+        // Lightpanda and Obscura take no touch or agent emulation; their
+        // resize stays the device-metrics override it always was.
+        if matches!(&session.backing, Backing::Shared(shared) if shared.engine.is_spawned_server())
         {
             session.mobile.store(mobile, Ordering::Relaxed);
             return Ok(true);
@@ -3399,6 +3435,7 @@ impl Sessions {
             self.profile_dir(),
             self.downloads_dir(),
             self.lightpanda_dir(),
+            self.obscura_dir(),
         ] {
             match std::fs::remove_dir_all(&dir) {
                 Ok(()) => {}
@@ -3494,16 +3531,17 @@ async fn launch_chromium(
 /// Open a page target in the shared browser. chromiumoxide's `new_page`
 /// resolves only once the main frame reports `Page.lifecycleEvent(load)`,
 /// which Chromium replays the moment lifecycle events are enabled;
-/// Lightpanda emits it on a real navigation only, so a fresh `about:blank`
-/// target never counts as loaded and `new_page` would wait forever. There
-/// the target is created raw and the handler's `get_page` (which needs the
-/// session, not the load) is polled while it attaches and initializes.
+/// Lightpanda (and Obscura, treated alike) emits it on a real navigation
+/// only, so a fresh `about:blank` target never counts as loaded and
+/// `new_page` would wait forever. There the target is created raw and the
+/// handler's `get_page` (which needs the session, not the load) is polled
+/// while it attaches and initializes.
 async fn open_page(
     shared: &SharedBrowser,
     params: cdp_target::CreateTargetParams,
 ) -> Result<Page, chromiumoxide::error::CdpError> {
     let browser = shared.browser.lock().await;
-    if shared.engine != BrowserEngine::Lightpanda {
+    if !shared.engine.is_spawned_server() {
         return browser.new_page(params).await;
     }
     let target_id = browser.execute(params).await?.result.target_id;
@@ -3519,21 +3557,24 @@ async fn open_page(
     }
 }
 
-/// How long `lightpanda serve` gets to start listening before the launch
-/// is reported failed. The binary starts in well under a second.
-const LIGHTPANDA_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// How long a spawned `serve` gets to start listening before the launch is
+/// reported failed. Both binaries start in well under a second.
+const SERVER_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Spawn `lightpanda serve` on a free loopback port and connect to it over
-/// CDP. The child is returned to be owned (and ended) by the
-/// `SharedBrowser`. Cookies persist through `profile_dir/cookies.json`:
-/// loaded when the file exists, written by Lightpanda at exit. Loopback and
-/// private networks are reachable by default, so a dev server on localhost
-/// loads; the worker's own scheme allowlist and origin policies still gate
-/// every navigation.
-async fn launch_lightpanda(
+/// Spawn the engine's `serve` (`lightpanda serve` or `obscura serve`) on a
+/// free loopback port and connect to it over CDP. The child is returned to
+/// be owned (and ended) by the `SharedBrowser`. Cookies persist in
+/// `profile_dir`: Lightpanda loads and writes `cookies.json` there
+/// (`--cookie` / `--cookie-jar`), Obscura keeps its own `cookies.json` in
+/// its `--storage-dir`. Loopback and private networks are reachable
+/// (Obscura blocks them unless told otherwise), so a dev server on
+/// localhost loads; the worker's own scheme allowlist and origin policies
+/// still gate every navigation.
+async fn launch_server(
     cfg: &WorkerConfig,
     profile_dir: &std::path::Path,
 ) -> Result<(Browser, chromiumoxide::Handler, tokio::process::Child), String> {
+    let name = cfg.engine.as_str();
     let bin = doctor::detect_executable(cfg).ok_or_else(|| {
         let issue = doctor::missing_executable_issue(cfg);
         format!("{}; {}", issue.what, issue.enable_how)
@@ -3542,41 +3583,51 @@ async fn launch_lightpanda(
         .map_err(|e| format!("cannot create profile dir {}: {e}", profile_dir.display()))?;
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|l| l.local_addr())
-        .map_err(|e| format!("no free loopback port for lightpanda: {e}"))?
+        .map_err(|e| format!("no free loopback port for {name}: {e}"))?
         .port();
-    reap_orphan_lightpanda(profile_dir);
+    reap_orphan_server(name, profile_dir);
     let cookie_jar = profile_dir.join("cookies.json");
     let mut command = tokio::process::Command::new(&bin);
     command
         .arg("serve")
-        .args(["--host", "127.0.0.1", "--port", &port.to_string()])
-        .arg("--cookie-jar")
-        .arg(&cookie_jar)
+        .args(["--host", "127.0.0.1", "--port", &port.to_string()]);
+    match cfg.engine {
+        BrowserEngine::Obscura => {
+            command
+                .arg("--storage-dir")
+                .arg(profile_dir)
+                .args(["--allow-private-network", "--quiet"]);
+        }
+        _ => {
+            command.arg("--cookie-jar").arg(&cookie_jar);
+            if cookie_jar.is_file() {
+                command.arg("--cookie").arg(&cookie_jar);
+            }
+        }
+    }
+    command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         // Quiet unless it fails (its default log level is warn): a crash
         // message is what an operator needs in the worker's own log.
         .stderr(std::process::Stdio::inherit())
         .kill_on_drop(true);
-    if cookie_jar.is_file() {
-        command.arg("--cookie").arg(&cookie_jar);
-    }
     let mut child = command
         .spawn()
         .map_err(|e| format!("failed to spawn {}: {e}", bin.display()))?;
     if let Some(pid) = child.id() {
-        let _ = std::fs::write(profile_dir.join(LIGHTPANDA_PID_FILE), pid.to_string());
+        let _ = std::fs::write(profile_dir.join(SERVER_PID_FILE), pid.to_string());
     }
 
-    // Straight to the socket: Lightpanda serves CDP on `/`, and its
+    // Straight to the socket: both serve CDP on `/`, and Lightpanda's
     // `/json/version` lacks the `V8-Version`/`WebKit-Version` fields
     // chromiumoxide's discovery parser insists on (it would silently fall
     // back to dialing the http URL as a websocket).
     let endpoint = format!("ws://127.0.0.1:{port}/");
-    let deadline = tokio::time::Instant::now() + LIGHTPANDA_READY_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + SERVER_READY_TIMEOUT;
     loop {
         if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("lightpanda exited before serving CDP: {status}"));
+            return Err(format!("{name} exited before serving CDP: {status}"));
         }
         let handler_config = chromiumoxide::handler::HandlerConfig {
             viewport: Some(chromiumoxide::handler::viewport::Viewport {
@@ -3588,35 +3639,35 @@ async fn launch_lightpanda(
         };
         match Browser::connect_with_config(endpoint.clone(), handler_config).await {
             Ok((browser, handler)) => {
-                tracing::info!(port, profile = %profile_dir.display(), "lightpanda serve started");
+                tracing::info!(engine = name, port, profile = %profile_dir.display(), "engine serve started");
                 return Ok((browser, handler, child));
             }
             Err(e) if tokio::time::Instant::now() < deadline => {
-                tracing::debug!(error = %e, "lightpanda not accepting CDP yet");
+                tracing::debug!(engine = name, error = %e, "engine not accepting CDP yet");
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
             Err(e) => {
                 terminate_child(&mut child).await;
-                return Err(format!("lightpanda did not accept CDP on {endpoint}: {e}"));
+                return Err(format!("{name} did not accept CDP on {endpoint}: {e}"));
             }
         }
     }
 }
 
-/// Where `launch_lightpanda` notes its child's pid, for the next launch to
-/// reap it if this worker died without closing it.
-const LIGHTPANDA_PID_FILE: &str = "serve.pid";
+/// Where `launch_server` notes its child's pid, for the next launch to reap
+/// it if this worker died without closing it.
+const SERVER_PID_FILE: &str = "serve.pid";
 
-/// A worker killed without cleanup leaves its `lightpanda serve` running
+/// A worker killed without cleanup leaves its `serve` child running
 /// (nothing ties the child to the parent). When the pid noted at the last
-/// launch still runs a `lightpanda serve` on THIS profile's cookie jar,
-/// end it; nothing else is ever touched.
+/// launch still runs that engine's `serve` on THIS profile directory, end
+/// it; nothing else is ever touched.
 #[cfg(not(unix))]
-fn reap_orphan_lightpanda(_profile: &std::path::Path) {}
+fn reap_orphan_server(_name: &str, _profile: &std::path::Path) {}
 
 #[cfg(unix)]
-fn reap_orphan_lightpanda(profile: &std::path::Path) {
-    let pid_file = profile.join(LIGHTPANDA_PID_FILE);
+fn reap_orphan_server(name: &str, profile: &std::path::Path) {
+    let pid_file = profile.join(SERVER_PID_FILE);
     let Some(pid) = std::fs::read_to_string(&pid_file)
         .ok()
         .and_then(|raw| raw.trim().parse::<i32>().ok())
@@ -3631,14 +3682,15 @@ fn reap_orphan_lightpanda(profile: &std::path::Path) {
         return;
     };
     let command = String::from_utf8_lossy(&ps.stdout);
-    if !command.contains("lightpanda") || !command.contains(&*profile.to_string_lossy()) {
+    if !command.contains(name) || !command.contains(&*profile.to_string_lossy()) {
         return;
     }
     tracing::warn!(
         pid,
-        "reaping an orphaned lightpanda serve from a previous run"
+        engine = name,
+        "reaping an orphaned engine serve from a previous run"
     );
-    // SAFETY: plain libc call on a pid we just verified runs lightpanda on
+    // SAFETY: plain libc call on a pid we just verified runs this engine on
     // our own profile directory.
     unsafe {
         libc::kill(pid, libc::SIGKILL);

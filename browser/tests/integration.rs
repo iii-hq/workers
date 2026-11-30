@@ -74,12 +74,24 @@ fn chromium_present() -> bool {
 }
 
 /// Which engine a lane boots the worker on. `Lightpanda` needs the binary
-/// on PATH or `BROWSER_TEST_LIGHTPANDA=<path>`; the lane self-skips
-/// otherwise.
+/// on PATH or `BROWSER_TEST_LIGHTPANDA=<path>`, `Obscura` on PATH or
+/// `BROWSER_TEST_OBSCURA=<path>`; the lane self-skips otherwise.
 #[derive(Clone, Copy, PartialEq)]
 enum Lane {
     Chromium,
     Lightpanda,
+    Obscura,
+    /// `engine: obscura` with no binary anywhere: the worker downloads it.
+    /// Runs only with `BROWSER_TEST_OBSCURA_INSTALL=1` (a ~70 MB download).
+    ObscuraInstall,
+}
+
+fn obscura_binary() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("BROWSER_TEST_OBSCURA") {
+        let path = PathBuf::from(path);
+        return path.is_file().then_some(path);
+    }
+    which::which("obscura").ok()
 }
 
 fn lightpanda_binary() -> Option<PathBuf> {
@@ -140,6 +152,17 @@ async fn boot_with(lane: Lane, chromium_seed: Option<String>) -> Option<Harness>
             let bin = lightpanda_binary()?;
             Some(format!(
                 "browser:\n  engine: lightpanda\n  executable: {}\n",
+                serde_json::to_string(&bin.to_string_lossy()).ok()?
+            ))
+        }
+        Lane::ObscuraInstall => {
+            std::env::var_os("BROWSER_TEST_OBSCURA_INSTALL")?;
+            Some("browser:\n  engine: obscura\n".to_string())
+        }
+        Lane::Obscura => {
+            let bin = obscura_binary()?;
+            Some(format!(
+                "browser:\n  engine: obscura\n  executable: {}\n",
                 serde_json::to_string(&bin.to_string_lossy()).ok()?
             ))
         }
@@ -210,6 +233,10 @@ async fn boot_with(lane: Lane, chromium_seed: Option<String>) -> Option<Harness>
         .env("III_COMPOSE_DIR", &data_dir)
         // The worker writes its `iii ps` marker under $HOME/.iii/run.
         .env("HOME", &data_dir);
+    if lane == Lane::ObscuraInstall {
+        // A cold cache of its own, so the download really happens.
+        worker_cmd.env(browser::chromium::CACHE_DIR_ENV, data_dir.join("cache"));
+    }
     if seed.is_some() {
         worker_cmd.arg("--config").arg(&seed_path);
     }
@@ -967,6 +994,293 @@ async fn lightpanda_engine_drives_the_dom_surface() {
     let doctor = call("browser::doctor", json!({}), 10_000).await;
     assert_eq!(doctor["browser_running"], false, "{doctor}");
 
+    client.shutdown_async().await;
+}
+
+/// The Obscura engine lane: the same DOM surface as Lightpanda over
+/// `obscura serve`, plus what its own renderer adds — a real jpeg
+/// screenshot and a screencast that starts. Skips unless the binary is on
+/// PATH or `BROWSER_TEST_OBSCURA` points at it.
+#[tokio::test]
+async fn obscura_engine_drives_the_dom_and_paints() {
+    let Some(h) = boot_lane(Lane::Obscura).await else {
+        eprintln!("skipping: `iii` or obscura not available");
+        return;
+    };
+
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+
+    let call = |function_id: &str, payload: serde_json::Value, timeout_ms: u64| {
+        let client = &client;
+        let function_id = function_id.to_string();
+        async move {
+            timeout(
+                Duration::from_secs(30),
+                client.call(CallRequest {
+                    function_id,
+                    payload,
+                    action: None,
+                    timeout_ms: Some(timeout_ms),
+                }),
+            )
+            .await
+            .expect("call timed out")
+            .expect("call failed")
+        }
+    };
+
+    let doctor = call("browser::doctor", json!({}), 10_000).await;
+    assert_eq!(doctor["engine"], "obscura", "{doctor}");
+    assert_eq!(doctor["ok"], true, "{doctor}");
+    assert_eq!(doctor["browser_running"], false, "{doctor}");
+
+    let url = serve_html(
+        "<!doctype html><title>Obscura lane</title><h1 id=\"t\">hello from obscura</h1>\
+         <button id=\"b\" onclick=\"document.title='clicked'\">go</button>\
+         <script>console.error('obscura-marker')</script>",
+    );
+    let started = call("browser::sessions::start", json!({ "url": url }), 25_000).await;
+    let session_id = started["session_id"]
+        .as_str()
+        .expect("session_id in start response")
+        .to_string();
+    assert!(started["error"].is_null(), "{started}");
+    assert_eq!(started["headless"], true, "{started}");
+
+    let evaluated = call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": "document.title" }),
+        15_000,
+    )
+    .await;
+    assert_eq!(evaluated["value"], "Obscura lane", "{evaluated}");
+
+    let snapshot = call(
+        "browser::snapshot",
+        json!({ "session_id": session_id }),
+        15_000,
+    )
+    .await;
+    let tree = snapshot["tree"].as_str().expect("tree");
+    assert!(tree.contains("hello from obscura"), "{tree}");
+
+    let button_ref = tree
+        .lines()
+        .find(|line| line.trim_start().starts_with("- button \"go\""))
+        .and_then(|line| line.split("[ref=").nth(1))
+        .and_then(|rest| rest.split(']').next())
+        .expect("named button ref in snapshot")
+        .to_string();
+    let acted = call(
+        "browser::act",
+        json!({ "session_id": session_id, "action": "click", "ref": button_ref }),
+        15_000,
+    )
+    .await;
+    assert_eq!(acted["ok"], true, "{acted}");
+    let title = call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": "document.title" }),
+        15_000,
+    )
+    .await;
+    assert_eq!(title["value"], "clicked", "{title}");
+
+    let console = call(
+        "browser::console::read",
+        json!({ "session_id": session_id, "pattern": "obscura-marker" }),
+        10_000,
+    )
+    .await;
+    assert!(
+        console["entries"]
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(|e| e["level"] == "error")),
+        "console did not capture the marker: {console}"
+    );
+
+    // Phone mode only resizes the viewport here, and a left click still
+    // reaches the page (Obscura's touch events dispatch nothing).
+    call(
+        "browser::resize",
+        json!({ "session_id": session_id, "width": 390, "height": 844, "mobile": true }),
+        15_000,
+    )
+    .await;
+    call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": "document.title = 'phone'" }),
+        15_000,
+    )
+    .await;
+    let tapped = call(
+        "browser::act",
+        json!({ "session_id": session_id, "action": "click", "ref": button_ref }),
+        15_000,
+    )
+    .await;
+    assert_eq!(tapped["ok"], true, "{tapped}");
+    let title = call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": "document.title" }),
+        15_000,
+    )
+    .await;
+    assert_eq!(title["value"], "clicked", "phone-mode click: {title}");
+    call(
+        "browser::resize",
+        json!({ "session_id": session_id, "width": 1280, "height": 800, "mobile": false }),
+        15_000,
+    )
+    .await;
+
+    // Obscura paints: the default jpeg comes back as a jpeg.
+    let shot = call(
+        "browser::screenshot",
+        json!({ "session_id": session_id }),
+        20_000,
+    )
+    .await;
+    assert_eq!(shot["content"][0]["mime"], "image/jpeg", "{shot}");
+    let full = call(
+        "browser::screenshot",
+        json!({ "session_id": session_id, "full_page": true }),
+        20_000,
+    )
+    .await;
+    assert_eq!(full["content"][0]["mime"], "image/jpeg", "{full}");
+
+    // a cookie set now must survive the process ending (checked below)
+    call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": "document.cookie = 'kept=1; max-age=3600'" }),
+        15_000,
+    )
+    .await;
+
+    // and the live view gets a real screencast
+    let screencast = call(
+        "browser::screencast::start",
+        json!({ "session_id": session_id }),
+        10_000,
+    )
+    .await;
+    assert_eq!(screencast["ok"], true, "{screencast}");
+
+    let doctor = call("browser::doctor", json!({}), 10_000).await;
+    assert_eq!(doctor["browser_running"], true, "{doctor}");
+
+    let stopped = call(
+        "browser::sessions::stop",
+        json!({ "session_id": session_id }),
+        15_000,
+    )
+    .await;
+    assert_eq!(stopped["was_running"], true, "{stopped}");
+    // The last live tab closing ends the obscura process.
+    sleep(Duration::from_millis(500)).await;
+    let doctor = call("browser::doctor", json!({}), 10_000).await;
+    assert_eq!(doctor["browser_running"], false, "{doctor}");
+
+    // A fresh obscura process reads the cookie back from its storage dir.
+    let again = call("browser::sessions::start", json!({ "url": url }), 25_000).await;
+    let again_id = again["session_id"]
+        .as_str()
+        .expect("session_id")
+        .to_string();
+    let cookie = call(
+        "browser::evaluate",
+        json!({ "session_id": again_id, "expression": "document.cookie" }),
+        15_000,
+    )
+    .await;
+    assert!(
+        cookie["value"]
+            .as_str()
+            .is_some_and(|c| c.contains("kept=1")),
+        "cookie did not persist across the obscura restart: {cookie}"
+    );
+    call(
+        "browser::sessions::stop",
+        json!({ "session_id": again_id }),
+        15_000,
+    )
+    .await;
+
+    client.shutdown_async().await;
+}
+
+/// `engine: obscura` on a machine with none: the first tab's launch
+/// downloads the pinned release into the (private, cold) cache, checks its
+/// digest, and runs it; `browser::obscura::install` then has nothing to do.
+/// Skips unless `BROWSER_TEST_OBSCURA_INSTALL=1` (a ~70 MB download) and
+/// no `obscura` is on PATH.
+#[tokio::test]
+async fn obscura_installs_itself_on_first_launch() {
+    if which::which("obscura").is_ok() {
+        eprintln!("skipping: an obscura on PATH would win over the download");
+        return;
+    }
+    let Some(h) = boot_lane(Lane::ObscuraInstall).await else {
+        eprintln!("skipping: `iii` missing or BROWSER_TEST_OBSCURA_INSTALL unset");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &str, payload: serde_json::Value, timeout_ms: u64| {
+        let client = &client;
+        let function_id = function_id.to_string();
+        async move {
+            client
+                .call(CallRequest {
+                    function_id,
+                    payload,
+                    action: None,
+                    timeout_ms: Some(timeout_ms),
+                })
+                .await
+                .expect("call failed")
+        }
+    };
+
+    let doctor = call("browser::doctor", json!({}), 10_000).await;
+    assert_eq!(doctor["ok"], false, "nothing installed yet: {doctor}");
+
+    let url = serve_html("<!doctype html><title>installed</title><p>hi</p>");
+    let started = call("browser::sessions::start", json!({ "url": url }), 300_000).await;
+    let session_id = started["session_id"]
+        .as_str()
+        .expect("session_id")
+        .to_string();
+    let title = call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": "document.title" }),
+        15_000,
+    )
+    .await;
+    assert_eq!(title["value"], "installed", "{title}");
+
+    let doctor = call("browser::doctor", json!({}), 10_000).await;
+    assert_eq!(doctor["ok"], true, "{doctor}");
+    assert!(
+        doctor["chromium_path"]
+            .as_str()
+            .is_some_and(|p| std::path::Path::new(p).ends_with(
+                std::path::Path::new("cache/obscura/0.2.8")
+                    .join(browser::functions::doctor::OBSCURA_BINARY)
+            )),
+        "{doctor}"
+    );
+    let again = call("browser::obscura::install", json!({}), 60_000).await;
+    assert_eq!(again["status"], "already-installed", "{again}");
+
+    call(
+        "browser::sessions::stop",
+        json!({ "session_id": session_id }),
+        15_000,
+    )
+    .await;
     client.shutdown_async().await;
 }
 
