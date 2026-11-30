@@ -173,7 +173,7 @@ export interface DoctorResponse {
     model: string
     installed: boolean
     loaded: boolean
-    whisper_device?: 'cpu' | 'vulkan'
+    whisper_device?: 'cpu' | 'vulkan' | 'metal'
     live_model: string
     live_installed: boolean
     live_loaded: boolean
@@ -182,6 +182,7 @@ export interface DoctorResponse {
     problem?: string
     final_model: string
     final_state: 'off' | 'missing' | 'downloading' | 'installed' | 'loaded' | 'unknown'
+    final_device?: 'cpu' | 'cuda' | 'coreml' | 'vulkan'
     final_load_ms?: number
   }
   tts: {

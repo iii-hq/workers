@@ -50,6 +50,32 @@ well under a second; the second-pass model (about 660 MB, CC-BY-4.0) follows
 in the background. `voice::models::download id=parakeet-tdt-0.6b-v2` fetches
 it ahead of time.
 
+### Hardware acceleration for Parakeet and Orukeet
+
+Choose a model in **Voice → Setup**. On Linux x86-64, Voice tries CUDA for
+Parakeet and Orukeet when an NVIDIA GPU, its driver, CUDA 12 or 13, and cuDNN 9
+are available to the worker. During model installation or on the first model
+load, Voice downloads and checks the matching ONNX Runtime from the sherpa-onnx
+release and keeps it under `data/voice/runtime` for offline reuse. The bundled
+CPU runtime handles requests when acceleration is unavailable or fails.
+
+On Linux x86-64 with a Vulkan GPU and no compatible CUDA runtime, Voice uses
+`transcribe.cpp` for Parakeet v2, Parakeet v3, and Orukeet. Voice downloads the
+runtime and the model's verified Q8 GGUF weights automatically. The ONNX
+weights remain available for CPU fallback. The selected model ID stays the
+same for file transcription and dictation.
+
+On macOS 15.5 or newer, Voice prefers Core ML when a Metal device is available.
+Voice downloads the matching shared runtime from the same release. Core ML
+decides which operations use the GPU, Neural Engine, or CPU. If the runtime
+cannot load or a decode fails, Voice retries with its bundled CPU runtime.
+Both providers use the same ONNX model files. Older macOS versions use CPU.
+
+After the model loads, **Overview → Compute device** and
+`voice::doctor` (`stt.final_device`) report `cuda`, `vulkan`, `coreml`, or `cpu`.
+GPU runtimes can still assign operations to CPU. Zipformer live words use CPU.
+Whisper selects its own compute device as described below.
+
 ## Embedded Whisper
 
 On **Voice → Overview**, select **whisper.cpp on this machine**, choose a
@@ -68,11 +94,11 @@ regardless of the final transcription backend.
 
 Set `stt.backend` to `whisper_cpp` to use Whisper for file transcription and
 the final dictation pass. The prebuilt worker includes whisper.cpp and
-processes 16 kHz mono audio in memory. On Linux, the default `device: auto`
-uses a compatible Vulkan GPU when one is available and falls back to CPU
-if GPU initialization fails. Set `device: cpu` to process on the CPU without
-initializing the Vulkan driver for that request. Vulkan acceleration
-requires a driver and a Vulkan 1.2 or newer loader on the worker host.
+processes 16 kHz mono audio in memory. The default `device: auto` prefers
+Metal on macOS or Vulkan on Linux. Voice uses CPU when the GPU is unavailable
+or fails to initialize. Set `device: cpu` to force CPU. On Linux, that setting
+skips Vulkan driver initialization. Vulkan acceleration requires a driver and
+a Vulkan 1.2 or newer loader on the worker host.
 Embedded Whisper on Linux x86-64 requires AVX, AVX2, FMA, F16C, BMI2 and SSE4.2.
 On older CPUs, configure an external Whisper executable built for that CPU.
 For remote clients, install the model on the worker host. Once downloaded,
@@ -101,7 +127,7 @@ iii call voice::transcribe path=./portuguese.wav
 Use a multilingual GGML model for Portuguese. `.en` models only recognize
 English. `voice::doctor` reports whether the model is installed and whether it
 has been loaded into memory. It also reports missing or unreadable models.
-After the embedded model loads, `stt.whisper_device` reports `vulkan` or `cpu`.
+After the embedded model loads, `stt.whisper_device` reports `metal`, `vulkan`, or `cpu`.
 `voice::transcribe` includes `detected_language` when embedded Whisper identifies
 the language from audio in automatic mode. Set `language: pt` on a request to
 force Portuguese and override the configured language. A forced language
@@ -423,7 +449,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.cleanup.timeout_ms` | `12000` | Longest the clean-up may take; past it the raw transcript is returned. |
 | `stt.cleanup.instructions` | empty | Extra guidance for the clean-up: names, product terms, spellings, style. |
 | `stt.whisper_cpp.command` | empty | Empty or `whisper-cli` uses embedded Whisper. An explicit path or custom command name selects an external program. |
-| `stt.whisper_cpp.device` | `auto` | Embedded Whisper compute device. `auto` prefers Vulkan on Linux and otherwise uses CPU. `cpu` forces CPU. |
+| `stt.whisper_cpp.device` | `auto` | Embedded Whisper compute device. `auto` prefers Metal on macOS or Vulkan on Linux and falls back to CPU. `cpu` forces CPU. |
 | `stt.whisper_cpp.model` | `whisper-large-v3-turbo` | Catalog id (`whisper-tiny`, `whisper-base`, `whisper-small`, `whisper-medium`, `whisper-large-v3-turbo`) or a custom GGML file path. Download catalog models from the Voice page or `voice::models::download`; custom paths remain user-managed. |
 | `stt.whisper_cpp.custom_models` | `[]` | Saved local GGML paths shown under Custom transcription models. |
 | `stt.whisper_cpp.language`, `timeout_secs` | `auto`, `300` | ISO 639-1 language hint (`pt`) or automatic detection, and the transcription timeout in seconds. |

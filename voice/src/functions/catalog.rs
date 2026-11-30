@@ -157,7 +157,12 @@ pub async fn download(state: &AppState, req: DownloadRequest) -> Result<Download
     let spec = models::find(&id)
         .ok_or_else(|| format!("unknown model `{id}`; voice::models::list names the choices"))?;
     let dir = cfg.models_path();
-    let bytes = models::download(spec, &dir, Some(progress_sink(state))).await?;
+    let progress = progress_sink(state);
+    let bytes = models::download(spec, &dir, Some(progress.clone())).await?;
+    state
+        .engine
+        .prepare_final_device(spec, &spec.dir(&dir), &progress)
+        .await;
     Ok(DownloadResponse {
         id: spec.id.to_string(),
         installed: spec.is_installed(&dir),

@@ -21,6 +21,10 @@ fn main() {
             "Linux Voice builds need the Whisper CMake hook. Build from the Workers repository so Cargo reads .cargo/config.toml."
         );
     }
+    if std::env::var("TARGET").as_deref() == Ok("x86_64-unknown-linux-gnu") {
+        // The CUDA child uses the same no-TTS Sherpa archive with a separately loaded ORT.
+        println!("cargo:rustc-link-arg=-Wl,--wrap=OrtGetApiBase");
+    }
     println!(
         "cargo:rustc-env=TARGET={}",
         std::env::var("TARGET").unwrap()

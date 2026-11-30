@@ -76,12 +76,7 @@ async fn refine_within<T>(
 impl Refiner {
     async fn refine(&self, audio: Vec<f32>) -> Result<String, String> {
         match self {
-            Refiner::Local(loaded) => {
-                let loaded = loaded.clone();
-                tokio::task::spawn_blocking(move || loaded.refine(&audio))
-                    .await
-                    .map_err(|e| format!("second pass task failed: {e}"))
-            }
+            Refiner::Local(loaded) => loaded.refine(&audio).await,
             Refiner::WhisperCpp { engine, cfg } => refine_within(
                 engine.whisper.transcribe(cfg, audio, None),
                 REFINE_TIMEOUT_MS,

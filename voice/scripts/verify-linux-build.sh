@@ -6,6 +6,7 @@ profile=$(dirname "$binary")
 dependencies=$(readelf -d "$binary")
 case "$dependencies" in
     *libvulkan.so*) echo "Voice must start without the Vulkan loader" >&2; exit 1 ;;
+    *libonnxruntime.so*|*libcuda.so*|*libcudnn.so*) echo "Voice must start without CUDA or a shared ONNX Runtime" >&2; exit 1 ;;
 esac
 
 set -- "$profile"/build/whisper-rs-sys-*/out/lib/libwhisper.a

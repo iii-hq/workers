@@ -2351,7 +2351,7 @@ workers:
         name: rust
         version: 1.97.1
       binary: voice
-      # Linux builds include an embedded Vulkan backend for Whisper.
+      # Whisper uses embedded Metal on macOS and Vulkan on Linux.
       targets:
       - x86_64-apple-darwin
       - aarch64-apple-darwin

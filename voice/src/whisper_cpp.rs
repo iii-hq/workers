@@ -43,8 +43,8 @@ struct LoadedModel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ComputeDevice {
     Cpu,
-    #[cfg(target_os = "linux")]
-    Vulkan(i32),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Gpu(i32),
 }
 
 impl ComputeDevice {
@@ -52,7 +52,9 @@ impl ComputeDevice {
         match self {
             Self::Cpu => "cpu",
             #[cfg(target_os = "linux")]
-            Self::Vulkan(_) => "vulkan",
+            Self::Gpu(_) => "vulkan",
+            #[cfg(target_os = "macos")]
+            Self::Gpu(_) => "metal",
         }
     }
 
@@ -411,8 +413,8 @@ fn load_model(
     let started = Instant::now();
     let mut params = WhisperContextParameters::default();
     params.use_gpu(device.is_gpu());
-    #[cfg(target_os = "linux")]
-    if let ComputeDevice::Vulkan(index) = device {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let ComputeDevice::Gpu(index) = device {
         params.gpu_device(index);
     }
     let context = WhisperContext::new_with_params(&file.path, params)
@@ -430,20 +432,27 @@ fn load_model(
     Ok(context)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn preferred_device(preference: WhisperDevice) -> ComputeDevice {
     use whisper_rs_sys as sys;
 
     if preference == WhisperDevice::Cpu {
         return ComputeDevice::Cpu;
     }
-    unsafe extern "C" {
-        fn voice_whisper_register_vulkan();
-    }
+    #[cfg(target_os = "linux")]
+    let backend_name = c"Vulkan";
+    #[cfg(target_os = "macos")]
+    let backend_name = c"Metal";
     // SAFETY: The registry owns these devices and their names. The runtime
     // serializes model loads and keeps the registry alive for the process.
     let index = unsafe {
-        voice_whisper_register_vulkan();
+        #[cfg(target_os = "linux")]
+        {
+            unsafe extern "C" {
+                fn voice_whisper_register_vulkan();
+            }
+            voice_whisper_register_vulkan();
+        }
         (0..sys::ggml_backend_dev_count())
             .map(|index| sys::ggml_backend_dev_get(index))
             .filter(|&device| {
@@ -455,17 +464,36 @@ fn preferred_device(preference: WhisperDevice) -> ComputeDevice {
             })
             .position(|device| {
                 let backend = sys::ggml_backend_dev_backend_reg(device);
-                !backend.is_null()
-                    && std::ffi::CStr::from_ptr(sys::ggml_backend_reg_name(backend)) == c"Vulkan"
+                if backend.is_null()
+                    || std::ffi::CStr::from_ptr(sys::ggml_backend_reg_name(backend)) != backend_name
+                {
+                    return false;
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    // The Metal registry can expose a device even without a usable
+                    // command queue. Probe it before reporting Metal to callers.
+                    let probe = sys::ggml_backend_dev_init(device, std::ptr::null());
+                    if probe.is_null() {
+                        return false;
+                    }
+                    sys::ggml_backend_free(probe);
+                }
+                true
             })
             .and_then(|index| i32::try_from(index).ok())
     };
-    index.map_or(ComputeDevice::Cpu, ComputeDevice::Vulkan)
+    index.map_or(ComputeDevice::Cpu, ComputeDevice::Gpu)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn preferred_device(_: WhisperDevice) -> ComputeDevice {
     ComputeDevice::Cpu
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+pub(crate) fn vulkan_device_available() -> bool {
+    preferred_device(WhisperDevice::Auto).is_gpu()
 }
 
 pub(crate) fn check_embedded_cpu() -> Result<(), &'static str> {

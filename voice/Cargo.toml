@@ -26,7 +26,7 @@ iii-worker-paths = { path = "../crates/worker-paths" }
 # Streaming speech recognition (onnxruntime, statically linked). The sys crate
 # is patched below so the binary never links the GPL phonemizer libraries.
 sherpa-onnx = "=1.13.7"
-# Embedded whisper.cpp. Linux additionally enables Vulkan below.
+# Embedded whisper.cpp. Platform GPU backends are enabled below.
 whisper-rs = { version = "=0.16.0", default-features = false, features = ["tracing_backend"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "process", "fs", "io-util"] }
 serde = { version = "1", features = ["derive"] }
@@ -53,8 +53,20 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # Build the native Vulkan backend and inspect the ggml device registry.
 whisper-rs-sys = { version = "=0.15.0", features = ["vulkan"] }
 
-# The fn-key listener (a Quartz event tap) runs a CFRunLoop of its own.
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))'.dependencies]
+flate2 = "1"
+
+[target.'cfg(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))'.dependencies]
+bzip2 = "0.4"
+libloading = "0.8"
+tar = "0.4"
+
 [target.'cfg(target_os = "macos")'.dependencies]
+# Embed the Metal shaders and inspect the ggml device registry.
+whisper-rs-sys = { version = "=0.15.0", features = ["metal"] }
+# Load the optional shared Core ML runtime in the speech accelerator process.
+sherpa-onnx-sys = "=1.13.7"
+# The fn-key listener (a Quartz event tap) runs a CFRunLoop of its own.
 core-foundation-sys = "0.8"
 
 [patch.crates-io]

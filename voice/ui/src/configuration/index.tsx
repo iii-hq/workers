@@ -316,7 +316,7 @@ export function createVoiceConfigForm(host: Host) {
                 /> : null}
                 <SettingsField
                   label="Compute device"
-                  description="For embedded Whisper, Auto prefers Vulkan on Linux and uses CPU when Vulkan is unavailable."
+                  description="For embedded Whisper, Auto prefers Vulkan on Linux or Metal on macOS and uses CPU when GPU acceleration is unavailable."
                   controlSize="compact"
                   renderControl={(c) => (
                     <OptionSelect

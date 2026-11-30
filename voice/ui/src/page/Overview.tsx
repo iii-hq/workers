@@ -33,6 +33,13 @@ import { Fact, Facts, formatDuration, PanelEmpty, SectionCard, useBusyAction } f
 
 export type Notice = { kind: 'error' | 'success'; text: string } | null
 const REMOTE_MODEL = '__remote_model__'
+const COMPUTE_DEVICE_LABELS = {
+  coreml: 'Core ML',
+  cpu: 'CPU',
+  cuda: 'CUDA',
+  metal: 'Metal',
+  vulkan: 'Vulkan',
+}
 
 export function Overview({
   host,
@@ -56,6 +63,7 @@ export function Overview({
   onChanged: () => void
 }) {
   const { stt, tts } = report
+  const computeDevice = stt.whisper_device ?? stt.final_device
   const [busy, run] = useBusyAction(onNotice, onChanged)
   const live: ModelInfo | undefined = models?.models.find((m) => m.id === stt.live_model)
   const streaming = (models?.models ?? []).filter((m) => m.kind === 'streaming_transducer')
@@ -173,9 +181,9 @@ export function Overview({
               ) : null}
             </span>
           </Fact>
-          {stt.whisper_device ? (
+          {computeDevice ? (
             <Fact label="Compute device">
-              <span className="voice-row-value">{stt.whisper_device === 'vulkan' ? 'Vulkan' : 'CPU'}</span>
+              <span className="voice-row-value">{COMPUTE_DEVICE_LABELS[computeDevice]}</span>
             </Fact>
           ) : null}
           {liveWordsFact}

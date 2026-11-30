@@ -501,6 +501,31 @@ pub async fn download(
     Ok(written)
 }
 
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+))]
+pub(crate) async fn download_accelerator_weights(
+    spec: &ModelSpec,
+    file: &ModelFile,
+    dir: &Path,
+    progress: Option<&ProgressSink>,
+) -> Result<(), String> {
+    let target = dir.join(file.name);
+    if tokio::fs::metadata(&target)
+        .await
+        .is_ok_and(|m| m.is_file() && m.len() == file.size_bytes)
+    {
+        return Ok(());
+    }
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("iii-voice/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("http client: {e}"))?;
+    download_one(&client, spec, file, &target, progress).await?;
+    Ok(())
+}
+
 /// Stream one file into `partial`, hashing as it lands. Returns the byte
 /// count and hex digest; the caller decides what to do with the file.
 async fn stream_to_partial(
@@ -556,7 +581,15 @@ async fn download_one(
     target: &Path,
     progress: Option<&ProgressSink>,
 ) -> Result<u64, String> {
-    let partial = target.with_extension(format!("{}.part", uuid::Uuid::new_v4().simple()));
+    let partial = tempfile::Builder::new()
+        .suffix(".part")
+        .tempfile_in(
+            target
+                .parent()
+                .ok_or_else(|| format!("{} has no parent directory", target.display()))?,
+        )
+        .map_err(|e| format!("create temporary model file: {e}"))?
+        .into_temp_path();
     let (received, digest) = match stream_to_partial(client, spec, file, &partial, progress).await {
         Ok(done) => done,
         Err(e) => {
