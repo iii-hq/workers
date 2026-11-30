@@ -48,10 +48,14 @@ const url =
   process.env.III_URL ??
   process.env.III_ENGINE_URL ??
   seed.engine_url;
+// With `host_bridge` on, this worker does not look for a `claude` of its own.
+const vmExecutable = (cfg: Config) =>
+  resolveClaudeExecutable(cfg.claude_executable, cfg.host_bridge);
+
 const bootConfig: Config = {
   ...seed,
   engine_url: url,
-  claude_executable: resolveClaudeExecutable(seed.claude_executable),
+  claude_executable: vmExecutable(seed),
 };
 
 // Child processes (headless turns and the hooks they run) find the engine
@@ -115,7 +119,7 @@ await observeReplyConfig(iii, replyPermission, (runtime) => {
   const merged: Config = runtime
     ? { engine_url: bootConfig.engine_url, ...runtime }
     : { ...bootConfig };
-  merged.claude_executable = resolveClaudeExecutable(merged.claude_executable);
+  merged.claude_executable = vmExecutable(merged);
   holder.current = merged;
   // A new workspace or binary applies to the next session, without a restart.
   reconcileTerminal();
@@ -133,6 +137,7 @@ register(
   emit,
   emitRaw,
   (id) => agents.heldElsewhere(id),
+  () => prepared,
 );
 // A session this worker left `working` (a lost final status, or a restart
 // mid-run) is settled now: nothing of ours can be running yet.

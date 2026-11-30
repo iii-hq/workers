@@ -116,7 +116,7 @@ export async function prepareHost(iii: IIIClient, config: TerminalConfig): Promi
 }
 
 /** `run` for the plugin commands: argv through `shell::exec`, in `cwd`. */
-function hostRunner(iii: IIIClient): Runner {
+export function hostRunner(iii: IIIClient): Runner {
   return (program, args, cwd) => exec(iii, program, { args, cwd, timeoutMs: 5 * 60_000 });
 }
 

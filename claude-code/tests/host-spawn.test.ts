@@ -150,6 +150,94 @@ describe('hostSpawner', () => {
     });
   });
 
+  it('runs the host claude path it is given, in place of the bare name', () => {
+    const host = fakeHost();
+    hostSpawner(host.iii, '/Users/op/.local/bin/claude')(spawnOptions());
+    expect(host.of('shell::exec_bg')[0]?.payload.command).toBe('/Users/op/.local/bin/claude');
+  });
+
+  it("bridged III_URL from ide: this worker's engine address is never sent", () => {
+    const host = fakeHost();
+    hostSpawner(host.iii)(
+      spawnOptions({
+        env: { III_URL: 'ws://100.96.0.1:49334', III_MCP_URL: 'http://127.0.0.1:3111/mcp' },
+      }),
+    );
+    const env = host.of('shell::exec_bg')[0]?.payload.env as Record<string, string>;
+    expect(env).not.toHaveProperty('III_URL');
+    expect(env).toEqual({ III_MCP_URL: 'http://127.0.0.1:3111/mcp' });
+  });
+
+  it('keeps sdk env keys: every key Agent SDK 0.3.331 adds to SpawnOptions.env', () => {
+    // What sdk.mjs sets on the env it hands the spawn: the entrypoint and
+    // version, the session-state and startup-mark readers, the refresh and
+    // question flags, a session store's config dir, the crash-report switch,
+    // DEBUG, and the trace context it injects.
+    const sdkKeys: Record<string, string> = {
+      CLAUDE_CODE_ENTRYPOINT: 'sdk-ts',
+      CLAUDE_AGENT_SDK_VERSION: '0.3.331',
+      CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: 'true',
+      CLAUDE_CODE_SDK_READS_SESSION_STATE: '1',
+      CLAUDE_CODE_SDK_READS_STARTUP_MARKS: '1',
+      CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH: '1',
+      CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH: '1',
+      CLAUDE_CODE_QUESTION_PREVIEW_FORMAT: 'markdown',
+      CLAUDE_CODE_QUESTION_EXTENDED: '1',
+      CLAUDE_CODE_QUESTION_OPTIONAL_DESCRIPTIONS: '1',
+      CLAUDE_CODE_AGENT_PROGRESS_SUMMARIES: '1',
+      CLAUDE_CONFIG_DIR: '/tmp/claude-store',
+      CLAUDE_SECURESTORAGE_CONFIG_DIR: '/tmp/claude-store',
+      BUN_ENABLE_CRASH_REPORTING: '0',
+      DEBUG: '1',
+      TRACEPARENT: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
+      TRACESTATE: 'iii=1',
+    };
+    const host = fakeHost();
+    hostSpawner(host.iii)(spawnOptions({ env: { ...sdkKeys } }));
+    expect(host.of('shell::exec_bg')[0]?.payload.env).toEqual(sdkKeys);
+  });
+
+  it("drops container credentials: a bridged turn uses the host's own login", () => {
+    const host = fakeHost();
+    hostSpawner(host.iii)(
+      spawnOptions({
+        env: {
+          ANTHROPIC_API_KEY: 'sk-ant-container',
+          ANTHROPIC_AUTH_TOKEN: 'container-bearer',
+          CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-setup-token',
+          CLAUDE_CODE_OAUTH_REFRESH_TOKEN: 'refresh',
+          CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '3',
+          CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR: '4',
+          ANTHROPIC_MODEL: 'opus',
+        },
+      }),
+    );
+    expect(host.of('shell::exec_bg')[0]?.payload.env).toEqual({ ANTHROPIC_MODEL: 'opus' });
+  });
+
+  it('drops malformed env keys: names ide refuses for their shape or prefix', () => {
+    const host = fakeHost();
+    hostSpawner(host.iii)(
+      spawnOptions({
+        env: {
+          '1LEADING_DIGIT': 'x',
+          'HAS-DASH': 'x',
+          'HAS SPACE': 'x',
+          'HAS=EQUALS': 'x',
+          '': 'x',
+          LD_LIBRARY_PATH: '/vm/lib',
+          DYLD_LIBRARY_PATH: '/vm/lib',
+          _UNDERSCORE_OK: 'kept',
+          lower_ok1: 'kept',
+        },
+      }),
+    );
+    expect(host.of('shell::exec_bg')[0]?.payload.env).toEqual({
+      _UNDERSCORE_OK: 'kept',
+      lower_ok1: 'kept',
+    });
+  });
+
   it('missing stream refs fail the spawn with an error event', async () => {
     const host = fakeHost(async () => ({ job_id: 'job-1', argv: ['claude'] }));
     const process = hostSpawner(host.iii)(spawnOptions());

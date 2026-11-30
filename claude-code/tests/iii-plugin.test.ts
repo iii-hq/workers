@@ -5,7 +5,11 @@
  * `iii@iii` already covers the folder, and installs it (scope local) when not.
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loadConfig } from '../src/config.js';
+import { headlessPlugin } from '../src/iii-plugin/headless.js';
+import { localRun } from '../src/iii-plugin/local-run.js';
+import type { HostPrepared } from '../src/terminal/workspace.js';
 import {
   ensurePlugin,
   MARKETPLACE_NAME,
@@ -387,5 +391,121 @@ describe('resolveWorkerMcp', () => {
     );
     expect(r.url).toBe('http://127.0.0.1:3111/mcp');
     expect(r.detail).toContain('http::status');
+  });
+});
+
+describe('headlessPlugin with host_bridge on', () => {
+  /** Where `ide` runs a command that names no folder. */
+  const IDE_DEFAULT = '/ide/default';
+  const HOST_CLAUDE = '/Users/op/.local/bin/claude';
+  const host: HostPrepared = {
+    home: '/ide/default/claude-code',
+    executable: HOST_CLAUDE,
+    env: {
+      III_URL: 'ws://100.96.0.1:49334',
+      COLORFGBG: '15;0',
+      USER: 'host-op',
+      LOGNAME: 'host-op',
+    },
+    bridge: '/Users/op/.local/bin/iii',
+    detail: '',
+  };
+
+  /** The bus with `ide` on it: `shell::exec` runs on a fake host Claude CLI. */
+  function hostBus() {
+    const claude = fakeClaude();
+    const execs: Array<Record<string, unknown>> = [];
+    const iii = {
+      call: async ({
+        function_id,
+        payload,
+      }: {
+        function_id: string;
+        payload: Record<string, unknown>;
+      }) => {
+        if (function_id === 'shell::exec') {
+          execs.push(payload);
+          return claude.run(
+            String(payload.command),
+            (payload.args as string[]) ?? [],
+            typeof payload.cwd === 'string' ? payload.cwd : IDE_DEFAULT,
+          );
+        }
+        if (function_id === 'http::status') return { url: 'http://127.0.0.1:3111' };
+        if (function_id === 'engine::functions::list') return { functions: [] };
+        throw new Error(`function_not_found: ${function_id}`);
+      },
+    } as never;
+    return { iii, claude, execs };
+  }
+
+  async function bridgedConfig() {
+    return { ...(await loadConfig('/nonexistent/config.yaml')), host_bridge: true };
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('bridged env has no VM keys: only the prepared host and the MCP address', async () => {
+    vi.stubEnv('VM_ONLY_KEY', 'vm');
+    vi.stubEnv('III_URL', 'ws://100.96.0.1:49334');
+    vi.stubEnv('III_CLI', '/vm/bin/iii');
+    vi.stubEnv('ANTHROPIC_API_KEY', 'sk-ant-container');
+    const bus = hostBus();
+    const plugin = await headlessPlugin(bus.iii, await bridgedConfig(), '/repo', true, host);
+    expect(plugin.env).toEqual({
+      COLORFGBG: '15;0',
+      USER: 'host-op',
+      LOGNAME: 'host-op',
+      III_MCP_URL: 'http://127.0.0.1:3111/mcp',
+      III_PLUGIN_MCP_URL: 'http://127.0.0.1:3111/mcp',
+      III_CLI: '/Users/op/.local/bin/iii',
+    });
+    // No key of this worker's own environment, whatever its value.
+    const vmKeys = Object.keys(process.env).filter((key) => !(key in host.env));
+    expect(vmKeys).toEqual(expect.arrayContaining(['VM_ONLY_KEY', 'ANTHROPIC_API_KEY', 'PATH']));
+    for (const key of vmKeys) {
+      if (key === 'III_CLI') continue;
+      expect(plugin.env).not.toHaveProperty(key);
+    }
+    expect(plugin.env).not.toHaveProperty('III_URL');
+    expect(plugin.env.III_CLI).not.toBe(process.env.III_CLI);
+  });
+
+  it('bridged plugin on host: pwd -P and the plugin check run through ide with the host claude', async () => {
+    const bus = hostBus();
+    const plugin = await headlessPlugin(bus.iii, await bridgedConfig(), '/repo', true, host);
+    expect(vi.mocked(localRun)).not.toHaveBeenCalled();
+    expect(bus.execs[0]).toMatchObject({ command: 'pwd', args: ['-P'], cwd: '/repo' });
+    const programs = new Set(bus.claude.runs.map((r) => r.program));
+    expect(programs).toEqual(new Set(['pwd', HOST_CLAUDE]));
+    expect(bus.claude.claudeCalls()).toContain('plugin install iii@iii --scope local --json');
+    expect(bus.claude.installs[0]).toMatchObject({ scope: 'local', projectPath: '/repo' });
+    expect(plugin.status).toMatchObject({ folder: '/repo' });
+  });
+
+  it("bridged plugin empty cwd: ide's default directory, never the worker's own folder", async () => {
+    const bus = hostBus();
+    await headlessPlugin(bus.iii, await bridgedConfig(), '', true, host);
+    expect(vi.mocked(localRun)).not.toHaveBeenCalled();
+    expect(bus.execs.length).toBeGreaterThan(1);
+    // `pwd -P` names no folder, so `ide` runs it in its own default one; the
+    // plugin commands then run in the folder that answered.
+    expect(bus.execs[0]).toMatchObject({ command: 'pwd', args: ['-P'] });
+    expect(bus.execs[0]).not.toHaveProperty('cwd');
+    for (const exec of bus.execs.slice(1)) expect(exec.cwd).toBe(IDE_DEFAULT);
+    expect(bus.claude.runs.every((r) => r.cwd === IDE_DEFAULT)).toBe(true);
+    expect(bus.claude.installs[0]).toMatchObject({ projectPath: IDE_DEFAULT });
+  });
+
+  it("host bridge off: the worker's own runner and environment, as before", async () => {
+    vi.stubEnv('VM_ONLY_KEY', 'vm');
+    const bus = hostBus();
+    const cfg = { ...(await bridgedConfig()), host_bridge: false };
+    const plugin = await headlessPlugin(bus.iii, cfg, '/repo', true, host);
+    expect(bus.execs).toHaveLength(0);
+    expect(vi.mocked(localRun)).toHaveBeenCalled();
+    expect(plugin.env.VM_ONLY_KEY).toBe('vm');
   });
 });

@@ -37,6 +37,8 @@ import {
 import { ChildTranscript, type TurnSink } from './session-writer.js';
 import { runTurnSpan } from './trace.js';
 import { markHeadless, recordTurn, type TurnSettle } from './turns.js';
+import { exec } from './terminal/host.js';
+import { type HostPrepared, hostRunner } from './terminal/workspace.js';
 import type { AgentMessage, FunctionResultMessage, SessionRecord } from './types.js';
 
 const ContentBlockSchema = z.object({ type: z.string() }).passthrough();
@@ -158,6 +160,7 @@ const SessionRecordSchema = z.object({
   updated_at_ms: z.number(),
   turn_id: z.string().optional(),
   stop_reason: z.string().optional(),
+  bridged: z.boolean().optional(),
 });
 const RUN_RESPONSE_FORMAT = jsonSchema(
   z.object({
@@ -252,6 +255,72 @@ export function extractPrompt(payload: RunPayload): string {
 /** What the Agent SDK is told to run on a bridged turn: `ide` resolves the real `claude`. */
 const HOST_BRIDGE_EXECUTABLE = 'claude-host-bridge';
 
+/** The cached prepared terminal host, as the worker holds it. */
+export type GetHost = () => HostPrepared;
+
+const UNPREPARED: HostPrepared = {
+  home: '',
+  executable: '',
+  env: {},
+  bridge: '',
+  detail: 'the terminal host has not been prepared yet',
+};
+
+/**
+ * Whether Claude Code's transcript of `claudeSessionId` is on the terminal
+ * host: a file `<id>.jsonl` in one of the project folders of its config
+ * directory. The id goes in as an argument, never as shell text.
+ */
+async function transcriptOnHost(iii: IIIClient, claudeSessionId: string): Promise<boolean> {
+  const script =
+    'd="$CLAUDE_CONFIG_DIR"; [ -n "$d" ] || d="$HOME/.claude"; for f in "$d"/projects/*/"$1".jsonl; do [ -f "$f" ] && exit 0; done; exit 1';
+  try {
+    const found = await exec(iii, 'sh', {
+      args: ['-c', script, 'sh', claudeSessionId],
+      timeoutMs: 15_000,
+    });
+    return found.exit_code === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What a bridged turn must have on the terminal host before it starts: the
+ * host's `claude`, the folder it runs in, and the transcript it resumes.
+ * Throws, saying which is missing; checked before `working` is saved.
+ */
+async function checkBridgedTurn(
+  iii: IIIClient,
+  host: HostPrepared,
+  cwd: string,
+  resume: string | undefined,
+  resumeWasBridged: boolean,
+): Promise<void> {
+  if (!host.executable) {
+    throw new Error(`host_bridge: claude is not available on the terminal host: ${host.detail}`);
+  }
+  if (cwd) {
+    const real = await hostRunner(iii)('pwd', ['-P'], cwd).catch((err) => ({
+      stdout: '',
+      stderr: String(err),
+      exit_code: 1,
+    }));
+    if (real.exit_code !== 0 || !real.stdout.trim()) {
+      throw new Error(
+        `host_bridge: the folder ${cwd} is not a directory on the terminal host: ${real.stderr.trim()}`,
+      );
+    }
+  }
+  // A turn that ran in this worker keeps its transcript in this worker's
+  // home; it is on the host only when this worker is a host process.
+  if (resume && !resumeWasBridged && !(await transcriptOnHost(iii, resume))) {
+    throw new Error(
+      `host_bridge: the transcript of conversation ${resume} is not on the terminal host (it ran in this worker's own environment), so it cannot be resumed there; start a new session, or turn host_bridge off to resume it`,
+    );
+  }
+}
+
 function gatedCanUseTool(iii: IIIClient, session_id: string) {
   return async (toolName: string, input: Record<string, unknown>): Promise<PermissionResult> => {
     try {
@@ -287,6 +356,8 @@ export async function executeRun(
   payload: RunPayload,
   /** Why this turn may not resume its conversation; never rejects. */
   refusal?: Promise<string | undefined>,
+  /** The cached prepared terminal host a bridged turn runs on. */
+  getHost?: GetHost,
 ): Promise<Record<string, unknown>> {
   const session_id = payload.session_id ?? randomUUID();
   const turn_id = payload.turn_id ?? randomUUID();
@@ -390,6 +461,7 @@ export async function executeRun(
           prompt,
           handle,
           writer,
+          getHost,
         ),
     ).catch(async (err) => {
       writer?.note('error', String(err));
@@ -456,6 +528,7 @@ async function runReserved(
   prompt: string,
   handle: LiveRun,
   sink?: TurnSink,
+  getHost?: GetHost,
 ): Promise<Record<string, unknown>> {
   const prior = await loadSession(iii, session_id);
   const d = cfg.defaults;
@@ -478,6 +551,16 @@ async function runReserved(
   if (payload.cwd) record.cwd = payload.cwd;
   if (payload.model) record.model = payload.model;
 
+  // Bridged: the turn's Claude process runs on the terminal host, so what it
+  // needs there is checked first, before anything is saved as `working`. A
+  // caller's own `options.resume` replaces the stored id and is its own call.
+  const host = cfg.host_bridge ? (getHost?.() ?? UNPREPARED) : undefined;
+  if (host) {
+    const callerResume = (payload.options as Partial<Options> | undefined)?.resume;
+    const stored = callerResume ? undefined : (prior?.claude_session_id ?? undefined);
+    await checkBridgedTurn(iii, host, record.cwd, stored, prior?.bridged === true);
+  }
+
   const userAppend = payload.append_system_prompt ?? d.append_system_prompt;
   // The iii context comes from the `iii-directory` worker, which owns it: this
   // worker keeps no copy of the prompt or of the skills index.
@@ -486,7 +569,7 @@ async function runReserved(
   // The published `iii` plugin, installed in the folder the turn runs in when
   // it is not (iii-plugin/headless.ts), and the turn's environment read now:
   // III_MCP_URL (the http worker's current address plus /mcp) and III_CLI.
-  const plugin = await headlessPlugin(iii, cfg, record.cwd, iiiContext);
+  const plugin = await headlessPlugin(iii, cfg, record.cwd, iiiContext, host);
   if (plugin.detail) console.warn(`claude-code: ${plugin.detail}`);
   const loaded = pluginLoaded(plugin.status);
   const withMcp = plugin.mcp.available;
@@ -535,7 +618,7 @@ async function runReserved(
       // be non-empty and without a script suffix; the spawner never runs it.
       ...(cfg.host_bridge
         ? {
-            spawnClaudeCodeProcess: hostSpawner(iii),
+            spawnClaudeCodeProcess: hostSpawner(iii, host?.executable),
             pathToClaudeCodeExecutable: HOST_BRIDGE_EXECUTABLE,
           }
         : {}),
@@ -573,6 +656,10 @@ async function runReserved(
     // during setup never leaves the record stuck in `working`
     record.status = 'working';
     record.turn_id = payload.turn_id;
+    // Where this turn's transcript is written: a later bridged turn resumes it
+    // only from the host.
+    if (host) record.bridged = true;
+    else if (record.bridged) record.bridged = false;
     record.updated_at_ms = Date.now();
     await saveSession(iii, record);
 
@@ -733,6 +820,8 @@ export function register(
   emit: Emit,
   emitRaw: Emit,
   heldElsewhere: (claudeSessionId: string) => Promise<boolean> = async () => false,
+  /** The cached prepared terminal host (`index.ts`), read by bridged turns. */
+  getHost?: GetHost,
 ): void {
   // A turn resumes its conversation beside any process that has it open, and
   // both would write one transcript. `live` only knows the runs of this worker.
@@ -754,7 +843,7 @@ export function register(
     async (payload: unknown) => {
       const parsed = RunPayloadSchema.parse(payload ?? {});
       const refusal = refuse(parsed.session_id, parsed.options);
-      return executeRun(iii, getCfg(), emit, emitRaw, parsed, refusal);
+      return executeRun(iii, getCfg(), emit, emitRaw, parsed, refusal, getHost);
     },
     {
       description:
@@ -784,7 +873,7 @@ export function register(
       }
       const refusal = refuse(parsed.session_id, parsed.options);
       const run: RunPayload = { ...parsed, session_id, turn_id };
-      void executeRun(iii, getCfg(), emit, emitRaw, run, refusal).catch(async (err) => {
+      void executeRun(iii, getCfg(), emit, emitRaw, run, refusal, getHost).catch(async (err) => {
         console.error(`claude::start background run failed for ${session_id}: ${String(err)}`);
         // never leave the record stuck in `working`: a failure inside the
         // turn's own terminal save lands here, so mark it error best-effort
@@ -834,7 +923,7 @@ export function register(
       // shape a harness sub-agent uses, with no polling and no blocking call.
       // The transcript itself is persisted by executeRun, like any linked run.
       const refusal = refuse(parsed.session_id, parsed.options);
-      void executeRun(iii, getCfg(), emit, emitRaw, run, refusal)
+      void executeRun(iii, getCfg(), emit, emitRaw, run, refusal, getHost)
         .then(async (result) => {
           // Refused, as answered below: no task ran, so there is no outcome.
           if (result.busy === true) return;

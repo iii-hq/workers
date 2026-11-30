@@ -40,8 +40,25 @@ const REFUSED_ENV_KEYS = new Set([
   'NODE_OPTIONS',
 ]);
 
-/** `ide` would pass these on, but this worker's identity is not the host child's. */
-const IDENTITY_ENV_KEYS = new Set(['III_WORKER_NAME', 'III_NAMESPACE']);
+/**
+ * `ide` would pass these on, but this worker's identity is not the host
+ * child's. `III_URL` is this worker's address of the engine: left out, the
+ * host child inherits `ide`'s own, which is the host's address of it.
+ */
+const IDENTITY_ENV_KEYS = new Set(['III_WORKER_NAME', 'III_NAMESPACE', 'III_URL']);
+
+/**
+ * Credentials of this worker's container. A bridged turn runs on the host's
+ * own login: a key or token set here would take precedence over it.
+ */
+const CREDENTIAL_ENV_KEYS = new Set([
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'CLAUDE_CODE_OAUTH_REFRESH_TOKEN',
+  'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR',
+  'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR',
+]);
 
 /** The only shape of name `ide` accepts. */
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -54,6 +71,7 @@ export function hostEnv(env: SpawnOptions['env']): Record<string, string> {
     if (!ENV_NAME.test(key)) continue;
     if (key.startsWith('LD_') || key.startsWith('DYLD_')) continue;
     if (REFUSED_ENV_KEYS.has(key) || IDENTITY_ENV_KEYS.has(key)) continue;
+    if (CREDENTIAL_ENV_KEYS.has(key)) continue;
     out[key] = value;
   }
   return out;
@@ -101,15 +119,17 @@ class HostProcess extends EventEmitter implements SpawnedProcess {
   signalCode: NodeJS.Signals | null = null;
   private readonly iii: IIIClient;
   private readonly jobId: string;
+  private readonly executable: string;
   /** `shell::exec_bg` answered with a job: only then is there one to kill. */
   private started = false;
   private ended = false;
   private killSent = false;
 
-  constructor(iii: IIIClient, jobId: string) {
+  constructor(iii: IIIClient, jobId: string, executable: string) {
     super();
     this.iii = iii;
     this.jobId = jobId;
+    this.executable = executable;
     // An `error` nobody listens for would throw out of the background task.
     this.on('error', () => {});
   }
@@ -134,7 +154,7 @@ class HostProcess extends EventEmitter implements SpawnedProcess {
       function_id: 'shell::exec_bg',
       payload: {
         // `options.command` is a path in this worker's own filesystem.
-        command: 'claude',
+        command: this.executable,
         args: options.args,
         ...(options.cwd ? { cwd: options.cwd } : {}),
         env: hostEnv(options.env),
@@ -202,14 +222,21 @@ class HostProcess extends EventEmitter implements SpawnedProcess {
 }
 
 /**
- * A `spawnClaudeCodeProcess` that starts `claude` on the host through `ide`.
- * It returns at once; the job starts in the background, and a failure to start
- * it arrives as the process's `error` event.
+ * A `spawnClaudeCodeProcess` that starts `executable` (the host's `claude`)
+ * on the host through `ide`. It returns at once; the job starts in the
+ * background, and a failure to start it arrives as the process's `error` event.
  */
-export function hostSpawner(iii: IIIClient): (options: SpawnOptions) => SpawnedProcess {
+export function hostSpawner(
+  iii: IIIClient,
+  executable = 'claude',
+): (options: SpawnOptions) => SpawnedProcess {
   return (options) => {
     // A new id per spawn: `ide` refuses one a retained job still holds.
-    const process = new HostProcess(iii, `${HOST_BRIDGE_JOB_PREFIX}${randomUUID()}`);
+    const process = new HostProcess(
+      iii,
+      `${HOST_BRIDGE_JOB_PREFIX}${randomUUID()}`,
+      executable || 'claude',
+    );
     process.start(options);
     return process;
   };

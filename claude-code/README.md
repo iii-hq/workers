@@ -480,7 +480,10 @@ So the badge reads `apiKeySource`, not `authMethod`, and the tooltip spells out
 that the login is signed in but not billed.
 
 The key is read from the environment of the `ide` worker that runs the
-session, so that is where to set or unset it.
+session, so that is where to set or unset it. The same holds for a headless
+turn with `host_bridge` on: it runs on that host's login, and an
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN` set on
+this worker's container is never sent to it.
 
 **A subscription login needs `USER` in the session environment.** Claude Code
 keeps subscription credentials in the OS keychain and finds them by the
@@ -527,6 +530,18 @@ compose v1 has no volume field, so a VM-booted worker cannot read the host's
   setup-token`), or the `auth-credentials` vault over the bus — which is why
   that vault exists, and why `provider-claude-code` reads it instead of the
   file.
+- With `host_bridge` on, the headless half runs the host's `claude` as a job
+  of the `ide` worker instead, so it uses the host's login like the terminal
+  does, and a key or setup-token on this worker's container is not sent. The
+  folder is resolved, and the iii plugin installed, on the host; the turn's
+  environment is the terminal host's (`USER`, `LOGNAME`), plus `III_MCP_URL`
+  (the http worker's address plus `/mcp`, read for every turn) and `III_CLI`
+  (the host's `iii`). It carries no `III_URL`: the host `claude` inherits the
+  `ide` worker's own `III_URL`, the host's address of the engine, never this
+  worker's (inside a microVM, such as `ws://100.96.0.1:49334`). A turn whose
+  folder is not on the host, or that resumes a conversation whose transcript
+  is not there (it ran in this worker's microVM), ends with an error saying
+  so; nothing is migrated.
 
 ### If the worker that owns the terminal is virtualized
 
