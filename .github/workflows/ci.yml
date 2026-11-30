@@ -210,8 +210,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          shared-key: worker-${{ matrix.worker }}
-          key: ${{ matrix.worker == 'voice' && hashFiles('.cargo/config.toml', 'voice/cmake/whisper.cmake') || '' }}
+          shared-key: worker-${{ matrix.worker }}${{ matrix.worker == 'voice' && format('-{0}', hashFiles('.cargo/config.toml', 'voice/cmake/whisper.cmake')) || '' }}
           # PRs restore the trusted default-branch cache but never publish a
           # branch-scoped copy. The push after merge advances the canonical key.
           save-if: ${{ github.event_name == 'push' }}
@@ -1528,8 +1527,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
         with:
-          shared-key: worker-${{ matrix.worker }}
-          key: ${{ matrix.worker == 'voice' && hashFiles('.cargo/config.toml', 'voice/cmake/whisper.cmake') || '' }}
+          shared-key: worker-${{ matrix.worker }}${{ matrix.worker == 'voice' && format('-{0}', hashFiles('.cargo/config.toml', 'voice/cmake/whisper.cmake')) || '' }}
           save-if: false
           workspaces: ${{ matrix.worker }} -> target
 
