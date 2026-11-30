@@ -522,6 +522,17 @@ describe('no folder known yet, and adding a project', () => {
     expect(primary()).toBeNull()
   })
 
+  it('a chat folder that is gone: the empty picker, no error about a folder nobody chose', async () => {
+    const gone = Object.assign(new Error('The folder does not exist.'), { code: 'NOT_A_GIT_REPO' })
+    await mount(
+      { ...boards['setup-new'].status, project: null },
+      { ...ctx({ at: 'setup', step: 'confirm' }), workingDir: '/home/you/workspaces/registry-iii-cloud' },
+      { 'iii-cloud::project::resolve': gone },
+    )
+    expect(text()).not.toContain('does not exist')
+    expect(el.querySelector('[data-directory-picker]')?.getAttribute('placeholder')).toBe('Choose folder')
+  })
+
   it('the first step: the Folder editor is in a card, the picker says "Choose folder", no Done and no note about a button below', async () => {
     await mount({ ...base, project: null, check: null }, ctx({ at: 'setup' }))
     expect(el.querySelector('.iii-cloud-detailcard [data-directory-picker]')?.getAttribute('placeholder')).toBe(

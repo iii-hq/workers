@@ -387,7 +387,7 @@ function Confirm({
   const [ne, setNe] = useState<NewEnv>({ name: '', branch: '', copy: '' })
 
   const resolving = actions.busy === 'resolve'
-  const read = (dir: string, team?: string) => {
+  const read = (dir: string, team?: string, arrival = false) => {
     setPath(dir)
     setManifest(null)
     setCpPick(fixedCp?.id ?? null)
@@ -401,6 +401,12 @@ function Confirm({
         ...(fixedCp ? { cloud_project_id: fixedCp.id } : {}),
       })
       .then(async (out) => {
+        // The folder the page arrived with is the chat's, not the person's pick: one that cannot be read (gone, not a
+        // repository) leaves the picker empty instead of an error about a folder nobody chose.
+        if (out === null && arrival) {
+          setPath('')
+          actions.setError(null)
+        }
         if (out === null) return
         // The worker reads the repository's top folder; the candidate arrives with the status (no event).
         if (out?.path) setPath(out.path)
@@ -412,7 +418,7 @@ function Confirm({
   // for the folder in use).
   useEffect(() => {
     // Add a project hands over a folder already read; the other arrivals read theirs once.
-    if (path && !startPath && (adding || !selected)) read(path)
+    if (path && !startPath && (adding || !selected)) read(path, undefined, true)
   }, [])
   const pickFolder = (dir: string) => {
     // Another folder while a project is in use is added beside it: the worker keeps it as the candidate.
