@@ -766,21 +766,13 @@ pub(crate) struct InstallLock(PathBuf);
 
 impl InstallLock {
     pub(crate) fn acquire(dir: &Path) -> Result<Self, String> {
-        use std::io::Write;
         let path = dir.join(LOCK_FILE);
         for _ in 0..2 {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(mut file) => {
-                    let _ = writeln!(file, "{}", std::process::id());
-                    return Ok(Self(path));
-                }
+            match publish_lock(&path) {
+                Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     if lock_is_stale(&path) {
-                        let _ = std::fs::remove_file(&path);
+                        reclaim_stale(dir, &path);
                         continue;
                     }
                     let holder = std::fs::read_to_string(&path).unwrap_or_default();
@@ -796,6 +788,45 @@ impl InstallLock {
         }
         Err(format!("cannot take the install lock {}", path.display()))
     }
+}
+
+/// Create the lock with this process's pid already in it, so no other
+/// worker ever sees it empty: the pid goes into a private file first, which
+/// is then hard-linked into place (fails with `AlreadyExists` when the lock
+/// is held). A filesystem without hard links falls back to create-then-write.
+fn publish_lock(path: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension(format!("lock.{}", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&tmp, format!("{}\n", std::process::id()))?;
+    let linked = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)?;
+            writeln!(file, "{}", std::process::id())
+        }
+        other => other,
+    }
+}
+
+/// Take a stale lock away without ever removing a live one: move it to a
+/// private name first, then look again. When what was moved turns out live
+/// (another worker reclaimed and re-took the lock in between), put it back.
+fn reclaim_stale(dir: &Path, path: &Path) {
+    let moved = dir.join(format!(
+        ".install.lock.stale-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    if std::fs::rename(path, &moved).is_err() {
+        return;
+    }
+    if !lock_is_stale(&moved) {
+        let _ = std::fs::hard_link(&moved, path);
+    }
+    let _ = std::fs::remove_file(&moved);
 }
 
 impl Drop for InstallLock {
@@ -1078,6 +1109,31 @@ mod tests {
         }
         std::fs::write(dir.join(LOCK_FILE), "").unwrap();
         drop(InstallLock::acquire(&dir).unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_held_lock_carries_its_pid_and_survives_a_late_reclaim() {
+        let dir = tmp_dir("lock-reclaim");
+        let held = InstallLock::acquire(&dir).unwrap();
+        let pid = std::fs::read_to_string(dir.join(LOCK_FILE)).unwrap();
+        assert_eq!(pid.trim(), std::process::id().to_string());
+        drop(held);
+        // A worker that judged the lock stale a moment ago, reclaiming after
+        // a live holder (pid 1) took it: the live lock is put back.
+        #[cfg(unix)]
+        {
+            std::fs::write(dir.join(LOCK_FILE), "1\n").unwrap();
+            reclaim_stale(&dir, &dir.join(LOCK_FILE));
+            assert_eq!(std::fs::read_to_string(dir.join(LOCK_FILE)).unwrap(), "1\n");
+        }
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != LOCK_FILE)
+            .collect();
+        assert!(names.is_empty(), "leftovers: {names:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -1000,7 +1000,7 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let png = matches!(
                     req.format.as_deref().map(str::trim),
                     Some("png") | Some("PNG")
-                ) || cfg.engine == crate::config::BrowserEngine::Lightpanda;
+                ) || session.engine() == crate::config::BrowserEngine::Lightpanda;
                 let mut params =
                     ScreenshotParams::builder().full_page(req.full_page.unwrap_or(false));
                 params = if png {
@@ -1013,7 +1013,8 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let params = params.build();
                 let full_page = req.full_page.unwrap_or(false);
                 let emulation = session.emulation.lock().await;
-                let shot = if full_page && cfg.engine == crate::config::BrowserEngine::Obscura {
+                let engine = session.engine();
+                let shot = if full_page && engine == crate::config::BrowserEngine::Obscura {
                     clipped_full_page(&session.page, png, cfg.screenshot_quality).await
                 } else {
                     session
@@ -1026,7 +1027,7 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // and then clears every device-metrics override: put back the
                 // tab's own (a phone stays a phone, a pane-fitted tab keeps
                 // its size).
-                if full_page && cfg.engine == crate::config::BrowserEngine::Chromium {
+                if full_page && engine == crate::config::BrowserEngine::Chromium {
                     let _ = session.page.execute(session.device_metrics()).await;
                 }
                 drop(emulation);
@@ -1517,8 +1518,11 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
             let (x, y) = action_point(session, req, group).await?;
             let button = req.button.as_deref().unwrap_or("left");
             let clicks = req.clicks();
-            // A phone has no mouse: its left click is a tap.
-            let tap = button == "left" && session.is_mobile();
+            // A phone has no mouse: its left click is a tap. Lightpanda and
+            // Obscura answer touch events without dispatching them, so their
+            // phone mode (a viewport resize only) keeps the mouse.
+            let tap =
+                button == "left" && session.is_mobile() && !session.engine().is_spawned_server();
             if tap {
                 dispatch_tap(session, x, y, clicks).await?;
             } else {

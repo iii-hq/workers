@@ -1100,6 +1100,41 @@ async fn obscura_engine_drives_the_dom_and_paints() {
         "console did not capture the marker: {console}"
     );
 
+    // Phone mode only resizes the viewport here, and a left click still
+    // reaches the page (Obscura's touch events dispatch nothing).
+    call(
+        "browser::resize",
+        json!({ "session_id": session_id, "width": 390, "height": 844, "mobile": true }),
+        15_000,
+    )
+    .await;
+    call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": "document.title = 'phone'" }),
+        15_000,
+    )
+    .await;
+    let tapped = call(
+        "browser::act",
+        json!({ "session_id": session_id, "action": "click", "ref": button_ref }),
+        15_000,
+    )
+    .await;
+    assert_eq!(tapped["ok"], true, "{tapped}");
+    let title = call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": "document.title" }),
+        15_000,
+    )
+    .await;
+    assert_eq!(title["value"], "clicked", "phone-mode click: {title}");
+    call(
+        "browser::resize",
+        json!({ "session_id": session_id, "width": 1280, "height": 800, "mobile": false }),
+        15_000,
+    )
+    .await;
+
     // Obscura paints: the default jpeg comes back as a jpeg.
     let shot = call(
         "browser::screenshot",
@@ -1231,7 +1266,10 @@ async fn obscura_installs_itself_on_first_launch() {
     assert!(
         doctor["chromium_path"]
             .as_str()
-            .is_some_and(|p| p.ends_with("cache/obscura/0.2.8/obscura")),
+            .is_some_and(|p| std::path::Path::new(p).ends_with(
+                std::path::Path::new("cache/obscura/0.2.8")
+                    .join(browser::functions::doctor::OBSCURA_BINARY)
+            )),
         "{doctor}"
     );
     let again = call("browser::obscura::install", json!({}), 60_000).await;

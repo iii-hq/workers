@@ -115,11 +115,12 @@ pub const OBSCURA_BINARY: &str = "obscura";
 #[cfg(windows)]
 pub const OBSCURA_BINARY: &str = "obscura.exe";
 
-/// First `PATH` entry holding `name`, the way a shell resolves a command.
+/// First `PATH` entry holding a runnable `name`, the way a shell resolves a
+/// command (a non-executable file of that name is skipped).
 fn find_on_path(name: &str) -> Option<std::path::PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join(name))
-        .find(|p| p.is_file())
+        .find(|p| crate::chromium::is_executable(p))
 }
 
 /// What `browser::doctor` tells an operator whose engine binary is missing.

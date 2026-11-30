@@ -1484,6 +1484,16 @@ impl Session {
         self.anon_viewers.load(Ordering::Relaxed) > 0 || !self.viewers.lock().await.is_empty()
     }
 
+    /// The engine of the browser this page lives in: the one the shared
+    /// process launched with (a later config change waits for the next
+    /// launch), or Chromium for an attached tab of the user's own browser.
+    pub fn engine(&self) -> BrowserEngine {
+        match &self.backing {
+            Backing::Shared(shared) => shared.engine,
+            Backing::Own(_) => BrowserEngine::Chromium,
+        }
+    }
+
     /// True while `browser::resize` keeps the page in phone emulation.
     pub fn is_mobile(&self) -> bool {
         self.mobile.load(Ordering::Relaxed)
@@ -2269,6 +2279,10 @@ impl Sessions {
         self: &Arc<Self>,
         headful: Option<bool>,
     ) -> Result<Arc<SharedBrowser>, String> {
+        // A running browser is reused whatever the config says now.
+        if let Some(shared) = self.browser.lock().await.as_ref() {
+            return Ok(shared.clone());
+        }
         // Nothing configured or on PATH: an Obscura installs itself first
         // (the ~70 MB download), outside the browser slot so nothing else
         // waits on it.
