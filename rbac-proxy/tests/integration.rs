@@ -236,7 +236,7 @@ async fn boot_env(rbac: &str, seed: &str, engine_env: &[(&str, &str)]) -> Option
     let seed_path = dir.join("seed.yaml");
     std::fs::write(
         &seed_path,
-        format!("host: 127.0.0.1\nport: {proxy_port}\nengine_url: {engine_ws}\n{rbac}{seed}"),
+        format!("host: 127.0.0.1\nport: {proxy_port}\n{rbac}{seed}"),
     )
     .expect("write integration configuration");
 

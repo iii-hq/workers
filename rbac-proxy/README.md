@@ -133,7 +133,7 @@ defaulting to `--url`). Equivalent YAML an operator would `configuration::set`:
 ```yaml
 host: 0.0.0.0
 port: 49200                       # the public RBAC port
-engine_url: ws://127.0.0.1:49134  # the trusted internal engine listener
+# engine_url: ws://127.0.0.1:49134  # optional override; omit to use the control connection
 expose_worker_internals: false    # strip pid/ip/metrics from engine::workers::* results
 middleware_function_id: my-project::middleware-function
 rbac:

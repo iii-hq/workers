@@ -98,6 +98,16 @@ impl WorkerConfig {
         serde_json::from_value(value).map_err(|e| format!("json parse: {e}"))
     }
 
+    /// Resolve an omitted upstream against this instance’s control connection.
+    /// Do not overwrite an explicit value, even if it matches the CLI default.
+    pub fn from_json_with_control_url(value: &Value, control_url: &str) -> Result<Self, String> {
+        let mut config = Self::from_json(value)?;
+        if value.get("engine_url").is_none() {
+            config.engine_url = control_url.to_owned();
+        }
+        Ok(config)
+    }
+
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).expect("WorkerConfig serializes")
     }
