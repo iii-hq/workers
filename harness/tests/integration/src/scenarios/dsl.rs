@@ -1871,13 +1871,22 @@ fn system_prompt(allowed_functions: &[String], model: &str) -> String {
     let policy = if allowed_functions.is_empty() {
         "Function dispatch is entirely disabled this turn — do not call any function.".to_string()
     } else {
+        // Scenario allow lists are exact ids with no deny list, so `contains`
+        // matches the harness policy matcher here.
+        let observe = if allowed_functions.iter().any(|id| id == "harness::observe") {
+            ""
+        } else {
+            " harness::observe is not available in this turn, so the guidance to observe future \
+             work and not to poll does not apply: if an outcome depends on future events, wait for \
+             it inside your allowed calls before you end the turn."
+        };
         format!(
             "Your dispatch policy allows ONLY these functions: {}. This narrowed-policy \
              instruction OVERRIDES the general discovery requirement for this turn: call the \
              listed target ids directly when the task already supplies their arguments. Anything \
              else — including discovery (engine::functions::list / ::info) unless listed above — \
              is denied. Do not probe: if the task genuinely needs an unlisted function or an \
-             unknown contract, report that blocker and finish.",
+             unknown contract, report that blocker and finish.{observe}",
             ALLOWED_FUNCTIONS_MARKER
         )
     };

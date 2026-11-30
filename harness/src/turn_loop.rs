@@ -5230,13 +5230,23 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
     } else {
         format!(" Deny-listed on top: {}.", p.deny.join(", "))
     };
+    // The built-in prompt says to observe future work and not to poll; it stays
+    // byte-identical across policies (shared cache prefix), so a turn that cannot
+    // observe gets the correction here instead.
+    let observe = if CompiledPolicy::from(Some(p)).allows("harness::observe") {
+        ""
+    } else {
+        " harness::observe is not available in this turn, so the guidance to observe future \
+         work and not to poll does not apply: if an outcome depends on future events, wait for \
+         it inside your allowed calls before you end the turn."
+    };
     Some(format!(
         "Your dispatch policy allows ONLY these functions: {shown}{ellipsis}.{deny} This \
          narrowed-policy instruction OVERRIDES the general discovery requirement for this turn: \
          call the listed target ids directly when the task already supplies their arguments. \
          Anything else — including discovery (engine::functions::list / ::info) unless listed \
          above — is denied. Do not probe: if the task genuinely needs an unlisted function or an \
-         unknown contract, report that blocker and finish."
+         unknown contract, report that blocker and finish.{observe}"
     ))
 }
 
@@ -7750,6 +7760,32 @@ mod tests {
         assert!(aid.contains("Deny-listed on top: state::delete"));
         assert!(aid.contains("engine::functions::list"));
         assert!(aid.contains("OVERRIDES the general discovery requirement"));
+        // A narrowed turn that cannot observe is told the no-poll guidance is void.
+        let observe_note = "harness::observe is not available in this turn, so the guidance to \
+                            observe future work and not to poll does not apply: if an outcome \
+                            depends on future events, wait for it inside your allowed calls \
+                            before you end the turn.";
+        assert!(aid.ends_with(&format!(" {observe_note}")));
+        // An allow glob covering harness::observe drops the note; a deny entry wins.
+        let observes = FunctionPolicy {
+            allow: vec!["state::get".into(), "harness::*".into()],
+            ..Default::default()
+        };
+        assert!(
+            !super::policy_aid(Some(&observes))
+                .unwrap()
+                .contains(observe_note)
+        );
+        let denied = FunctionPolicy {
+            allow: vec!["harness::*".into()],
+            deny: vec!["harness::observe".into()],
+            ..Default::default()
+        };
+        assert!(
+            super::policy_aid(Some(&denied))
+                .unwrap()
+                .contains(observe_note)
+        );
         // Long allow-lists are capped, not dumped.
         let long = FunctionPolicy {
             allow: (0..40).map(|i| format!("w{i:02}::fn")).collect(),
@@ -7759,6 +7795,59 @@ mod tests {
         assert!(aid.contains("w00::fn"));
         assert!(!aid.contains("w39::fn"));
         assert!(aid.contains("…"));
+    }
+
+    /// Prevents: a turn whose policy denies harness::observe following the
+    /// built-in "observe, do not poll" guidance into a dead end, or the fix
+    /// forking the built-in prompt prefix sessions share.
+    #[test]
+    fn observe_note_rides_the_runtime_aid_only_when_observe_is_denied() {
+        use crate::types::turn::FunctionPolicy;
+        let note = "harness::observe is not available in this turn";
+        let aid = |functions: Option<&FunctionPolicy>| {
+            super::runtime_context_aid(
+                "s_1",
+                None,
+                crate::filesystem_scope::FilesystemBoundary::Workspace,
+                None,
+                functions,
+                None,
+                None,
+            )
+        };
+        let denies = FunctionPolicy {
+            allow: vec!["state::get".into()],
+            ..Default::default()
+        };
+        let allows = FunctionPolicy {
+            allow: vec!["state::get".into(), "harness::observe".into()],
+            ..Default::default()
+        };
+        let full = FunctionPolicy {
+            allow: vec!["*".into()],
+            ..Default::default()
+        };
+        assert!(aid(Some(&denies)).contains(note));
+        assert!(!aid(Some(&allows)).contains(note));
+        assert!(!aid(Some(&full)).contains(note));
+
+        let record: crate::types::turn::TurnRecord = serde_json::from_value(serde_json::json!({
+            "turn_id": "t_1", "session_id": "s_1", "status": "running",
+            "step": 0, "turn_count": 0, "depth": 1,
+            "options": { "model": "m", "max_turns": 16 },
+            "created_at": 1, "updated_at": 1
+        }))
+        .unwrap();
+        let builtin = crate::prompt::DEFAULT.to_string();
+        let (denied_stable, denied_full) =
+            super::with_runtime_context(Some(builtin.clone()), &record, &[], &aid(Some(&denies)));
+        let (full_stable, _) =
+            super::with_runtime_context(Some(builtin.clone()), &record, &[], &aid(Some(&full)));
+        assert_eq!(denied_stable, full_stable);
+        assert_eq!(denied_stable, builtin.trim_end_matches('\n'));
+        let denied_full = denied_full.unwrap();
+        let (_, rest) = super::split_prompt_sections(&denied_full, &denied_stable).unwrap();
+        assert!(rest.contains(note));
     }
 
     #[test]
