@@ -4,9 +4,10 @@
 //! a line that also names an open ticket stays. The set lives in RAM and
 //! nothing is written to a memory, so a reopened ticket's lines come back.
 //! `kanban::on-change` keeps it current; it is read whole from
-//! `kanban::ticket::list` at boot, since an observer misses what changed
-//! while this worker was down, and after the board's columns change. Without
-//! a kanban worker it stays empty and hides nothing.
+//! `kanban::ticket::list` at boot and every [`REFRESH`] after, since an
+//! observer misses what changed while this worker was down or disconnected,
+//! and after the board's columns change. Without a kanban worker it stays
+//! empty and hides nothing.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -25,8 +26,10 @@ const CONFIG_EVENT: &str = "config.updated";
 const DELETED_EVENT: &str = "ticket.deleted";
 /// Rows asked of each `kanban::ticket::list` page.
 const PAGE: u64 = 500;
-/// The wait between boot reads of the board while kanban is absent or failing.
+/// The wait between reads of the board while kanban is absent or failing.
 const RETRY: Duration = Duration::from_secs(60);
+/// The wait between reads of the board once one succeeded.
+const REFRESH: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
 struct Board {
@@ -36,9 +39,22 @@ struct Board {
     /// even when [`crate::types::ticket_keys`] misses them.
     prefix: Option<String>,
     closed: HashSet<String>,
-    /// Each ticket's newest change applied (its event's `at`): deliveries are
-    /// not ordered, so an older one arriving later is dropped.
-    applied: HashMap<String, String>,
+    /// Each ticket's newest change applied: its event's `at` (deliveries are
+    /// not ordered, so an older one arriving later is dropped) and the status
+    /// it last moved to (`ticket.deleted` keeps its place, and that status).
+    applied: HashMap<String, (String, Option<String>)>,
+    /// Reads started and the newest committed: an older read never replaces
+    /// a newer one.
+    reads: u64,
+    committed: u64,
+}
+
+impl Board {
+    fn closes(&self, status: &str) -> bool {
+        [&self.done, &self.canceled]
+            .into_iter()
+            .any(|column| column.as_deref() == Some(status))
+    }
 }
 
 /// The board's closed ticket keys with its done and canceled columns, shared
@@ -82,18 +98,22 @@ impl ClosedTickets {
         if board
             .applied
             .get(key)
-            .is_some_and(|last| last.as_str() > at)
+            .is_some_and(|(last, _)| last.as_str() > at)
         {
             return;
         }
-        board.applied.insert(key.to_string(), at.to_string());
+        let moved = if event["event"] == DELETED_EVENT {
+            board.applied.get(key).and_then(|(_, moved)| moved.clone())
+        } else {
+            Some(status.to_string())
+        };
+        board
+            .applied
+            .insert(key.to_string(), (at.to_string(), moved));
         if event["event"] == DELETED_EVENT {
             return;
         }
-        if [&board.done, &board.canceled]
-            .into_iter()
-            .any(|column| column.as_deref() == Some(status))
-        {
+        if board.closes(status) {
             board.closed.insert(key.to_string());
         } else {
             board.closed.remove(key);
@@ -102,16 +122,21 @@ impl ClosedTickets {
 
     /// Reads the board whole through `call` (`kanban::config::info`, then
     /// every page of the done and the canceled column) and replaces the
-    /// columns and the set at once; a failed read keeps the old ones.
-    /// Returns how many tickets are closed.
-    // shortcut: an event that lands while a read is in flight is overwritten
-    // by the read's older page; the next event on that ticket or the next read
-    // corrects it. Queue events during a read if that shows up.
+    /// columns and the set at once; a failed read, or one older than a read
+    /// already committed, keeps the old ones. A ticket moved by an event
+    /// applied during the read takes that event's status, judged by the
+    /// columns just read, since the read's page may predate it. Returns how
+    /// many tickets are closed.
     pub async fn rebuild<F, Fut>(&self, call: F) -> Result<usize, String>
     where
         F: Fn(&'static str, Value) -> Fut,
         Fut: Future<Output = Result<Value, String>>,
     {
+        let (mine, before) = {
+            let mut board = self.0.write().unwrap_or_else(|e| e.into_inner());
+            board.reads += 1;
+            (board.reads, board.applied.clone())
+        };
         let info = call("kanban::config::info", json!({})).await?;
         let done = info["done_status"]
             .as_str()
@@ -148,12 +173,27 @@ impl ClosedTickets {
                 }
             }
         }
-        let count = closed.len();
         // The applied changes stay: an older delivery still in flight is dropped.
         let mut board = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if board.committed > mine {
+            return Ok(board.closed.len());
+        }
+        board.committed = mine;
         board.done = Some(done);
         board.canceled = canceled;
         board.prefix = info["id_prefix"].as_str().map(str::to_string);
+        for (key, change) in &board.applied {
+            if before.get(key) == Some(change) {
+                continue;
+            }
+            let Some(status) = &change.1 else { continue };
+            if board.closes(status) {
+                closed.insert(key.clone());
+            } else {
+                closed.remove(key);
+            }
+        }
+        let count = closed.len();
         board.closed = closed;
         Ok(count)
     }
@@ -201,22 +241,32 @@ pub async fn kanban_call(
     .map_err(|e| e.to_string())
 }
 
-/// Reads the board at boot, again every [`RETRY`] while kanban is absent or
-/// failing (logged at debug only: a deployment without kanban is normal).
+/// Reads the board at boot and every [`REFRESH`] after, every [`RETRY`] while
+/// kanban is absent or failing (logged at debug only: a deployment without
+/// kanban is normal). The refresh catches up on events missed while
+/// disconnected and on a failed read after a column change.
 pub fn read_at_boot(iii: Arc<IIIClient>, tickets: ClosedTickets) {
     tokio::spawn(async move {
+        let mut first = true;
         loop {
-            match tickets
+            let wait = match tickets
                 .rebuild(|function_id, payload| kanban_call(&iii, function_id, payload))
                 .await
             {
-                Ok(closed) => {
+                Ok(closed) if std::mem::take(&mut first) => {
                     tracing::info!(closed, "closed kanban tickets read");
-                    return;
+                    REFRESH
                 }
-                Err(error) => tracing::debug!(%error, "kanban board not read; trying again"),
-            }
-            tokio::time::sleep(RETRY).await;
+                Ok(closed) => {
+                    tracing::debug!(closed, "closed kanban tickets read again");
+                    REFRESH
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "kanban board not read; trying again");
+                    RETRY
+                }
+            };
+            tokio::time::sleep(wait).await;
         }
     });
 }
@@ -447,5 +497,104 @@ mod tests {
             "2026-11-30T00:00:00.003Z",
         ));
         assert!(tickets.hides("KAN-3 shipped."));
+    }
+
+    #[tokio::test]
+    async fn a_change_applied_during_a_read_outlives_its_older_page() {
+        let tickets = ClosedTickets::default();
+        tickets
+            .rebuild(board(statuses("done", None), &[("done", &["KAN-1"])]))
+            .await
+            .unwrap();
+        // The page lists KAN-1 done and not KAN-7; while it is read, KAN-1
+        // reopens and KAN-7 closes.
+        let during = tickets.clone();
+        let stale = board(statuses("done", None), &[("done", &["KAN-1", "KAN-2"])]);
+        let kanban = move |function_id: &'static str, input: Value| {
+            if function_id == "kanban::ticket::list" {
+                during.apply(&event("ticket.moved", "KAN-1", "review"));
+                during.apply(&event("ticket.moved", "KAN-7", "done"));
+            }
+            stale(function_id, input)
+        };
+        assert_eq!(tickets.rebuild(kanban).await, Ok(2));
+        assert!(!tickets.hides("KAN-1 shipped."));
+        assert!(tickets.hides("KAN-7 shipped."));
+        assert!(tickets.hides("KAN-2 shipped."));
+        // With no change during it, a read replaces the set as before.
+        tickets
+            .rebuild(board(statuses("done", None), &[("done", &["KAN-2"])]))
+            .await
+            .unwrap();
+        assert!(!tickets.hides("KAN-7 shipped."));
+    }
+
+    #[tokio::test]
+    async fn a_change_during_a_read_is_judged_by_the_columns_read() {
+        // The first read: no columns known yet when KAN-5 moves to done.
+        let tickets = ClosedTickets::default();
+        let during = tickets.clone();
+        // The page predates the moves of KAN-5 and KAN-9.
+        let first = board(statuses("done", None), &[("done", &["KAN-6"])]);
+        let kanban = move |function_id: &'static str, input: Value| {
+            if function_id == "kanban::ticket::list" {
+                during.apply(&event("ticket.moved", "KAN-5", "done"));
+                during.apply(&event("ticket.deleted", "KAN-6", "done"));
+                during.apply(&event("ticket.moved", "KAN-9", "done"));
+                during.apply(&event("ticket.deleted", "KAN-9", "done"));
+            }
+            first(function_id, input)
+        };
+        tickets.rebuild(kanban).await.unwrap();
+        assert!(tickets.hides("KAN-5 shipped."));
+        assert!(tickets.hides("KAN-6 shipped."), "deleted keeps its place");
+        assert!(tickets.hides("KAN-9 shipped."), "moved, then deleted");
+        // The done column moves to shipped; KAN-8 reaches it during the read
+        // and KAN-5 reopens in the same millisecond as its last change.
+        let during = tickets.clone();
+        let moved = board(statuses("shipped", None), &[("shipped", &["KAN-5"])]);
+        let kanban = move |function_id: &'static str, input: Value| {
+            if function_id == "kanban::ticket::list" {
+                during.apply(&event("ticket.moved", "KAN-8", "shipped"));
+                during.apply(&event("ticket.moved", "KAN-5", "review"));
+            }
+            moved(function_id, input)
+        };
+        tickets.rebuild(kanban).await.unwrap();
+        assert!(tickets.hides("KAN-8 shipped."));
+        assert!(!tickets.hides("KAN-5 shipped."));
+    }
+
+    #[tokio::test]
+    async fn an_older_read_never_replaces_a_newer_one() {
+        let tickets = ClosedTickets::default();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let old = board(statuses("done", None), &[("done", &["KAN-1"])]);
+        let slow = {
+            let gate = gate.clone();
+            move |function_id: &'static str, input: Value| {
+                let wait = (function_id == "kanban::config::info").then(|| gate.clone());
+                let page = old(function_id, input);
+                async move {
+                    if let Some(gate) = wait {
+                        gate.notified().await;
+                    }
+                    page.await
+                }
+            }
+        };
+        let older = tokio::spawn({
+            let tickets = tickets.clone();
+            async move { tickets.rebuild(slow).await }
+        });
+        tokio::task::yield_now().await;
+        tickets
+            .rebuild(board(statuses("shipped", None), &[("shipped", &["KAN-2"])]))
+            .await
+            .unwrap();
+        gate.notify_one();
+        older.await.unwrap().unwrap();
+        assert!(tickets.hides("KAN-2 shipped."));
+        assert!(!tickets.hides("KAN-1 shipped."));
     }
 }
