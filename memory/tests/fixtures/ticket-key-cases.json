@@ -1,0 +1,16 @@
+[
+  { "text": "A rodada 14 do KAN-158 teve veredito reprovado.", "keys": ["KAN-158"] },
+  { "text": "MOT-5934 is merged.", "keys": ["MOT-5934"] },
+  { "text": "O KAN-162 bloqueia o MOT-5958; o KAN-162 voltou para In review.", "keys": ["KAN-162", "MOT-5958", "KAN-162"] },
+  { "text": "Ficou decidido (premissa no KAN-156) que o status sai dos turnos.", "keys": ["KAN-156"] },
+  { "text": "(KAN-12) e [MOT-5].", "keys": ["KAN-12", "MOT-5"] },
+  { "text": "ABCDEFGHIJ-2 has ten letters, ABCDEFGHIJK-1 has eleven.", "keys": ["ABCDEFGHIJ-2"] },
+  { "text": "O PR #1895 foi aberto sem merge; o commit é aa67ce3.", "keys": [] },
+  { "text": "Files are UTF-8 and hashed with SHA-256 (ISO-8601 dates).", "keys": [] },
+  { "text": "Colour #fff, step #1, HTTP-2 and CVE-2024-1234 are not work items.", "keys": [] },
+  { "text": "O usuário mora em São Paulo (UTC-3), fuso GMT-3.", "keys": [] },
+  { "text": "Body text is #333333 on #1e1e1eff; keys are RSA-4096, IEEE-754, PEP-8.", "keys": [] },
+  { "text": "The user prefers GLM-4.6, DeepSeek-R1-0528 and Kimi-K2-0905.", "keys": [] },
+  { "text": "xKAN-1, KAN-1x, KAN_1, K-1, kan-1 and feat/mot-5958 are no keys.", "keys": [] },
+  { "text": "Na ação KAN-3 sim; éKAN-4 e KAN-5é não.", "keys": ["KAN-3"] }
+]
