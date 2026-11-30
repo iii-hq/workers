@@ -143,7 +143,8 @@ async fn judge_golden_cases() {
         .collect();
     let model = std::env::var("JUDGE_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
     let url = std::env::var("III_URL").unwrap_or_else(|_| "ws://127.0.0.1:49134".into());
-    let iii = iii_sdk::register_worker(&url, iii_sdk::InitOptions::default());
+    // Its own worker name: the two live tests run in parallel in one namespace.
+    let iii = iii_sdk::register_worker(&url, worker_named("judge-golden-semantic"));
     let now = 1_792_000_000_000; // fixed "today" so ages are stable across runs
 
     let mut tally: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
@@ -347,7 +348,8 @@ async fn verify_golden_cases() {
     let repeats: usize = std::env::var("VERIFY_REPEATS")
         .map_or(5, |n| n.parse().expect("VERIFY_REPEATS is a count"));
     let url = std::env::var("III_URL").unwrap_or_else(|_| "ws://127.0.0.1:49134".into());
-    let iii = iii_sdk::register_worker(&url, iii_sdk::InitOptions::default());
+    // Its own worker name: the two live tests run in parallel in one namespace.
+    let iii = iii_sdk::register_worker(&url, worker_named("judge-golden-verify"));
     let lines = verify_span();
 
     let mut wrong: Vec<String> = Vec::new();
@@ -402,4 +404,15 @@ async fn verify_golden_cases() {
     println!("model {model}\n{report}");
 
     assert!(wrong.is_empty(), "verify golden failed: {wrong:?}");
+}
+
+/// Init options for a live test's worker under `name`.
+fn worker_named(name: &str) -> iii_sdk::InitOptions {
+    iii_sdk::InitOptions {
+        metadata: Some(iii_sdk::iii::WorkerMetadata {
+            name: name.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
 }
