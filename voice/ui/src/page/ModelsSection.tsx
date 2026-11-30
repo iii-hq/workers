@@ -5,7 +5,7 @@
  * writes the same `voice` configuration the Settings form edits.
  */
 
-import { ConfirmDialog, type Host, ShadcnButton, ShadcnCheckbox } from '@iii-dev/console-ui'
+import { ConfirmDialog, type Host, Selector, ShadcnButton, ShadcnCheckbox } from '@iii-dev/console-ui'
 import { Check, Mic, Trash2, Volume2 } from 'lucide-react'
 import { useState } from 'react'
 import { modelsDownload, modelsRemove } from '../lib/client'
@@ -13,11 +13,10 @@ import { patchConfig } from '../lib/config'
 import { ModelDownload } from '../lib/ModelDownload'
 import { modelUseLabel, splitModelsByPurpose, supportsLanguage, useModelConfig } from '../lib/models'
 import { PiperLanguageFilter } from '../lib/PiperVoicePicker'
-import { filterPiperVoices } from '../lib/piper-languages'
+import { filterPiperVoices, languageSearchTerms, normalizeLanguageSearch } from '../lib/piper-languages'
 import type { ProgressById } from '../lib/progress'
 import { voiceSetupTranscriptionOptions } from '../lib/setup'
 import type { DoctorResponse, ModelInfo, ModelsListResponse } from '../lib/types'
-import { OptionSelect } from '../ui/option-select'
 import { StatusBadge } from '../ui/status'
 import type { Notice } from './Overview'
 import { Fact, Facts, formatBytes, LoadingRows, PanelBody, PanelEmpty, SectionCard, useBusyAction } from './shared'
@@ -44,12 +43,15 @@ export function ModelsSection({
   const [listeningLanguage, setListeningLanguage] = useState('')
   const [recommendedOnly, setRecommendedOnly] = useState(false)
   const { listening, reading } = splitModelsByPurpose(models?.models ?? [])
+  const locale = typeof navigator === 'undefined' ? 'en' : navigator.language
   const languageNames = new Intl.DisplayNames(['en'], { type: 'language' })
   const languageOptions = [...new Set([
     ...(models?.whisper_languages ?? []),
     ...listening.flatMap((model) => model.languages.filter((code) => code !== 'multilingual').map((code) => code.split('-')[0])),
-  ])].map((code) => ({ value: code, label: languageNames.of(code) ?? code }))
-    .sort((a, b) => a.label.localeCompare(b.label))
+  ])].map((code) => {
+    const keywords = languageSearchTerms(code, locale)
+    return { value: code, label: languageNames.of(code) ?? code, keywords: [...keywords, ...keywords.map(normalizeLanguageSearch)] }
+  }).sort((a, b) => a.label.localeCompare(b.label))
   const recommendations = listeningLanguage ? voiceSetupTranscriptionOptions(listening, listeningLanguage) : []
   const recommendedIds = new Set(recommendations.map(({ model }) => model.id))
   const visibleListening = listeningLanguage ? [
@@ -57,7 +59,7 @@ export function ModelsSection({
     ...(!recommendedOnly ? listening.filter((model) => supportsLanguage(model, listeningLanguage) && !recommendedIds.has(model.id)) : []),
   ] : listening
   const visibleReading = piperLanguage.trim()
-    ? filterPiperVoices(reading, piperLanguage, typeof navigator === 'undefined' ? 'en' : navigator.language)
+    ? filterPiperVoices(reading, piperLanguage, locale)
     : reading.filter((m) => m.installed)
 
   const roleOf = (m: ModelInfo): 'transcripts' | 'live words' | 'read aloud' | null => {
@@ -195,7 +197,8 @@ export function ModelsSection({
         <Facts>
           <Fact label="Language" stack>
             <div className="voice-inline-actions">
-              <OptionSelect aria-label="Listening model language" value={listeningLanguage} disabled={!models}
+              <Selector aria-label="Listening model language" value={listeningLanguage} disabled={!models}
+                searchPlaceholder="Search languages…" emptyMessage="No matching languages."
                 options={[{ value: '', label: 'All languages' }, ...languageOptions]}
                 onChange={(language) => {
                   setListeningLanguage(language)

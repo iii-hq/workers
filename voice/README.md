@@ -228,8 +228,8 @@ later in **Voice → Overview → Transcription model**.
 
 ### Find and add transcription models
 
-In **Voice → Models**, choose a language under **Listening models** to see
-compatible catalog models. Select **Setup suggestions only** to see the same
+In **Voice → Models**, search by language name or code under **Listening models**
+and choose a language to see compatible models. Select **Setup suggestions only** to see the same
 recommendation and alternatives as the microphone setup for that language.
 
 Under **Custom transcription models**, enter the path to a Whisper GGML file

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { filterPiperVoices, piperLanguages } from './piper-languages'
+import { filterPiperVoices, languageSearchTerms, normalizeLanguageSearch, piperLanguages } from './piper-languages'
 import type { ModelInfo } from './types'
 
 const voice = (id: string, language: string, installed = false): ModelInfo => ({
@@ -14,6 +14,13 @@ const models: ModelInfo[] = [
   { ...voice('whisper', 'multilingual'), kind: 'whisper_ggml' },
 ]
 const ids = (query: string, locale = 'en') => filterPiperVoices(models, query, locale).map((m) => m.id)
+
+it('provides names and codes for searching transcription languages', () => {
+  expect(languageSearchTerms('pt', 'en').map(normalizeLanguageSearch))
+    .toEqual(expect.arrayContaining(['pt', 'portuguese', 'portugues']))
+  expect(languageSearchTerms('zh', 'en').map(normalizeLanguageSearch))
+    .toEqual(expect.arrayContaining(['zh', 'chinese', 'chines', 'mandarim mandarin']))
+})
 
 describe('language-first Piper catalog', () => {
   it('asks for a language rather than assuming Brazilian Portuguese', () => {
