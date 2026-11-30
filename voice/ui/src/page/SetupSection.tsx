@@ -14,6 +14,7 @@ import { Fact, Facts, PanelBody, SectionCard } from './shared'
 
 const RECORDING_SECONDS = 10
 const SAMPLE_RATE = 16000
+const MIN_SAMPLES = 2 * SAMPLE_RATE
 
 type Step =
   | { phase: 'idle' | 'opening' | 'recording' | 'detecting' }
@@ -32,6 +33,7 @@ export function SetupSection({ host, models, liveModel, progress, microphoneBusy
   onContinue: () => void
 }) {
   const [step, setStep] = useState<Step>({ phase: 'idle' })
+  const [canFinish, setCanFinish] = useState(false)
   const transcriptionGroup = useId()
   const active = useRef<AbortController | null>(null)
   const capture = useRef<CaptureHandle | null>(null)
@@ -80,6 +82,7 @@ export function SetupSection({ host, models, liveModel, progress, microphoneBusy
     if (active.current || !models || microphoneBusy) return
     const run = new AbortController()
     active.current = run
+    setCanFinish(false)
     setStep({ phase: 'opening' })
     const samples = new Int16Array(RECORDING_SECONDS * SAMPLE_RATE)
     let count = 0
@@ -94,7 +97,9 @@ export function SetupSection({ host, models, liveModel, progress, microphoneBusy
         if (run.signal.aborted) return
         const chunk = pcm16.subarray(0, samples.length - count)
         samples.set(chunk, count)
+        const reachedMinimum = count < MIN_SAMPLES && count + chunk.length >= MIN_SAMPLES
         count += chunk.length
+        if (reachedMinimum) setCanFinish(true)
       } })
       if (run.signal.aborted) {
         await handle.stop()
@@ -169,7 +174,7 @@ export function SetupSection({ host, models, liveModel, progress, microphoneBusy
         {step.phase === 'error' ? <StatusPanel variant="alert" headline="Setup could not finish" detail={step.message} /> : null}
         {step.phase === 'done' ? <StatusPanel variant="success" headline="Voice is ready" /> : null}
         {recording || step.phase === 'opening' ? <div className="voice-inline-actions">
-          {recording ? <ShadcnButton onClick={() => finishRecording.current?.()}><Square /> Finish recording</ShadcnButton> : null}
+          {recording ? <ShadcnButton disabled={!canFinish} onClick={() => finishRecording.current?.()}><Square /> Finish recording</ShadcnButton> : null}
           <ShadcnButton variant="ghost" onClick={() => { cancel(); setStep({ phase: 'idle' }) }}>Cancel</ShadcnButton>
         </div> : null}
       </PanelBody> : null}
