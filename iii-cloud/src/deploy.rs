@@ -220,13 +220,17 @@ async fn cancel_push(
     let deadline = Instant::now() + ctx.secs(120);
     let mut watch = PushWatch::open(ctx, base, target);
     let mut running = None;
-    let mut seen: Option<String> = None;
+    let mut seen: Option<(String, String)> = None;
     loop {
-        // After an answer that settled nothing, the next change of status of the deployment is what is waited for.
+        // After an answer that settled nothing, the next change of status of that deployment (or another
+        // deployment of the commit) is what is waited for.
         let prior = seen.clone();
         let found = watch
             .wait(ctx, target, since, old, deadline, |d| {
-                status_of(d) != prior.as_deref().unwrap_or("")
+                prior.as_ref().is_none_or(|(id, status)| {
+                    d.get("id").and_then(Value::as_str) != Some(id.as_str())
+                        || status_of(d) != status
+                })
             })
             .await;
         let d = match found {
@@ -235,7 +239,13 @@ async fn cancel_push(
             Err(_) if Instant::now() < deadline => continue,
             Ok(None) | Err(_) => return running,
         };
-        seen = Some(status_of(&d).to_string());
+        seen = Some((
+            d.get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            status_of(&d).to_string(),
+        ));
         match (
             d.get("status").and_then(Value::as_str),
             d.get("id").and_then(Value::as_str),
