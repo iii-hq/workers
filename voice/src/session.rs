@@ -663,38 +663,32 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn whisper_final_pass_uses_external_output_and_keeps_streaming_text_on_timeout() {
-        use std::os::unix::fs::PermissionsExt;
-
         let tmp = tempfile::tempdir().unwrap();
         let model = tmp.path().join("model.bin");
         std::fs::write(&model, b"custom weights").unwrap();
-        let command = tmp.path().join("whisper-cli");
-        std::fs::write(
-            &command,
-            r#"#!/bin/sh
-while [ "$1" != "--output-file" ]; do shift; done
-echo '{"transcription":[{"text":"Bom dia."}]}' > "$2.json"
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut cfg = WorkerConfig::default();
         cfg.stt.backend = SttBackend::WhisperCpp;
         cfg.stt.whisper_cpp.model = model.to_string_lossy().into_owned();
-        cfg.stt.whisper_cpp.command = command.to_string_lossy().into_owned();
+        cfg.stt.whisper_cpp.command =
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/whisper-cli.sh").into();
         cfg.stt.whisper_cpp.timeout_secs = 1;
-        let refiner = Arc::new(Refiner::WhisperCpp {
-            engine: Arc::new(Engine::new()),
-            cfg: Arc::new(cfg),
-        });
-        let job = || RefineJob {
+        let engine = Arc::new(Engine::new());
+        let job = |cfg| RefineJob {
             index: 0,
             audio: vec![0.0; 1600],
-            refiner: Some(refiner.clone()),
+            refiner: Some(Arc::new(Refiner::WhisperCpp {
+                engine: engine.clone(),
+                cfg: Arc::new(cfg),
+            })),
         };
-        assert_eq!(job().refined_text().await.as_deref(), Some("Bom dia."));
+        assert_eq!(
+            job(cfg.clone()).refined_text().await.as_deref(),
+            Some("Bom dia.")
+        );
 
-        std::fs::write(&command, "#!/bin/sh\nexec /bin/sleep 20\n").unwrap();
-        assert_eq!(job().refined_text().await, None);
+        let slow_model = tmp.path().join("slow.bin");
+        std::fs::write(&slow_model, b"custom weights").unwrap();
+        cfg.stt.whisper_cpp.model = slow_model.to_string_lossy().into_owned();
+        assert_eq!(job(cfg).refined_text().await, None);
     }
 }

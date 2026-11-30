@@ -338,15 +338,9 @@ jobs:
             --unit "$BUILD_UNIT" \
             --out release-output
 
-      - name: Verify the Vulkan loader stays optional (Voice)
+      - name: Verify native build (Voice, Linux)
         if: inputs.kind == 'rust-binary' && inputs.worker == 'voice' && inputs.target == 'x86_64-unknown-linux-gnu'
-        run: |
-          set -euo pipefail
-          dependencies=$(readelf -d voice/target/x86_64-unknown-linux-gnu/release/voice)
-          if [[ "$dependencies" == *libvulkan.so* ]]; then
-            echo "Voice must start without the Vulkan loader" >&2
-            exit 1
-          fi
+        run: sh voice/scripts/verify-linux-build.sh voice/target/x86_64-unknown-linux-gnu/release/voice
 
       - name: Record sccache metrics
         if: always() && inputs.kind == 'rust-binary'

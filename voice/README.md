@@ -70,8 +70,11 @@ Set `stt.backend` to `whisper_cpp` to use Whisper for file transcription and
 the final dictation pass. The prebuilt worker includes whisper.cpp and
 processes 16 kHz mono audio in memory. On Linux, the default `device: auto`
 uses a compatible Vulkan GPU when one is available and falls back to CPU
-if GPU initialization fails. Set `device: cpu` to force CPU. Vulkan acceleration
+if GPU initialization fails. Set `device: cpu` to process on the CPU without
+initializing the Vulkan driver for that request. Vulkan acceleration
 requires a driver and a Vulkan 1.2 or newer loader on the worker host.
+Embedded Whisper on Linux x86-64 requires AVX, AVX2, FMA, F16C, BMI2 and SSE4.2.
+On older CPUs, configure an external Whisper executable built for that CPU.
 For remote clients, install the model on the worker host. Once downloaded,
 the model works offline.
 
@@ -104,8 +107,9 @@ the language from audio in automatic mode. Set `language: pt` on a request to
 force Portuguese and override the configured language. A forced language
 omits `detected_language`.
 
-An empty `stt.whisper_cpp.command` and the legacy stock value `whisper-cli` both
-select embedded Whisper. To run an external program, set the field to a
+**Upgrading from the external CLI:** An empty `stt.whisper_cpp.command` and the
+legacy stock value `whisper-cli` both select embedded Whisper. To keep using a
+CUDA-enabled or otherwise customized CLI, set the field to a
 custom command on `PATH` or an explicit path such as `/usr/local/bin/whisper-cli`.
 The worker calls that program directly with a temporary WAV and reads its
 timestamped JSON. In this mode, `voice::doctor` also checks for the executable.
@@ -476,7 +480,16 @@ The worker is Apache-2.0. [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) lis
 Building Voice requires CMake 3.19 or later and a C++ compiler. The repository
 uses the bindings shipped with `whisper-rs-sys`, so libclang is optional.
 Linux builds also need the Vulkan development headers and `glslc` to compile
-the embedded GPU backend.
+the embedded GPU backend. Build from the Workers checkout so Cargo reads the
+Whisper CMake hook in the root `.cargo/config.toml`. After a change to that
+hook, run `cargo clean -p whisper-rs-sys` in the Voice crate before rebuilding
+against an existing target directory.
+
+The Linux build omits Whisper's unused text-prompt tokenizer and regex token
+suppression. Whisper built with GCC 15.2 and the pinned ONNX Runtime archive
+built with GCC 11.2 emitted incompatible libstdc++ regex scanner symbols.
+The release check verifies that the Whisper archive contributes no regex
+symbols.
 
 ```bash
 cd voice

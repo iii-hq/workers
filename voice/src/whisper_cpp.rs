@@ -22,9 +22,11 @@ use crate::models::{self, ModelKind};
 
 const STDERR_LIMIT: usize = 600;
 const GGML_FILE_MAGIC: u32 = 0x6767_6d6c;
+// Vulkan registration mutates ggml's process-wide backend registry.
+static EMBEDDED_INFERENCE: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 
 pub(crate) struct Runtime {
-    inference: Arc<Semaphore>,
+    cli_inference: Arc<Semaphore>,
     loaded: Arc<Mutex<Option<LoadedModel>>>,
 }
 
@@ -33,10 +35,12 @@ struct LoadedModel {
     preference: WhisperDevice,
     device: ComputeDevice,
     context: Arc<WhisperContext>,
+    state: Option<WhisperState>,
+    state_initialized: bool,
     load_ms: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ComputeDevice {
     Cpu,
     #[cfg(target_os = "linux")]
@@ -57,7 +61,7 @@ impl ComputeDevice {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct ModelFile {
     path: PathBuf,
     len: u64,
@@ -94,7 +98,7 @@ impl Drop for CancelOnDrop {
 impl Runtime {
     pub(crate) fn new() -> Self {
         Self {
-            inference: Arc::new(Semaphore::new(1)),
+            cli_inference: Arc::new(Semaphore::new(1)),
             loaded: Arc::new(Mutex::new(None)),
         }
     }
@@ -116,15 +120,21 @@ impl Runtime {
                     .filter(|model| {
                         model.file == *file && model.preference == cfg.stt.whisper_cpp.device
                     })
-                    .map(|model| (model.load_ms, model.device.label()))
+                    .map(|model| {
+                        (
+                            model.load_ms,
+                            model.state_initialized.then(|| model.device.label()),
+                        )
+                    })
             });
             Readiness {
                 installed: file.is_ok(),
                 load_ms: active_model.map(|(load_ms, _)| load_ms),
-                device: active_model.map(|(_, device)| device),
-                problem: file
-                    .err()
-                    .or_else(|| command.and_then(|name| resolve_command(name).err())),
+                device: active_model.and_then(|(_, device)| device),
+                problem: file.err().or_else(|| match command {
+                    Some(name) => resolve_command(name).err(),
+                    None => check_embedded_cpu().err().map(str::to_owned),
+                }),
             }
         })
         .await
@@ -160,16 +170,21 @@ impl Runtime {
             deadline,
             cancelled: AtomicBool::new(false),
         }));
+        let external = external_command(cfg).is_some();
         tokio::time::timeout_at(deadline.into(), async {
-            let permit = self
-                .inference
+            let inference = if external {
+                &self.cli_inference
+            } else {
+                &EMBEDDED_INFERENCE
+            };
+            let permit = inference
                 .clone()
                 .acquire_owned()
                 .await
                 .map_err(|e| e.to_string())?;
             let check_cfg = cfg.clone();
             let cancellation = cancel.0.clone();
-            if external_command(cfg).is_some() {
+            if external {
                 let (model, command) = tokio::task::spawn_blocking(move || {
                     Ok::<_, String>((
                         check_model(&check_cfg)?.path,
@@ -189,6 +204,7 @@ impl Runtime {
                 if cancellation.should_abort() {
                     return Err(timeout_error());
                 }
+                check_embedded_cpu()?;
                 let file = check_model(&check_cfg)?;
                 let prepared = prepare_model(
                     &loaded,
@@ -197,17 +213,25 @@ impl Runtime {
                     &cancellation,
                 );
                 if cancellation.should_abort() {
+                    if let Ok((_, state)) = prepared {
+                        save_state(&loaded, state)?;
+                    }
                     return Err(timeout_error());
                 }
-                let (context, state) = prepared?;
+                let (context, mut state) = prepared?;
                 let result = transcribe_embedded(
                     &context,
-                    state,
+                    &mut state,
                     &samples,
                     &language,
                     check_cfg.stt.num_threads,
                     &cancellation,
                 );
+                // A failed or aborted native call can leave partially updated
+                // buffers. Keep the weights, and create a fresh state next time.
+                if result.is_ok() {
+                    save_state(&loaded, state)?;
+                }
                 if cancellation.should_abort() {
                     return Err(timeout_error());
                 }
@@ -307,75 +331,89 @@ fn prepare_model(
     preference: WhisperDevice,
     cancellation: &Cancellation,
 ) -> Result<(Arc<WhisperContext>, WhisperState), String> {
-    let slot = loaded.lock().map_err(|e| e.to_string())?;
-    if let Some(model) = slot
-        .as_ref()
+    let cached = loaded
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_mut()
         .filter(|model| model.file == file && model.preference == preference)
-    {
-        let context = model.context.clone();
-        let device = model.device;
-        drop(slot);
-        match context.create_state() {
-            Ok(state) => return Ok((context, state)),
-            Err(e) if device.is_gpu() && !cancellation.should_abort() => {
-                tracing::warn!(error = %e, "Whisper GPU state unavailable, retrying on CPU");
-                drop(context);
-                return load_model(loaded, file, preference, ComputeDevice::Cpu, cancellation);
-            }
-            Err(e) => return Err(format!("create Whisper state: {e}")),
+        .map(|model| (model.context.clone(), model.device, model.state.take()));
+    let device = match cached {
+        Some((context, _, Some(state))) => return Ok((context, state)),
+        Some((_, device, None)) => device,
+        None => {
+            whisper_rs::install_logging_hooks();
+            preferred_device(preference)
         }
-    }
-    drop(slot);
-    whisper_rs::install_logging_hooks();
-    let device = preferred_device(preference);
-    load_model(loaded, file, preference, device, cancellation)
-}
-
-fn load_model(
-    loaded: &Mutex<Option<LoadedModel>>,
-    file: ModelFile,
-    preference: WhisperDevice,
-    preferred: ComputeDevice,
-    cancellation: &Cancellation,
-) -> Result<(Arc<WhisperContext>, WhisperState), String> {
-    // Drop old weights before loading another model.
-    *loaded.lock().map_err(|e| e.to_string())? = None;
-    let started = Instant::now();
-    let initialize = |device: ComputeDevice| {
-        if cancellation.should_abort() {
-            return Err("Whisper inference cancelled".to_string());
-        }
-        let mut params = WhisperContextParameters::default();
-        params.use_gpu(device.is_gpu());
-        #[cfg(target_os = "linux")]
-        if let ComputeDevice::Vulkan(index) = device {
-            params.gpu_device(index);
-        }
-        let context = WhisperContext::new_with_params(&file.path, params)
-            .map_err(|e| model_error(&file.path, &format!("could not be loaded ({e})")))?;
+    };
+    let initialize = |device| {
+        let context = load_model(loaded, &file, preference, device, cancellation)?;
+        // Keep the completed context even when the caller timed out in the load.
         if cancellation.should_abort() {
             return Err("Whisper inference cancelled".to_string());
         }
         let state = context
             .create_state()
             .map_err(|e| format!("create Whisper state: {e}"))?;
-        Ok((Arc::new(context), state, device))
+        if let Some(model) = loaded.lock().map_err(|e| e.to_string())?.as_mut() {
+            model.state_initialized = true;
+        }
+        Ok((context, state))
     };
-    let (context, state, device) = match initialize(preferred) {
-        Err(e) if preferred.is_gpu() && !cancellation.should_abort() => {
+    match initialize(device) {
+        Err(e) if device.is_gpu() && !cancellation.should_abort() => {
             tracing::warn!(error = %e, "Whisper GPU initialization failed, retrying on CPU");
             initialize(ComputeDevice::Cpu)
         }
         result => result,
-    }?;
+    }
+}
+
+fn save_state(loaded: &Mutex<Option<LoadedModel>>, state: WhisperState) -> Result<(), String> {
+    if let Some(model) = loaded.lock().map_err(|e| e.to_string())?.as_mut() {
+        model.state = Some(state);
+    }
+    Ok(())
+}
+
+fn load_model(
+    loaded: &Mutex<Option<LoadedModel>>,
+    file: &ModelFile,
+    preference: WhisperDevice,
+    device: ComputeDevice,
+    cancellation: &Cancellation,
+) -> Result<Arc<WhisperContext>, String> {
+    let mut slot = loaded.lock().map_err(|e| e.to_string())?;
+    if let Some(model) = slot.as_ref().filter(|model| {
+        model.file == *file && model.preference == preference && model.device == device
+    }) {
+        return Ok(model.context.clone());
+    }
+    if cancellation.should_abort() {
+        return Err("Whisper inference cancelled".to_string());
+    }
+    // Drop old weights before loading another model.
+    *slot = None;
+    drop(slot);
+    let started = Instant::now();
+    let mut params = WhisperContextParameters::default();
+    params.use_gpu(device.is_gpu());
+    #[cfg(target_os = "linux")]
+    if let ComputeDevice::Vulkan(index) = device {
+        params.gpu_device(index);
+    }
+    let context = WhisperContext::new_with_params(&file.path, params)
+        .map(Arc::new)
+        .map_err(|e| model_error(&file.path, &format!("could not be loaded ({e})")))?;
     *loaded.lock().map_err(|e| e.to_string())? = Some(LoadedModel {
-        file,
+        file: file.clone(),
         preference,
         device,
         context: context.clone(),
+        state: None,
+        state_initialized: false,
         load_ms: started.elapsed().as_millis() as u64,
     });
-    Ok((context, state))
+    Ok(context)
 }
 
 #[cfg(target_os = "linux")]
@@ -385,9 +423,13 @@ fn preferred_device(preference: WhisperDevice) -> ComputeDevice {
     if preference == WhisperDevice::Cpu {
         return ComputeDevice::Cpu;
     }
+    unsafe extern "C" {
+        fn voice_whisper_register_vulkan();
+    }
     // SAFETY: The registry owns these devices and their names. The runtime
     // serializes model loads and keeps the registry alive for the process.
     let index = unsafe {
+        voice_whisper_register_vulkan();
         (0..sys::ggml_backend_dev_count())
             .map(|index| sys::ggml_backend_dev_get(index))
             .filter(|&device| {
@@ -412,6 +454,22 @@ fn preferred_device(_: WhisperDevice) -> ComputeDevice {
     ComputeDevice::Cpu
 }
 
+fn check_embedded_cpu() -> Result<(), &'static str> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if !(std::is_x86_feature_detected!("avx")
+        && std::is_x86_feature_detected!("avx2")
+        && std::is_x86_feature_detected!("fma")
+        && std::is_x86_feature_detected!("f16c")
+        && std::is_x86_feature_detected!("bmi2")
+        && std::is_x86_feature_detected!("sse4.2"))
+    {
+        return Err(
+            "embedded Whisper requires AVX, AVX2, FMA, F16C, BMI2, and SSE4.2 on Linux x86-64. Configure an external Whisper command built for this CPU.",
+        );
+    }
+    Ok(())
+}
+
 unsafe extern "C" fn abort_inference(data: *mut c_void) -> bool {
     // SAFETY: transcribe_embedded passes a shared Cancellation reference
     // that stays live until Whisper returns.
@@ -420,7 +478,7 @@ unsafe extern "C" fn abort_inference(data: *mut c_void) -> bool {
 
 fn transcribe_embedded(
     context: &WhisperContext,
-    mut state: WhisperState,
+    state: &mut WhisperState,
     samples: &[f32],
     language: &str,
     num_threads: usize,
@@ -435,6 +493,8 @@ fn transcribe_embedded(
         language
     })?;
     params.set_n_threads(i32::try_from(num_threads).map_err(|_| "stt.num_threads is too large")?);
+    // The buffers are reused across requests. Clear the previous prompt history.
+    params.set_no_context(true);
     // SAFETY: full() is synchronous. The callback only reads the shared
     // Cancellation and the pointer stays valid for the entire native call.
     unsafe {
@@ -691,7 +751,7 @@ mod tests {
     #[tokio::test]
     async fn waiting_for_whisper_respects_the_transcription_timeout() {
         let runtime = Runtime::new();
-        let _busy = runtime.inference.acquire().await.unwrap();
+        let _busy = EMBEDDED_INFERENCE.acquire().await.unwrap();
         let mut cfg = WorkerConfig::default();
         cfg.stt.whisper_cpp.timeout_secs = 1;
         let error = runtime
@@ -699,6 +759,41 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error, "whisper.cpp timed out after 1 seconds");
+    }
+
+    #[tokio::test]
+    async fn a_completed_model_load_survives_cancellation_before_state_creation() {
+        let Some(dir) = std::env::var_os("VOICE_TEST_WHISPER_MODELS_DIR") else {
+            return;
+        };
+        check_embedded_cpu().unwrap();
+        let mut cfg = WorkerConfig {
+            models_dir: dir.to_string_lossy().into_owned(),
+            ..WorkerConfig::default()
+        };
+        cfg.stt.whisper_cpp.model = "whisper-tiny".into();
+        let file = check_model(&cfg).unwrap();
+        let _permit = EMBEDDED_INFERENCE.acquire().await.unwrap();
+        let loaded = Mutex::new(None);
+        let cancellation = Cancellation {
+            deadline: Instant::now() + Duration::from_secs(60),
+            cancelled: AtomicBool::new(false),
+        };
+        whisper_rs::install_logging_hooks();
+        let context = load_model(
+            &loaded,
+            &file,
+            WhisperDevice::Cpu,
+            ComputeDevice::Cpu,
+            &cancellation,
+        )
+        .unwrap();
+
+        cancellation.cancelled.store(true, Ordering::Relaxed);
+        assert!(prepare_model(&loaded, file, WhisperDevice::Cpu, &cancellation).is_err());
+        let slot = loaded.lock().unwrap();
+        assert!(Arc::ptr_eq(&slot.as_ref().unwrap().context, &context));
+        assert!(slot.as_ref().unwrap().state.is_none());
     }
 
     #[test]

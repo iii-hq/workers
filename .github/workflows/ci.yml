@@ -211,6 +211,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           shared-key: worker-${{ matrix.worker }}
+          key: ${{ matrix.worker == 'voice' && hashFiles('.cargo/config.toml', 'voice/cmake/whisper.cmake') || '' }}
           # PRs restore the trusted default-branch cache but never publish a
           # branch-scoped copy. The push after merge advances the canonical key.
           save-if: ${{ github.event_name == 'push' }}
@@ -1528,6 +1529,7 @@ jobs:
         if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
         with:
           shared-key: worker-${{ matrix.worker }}
+          key: ${{ matrix.worker == 'voice' && hashFiles('.cargo/config.toml', 'voice/cmake/whisper.cmake') || '' }}
           save-if: false
           workspaces: ${{ matrix.worker }} -> target
 
@@ -1617,9 +1619,33 @@ jobs:
       # Build with default features so we boot the same artifact that ships
       # in the GitHub Release (the release build uses default features).
       - name: Build worker binary
-        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
+        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary' && matrix.worker != 'voice'
         working-directory: ${{ matrix.worker }}
         run: cargo build --locked
+
+      - name: Build Voice release archive
+        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
+        env:
+          SKIP_UI_BUILD: '1'
+          SOURCE_DATE_EPOCH: '0'
+          COMPILER_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/deployment_compiler.py compile-index \
+            --root . --source-sha "$(git rev-parse HEAD)" \
+            --compiler-repository "$COMPILER_REPO" --output-dir voice-descriptors
+          python3 .github/scripts/deployment_train.py build \
+            --descriptor voice-descriptors/descriptors/voice.json \
+            --unit voice-x86_64-unknown-linux-gnu --out voice-release
+          sh voice/scripts/verify-linux-build.sh voice/target/x86_64-unknown-linux-gnu/release/voice
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
+        with:
+          name: voice-linux-x86_64-release
+          path: voice-release/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Build Go worker binary
         if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'go-binary'
@@ -1697,6 +1723,9 @@ jobs:
             collect_args+=(--config ./config.collect.yaml)
           fi
           executable="./target/debug/$bin"
+          if [[ "$WORKER" == voice ]]; then
+            executable="./target/x86_64-unknown-linux-gnu/release/$bin"
+          fi
           if [[ "$KIND" == go-binary ]]; then
             executable="./bin/$bin"
             collect_args+=(--local-config --collect-interface)

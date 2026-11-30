@@ -10,6 +10,17 @@
 mod ui_build;
 
 fn main() {
+    const WHISPER_CMAKE: &str = "CMAKE_PROJECT_whisper.cpp_INCLUDE";
+    println!("cargo:rerun-if-env-changed={WHISPER_CMAKE}");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        let expected = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("cmake/whisper.cmake");
+        let configured =
+            std::env::var_os(WHISPER_CMAKE).and_then(|path| std::fs::canonicalize(path).ok());
+        assert!(
+            configured.is_some() && configured == expected.canonicalize().ok(),
+            "Linux Voice builds need the Whisper CMake hook. Build from the Workers repository so Cargo reads .cargo/config.toml."
+        );
+    }
     println!(
         "cargo:rustc-env=TARGET={}",
         std::env::var("TARGET").unwrap()
