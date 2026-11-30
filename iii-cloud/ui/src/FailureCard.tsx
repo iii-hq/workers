@@ -8,11 +8,11 @@ import { clock, useLaunch } from './asked'
 import { type CheckLine, fixedDeploy, LineList } from './CheckStage'
 import { handOff, openAgentChat } from './handoff'
 import {
-  activeSameKind,
   agentAsks,
   diagnosed,
   failedStage,
   failureWords,
+  fixingThis,
   lapse,
   minutesLabel,
   missingVariable,
@@ -144,7 +144,8 @@ export function FixButton({
   label?: string
 }) {
   const launching = useLaunch()?.kind === 'launching'
-  if (activeSameKind(status, 'deploy_fix')) {
+  // Its chat only for the deployment it is on: another failure is handed off too (into the same agent).
+  if (fixingThis(status, deploy)) {
     return (
       <Button variant="secondary" onClick={() => openAgentChat(host, status)}>
         Open your agent's chat

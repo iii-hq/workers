@@ -166,7 +166,8 @@ export function fixedDeploy(s: Status, envId: string): Deploy | undefined {
   if (!agentOn(s) || (s.agent?.kind ?? s.handoff_brief?.kind) !== 'deploy_fix') return undefined
   const named = s.handoff_brief?.kind === 'deploy_fix' ? s.handoff_brief.deploy?.id : undefined
   return named
-    ? s.deploys.find((d) => d.id === named)
+    ? // Only a failed one: "keeps restarting" hands off the deployment that serves, which is no failure to fix.
+      s.deploys.find((d) => d.id === named && isFailedDeploy(d))
     : s.deploys.find((d) => d.environment_id === envId && isFailedDeploy(d))
 }
 /** The agent is on the check's fixes (a ready or deploy-fix hand-off); stalled stays here. */

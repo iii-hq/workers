@@ -319,6 +319,3 @@
   font-weight: 400;
   color: var(--color-ink);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-todo > .iii-cloud-link {
-  font-size: 12px;
-}

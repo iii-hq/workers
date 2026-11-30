@@ -313,6 +313,10 @@ export function activeSameKind(s: Status, kind: HandoffKind): boolean {
   return (a.kind ?? s.handoff_brief?.kind ?? 'ready') === kind
 }
 
+/** The deploy-fix agent is on this deployment (an older worker's brief names none: then it is). */
+export const fixingThis = (s: Status, d: Deploy) =>
+  activeSameKind(s, 'deploy_fix') && (s.handoff_brief?.deploy?.id ?? d.id) === d.id
+
 /** The pull request that counts: a merged one, or an open one for the commit that was checked. A closed one is no pull request. */
 export function usablePr(s: Status): Status['pr'] {
   const p = s.pr

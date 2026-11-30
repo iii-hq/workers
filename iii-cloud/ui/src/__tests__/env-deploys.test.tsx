@@ -190,10 +190,23 @@ describe("a failed deployment's record (Env3)", () => {
       agent: { ...agent('working'), kind: 'deploy_fix' as const },
       handoff_brief: brief,
     }
-    await mount(status, ctx({ at: 'env', env: DEV.id, deploy: 'dep-2' }), cloud)
+    const h = await mount(status, ctx({ at: 'env', env: DEV.id, deploy: 'dep-2' }), {
+      ...cloud,
+      'iii-cloud::handoff': { id: 'h2', marker: '[h2]', reused: true, delivered: true, session_id: 's1' },
+    })
     await settle()
     expect(el.querySelector('section[aria-label="Your agent"]')).toBeNull()
-    expect(btn("Open your agent's chat")).not.toBeNull()
+    // Another failure is handed off too (into the same agent), not only its chat opened.
+    expect(btn("Open your agent's chat")).toBeNull()
+    const send = [...el.querySelectorAll('button[data-variant=primary]')].find((b) =>
+      /your agent/.test(b.textContent ?? ''),
+    ) as HTMLElement
+    await click(send)
+    await settle()
+    expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({
+      kind: 'deploy_fix',
+      deployment_id: 'dep-2',
+    })
     await mount(status, ctx({ at: 'env', env: DEV.id, deploy: 'dep-1' }, 2), cloud)
     await settle()
     expect(el.querySelector('section[aria-label="Your agent"]')?.textContent).toContain(

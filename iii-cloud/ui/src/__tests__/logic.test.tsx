@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 import wayCases from '../../../tests/fixtures/deploy-way.json'
 import setup from '../../page'
 import { clock } from '../asked'
+import { fixedDeploy } from '../CheckStage'
 import { CloudPage } from '../CloudPage'
 import { cardRecords } from '../fixtures'
 import { base, ENV, following, problems, ready, secretRequests } from '../fixtures/base'
@@ -720,5 +721,21 @@ describe('Host without optional slots', () => {
     )
     await flush()
     expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe('4 problems before production · 2 are yours')
+  })
+})
+
+describe('the deployment a deploy-fix agent is on', () => {
+  const d = (id: string, outcome: string) => ({ id, environment_id: ENV.id, outcome, number: 1, commit: { sha: id } })
+  const on = (named: string) =>
+    ({
+      ...base,
+      agent: { state: 'working', kind: 'deploy_fix' },
+      handoff_brief: { kind: 'deploy_fix', deploy: { id: named } },
+      deploys: [d('live', 'ready'), d('old', 'failed')],
+    }) as unknown as Status
+
+  it('is the failed one its hand-off names; one that serves ("keeps restarting") is no failure to fix', () => {
+    expect(fixedDeploy(on('old'), ENV.id)?.id).toBe('old')
+    expect(fixedDeploy(on('live'), ENV.id)).toBeUndefined()
   })
 })
