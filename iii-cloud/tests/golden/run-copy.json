@@ -36,9 +36,15 @@
       "config_override": {
         "databases": {
           "analytics": {
+            "tls": {
+              "mode": "disable"
+            },
             "url": "postgres://postgres:pw2@127.0.0.1:5002/app"
           },
           "primary": {
+            "tls": {
+              "mode": "disable"
+            },
             "url": "postgres://postgres:pw@127.0.0.1:5001/app"
           }
         }

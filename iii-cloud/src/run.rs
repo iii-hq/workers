@@ -278,6 +278,12 @@ pub fn rewrite_run_copy(
         for db in dbs {
             if let Some(c) = containers.get_mut(&db.container) {
                 set_override(c, &["databases", &db.alias, "url"], json!(db.url));
+                // The run's Postgres (docker, loopback) has no TLS; the worker's default is `require`.
+                set_override(
+                    c,
+                    &["databases", &db.alias, "tls", "mode"],
+                    json!("disable"),
+                );
             }
         }
     }
