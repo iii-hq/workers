@@ -127,17 +127,19 @@ async fn install_into(
     // look again (it may have installed exactly this).
     let deadline = tokio::time::Instant::now() + LOCK_WAIT;
     let _lock = loop {
-        match InstallLock::acquire(dir) {
-            Ok(lock) => break lock,
-            Err(e)
-                if dir.join(crate::chromium::install::LOCK_FILE).exists()
-                    && tokio::time::Instant::now() < deadline =>
-            {
-                tracing::debug!(error = %e, "waiting for another obscura install");
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-            Err(e) => return Err(e),
+        if let Some(lock) = InstallLock::try_acquire(dir)? {
+            break lock;
         }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "another browser worker has been installing Obscura into {} for {} min; try \
+                 again once it finishes",
+                dir.display(),
+                LOCK_WAIT.as_secs() / 60
+            ));
+        }
+        tracing::debug!("waiting for another obscura install");
+        tokio::time::sleep(Duration::from_secs(1)).await;
     };
     if let Some(done) = present(dir) {
         return Ok(done);
@@ -424,6 +426,8 @@ mod tests {
             .unwrap()
             .flatten()
             .map(|e| e.file_name())
+            // The lock file stays by design (only its OS lock is released).
+            .filter(|n| n != crate::chromium::install::LOCK_FILE)
             .collect();
         assert!(left.is_empty(), "leftovers: {left:?}");
         assert!(managed_executable(&dir).is_none());
