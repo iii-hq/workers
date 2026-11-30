@@ -15,6 +15,7 @@ import {
   needsAction,
   rollbackTarget,
   servingId,
+  servingNumberOf,
   sha7,
   when,
 } from './model'
@@ -262,11 +263,7 @@ export function DeploymentRecord({
     )
   }
   const live = servingId(status, envId, feed?.deployments)
-  const servingNumber = live
-    ? (status.deploys.find((x) => x.id === live)?.number ??
-      feed?.deployments.find((x) => x.id === live)?.number ??
-      null)
-    : null
+  const servingNumber = servingNumberOf(status, envId, feed)
   const o = deployOrigin(
     status,
     d,

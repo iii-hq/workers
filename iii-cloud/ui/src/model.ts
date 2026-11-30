@@ -396,6 +396,21 @@ export function servingNamed(
   return id && number != null && sha ? { number, sha } : null
 }
 
+/**
+ * The number serving an environment, for a failure's line ("production still serves #56"): by iii cloud's list (the
+ * worker keeps only its latest records); null when the list says nothing is live; undefined until it is read, or
+ * when its first page may hide it.
+ */
+export function servingNumberOf(
+  s: Status,
+  envId: string,
+  list: DeploymentList | null | undefined,
+): number | null | undefined {
+  if (!list) return undefined
+  const named = servingNamed(s, envId, list.deployments)
+  return named ? named.number : listMayHideServing(list) ? undefined : null
+}
+
 /** The word of a local deployment record; pass `serving` to tell Live from Replaced. */
 export const deployWord = (d: Deploy, serving: string | null = null) => deployState(d, serving).label
 

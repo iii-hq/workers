@@ -18,7 +18,6 @@ import {
   missingVariable,
   type Origin,
   sendLabel,
-  servingDeploy,
   sha7,
   stageRows,
   usualOf,
@@ -33,6 +32,9 @@ import type { Deploy, DiagnosisEvidence, DiagnosisView, Status, VariableNames } 
 
 /** The failure in one plain sentence: the worker's title, else the stage and what happened there. */
 export function failureTitle(d: Deploy): string {
+  // A build names the worker it built ("The build of rbac-auth failed"), also on records stored before it did.
+  const worker = d.failure?.worker ?? d.error?.worker
+  if ((d.failure?.code ?? d.error?.code) === 'BUILD_FAILED' && worker) return `The build of ${worker} failed`
   if (d.failure?.title) return d.failure.title
   return `The deploy failed at ${failedStage(d)}${d.error ? `: ${failureWords(d.error)}` : ''}`
 }
@@ -208,7 +210,7 @@ export function FailureCard({
   host: Host
   status: Status
   deploy: Deploy
-  /** The number of the deployment that still serves; undefined: the worker's newest ready one. */
+  /** The number of the deployment that still serves, by iii cloud's list; null: nothing does; undefined: not read yet. */
   servingNumber?: number | null
   narrow?: boolean
   go?: (r: Route) => void
@@ -218,8 +220,8 @@ export function FailureCard({
   const f = deploy.failure
   const hint = f ? f.hint : deploy.error?.hint
   const env = status.project?.environments.find((e) => e.id === deploy.environment_id)?.name ?? 'the environment'
-  const serving =
-    servingNumber === undefined ? (servingDeploy(status, deploy.environment_id)?.number ?? null) : servingNumber
+  // From iii cloud's list (the worker keeps only its latest records): until it is read, no line says either way.
+  const serving = servingNumber
   const lines = failureTail(deploy)
   const readLines = go ? (
     <button
@@ -243,7 +245,35 @@ export function FailureCard({
   const [opened, setOpened] = useState<Record<string, boolean>>({})
   const why =
     'Your agent gets these log lines and works in a separate copy. Its fix goes through the check, and you confirm the deploy.'
-  const next = bar ? <p className="iii-cloud-desc">Next: its fix is checked, then you confirm the deploy.</p> : null
+  // The agent's fix is checked once a check of another commit exists after the failure: the line leads to it.
+  const c = status.check
+  const fix =
+    c &&
+    c.environment_id === deploy.environment_id &&
+    c.commit !== deploy.commit.sha &&
+    Date.parse(c.checked_at) > Date.parse(deploy.created_at)
+      ? c
+      : null
+  const next = bar ? (
+    <p className="iii-cloud-desc">
+      {fix ? (
+        <>
+          Its fix <Mono>{sha7(fix.commit)}</Mono>
+          {fix.run?.status === 'running' ? ' is being checked. ' : ` was checked at ${clock(fix.checked_at)}. `}
+          <button
+            type="button"
+            className="iii-cloud-linkbtn"
+            onClick={() => go?.({ at: 'deploy', env: deploy.environment_id })}
+          >
+            See the check
+          </button>
+          , then you confirm the deploy.
+        </>
+      ) : (
+        'Next: its fix is checked, then you confirm the deploy.'
+      )}
+    </p>
+  ) : null
   const diag = diagnosed(diagnosis.data)
   const missing = diag
     ? missingVariable(
@@ -258,6 +288,7 @@ export function FailureCard({
         : `Nothing was live on ${env} then, so nobody saw an error.`}
     </p>
   )
+  const descShown = serving === undefined ? null : desc
   if (diag) {
     const rows = stageRows(deploy)
     const usual = usualOf(wentLiveOf(status.deploys.filter((x) => x.environment_id === deploy.environment_id)))
@@ -285,7 +316,7 @@ export function FailureCard({
                 ? `${worker ?? 'The deploy'} stops at start: it needs ${missing}, and ${env} doesn't have it`
                 : failureTitle(deploy)}
             </h2>
-            {desc}
+            {descShown}
           </div>
           {narrow ? null : diagAct}
         </div>
@@ -464,11 +495,7 @@ export function FailureCard({
             <Mono>{sha}</Mono>
             {` · started ${when(deploy.created_at)}${origin ? ` · ${origin.origin}` : ''}${origin ? (origin.checked ? ' · checked first' : ' · not checked first') : ''}`}
           </p>
-          <p className="iii-cloud-desc">
-            {serving
-              ? `${env} still serves #${serving}. Nothing changed for your users.`
-              : `Nothing was live on ${env} then, so nobody saw an error.`}
-          </p>
+          {descShown}
           {act && !narrow ? <p className="iii-cloud-desc">{why}</p> : null}
         </div>
         {narrow ? null : act}

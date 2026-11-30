@@ -193,6 +193,9 @@ export function pathOf(r: Route, s: Status, narrow = false): PathItem[] {
       return [projects, env(r.env), { label: n ? `Deployment #${n}` : 'Deployment' }]
     }
     case 'deploy': {
+      // A failed deployment's page is its record: "Deployment #68", on a phone too.
+      const failed = s.deploys.find((d) => d.id === r.deploy && (d.outcome === 'failed' || d.outcome === 'no_route'))
+      if (failed) return [projects, env(r.env), { label: `Deployment #${failed.number}` }]
       // A phone's bar names only the place, so it carries the environment: "Deploy to dev".
       const name = p?.environments.find((e) => e.id === r.env)?.name
       return [projects, env(r.env), { label: narrow && name ? `Deploy to ${name}` : 'Deploy' }]

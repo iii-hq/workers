@@ -21,6 +21,7 @@ import {
   ScreenHead,
   TypedConfirm,
 } from './CheckStage'
+import { useMembers } from './EnvDeploys'
 import { useDeployments } from './EnvOverview'
 import { FailureCard } from './FailureCard'
 import { type LogLine, useDeploymentEvents } from './follow'
@@ -52,6 +53,7 @@ import {
   sendLabel,
   servingId,
   servingNamed,
+  servingNumberOf,
   sha7,
   stageKeyOf,
   stageRows,
@@ -126,6 +128,10 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
   // The deployment the route names, if it is this environment's. A failed one keeps its page while the agent fixes it:
   // the agent's bar is there, and the check comes when its fix is checked.
   const asked = status.deploys.find((d) => d.id === route.deploy)
+  // A failed one's page says what still serves and who started it, by iii cloud's list.
+  const failedAsked = !!asked && isFailedDeploy(asked)
+  const feed = useDeployments(host, status, failedAsked ? env : null)
+  const members = useMembers(host, status, feed.data ?? null)
   const shown = asked && asked.environment_id === env
   const name = status.project?.environments.find((e) => e.id === env)?.name ?? 'the environment'
 
@@ -171,7 +177,13 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
         deploy={asked}
         narrow={narrow}
         go={go}
-        origin={deployOrigin(status, asked)}
+        servingNumber={servingNumberOf(status, env, feed.data)}
+        origin={deployOrigin(
+          status,
+          asked,
+          feed.data?.deployments.find((x) => x.id === asked.id),
+          members,
+        )}
       />
     )
   } else if (shown && asked) {
