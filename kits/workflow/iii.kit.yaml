@@ -1,6 +1,6 @@
 iii: v1
 name: iii/workflow
-version: 0.1.18
+version: 0.1.19
 iii_engine_version: ">=0.26.0"
 description: "Sizes a goal first: a small one is done directly, with no ticket and no run, one or two tickets as one workflow run each, and a broad one as multi-agent work on the kanban board, one workflow run per wave: the ticket strategy of iii/deepwork (a run ticket, subtask cards, bounded rounds, independent verification) with every phase as a workflow node, each one with its own profile and model, retried by the run's check loop. Code goals get a run branch, one run per ticket that runs alone, one worktree per ticket of a parallel wave and a kept branch. Installs beside iii/deepwork."
 license: Apache-2.0
@@ -47,3 +47,6 @@ workers:
   # Not listed either: `judge` is optional. A run on the board calls judge::evaluate at most once,
   # to ask which project its goal belongs to. Without the worker, or when the call fails, the run
   # goes under the repository's project. (The harness already depends on judge.)
+  # Not listed either: the iii CLI. A live check runs `iii compose --up`, `iii call --engine` and
+  # `iii kill --compose` on the PATH of the ide worker; the run probes for it and, without it, marks live
+  # criteria not checked.

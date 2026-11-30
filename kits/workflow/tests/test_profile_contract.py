@@ -73,7 +73,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.18", "harness: ^1.10.0", "kanban: ^0.2.7"])
+                          ["version: 0.1.19", "harness: ^1.10.0", "kanban: ^0.2.7"])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
         self.assertHasAll(self.readme, [f"`{function}`" for function in NEW_FUNCTIONS])
@@ -426,6 +426,18 @@ class ProfileContractTests(unittest.TestCase):
             "A `Vote: <reasons>` line in your task"])
         self.assertIn("the critic, every refuter and the second vote on a Hard pass",
                       (KIT / "agents/workflow-models.md").read_text())
+    def test_readme_and_changelog_describe_live_checks(self):
+        self.assertHasAll(self.readme, [
+            "## Live checks", "`Verify on the stack:`", "47000-47999", "`/tmp/wf-stack-<uid>`",
+            "package://state, package://configuration, package://ade",
+            "never builds, copies or restarts anything on your engine",
+            "Workers that sign in with your account run on the stack without it",
+            "second vote", "`Review` bullet", "(not checked live: needs the sandbox)"])
+        self.assertIn("the iii CLI", self.manifest)
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertTrue(changelog.startswith(
+            "# Changelog\n\n## 0.1.19\n\n- **A live criterion is checked inside the batch run, on a private stack.**"))
+        self.assertNotRegex(changelog.split("\n## 0.1.18", 1)[0], r"\b(MOT|KAN)-\d")
 
 if __name__ == "__main__":
     unittest.main()
