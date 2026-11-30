@@ -65,9 +65,9 @@ function Zones({ columns, nudge, disabled }: ZonesProps) {
         />
       </WorkspaceRow>
       <p className="max-w-[60ch] font-sans text-[12px] text-ink-faint">
-        Rest the pointer on either edge of the canvas for a beat, or click it,
-        to reveal the split preview. Tab to an edge and press Enter to open it
-        from the keyboard; Escape closes it.
+        Move toward either edge to bring out its + tab; rest on the tab for a
+        beat, or click the edge, to reveal the split preview. Tab to an edge and
+        press Enter to open it from the keyboard; Escape closes it.
       </p>
     </div>
   )
