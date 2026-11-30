@@ -142,6 +142,9 @@ pub struct State {
     pub followed_since: Option<String>,
     /// The projects `project::use` selected, newest first, at most 8.
     pub recent_projects: Vec<RecentProject>,
+    /// The alerts the person dismissed, oldest first, at most `MAX_DISMISSED`: one does not come back for its event.
+    #[serde(default)]
+    pub dismissed_alerts: Vec<String>,
 }
 
 const MAX_CHECKS: usize = 20;

@@ -2,10 +2,10 @@
 // (its own suite); here: opening with no check, Change, the deployment (stages, live, failed on the cloud, held), and
 // the way out of each.
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CloudPage } from '../CloudPage'
 import { boards } from '../fixtures'
-import { apiPath } from '../fixtures/base'
+import { apiPath, NOW } from '../fixtures/base'
 import { DEV, live6, running6, serving5 } from '../fixtures/deploy'
 import { forgetHubMemory, hubOf } from '../hub'
 import type { BranchRef, Status } from '../types'
@@ -63,7 +63,7 @@ const route = { at: 'deploy', env: DEV.id } as const
 describe('one screen, no step rail', () => {
   it('deploy-what: a path bar and the screen; no rail, no "What goes" step', async () => {
     await board('deploy-what')
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
     expect(el.querySelector('aside')).toBeNull()
     expect(text()).not.toMatch(/Check before deploy|What goes to dev\?|Review and deploy|app file/i)
   })
@@ -97,7 +97,7 @@ describe('one screen, no step rail', () => {
     await board('deploy-follow-running', ctx({ at: 'deploy', env: DEV.id, deploy: 'dep-elsewhere' }))
     expect(text()).toContain('Deployment not found')
     await click(btn('Back to dev'))
-    expect(path()).toBe('Projects / registry · dev')
+    expect(path()).toBe('Home / registry · dev')
   })
 })
 
@@ -116,7 +116,7 @@ describe('Change', () => {
     expect(el.querySelectorAll('[aria-label="Compose files in this folder"] [role=radio]')).toHaveLength(3)
     expect(radio('api/workers-compose.yaml')?.getAttribute('aria-disabled')).toBe('true')
     // The environment is not changed here: it says to open the other one, and that control is on screen.
-    expect(panel?.textContent).toContain('to deploy somewhere else, open that environment from the sidebar or Projects')
+    expect(panel?.textContent).toContain('to deploy somewhere else, open that environment from the sidebar or Home')
     // A label column, the chosen file framed (not only by its icon), Cancel a link, and the running check goes on.
     expect([...(panel?.querySelectorAll('.iii-cloud-cs-clabel') ?? [])].map((l) => l.textContent)).toEqual([
       'Code',
@@ -198,8 +198,8 @@ describe('Change', () => {
   it('Projects goes to the projects', async () => {
     await board('deploy-what')
     await click(btn('Change'))
-    await click(btn('Projects'))
-    expect(path()).toBe('Projects')
+    await click(btn('Home'))
+    expect(path()).toBe('Home')
   })
 })
 
@@ -235,32 +235,124 @@ describe('the canvas: Change and the deployment', () => {
   })
 })
 
+describe('Deploying, as the canvas has it (Next1 at 150 s)', () => {
+  // The fixture starts #6 150 s before it loads: the clock stands there (only Date, timers run).
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'], now: NOW }))
+  afterEach(() => void vi.useRealTimers())
+  const legend = () => [...el.querySelectorAll('.iii-cloud-nx-legend li')].map((c) => c.textContent)
+  const chips = (group: string) =>
+    [...(el.querySelectorAll('.iii-cloud-nx-group') ?? [])]
+      .find((g) => g.querySelector('.iii-cloud-nx-gname')?.textContent?.startsWith(group))
+      ?.querySelectorAll('.iii-cloud-nx-chip')
+
+  it('the hero, the eta and the stages with "usually", from the last three deploys that went live', async () => {
+    await board('next-deploying')
+    expect(title()).toBe('Deploying 9c04e7f to dev')
+    expect(text()).toMatch(/Deployment #6, started at \d\d:\d\d from this machine, 2 min 30 s so far/)
+    expect(text()).toContain('About 1 min left')
+    expect(text()).toMatch(/live around \d\d:\d\d/)
+    expect(region('Stages')?.textContent).toContain('To scale, against the last 3 deploys that went live')
+    expect(legend()).toEqual([
+      expect.stringMatching(/^Plan3 susually 3 s11 workers, 3 groups$/),
+      expect.stringMatching(/^Build2 min 10 susually 1 min 58 sdependencies from the cache$/),
+      expect.stringMatching(/^Database and secrets6 susually 5 s1 migration$/),
+      expect.stringMatching(/^Workers11 s so farusually 52 s4 of 11 up$/),
+      expect.stringMatching(/^Address and certificatenextusually 11 s$/),
+    ])
+    // The bar of this deploy, then #5, #3 and #1 (not #4, which failed, nor #2, which was replaced), on one scale.
+    expect([...el.querySelectorAll('.iii-cloud-nx-no')].map((n) => n.textContent)).toEqual(['#6', '#5', '#3', '#1'])
+    expect([...el.querySelectorAll('.iii-cloud-nx-sum')].map((n) => n.textContent)).toEqual([
+      '2 min 30 s',
+      '3 min 12 s',
+      '2 min 50 s',
+      '3 min 20 s',
+    ])
+    expect([...el.querySelectorAll('.iii-cloud-nx-axis span')].map((n) => n.textContent)).toEqual([
+      '0',
+      '1 min',
+      '2 min',
+      '3 min',
+    ])
+    const bars = [...el.querySelectorAll('.iii-cloud-sbar')]
+    expect(bars.map((b) => b.getAttribute('data-size'))).toEqual(['main', 'row', 'row', 'row'])
+    expect([...bars[0].children].map((p) => p.getAttribute('data-state'))).toEqual([
+      'done',
+      'done',
+      'done',
+      'run',
+      'next',
+    ])
+    // The stage going on: 11 s of the 52 s it usually takes.
+    expect(bars[0].querySelector('.iii-cloud-sbar-fill')?.getAttribute('style')).toContain('width: 21%')
+  })
+
+  it('workers by machine group: up, starting, and waiting for the ones the cloud has not started', async () => {
+    await board('next-deploying')
+    expect(region('Workers')?.textContent).toContain('4 of 11 up')
+    expect(region('Workers')?.textContent).toContain('2 machines')
+    const states = (g: string) => [...(chips(g) ?? [])].map((c) => `${c.textContent}:${c.getAttribute('data-state')}`)
+    expect(states('api')).toEqual(['http:up', 'registry:up', 'auth:up', 'billing:starting'])
+    expect(states('search')).toEqual(['search:waiting', 'indexer:waiting', 'ranker:waiting'])
+    expect(states('jobs')).toEqual(['queue:up', 'cron:starting', 'mailer:waiting', 'webhooks:waiting'])
+  })
+
+  it('the log tail: the last seven lines, oldest first, with a clock and where each came from', async () => {
+    await board('next-deploying')
+    const rows = [...el.querySelectorAll('.iii-cloud-nx-lines > div')].map((r) =>
+      [...r.children].map((c) => c.textContent),
+    )
+    expect(rows).toHaveLength(7)
+    expect(rows[0].slice(1)).toEqual(['build', 'dependency layer from the cache, 580 MB'])
+    expect(rows[6].slice(1)).toEqual(['auth', 'registered 4 functions'])
+    expect(rows[6][0]).toMatch(/^\d\d:\d\d:\d\d$/)
+    expect(byText('a', 'Full log in iii cloud')?.getAttribute('href')).toBe(
+      'https://cloud.iii.dev/iii/registry/dev/deployments/6',
+    )
+  })
+
+  it('before the Workers stage starts, every worker waits, whatever the old deployment reports', async () => {
+    const b = boards['next-deploying']
+    const stages = b.status.deploys[0].stages.map((s) =>
+      s.name === 'workers' ? { ...s, status: 'pending', started_at: null } : s,
+    )
+    await mount({ ...b.status, deploys: [{ ...b.status.deploys[0], stages }, serving5] }, ctx(b.context), {
+      ...cloudAnswers(b.cloud),
+    })
+    const waiting = [...el.querySelectorAll('.iii-cloud-nx-chip')].map((c) => c.getAttribute('data-state'))
+    expect(waiting).toHaveLength(11)
+    expect(new Set(waiting)).toEqual(new Set(['waiting']))
+  })
+
+  it('with no deploy that went live before, it says so and makes no estimate', async () => {
+    const b = boards['next-deploying']
+    await mount(b.status, ctx(b.context), {
+      ...cloudAnswers({ ...b.cloud, [apiPath('/deployments', DEV.id)]: { deployments: [] } }),
+    })
+    expect(text()).toContain('No estimate yet')
+    expect(region('Stages')?.textContent).toContain('no earlier deploy went live to compare with')
+    expect(legend().join()).not.toContain('usually')
+  })
+})
+
 describe('the deployment', () => {
-  it('running: the stages with the release row, the live log from the cloud, and dev keeps serving #5', async () => {
+  it('running: the hero, the stages in five columns, the live log from the cloud, and dev keeps serving #5', async () => {
     await board('deploy-follow-running')
     expect(title()).toBe('Deploying 9c04e7f to dev')
-    expect(text()).toMatch(/Deployment #6 · started \d\d:\d\d · \d+ min so far/)
-    // The canvas's five stages, no "Stages" header; config, secrets and the release command are one of them.
-    const rows = [...(region('Deployment stages')?.querySelectorAll('li') ?? [])]
-    expect(rows.map((r) => r.querySelector('.iii-cloud-cs-slabel')?.textContent)).toEqual([
-      "Pushed 9c04e7f to dev's branch and started #6",
-      'Built the image',
-      'Database, secrets and settings',
-      'Starting the workers',
+    expect(text()).toMatch(/Deployment #6, started at \d\d:\d\d from this machine, \d+ min( \d+ s)? so far/)
+    // Five stages in the canvas's words; config, secrets and the release command are one of them.
+    const cols = [...(region('Stages')?.querySelectorAll('.iii-cloud-nx-legend li') ?? [])]
+    expect(cols.map((c) => c.querySelector('.iii-cloud-nx-lname')?.textContent)).toEqual([
+      'Plan',
+      'Build',
+      'Database and secrets',
+      'Workers',
       'Address and certificate',
     ])
-    expect(region('Deployment stages')?.previousElementSibling?.textContent ?? '').not.toContain('Stages')
+    expect(cols[4].textContent).toContain('next')
     expect(text()).not.toMatch(/Validation|Config and secrets|Routes and healthcheck/)
-    expect(text()).toContain('search: loading trigram index (1.2M rows)')
-    expect(text()).toContain('dev keeps serving #5 until #6 is live.')
-    expect(btn('Back to dev')).toBeNull()
-    // The first stage says "pushed" only when this page started the deployment: one made in the console pushed nothing.
-    const s = boards['deploy-follow-running'].status
-    const hand = { ...s.deploys[0], check_id: null, approved_by_worker: false, from_console: true, type: 'redeploy' }
-    await mount({ ...s, deploys: [hand, ...s.deploys.slice(1)] }, ctx({ ...route, deploy: hand.id }))
-    const first = el.querySelector('[aria-label="Deployment stages"] li')?.textContent ?? ''
-    expect(first).toContain('Deployment #6 of 9c04e7f started')
-    expect(first).not.toContain('Pushed')
+    expect(text()).toContain('applying migration 0008_trgm.sql · done')
+    expect(text()).toContain('dev serves #5 until #6 is live. You can leave this screen')
+    expect(btn('Go to dev')).toBeNull()
   })
 
   it('running from this machine: Cancel the deployment asks first, then posts the cancel to iii cloud', async () => {
@@ -281,28 +373,24 @@ describe('the deployment', () => {
     })
   })
 
-  it('live: the address with Open and Copy, health, and Back to dev', async () => {
+  it('live: dev is serving it, took how long, the address with Open and Copy, and Go to dev', async () => {
     await board('deploy-follow-live')
     expect(title()).toBe('dev is serving 9c04e7f')
-    expect(text()).toMatch(/Deployment #6 · live at \d\d:\d\d/)
+    expect(text()).toMatch(/Deployment #6, started at \d\d:\d\d from this machine/)
+    expect(text()).toMatch(/Live at \d\d:\d\dtook 4 min/)
     const address = region('After the deploy')
     // The address is the card's first line, in mono; Open is a link to it.
     expect(address?.querySelector('.iii-cloud-cs-addr')?.textContent).toBe('https://registry-2-dev.iii.cloud')
     expect(address?.querySelector('a')?.getAttribute('href')).toBe('https://registry-2-dev.iii.cloud')
     expect(address?.textContent).toContain('Copy')
-    expect(address?.textContent).toContain("iii cloud says it's healthy")
-    expect(address?.textContent).toContain('11 of 11 workers up')
+    expect(text()).toContain('#6 is live.')
     expect(byText('a', 'roll back to #5 in iii cloud')?.getAttribute('href')).toBe(
       'https://cloud.iii.dev/iii/registry/dev/deployments/5',
     )
-    // One proven row, no "goes" line, and the roll back sentence.
-    expect(el.querySelectorAll('.iii-cloud-cs-facts li')).toHaveLength(1)
-    expect(el.querySelector('.iii-cloud-stephead-sub')?.textContent).not.toContain('to dev ·')
-    expect(text()).toContain('While a deploy runs, this screen shows the same stages with the running one marked')
     // The stages say Deployments, never Deploys.
     expect(text()).not.toMatch(/\bDeploys?\b(?! \w{7} to)/)
-    await click(btn('Back to dev'))
-    expect(path()).toBe('Projects / registry · dev')
+    await click(btn('Go to dev'))
+    expect(path()).toBe('Home / registry · dev')
   })
 
   it('failed on the cloud: the cause in one sentence, the explanation, the log lines, the way out', async () => {
@@ -329,7 +417,7 @@ describe('the deployment', () => {
     const handoff = h.calls.find((c) => c.id === 'iii-cloud::handoff')
     expect(handoff?.payload).toMatchObject({ kind: 'deploy_fix', deployment_id: 'dep-6' })
     expect(title()).not.toMatch(/stopped/)
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
   })
 
   it('arriving at a failed deployment the agent is already fixing shows the check, where the agent is', async () => {
@@ -696,7 +784,7 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     expect(text()).toContain('Deployment #6 was not started from this page')
     expect(text()).toContain('Deploying from the check replaces it.')
     await click(btn('Go to the check'))
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
     expect(title()).toBe('Ready to deploy to dev')
   })
 

@@ -56,7 +56,7 @@ describe('the sidebar', () => {
     expect(row('dev')?.querySelector('[aria-label=Production]')).toBeNull()
     expect(row('dev')?.getAttribute('aria-current')).toBe('page')
     expect(row('dev')?.hasAttribute('data-selected')).toBe(true)
-    expect(side?.textContent).toContain('iii-hq/registry · team iii')
+    expect(side?.textContent).toContain('team iii')
     expect(side?.textContent).toContain('Folder ~/workspaces/registry')
     expect(side?.textContent).toContain('you@example.com · Developer')
   })
@@ -112,9 +112,9 @@ describe('the sidebar', () => {
     expect(el.querySelector('[aria-label^="Switch project"]')).toBeNull()
     expect(el.querySelector('[role=menuitem]')).toBeNull()
     expect(row('Add a project')).toBeUndefined()
-    expect(path()).toBe('Projects / registry · production')
-    await click(btn('Projects'))
-    expect(path()).toBe('Projects')
+    expect(path()).toBe('Home / registry · production')
+    await click(btn('Home'))
+    expect(path()).toBe('Home')
     expect(row('registry-eu')).toBeTruthy()
   })
 
@@ -129,8 +129,8 @@ describe('the sidebar', () => {
     ])
     expect(el.querySelector('[data-segmented] [aria-selected=true]')?.textContent).toBe('dev')
     expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('registry · dev')
-    await click(btn('Back to Projects'))
-    expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Projects')
+    await click(btn('Back to Home'))
+    expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Home')
   })
 })
 
@@ -145,9 +145,9 @@ describe('the environment page on a phone (Phone-Env)', () => {
     expect(card?.textContent).toMatch(/deployment #\d+, since /)
     expect(card?.querySelectorAll('.iii-cloud-cell')).toHaveLength(0)
     expect(el.querySelector('[role=toolbar] .iii-cloud-state')).toBeNull()
-    // Each deployment row leads with its number; the footer is the two phone links.
+    // Each deployment row leads with its number; the secrets are under the list.
     expect(el.querySelector('.iii-cloud-dep-title .iii-cloud-dep-num')?.textContent).toMatch(/^#\d+ · $/)
-    expect(el.querySelector('.iii-cloud-envfoot')?.textContent).toContain('More in iii cloud')
+    expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toContain('Secrets and variables')
     // How the environment gets a deploy is in the card too (the desktop "Deploys from" words, in one line).
     expect(card?.textContent).toMatch(/Deploys from (a pull request|an assisted deploy), /)
   })
@@ -218,7 +218,7 @@ describe('the environment page', () => {
     expect(card?.textContent).toContain(`${NEW_SHA.slice(0, 7)} passed the check at ${clock(T(1))}`)
     expect(card?.hasAttribute('data-wait')).toBe(true)
     await click(btn('Review and deploy'))
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
   })
 
   it('no passed-check card when the check is not ready, or dev already serves the checked commit', async () => {
@@ -232,7 +232,7 @@ describe('the environment page', () => {
     const h = await mount(home, ctx({ at: 'env', env: DEV.id }), cloudAnswers(homeCloud))
     await settle()
     const bar = el.querySelector('[role=toolbar]')
-    expect(bar?.querySelector('nav')?.textContent).toBe('Projects / registry · dev')
+    expect(bar?.querySelector('nav')?.textContent).toBe('Home / registry · dev')
     expect(bar?.querySelector('[data-chip]')?.textContent).toBe('Live')
     expect(bar?.textContent).toContain('registry-dev.iii.cloud')
     expect(bar?.textContent).toContain(`as of ${clock(home.refreshed_at!)}`)

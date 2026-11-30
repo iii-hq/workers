@@ -204,7 +204,7 @@ function AddFlow(props: AreaProps<RouteAt<'setup'>> & { cancel: Route | null }) 
   )
 }
 
-/** The path bar's end: who is signed in, and as what ("ana@iii.dev · team iii (Owner)"). */
+/** The path bar's end: who is signed in, and as what ("ana@example.com · team iii (Owner)"). */
 function Who({ status }: { status: Status }) {
   const c = status.connection
   const team = status.project?.team?.name ?? c.teams[0]?.name

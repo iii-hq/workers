@@ -1,10 +1,14 @@
 ---
 name: iii-cloud
 description: >-
-  Take a project to iii cloud from the harness: sign in, import the
-  repository, check iii cloud's plan, run the app on this machine the way the
-  cloud runs it, ask for secrets without seeing them, hand the deploy to the
-  person, and follow it to Ready.
+  Everything about iii cloud: take a project there (sign in, import, check
+  iii cloud's plan, run the app the way the cloud runs it, ask for secrets
+  without seeing them, hand the deploy to the person, follow it to Ready), and
+  answer about an app already there: is it healthy, its logs and errors, what
+  is live, why a deploy failed, expired or can't deploy, other projects on this
+  machine, how the person confirms a rollback, cancel or retry you prepare,
+  where they add an environment, and
+  what only iii cloud's console does (restart, domains, the database).
 ---
 
 # iii-cloud
@@ -25,6 +29,8 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - A plan problem, a failed deployment or a "will this work in the cloud?" question.
 - You replaced a literal credential with `${NAME}` in the compose file and need its value: ask with `iii-cloud::secret`, never in the chat. Any other value is asked for by the page.
 - The person asks you to watch a deployment, or how to deploy.
+- The person asks you to roll back, cancel a deployment or retry one (Proposing a rollback, a cancel or a retry).
+- A question about an app already in iii cloud: health, logs, what is live, why a deploy failed or expired, another project on this machine (Reading what runs), or a change only the person or the console makes (Where the person does it, Not possible from here).
 
 ## Boundaries
 
@@ -39,7 +45,7 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - Never print or store a token or an API key.
 - iii cloud's GitHub App is read-only. Pull requests use the person's own `gh` login.
 - Only the person deploys, approves a deployment, merges the pull request,
-  rolls back, or writes variables, secrets or environment settings. They do it
+  rolls back, cancels, retries, or writes variables, secrets or environment settings. They do it
   on the page. Your job ends when `check {run: true}` passes on the commit:
   tell the person to review and deploy on the page (the "Merge and deploy…"
   button for production, "Deploy <commit> to <env>" for any other environment,
@@ -66,11 +72,124 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - `iii-cloud::check::get` — `{id}`: one kept check as recorded; nothing runs again.
 - `iii-cloud::secret` — only for a literal credential you replaced with `${NAME}` in the compose file (`LITERAL_CREDENTIAL`): ask the person on the page for that ONE name's value, or mark it as not needed. Every other value is asked for by the page. Never for a decision, a worker, a group or a setting: those go in the `harness::ask` card.
 - `iii-cloud::values` — `{manifest?, from?}`: every name the compose file reads, whether iii cloud has it, secret or variable, and where a value can come from. Names and flags only. The person sets them in Secrets and variables on the page.
+- `iii-cloud::propose` — `{action: "rollback" | "cancel" | "retry", environment_id, deployment_id}`: prepare a rollback, a cancel or a retry for the person to confirm. It only reads and changes nothing; the chat draws a card from its answer and the person confirms there, on the page (Proposing a rollback, a cancel or a retry).
 - `iii-cloud::watch` — follow a deployment to Ready and bring back the evidence when it fails.
 - `iii-cloud::handoff::brief` — `{handoff_id}`: what you need for a hand-off (below).
 - `iii-cloud::handoff::progress` — `{handoff_id, working_on, note?}`: tell the page which problems you are working on.
 - `iii-cloud::handoff::worktree` — `{handoff_id}`: your own worktree `{path, branch, base, created, merged_from, conflict}`. `conflict` says what to merge first.
-- The page's, denied to you or never yours: `iii-cloud::handoff`, `handoff::stop`, `deploy`, `api::write`, `secret::provide`, `values::save`, `values::skip`, `problem::skip`, `config::import`, `override::choose`, `on-change` (you only observe it), `on-config-change`, `ui-content`.
+- The page's, denied to you or never yours: `iii-cloud::handoff`, `handoff::stop`, `deploy`, `api::write`, `secret::provide`, `values::save`, `values::skip`, `problem::skip`, `config::import`, `override::choose`, `project::create`, `project::create_environment`, `on-change` (you only observe it), `on-config-change`, `ui-content`.
+
+## Reading what runs
+
+Questions about an app that is already in iii cloud ("is production healthy?",
+"show me yesterday's errors", "why did #19 expire?") are answered with
+`iii-cloud::api {method: "GET", path, query?}`. Never put `?` in `path`: the
+filters go in `query`. The ids come from `iii-cloud::status`: `project.team.id`,
+`project.environments` (id, name, branch) and, for the other projects on this
+machine, `recent_projects` (`team_id`, `cloud_project_id`, `environment_id`).
+Read another project by its own path; never `project::use` it to look: that
+switches the page the person is on.
+
+`E` is `/teams/{team}/environments/{env}`; `P` is `/teams/{team}/projects/{project}`.
+
+| Question | GET | What to read |
+|---|---|---|
+| What serves it, which deploys | `E/deployments` | `current: true` serves; `status`, `status_detail` ("Replaced by #19"), `commit`, `triggered_by`; numbers are project-wide |
+| One deployment | `E/deployments/{id}` | `stages` (name, status, times), `error` |
+| Are the workers up | `E/health` | `status`, `workers[]` (`ready`, `restarts`, `crashloop`), `events[]` (restarts, engine restarts) |
+| Machines | `E/machines` | `groups[]` (workers, `size`, `replicas`), `limits` |
+| Did it scale | `E/machines/scale-events` | `events[]` (`at`, `group`, `from`, `to`, `reason`), newest first |
+| Logs | `E/logs` | `query`: `level` (this and above: `debug`, `info`, `warn`, `error`), `source` (`build`, `provisioning`, `release`, `engine`, `worker`), `worker`, `deployment_id`, `since`/`until` (ISO), `q` (text), `trace_id` or `span_id` (one request's lines), `cursor`; 1,000 lines a page |
+| How noisy, over time | `E/logs/histogram` | `buckets[]` of `error`/`warn`/`info` per `step_seconds` (7 days) |
+| Why the branch can't deploy | `E/plan` | `can_deploy`; `plan.issues[]` with `severity: block`, `location` (file, line), `context.message`; `plan.source` (branch, commit, compose file) |
+| What the branch has | `E/commits` | the branch's latest commits |
+| Database, state, storage | `E/resources` | `kind`, `alias`, `status`, `tier`, `used_by` (the workers) |
+| Its address | `E` and `E/domains` | the environment; `domains[]` (`hostname`, `status`) |
+| What changed in its configuration | `E/config/versions`, then `E/config/versions/{number}/diff` | `versions[]` (`number`, `status` good/failed/pending, `deployment_id`, `applied_by`, `applied_at`, `restarts`), newest first; the diff's `changes[]` (`worker`, `key`, `before`, `after`) against the version before, or `query: {against}` |
+| Variables | `E/variables` | names, `type` (`variable`, `secret`, `builtin`), `status`; a secret's value is never there |
+| Who did what | `P/activity` | `entries[]` (`type`, `summary`, `actor`, `environment_id`, `at`), newest first |
+| The project's environments | `P/environments` | id, name, `production`, `branch`, `manifest` |
+| Deleted projects | `/teams/{team}/deletions` | what can be restored, until when |
+| Who is on the team, who can deploy | `/teams/{team}/members` | `members[]` (`user`, `role`), `invitations[]`, `roles[]`, and `matrix[]` (each `action` with what each role may do) |
+
+A failed deployment: `iii-cloud::watch` brings the evidence, and `E/logs` with
+its `deployment_id` the lines. iii cloud's own diagnosis
+(`…/deployments/{id}/diagnoses`) answers 403 to the worker: don't call it.
+Say what the data says, with times and numbers; never guess a cause the logs
+don't show. Give times in the person's local time (the machine's time zone),
+not UTC. A route that answers `BROWSER_SESSION_ONLY` is the console's only: say
+so, with the console link, and don't call it again.
+
+**"It's down" or "it errors".** In this order, and stop when one explains it:
+
+1. `E/health`: workers not ready, `restarts`, `crashloop`, and the `events`.
+2. `E/logs/histogram`: when the errors started.
+3. `E/logs` with `level: warn` from just before that time (or since the live
+   deployment's `created_at`): the first lines that went wrong.
+4. `E/deployments` and `E/config/versions`: did a deploy or a configuration
+   change land when it started? If so, say which, and that the person can
+   "Roll back" to the deploy before it (Where the person does it).
+
+**"What is on dev and not in production?"** The `current: true` deployment of
+each environment gives the commit each serves. `E/commits` of the environment
+that is ahead lists its branch's commits: the ones above the other's commit are
+the difference. When the other environment serves nothing yet, compare with
+the head of its branch (its own `E/commits`) and list the commits anyway. When
+the list doesn't reach it, `git log <behind>..<ahead>` in the person's folder
+answers.
+
+## Where the person does it
+
+Every change is the person's. Name the place:
+
+| They want to | Where |
+|---|---|
+| Deploy | The environment's Next card: "Deploy <commit> to <env>"; production: "Merge and deploy…" on the Deploy screen |
+| Approve a held deployment | "Review it" on the Next card, then "Confirm deploy" |
+| Cancel a deployment | You call `iii-cloud::propose {action: "cancel"}`; the card's "Review and cancel" opens the deployment's screen with the dialog. Also "Cancel deployment #N" there ("Watch" in the list) |
+| Roll back | You call `iii-cloud::propose {action: "rollback"}`; the card's "Review and roll back" opens the dialog. Also "Roll back" in the environment's Deployments list, on the deploy that was live before |
+| Retry a failed deployment | You call `iii-cloud::propose {action: "retry"}`; the card's "Review and retry" opens the dialog. Also "Retry #N" on the environment's Next card |
+| Set a variable or a secret | "Secrets and variables", under the environment's deployments |
+| Open another project or environment | Home (the first crumb of the path) or the project selector at the top of the sidebar |
+| Add a project | "Add a project" on Home; never call `iii-cloud::project::create` |
+| Add an environment | "New environment" in the sidebar (Owners and Admins, signed in with the browser), with its compose file and branch; never call `iii-cloud::project::create_environment`: it is the person's choice and denied to you |
+
+## Proposing a rollback, a cancel or a retry
+
+When the person asks to roll back, cancel a deployment or retry one, read what
+is there (`E/deployments`, `E/health`) to name the right deployment, then call
+`iii-cloud::propose {action, environment_id, deployment_id}`. It only reads
+(GET) and changes nothing in iii cloud; the chat shows a card with what comes
+back and what stays, and the person confirms with "Review and roll back" (or
+"cancel", "retry"). You never do.
+
+- Say the confirmation is waiting on the card. Never say it was done: you
+  don't know until the person confirms, and `api::write` stays denied to you.
+- A refusal has a `code` and a message for the person (`ALREADY_LIVE`,
+  `NOT_A_ROLLBACK_TARGET`, `NOT_RUNNING`, `NOT_RETRYABLE`): repeat it, name
+  what is true instead, and don't try another way.
+- Retry only when the failure is not the code's (a timed-out image pull, a
+  provider outage, a flaky resource). If the code or the config caused it,
+  a retry fails the same way: the way out is to fix it (a hand-off), not to
+  propose a retry.
+- Roll back to a deployment that was live (`ready` or `replaced`), never the
+  one serving now. Cancel only a deployment that runs or is held.
+
+## Not possible from here
+
+These are in iii cloud's console, not on the page and not through you. Say so
+and always give the environment's own link, never the console's home: from
+`iii-cloud::status`, `connection.cloud_url` + `/` + `project.team.slug` + `/` +
+`project.cloud_project.slug` + `/` + the environment's name (for example
+`https://cloud.iii.dev/acme/shop-2/dev`).
+
+- Restart, stop or resize machines, and scaling (iii cloud takes these from a browser session only).
+- Add or check a domain.
+- Delete an environment or a project; restore a deleted one.
+- Team members and roles, billing.
+- Connect to the managed Postgres from this machine: it is reachable only
+  inside iii cloud (`shared-rw.postgres.svc`), and its 1-hour login comes only
+  from the console. Never ask for its URL or password.
 
 ## Databases
 
@@ -188,6 +307,7 @@ A call fails with a coded error:
 
 - `NOT_CONNECTED`, `NO_PROJECT`, `NOT_READY`, `PLAN_CHANGED`, `MAIN_MOVED`, `PR_HEAD_CHANGED`, `SOURCE_CHANGED`, `PR_NOT_MERGEABLE`: the state is old or missing; fix it and call again.
 - `PERSON_ONLY`: the person changes it on the page.
+- `BROWSER_SESSION_ONLY`: only iii cloud's console does it; give the person the console link (Not possible from here).
 - `NOT_SAVED`: a secret went nowhere (an API key without cloud write, or a tracked `.env`). Tell the person to set it in the console.
 - `PUSH_REFUSED`: `check {push: true}` pushes only your fix branch, or GitHub refused. `MERGE_CONFLICT`: the person's commits conflict with the environment's branch, so `use {from: "checkout"}` left the worktree at the environment's head: in the worktree, `git merge <their branch>`, resolve the files the message lists, commit, check again. `MERGE_IN_PROGRESS`: finish the merge (commit). `WORKTREE_PATH_TAKEN`: the fix branch is checked out elsewhere; tell the person.
 - `RUN_PANIC`, `RUN_REPLACED`, `WORKER_RESTARTED`, and the stage codes of a failed local run: `iii-cloud/plan-codes`.

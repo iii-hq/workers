@@ -1,18 +1,28 @@
-// Projects: the projects on this machine, one "Open" for each, and the one way to add. Every read is a GET
-// through `iii-cloud::api`. The pill is the state of the project's environment.
+// Home (canvas Home4, Home5): the projects on this machine as one table, a row per environment grouped by project.
+// What needs the person comes first, with its one action, then what deploys; each row says what is live, what it
+// serves and its last deploy, the bars to one scale. Every read is a GET through `iii-cloud::api`.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Button, EmptyState, List, ListItem, PageMain, Skeleton } from '@iii-dev/console-ui'
-import { Cloud } from 'lucide-react'
-import { Fragment, type ReactNode, useCallback, useEffect, useState } from 'react'
+import { Button, EmptyState, PageMain, Skeleton } from '@iii-dev/console-ui'
+import { ChevronRight, Cloud } from 'lucide-react'
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { useCloud } from './api'
 import { ConnectView } from './ConnectView'
 import { useActions, useLocked } from './hub'
 import {
+  barParts,
+  barPartsOfCloud,
+  barTotal,
+  dealtIn,
   deletionsUrl,
+  deployOrigin,
+  deployState,
+  doingOfGroup,
+  lastWentLive,
   liveOf,
   minutesLabel,
   needsAction,
+  openProblems,
   plainDetail,
   plainMessage,
   plural,
@@ -20,10 +30,13 @@ import {
   shortDate,
   type Tone,
   tilde,
-  whatWaits,
+  took,
+  type Usual,
+  usualOf,
   when,
 } from './model'
 import {
+  Dot,
   ErrorPanel,
   Fresh,
   LinkButton,
@@ -31,15 +44,14 @@ import {
   moving,
   Notice,
   PathBar,
-  SectionCard,
   Spinner,
   StaleNotice,
-  StatePill,
   useNow,
   useSwitch,
 } from './parts'
 import { type AreaProps, pathOf, type Route, type RouteAt } from './route'
-import type { DeploymentList, Status } from './types'
+import { type BarPart, barScale, StageBar } from './StageBar'
+import type { CloudDeployment, Deploy, DeploymentList, Status } from './types'
 
 /** One project on this machine: a folder and a cloud project, and how the worker takes it up again. */
 export type Place = {
@@ -123,56 +135,166 @@ export function placesOf(s: Status): Place[] {
   return out
 }
 
-type CloudEnv = { id: string; name: string; production: boolean; status?: string }
+export type CloudEnv = { id: string; name: string; production: boolean; status?: string; branch?: string | null }
 type Deletions = {
   deletions: { kind: string; project?: { id: string } | null; restorable: boolean; restorable_until: string | null }[]
 }
 
-/** What the environment serves or is doing, from its first page of deployments: "dev · serves 9c04e7f · deployment #6 · 14:34". The sha is mono. */
-function liveLine(env: string, list: DeploymentList['deployments'], notServed: number): ReactNode {
-  const newest = list[0]
-  const current = list.find((d) => d.current)
-  const fresh = newest && newest !== current ? newest : null
-  const parts: ReactNode[] = [env]
-  if (fresh && (fresh.status === 'queued' || fresh.status === 'in_progress'))
-    parts.push(`deployment #${fresh.number} is running`)
-  else if (fresh?.status === 'needs_action') parts.push(`deployment #${fresh.number} needs your action`)
-  else if (fresh?.status === 'failed') {
-    parts.push(`deployment #${fresh.number} failed`)
-    if (current) parts.push(`still serves #${current.number}`)
-  } else if (current) {
-    parts.push(
-      <>
-        serves <Mono>{sha7(current.commit.sha)}</Mono>
-      </>,
-      `deployment #${current.number}`,
-      when(current.finished_at ?? current.created_at),
-    )
-    if (notServed)
-      parts.push(`${plural(notServed, 'commit')} in your folder ${notServed === 1 ? "isn't" : "aren't"} on ${env}`)
-  } else parts.push('not deployed yet')
-  return parts.map((x, i) => (
-    <Fragment key={i}>
-      {i ? ' · ' : null}
-      {x}
-    </Fragment>
-  ))
+/**
+ * A place's environments and the first page of the deployments of the one its row shows: the project in use has
+ * its environments in the status, another project's are listed by iii cloud. Start's rows and the sidebar's
+ * project menu read the same way.
+ */
+export function usePlaceRead(host: Host, status: Status, place: Place, offline = false) {
+  const key = status.connection.api_key
+  const team = key ? key.team_id : place.teamId
+  const envs = useCloud<{ environments: CloudEnv[] }>(
+    host,
+    status,
+    null,
+    !offline && !place.current && team && place.cp ? `/teams/${team}/projects/${place.cp}/environments` : null,
+  )
+  const listed = place.current
+    ? status.project?.environments
+    : envs.data?.environments.filter((e) => e.status !== 'deleting')
+  const env = place.current
+    ? (status.project?.environment ?? null)
+    : (listed?.find((e) => e.id === place.env) ?? listed?.find((e) => e.production) ?? listed?.[0] ?? null)
+  const deploys = useCloud<DeploymentList>(
+    host,
+    status,
+    null,
+    !offline && team && env ? `/teams/${team}/environments/${env.id}/deployments` : null,
+  )
+  return { team, envs, listed, env, deploys }
 }
 
-/** The environment's state as the pill says it: the shared words, with "Needs you" and "Not deployed yet". */
-function pillOf(live: ReturnType<typeof liveOf>): { label: string; tone: Tone } | null {
-  if (!live) return null
-  if (live.label === 'Nothing live yet') return { label: 'Not deployed yet', tone: 'ghost' }
-  if (live.label === 'Last deployment failed') return { label: 'Failed', tone: 'alert' }
-  if (live.label === 'Needs your action') return { label: 'Needs you', tone: 'warn' }
-  return { label: live.label, tone: live.tone }
+/** One environment's state in a chip or a menu line: the dot and the word. `n`: the deployment going on. */
+export function chipOf(
+  list: CloudDeployment[] | null | undefined,
+  nextCursor: string | null | undefined,
+  held = false,
+  none = 'not deployed',
+): { tone: Tone; word: string; n?: number } | null {
+  if (!list) return null
+  const newest = list[0]
+  if (newest && (newest.status === 'queued' || newest.status === 'in_progress'))
+    return { tone: 'live', word: 'deploying', n: newest.number }
+  if (held || newest?.status === 'needs_action') return { tone: 'warn', word: 'needs you', n: newest?.number }
+  const live = liveOf(list, nextCursor)
+  if (live?.label === 'Last deployment failed') return { tone: 'alert', word: 'failed', n: newest?.number }
+  if (live?.label === 'Live') return { tone: 'ok', word: 'live' }
+  return { tone: 'ghost', word: none }
 }
+
+/** What a row hands the list: the project's environments with the first page of each one's deployments. */
+export type Snapshot = {
+  place: Place
+  envs: {
+    id: string
+    name: string
+    production: boolean
+    branch?: string | null
+    list: CloudDeployment[] | null
+    cursor?: string | null
+  }[]
+}
+
+/** Reads one more environment of a row and says what it read; draws nothing. */
+function EnvFeed({
+  host,
+  status,
+  team,
+  envId,
+  onRead,
+}: {
+  host: Host
+  status: Status
+  team: string
+  envId: string
+  onRead: (id: string, list: DeploymentList | null) => void
+}) {
+  const c = useCloud<DeploymentList>(host, status, null, `/teams/${team}/environments/${envId}/deployments`)
+  useEffect(() => onRead(envId, c.data), [envId, c.data, onRead])
+  return null
+}
+
+/** Something only the person can do in one environment: what its row says, and the one action. */
+type Need = {
+  place: string
+  env: string
+  tone: 'warn' | 'alert'
+  word: string
+  detail: string
+  label: string
+  off: boolean
+  onClick: () => void
+}
+
+/** One environment's row: its state, what it serves, its newest deployment, and what waits on the person there. */
+export type EnvLine = {
+  id: string
+  name: string
+  tone: Tone
+  /** '' while its deployments are read. */
+  word: string
+  detail: string | null
+  need: Need | null
+  serving: CloudDeployment | null
+  last: CloudDeployment | null
+  /** The deployment going on: the worker's own when it follows one (fresher between reads), else iii cloud's newest. */
+  going: { cloud: CloudDeployment | null; local: Deploy | null } | null
+  /** The order of the rows: needs the person 0, deploying 1, the rest 2. */
+  rank: number
+}
+
+function envLine(s: Status, place: Place, e: Snapshot['envs'][number], needs: Need[], local: Deploy | null): EnvLine {
+  const list = e.list
+  const need = needs.find((n) => n.place === place.key && n.env === e.id) ?? null
+  const newest = list?.[0] ?? null
+  const cloudGoing = newest && (newest.status === 'queued' || newest.status === 'in_progress') ? newest : null
+  const going = local ? { cloud: null, local } : cloudGoing ? { cloud: cloudGoing, local: null } : null
+  const serving = list?.find((d) => d.current) ?? null
+  const base = { id: e.id, name: e.name, need, serving, last: newest, going }
+  if (need) return { ...base, tone: need.tone, word: need.word, detail: need.detail, rank: 0 }
+  if (going)
+    return { ...base, tone: 'live', word: `Deploying #${local?.number ?? cloudGoing?.number}`, detail: null, rank: 1 }
+  const chip = chipOf(list, e.cursor)
+  if (!chip) return { ...base, tone: 'ghost', word: '', detail: null, rank: 2 }
+  // A deployment iii cloud holds that the worker doesn't follow (started elsewhere).
+  if (chip.word === 'needs you')
+    return { ...base, tone: 'warn', word: 'Needs you', detail: `iii cloud holds #${chip.n} until you approve it.`, rank: 0 }
+  const p = s.project
+  const here = place.current && e.id === p?.environment?.id
+  if (chip.word === 'live') {
+    const n = here ? (p?.checkout.not_served?.length ?? 0) : 0
+    const detail = n ? `${plural(n, 'commit')} in your folder ${n === 1 ? "isn't" : "aren't"} on it` : null
+    return { ...base, tone: 'ok', word: 'Live', detail, rank: 2 }
+  }
+  const pr = here && s.pr?.state === 'OPEN' ? s.pr : null
+  const branch = place.current ? p?.environments.find((x) => x.id === e.id)?.branch : e.branch
+  const detail = pr
+    ? `waiting for PR #${pr.number}`
+    : e.production && branch
+      ? `deploys when a pull request into ${branch} is merged`
+      : null
+  return { ...base, tone: 'ghost', word: 'Not deployed yet', detail, rank: 2 }
+}
+
+/** The stages a row's bar draws: the deployment going on, else the newest. */
+function barOf(l: EnvLine, usual: Usual, now: number): BarPart[] {
+  if (l.going?.cloud) return barPartsOfCloud(l.going.cloud, usual, now)
+  if (l.going?.local) return barParts(l.going.local, usual, now)
+  return l.last ? barPartsOfCloud(l.last, usual, now) : []
+}
+
+/** What every row's bar is drawn against: the stages' usual times and the one scale. */
+type Bars = { usual: Usual; scaleMs: number; now: number }
 
 type RowProps = {
   host: Host
   status: Status
   place: Place
-  narrow: boolean
   /** Not signed in: no reads, no live state, and nothing to open that is not in use. */
   offline: boolean
   locked: boolean
@@ -183,35 +305,37 @@ type RowProps = {
   report: (key: string, failure: string | null) => void
   /** Moves when the person presses "Try again" on the list. */
   retry: number
+  /** The project's environments and their deployments, for the list to order, count and draw (null: gone). */
+  feed: (key: string, snapshot: Snapshot | null) => void
+  /** Its environments' rows, made by the list from what `feed` gave; null until then. */
+  lines: EnvLine[] | null
+  bars: Bars
 }
 
-function PlaceRow({ host, status, place, narrow, offline, locked, switching, go, open, report, retry }: RowProps) {
+/** One project: its name, folder and team, then a row per environment (or one line saying why there are none). */
+function PlaceRow({
+  host,
+  status,
+  place,
+  offline,
+  locked,
+  switching,
+  go,
+  open,
+  report,
+  retry,
+  feed,
+  lines,
+  bars,
+}: RowProps) {
   const key = status.connection.api_key
   const p = status.project
-  const team = key ? key.team_id : place.teamId
-  // The project in use: its environments are in the status. Another one: iii cloud lists them.
-  const envs = useCloud<{ environments: CloudEnv[] }>(
-    host,
-    status,
-    null,
-    !offline && !place.current && team && place.cp ? `/teams/${team}/projects/${place.cp}/environments` : null,
-  )
-  const listed = place.current ? p?.environments : envs.data?.environments.filter((e) => e.status !== 'deleting')
-  const env = place.current
-    ? (p?.environment ?? null)
-    : (listed?.find((e) => e.id === place.env) ?? listed?.find((e) => e.production) ?? listed?.[0] ?? null)
-  const deploys = useCloud<DeploymentList>(
-    host,
-    status,
-    null,
-    !offline && team && env ? `/teams/${team}/environments/${env.id}/deployments` : null,
-  )
+  const { team, envs, listed, env, deploys } = usePlaceRead(host, status, place, offline)
   const gone =
     (!place.current && envs.error?.status === 404) ||
     (place.current && !!status.problems?.some((x) => x.code === 'PROJECT_DELETED'))
   const deletions = useCloud<Deletions>(host, status, null, gone && team ? `/teams/${team}/deletions` : null)
   const list = deploys.data?.deployments
-  const live = liveOf(list, deploys.data?.next_cursor)
   // A read that failed over an answer we still hold keeps the answer; the list's notice says the rest.
   const readError = deploys.data ? null : ((envs.error && !gone ? envs.error : deploys.error) ?? null)
   const failure = readError ? readError.message : null
@@ -222,157 +346,200 @@ function PlaceRow({ host, status, place, narrow, offline, locked, switching, go,
     report(rowKey, failure)
     return () => report(rowKey, null)
   }, [report, rowKey, failure])
+  // The project's other environments (an API key reaches one): each is read once, for its row.
+  const [more, setMore] = useState<Record<string, DeploymentList | null>>({})
+  const onMore = useCallback(
+    (id: string, l: DeploymentList | null) => setMore((m) => (m[id] === l ? m : { ...m, [id]: l })),
+    [],
+  )
+  const others = key || offline || gone || !team ? [] : (listed ?? []).filter((e) => e.id !== env?.id)
+  const shown = (listed ?? []).filter((e) => !key || e.id === env?.id)
+  const snapshot = useMemo<Snapshot | null>(
+    () =>
+      gone || offline || !team || !listed
+        ? null
+        : {
+            place,
+            envs: shown.map((e) => ({
+              id: e.id,
+              name: e.name,
+              production: e.production,
+              branch: 'branch' in e ? e.branch : null,
+              list: e.id === env?.id ? (list ?? null) : (more[e.id]?.deployments ?? null),
+              cursor: e.id === env?.id ? deploys.data?.next_cursor : more[e.id]?.next_cursor,
+            })),
+          },
+    // `place`, `listed` and `shown` are rebuilt each render (a loop through `feed`): what they hold is listed here.
+    [place.key, gone, offline, team, place.current ? p?.environments : envs.data, env?.id, list, more],
+  )
+  useEffect(() => {
+    feed(rowKey, snapshot)
+    return () => feed(rowKey, null)
+  }, [feed, rowKey, snapshot])
   // Only a press of "Try again" reads again (the refetches change every render, so they are not listed).
   useEffect(() => {
     if (!retry) return
     refetchEnvs()
     refetchDeploys()
   }, [retry, refetchEnvs, refetchDeploys])
-  // A deploy going on from this folder (any of its environments): the row says so.
-  const now = useNow(15_000)
-  const going = moving(status).find(
-    (m) =>
-      !needsAction(m.deploy) &&
-      (place.current ? !m.other : m.path === place.path && (!place.cp || m.cloudProject === place.cp)),
-  )
-  const run = going?.deploy
-  // A deployment iii cloud holds for approval, named in the row: the selected environment's of the project in use
-  // is in `whatWaits`; any other environment's, and another project's, is named here.
-  const held = moving(status).find(
-    (m) =>
-      needsAction(m.deploy) &&
-      (place.current
-        ? !m.other && m.deploy.environment_id !== p?.environment?.id
-        : m.path === place.path && (!place.cp || m.cloudProject === place.cp)),
-  )
-  const waits = place.current
-    ? [...whatWaits(status), ...(held ? ['a held deployment'] : [])]
-    : held
-      ? ['a held deployment']
-      : []
 
-  let line1: ReactNode
-  if (gone) {
-    const rec = deletions.data?.deletions.find((d) => d.kind === 'project' && d.project?.id === place.cp)
-    line1 =
-      rec?.restorable && rec.restorable_until
-        ? `restorable until ${shortDate(rec.restorable_until)}`
-        : 'deleted in iii cloud'
-  } else if (held && !going) {
-    line1 = `${held.env ?? env?.name ?? 'deploying'} · deployment #${held.deploy.number} needs your action`
-  } else if (going && run) {
-    line1 = `${going.env ?? env?.name ?? 'deploying'} · deployment #${run.number} is running · ${minutesLabel(now - Date.parse(run.created_at))} so far${held ? ` · ${held.env ?? 'another environment'} deployment #${held.deploy.number} needs your action` : ''}${waits
-      .filter((w) => w !== 'a held deployment')
-      .map((w) => ` · ${w}`)
-      .join('')}`
-  } else if (offline) line1 = "Sign in to see what's live"
-  // Only the folder and the names are known: say what exists, and how to see the rest.
-  else if (!team) line1 = place.envName ? `${place.envName} · open it to see what's live` : "Open it to see what's live"
-  else if (readError) line1 = <span className="iii-cloud-faint">What is live isn't known yet</span>
-  else if (env && list) {
-    const notServed = place.current ? (p?.checkout.not_served?.length ?? 0) : 0
-    line1 = liveLine(env.name, list, notServed)
-    if (waits.length)
-      line1 = (
-        <>
-          {line1} · {waits.join(', ')}
-        </>
-      )
-  } else if (listed && !env) line1 = 'no environment yet'
-  else line1 = <Skeleton className="iii-cloud-skeleton-row" />
-
-  const teamWord = place.teamName ? ` · team ${place.teamName}` : ''
-  const line2 = (
-    <>
-      <Mono>{tilde(place.path)}</Mono>
-      {teamWord}
-    </>
-  )
   const name = key ? place.repository : place.name
-  const state = gone
-    ? { label: 'Deleted', tone: 'ghost' as const }
-    : waits.length
-      ? { label: 'Needs you', tone: 'warn' as const }
-      : run
-        ? { label: 'Deploying', tone: 'live' as const }
-        : offline
-          ? null
-          : pillOf(live)
-  const pill = state ? <StatePill state={state} /> : null
   const mine = switching === place.key
   const listedEnv = listed?.some((e) => e.id === place.env) ? place.env : null
-  const doOpen = () =>
+  // The project in use opens where it is; another is taken up with project::use, on the environment asked for.
+  const openAt = (envId: string | null, envName?: string | null) =>
     place.current
-      ? go(p?.workspace ? { at: 'env', env: '' } : { at: 'setup' })
-      : open(
-          place.key,
-          name,
-          {
-            path: place.path,
-            ...(place.cp ? { cloud_project_id: place.cp } : {}),
-            ...(listedEnv ? { environment_id: listedEnv } : {}),
-            mode: place.mode,
-          },
-          place.envName,
-        )
+      ? go(p?.workspace ? { at: 'env', env: envId ?? '' } : { at: 'setup' })
+      : open(place.key, name, openPayload(place, envId), envName ?? place.envName)
   const cloud = deletionsUrl(status, status.connection.teams.find((t) => t.id === team)?.slug)
-  // Until iii cloud lists the row's environments, Open can't tell which one to ask for.
+  // Until iii cloud lists the project's environments, Open can't tell which one to ask for.
   const reading = !place.current && envs.loading && !envs.data && !envs.error
   const off = !!switching || (!place.current && (offline || locked || reading))
-
-  const label = (
-    <span className="iii-cloud-row iii-cloud-start-name">
-      <span className="iii-cloud-start-title">{name}</span>
-      {pill}
-    </span>
+  const openButton = (
+    <Button
+      size="sm"
+      variant="secondary"
+      aria-label={`Open ${name} in ${tilde(place.path)}`}
+      aria-busy={reading || mine || undefined}
+      disabled={off}
+      onClick={() => openAt(listedEnv)}
+    >
+      {mine || reading ? <Spinner /> : null}
+      Open
+    </Button>
   )
-  const description = (
-    <span className="iii-cloud-start-lines">
-      <span className="iii-cloud-start-state">{line1}</span>
-      <span className="iii-cloud-start-path">{line2}</span>
-    </span>
+  // The project's one line when it has no rows to show: deleted, signed out, unknown or still read.
+  const message = (word: ReactNode, detail: ReactNode, action: ReactNode, envName?: string | null) => (
+    <div role="row" className="iii-cloud-home-row iii-cloud-home-msg">
+      <span role="cell" className="iii-cloud-home-env">
+        {envName ?? ''}
+      </span>
+      <span role="cell" className="iii-cloud-home-now">
+        {word}
+        {detail ? <span className="iii-cloud-desc">{detail}</span> : null}
+      </span>
+      <span role="cell" className="iii-cloud-home-last">
+        {action}
+      </span>
+    </div>
   )
-
-  if (narrow && !gone) {
-    // On a phone the whole row opens the project; the chip on the name's line says its state.
-    return (
-      <ListItem
-        className="iii-cloud-start-row"
-        aria-label={`Open ${name} in ${tilde(place.path)}`}
-        aria-busy={reading || mine || undefined}
-        disabled={off}
-        label={label}
-        description={description}
-        onClick={doOpen}
-      />
+  let body: ReactNode
+  if (gone) {
+    const rec = deletions.data?.deletions.find((d) => d.kind === 'project' && d.project?.id === place.cp)
+    body = message(
+      <span className="iii-cloud-home-word">
+        <Dot tone="ghost" />
+        Deleted
+      </span>,
+      rec?.restorable && rec.restorable_until
+        ? `restorable until ${shortDate(rec.restorable_until)}`
+        : 'deleted in iii cloud',
+      cloud ? <LinkButton href={cloud}>Open in iii cloud</LinkButton> : null,
     )
-  }
-  return (
-    <ListItem
-      as="div"
-      className="iii-cloud-start-row"
-      label={label}
-      description={description}
-      trailing={
-        gone ? (
-          cloud ? (
-            <LinkButton href={cloud}>Open in iii cloud</LinkButton>
-          ) : undefined
-        ) : (
-          <Button
-            size="sm"
-            variant="secondary"
-            aria-label={`Open ${name} in ${tilde(place.path)}`}
-            aria-busy={reading || mine || undefined}
-            disabled={off}
-            onClick={doOpen}
-          >
-            {mine || reading ? <Spinner /> : null}
-            Open
+  } else if (offline) body = message(null, "Sign in to see what's live", openButton, place.envName ?? env?.name)
+  // Only the folder and the names are known: say what exists, and how to see the rest.
+  else if (!team) body = message(null, "Open it to see what's live", openButton, place.envName)
+  else if (readError) body = message(null, "What is live isn't known yet", openButton, env?.name)
+  else if (listed && !listed.length) body = message(null, 'No environment yet', openButton)
+  else if (!lines) body = message(<Skeleton className="iii-cloud-skeleton-row" />, null, openButton)
+  else
+    body = lines.map((l) => {
+      const parts = barOf(l, bars.usual, bars.now)
+      const total = barTotal(parts)
+      const doing = l.going ? doingOfGroup(parts.find((x) => x.state === 'run')?.key ?? '') : undefined
+      const detail = doing ? doing.toLowerCase() : l.detail
+      let last: ReactNode = null
+      if (l.need)
+        last = (
+          <Button size="sm" variant="secondary" className="iii-cloud-home-act" disabled={l.need.off} onClick={l.need.onClick}>
+            {l.need.label}
           </Button>
         )
+      else if (l.going) {
+        const since = Date.parse((l.going.cloud ?? l.going.local)?.created_at ?? '')
+        last = (
+          <>
+            <StageBar parts={parts} scaleMs={bars.scaleMs} size="row" label={`${name} · ${l.name}, deploying`} />
+            <span className="iii-cloud-desc">{`${minutesLabel(bars.now - since)} so far`}</span>
+          </>
+        )
+      } else if (l.last) {
+        const d = l.last
+        // `status.deploys` holds the selected environment's only: another one's origin is unknown, so only who started it.
+        const o = deployOrigin(status, { id: d.id, type: d.type }, d)
+        const origin = o.from === 'console' && !status.deploys.some((x) => x.id === d.id) ? o.by : o.origin
+        const what = d === l.serving ? null : `#${d.number} ${deployState(d).label.toLowerCase()}`
+        last = (
+          <>
+            {total ? (
+              <StageBar
+                parts={parts}
+                scaleMs={bars.scaleMs}
+                size="row"
+                past={!d.current}
+                label={`${name} · ${l.name} #${d.number}`}
+              />
+            ) : null}
+            <span className="iii-cloud-desc">
+              {[what, total ? dealtIn(d) : null, origin, when(d.created_at)].filter(Boolean).join(' · ')}
+            </span>
+          </>
+        )
       }
-    />
+      return (
+        <div key={l.id} role="row" className="iii-cloud-home-row" data-tone={l.need?.tone}>
+          <span role="cell" className="iii-cloud-home-env">
+            <button
+              type="button"
+              className="iii-cloud-home-open"
+              aria-label={`Open ${name} · ${l.name}`}
+              disabled={!!switching || (!place.current && locked)}
+              onClick={() => openAt(l.id, l.name)}
+            >
+              {l.name}
+            </button>
+          </span>
+          <span role="cell" className="iii-cloud-home-now">
+            {l.word ? (
+              <span className="iii-cloud-home-word">
+                <Dot tone={l.tone} />
+                {l.word}
+              </span>
+            ) : (
+              <Skeleton className="iii-cloud-skeleton-row" />
+            )}
+            {detail ? <span className="iii-cloud-desc">{detail}</span> : null}
+          </span>
+          <span role="cell" className="iii-cloud-home-serving">
+            {l.serving ? (
+              <Mono>{`${sha7(l.serving.commit.sha)} · #${l.serving.number}`}</Mono>
+            ) : (
+              <span className="iii-cloud-faint">—</span>
+            )}
+          </span>
+          <span role="cell" className="iii-cloud-home-last">
+            {last}
+          </span>
+          <ChevronRight className="iii-cloud-home-chev" aria-hidden />
+        </div>
+      )
+    })
+
+  const readers = others.map((e) => (
+    <EnvFeed key={e.id} host={host} status={status} team={team ?? ''} envId={e.id} onRead={onMore} />
+  ))
+  return (
+    <div role="rowgroup" aria-label={name} className="iii-cloud-home-group">
+      {readers}
+      <div role="row" className="iii-cloud-home-project">
+        <span role="rowheader" className="iii-cloud-home-name">
+          {name}
+        </span>
+        <Mono>{tilde(place.path)}</Mono>
+        {place.teamName ? <span className="iii-cloud-desc">{`team ${place.teamName}`}</span> : null}
+      </div>
+      {body}
+    </div>
   )
 }
 
@@ -424,12 +591,102 @@ function Account({ host, status }: { host: Host; status: Status }) {
   )
 }
 
-const FOOTNOTE =
-  "Opening a project doesn't stop the others. A check, a deploy and your agent keep going, and the project's row says what they are doing."
-const FOOTNOTE_PHONE =
-  'The whole row opens the project. A check, a deploy and your agent keep going on this machine, and the row says what they are doing.'
+export const nameOf = (s: Status, p: Place) => (s.connection.api_key ? p.repository : p.name)
 
-/** The projects on this machine: desktop one column, phone one row per project. */
+/** What `project::use` is asked for to open `envId` of a place. */
+export const openPayload = (place: Place, envId: string | null) => ({
+  path: place.path,
+  ...(place.cp ? { cloud_project_id: place.cp } : {}),
+  ...(envId ? { environment_id: envId } : {}),
+  mode: place.mode,
+})
+
+/**
+ * What needs the person, environment by environment: values the check waits for, the agent's question, a deployment
+ * iii cloud holds, and a deployment that failed (from the deployments each project read). The project in use is
+ * answered from the status; another project's can only be a held or a failed deployment.
+ */
+function needsYou(
+  s: Status,
+  places: Place[],
+  snaps: Record<string, Snapshot>,
+  go: (r: Route) => void,
+  openAt: (place: Place, envId: string) => void,
+  busy: boolean,
+): Need[] {
+  const out: Need[] = []
+  const p = s.project
+  const held = moving(s).filter((m) => needsAction(m.deploy))
+  for (const pl of places) {
+    const off = !pl.current && busy
+    const to = (envId: string, route: Route) => (pl.current ? go(route) : openAt(pl, envId))
+    const add = (env: string, n: Omit<Need, 'place' | 'env' | 'off'>) => out.push({ ...n, place: pl.key, env, off })
+    if (pl.current && p?.environment) {
+      const envId = p.environment.id
+      const waiting = s.secrets.filter((r) => r.state === 'waiting').length
+      if (waiting) {
+        const fixing = s.agent?.state === 'working' ? openProblems(s).length : 0
+        add(envId, {
+          tone: 'warn',
+          word: 'Needs you',
+          detail: `The check needs ${plural(waiting, 'value')} only you have.${fixing ? ` Your agent is fixing ${plural(fixing, 'problem')}.` : ''}`,
+          label: 'Open the check',
+          onClick: () => go({ at: 'deploy', env: envId }),
+        })
+      }
+      if (s.agent?.state === 'waiting_for_you')
+        add(envId, {
+          tone: 'warn',
+          word: 'Needs you',
+          detail: s.agent.question ?? 'Your agent has a question in its chat.',
+          label: 'Open',
+          onClick: () => go({ at: 'env', env: envId }),
+        })
+    }
+    for (const m of held.filter((m) =>
+      pl.current ? !m.other : m.path === pl.path && (!pl.cp || m.cloudProject === pl.cp),
+    ))
+      add(m.deploy.environment_id, {
+        tone: 'warn',
+        word: 'Needs you',
+        detail: `iii cloud holds #${m.deploy.number} until you approve it.`,
+        label: 'Open',
+        onClick: () => to(m.deploy.environment_id, { at: 'env', env: m.deploy.environment_id, deploy: m.deploy.id }),
+      })
+    for (const e of snaps[pl.key]?.envs ?? []) {
+      const newest = e.list?.[0]
+      if (!newest || chipOf(e.list, null)?.word !== 'failed') continue
+      const serves = e.list?.find((d) => d.current)
+      add(e.id, {
+        tone: 'alert',
+        word: `Failed #${newest.number}`,
+        detail: serves ? `It still serves #${serves.number}.` : 'Nothing serves it yet.',
+        label: pl.current ? 'See what failed' : 'Open',
+        onClick: () => to(e.id, { at: 'env', env: e.id, deploy: newest.id }),
+      })
+    }
+  }
+  return out
+}
+
+/** The count line above the table: how many environments need the person, deploy, failed, are live, not deployed. */
+function countsOf(lines: EnvLine[]) {
+  const n = (f: (l: EnvLine) => boolean) => lines.filter(f).length
+  return [
+    { tone: 'warn' as const, n: n((l) => l.tone === 'warn'), word: 'needs you', words: 'need you' },
+    { tone: 'live' as const, n: n((l) => !!l.going && !l.need), word: 'deploying', words: 'deploying' },
+    { tone: 'alert' as const, n: n((l) => l.tone === 'alert'), word: 'failed', words: 'failed' },
+    { tone: 'ok' as const, n: n((l) => l.tone === 'ok'), word: 'live', words: 'live' },
+    {
+      tone: 'ghost' as const,
+      n: n((l) => l.word === 'Not deployed yet'),
+      word: 'not deployed yet',
+      words: 'not deployed yet',
+    },
+  ].filter((c) => c.n)
+}
+
+/** The projects on this machine: one table, a row per environment; on a phone the rows stack. */
 export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt<'start'>>) {
   const locked = useLocked(host, status)
   const { switching, error, switchTo, dialog } = useSwitch(host, status, go)
@@ -443,6 +700,17 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
       return failure ? { ...rest, [k]: failure } : rest
     })
   }, [])
+  const [snaps, setSnaps] = useState<Record<string, Snapshot>>({})
+  const feed = useCallback((k: string, snap: Snapshot | null) => {
+    setSnaps((m) => {
+      if (snap) return m[k] === snap ? m : { ...m, [k]: snap }
+      const { [k]: _gone, ...rest } = m
+      return k in m ? rest : m
+    })
+  }, [])
+  // What is going on is drawn as of the last read ("as of 14:40"), not as of this second.
+  const ticking = useNow(15_000)
+  const now = status.refreshed_at ? Date.parse(status.refreshed_at) || ticking : ticking
   const failed = Object.values(failures)
   const places = placesOf(status)
   const key = status.connection.api_key
@@ -455,13 +723,42 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
     setTried(name)
     switchTo(k, name, payload, envName)
   }
-  const rows = places.map((p) => (
+  const needs = offline
+    ? []
+    : needsYou(
+        status,
+        places,
+        snaps,
+        go,
+        (pl, envId) => open(pl.key, nameOf(status, pl), openPayload(pl, envId), null),
+        !!switching || locked,
+      )
+  // The worker's own deploys going on, by environment: fresher than iii cloud's list between reads.
+  const going = moving(status).filter((m) => !needsAction(m.deploy))
+  const lines: Record<string, EnvLine[]> = {}
+  for (const [k, sn] of Object.entries(snaps))
+    lines[k] = sn.envs
+      .map((e) => envLine(status, sn.place, e, needs, going.find((m) => m.deploy.environment_id === e.id)?.deploy ?? null))
+      .sort((a, b) => a.rank - b.rank)
+  const all = Object.values(lines).flat()
+  const usual = usualOf(
+    lastWentLive(
+      Object.values(snaps).flatMap((sn) => sn.envs.flatMap((e) => e.list ?? [])),
+      null,
+    ),
+  )
+  const totals = all.map((l) => barTotal(barOf(l, usual, now)))
+  const bars: Bars = { usual, scaleMs: barScale(totals), now }
+  // What needs the person first, then what deploys; otherwise the order of `placesOf`.
+  const rank = (pl: Place) => Math.min(2, ...(lines[pl.key] ?? []).map((l) => l.rank))
+  const ordered = [...places].sort((a, b) => rank(a) - rank(b))
+  const counts = countsOf(all)
+  const rows = ordered.map((pl) => (
     <PlaceRow
-      key={p.key}
+      key={pl.key}
       host={host}
       status={status}
-      place={p}
-      narrow={narrow}
+      place={pl}
       offline={offline}
       locked={locked}
       switching={switching}
@@ -469,18 +766,17 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
       open={open}
       report={report}
       retry={retry}
+      feed={feed}
+      lines={lines[pl.key] ?? null}
+      bars={bars}
     />
   ))
-  const list = (
-    <List aria-label="Projects on this machine" className={narrow ? 'iii-cloud-phonelist' : undefined}>
-      {rows}
-    </List>
-  )
   const add = (size: 'sm' | 'lg', variant: 'primary' | 'secondary') => (
     <Button size={size} variant={variant} onClick={() => go(addRoute)}>
       Add a project
     </Button>
   )
+  const where = `${plural(places.length, 'project')}${all.length ? ` · ${plural(all.length, 'environment')}` : ''} on this machine`
   return (
     <PageMain className="iii-cloud-main">
       <PathBar
@@ -490,12 +786,12 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
         rule
         end={
           <>
-            {narrow || offline ? null : <span className="iii-cloud-desc">{whoIs(status)}</span>}
             <Fresh host={host} status={status} narrow={narrow} />
+            {narrow || key || !places.length ? null : add('sm', 'primary')}
           </>
         }
       >
-        {narrow ? null : <span className="iii-cloud-desc">on this machine</span>}
+        {narrow || !places.length ? null : <span className="iii-cloud-desc">{where}</span>}
       </PathBar>
       <div className="iii-cloud-body iii-cloud-scroll iii-cloud-start">
         <StaleNotice host={host} status={status} />
@@ -521,16 +817,49 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
         ) : null}
         {narrow && !offline && !key ? <p className="iii-cloud-desc">{`Signed in as ${whoIs(status)}`}</p> : null}
         {places.length ? (
-          narrow ? (
-            <>
-              <div className="iii-cloud-start-card">{list}</div>
-              {key ? null : <div className="iii-cloud-start-adds">{add('lg', 'secondary')}</div>}
-            </>
-          ) : (
-            <SectionCard title={plural(places.length, 'project')} end={key ? undefined : add('sm', 'primary')} flush>
-              {list}
-            </SectionCard>
-          )
+          <>
+            {counts.length ? (
+              <div role="status" aria-label="Environments" className="iii-cloud-home-counts">
+                {counts.map((c) => (
+                  <span key={c.word} className="iii-cloud-home-count">
+                    <Dot tone={c.tone} />
+                    <b>{c.n}</b>
+                    {c.n === 1 ? c.word : c.words}
+                  </span>
+                ))}
+                {needs.length ? null : <span className="iii-cloud-desc">Nothing needs you.</span>}
+              </div>
+            ) : null}
+            <div className="iii-cloud-home">
+              <div role="table" aria-label="Projects on this machine">
+                {narrow ? null : (
+                  <div role="row" className="iii-cloud-home-cols">
+                    <span role="columnheader">Environment</span>
+                    <span role="columnheader">Now</span>
+                    <span role="columnheader">Serving</span>
+                    <span role="columnheader">Last deploy</span>
+                  </div>
+                )}
+                {rows}
+              </div>
+              <div className="iii-cloud-home-foot">
+                <span className="iii-cloud-grow">
+                  {totals.some(Boolean)
+                    ? `Bars: each deploy's stages, to one scale (the longest, ${took(bars.scaleMs)}). A row opens its environment.`
+                    : 'A row opens its environment.'}
+                </span>
+                <a
+                  className="iii-cloud-linkbtn iii-cloud-small"
+                  href={status.connection.cloud_url}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  All deployments in iii cloud
+                </a>
+              </div>
+            </div>
+            {narrow && !key ? <div className="iii-cloud-start-adds">{add('lg', 'secondary')}</div> : null}
+          </>
         ) : (
           <EmptyState
             icon={Cloud}
@@ -539,7 +868,6 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
             action={key ? undefined : { label: 'Add a project', onClick: () => go(addRoute) }}
           />
         )}
-        {places.length > 1 ? <p className="iii-cloud-desc">{narrow ? FOOTNOTE_PHONE : FOOTNOTE}</p> : null}
       </div>
       {dialog}
     </PageMain>

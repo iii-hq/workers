@@ -16,8 +16,8 @@ import {
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Check, Circle, CircleDot, Copy } from 'lucide-react'
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
-import { cloudWrite, useCloud } from './api'
+import { Fragment, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import { type Cloud, cloudWrite, useCloud } from './api'
 import { clock, useLaunch } from './asked'
 import {
   ActionBar,
@@ -32,6 +32,7 @@ import {
   TypedConfirm,
 } from './CheckStage'
 import { useDeployments } from './EnvOverview'
+import { type LogLine, useDeploymentEvents } from './follow'
 import { handOff, openAgentChat } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
 import { Deleted } from './Manage'
@@ -42,18 +43,22 @@ import {
   COMPOSE_ISSUE,
   cloudStageLabel,
   composeFile,
+  DOING,
   deployOrigin,
   deployState,
   deployWord,
   envPageUrl,
   failureWords,
   isFailedDeploy,
+  lapse,
+  lastWentLive,
   listMayHideServing,
   minutesLabel,
   needsAction,
   planCodeWords,
   plural,
   RESOURCE_KIND,
+  STAGE_KEYS,
   type StageRow,
   sendLabel,
   servingId,
@@ -61,9 +66,10 @@ import {
   sha7,
   stageKeyOf,
   stageRows,
+  usualOf,
+  type WentLive,
 } from './model'
 import {
-  Dot,
   Fresh,
   LinkButton,
   Mono,
@@ -77,31 +83,19 @@ import {
   useNow,
 } from './parts'
 import { type AreaProps, envState, pathOf, type RouteAt } from './route'
-import type { BranchRef, Deploy, Status } from './types'
+import { barScale, StageBar } from './StageBar'
+import type { BranchRef, Deploy, Health, Machines, Status } from './types'
 
 type Act = ReturnType<typeof useActions>
-type Health = { status: string; workers: { ready: boolean }[] }
-type LogPage = { lines: { worker: string | null; message: string }[] }
 
 const span = (from: string, to: string) => Date.parse(to) - Date.parse(from)
-/** "stopped while starting the workers": the cloud's stage names, as an activity. */
-const WHILE: Record<string, string> = {
-  validation: 'validating the plan',
-  build: 'building the image',
-  resources: 'creating resources',
-  config_secrets: 'applying config and secrets',
-  release: 'running the release command',
-  workers: 'starting the workers',
-  routes_tls: 'setting up the address',
-}
-
 const DONE: Record<string, string> = {
   build: 'Built the image',
   data: 'Database, secrets and settings',
   workers: 'Started the workers',
   routes: 'Address and certificate',
 }
-const DOING: Record<string, string> = { ...DONE, build: 'Building the image', workers: 'Starting the workers' }
+const SAYS: Record<string, string> = { ...DONE, build: 'Building the image', workers: 'Starting the workers' }
 /** A stage row's words, as the canvas has them: done in the past tense, the one going or stopped in the present. */
 function stageSays(r: StageRow, d: Deploy, env: string, machine: boolean): ReactNode {
   const sha = sha7(d.commit.sha)
@@ -118,7 +112,7 @@ function stageSays(r: StageRow, d: Deploy, env: string, machine: boolean): React
       </>
     )
   }
-  return (r.tone === 'ok' ? DONE : DOING)[r.key] ?? r.short
+  return (r.tone === 'ok' ? DONE : SAYS)[r.key] ?? r.short
 }
 
 /** A choice: its action, and one line under it saying what it does. */
@@ -168,7 +162,7 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
       <EmptyState
         title="Not an environment of this project"
         description="It may have been deleted. Pick one from the project's environments."
-        action={{ label: 'Back to Projects', onClick: () => go({ at: 'start' }) }}
+        action={{ label: 'Back to Home', onClick: () => go({ at: 'start' }) }}
       />
     )
   } else if (state === 'switching') {
@@ -182,7 +176,18 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
       />
     )
   } else if (shown && asked) {
-    body = <Follow host={host} status={status} d={asked} act={act} checkAgain={checkAgain} go={go} narrow={narrow} />
+    body = (
+      <Follow
+        host={host}
+        status={status}
+        d={asked}
+        act={act}
+        checkAgain={checkAgain}
+        go={go}
+        narrow={narrow}
+        askCancel={route.cancel}
+      />
+    )
   } else {
     body = (
       <CheckStage
@@ -442,7 +447,7 @@ function ChangePanel({
             <p className="iii-cloud-cs-sub">
               {env.name} · to deploy somewhere else, open that environment from the sidebar or{' '}
               <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'start' })}>
-                Projects
+                Home
               </button>
             </p>
           </div>
@@ -466,6 +471,295 @@ function ChangePanel({
   )
 }
 
+/* ── Deploying: the deploy watched as it happens (canvas Next1) ───────── */
+
+const STAGE_NAME: Record<string, string> = { routes: 'Address and certificate' }
+const seconds = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour12: false })
+const Tick = () => (
+  <span className="iii-cloud-nx-tick" aria-hidden>
+    <Check />
+  </span>
+)
+
+/**
+ * Hero, the stages to scale against the last deploys that went live, the workers by machine group, the latest log
+ * lines and the foot. Times come from the stages' own timestamps and from iii cloud's list; "usually" is the median
+ * of each stage over the last deploys that went live; a worker the cloud's health does not list yet is waiting.
+ */
+function Watching({
+  status,
+  d,
+  go,
+  now,
+  live,
+  past,
+  health,
+  machines,
+  logs,
+  prev,
+  onCancel,
+}: {
+  status: Status
+  d: Deploy
+  go: AreaProps['go']
+  now: number
+  live: boolean
+  past: WentLive[]
+  health: Health | null
+  machines: Cloud<Machines>
+  logs: { lines: LogLine[] }
+  prev: Deploy | undefined
+  onCancel: (() => void) | null
+}) {
+  const env = status.project?.environment
+  if (!env) return null
+  const origin = deployOrigin(status, d)
+  const started = Date.parse(d.created_at)
+  const end = live && d.finished_at ? Date.parse(d.finished_at) : now
+  const usual = usualOf(past)
+
+  // The stage bar: what each stage took, the one going on at what it usually takes (or longer), the rest at usual.
+  let left = 0
+  const rows = stageRows(d).map((r) => {
+    const state = r.tone === 'ok' ? 'done' : r.tone === 'live' ? 'run' : r.tone === 'alert' ? 'failed' : 'next'
+    const u = usual[r.key]
+    const el = state === 'run' ? Math.max(0, now - (r.from ?? now)) : 0
+    if (state === 'run') left += Math.max(0, (u ?? 0) - el)
+    if (state === 'next') left += u ?? 0
+    const ms =
+      state === 'done' || state === 'failed' ? (r.ms ?? u ?? 0) : state === 'run' ? Math.max(u ?? 0, el) : (u ?? 0)
+    return { ...r, state, u, el, ms, fill: state === 'run' ? (ms ? el / ms : 1) : undefined } as const
+  })
+  const scale = barScale([rows.reduce((n, r) => n + r.ms, 0), ...past.map((p) => p.total)])
+  const ticks = Array.from({ length: Math.floor(scale / 60_000) }, (_, i) => (i + 1) * 60_000)
+
+  const sha = sha7(d.commit.sha)
+  const clockAt = (ms: number) => clock(new Date(ms).toISOString())
+  const eta = live
+    ? `Live at ${clock(d.finished_at ?? new Date(end).toISOString())}`
+    : !past.length
+      ? 'No estimate yet'
+      : left > 50_000
+        ? `About ${Math.round(left / 60_000)} min left`
+        : left > 0
+          ? `About ${Math.max(10, Math.ceil(left / 10_000) * 10)} s left`
+          : 'Any moment now'
+  const etaSub = live
+    ? `took ${lapse(end - started)}`
+    : past.length
+      ? `live around ${clockAt(now + left)}`
+      : 'no earlier deploy went live to compare with'
+
+  // Workers, by the machine group the deploy runs them in: listed ready is up, listed not ready is starting.
+  const workersStage = rows.find((r) => r.key === 'workers')
+  const trusted = !!health && !!workersStage && workersStage.state !== 'next'
+  const groups = (machines.data?.groups ?? []).map((g) => ({
+    name: g.name,
+    machines: g.replicas ? plural(g.replicas.current || g.replicas.min, 'machine') : '',
+    workers: g.workers.map((name) => {
+      const w = trusted ? health?.workers.find((x) => x.group === g.name && x.worker === name) : undefined
+      return { name, state: w ? (w.ready ? 'up' : 'starting') : 'waiting' }
+    }),
+  }))
+  const total = groups.reduce((n, g) => n + g.workers.length, 0)
+  const up = groups.reduce((n, g) => n + g.workers.filter((w) => w.state === 'up').length, 0)
+
+  const lines = (logs?.lines ?? []).slice(0, 7).reverse()
+  const cloudLog = d.console_url || envPageUrl(status, 'deployments', env.name)
+  const meta = `Deployment #${d.number}, started at ${clock(d.created_at)}${
+    origin.from === 'machine' ? ' from this machine' : `, ${origin.origin}`
+  }${live ? '' : `, ${lapse(now - started)} so far`}`
+  const rollback = prev ? envPageUrl(status, `deployments/${prev.number}`, env.name) : null
+
+  return (
+    <div className="iii-cloud-nx">
+      <div className="iii-cloud-nx-hero">
+        <div className="iii-cloud-nx-herol">
+          <div className="iii-cloud-nx-title">
+            <h2 className="iii-cloud-h">
+              {live ? `${env.name} is serving ` : 'Deploying '}
+              <Mono>{sha}</Mono>
+              {live ? '' : ` to ${env.name}`}
+            </h2>
+            <StatePill state={deployState(d, live ? d.id : null)} />
+          </div>
+          <span className="iii-cloud-nx-meta">{meta}</span>
+        </div>
+        <div className="iii-cloud-nx-eta">
+          <span>{eta}</span>
+          <span className="iii-cloud-nx-faint">{etaSub}</span>
+        </div>
+      </div>
+
+      <SectionCard
+        title="Stages"
+        note={
+          past.length
+            ? `To scale, against the last ${past.length === 1 ? 'deploy' : `${past.length} deploys`} that went live`
+            : 'To scale; no earlier deploy went live to compare with'
+        }
+        flush
+      >
+        <div className="iii-cloud-nx-scale">
+          <span className="iii-cloud-nx-no">#{d.number}</span>
+          <StageBar
+            label={`Deployment #${d.number}, stage by stage`}
+            scaleMs={scale}
+            parts={rows.map((r) => ({ key: r.key, ms: r.ms, state: r.state, fill: r.fill }))}
+          />
+          <span className="iii-cloud-nx-sum">{lapse(end - started)}</span>
+          {past.map((p) => (
+            <Fragment key={p.number}>
+              <span className="iii-cloud-nx-no" data-past>{`#${p.number}`}</span>
+              <StageBar
+                size="row"
+                past
+                label={`Deployment #${p.number}, ${lapse(p.total)}`}
+                scaleMs={scale}
+                parts={STAGE_KEYS.map((key) => ({ key, ms: p.ms[key], state: 'done' as const }))}
+              />
+              <span className="iii-cloud-nx-sum" data-past>
+                {lapse(p.total)}
+              </span>
+            </Fragment>
+          ))}
+          <span />
+          <div className="iii-cloud-nx-axis" aria-hidden>
+            <span style={{ left: 0 }}>0</span>
+            {ticks.map((t) => (
+              <span key={t} style={{ left: `${(t / scale) * 100}%`, transform: 'translateX(-50%)' }}>
+                {lapse(t)}
+              </span>
+            ))}
+          </div>
+          <span />
+        </div>
+        <ol className="iii-cloud-nx-legend" style={{ gridTemplateColumns: `repeat(${rows.length}, minmax(0, 1fr))` }}>
+          {rows.map((r) => (
+            <li key={r.key} data-state={r.state}>
+              <span className="iii-cloud-nx-lname">
+                {r.state === 'done' ? (
+                  <Tick />
+                ) : r.state === 'run' ? (
+                  <span className="iii-cloud-nx-run" aria-hidden>
+                    <span />
+                  </span>
+                ) : (
+                  <span className="iii-cloud-nx-next" aria-hidden />
+                )}
+                {STAGE_NAME[r.key] ?? r.short}
+              </span>
+              <span className="iii-cloud-nx-lval">
+                {r.state === 'run' ? `${lapse(r.el)} so far` : r.state === 'next' ? 'next' : lapse(r.ms)}
+              </span>
+              <span className="iii-cloud-nx-faint">{r.u != null ? `usually ${lapse(r.u)}` : ''}</span>
+              <span className="iii-cloud-nx-faint">
+                {r.state === 'next' ? '' : r.key === 'workers' && total ? `${up} of ${total} up` : (r.detail ?? '')}
+              </span>
+            </li>
+          ))}
+        </ol>
+      </SectionCard>
+
+      <div className="iii-cloud-nx-two">
+        <SectionCard
+          title="Workers"
+          note={total ? <span className="iii-cloud-nx-count">{`${up} of ${total} up`}</span> : null}
+          flush
+        >
+          <div className="iii-cloud-nx-groups">
+            {machines.data ? (
+              groups.map((g) => (
+                <div key={g.name} className="iii-cloud-nx-group">
+                  <span className="iii-cloud-nx-gname">
+                    <span>{g.name}</span>
+                    <span className="iii-cloud-nx-faint">{g.machines}</span>
+                  </span>
+                  <div className="iii-cloud-nx-chips">
+                    {g.workers.map((w) => (
+                      <span key={w.name} className="iii-cloud-nx-chip" data-state={w.state}>
+                        <span aria-hidden />
+                        {w.name}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))
+            ) : machines.error ? (
+              <p className="iii-cloud-cs-sub">{machines.error.message}</p>
+            ) : (
+              <Skeleton className="iii-cloud-cs-skel" />
+            )}
+          </div>
+        </SectionCard>
+        <SectionCard
+          title="Latest lines"
+          note={
+            <span className="iii-cloud-row">
+              <button
+                type="button"
+                className="iii-cloud-linkbtn"
+                onClick={() => go({ at: 'logs', env: d.environment_id, deploy: d.id })}
+              >
+                Read the logs
+              </button>
+              {cloudLog ? (
+                <a className="iii-cloud-link" href={cloudLog} target="_blank" rel="noreferrer">
+                  Full log in iii cloud
+                </a>
+              ) : null}
+            </span>
+          }
+          flush
+        >
+          <div className="iii-cloud-nx-lines">
+            {lines.map((l, i) => (
+              <div key={i}>
+                <span>{l.time ? seconds(l.time) : ''}</span>
+                <span>{l.worker ?? l.source ?? ''}</span>
+                <span>{l.message}</span>
+              </div>
+            ))}
+          </div>
+        </SectionCard>
+      </div>
+
+      <div className="iii-cloud-nx-foot">
+        <span>
+          {live ? (
+            <>
+              {`#${d.number} is live. `}
+              <button
+                type="button"
+                className="iii-cloud-linkbtn"
+                onClick={() => go({ at: 'env', env: d.environment_id })}
+              >
+                {`Go to ${env.name}`}
+              </button>
+              {rollback ? (
+                <>
+                  {" If something's off, "}
+                  <a href={rollback} target="_blank" rel="noreferrer">
+                    {`roll back to #${prev?.number} in iii cloud`}
+                  </a>
+                  .
+                </>
+              ) : null}
+            </>
+          ) : (
+            `${prev ? `${env.name} serves #${prev.number} until #${d.number} is live. ` : ''}You can leave this screen; the console tells you when it's done.`
+          )}
+        </span>
+        {onCancel ? (
+          <Button variant="secondary" size="sm" onClick={onCancel}>
+            Cancel the deployment
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
 /* ── The deployment itself ─────────────────────────────────────────── */
 
 function Follow({
@@ -476,6 +770,7 @@ function Follow({
   checkAgain,
   go,
   narrow,
+  askCancel,
 }: {
   host: Host
   status: Status
@@ -484,22 +779,43 @@ function Follow({
   checkAgain: () => void
   go: AreaProps['go']
   narrow: boolean
+  /** An agent proposed canceling it (a chat card): the dialog opens on arrival, if it still can be canceled. */
+  askCancel?: boolean
 }) {
-  const now = useNow(15_000)
   const launching = useLaunch()?.kind === 'launching'
   const [confirming, setConfirming] = useState(false)
-  const [canceling, setCanceling] = useState(false)
+  const [cancelOpen, setCancelOpen] = useState(!!askCancel)
+  // Closing the dialog an agent's card opened drops the proposal from the route.
+  const setCanceling = (open: boolean) => {
+    setCancelOpen(open)
+    if (!open && askCancel) go({ at: 'deploy', env: d.environment_id, deploy: d.id })
+  }
+  const canceling = cancelOpen
   const stale = useLocked(host, status)
   const envId = d.environment_id
   const running = d.outcome === 'running' && !needsAction(d)
+  // Going on: the clock moves by the second; the screen is read now and then.
+  const now = useNow(running ? 1000 : 15_000)
   // Live is what iii cloud's list says serves: an old Follow card of a replaced deployment is not.
   const feed = useDeployments(host, status, envId)
   const live = d.outcome === 'ready' && d.id === servingId(status, envId, feed.data?.deployments)
   const held = needsAction(d)
   const failed = isFailedDeploy(d)
-  // The worker reads a deploy's log only once it ends: while it runs, the page reads the cloud's.
-  const logs = useCloud<LogPage>(host, status, envId, running ? `/logs?deployment_id=${d.id}` : null, { pollMs: 5000 })
-  const health = useCloud<Health>(host, status, envId, live ? '/health' : null)
+  // The screen that watches the deploy (canvas Next1): going on, or just live.
+  const watching = running || live
+  // Lines, stages and statuses come from the deployment's event stream, pushed by the worker (the cloud keeps them,
+  // so a page that opens late still gets the whole log). The health is read once, and again when an event changes a
+  // stage or the end: the short wait only joins a replay's burst of events into one read.
+  const events = useDeploymentEvents(host, envId, watching ? d.id : null)
+  const logs = { lines: events.lines }
+  const health = useCloud<Health>(host, status, envId, watching ? '/health' : null)
+  const { refetch: readHealth } = health
+  useEffect(() => {
+    if (!events.marks) return
+    const t = setTimeout(readHealth, 300)
+    return () => clearTimeout(t)
+  }, [events.marks, readHealth])
+  const machines = useCloud<Machines>(host, status, envId, watching ? '/machines' : null)
   const env = status.project?.environment
   const address = env?.url ?? null
   const copy = useCopyFlash(address ?? '')
@@ -526,7 +842,9 @@ function Follow({
   // Held, and its plan has blocking problems (an error of the validation stage): it can never be confirmed.
   const blocked = held && d.error?.stage === 'validation'
   const stage = d.failure?.stage ?? d.error?.stage ?? null
-  const stageWords = stage ? `while ${WHILE[stage] ?? cloudStageLabel(stage).toLowerCase()}` : null
+  const stageWords = stage
+    ? `while ${(DOING[stage] ?? cloudStageLabel(stage)).replace(/^./, (c) => c.toLowerCase())}`
+    : null
   const title = blocked
     ? `Deployment #${d.number} can't start as it is`
     : elsewhere
@@ -558,7 +876,6 @@ function Follow({
                 : `Nothing was live on ${env.name} before it.`
               : `Deployment #${d.number} · ${ago(d.finished_at ?? d.created_at)}`
   const checkedSha = status.checks?.find((x) => x.id === d.check_id)?.commit ?? (ours ? c?.commit : null)
-  const workers = health.data?.workers ?? []
   const { resources, overrides } = (ours ? c?.plan.confirmations : null) ?? { resources: [], overrides: [] }
   const approves = [
     ...resources.map((r) => `a shared ${RESOURCE_KIND[r.kind] ?? r.kind} for ${r.binding ?? r.alias}`),
@@ -570,12 +887,6 @@ function Follow({
     const out = await act.call<Deploy>('deploy', 'iii-cloud::deploy', confirmPayload)
     if (out) await hubOf(host).refresh(false)
   }
-  // Newest first from the cloud; the last lines, oldest first.
-  const logText = (logs.data?.lines ?? [])
-    .slice(0, 12)
-    .reverse()
-    .map((l) => (l.worker ? `${l.worker}: ${l.message}` : l.message))
-    .join('\n')
   // The dialog stays open and busy until this settles, then closes itself; a refusal shows in it.
   const cancel = async () => {
     await cloudWrite(host, status, envId, 'POST', `/deployments/${d.id}/cancel`)
@@ -627,18 +938,27 @@ function Follow({
 
   return (
     <div className="iii-cloud-cs" data-narrow={narrow ? '' : undefined}>
-      <ScreenHead
-        title={title}
-        chip={<StatePill state={deployState(d, servingId(status, envId, feed.data?.deployments))} />}
-        sub={
-          <>
-            <p className="iii-cloud-cs-sub">{sub}</p>
-            {ours && !live && !failed ? <GoesSub s={status} c={c} env={env.name} /> : null}
-          </>
-        }
-        action={action}
-        narrow={narrow}
-      />
+      {watching ? null : (
+        <ScreenHead
+          title={title}
+          chip={<StatePill state={deployState(d, servingId(status, envId, feed.data?.deployments))} />}
+          sub={
+            <>
+              <p className="iii-cloud-cs-sub">{sub}</p>
+              {ours && !live && !failed ? <GoesSub s={status} c={c} env={env.name} /> : null}
+            </>
+          }
+          action={action}
+          narrow={narrow}
+        />
+      )}
+      {askCancel && !running && !held ? (
+        <Notice
+          variant="info"
+          headline={`#${d.number} is not running any more, so there is nothing to cancel`}
+          detail="It ended after the agent proposed canceling it. Nothing was changed."
+        />
+      ) : null}
       {running && status.connection.status === 'expired' ? (
         <Notice
           variant="warn"
@@ -773,28 +1093,44 @@ function Follow({
         </Panel>
       ) : null}
 
-      <Panel className="iii-cloud-panel" role="region" aria-label="Deployment stages">
-        <ol className="iii-cloud-cs-stages">
-          {stageRows(d).map((r) => (
-            <li key={r.key} className="iii-cloud-cs-stage" data-tone={r.tone}>
-              <span className="iii-cloud-stagedot" aria-hidden />
-              <span className="iii-cloud-cs-slabel">
-                {stageSays(r, d, env.name, deployOrigin(status, d).from === 'machine')}
-              </span>
-              {held && r.tone === 'alert' && d.error && stageKeyOf(d.error.stage) === r.key ? (
-                <span className="iii-cloud-cs-sreason">{d.error.hint || failureWords(d.error)}</span>
-              ) : null}
-              <span className="iii-cloud-cs-state">
-                {r.key === 'plan' && r.tone === 'ok' ? clock(d.created_at) : r.time}
-              </span>
-            </li>
-          ))}
-        </ol>
-      </Panel>
+      {watching ? (
+        <Watching
+          status={status}
+          d={d}
+          go={go}
+          now={now}
+          live={live}
+          past={lastWentLive(feed.data?.deployments, d.id)}
+          health={health.data}
+          machines={machines}
+          logs={logs}
+          prev={prev}
+          onCancel={running && deployOrigin(status, d).from === 'machine' ? () => setCanceling(true) : null}
+        />
+      ) : (
+        <Panel className="iii-cloud-panel" role="region" aria-label="Deployment stages">
+          <ol className="iii-cloud-cs-stages">
+            {stageRows(d).map((r) => (
+              <li key={r.key} className="iii-cloud-cs-stage" data-tone={r.tone}>
+                <span className="iii-cloud-stagedot" aria-hidden />
+                <span className="iii-cloud-cs-slabel">
+                  {stageSays(r, d, env.name, deployOrigin(status, d).from === 'machine')}
+                </span>
+                {held && r.tone === 'alert' && d.error && stageKeyOf(d.error.stage) === r.key ? (
+                  <span className="iii-cloud-cs-sreason">{d.error.hint || failureWords(d.error)}</span>
+                ) : null}
+                <span className="iii-cloud-cs-state">
+                  {r.key === 'plan' && r.tone === 'ok' ? clock(d.created_at) : r.time}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </Panel>
+      )}
 
-      {live ? (
+      {live && address ? (
         <Panel className="iii-cloud-panel" role="region" aria-label="After the deploy">
-          {address ? (
+          {
             <div className="iii-cloud-cs-url">
               <span className="iii-cloud-cs-addr">{address}</span>
               <span className="iii-cloud-row">
@@ -814,51 +1150,10 @@ function Follow({
                 </Button>
               </span>
             </div>
-          ) : null}
-          <ul className="iii-cloud-cs-facts" aria-label="Health">
-            {health.data ? (
-              <li>
-                {health.data.status === 'healthy' ? (
-                  <Check className="iii-cloud-mark" data-mark="ok" aria-hidden />
-                ) : (
-                  <Dot tone="warn" />
-                )}
-                <span>{`iii cloud says it's ${health.data.status}`}</span>
-                <span className="iii-cloud-cs-state">
-                  {workers.filter((w) => w.ready).length} of {plural(workers.length, 'worker')} up
-                </span>
-              </li>
-            ) : health.error ? (
-              <li>
-                <Dot tone="ghost" />
-                <span>{health.error.message}</span>
-              </li>
-            ) : (
-              <li>
-                <Skeleton className="iii-cloud-cs-skel" />
-              </li>
-            )}
-          </ul>
+          }
         </Panel>
       ) : null}
 
-      {running ? (
-        <>
-          {logText ? <TerminalStream label="Live log" text={logText} /> : null}
-          <p className="iii-cloud-cs-foot">
-            {prev ? `${env.name} keeps serving #${prev.number} until #${d.number} is live. ` : ''}You can leave this
-            page; the deployment goes on, and the console tells you when it's done. If it fails, Fix with your agent
-            gets its log lines.
-          </p>
-          {deployOrigin(status, d).from === 'machine' ? (
-            <div className="iii-cloud-row">
-              <Button variant="secondary" size="sm" onClick={() => setCanceling(true)}>
-                Cancel the deployment
-              </Button>
-            </div>
-          ) : null}
-        </>
-      ) : null}
       {running || held ? (
         <ConfirmDialog
           open={canceling}
@@ -874,24 +1169,6 @@ function Follow({
           tone="danger"
           onConfirm={cancel}
         />
-      ) : null}
-      {live ? (
-        <p className="iii-cloud-cs-foot">
-          {`While a deploy runs, this screen shows the same stages with the running one marked, and ${env.name} keeps serving the previous deployment. You can leave; the console tells you when it's done.`}
-          {prev && envPageUrl(status, `deployments/${prev.number}`, env.name) ? (
-            <>
-              {" If something's off, "}
-              <a
-                href={envPageUrl(status, `deployments/${prev.number}`, env.name) as string}
-                target="_blank"
-                rel="noreferrer"
-              >
-                roll back to #{prev.number} in iii cloud
-              </a>
-              .
-            </>
-          ) : null}
-        </p>
       ) : null}
       <ActionBar narrow={narrow} action={action} note={note} />
       <TypedConfirm

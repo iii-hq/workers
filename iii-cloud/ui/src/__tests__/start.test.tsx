@@ -1,11 +1,27 @@
-// Projects: the account, the projects on this machine, "Open" on every row and its guard.
+// Home: the account, the projects on this machine as one table (a row per environment), opening one and its guard.
 import { describe, expect, it, vi } from 'vitest'
 import { base, ENV, request, signedOut, TEAM } from '../fixtures/base'
 import { running6 } from '../fixtures/deploy'
 import { ACME, billing, startCloud, startStatus } from '../fixtures/start'
 import type { RecentProject, Status } from '../types'
 import type { Call } from './host'
-import { board, btn, click, cloudAnswers, ctx, el, flush, mount, text, ui, usePage } from './util'
+import {
+  board,
+  btn,
+  click,
+  cloudAnswers,
+  ctx,
+  el,
+  flush,
+  homeCell,
+  homeGroup,
+  homeNames,
+  homeOpen,
+  mount,
+  text,
+  ui,
+  usePage,
+} from './util'
 
 vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
 vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
@@ -15,15 +31,10 @@ usePage()
 const settle = async () => {
   for (let i = 0; i < 5; i++) await flush()
 }
-const rows = () => [...el.querySelectorAll('[aria-label="Projects on this machine"] [role=row]')]
-const names = () => rows().map((r) => r.querySelector('.iii-cloud-start-name')?.firstChild?.textContent)
-/** A row by its project's name, its lines, its pill, and its one button. */
-const place = (name: string) =>
-  rows().find((r) => r.querySelector('.iii-cloud-start-name')?.firstChild?.textContent === name)
-const lines = (name: string) =>
-  [...(place(name)?.querySelectorAll('.iii-cloud-start-lines > span') ?? [])].map((s) => s.textContent)
-const pill = (name: string) => place(name)?.querySelector('.iii-cloud-state')?.textContent
-const openOf = (name: string) => place(name)?.querySelector('button[aria-label^="Open "]') as HTMLButtonElement | null
+/** A project with no rows to show: its one line, and its Open. */
+const message = (name: string) => homeGroup(name)?.querySelector('.iii-cloud-home-msg .iii-cloud-home-now')?.textContent
+const openOf = (name: string) =>
+  homeGroup(name)?.querySelector('button[aria-label^="Open "][aria-label*=" in "]') as HTMLButtonElement | null
 const uses = (h: { calls: Call[] }) => h.calls.filter((c) => c.id === 'iii-cloud::project::use').map((c) => c.payload)
 const reads = (h: { calls: Call[] }) =>
   h.calls.filter((c) => c.id === 'iii-cloud::api').map((c) => String(c.payload?.path))
@@ -34,48 +45,40 @@ const showStart = async (status: Status = startStatus, answers = {}) => {
   return h
 }
 
-describe('Projects (desktop)', () => {
-  it('the path, who is signed in, the count, one add button, the rows in order (in use, recent, this folder’s other projects)', async () => {
+
+describe('Home (desktop)', () => {
+  it('the bar counts and adds; the projects in order (needs you, deploying, the rest), a row per environment', async () => {
     const h = await board('start')
     await settle()
-    expect(path()).toBe('Projects')
+    expect(path()).toBe('Home')
     const bar = el.querySelector('[role=toolbar]')?.textContent
-    expect(bar).toContain('on this machine')
-    expect(bar).toContain('ana@iii.dev · teams iii, acme')
+    expect(bar).toContain('5 projects · 5 environments on this machine')
+    // Who is signed in is the header's, not the bar's.
+    expect(bar).not.toContain('ana@example.com')
+    expect([...el.querySelectorAll('[role=toolbar] button')].map((b) => b.textContent)).toContain('Add a project')
     expect(el.querySelector('[aria-label=Account]')).toBeNull()
-    // The card says how many, with the one add button at its end.
-    expect(el.querySelector('[role=region] .iii-cloud-panel-head')?.textContent).toContain('5 projects')
-    expect([...el.querySelectorAll('.iii-cloud-panel-head button')].map((b) => b.textContent)).toEqual([
-      'Add a project',
-    ])
-    expect(names()).toEqual(['registry', 'billing', 'registry-3', 'old', 'registry-eu'])
-    // Line 2: the folder (mono) and the team.
-    expect(lines('billing')[1]).toBe('~/workspaces/billing · team acme')
-    expect(place('registry')?.querySelector('.iii-cloud-start-path .iii-cloud-mono')?.textContent).toBe(
+    // registry-eu failed (it needs the person), billing deploys, then the order of the machine's projects.
+    expect(homeNames()).toEqual(['registry-eu', 'billing', 'registry', 'registry-3', 'old'])
+    // A project's head: its name, the folder (mono) and the team.
+    expect(homeGroup('billing')?.querySelector('.iii-cloud-home-project')?.textContent).toBe(
+      'billing~/workspaces/billingteam acme',
+    )
+    expect(homeGroup('registry')?.querySelector('.iii-cloud-home-project .iii-cloud-mono')?.textContent).toBe(
       '~/workspaces/registry',
     )
-    expect(text()).toContain("Opening a project doesn't stop the others.")
-    // Every row has one action, Open: no Switch, no In use, nothing about a worker moving.
-    for (const name of ['registry', 'billing', 'registry-3', 'registry-eu']) {
-      expect([...(place(name)?.querySelectorAll('button') ?? [])].map((b) => b.textContent)).toEqual(['Open'])
-    }
+    // No footnote, no separate list of deploys, no Open per project: a row opens its environment.
+    expect(text()).not.toContain("Opening a project doesn't stop the others.")
+    expect(el.querySelector('[aria-label="Latest deploys"]')).toBeNull()
     expect(text()).not.toMatch(/Switch|In use|this worker|the worker/)
-    // The pill is the state of the environment.
-    expect(pill('registry')).toBe('Live')
-    expect(pill('billing')).toBe('Deploying')
-    expect(pill('registry-eu')).toBe('Failed')
-    expect(pill('registry-3')).toBe('Not deployed yet')
-    expect(pill('old')).toBe('Deleted')
-    // Deleted in iii cloud: until when it can be restored, the way to iii cloud, and no Open.
-    expect(lines('old')[0]).toBe('restorable until 3 Dec')
-    expect(place('old')?.querySelector('a')?.textContent).toBe('Open in iii cloud')
-    expect(place('old')?.querySelector('a')?.getAttribute('href')).toMatch(
+    // Deleted in iii cloud: until when it can be restored, the way to iii cloud, and nothing to open.
+    expect(message('old')).toBe('Deletedrestorable until 3 Dec')
+    expect(homeGroup('old')?.querySelector('a')?.textContent).toBe('Open in iii cloud')
+    expect(homeGroup('old')?.querySelector('a')?.getAttribute('href')).toMatch(
       /^https:\/\/cloud\.iii\.dev\/iii\/deletions$/,
     )
     expect(openOf('old')).toBeNull()
-    // Open takes another project up with project::use, then lands on its environment.
-    expect(openOf('billing')?.getAttribute('aria-label')).toBe('Open billing in ~/workspaces/billing')
-    await click(openOf('billing'))
+    // A row takes another project up with project::use, on that environment, then lands on it.
+    await click(homeOpen('billing', 'dev'))
     expect(uses(h)).toEqual([
       {
         path: '/home/you/workspaces/billing',
@@ -84,16 +87,41 @@ describe('Projects (desktop)', () => {
         mode: 'checkout',
       },
     ])
-    expect(path()).toBe('Projects / registry · production')
+    expect(path()).toBe('Home / registry · production')
   })
 
-  it('something waits on the person in the project in use: its pill says Needs you, its line what waits', async () => {
+  it('what each environment serves, runs and failed, from iii cloud; nothing invented', async () => {
+    const h = await board('start')
+    await settle()
+    expect(homeCell('registry', 'production', 'now')).toBe('Live')
+    expect(homeCell('registry', 'production', 'serving')).toBe('1a2b3c4 · #40')
+    // The time is the clock or the date, as on the environment's page; never "2h ago".
+    expect(homeCell('registry', 'production', 'last')).toMatch(/(\d\d:\d\d|\d+ \w{3})$/)
+    expect(homeCell('registry', 'production', 'last')).not.toMatch(/ago/)
+    expect(homeCell('billing', 'dev', 'now')).toMatch(/^Deploying #8/)
+    expect(homeCell('billing', 'dev', 'serving')).toBe('a1b2c3d · #7')
+    expect(homeCell('billing', 'dev', 'last')).toMatch(/\d+ min so far$/)
+    expect(homeCell('registry-eu', 'eu', 'now')).toBe('Failed #3Nothing serves it yet.')
+    expect(homeCell('registry-eu', 'eu', 'last')).toBe('Open')
+    // registry-3's environment is gone: its project shows what iii cloud lists now, production.
+    expect(homeCell('registry-3', 'production', 'now')).toBe('Not deployed yet')
+    expect(homeCell('registry-3', 'production', 'serving')).toBe('—')
+    expect(reads(h)).toContain(`/teams/${ACME.id}/projects/p-billing/environments`)
+    expect(reads(h)).toContain(`/teams/${ACME.id}/environments/e-billing-dev/deployments`)
+    // The project in use reads only its environments' deployments: its environments are in the status.
+    expect(reads(h)).not.toContain(`/teams/${TEAM.id}/projects/p1/environments`)
+  })
+
+  it('something waits on the person in the project in use: its row says Needs you, what waits, and the action', async () => {
     await showStart({ ...startStatus, secrets: [request('SESSION_SECRET', 'ask', 'waiting', '')] })
-    expect(pill('registry')).toBe('Needs you')
-    expect(lines('registry')[0]).toContain('1 secret is waiting')
+    expect(homeCell('registry', 'production', 'now')).toBe('Needs youThe check needs 1 value only you have.')
+    expect(homeCell('registry', 'production', 'last')).toBe('Open the check')
+    expect(homeNames()[0]).toBe('registry')
+    await click(btn('Open the check'))
+    expect(path()).toBe('Home / registry · production / Deploy')
   })
 
-  it('a deploy going and something waiting: the row says what waits, not only that it deploys', async () => {
+  it('a deploy going and something waiting: what waits wins the row, with its action', async () => {
     const env = startStatus.project!.environment!
     const going = { ...running6, environment_id: env.id, from_console: false }
     await showStart({
@@ -101,58 +129,43 @@ describe('Projects (desktop)', () => {
       secrets: [request('SESSION_SECRET', 'ask', 'waiting', '')],
       deploys: [going, ...startStatus.deploys],
     })
-    expect(lines('registry')[0]).toContain('is running')
-    expect(lines('registry')[0]).toContain('1 secret is waiting')
-    expect(pill('registry')).toBe('Needs you')
+    expect(homeCell('registry', 'production', 'now')).toMatch(/^Needs you/)
+    expect(homeCell('registry', 'production', 'last')).toBe('Open the check')
   })
 
-  it('at most nine rows', async () => {
+  it('at most nine projects', async () => {
     const many: RecentProject[] = Array.from({ length: 12 }, (_, i) => ({ ...billing, path: `/home/you/w/p${i}` }))
     await showStart({ ...startStatus, recent_projects: many })
-    expect(rows()).toHaveLength(9)
+    expect(homeNames()).toHaveLength(9)
   })
 
-  it('first line from iii cloud: what the env serves, what runs, what failed; nothing invented', async () => {
-    const h = await board('start')
-    await settle()
-    expect(lines('registry')[0]).toMatch(/^production · serves 1a2b3c4 · deployment #40 · (\d\d:\d\d|\d+ \w{3})$/)
-    // The sha is mono; the time is the clock, never "2h ago" (the environment page says the same).
-    expect(place('registry')?.querySelector('.iii-cloud-start-state .iii-cloud-mono')?.textContent).toBe('1a2b3c4')
-    expect(lines('registry')[0]).not.toMatch(/ago/)
-    expect(lines('billing')[0]).toBe('dev · deployment #8 is running')
-    expect(lines('registry-eu')[0]).toMatch(/^eu · deployment #3 failed( · still serves #\d+)?$/)
-    // registry-3's environment is gone: its row reads production.
-    expect(lines('registry-3')[0]).toBe('production · not deployed yet')
-    expect(reads(h)).toContain(`/teams/${ACME.id}/projects/p-billing/environments`)
-    expect(reads(h)).toContain(`/teams/${ACME.id}/environments/e-billing-dev/deployments`)
-    // The project in use reads only its environment's deployments: its environments are in the status.
-    expect(reads(h)).not.toContain(`/teams/${TEAM.id}/projects/p1/environments`)
-  })
-
-  it('only the folder and names are known: the row says what exists and how to see the rest', async () => {
+  it('only the folder and names are known: the project says what exists and how to see the rest', async () => {
     const lone: RecentProject = { ...billing, team_id: undefined, team_name: undefined }
     await showStart({ ...startStatus, recent_projects: [lone] })
-    expect(lines('billing')[0]).toBe("dev · open it to see what's live")
-    expect(pill('billing')).toBeUndefined()
+    expect(homeGroup('billing')?.querySelector('.iii-cloud-home-msg')?.textContent).toBe(
+      "devOpen it to see what's liveOpen",
+    )
   })
 
-  it('until iii cloud lists the environments, Open is off and busy', async () => {
+  it('until iii cloud lists the environments, the project has one Open, off and busy', async () => {
     const answers = cloudAnswers(startCloud)
     const api = (q: Record<string, unknown>) =>
       String(q.path).includes('p-billing') ? new Promise(() => undefined) : answers['iii-cloud::api'](q)
     const h = await showStart(startStatus, { 'iii-cloud::api': api })
     expect(openOf('billing')?.disabled).toBe(true)
     expect(openOf('billing')?.getAttribute('aria-busy')).toBe('true')
-    expect(openOf('registry-3')?.disabled).toBe(false)
+    expect(homeOpen('registry-3', 'production')?.disabled).toBe(false)
     await click(openOf('billing'))
     expect(uses(h)).toEqual([])
   })
 
-  it('an environment iii cloud no longer lists: Open sends no environment_id', async () => {
+  it('a row opens its own environment: registry-3 was on one iii cloud no longer lists, production opens production', async () => {
     const h = await board('start')
     await settle()
-    await click(openOf('registry-3'))
-    expect(uses(h)).toEqual([{ path: '/home/you/workspaces/registry-3', cloud_project_id: 'p-r3', mode: 'worktree' }])
+    await click(homeOpen('registry-3', 'production'))
+    expect(uses(h)).toEqual([
+      { path: '/home/you/workspaces/registry-3', cloud_project_id: 'p-r3', environment_id: 'e-r3-prod', mode: 'worktree' },
+    ])
   })
 
   it('the default environment taken instead: the page says so', async () => {
@@ -162,7 +175,7 @@ describe('Projects (desktop)', () => {
       fell_back_from: 'e-billing-dev',
     })
     await showStart(startStatus, { 'iii-cloud::project::use': answer })
-    await click(openOf('billing'))
+    await click(homeOpen('billing', 'dev'))
     expect(text()).toContain('dev no longer exists; showing production')
   })
 
@@ -171,18 +184,18 @@ describe('Projects (desktop)', () => {
       r.cloud_project_id === 'p-old' ? { ...r, team_id: 't-left' } : r,
     )
     await showStart({ ...startStatus, recent_projects: left })
-    expect(lines('old')[0]).toBe('deleted in iii cloud')
-    expect(place('old')?.querySelector('a')).toBeNull()
+    expect(message('old')).toBe('Deleteddeleted in iii cloud')
+    expect(homeGroup('old')?.querySelector('a')).toBeNull()
   })
 
-  it('a read that fails is said once for the list, with Try again; the row waits and Open stays; the read works after', async () => {
+  it('a read that fails is said once for the list, with Try again; the project waits and Open stays; the read works after', async () => {
     let broken = true
     const fail = () => ({ status: 500, body: { code: 'CLOUD_ERROR', message: '' } })
     const answers = cloudAnswers(startCloud)
     const api = (q: Record<string, unknown>) =>
       broken && String(q.path).includes('p-billing') ? fail() : answers['iii-cloud::api'](q)
     await showStart(startStatus, { 'iii-cloud::api': api })
-    expect(lines('billing')[0]).toBe("What is live isn't known yet")
+    expect(message('billing')).toBe("What is live isn't known yet")
     expect(text().match(/Couldn't read/g)).toHaveLength(1)
     expect(text()).toContain('iii cloud had a problem. Try again in a moment.')
     expect(openOf('billing')?.disabled).toBe(false)
@@ -190,13 +203,13 @@ describe('Projects (desktop)', () => {
     await click(btn('Try again'))
     await settle()
     expect(text()).not.toContain("Couldn't read")
-    expect(lines('billing')[0]).not.toBe("What is live isn't known yet")
+    expect(homeOpen('billing', 'dev')).not.toBeNull()
   })
 
   it('something waits on the person: leaving asks first, and Stay sends nothing', async () => {
     const waiting = { ...startStatus, secrets: [request('SESSION_SECRET', 'ask', 'waiting', '')] }
     const h = await showStart(waiting)
-    await click(openOf('billing'))
+    await click(homeOpen('billing', 'dev'))
     const dialog = el.querySelector('[role=alertdialog]')
     expect(dialog?.textContent).toContain('Leave registry · production while it waits for you?')
     expect(dialog?.textContent).toContain('1 secret is waiting. It keeps waiting; open it again to answer.')
@@ -204,7 +217,7 @@ describe('Projects (desktop)', () => {
     await click(btn('Stay'))
     expect(el.querySelector('[role=alertdialog]')).toBeNull()
     expect(uses(h)).toEqual([])
-    await click(openOf('billing'))
+    await click(homeOpen('billing', 'dev'))
     await click(btn('Open billing'))
     expect(uses(h)).toHaveLength(1)
   })
@@ -217,7 +230,7 @@ describe('Projects (desktop)', () => {
       return waiting
     }
     const h = await showStart(status as unknown as Status)
-    await click(openOf('billing'))
+    await click(homeOpen('billing', 'dev'))
     expect(el.querySelector('[role=alertdialog]')).not.toBeNull()
     down = true
     await click(btn('Refresh'))
@@ -227,30 +240,31 @@ describe('Projects (desktop)', () => {
     expect(uses(h)).toEqual([])
   })
 
-  it('an open that fails: "Couldn\'t open billing" with the reason, the page stays on Projects', async () => {
+  it('an open that fails: "Couldn\'t open billing" with the reason, the page stays on Home', async () => {
     const gone = Object.assign(new Error('billing no longer exists in iii cloud.'), { code: 'PROJECT_DELETED' })
     await showStart(startStatus, { 'iii-cloud::project::use': gone })
-    await click(openOf('billing'))
-    expect(path()).toBe('Projects')
+    await click(homeOpen('billing', 'dev'))
+    expect(path()).toBe('Home')
     const alert = el.querySelector('[role=status][data-variant=alert]')?.textContent
     expect(alert).toContain("Couldn't open billing")
     expect(alert).toContain('billing no longer exists in iii cloud.')
     expect(alert).not.toMatch(/switch/i)
-    expect(openOf('billing')?.disabled).toBe(false)
+    expect(homeOpen('billing', 'dev')?.disabled).toBe(false)
   })
 
   it('signed out: no reads, the way to sign in, no live state, Open off except for the project in use', async () => {
     const h = await showStart({ ...startStatus, connection: signedOut })
     expect(reads(h)).toEqual([])
     expect(text()).toContain('Not signed in to iii cloud')
-    expect(lines('billing')[0]).toBe("Sign in to see what's live")
-    expect(pill('billing')).toBeUndefined()
+    expect(message('billing')).toBe("Sign in to see what's live")
+    expect(el.querySelector('[role=status][aria-label=Environments]')).toBeNull()
     expect(openOf('billing')?.disabled).toBe(true)
+    expect(openOf('registry')?.disabled).toBe(false)
     await click(btn('Sign in with your browser'))
     expect(h.calls.filter((c) => c.id === 'iii-cloud::connect').map((c) => c.payload)).toEqual([{ method: 'browser' }])
   })
 
-  it('an API key: one row read through the key’s environment, no add button, and the browser sign-in offered', async () => {
+  it('an API key: one project read through the key’s environment, no add button, and the browser sign-in offered', async () => {
     const key = { secret: 'IIICLOUD_API_KEY', team_id: TEAM.id, environment_id: ENV.id }
     const status = {
       ...startStatus,
@@ -258,22 +272,23 @@ describe('Projects (desktop)', () => {
       project: { ...startStatus.project!, team: null, cloud_project: null },
     }
     const h = await showStart(status)
-    expect(names()).toEqual(['iii-hq/registry'])
+    expect(homeNames()).toEqual(['iii-hq/registry'])
+    expect(homeCell('iii-hq/registry', 'production', 'now')).toBe('Live')
     expect(reads(h)).toEqual([`/teams/${TEAM.id}/environments/${ENV.id}/deployments`])
     expect(text()).toContain('IIICLOUD_API_KEY · reaches one environment')
     expect(btn('Add a project')).toBeNull()
     expect(btn('Sign in with your browser')).toBeTruthy()
   })
 
-  it('Add a project opens the confirmation in add mode, with nothing selected; Open on the one in use goes home with no call', async () => {
+  it('Add a project opens the confirmation in add mode, with nothing selected; a row of the one in use opens it with no call', async () => {
     const h = await board('start')
     await settle()
     await click(btn('Add a project'))
-    expect(path()).toBe('Projects / Add a project')
+    expect(path()).toBe('Home / Add a project')
     expect(uses(h)).toEqual([])
-    await click(btn('Projects'))
-    await click(openOf('registry'))
-    expect(path()).toBe('Projects / registry · production')
+    await click(btn('Home'))
+    await click(homeOpen('registry', 'production'))
+    expect(path()).toBe('Home / registry · production')
     expect(uses(h)).toEqual([])
   })
 
@@ -287,31 +302,25 @@ describe('Projects (desktop)', () => {
   })
 })
 
-describe('Projects (phone)', () => {
-  it('one card of rows that open whole, the chip on the name line and no chevron, one add button below', async () => {
+describe('Home (phone)', () => {
+  it('the same rows, stacked: no column heads, a row opens whole, one add button below', async () => {
     ui.narrow = true
     const h = await board('start')
     await settle()
-    expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Projects')
-    expect(text()).toContain('Signed in as ana@iii.dev · teams iii, acme')
+    expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Home')
+    expect(text()).toContain('Signed in as ana@example.com · teams iii, acme')
     expect(el.querySelector('[role=toolbar]')?.textContent).toMatch(/as of \d/)
-    expect(el.querySelector('.iii-cloud-start-card [aria-label="Projects on this machine"]')).not.toBeNull()
-    expect(place('registry')?.querySelector('.iii-cloud-start-name .iii-cloud-state')?.textContent).toBe('Live')
-    expect(place('billing')?.querySelector('svg')).toBeNull()
-    // The folder is mono here too.
-    expect(place('billing')?.querySelector('.iii-cloud-start-path .iii-cloud-mono')?.textContent).toBe(
+    expect(el.querySelector('[role=columnheader]')).toBeNull()
+    expect(homeCell('registry', 'production', 'now')).toBe('Live')
+    expect(homeGroup('billing')?.querySelector('.iii-cloud-home-project .iii-cloud-mono')?.textContent).toBe(
       '~/workspaces/billing',
     )
-    // No button inside a row: the row is the action.
-    expect(place('billing')?.querySelector('button button')).toBeNull()
-    expect(lines('billing')[1]).toBe('~/workspaces/billing · team acme')
-    expect(text()).toContain(
-      'The whole row opens the project. A check, a deploy and your agent keep going on this machine, and the row says what they are doing.',
-    )
+    // The only add button is below the table, not in the bar.
+    expect([...el.querySelectorAll('[role=toolbar] button')].map((b) => b.textContent)).not.toContain('Add a project')
     expect([...el.querySelectorAll('.iii-cloud-start-adds button')].map((b) => b.textContent)).toEqual([
       'Add a project',
     ])
-    await click(place('billing'))
+    await click(homeOpen('billing', 'dev'))
     expect(uses(h)).toEqual([
       {
         path: '/home/you/workspaces/billing',

@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::ctx::{Ctx, ON_CHANGE_FN};
 use crate::error::{CloudError, Res};
+use crate::follow::{ON_LOG_FN, ON_STREAM_FN};
 use crate::types::*;
 
 pub const CONNECT_ID: &str = "iii-cloud::connect";
@@ -30,6 +31,8 @@ pub const CHECK_READ_ID: &str = "iii-cloud::check::read";
 pub const SECRET_ID: &str = "iii-cloud::secret";
 pub const PROVIDE_ID: &str = "iii-cloud::secret::provide";
 pub const DEPLOY_ID: &str = "iii-cloud::deploy";
+pub const PROMOTE_ID: &str = "iii-cloud::promote";
+pub const PROPOSE_ID: &str = "iii-cloud::propose";
 pub const WATCH_ID: &str = "iii-cloud::watch";
 pub const HANDOFF_ID: &str = "iii-cloud::handoff";
 pub const HANDOFF_STOP_ID: &str = "iii-cloud::handoff::stop";
@@ -42,6 +45,12 @@ pub const VALUES_SKIP_ID: &str = "iii-cloud::values::skip";
 pub const CONFIG_IMPORT_ID: &str = "iii-cloud::config::import";
 pub const PROBLEM_SKIP_ID: &str = "iii-cloud::problem::skip";
 pub const OVERRIDE_CHOOSE_ID: &str = "iii-cloud::override::choose";
+pub const LOGS_FOLLOW_ID: &str = "iii-cloud::logs::follow";
+pub const LOGS_UNFOLLOW_ID: &str = "iii-cloud::logs::unfollow";
+pub const STREAM_FOLLOW_ID: &str = "iii-cloud::stream::follow";
+pub const STREAM_UNFOLLOW_ID: &str = "iii-cloud::stream::unfollow";
+pub const ALERTS_ID: &str = "iii-cloud::alerts";
+pub const ALERTS_DISMISS_ID: &str = "iii-cloud::alerts::dismiss";
 
 pub const CONNECT_DESC: &str = "Sign in with the browser (the person types a code) or with an API key saved in the vault. A key connects with the secret's name alone.";
 pub const STATUS_DESC: &str = "The stored state: connection, project, latest check, run, secrets, pull request and deploy. refresh re-reads the checkout, the pull request, the variables and the deployments.";
@@ -49,7 +58,7 @@ pub const RESOLVE_DESC: &str = "Read the local folder and find its project and e
 pub const USE_DESC: &str = "Select the environment and prepare a worktree for you to work in.";
 pub const CREATE_PROJECT_DESC: &str = "The page's own: import the repository as a new cloud project with its first environment, on the person's explicit choice, then select it (while another project is selected, it becomes status.candidate instead). Agents never call it.";
 pub const CREATE_ENVIRONMENT_DESC: &str = "The page's own: make a new environment in a cloud project (branch, compose file and copy_from default sensibly), on the person's explicit choice, then select it (an environment of status.candidate's project is not selected). Agents never call it.";
-pub const API_DESC: &str = "Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page.";
+pub const API_DESC: &str = "Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page. Every path starts with /teams/{team_id}: an environment is /teams/{team}/environments/{env} (+ /deployments, /deployments/{id}, /health, /machines, /logs, /logs/histogram, /plan, /resources, /domains, /variables, /commits), a project /teams/{team}/projects/{project} (+ /environments, /activity). Filters go in `query`, never `?` in `path`. The ids are in iii-cloud::status (project.team.id, project.environments, recent_projects). Skill iii-cloud, Reading what runs: what each answers.";
 pub const API_WRITE_DESC: &str = "The page's own: change an iii cloud route as the person (POST, PUT, PATCH, DELETE); secret values are refused. Agents never call it.";
 pub const CHECK_DESC: &str = "The cloud plan for a commit plus the fast checks here; with run: true, also the run here. Without manifest it checks the file the work is on: the newest check's of this environment if it named one and the environment's file is unchanged since, else the environment's own. manifest checks another worker-compose*.yaml instead, changing nothing in iii cloud. push: true pushes the workspace's fix branch first, never an environment's branch.";
 pub const CHECK_READ_DESC: &str = "Read, for a kept check, a slice of its run's whole redacted log (`log: {from_line, lines}`, at most 400 lines a call, with the line count) and/or a file the run left that the worker kept (`left: <path>`, only a path in the run's `restored` or `moved`, text up to 256 KiB). No path is read from disk by you.";
@@ -57,6 +66,8 @@ pub const CHECK_GET_DESC: &str = "Read one kept check by id (status.checks lists
 pub const SECRET_DESC: &str = "Ask the person, on the page, for the value of one secret the compose file reads (a name like STRIPE_KEY in ${STRIPE_KEY}), or mark such a name as not needed or their decision. It is not for workers, groups or any choice that is not a variable: a decision goes to the person with harness::ask.";
 pub const PROVIDE_DESC: &str = "The page's own: the person's secret value goes to iii cloud and the worktree's .env. Agents never call it, and the value never comes back.";
 pub const DEPLOY_DESC: &str = "The page's own: merge the pull request and deploy, push the checked commit to an environment's own branch and deploy it, or confirm a waiting deployment, pinned to the plan the person saw. A check of another compose file switches the environment to it first. Only the person deploys; agents never call it.";
+pub const PROMOTE_DESC: &str = "The page's own: open a pull request from one environment's branch into another's (dev into production) with the person's gh, in their project folder, listing the commits; returns the one already open for that head and base instead of a second. Merging it and the deploy stay the person's. Agents never call it.";
+pub const PROPOSE_DESC: &str = "Prepare a rollback, a cancel or a retry of one deployment for the person to confirm. It only reads (GET) and changes nothing in iii cloud: it checks the deployment can take the action, and answers the proposal (action, environment, project, the deployment, what serves now, and for a rollback what comes back and what stays) or an error with a code and a message to repeat to the person (ALREADY_LIVE, NOT_A_ROLLBACK_TARGET, NOT_RUNNING, NOT_RETRYABLE). The chat draws a card from the answer, and the person confirms there, on the page; you never do. Say the confirmation waits on the card, never that it was done.";
 pub const WATCH_DESC: &str = "Follow a deploy to Ready and bring back the evidence when it fails.";
 pub const HANDOFF_DESC: &str = "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker finds the agent's session by it and publishes what the agent is doing as status.agent.";
 pub const HANDOFF_STOP_DESC: &str = "The page's own: stop the agent's running turn for a hand-off, with the harness's own stop. Agents never call it.";
@@ -69,7 +80,17 @@ pub const VALUES_SKIP_DESC: &str = "The page's own: skip names for now in the se
 pub const PROBLEM_SKIP_DESC: &str = "The page's own: skip a cloud warning for now in the selected environment (`skip: false` undoes it); only LOCAL_CONFIG_NOT_SET. The next check shows it skipped, as info. Agents never call it.";
 pub const CONFIG_IMPORT_DESC: &str = "The page's own: copy the compose file's local config folder (engine.workers.configuration, fs adapter, from the person's folder) into the selected environment's console config in iii cloud, one entry per container. dry_run previews it and writes nothing; applying needs the dry run's version as expected_version. Secret-looking keys and values are left out, by name. Agents never call it.";
 pub const OVERRIDE_CHOOSE_DESC: &str = "The page's own: keep the person's choice for a console override of the newest check (file: the file's value wins at deploy; console: keep the console's, which takes a change to the file). A changed console or file value drops it. Agents never call it.";
-pub const ON_CHANGE_DESC: &str = "Called after each iii-cloud record changes (connection, project, check, run, secret, deploy); returns the event. Takes no args; observe it with filters on input.kind and input.terminal. Only the iii-cloud worker calls it.";
+pub const ON_CHANGE_DESC: &str = "Called after each iii-cloud record changes (connection, project, check, run, secret, deploy, alerts); returns the event. Takes no args; observe it with filters on input.kind and input.terminal. Only the iii-cloud worker calls it.";
+pub const LOGS_FOLLOW_DESC: &str = "The page's own: open the environment's live log tail (iii cloud's logs/tail, as the person). Returns {follow_id}; every line, gap and the end reach iii-cloud::on-log with that follow_id. worker: only that worker's lines. It ends by itself when the stream ends and after 30 minutes. Agents never call it.";
+pub const LOGS_UNFOLLOW_DESC: &str =
+    "The page's own: close a follow of logs::follow. Agents never call it.";
+pub const STREAM_FOLLOW_DESC: &str = "The page's own: open a deployment's events (kind deployment, with deployment_id: stages, log lines, statuses) or the environment's machines stream (kind machines: a snapshot on every change, scaling steps). Returns {follow_id}; every event reaches iii-cloud::on-stream with that follow_id. Ends by itself with the deployment's terminal status, when the stream ends and after 30 minutes. Agents never call it.";
+pub const STREAM_UNFOLLOW_DESC: &str =
+    "The page's own: close a follow of stream::follow. Agents never call it.";
+pub const ALERTS_DESC: &str = "What iii cloud says now that needs a look, newest first: a deployment that failed, one waiting for the person's approval, an engine restarting or down. Each is {id, environment_id, cloud_project_id, project, environment, kind (failed, needs_action, engine_restarting, engine_down), deployment {id, number}, title, detail, at}. It reads only; the page draws them over every screen and the person dismisses them there. Every change also reaches iii-cloud::on-change as kind alerts.";
+pub const ALERTS_DISMISS_DESC: &str = "The page's own: dismiss one alert by id, or all with all: true. A dismissed alert does not come back for the same event. Agents never call it.";
+pub const ON_LOG_DESC: &str = "Called for each event of a followed log tail (logs::follow): type line (with line), gap (with missed) or end (with reason); carries follow_id. Observe it and filter on input.follow_id. Only the iii-cloud worker calls it.";
+pub const ON_STREAM_DESC: &str = "Called for each event of a followed deployment or machines stream (stream::follow): type event (with the cloud's event) or end (with reason); carries follow_id and kind. Observe it and filter on input.follow_id. Only the iii-cloud worker calls it.";
 
 pub struct FunctionSpec {
     pub function_id: &'static str,
@@ -117,6 +138,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<SecretAsk, SecretRequest>(SECRET_ID, SECRET_DESC),
         spec::<ProvideRequest, SecretRequest>(PROVIDE_ID, PROVIDE_DESC),
         spec::<DeployRequest, Deploy>(DEPLOY_ID, DEPLOY_DESC),
+        spec::<PromoteRequest, Promoted>(PROMOTE_ID, PROMOTE_DESC),
+        spec::<ProposeRequest, Proposal>(PROPOSE_ID, PROPOSE_DESC),
         spec::<WatchRequest, Deploy>(WATCH_ID, WATCH_DESC),
         spec::<HandoffRequest, HandoffResponse>(HANDOFF_ID, HANDOFF_DESC),
         spec::<HandoffStopRequest, HandoffStopResponse>(HANDOFF_STOP_ID, HANDOFF_STOP_DESC),
@@ -132,7 +155,15 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ProblemSkip, ProblemsSkipped>(PROBLEM_SKIP_ID, PROBLEM_SKIP_DESC),
         spec::<ConfigImport, ConfigImported>(CONFIG_IMPORT_ID, CONFIG_IMPORT_DESC),
         spec::<OverrideChoose, OverrideChosen>(OVERRIDE_CHOOSE_ID, OVERRIDE_CHOOSE_DESC),
+        spec::<LogsFollowRequest, FollowStarted>(LOGS_FOLLOW_ID, LOGS_FOLLOW_DESC),
+        spec::<UnfollowRequest, Unfollowed>(LOGS_UNFOLLOW_ID, LOGS_UNFOLLOW_DESC),
+        spec::<StreamFollowRequest, FollowStarted>(STREAM_FOLLOW_ID, STREAM_FOLLOW_DESC),
+        spec::<UnfollowRequest, Unfollowed>(STREAM_UNFOLLOW_ID, STREAM_UNFOLLOW_DESC),
+        spec::<AlertsRequest, Alerts>(ALERTS_ID, ALERTS_DESC),
+        spec::<AlertDismiss, AlertsDismissed>(ALERTS_DISMISS_ID, ALERTS_DISMISS_DESC),
         spec::<ChangeEvent, ChangeEvent>(ON_CHANGE_FN, ON_CHANGE_DESC),
+        spec::<LogEvent, LogEvent>(ON_LOG_FN, ON_LOG_DESC),
+        spec::<StreamEvent, StreamEvent>(ON_STREAM_FN, ON_STREAM_DESC),
     ]
 }
 
@@ -204,6 +235,18 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ON_CHANGE_FN,
         RegisterFunction::new(|event: ChangeEvent| Ok::<_, Error>(event))
             .description(ON_CHANGE_DESC)
+            .private(),
+    );
+    iii.register_function(
+        ON_LOG_FN,
+        RegisterFunction::new(|event: LogEvent| Ok::<_, Error>(event))
+            .description(ON_LOG_DESC)
+            .private(),
+    );
+    iii.register_function(
+        ON_STREAM_FN,
+        RegisterFunction::new(|event: StreamEvent| Ok::<_, Error>(event))
+            .description(ON_STREAM_DESC)
             .private(),
     );
     register(
@@ -321,6 +364,22 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
     register(
         iii,
         ctx,
+        PROMOTE_ID,
+        PROMOTE_DESC,
+        false,
+        |c, r: PromoteRequest| async move { crate::promote::promote(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        PROPOSE_ID,
+        PROPOSE_DESC,
+        false,
+        |c, r: ProposeRequest| async move { crate::propose::propose(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
         HANDOFF_ID,
         HANDOFF_DESC,
         false,
@@ -415,5 +474,53 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         WATCH_DESC,
         false,
         |c, r: WatchRequest| async move { crate::watch::watch(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        LOGS_FOLLOW_ID,
+        LOGS_FOLLOW_DESC,
+        false,
+        |c, r: LogsFollowRequest| async move { crate::follow::follow_logs(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        LOGS_UNFOLLOW_ID,
+        LOGS_UNFOLLOW_DESC,
+        false,
+        |c, r: UnfollowRequest| async move { crate::follow::unfollow(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        STREAM_FOLLOW_ID,
+        STREAM_FOLLOW_DESC,
+        false,
+        |c, r: StreamFollowRequest| async move { crate::follow::follow_stream(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        STREAM_UNFOLLOW_ID,
+        STREAM_UNFOLLOW_DESC,
+        false,
+        |c, r: UnfollowRequest| async move { crate::follow::unfollow(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        ALERTS_ID,
+        ALERTS_DESC,
+        false,
+        |c, r: AlertsRequest| async move { crate::alerts::alerts(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        ALERTS_DISMISS_ID,
+        ALERTS_DISMISS_DESC,
+        false,
+        |c, r: AlertDismiss| async move { crate::alerts::dismiss(&c, r).await },
     );
 }

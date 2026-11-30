@@ -264,6 +264,7 @@ pub fn record(ctx: &Ctx, deploy: &Deploy) {
         st.put_deploy(deploy.clone());
         prev
     });
+    crate::alerts::on_deploy(ctx, deploy, prev_status.as_deref());
     let wakes = deploy.status == "needs_action" && prev_status.as_deref() != Some("needs_action");
     // A deployment replaced by one this worker did not make ends for us: wake
     // the agent. One replaced by the confirmed deployment we created does not.
@@ -552,6 +553,7 @@ pub async fn failure_of(
         log_tail,
         silent: silent.is_some(),
         release_command: release,
+        diagnosis: None,
     })
 }
 
@@ -589,11 +591,15 @@ async fn follow_loop(ctx: &Arc<Ctx>, id: &str) {
         return;
     };
     let release = has_release(ctx, &team_id, &env_id).await;
+    // The deployment's own event stream says when a stage or the status moved: the record is read then,
+    // not on a timer. The reader stops with this loop.
+    let mut changes = changes_of(ctx, &team_id, &env_id, id);
     loop {
         let cfg = ctx.config().await;
         let req = Req::get(format!(
             "/teams/{team_id}/environments/{env_id}/deployments/{id}"
         ));
+        let mut failed = false;
         match ctx.call(&req).await {
             Ok(body) => {
                 let prev = ctx
@@ -651,10 +657,54 @@ async fn follow_loop(ctx: &Arc<Ctx>, id: &str) {
                 }
                 return;
             }
-            Err(e) => tracing::warn!(error = %e, "deployment poll failed"),
+            Err(e) => {
+                tracing::warn!(error = %e, "deployment read failed");
+                failed = true;
+            }
         }
-        tokio::time::sleep(ctx.secs(5)).await;
+        // A read that failed is tried again soon; otherwise the next event of the stream says when to read.
+        // ponytail: with the stream gone (the cloud refused it or kept it down) this reads every 5 s as it
+        // always did; the stream has no one to ask but the cloud.
+        if failed || !changes.next().await {
+            tokio::time::sleep(ctx.secs(5)).await;
+        }
     }
+}
+
+/// The stage and status events of a deployment, as a signal: one `()` per event, and the reader aborted on drop.
+struct Changes {
+    rx: tokio::sync::mpsc::UnboundedReceiver<()>,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl Changes {
+    /// Waits for the next event (the ones that came meanwhile count as one); false when the stream is over.
+    async fn next(&mut self) -> bool {
+        if self.rx.recv().await.is_none() {
+            return false;
+        }
+        while self.rx.try_recv().is_ok() {}
+        true
+    }
+}
+
+impl Drop for Changes {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+fn changes_of(ctx: &Arc<Ctx>, team: &str, env: &str, id: &str) -> Changes {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let ctx = ctx.clone();
+    let path = format!("/teams/{team}/environments/{env}/deployments/{id}/events");
+    let reader = tokio::spawn(async move {
+        ctx.follow_sse(&path, &[], |ev| {
+            !matches!(ev.kind(), "stage" | "status") || tx.send(()).is_ok()
+        })
+        .await;
+    });
+    Changes { rx, reader }
 }
 
 /// List an environment's recent deployments (at most 5) and record the ones
@@ -785,6 +835,9 @@ pub fn ensure_poller(ctx: &Arc<Ctx>) {
     let task = tokio::spawn(async move {
         loop {
             poll_once(&ctx2).await;
+            // ponytail: a pushed deployment shows up only in the list (see `deploy::push_deployment`): iii cloud has
+            // no stream of an environment's events, so this reads it every 30 s. Every deployment it finds is then
+            // followed by its own event stream.
             tokio::time::sleep(ctx2.secs(30)).await;
         }
     });
@@ -793,6 +846,8 @@ pub fn ensure_poller(ctx: &Arc<Ctx>) {
 }
 
 pub async fn poll_once(ctx: &Arc<Ctx>) {
+    // The engine watch: a stream that ended, or an environment that came with a new project, is opened here.
+    crate::alerts::reconcile(ctx);
     // Every known deploy still moving is followed, of any project and with
     // nothing selected: a switch or a restart never drops one.
     let (since, known) = ctx

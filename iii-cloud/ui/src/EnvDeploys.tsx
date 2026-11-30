@@ -2,17 +2,38 @@ import type { Host } from '@iii-dev/console-ui'
 import { EmptyState } from '@iii-dev/console-ui'
 import type { ReactNode } from 'react'
 import { useCloud } from './api'
-import { type DeploymentList, StateChip } from './EnvOverview'
+import { type DeploymentList, StateChip, useBars } from './EnvOverview'
 import { FailureCard, failureTitle, stoppedAt } from './FailureCard'
-import { deployOrigin, deployState, envPageUrl, isFailedDeploy, needsAction, servingId, sha7, when } from './model'
+import { useLocked } from './hub'
+import {
+  dealtIn,
+  deployOrigin,
+  deployState,
+  envPageUrl,
+  isFailedDeploy,
+  LIST_SHOWN,
+  needsAction,
+  rollbackTarget,
+  servingId,
+  sha7,
+  when,
+} from './model'
 import { Mono, SectionCard } from './parts'
 import type { Route } from './route'
-import type { Deploy, Members, Status } from './types'
+import { StageBar } from './StageBar'
+import type { CloudDeployment, Deploy, Members, Status } from './types'
 
 const message = (d: Deploy) => d.commit.message?.split('\n')[0]
 
-/** What a deployment is called in the list: the commit's message, a failed one its cause, else its short sha in mono (the number is the first column). */
-function titleOf(d: Deploy): ReactNode {
+/** The number of a deployment, by the worker's records and iii cloud's list. */
+const numberOf = (s: Status, cloud: DeploymentList | null, id: string | null | undefined) =>
+  id
+    ? (s.deploys.find((x) => x.id === id)?.number ?? cloud?.deployments.find((x) => x.id === id)?.number ?? null)
+    : null
+
+/** What a deployment is called in the list: the commit's message, a failed one its cause, a rollback what it went back to, else its short sha in mono (the number is the first column). */
+function titleOf(d: Deploy, back: number | null): ReactNode {
+  if (d.type === 'rollback' && back) return `Rolled back to #${back}`
   if (isFailedDeploy(d)) return failureTitle(d)
   return message(d) ?? <Mono>{sha7(d.commit.sha)}</Mono>
 }
@@ -38,11 +59,20 @@ export function deployMeta(s: Status, d: Deploy, cloud: DeploymentList | null, m
     members,
   )
   const note = agentNote(s, d)
+  const again = cloud?.deployments.find((x) => x.rollback_of === d.id)
+  // A rollback built nothing: that says more than whether anyone checked it.
+  const origin =
+    d.type === 'rollback'
+      ? `${o.origin} · nothing built`
+      : again
+        ? o.origin
+        : // "not checked" is said once, in how the environment deploys; a checked one says so.
+          `${o.origin}${o.checked ? ` · checked${note ? `, ${note}` : ''}` : ''}`
   const replaced =
     d.outcome === 'canceled' && d.replaced_by
       ? `#${s.deploys.find((x) => x.id === d.replaced_by)?.number ?? sha7(d.replaced_by)} replaced it before approval`
       : null
-  return [`${when(d.created_at)} · ${o.line}${note && o.checked ? `, ${note}` : ''}`, replaced]
+  return [`${when(d.created_at)} · ${origin}`, replaced, again ? `live again as #${again.number}` : null]
     .filter(Boolean)
     .join(' · ')
 }
@@ -54,8 +84,6 @@ export function useMembers(host: Host, status: Status, cloud: DeploymentList | n
   return useCloud<Members>(host, status, null, other ? '/members' : null).data
 }
 
-const SHOWN = 10
-
 /** Deployments: one row per deployment, as every other place reads it; a failed one opens its record. */
 export function Deployments({
   host,
@@ -63,15 +91,24 @@ export function Deployments({
   envId,
   cloud,
   go,
+  onRollback,
+  foot,
 }: {
   host: Host
   status: Status
   envId: string
   cloud: DeploymentList | null
   go: (r: Route) => void
+  /** Rolling back is the person's action, on this page: the dialog that asks. Without it the list has no way back. */
+  onRollback?: (to: CloudDeployment) => void
+  /** A last line under the rows: how many more, and the way to the secrets and variables. */
+  foot?: ReactNode
 }) {
-  const deploys = status.deploys.filter((d) => d.environment_id === envId).slice(0, SHOWN)
+  const deploys = status.deploys.filter((d) => d.environment_id === envId).slice(0, LIST_SHOWN)
   const members = useMembers(host, status, cloud)
+  const locked = useLocked(host, status)
+  const bars = useBars(status, envId)
+  const target = onRollback ? rollbackTarget(cloud?.deployments) : null
   const live = servingId(status, envId, cloud?.deployments)
   const envName = status.project?.environments.find((e) => e.id === envId)?.name
   const env = envName ?? 'this environment'
@@ -83,7 +120,7 @@ export function Deployments({
       end={
         url ? (
           <a className="iii-cloud-link" href={url} target="_blank" rel="noreferrer">
-            All deployments and logs in iii cloud
+            All, with their logs, in iii cloud
           </a>
         ) : undefined
       }
@@ -96,38 +133,82 @@ export function Deployments({
         />
       ) : (
         <ul className="iii-cloud-deps">
-          {deploys.map((d) => (
-            <li key={d.id} className="iii-cloud-dep">
-              <span className="iii-cloud-mono iii-cloud-dnum">#{d.number}</span>
-              <StateChip live={deployState(d, live)} />
-              <span className="iii-cloud-dep-text">
-                <span className="iii-cloud-dep-title">
-                  <span className="iii-cloud-dep-num">#{d.number} · </span>
-                  {titleOf(d)}
+          {deploys.map((d) => {
+            const state = deployState(d, live)
+            const going = d.outcome === 'running' && !needsAction(d)
+            const strong = going || state.label === 'Live'
+            const rollback = target?.id === d.id
+            const back = numberOf(status, cloud, cloud?.deployments.find((x) => x.id === d.id)?.rollback_of)
+            const parts = bars.parts(d)
+            return (
+              <li key={d.id} className="iii-cloud-dep" data-going={going || undefined} data-past={!strong || undefined}>
+                <span className="iii-cloud-mono iii-cloud-dnum">#{d.number}</span>
+                <StateChip live={state} />
+                <span className="iii-cloud-dep-text">
+                  <span className="iii-cloud-dep-title">
+                    <span className="iii-cloud-dep-num">#{d.number} · </span>
+                    {titleOf(d, back)}
+                  </span>
+                  <span className="iii-cloud-desc">{deployMeta(status, d, cloud, members)}</span>
                 </span>
-                <span className="iii-cloud-desc">{deployMeta(status, d, cloud, members)}</span>
-              </span>
-              {isFailedDeploy(d) || needsAction(d) ? (
-                <button
-                  type="button"
-                  className="iii-cloud-linkbtn"
-                  aria-label={`Open deployment #${d.number}`}
-                  // A deployment iii cloud holds waits for the person's Confirm, which is on the Deploy screen.
-                  onClick={() =>
-                    go(
-                      needsAction(d)
-                        ? { at: 'deploy', env: envId, deploy: d.id }
-                        : { at: 'env', env: envId, deploy: d.id },
-                    )
-                  }
-                >
-                  Open
-                </button>
-              ) : null}
-            </li>
-          ))}
+                {parts.length ? (
+                  <span className="iii-cloud-dep-bar">
+                    <StageBar
+                      parts={parts}
+                      scaleMs={bars.scaleMs}
+                      size="row"
+                      past={!strong}
+                      label={`Stages of deployment #${d.number}`}
+                    />
+                  </span>
+                ) : (
+                  <span className="iii-cloud-dep-bar" />
+                )}
+                <span className="iii-cloud-mono iii-cloud-dep-time">{dealtIn(d, bars.now)}</span>
+                {going ? (
+                  <button
+                    type="button"
+                    className="iii-cloud-linkbtn"
+                    aria-label={`Watch #${d.number}`}
+                    onClick={() => go({ at: 'deploy', env: envId, deploy: d.id })}
+                  >
+                    Watch
+                  </button>
+                ) : rollback && target ? (
+                  <button
+                    type="button"
+                    className="iii-cloud-linkbtn"
+                    aria-label={`Roll back to #${d.number}`}
+                    disabled={locked}
+                    onClick={() => onRollback?.(target)}
+                  >
+                    Roll back
+                  </button>
+                ) : isFailedDeploy(d) || needsAction(d) ? (
+                  <button
+                    type="button"
+                    className="iii-cloud-linkbtn"
+                    aria-label={`Open deployment #${d.number}`}
+                    // A deployment iii cloud holds waits for the person's Confirm, which is on the Deploy screen.
+                    onClick={() =>
+                      go(
+                        needsAction(d)
+                          ? { at: 'deploy', env: envId, deploy: d.id }
+                          : { at: 'env', env: envId, deploy: d.id },
+                      )
+                    }
+                  >
+                    Open
+                  </button>
+                ) : (
+                  <span />
+                )}
+              </li>
+            )
+          })}
         </ul>
       )}
+      {foot ? <div className="iii-cloud-depfoot">{foot}</div> : null}
     </SectionCard>
   )
 }
@@ -216,7 +297,15 @@ export function DeploymentRecord({
   )
   if (failed) {
     return (
-      <FailureCard host={host} status={status} deploy={d} servingNumber={servingNumber} narrow={narrow} go={go}>
+      <FailureCard
+        host={host}
+        status={status}
+        deploy={d}
+        servingNumber={servingNumber}
+        narrow={narrow}
+        go={go}
+        origin={o}
+      >
         {cells}
       </FailureCard>
     )
@@ -231,6 +320,10 @@ export function DeploymentRecord({
       </div>
       {cells}
       <p className="iii-cloud-desc">
+        <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'logs', env: envId, deploy: d.id })}>
+          {`Lines of #${d.number} here`}
+        </button>
+        {' · '}
         <a className="iii-cloud-link" href={d.console_url} target="_blank" rel="noreferrer">
           Full log in iii cloud
         </a>

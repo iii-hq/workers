@@ -347,6 +347,10 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::problem::skip"
             | "iii-cloud::config::import"
             | "iii-cloud::override::choose"
+            | "iii-cloud::logs::follow"
+            | "iii-cloud::logs::unfollow"
+            | "iii-cloud::promote"
+            | "iii-cloud::alerts::dismiss"
     ) {
         return Some(
             "iii cloud's page actions (deploy, values, secrets, a new project or environment) \

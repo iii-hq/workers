@@ -286,18 +286,27 @@ export function hubOf(host: Host): Hub {
   return hub
 }
 
-/** The status, the 30 s refresh while the page is visible, and a first read on mount. */
-export function useStatus(host: Host, { poll }: { poll: boolean }) {
+/**
+ * The status, and a first read on mount. It stays current by the worker's `on-change` events; coming back to the
+ * tab (visible again, or focused) reads it once more, the one thing the worker cannot push (a branch moved, a pull
+ * request opened elsewhere). `refresh` is false for a page that only shows what it is told.
+ */
+export function useStatus(host: Host, { refresh }: { refresh: boolean }) {
   const hub = hubOf(host)
   const state = useSyncExternalStore(hub.subscribe, hub.get)
   useEffect(() => {
     void hub.refresh(false)
-    if (!poll) return
-    const t = setInterval(() => {
+    if (!refresh) return
+    const back = () => {
       if (document.visibilityState === 'visible') void hub.refresh(true)
-    }, 30_000)
-    return () => clearInterval(t)
-  }, [hub, poll])
+    }
+    document.addEventListener('visibilitychange', back)
+    window.addEventListener('focus', back)
+    return () => {
+      document.removeEventListener('visibilitychange', back)
+      window.removeEventListener('focus', back)
+    }
+  }, [hub, refresh])
   return { ...state, refresh: hub.refresh }
 }
 

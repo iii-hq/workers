@@ -36,6 +36,8 @@ rules:
   # Person-only (owner decision, 26/11): deploy, approve, merge, and every
   # write to iii cloud (variables, secrets, settings, rollback).
   - '!iii-cloud::deploy'
+  # Opens the pull request from dev into production with the person's gh: the page's.
+  - '!iii-cloud::promote'
   - '!iii-cloud::api::write'
   # Writes the values the person chose on the page, secrets too: the page's.
   - '!iii-cloud::values::save'
@@ -47,5 +49,16 @@ rules:
   - '!iii-cloud::config::import'
   # The person's pick for a console override, on the page.
   - '!iii-cloud::override::choose'
+  # The page's live streams (logs, a deployment, the machines): opened and closed by the page.
+  - '!iii-cloud::logs::follow'
+  - '!iii-cloud::logs::unfollow'
+  - '!iii-cloud::stream::follow'
+  - '!iii-cloud::stream::unfollow'
+  # The person's dismissing of the alerts the page draws (iii-cloud::alerts itself only reads).
+  - '!iii-cloud::alerts::dismiss'
+  - '!iii-cloud::on-log'
+  - '!iii-cloud::on-stream'
+  # iii-cloud::propose is open to the agent: it only reads, and prepares the card where the person
+  # confirms a rollback, a cancel or a retry (the write stays api::write, denied above).
   # Everything else is open to the agent.
   - 'iii-cloud::*'

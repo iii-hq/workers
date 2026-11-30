@@ -2840,6 +2840,49 @@ async fn the_deployment_list_is_followed_by_cursor_until_the_push_shows_up() {
 }
 
 #[tokio::test]
+async fn a_followed_deployment_is_read_when_its_stream_says_it_moved_and_not_on_a_timer() {
+    let s = setup(plan(false)).await;
+    s.server.reset().await;
+    let running = watch_record(&s, DEP_ID, "running");
+    s.h.ctx.store.update(|st| st.put_deploy(running));
+    let record = Mock::given(method("GET"))
+        .and(path(format!("{}/{DEP_ID}", dep_base())))
+        .respond_with(ResponseTemplate::new(200).set_body_json(deployment(
+            DEP_ID,
+            "abc1234",
+            "in_progress",
+            "push",
+        )))
+        .mount_as_scoped(&s.server)
+        .await;
+    // The stream says the stage moved only after a while (a held answer), then closes.
+    Mock::given(method("GET"))
+        .and(path(format!("{}/{DEP_ID}/events", dep_base())))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string("id: 1\nevent: stage\ndata: {\"type\":\"stage\"}\n\n")
+                .set_delay(Duration::from_millis(600)),
+        )
+        .mount(&s.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"/(logs|health)$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"lines": [], "status": "healthy", "engine": "ready", "workers": []}),
+        ))
+        .mount(&s.server)
+        .await;
+    iii_cloud::watch::follow(&s.h.ctx, DEP_ID.into());
+    // A 5 s timer is 50 ms in these tests: ten of them would have read the record by now.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(record.received_requests().await.len(), 1);
+    // The event arrives: one more read.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(record.received_requests().await.len(), 2);
+}
+
+#[tokio::test]
 async fn following_a_deployment_the_cloud_lost_marks_it_gone_and_a_refusal_stops_the_loop() {
     let s = setup(plan(false)).await;
     let running = watch_record(&s, DEP_ID, "running");

@@ -42,7 +42,9 @@ describe('Deployments', () => {
       // The word is deployState's (never Ready or Superseded), the line is deployOrigin's.
       expect(row?.querySelector('[data-chip]')?.textContent).toBe(deployState(d, live).label)
       const o = deployOrigin(envPageStatus, d, devList.deployments.find((x) => x.id === d.id) as never)
-      expect(row?.textContent).toContain(`${when(d.created_at)} · ${o.line}`)
+      // "not checked" is said once, in how the environment deploys; a checked deployment says so on its row.
+      expect(row?.textContent).toContain(`${when(d.created_at)} · ${o.origin}${o.checked ? ' · checked' : ''}`)
+      expect(row?.textContent).not.toContain('not checked')
     }
     expect(rowOf(6)?.textContent).toContain('Live')
     expect(rowOf(6)?.textContent).toContain('Search: rank by stars')
@@ -97,8 +99,8 @@ describe('Deployments', () => {
     }
     await mount(status, ctx({ at: 'env', env: DEV.id }), cloud)
     await settle()
-    expect(rowOf(6)?.textContent).toContain('you, from this page · checked, your agent fixed 2')
-    expect(rowOf(5)?.textContent).toContain('you, from this page · checked')
+    expect(rowOf(6)?.textContent).toContain('you, from this machine · checked, your agent fixed 2')
+    expect(rowOf(5)?.textContent).toContain('you, from this machine · checked')
     expect(rowOf(5)?.textContent).not.toContain('your agent')
     // A check of a hand-off that is no longer on file: said without a count.
     await mount({ ...status, handoff_brief: null }, ctx({ at: 'env', env: DEV.id }, 2), cloud)
@@ -123,7 +125,7 @@ describe('Deployments', () => {
   it('its header goes to iii cloud for the full list and the logs; with none yet it says so', async () => {
     await board('env-page')
     await settle()
-    expect(byText('a', 'All deployments and logs in iii cloud')?.getAttribute('href')).toBe(
+    expect(byText('a', 'All, with their logs, in iii cloud')?.getAttribute('href')).toBe(
       'https://cloud.iii.dev/iii/registry/dev/deployments',
     )
     await mount({ ...envPageStatus, deploys: [] }, ctx({ at: 'env', env: DEV.id }, 2), cloudAnswers({}))
@@ -178,7 +180,7 @@ describe("a failed deployment's record (Env3)", () => {
       deployment_id: 'dep-2',
     })
     expect(h.compose.mock.calls[0][0].text).toContain('failed at Workers')
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
     expect(lastCall(h.calls).id).not.toBe('iii-cloud::deploy')
   })
 
@@ -195,7 +197,7 @@ describe("a failed deployment's record (Env3)", () => {
     await settle()
     expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe('Search: rank by stars')
     const cells = [...el.querySelectorAll('.iii-cloud-cell')].map((c) => c.textContent)
-    expect(cells[1]).toContain('you, from this page')
+    expect(cells[1]).toContain('you, from this machine')
     expect(cells[2]).toBe('Checked firstYes, before it was deployed.')
     expect(byText('a', 'Full log in iii cloud')).not.toBeUndefined()
     expect(btn('Fix with your agent')).toBeNull()
@@ -207,7 +209,7 @@ describe("a failed deployment's record (Env3)", () => {
     await settle()
     expect(text()).toContain('Deployment not found')
     await click(btn('Back to dev'))
-    expect(path()).toBe('Projects / registry · dev')
+    expect(path()).toBe('Home / registry · dev')
   })
 })
 
@@ -235,7 +237,7 @@ describe('Open on a row', () => {
     expect(btn(`Open deployment #${held.number}`)).toBeTruthy()
     await click(btn(`Open deployment #${held.number}`))
     await settle()
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
     // No passed check matches it: it says to check first, with no Confirm to press.
     expect(btn('Confirm deploy')).toBeNull()
     expect(btn('Check dev here')).toBeTruthy()
@@ -243,9 +245,9 @@ describe('Open on a row', () => {
     await settle()
     await click(btn('Open deployment #2'))
     await settle()
-    expect(path()).toBe('Projects / registry · dev / Deployment #2')
+    expect(path()).toBe('Home / registry · dev / Deployment #2')
     // The path's environment is the way back.
     await click(byText('button', 'registry · dev'))
-    expect(path()).toBe('Projects / registry · dev')
+    expect(path()).toBe('Home / registry · dev')
   })
 })

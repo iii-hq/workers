@@ -196,5 +196,5 @@ When it fires, tell the person to confirm it on the page ("Confirm deploy").
 On `ready`, tell the person the URL and what the local run did not cover. On a
 failure, including `no_route`, read the stage, the code and the log lines in
 the event. Fix in the worktree, run `check {run: true}`, and open a new pull
-request. The previous release keeps serving, and rollback is one click in the
-cloud's console.
+request. The previous release keeps serving. A rollback is the person's: it is
+one click on the iii cloud page, which you can't take for them.

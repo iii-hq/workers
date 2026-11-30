@@ -4,6 +4,7 @@
 //! person saw, and follow the deploy to Ready. The binary is a thin wiring
 //! shim; all logic lives here so `tests/` can exercise the contract.
 
+pub mod alerts;
 pub mod api;
 pub mod check;
 pub mod cloud;
@@ -15,13 +16,17 @@ pub mod create;
 pub mod ctx;
 pub mod deploy;
 pub mod error;
+pub mod follow;
 pub mod functions;
 pub mod handoff;
 pub mod local;
 pub mod problems;
 pub mod project;
+pub mod promote;
+pub mod propose;
 pub mod run;
 pub mod secret;
+pub mod sse;
 pub mod status;
 pub mod store;
 pub mod tool;

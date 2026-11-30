@@ -617,6 +617,18 @@ pub struct BriefDeploy {
     pub release_command: Option<String>,
     #[serde(default)]
     pub silent: bool,
+    /// iii cloud's diagnosis, read when the hand-off was made (`None`: it had no likely cause).
+    #[serde(default)]
+    pub diagnosis: Option<Diagnosis>,
+}
+
+/// iii cloud's read-only diagnosis of a failed deployment: a lead, not proof.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Diagnosis {
+    pub cause: String,
+    pub next_step: String,
+    /// What it rests on, one line each (a log line, a file and its lines), redacted.
+    pub evidence: Vec<String>,
 }
 
 /// A failed deploy in plain words (spec: readable failures).
@@ -636,6 +648,9 @@ pub struct DeployFailure {
     /// The release command from the manifest, for a release failure.
     #[serde(default)]
     pub release_command: Option<String>,
+    /// iii cloud's diagnosis of the failure, when it has a likely cause.
+    #[serde(default)]
+    pub diagnosis: Option<Diagnosis>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1587,6 +1602,8 @@ pub enum EventKind {
     Run,
     Secret,
     Deploy,
+    /// The current alerts changed: the record is `Alerts`.
+    Alerts,
 }
 
 /// `iii-cloud::on-change` event: one record changed.
@@ -1599,8 +1616,73 @@ pub struct ChangeEvent {
     pub terminal: bool,
     /// One line, e.g. "deploy 7a1f3b2 failed at workers: OOMKilled".
     pub summary: String,
-    /// Connection, Project, Check, Run, SecretRequest or Deploy.
+    /// Connection, Project, Check, Run, SecretRequest, Deploy or Alerts.
     pub record: Value,
+}
+
+// ------------------------------------------------------------------ alerts
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertKind {
+    /// A deployment failed.
+    Failed,
+    /// A deployment waits for the person's approval.
+    NeedsAction,
+    EngineRestarting,
+    EngineDown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AlertDeployment {
+    pub id: String,
+    /// The project's own count, not the environment's.
+    pub number: u64,
+}
+
+/// What iii cloud says while the person works elsewhere: one per event that needs a look.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Alert {
+    /// The event's: `failed:<deployment>`, `needs_action:<deployment>` or `engine:<environment>:<since>`.
+    /// A dismissed id does not come back.
+    pub id: String,
+    pub environment_id: String,
+    /// The cloud project's id, to open it when it is not the selected one.
+    #[serde(default)]
+    pub cloud_project_id: Option<String>,
+    pub project: String,
+    pub environment: String,
+    pub kind: AlertKind,
+    #[serde(default)]
+    pub deployment: Option<AlertDeployment>,
+    pub title: String,
+    pub detail: String,
+    /// When it began (RFC 3339).
+    pub at: String,
+}
+
+/// `iii-cloud::alerts` input: none.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct AlertsRequest {}
+
+/// `iii-cloud::alerts` output, and the record of an `alerts` change event: newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Alerts {
+    pub alerts: Vec<Alert>,
+}
+
+/// `iii-cloud::alerts::dismiss` input: one alert by id, or `all: true`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct AlertDismiss {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub all: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AlertsDismissed {
+    pub dismissed: u32,
 }
 
 // ------------------------------------------------------------------ values
@@ -1966,4 +2048,191 @@ pub struct SaveResult {
 pub struct ValuesSaved {
     pub environment_id: String,
     pub results: Vec<SaveResult>,
+}
+
+// ----------------------------------------------------------------- follow
+
+/// `iii-cloud::logs::follow` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LogsFollowRequest {
+    pub environment_id: String,
+    /// Only this worker's lines.
+    #[serde(default)]
+    pub worker: Option<String>,
+    /// The page's own id for the follow (letters, digits, `-`, `_`; at most 64), so it
+    /// can listen before the first event. Default: the worker makes one.
+    #[serde(default)]
+    pub follow_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamKind {
+    /// A deployment's stages, log lines and statuses.
+    Deployment,
+    /// The environment's machines: a snapshot on every change, and scaling steps.
+    Machines,
+}
+
+/// `iii-cloud::stream::follow` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StreamFollowRequest {
+    pub kind: StreamKind,
+    pub environment_id: String,
+    /// Required for `deployment`.
+    #[serde(default)]
+    pub deployment_id: Option<String>,
+    /// As in `iii-cloud::logs::follow`.
+    #[serde(default)]
+    pub follow_id: Option<String>,
+}
+
+/// `iii-cloud::logs::follow` and `iii-cloud::stream::follow` output.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FollowStarted {
+    pub follow_id: String,
+}
+
+/// `iii-cloud::logs::unfollow` and `iii-cloud::stream::unfollow` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UnfollowRequest {
+    pub follow_id: String,
+}
+
+/// `iii-cloud::logs::unfollow` and `iii-cloud::stream::unfollow` output.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Unfollowed {
+    /// False when no such follow was open (it had ended).
+    pub closed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LogEventType {
+    Line,
+    Gap,
+    End,
+}
+
+/// `iii-cloud::on-log` event: one event of a followed log tail.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LogEvent {
+    pub follow_id: String,
+    pub environment_id: String,
+    #[serde(rename = "type")]
+    pub kind: LogEventType,
+    /// On `line`: the cloud's LogLine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<Value>,
+    /// On `gap`: how many lines were dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed: Option<u64>,
+    /// On `end`: `stream_ended`, `time_limit`, `not_connected`, `not_allowed`, `not_found` or `unreachable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// `iii-cloud::on-stream` event: one event of a followed deployment or machines stream.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StreamEvent {
+    pub follow_id: String,
+    pub environment_id: String,
+    pub kind: StreamKind,
+    /// `event` carries the cloud's event; `end` closes the follow.
+    #[serde(rename = "type")]
+    pub event_type: StreamEventType,
+    /// On `event`: the cloud's DeploymentEvent or MachinesEvent, as it came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<Value>,
+    /// On `end`: as in `LogEvent`; a deployment's follow also ends with `stream_ended` after its terminal status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamEventType {
+    Event,
+    End,
+}
+
+/// What `iii-cloud::propose` prepares for the person to confirm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposeAction {
+    Rollback,
+    Cancel,
+    Retry,
+}
+
+/// `iii-cloud::propose` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProposeRequest {
+    pub action: ProposeAction,
+    /// The environment the deployment belongs to.
+    pub environment_id: String,
+    /// The deployment to roll back to, cancel or retry.
+    pub deployment_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProposalDeployment {
+    pub id: String,
+    pub number: u64,
+    pub sha: String,
+    pub message: Option<String>,
+    /// The cloud's status: queued, in_progress, needs_action, ready, failed, replaced or canceled.
+    pub status: String,
+    /// When the deployment ended, if it did.
+    pub finished_at: Option<String>,
+}
+
+/// What a rollback brings back and what stays, as iii cloud's preview says.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ProposalPreview {
+    #[serde(default)]
+    pub returns: Vec<String>,
+    #[serde(default)]
+    pub stays: Vec<String>,
+    #[serde(default)]
+    pub side_effects: Vec<String>,
+    #[serde(default)]
+    pub queue: Option<String>,
+}
+
+/// A proposal the person confirms on the card in the chat. Nothing was changed in iii cloud.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Proposal {
+    pub action: ProposeAction,
+    pub environment_id: String,
+    pub environment: String,
+    pub project: String,
+    pub deployment: ProposalDeployment,
+    /// What the environment serves now; null when nothing is live.
+    pub serving: Option<ProposalDeployment>,
+    /// A rollback's preview; null for cancel and retry.
+    pub preview: Option<ProposalPreview>,
+}
+
+/// `iii-cloud::promote` input: the page's own.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PromoteRequest {
+    /// The environment whose branch goes into the other (dev).
+    pub from_environment_id: String,
+    /// The environment that takes it (production).
+    pub to_environment_id: String,
+}
+
+/// The pull request `iii-cloud::promote` opened, or found already open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Promoted {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    /// The `from` environment's branch.
+    pub head: String,
+    /// The `to` environment's branch.
+    pub base: String,
+    /// False when a pull request from `head` into `base` was already open.
+    pub created: bool,
 }

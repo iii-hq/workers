@@ -1,6 +1,8 @@
 // Copied from tech-specs/2026-11-iii-cloud-worker/spec.md §11; the golden
 // schemas in iii-cloud/tests/golden/schemas are the source of truth.
 
+import type { LogLine } from './follow'
+
 export type WorkerError = {
   code: string
   message: string
@@ -101,9 +103,22 @@ export type CloudDeployment = {
   current: boolean
   commit: { sha: string; branch?: string; message?: string }
   triggered_by: { user_id: string | null; api_key_id: string | null }
+  /** The deployment a rollback brings back (`type: 'rollback'`); null for any other. */
+  rollback_of?: string | null
   created_at: string
+  started_at?: string | null
   finished_at: string | null
+  /** The cloud's stages with their times; the list carries them. */
+  stages?: {
+    name: string
+    status: string
+    detail?: string | null
+    started_at: string | null
+    finished_at: string | null
+  }[]
 }
+/** `/logs`, newest first. */
+export type CloudLogPage = { lines: LogLine[]; next_cursor?: string | null }
 export type DeploymentList = { deployments: CloudDeployment[]; next_cursor?: string | null }
 export type Members = { members: { user: { id: string; email: string; name?: string; github_login?: string } }[] }
 
@@ -379,14 +394,32 @@ export type DeployFailure = {
   release_command?: string | null
 }
 
-export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent'
+export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent' | 'alerts'
+
+/** What iii cloud says while the person works elsewhere (`iii-cloud::alerts`): one per event that needs a look. */
+export type AlertKind = 'failed' | 'needs_action' | 'engine_restarting' | 'engine_down'
+export type CloudAlert = {
+  /** The event's: a dismissed id does not come back. */
+  id: string
+  environment_id: string
+  /** To open it when it is not the selected project. */
+  cloud_project_id?: string | null
+  project: string
+  environment: string
+  kind: AlertKind
+  deployment?: { id: string; number: number } | null
+  title: string
+  detail: string
+  at: string
+}
+export type Alerts = { alerts: CloudAlert[] }
 
 export type ChangeEvent = {
   kind: ChangeKind
   id: string
   terminal: boolean
   summary: string
-  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun
+  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts
 }
 
 // The agent's live hand-off (`status.agent`), from `iii-cloud::handoff`.
@@ -591,3 +624,138 @@ export type ConfigImportWorker = {
 /** `not_a_worker`: no container iii cloud runs has that config entry; `not_a_plain_file`: a link or outside the
     repository; `too_large`: over 1 MiB; `unreadable`: not a configuration entry (`id`, `name`, `description`, `value`). */
 export type ConfigSkipReason = 'not_a_worker' | 'not_a_plain_file' | 'too_large' | 'unreadable'
+
+/** `GET .../deployments/{id}/diagnoses` (assistant.diagnoses_latest): iii cloud's read-only diagnosis of a failed deployment. */
+export type DiagnosisLocator =
+  | { kind: 'log'; timestamp_ns: number; source: string; worker: string | null }
+  | { kind: 'file'; commit: string; path: string; lines: { start: number; end: number } }
+  | { kind: 'event' | 'commit' | 'health' }
+export type DiagnosisEvidence = {
+  id: string
+  observed_at: string
+  locator: DiagnosisLocator
+  excerpt: string | null
+}
+export type DiagnosisView = {
+  diagnosis: {
+    diagnosis: {
+      state: 'working' | 'done' | 'failed'
+      result:
+        | { kind: 'likely_cause'; cause: { text: string; evidence_ids: string[] }; next_step: string }
+        | { kind: 'no_likely_cause'; next_step: string }
+        | null
+    }
+    evidence: DiagnosisEvidence[]
+  } | null
+}
+/** `GET .../variables`: names only here, never a value. */
+export type VariableNames = { variables: { name: string }[] }
+
+/** `GET /health`: each worker's readiness and restarts, and the restart, crashloop, scale and engine events. */
+export type Health = {
+  status: 'healthy' | 'degraded' | 'down' | 'stopped'
+  checked_at: string
+  workers: { worker: string; ready: boolean; group?: string; restarts?: number; crashloop?: boolean }[]
+  events?: {
+    at: string
+    type: 'restart' | 'crashloop' | 'scale' | 'engine_restart'
+    group?: string
+    worker?: string
+    detail: string
+  }[]
+}
+
+/** `GET /machines`, the groups only: what runs where, and at what size. `workers` is what the deploy saved, `current_workers` what runs. */
+export type Machines = {
+  groups: {
+    name: string
+    workers: string[]
+    current_workers: string[] | null
+    effective_size: string | null
+    size: string
+    replicas: { min: number; max: number; current: number }
+  }[]
+  /** What the team's plan allows: how many groups, replicas per group, and the sizes. */
+  limits?: { groups: number; replicas_per_group: number; sizes: string[] }
+}
+
+/** One issue of a cloud plan (`GET /plan`); `block` stops a deploy. */
+export type PlanIssue = {
+  code: string
+  kind?: string
+  severity: string
+  location?: { file?: string; line?: number; path?: string } | null
+  context?: { message?: string } | null
+  message?: string | null
+  hint?: string | null
+}
+/** `GET /plan`: the plan of the environment's branch head, computed without side effects. */
+export type CloudPlan = {
+  can_deploy: boolean
+  plan: {
+    issues: PlanIssue[]
+    deploy_issues?: PlanIssue[]
+    source?: { branch?: string; commit?: string; manifest?: string; detected_manifests?: string[] }
+  }
+}
+/** `GET /logs/histogram`: lines per level, in buckets of `step_seconds` (7 days by default). */
+export type LogHistogram = {
+  step_seconds: number
+  buckets: { start: string; error: number; warn: number; info: number; debug?: number }[]
+}
+/** `GET /resources`: what iii cloud made for the environment (a database, state). */
+export type Resources = {
+  resources: { id: string; kind: string; alias: string; status: string; tier?: string | null; used_by?: string[] }[]
+}
+/** `GET /domains`: the environment's own domains. */
+export type Domains = { domains: { id: string; hostname: string; status: string }[] }
+/** `GET /projects/{id}/activity`: who did what, newest first. */
+export type Activity = {
+  entries: {
+    id: string
+    at: string
+    type: string
+    summary: string
+    environment_id: string | null
+    actor: { id: string | null; name: string; type: string }
+  }[]
+  next_cursor: string | null
+}
+
+/** `GET /deployments/{id}/rollback`: what a rollback to that deployment brings back, and what it doesn't. */
+/** `GET /commits`: the environment's branch, newest first. `author` is a name, never an address. */
+export type CloudCommit = { sha: string; message: string; author?: string | null; committed_at: string }
+export type CommitFeed = { commits: CloudCommit[] }
+/** `GET /config/versions`, newest first: the config each deployment ran with. */
+export type ConfigVersions = { versions: { number: number; deployment_id?: string | null }[] }
+/** `iii-cloud::promote`: the pull request from one environment's branch into another's. `created`: false when one was already open. */
+export type Promoted = { number: number; url: string; title: string; head: string; base: string; created: boolean }
+
+export type RollbackPreview = {
+  target: { id: string; number: number; commit: string }
+  returns: string[]
+  stays: string[]
+  side_effects: string[]
+  queue: string | null
+}
+
+/** `iii-cloud::propose`'s answer: what the agent prepared for the person to confirm. Nothing was changed. */
+export type ProposalDeployment = {
+  id: string
+  number: number
+  sha: string
+  message: string | null
+  status: string
+  finished_at: string | null
+}
+export type Proposal = {
+  action: 'rollback' | 'cancel' | 'retry'
+  environment_id: string
+  environment: string
+  project: string
+  deployment: ProposalDeployment
+  /** What the environment serves now; null when nothing is live. */
+  serving: ProposalDeployment | null
+  /** A rollback's preview; null for cancel and retry. */
+  preview: { returns: string[]; stays: string[]; side_effects: string[]; queue: string | null } | null
+}

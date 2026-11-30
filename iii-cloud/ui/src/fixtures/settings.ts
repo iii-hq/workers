@@ -92,7 +92,8 @@ const manageSettings: Board = {
   status: settingsStatus,
   context: { at: 'secrets', env: DEV.id },
   values: devSecretValues,
-  cloud: { [apiPath('/variables', DEV.id)]: devVariables },
+  // registry's dev has no configuration version yet.
+  cloud: { [apiPath('/variables', DEV.id)]: devVariables, [apiPath('/config/versions', DEV.id)]: { versions: [] } },
 }
 
 // Literal keys, like the other area modules: `board('manage-settings')` type-checks.

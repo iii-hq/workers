@@ -1,10 +1,10 @@
 // An environment's page (Env1, Env2): the next-action card, one state at a time and in a fixed order; Live now;
 // and what is no longer on this page (machines, domains, restart, stop).
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { clock } from '../asked'
 import { type Next, nextAction } from '../EnvOverview'
 import { valueName, needsYou as youOf } from '../findings'
-import { agent, apiPath, base, check, DEPLOY_BASE, ENV, pr, problems, ready, T } from '../fixtures/base'
+import { agent, apiPath, base, check, DEPLOY_BASE, ENV, pr, problems, ready, request, T } from '../fixtures/base'
 import { DEV, devDeploys } from '../fixtures/deploys'
 import { NEW_SHA } from '../fixtures/manage'
 import { envPageStatus } from '../fixtures/overview'
@@ -23,6 +23,12 @@ const settle = async () => {
 }
 const path = () => el.querySelector('[role=toolbar] nav')?.textContent
 const card = () => el.querySelector('section[aria-label=Next]')
+/** The clock 30 min on: what went live in the fixtures is past its first 10 minutes, so Live now is the strip again. */
+const later = () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(Date.now() + 30 * 60_000)
+}
+afterEach(() => vi.useRealTimers())
 
 // ---- the pure function ----
 
@@ -64,7 +70,9 @@ const failed7 = deploy(7, {
     log_tail: [],
   },
 })
+// Started from this page (a check of its own): a push from another machine reads differently.
 const running7 = deploy(7, {
+  check_id: 'chk-7',
   stages: [{ name: 'workers', status: 'in_progress', detail: '2 of 3 ready', started_at: T(1), finished_at: null }],
 })
 const held7 = deploy(7, { status: 'needs_action' })
@@ -160,16 +168,12 @@ describe('the next-action card: one state for each combination of Env2', () => {
     })
   })
 
-  it('the last deployment failed: its cause, who started it, what still serves; See what failed opens its record', () => {
+  it('the last deployment failed: what failed and what still serves, the cause; its actions are the card’s own', () => {
     const n = next(dev({ deploys: [failed7, ...devDeploys] }, clean))
-    expect(n).toMatchObject({
-      state: 'failed',
-      wait: false,
-      primary: true,
-      action: { label: 'See what failed', kind: 'go', to: { at: 'env', env: DEV.id, deploy: 'dep-7' } },
-    })
-    expect(n.title).toBe("Deployment #7 failed: a migration needs rights iii cloud doesn't give")
-    expect(n.detail).toBe('A push to GitHub, not checked. dev still serves #6.')
+    expect(n).toMatchObject({ state: 'failed', wait: false, primary: true, deployId: 'dep-7' })
+    expect(n.action).toBeUndefined()
+    expect(n.title).toBe('#7 failed at Config and secrets; dev still serves #6')
+    expect(n.detail).toBe("iii cloud stopped it after 2 min: a migration needs rights iii cloud doesn't give. The last three deploys of dev took about 2 min in all.")
   })
 
   it('secret-like files are not counted and never advised, but said by number; templates and certificates count', () => {
@@ -373,23 +377,35 @@ describe('the next-action card: when two states apply, the first of the order wi
 // ---- the page ----
 
 describe('the environment page', () => {
-  it('the card, Live now and the footer: Env1', async () => {
+  it('the card, Live now, the list and its side: Env1 (canvas Env5)', async () => {
+    later()
     await board('env-page')
     await settle()
     expect(card()?.textContent).toContain("1 commit on feat/search-rank isn't on dev")
     const liveNow = el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
     expect(liveNow).toContain('Serving9c04e7f Search: rank by starsdeployment #6, since')
-    expect(liveNow).toContain('Health 11 of 11 workers upchecked')
+    expect(liveNow).toContain('Health 11 of 11 workers upno restart since')
     // A healthy environment says it with no dot; the commit in the card is mono; "Next" is the label, not a note.
     expect(el.querySelector('section[aria-label="Live now"] [data-dot]')).toBeNull()
     expect(card()?.querySelector('.iii-cloud-mono')?.textContent).toBe('2be71d0')
     expect(card()?.querySelector('.iii-cloud-next-label')?.textContent).toBe('Next')
-    expect(liveNow).toContain(
-      'Deploys froman assisted deployto dev; a push to it from anywhere else deploys without the check',
+    // Something serves: its machines and its logs join the strip; how dev deploys moves beside the card.
+    expect(liveNow).toContain('Machines3 groups · 1x, 0.25x · 4 replicasroom for 3 groups, up to 4x')
+    expect(liveNow).toContain('Logs, last 7 days6 errors · 227 warnings · Read them')
+    // It opens the page's own Logs, warnings and errors (logs.test.tsx); only the Logs page links to the console.
+    expect(byText('button', 'Read them')).toBeTruthy()
+    expect(liveNow).not.toContain('Deploys from')
+    expect(card()?.querySelector('.iii-cloud-next-aside')?.textContent).toBe(
+      "Deploys from this machine, after the check.A push to dev's branch deploys without it.",
     )
-    expect(text()).toContain('Secrets and variables')
-    expect(text()).toContain("Machines, domains, rollback and a new environment are in iii cloud's console.")
-    expect(byText('a', "iii cloud's console")?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev')
+    // Beside the list: the workers, what iii cloud made, the address; the secrets under the list, with their count.
+    const side = (name: string) => el.querySelector(`.iii-cloud-envside [aria-label="${name}"]`)?.textContent ?? ''
+    expect(side('Workers')).toContain('All ready, none restarting.')
+    expect(side('Data')).toContain('Postgres primaryshared tier · used by database')
+    expect(side('Data')).toContain('State defaultused by state')
+    expect(el.querySelector('.iii-cloud-envside [aria-label="Activity"]')).toBeNull()
+    expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toBe('Secrets and variables · 22')
+    expect(text()).not.toContain("iii cloud's console")
     // Every link to the console is a page it has: never `/<team>/<project>` and never `/variables`.
     const hrefs = [...el.querySelectorAll('a')]
       .map((a) => a.getAttribute('href') ?? '')
@@ -399,14 +415,14 @@ describe('the environment page', () => {
       expect(h).not.toMatch(/\/variables$/)
       expect(h).not.toMatch(/^https:\/\/cloud\.iii\.dev\/[^/]+\/[^/]+$/)
     }
-    expect(path()).toBe('Projects / registry · dev')
+    expect(path()).toBe('Home / registry · dev')
   })
 
   it('an environment that deploys from a pull request says when: Deploys from', async () => {
     await mount(base, ctx({ at: 'env', env: ENV.id }), cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }))
     await settle()
     const liveNow = el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
-    expect(liveNow).toContain('Deploys froma pull requestwhen one into main is merged')
+    expect(liveNow).toContain('Deploys fromA pull request into mainit deploys when it is merged')
     expect(liveNow).toContain('Nothing is live yet')
   })
 
@@ -426,10 +442,10 @@ describe('the environment page', () => {
       return el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
     }
     expect(await liveNow(as('test', 'main'))).toContain(
-      'Deploys froman assisted deploythe first one moves test from main to its own branch, iii-cloud/test',
+      'Deploys fromAn assisted deploythe first one moves test from main to its own branch, iii-cloud/test',
     )
     expect(await liveNow(as('test', 'iii-cloud/test'))).toContain(
-      'Deploys froman assisted deployto iii-cloud/test; a push to it from anywhere else deploys without the check',
+      "Deploys fromThis machine, after the checka push to test's branch deploys without it",
     )
   })
 
@@ -443,7 +459,7 @@ describe('the environment page', () => {
     await click(btn('Deploy to dev'))
     await settle()
     expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
     expect(text()).toContain('Commit something first')
   })
 
@@ -452,14 +468,13 @@ describe('the environment page', () => {
     await settle()
     await click(btn('Deploy to dev'))
     expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({ run: true, from_page: true })
-    expect(path()).toBe('Projects / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deploy')
   })
 
   it.each([
-    ['Open the check', { check: needsYou }, 'Projects / registry · dev / Deploy'],
-    ['Review and deploy', { check: passed }, 'Projects / registry · dev / Deploy'],
-    ['Follow', { deploys: [running7, ...devDeploys] }, 'Projects / registry · dev / Deploy'],
-    ['See what failed', { deploys: [failed7, ...devDeploys] }, 'Projects / registry · dev / Deployment #7'],
+    ['Open the check', { check: needsYou }, 'Home / registry · dev / Deploy'],
+    ['Review and deploy', { check: passed }, 'Home / registry · dev / Deploy'],
+    ['Follow', { deploys: [running7, ...devDeploys] }, 'Home / registry · dev / Deploy'],
   ] as [
     string,
     Partial<Status>,
@@ -485,14 +500,19 @@ describe('the environment page', () => {
     expect(card()?.hasAttribute('data-failed')).toBe(true)
   })
 
-  it('no machines, domains, restart, stop or rollback here, and none is read from iii cloud', async () => {
+  it('no restart, stop or domain to add here; after the first 10 minutes each read is made once, never polled', async () => {
+    later()
     const h = await board('env-page')
     await settle()
-    for (const gone of ['Restart a group', 'Add a domain', 'Stop dev', 'Roll back', 'Your domains', 'Change…']) {
+    for (const gone of ['Restart a group', 'Add a domain', 'Stop dev', 'Your domains', 'Change…']) {
       expect(text()).not.toContain(gone)
     }
     const reads = h.calls.filter((c) => c.id === 'iii-cloud::api').map((c) => String(c.payload?.path))
-    expect(reads.filter((p) => /machines|domains|rollback|logs/.test(p))).toEqual([])
+    const once = reads.filter((p) => /machines|domains|logs|resources/.test(p)).map((p) => p.split(DEV.id)[1])
+    expect(once.sort()).toEqual(['/domains', '/logs/histogram', '/machines', '/resources'])
+    expect(reads.some((p) => /rollback/.test(p))).toBe(false)
+    // Rolling back is on this page now, as the person's action: its way is in the list, not in the console's words.
+    expect(btn('Roll back to #5')).toBeTruthy()
     expect(h.calls.filter((c) => c.id === 'iii-cloud::api::write')).toEqual([])
   })
 })
@@ -531,5 +551,71 @@ describe("the compose file of an environment's work is the worker's answer", () 
     expect(appFile(s).switches).toBe(false)
     expect(appFile(s).path).not.toBe(x)
     expect(withAppFile(s).manifest).toBe(appFile(s).path)
+  })
+})
+
+describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => {
+  const reads = (h: { calls: { id: string; payload?: Record<string, unknown> }[] }) =>
+    h.calls.filter((c) => c.id === 'iii-cloud::api').map((c) => String(c.payload?.path))
+
+  it('the card names what blocks a deploy, where, and the way out; the warnings stay out', async () => {
+    const h = await board('env-blocked')
+    await settle()
+    expect(card()?.getAttribute('data-state')).toBe('blocked')
+    expect(card()?.querySelector('.iii-cloud-next-title')?.textContent).toBe("main can't deploy to production")
+    expect(card()?.querySelector('.iii-cloud-desc')?.textContent).toBe(
+      'iii cloud checked main at a9f74ad with api/worker-compose-prod.yaml: 2 problems block a deploy. They are in the repository, so they are fixed in your folder and merged into main.',
+    )
+    const issues = [...el.querySelectorAll('.iii-cloud-planissue')].map((r) => r.textContent)
+    expect(issues).toEqual([
+      "api/worker-compose-prod.lockThe lock file isn't in the repository.fix in the repo",
+      "api/worker-compose-prod.yaml:21Container http: the worker directory api/workers/http doesn't exist.fix in the repo",
+    ])
+    // Check again reads the plan again; the agent's way is the check, run here.
+    const before = reads(h).filter((p) => p.endsWith('/plan')).length
+    await click(btn('Check again'))
+    await settle()
+    expect(reads(h).filter((p) => p.endsWith('/plan')).length).toBe(before + 1)
+    await click(btn('Ask your agent to fix them'))
+    expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
+  })
+
+  it('nothing serves it: no health, machines or logs are read; Activity says what happened to it, and to it only', async () => {
+    const h = await board('env-blocked')
+    await settle()
+    expect(reads(h).filter((p) => /\/(health|machines|logs)/.test(p))).toEqual([])
+    const live = el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
+    expect(live).toContain('Deploys fromA pull request into main')
+    const rows = [...el.querySelectorAll('.iii-cloud-envside [aria-label="Activity"] li')].map(
+      (r) => r.querySelector('.iii-cloud-text')?.textContent,
+    )
+    expect(rows).toEqual([
+      '#19 expired after 24 hours',
+      '#19 needs your action',
+      'Dana started #19 of a9f74ad',
+      'You changed settings of production',
+    ])
+    expect(el.querySelector('.iii-cloud-envside [aria-label="Workers"]')).toBeNull()
+  })
+
+  it('a branch deployed from this machine is checked here: its plan is never read', async () => {
+    const h = await board('env-page')
+    await settle()
+    expect(reads(h).filter((p) => p.endsWith('/plan'))).toEqual([])
+  })
+})
+
+describe('the plan blocks the branch while something else comes first', () => {
+  it('Next keeps what waits for you; what blocks main follows as Also, with Check again and no second action', async () => {
+    const { boards } = await import('../fixtures')
+    const b = boards['env-blocked']
+    const status = { ...b.status, secrets: [request('SESSION_SECRET', 'ask', 'waiting', '')], check: check(false, false) }
+    await mount(status as Status, ctx({ at: 'env', env: ENV.id }), cloudAnswers(b.cloud ?? {}))
+    await settle()
+    expect(el.querySelector('section[aria-label=Next]')?.getAttribute('data-state')).not.toBe('blocked')
+    const also = el.querySelector('section[aria-label=Also]')
+    expect(also?.getAttribute('data-state')).toBe('blocked')
+    expect(also?.querySelectorAll('.iii-cloud-planissue')).toHaveLength(2)
+    expect([...(also?.querySelectorAll('button') ?? [])].map((x) => x.textContent)).toEqual(['Check again'])
   })
 })

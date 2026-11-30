@@ -73,15 +73,15 @@ const asError = (err: unknown): WorkerError => {
 /**
  * GET one cloud route of `envId` (null: of the team) and keep it fresh: it reads again when the path
  * changes, when a deploy of that environment changes in the status (its events), when the status is
- * refreshed (the Refresh button and the 30 s poll), on `refetch`, and every `pollMs` while the tab is
- * visible. An answer to an older request is dropped. `path` null reads nothing.
+ * refreshed (the Refresh button, and the tab becoming visible or focused again), and on `refetch`. It never reads
+ * on a timer: what changes while the page is open comes by events (`follow.ts`), and a page that wants a new read
+ * calls `refetch`. An answer to an older request is dropped. `path` null reads nothing.
  */
 export function useCloud<T>(
   host: Host,
   status: Status,
   envId: string | null,
   path: string | null,
-  opts: { pollMs?: number } = {},
 ): Cloud<T> {
   const full = path === null ? null : cloudPath(status, envId, path)
   const [state, setState] = useState<{ key: string | null; data: T | null; error: WorkerError | null; busy: boolean }>({
@@ -121,14 +121,6 @@ export function useCloud<T>(
     )
   }, [host, full, deploys, refreshed, tick])
 
-  useEffect(() => {
-    if (!opts.pollMs) return
-    const t = setInterval(() => {
-      if (document.visibilityState === 'visible') refetch()
-    }, opts.pollMs)
-    return () => clearInterval(t)
-  }, [opts.pollMs, refetch])
-
   const fresh = state.key === full
   return {
     data: fresh ? state.data : null,
@@ -145,9 +137,13 @@ export function useCloud<T>(
 export const Feeds = createContext<Record<string, Cloud<DeploymentList>> | null>(null)
 const PENDING: Cloud<DeploymentList> = { data: null, error: null, loading: true, refetch: () => undefined }
 
-export function useDeployments(host: Host, status: Status, envId: string): Cloud<DeploymentList> {
+const IDLE: Cloud<DeploymentList> = { data: null, error: null, loading: false, refetch: () => undefined }
+
+/** `envId` null reads nothing (an environment that may not exist). */
+export function useDeployments(host: Host, status: Status, envId: string | null): Cloud<DeploymentList> {
   const shared = useContext(Feeds)
-  const own = useCloud<DeploymentList>(host, status, envId, shared ? null : '/deployments')
+  const own = useCloud<DeploymentList>(host, status, envId, shared || envId === null ? null : '/deployments')
+  if (envId === null) return IDLE
   return shared ? (shared[envId] ?? PENDING) : own
 }
 

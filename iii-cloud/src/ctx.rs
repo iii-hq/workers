@@ -42,6 +42,8 @@ pub trait Platform: Send + Sync {
     ) -> Fut<'a, Res<bool>>;
     /// Fire-and-forget `iii-cloud::on-change`.
     fn emit(&self, event: ChangeEvent);
+    /// Fire-and-forget call of an `on-*` function (`on-log`, `on-stream`), only when someone observes it.
+    fn push(&self, function: &'static str, payload: Value);
     /// Call another function on the engine (the session and harness reads of a hand-off).
     fn call<'a>(&'a self, function: &'a str, payload: Value) -> Fut<'a, Res<Value>>;
 }
@@ -120,18 +122,24 @@ impl Platform for IiiPlatform {
     }
 
     fn emit(&self, event: ChangeEvent) {
-        if !self.iii.is_observed(ON_CHANGE_FN) {
+        self.push(
+            ON_CHANGE_FN,
+            serde_json::to_value(&event).unwrap_or(Value::Null),
+        );
+    }
+
+    fn push(&self, function: &'static str, payload: Value) {
+        if !self.iii.is_observed(function) {
             return;
         }
         let iii = self.iii.clone();
         tokio::spawn(async move {
-            let payload = serde_json::to_value(&event).unwrap_or(Value::Null);
             let request = CallRequest {
                 action: Some(CallAction::Void),
-                ..CallRequest::new(ON_CHANGE_FN, payload)
+                ..CallRequest::new(function, payload)
             };
             if let Err(e) = iii.call(request).await {
-                tracing::warn!(error = %e, "iii-cloud::on-change call failed");
+                tracing::warn!(error = %e, function, "event call failed");
             }
         });
     }
@@ -183,6 +191,12 @@ pub struct Ctx {
     pub functions_at: Mutex<crate::cloud::FunctionsAt>,
     /// The socket to those functions, for the credential in use.
     pub link: Mutex<Option<crate::cloud::Link>>,
+    /// The open follows (`logs::follow`, `stream::follow`) by id: abort one to close it.
+    pub follows: Mutex<HashMap<String, JoinHandle<()>>>,
+    /// The alerts now (`alerts.rs`), and what the person dismissed.
+    pub alerts: Mutex<crate::alerts::AlertBook>,
+    /// The vigil: one machines stream per watched environment, by environment id.
+    pub vigil: Mutex<HashMap<String, JoinHandle<()>>>,
 }
 
 impl Ctx {
@@ -200,7 +214,6 @@ impl Ctx {
     ) -> Arc<Self> {
         Arc::new(Self {
             cfg,
-            store,
             plat,
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
@@ -221,6 +234,12 @@ impl Ctx {
                 crate::cloud::FunctionsAt::Cloud
             }),
             link: Mutex::new(None),
+            alerts: Mutex::new(crate::alerts::AlertBook::new(
+                store.read(|s| s.dismissed_alerts.clone()),
+            )),
+            store,
+            follows: Mutex::new(HashMap::new()),
+            vigil: Mutex::new(HashMap::new()),
         })
     }
 
@@ -237,6 +256,9 @@ impl Ctx {
             *self.cred.lock().unwrap() = None;
             self.unlink();
             if let Some(handle) = self.poller.lock().unwrap().take() {
+                handle.abort();
+            }
+            for (_, handle) in self.vigil.lock().unwrap().drain() {
                 handle.abort();
             }
             if let Some(handle) = self.deploys_task.lock().unwrap().take() {

@@ -1,10 +1,14 @@
 // Every board, by id: one module per area.
 
 import type { RunningDeploy } from '../types'
+import { boards as alerts } from './alerts'
 import { type Board, ENV } from './base'
 import { boards as check } from './check'
+import { boards as config } from './config'
 import { boards as deploy, running6 } from './deploy'
 import { boards as deploys } from './deploys'
+import { boards as diagnosis } from './diagnosis'
+import { boards as logs } from './logs'
 import { boards as manage } from './manage'
 import { boards as overview } from './overview'
 import { boards as settings } from './settings'
@@ -49,12 +53,16 @@ const overviewB = overview['manage-overview']
 const startB: Board = start.start
 
 export const boards = {
+  ...alerts,
   ...check,
+  ...config,
   ...setup,
   ...deploy,
   ...manage,
   ...overview,
   ...deploys,
+  ...diagnosis,
+  ...logs,
   ...settings,
   ...start,
   // Last: it adds the `values` answer to boards of other areas.

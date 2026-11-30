@@ -1,10 +1,10 @@
 // The fields of the confirm screen's Project and Environment rows when the choice is "New project" or "New
 // environment", and the calls that make them. Nothing is created here: the confirm button does it, in order.
 
-import { Checkbox, Input, ListItem, Select } from '@iii-dev/console-ui'
+import { Checkbox, Input, ListItem, Select, Selector } from '@iii-dev/console-ui'
 import { Circle, CircleDot } from 'lucide-react'
 import { composeFile, deployWay, plainDetail, plainMessage } from './model'
-import { Notice } from './parts'
+import { Mono, Notice } from './parts'
 import type { CloudProjectChoice, WorkerError } from './types'
 
 /** `project::create` and `project::create_environment`: the projects read fresh and the ids to select. */
@@ -105,8 +105,8 @@ const validName = (n: string) => n.length <= 30 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.
 const START_EMPTY = 'start-empty'
 type Choice = { value: string; label: string; description: string }
 
-/** A new environment's own choices: its name, the branch it deploys from, and where its settings come from. */
-export type NewEnv = { name: string; branch: string; copy: string }
+/** A new environment's own choices: its name, the branch it deploys from, where its settings come from and, when picked, its compose file. */
+export type NewEnv = { name: string; branch: string; copy: string; manifest?: string }
 
 /** The environments a new one can copy from, non-production first: a trial copies one of those. */
 function copySources(project: CloudProjectChoice, copyFrom: { id: string; name: string }[]) {
@@ -167,20 +167,30 @@ export function NewEnvironmentFields({
   project,
   copyFrom,
   baseBranch,
+  address,
   value,
   onChange,
+  branches,
+  composeFiles,
 }: {
   project: CloudProjectChoice
   copyFrom: { id: string; name: string }[]
   /** The repository's default branch: with it, the branch field says whether the environment gets its own branch. */
   baseBranch?: string | null
+  /** The address a name would get (`null`: not known); with it the name's hint says so. */
+  address?: (name: string) => string | null
   value: NewEnv
   onChange: (v: NewEnv) => void
+  /** The repository's branches to pick from (any other name can be typed); none: a text field. */
+  branches?: string[]
+  /** The compose files it can run; with them, a picker before the branch. */
+  composeFiles?: string[]
 }) {
   const { prod, sources, trial } = copySources(project, copyFrom)
   const n = value.name.trim()
   const b = value.branch.trim()
   const badName = n !== '' && !validName(n)
+  const where = n !== '' && !badName ? address?.(n) : null
   // A new environment is never production here: it gets an assisted deploy, on its own branch when this one is shared.
   const way = deployWay(
     baseBranch ?? null,
@@ -215,26 +225,62 @@ export function NewEnvironmentFields({
             value={value.name}
             onChange={(name) => onChange({ ...value, name })}
             aria-invalid={badName || undefined}
-            aria-describedby={badName ? 'iii-cloud-ne-name-hint' : undefined}
+            aria-describedby={badName || where ? 'iii-cloud-ne-name-hint' : undefined}
           />
-          {badName ? (
+          {where ? (
+            <span id="iii-cloud-ne-name-hint" className="iii-cloud-psmall">
+              Its address will be <Mono>{where}</Mono>. Lowercase letters, digits and hyphens.
+            </span>
+          ) : badName ? (
             <span id="iii-cloud-ne-name-hint" className="iii-cloud-psmall">
               Lowercase letters, digits and hyphens, at most 30.
             </span>
           ) : null}
         </>,
       )}
+      {composeFiles?.length
+        ? field(
+            'iii-cloud-ne-file',
+            'Compose file',
+            <Select
+              id="iii-cloud-ne-file"
+              className="iii-cloud-mono"
+              value={value.manifest}
+              options={composeFiles.map((f) => ({ value: f, label: f }))}
+              onChange={(manifest) => onChange({ ...value, manifest })}
+            />,
+          )
+        : null}
       {field(
         'iii-cloud-ne-branch',
         'Branch',
         <>
-          <Input
-            id="iii-cloud-ne-branch"
-            className="iii-cloud-mono"
-            value={value.branch}
-            onChange={(branch) => onChange({ ...value, branch })}
-            aria-describedby={how ? 'iii-cloud-ne-branch-hint' : undefined}
-          />
+          {branches?.length ? (
+            <Selector
+              id="iii-cloud-ne-branch"
+              aria-label="Branch"
+              className="iii-cloud-mono"
+              value={b || undefined}
+              options={[...new Set([...branches, b].filter(Boolean))].map((x) => ({
+                value: x,
+                label: x,
+                description: x === baseBranch ? 'default branch' : undefined,
+              }))}
+              onChange={(branch) => onChange({ ...value, branch })}
+              onCreate={(branch) => onChange({ ...value, branch: branch.trim() })}
+              createOptionLabel={(q) => `Use ${q}`}
+              searchPlaceholder="Find or type a branch"
+              aria-describedby={how ? 'iii-cloud-ne-branch-hint' : undefined}
+            />
+          ) : (
+            <Input
+              id="iii-cloud-ne-branch"
+              className="iii-cloud-mono"
+              value={value.branch}
+              onChange={(branch) => onChange({ ...value, branch })}
+              aria-describedby={how ? 'iii-cloud-ne-branch-hint' : undefined}
+            />
+          )}
           {how ? (
             <span id="iii-cloud-ne-branch-hint" className="iii-cloud-psmall">
               {how}
@@ -273,7 +319,7 @@ export function createEnvironment(
     cloud_project_id: project.id,
     name: v.name.trim(),
     branch: v.branch.trim(),
-    manifest: composeFile(manifest),
+    manifest: composeFile(v.manifest || manifest),
     ...(copy === START_EMPTY ? { start_empty: true } : copy ? { copy_from: copy } : {}),
   })
 }

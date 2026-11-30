@@ -54,7 +54,7 @@ export function CloudPage({
   // The last `panels.open` this pane followed: the same id again (a reload restoring the pane) is not a new one.
   const [seen, setSeen] = usePaneState<number | null>(`iii-cloud:context:${paneKey}`, null)
   const { ref, narrow } = useContainerNarrow({ below: NARROW_BELOW })
-  const { status, error, loaded, refresh } = useStatus(host, { poll: true })
+  const { status, error, loaded, refresh } = useStatus(host, { refresh: true })
   const { error: actionError, call } = useActions(host)
   const ctxId = panelContext?.id
   // The person sent this pane where it is (`go`, or a new `panels.open`): only then may it select an environment.
@@ -78,7 +78,7 @@ export function CloudPage({
   const route = status ? shown(stored, status) : null
   // An env or deploy route for another of the project's environments: the person's own move selects it
   // (once per env); a route restored on mount, or one another pane moved the selection away from, goes home.
-  const env = route && (route.at === 'env' || route.at === 'deploy' || route.at === 'secrets') ? route.env : null
+  const env = route && (route.at === 'env' || route.at === 'deploy' || route.at === 'secrets' || route.at === 'logs') ? route.env : null
   const state = status && env ? envState(status, env) : null
   const want = state === 'switching' ? env : null
   const asked = useRef<string | null>(null)
@@ -138,7 +138,7 @@ export function CloudPage({
           <SetupArea {...props} route={route} />
         ) : route.at === 'deploy' ? (
           <DeployArea key={route.env} {...props} route={route} />
-        ) : route.at === 'env' && !route.deploy ? (
+        ) : (route.at === 'env' && !route.deploy) || route.at === 'logs' ? (
           <ProjectShell host={host} status={status} route={route} go={go} narrow={narrow}>
             <ManageArea {...props} route={route} />
           </ProjectShell>

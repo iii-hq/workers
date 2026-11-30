@@ -1,0 +1,140 @@
+{
+  "description": "Called for each event of a followed deployment or machines stream (stream::follow): type event (with the cloud's event) or end (with reason); carries follow_id and kind. Observe it and filter on input.follow_id. Only the iii-cloud worker calls it.",
+  "function_id": "iii-cloud::on-stream",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "StreamEventType": {
+        "enum": [
+          "event",
+          "end"
+        ],
+        "type": "string"
+      },
+      "StreamKind": {
+        "oneOf": [
+          {
+            "description": "A deployment's stages, log lines and statuses.",
+            "enum": [
+              "deployment"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The environment's machines: a snapshot on every change, and scaling steps.",
+            "enum": [
+              "machines"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`iii-cloud::on-stream` event: one event of a followed deployment or machines stream.",
+    "properties": {
+      "environment_id": {
+        "type": "string"
+      },
+      "event": {
+        "description": "On `event`: the cloud's DeploymentEvent or MachinesEvent, as it came."
+      },
+      "follow_id": {
+        "type": "string"
+      },
+      "kind": {
+        "$ref": "#/definitions/StreamKind"
+      },
+      "reason": {
+        "description": "On `end`: as in `LogEvent`; a deployment's follow also ends with `stream_ended` after its terminal status.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "type": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/StreamEventType"
+          }
+        ],
+        "description": "`event` carries the cloud's event; `end` closes the follow."
+      }
+    },
+    "required": [
+      "environment_id",
+      "follow_id",
+      "kind",
+      "type"
+    ],
+    "title": "StreamEvent",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "StreamEventType": {
+        "enum": [
+          "event",
+          "end"
+        ],
+        "type": "string"
+      },
+      "StreamKind": {
+        "oneOf": [
+          {
+            "description": "A deployment's stages, log lines and statuses.",
+            "enum": [
+              "deployment"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The environment's machines: a snapshot on every change, and scaling steps.",
+            "enum": [
+              "machines"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`iii-cloud::on-stream` event: one event of a followed deployment or machines stream.",
+    "properties": {
+      "environment_id": {
+        "type": "string"
+      },
+      "event": {
+        "description": "On `event`: the cloud's DeploymentEvent or MachinesEvent, as it came."
+      },
+      "follow_id": {
+        "type": "string"
+      },
+      "kind": {
+        "$ref": "#/definitions/StreamKind"
+      },
+      "reason": {
+        "description": "On `end`: as in `LogEvent`; a deployment's follow also ends with `stream_ended` after its terminal status.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "type": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/StreamEventType"
+          }
+        ],
+        "description": "`event` carries the cloud's event; `end` closes the follow."
+      }
+    },
+    "required": [
+      "environment_id",
+      "follow_id",
+      "kind",
+      "type"
+    ],
+    "title": "StreamEvent",
+    "type": "object"
+  }
+}

@@ -45,6 +45,7 @@ import {
   envPageUrl,
   fixBranch,
   isFailedDeploy,
+  lastWentLive,
   listMayHideServing,
   minutesLabel,
   needsAction,
@@ -68,6 +69,7 @@ import {
   stageLabel,
   stageText,
   stageTime,
+  totalsRange,
   typicalDeployMs,
   usablePr,
   VALUE_CODES,
@@ -837,8 +839,11 @@ function Ready({ s, c, host }: { s: Status; c: Check; host: Host }) {
   const role = roleOf(s)
   // Named by iii cloud's list (a rollback in the console moves it); until the list is read, none is named.
   const serving = servingNamed(s, env.id, feed.data?.deployments)
-  const typical = typicalDeployMs(s, env.id)
-  const range = recentDeployRange(s, env.id)
+  // The last deploys' own times from iii cloud's list; the worker's record when the list has no stages.
+  const past = lastWentLive(feed.data?.deployments, null)
+  const totals = past.map((p) => p.total).sort((a, b) => a - b)
+  const typical = totals.length ? totals[Math.floor(totals.length / 2)] : typicalDeployMs(s, env.id)
+  const range = totalsRange(past) ?? recentDeployRange(s, env.id)
   const branch = p.workspace?.source ?? p.checkout.branch
   // Whose commits (newest first): the agent's down to `from_head`, the checkout's from it. No `from_head`: all the agent's.
   const commits = c.commits ?? []

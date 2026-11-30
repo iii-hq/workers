@@ -21,10 +21,9 @@ function Probe(p: {
   status: Status
   env: string | null
   path: string | null
-  pollMs?: number
   seen: Seen
 }) {
-  p.seen.push(useCloud(p.host, p.status, p.env, p.path, { pollMs: p.pollMs }))
+  p.seen.push(useCloud(p.host, p.status, p.env, p.path))
   return null
 }
 const show = async (p: Parameters<typeof Probe>[0]) => {
@@ -124,18 +123,15 @@ describe('useCloud', () => {
     expect(apiCalls(h)).toHaveLength(4)
   })
 
-  it('pollMs reads again on a timer, and refetch on demand', async () => {
+  it('never reads on a timer; refetch reads on demand', async () => {
     const h = fakeHost(base, { 'iii-cloud::api': () => ({ status: 200, body: {} }) })
     const seen: Seen = []
-    await show({ host: h.host, status: base, env: ENV.id, path: '/logs', pollMs: 10, seen })
-    // One act per tick: inside a single act React would batch every tick into one read.
-    for (let i = 0; i < 3; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 15))))
-    const polled = apiCalls(h).length
-    expect(polled).toBeGreaterThanOrEqual(3)
     await show({ host: h.host, status: base, env: ENV.id, path: '/logs', seen })
+    await act(async () => void (await new Promise((r) => setTimeout(r, 60))))
+    expect(apiCalls(h)).toHaveLength(1)
     await act(async () => seen.at(-1)?.refetch())
     await flush()
-    expect(apiCalls(h).length).toBeGreaterThan(polled)
+    expect(apiCalls(h)).toHaveLength(2)
   })
 })
 

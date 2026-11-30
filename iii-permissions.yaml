@@ -783,6 +783,8 @@ rules:
   # settings. iii-cloud::api only reads; its writes are iii-cloud::api::write.
   # A deny blocks only the agent: the page calls the worker directly.
   - '!iii-cloud::deploy'
+  # Opens the pull request from dev into production with the person's gh: the page's.
+  - '!iii-cloud::promote'
   - '!iii-cloud::api::write'
   # secret::provide takes a secret value: the person types it on the page
   # (a console call bypasses this gate). The agent only sees that it was saved.
@@ -807,4 +809,13 @@ rules:
   - '!iii-cloud::config::import'
   # override::choose is the person's pick for a console override, on the page.
   - '!iii-cloud::override::choose'
+  # The page's live streams (logs, a deployment, the machines): opened and closed by the page.
+  - '!iii-cloud::logs::follow'
+  - '!iii-cloud::logs::unfollow'
+  - '!iii-cloud::stream::follow'
+  - '!iii-cloud::stream::unfollow'
+  # The person's dismissing of the alerts the page draws (iii-cloud::alerts itself only reads).
+  - '!iii-cloud::alerts::dismiss'
+  - '!iii-cloud::on-log'
+  - '!iii-cloud::on-stream'
   - 'iii-cloud::*'

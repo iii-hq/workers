@@ -245,3 +245,70 @@ pub fn plan_fix(code: &str, issue: &Value, plan: &Value) -> Option<String> {
     }
     fix_for(code, false)
 }
+
+/// The variable a failure is missing from the environment: a name (`REDIS_URL`) the diagnosis's
+/// cause names, that a log line says is not set, and that the environment's names do not have.
+/// Such a variable is the person's alone to set: the agent is never handed it. Mirrored by
+/// `missingVariable` in the page's model.ts.
+pub fn missing_variable(cause: &str, log_lines: &[String], names: &[String]) -> Option<String> {
+    const SAYS: [&str; 6] = [
+        "not set",
+        "undefined",
+        "missing",
+        "unset",
+        "required",
+        "empty",
+    ];
+    let is_name = |w: &str| {
+        w.len() >= 3
+            && w.contains('_')
+            && w.starts_with(|c: char| c.is_ascii_uppercase())
+            && w.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            && !w.starts_with("ERR_")
+            && !w.starts_with("HTTP_")
+    };
+    let words = |t: &str| {
+        t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|w| is_name(w))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    words(cause).into_iter().find(|n| {
+        !names.contains(n)
+            && log_lines.iter().any(|l| {
+                let low = l.to_lowercase();
+                words(l).contains(n) && SAYS.iter().any(|s| low.contains(s))
+            })
+    })
+}
+
+#[cfg(test)]
+mod missing_variable_tests {
+    use super::missing_variable;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn a_name_the_log_says_is_not_set_and_the_environment_lacks() {
+        let log = s(&["search  Error: REDIS_URL is not set"]);
+        let cause = "search reads REDIS_URL as it starts.";
+        assert_eq!(
+            missing_variable(cause, &log, &s(&["LOG_LEVEL"])).as_deref(),
+            Some("REDIS_URL")
+        );
+        assert_eq!(missing_variable(cause, &log, &s(&["REDIS_URL"])), None);
+        // Not set is not enough without the log saying it, and a node code is no variable.
+        assert_eq!(missing_variable(cause, &s(&["REDIS_URL ok"]), &[]), None);
+        assert_eq!(
+            missing_variable(
+                "ERR_MODULE_NOT_FOUND",
+                &s(&["ERR_MODULE_NOT_FOUND missing"]),
+                &[]
+            ),
+            None
+        );
+    }
+}

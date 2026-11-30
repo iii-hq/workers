@@ -12,7 +12,7 @@ import { type Board, boards } from '../fixtures'
 import { clearHubStore } from '../hub'
 import type { Status } from '../types'
 import { ui } from './hooks-mock'
-import { fakeHost } from './host'
+import { fakeHost, push } from './host'
 
 export { ui }
 export const onClose = vi.fn()
@@ -46,6 +46,22 @@ export const byText = (sel: string, t: string) => [...el.querySelectorAll(sel)].
 export const btn = (t: string) => byText('button', t) ?? el.querySelector(`button[aria-label="${t}"]`)
 /** A row of a list (the mock renders ListItem as `[role=row]`) whose text starts with `t`. */
 export const row = (t: string) => [...el.querySelectorAll('[role=row]')].find((r) => r.textContent?.startsWith(t))
+/** Home's table (canvas Home4): the projects in order, a project's group, an environment's row and its cells. */
+export const homeNames = () =>
+  [...el.querySelectorAll('[role=table][aria-label="Projects on this machine"] [role=rowgroup]')].map((g) =>
+    g.getAttribute('aria-label'),
+  )
+export const homeGroup = (name: string) =>
+  el.querySelector(`[role=table][aria-label="Projects on this machine"] [role=rowgroup][aria-label="${name}"]`)
+export const homeRow = (name: string, env: string) =>
+  [...(homeGroup(name)?.querySelectorAll('.iii-cloud-home-row') ?? [])].find(
+    (r) => r.querySelector('.iii-cloud-home-env')?.textContent === env,
+  )
+export const homeCell = (name: string, env: string, cell: 'now' | 'serving' | 'last') =>
+  homeRow(name, env)?.querySelector(`.iii-cloud-home-${cell}`)?.textContent
+/** The button that opens an environment from its row (the whole row is it). */
+export const homeOpen = (name: string, env: string) =>
+  el.querySelector(`button[aria-label="Open ${name} · ${env}"]`) as HTMLButtonElement | null
 
 /** Types into a controlled input the way React sees it. */
 export async function type(input: Element | null, value: string) {
@@ -90,10 +106,10 @@ export async function mount(
 }
 
 /** Mounts a board with its context and its cloud answers (`answers` adds or overrides). */
-export const board = (id: keyof typeof boards, extra: Partial<PageRenderProps> = {}, answers = {}) => {
+export async function board(id: keyof typeof boards, extra: Partial<PageRenderProps> = {}, answers = {}) {
   // Typed as a Board: an area module keyed with `satisfies` keeps each board's narrow type.
   const b: Board = boards[id]
-  return mount(
+  const h = await mount(
     b.status,
     { ...(b.context ? ctx(b.context) : {}), ...extra },
     {
@@ -103,4 +119,16 @@ export const board = (id: keyof typeof boards, extra: Partial<PageRenderProps> =
       ...answers,
     },
   )
+  // What the worker pushes once the page follows, as the observer delivers it.
+  // (a board whose screen follows nothing, like a deployment that is not this environment's, gets none)
+  const follows = (kind: string) => h.calls.some((c) => c.id === 'iii-cloud::stream::follow' && c.payload?.kind === kind)
+  if (follows('deployment')) for (const event of b.stream?.deployment ?? []) await pushEvent(h, { kind: 'deployment' }, event)
+  if (follows('machines')) for (const event of b.stream?.machines ?? []) await pushEvent(h, { kind: 'machines' }, event)
+  return h
+}
+
+/** One `on-stream` event of the follow the page opened (`match`: its request's fields), inside `act`. */
+export async function pushEvent(h: Parameters<typeof push>[0], match: Record<string, unknown>, event: object) {
+  await act(async () => push(h, 'stream', match, { type: 'event', event }))
+  await flush()
 }

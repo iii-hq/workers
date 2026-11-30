@@ -4,11 +4,12 @@
  * `iii-cloud/page.js` asset next to ../styles.css.
  *
  * `setup(host)` registers the `iii-cloud` page, the chat renderers of
- * connect/check/secret/deploy/watch, the configuration form, and one
- * palette command. See tech-specs/2026-11-iii-cloud-worker/spec.md §14.
+ * connect/check/secret/deploy/watch, the configuration form, the alerts
+ * overlay and one palette command. See tech-specs/2026-11-iii-cloud-worker/spec.md §14.
  */
 
 import type { Host } from '@iii-dev/console-ui'
+import { AlertOverlay } from './src/AlertOverlay'
 import { CloudPage } from './src/CloudPage'
 import { createConfigForm } from './src/ConfigForm'
 import { createCloudRenderer } from './src/cards'
@@ -22,6 +23,8 @@ export default function setup(host: Host) {
     render: (props) => <CloudPage host={host} {...props} />,
   })
   host.functionCalls.register(createCloudRenderer(host))
+  // A console without the overlays slot shows no alerts; the page and its cards still say the same.
+  host.overlays?.register({ id: 'iii-cloud-alerts', render: () => <AlertOverlay host={host} /> })
   host.configForms.register('iii-cloud', createConfigForm(host))
   host.commands?.register(PAGE_ID, [
     {
