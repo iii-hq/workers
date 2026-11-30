@@ -779,7 +779,17 @@ function Confirm({
       {loading ? (
         <Skeleton className="iii-cloud-setup-skel" />
       ) : !project ? (
-        <div className="iii-cloud-detailcard">{folderEditor}</div>
+        <>
+          <div className="iii-cloud-detailcard">{folderEditor}</div>
+          {adding ? null : (
+            // The project may be in iii cloud already: its list, then its folder here (Add a project's first way).
+            <div className="iii-cloud-row">
+              <StepLink onClick={() => go({ at: 'setup', adding: true })}>
+                Or pick a project already in iii cloud
+              </StepLink>
+            </div>
+          )}
+        </>
       ) : (
         <div className="iii-cloud-detailcard">
           {open === 'folder' ? (

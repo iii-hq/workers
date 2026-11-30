@@ -531,6 +531,9 @@ describe('no folder known yet, and adding a project', () => {
     )
     expect(text()).not.toContain('does not exist')
     expect(el.querySelector('[data-directory-picker]')?.getAttribute('placeholder')).toBe('Choose folder')
+    // A project already in iii cloud is a way in here too: Add a project's list, then its folder.
+    await click(btn('Or pick a project already in iii cloud'))
+    expect(text()).toContain('Use a project already in iii cloud')
   })
 
   it('the first step: the Folder editor is in a card, the picker says "Choose folder", no Done and no note about a button below', async () => {
