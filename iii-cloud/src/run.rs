@@ -487,6 +487,8 @@ struct Exec {
     /// The run's own `.env` and folder values by name, for the kept copies.
     named: Vec<Named>,
     prep: Option<Prep>,
+    /// Where the install ran, each worker's folder or the root: the build runs there too, like the cloud's.
+    installed: Vec<PathBuf>,
     pg: Vec<String>,
     child: Option<Child>,
     /// What `<manifest dir>/config/` held before the run's compose started:
@@ -1584,6 +1586,7 @@ async fn prepare(
         problems: check.problems.iter().map(|p| p.code.clone()).collect(),
         named: vec![],
         prep: None,
+        installed: vec![],
         pg: vec![],
         child: None,
         config_before: None,
@@ -2122,6 +2125,7 @@ impl Exec {
             }
             shown.push(format!("{cmd}{place}"));
         }
+        self.installed = done;
         passed(shown.join("; "))
     }
 
@@ -2140,13 +2144,31 @@ impl Exec {
             });
         };
         let root = p.root.clone();
+        // The cloud runs it in each path:// worker's image, where that worker installed (its folder when it has a
+        // lock of its own, else the root): `crates/build` `install_dir`. No install ran: the root, as before.
+        let dirs = if self.installed.is_empty() {
+            vec![root.clone()]
+        } else {
+            self.installed.clone()
+        };
         let limit = Duration::from_secs(self.ctx.config().await.run_timeout_s);
-        // The cloud's build has no variables: only PATH, HOME, TMPDIR.
-        let code = self.sh(&cmd, &root, &[], limit).await?;
-        if code != 0 {
-            return Err(fail("BUILD_FAILED", format!("`{cmd}` exited {code}.")));
+        let mut shown = vec![];
+        for dir in dirs {
+            let place = match dir.strip_prefix(&root) {
+                Ok(r) if !r.as_os_str().is_empty() => format!(" in {}", r.display()),
+                _ => String::new(),
+            };
+            // The cloud's build has no variables: only PATH, HOME, TMPDIR.
+            let code = self.sh(&cmd, &dir, &[], limit).await?;
+            if code != 0 {
+                return Err(fail(
+                    "BUILD_FAILED",
+                    format!("`{cmd}`{place} exited {code}."),
+                ));
+            }
+            shown.push(format!("{cmd}{place}"));
         }
-        passed(cmd)
+        passed(shown.join("; "))
     }
 
     async fn release(&mut self) -> Result<Done, Fail> {
