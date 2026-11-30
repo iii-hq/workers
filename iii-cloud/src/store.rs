@@ -138,8 +138,6 @@ pub struct State {
     /// What the last refresh read: `iii --version` here, the cloud's engine.
     pub iii_version: Option<String>,
     pub cloud_engine: Option<String>,
-    /// Pushes made elsewhere are followed when created after this instant.
-    pub followed_since: Option<String>,
     /// The projects `project::use` selected, newest first, at most 8.
     pub recent_projects: Vec<RecentProject>,
     /// The alerts the person dismissed, oldest first, at most `MAX_DISMISSED`: one does not come back for its event.

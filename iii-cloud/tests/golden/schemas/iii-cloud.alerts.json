@@ -1,5 +1,5 @@
 {
-  "description": "What iii cloud says now that needs a look, newest first: a deployment that failed, one waiting for the person's approval, an engine restarting or down. Each is {id, environment_id, cloud_project_id, project, environment, kind (failed, needs_action, engine_restarting, engine_down), deployment {id, number}, title, detail, at}. It reads only; the page draws them over every screen and the person dismisses them there. Every change also reaches iii-cloud::on-change as kind alerts.",
+  "description": "What iii cloud says now that needs a look, newest first: a deployment that failed, one waiting for the person's approval, an engine restarting or down, a worker that keeps restarting (a crash loop). They come from each watched environment's own event stream, so deployments started elsewhere count too. Each is {id, environment_id, cloud_project_id, project, environment, kind (failed, needs_action, engine_restarting, engine_down, crashloop), deployment {id, number}, title, detail, at}. It reads only; the page draws them over every screen and the person dismisses them there. Every change also reaches iii-cloud::on-change as kind alerts.",
   "function_id": "iii-cloud::alerts",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -109,6 +109,13 @@
             "description": "A deployment waits for the person's approval.",
             "enum": [
               "needs_action"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A worker of the environment keeps restarting.",
+            "enum": [
+              "crashloop"
             ],
             "type": "string"
           }

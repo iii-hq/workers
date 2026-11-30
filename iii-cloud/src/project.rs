@@ -879,7 +879,6 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
         s.candidate = None;
         s.project_deleted = false;
         s.environment_deleted = false;
-        s.followed_since = Some(now());
         // The checks stay across folders: the environment's latest is its check again.
         s.check = s
             .checks
@@ -901,8 +900,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
         format!("project {} on {}", project.repository, env.name),
         &project,
     );
-    crate::watch::ensure_poller(ctx);
-    crate::alerts::reconcile(ctx);
+    crate::watch::resume(ctx);
     project.fell_back_from = fell_back_from;
     Ok(project)
 }

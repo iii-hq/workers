@@ -48,6 +48,20 @@ export const alerts: CloudAlert[] = [
   },
 ]
 
+/** A worker that keeps restarting: kept apart from the board's three, which the overlay tests count. */
+export const crashloop: CloudAlert = {
+  id: `crashloop:${DEV}:${T(1)}`,
+  environment_id: DEV,
+  cloud_project_id: 'proj-registry',
+  project: 'registry',
+  environment: 'dev',
+  kind: 'crashloop',
+  deployment: null,
+  title: 'api keeps restarting on dev',
+  detail: 'api restarted 7 times, and calls to it fail while it restarts.',
+  at: T(1),
+}
+
 /** The overlay over a screen (the harness draws the page behind it). */
 export const boards: Record<string, Board & { alerts: CloudAlert[] }> = {
   'alerts-overlay': { ...start.start, alerts },

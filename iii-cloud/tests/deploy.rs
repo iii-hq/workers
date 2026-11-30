@@ -12,7 +12,7 @@ use iii_cloud::deploy::deploy;
 use iii_cloud::project::use_project;
 use iii_cloud::secret::{ask, provide};
 use iii_cloud::types::*;
-use iii_cloud::watch::{poll_once, watch};
+use iii_cloud::watch::watch;
 use serde_json::{Value, json};
 use support::Harness;
 use support::repo::*;
@@ -1050,27 +1050,32 @@ async fn a_replaced_deployment_is_not_a_terminal_wake_up_and_needs_action_is() {
 }
 
 #[tokio::test]
-async fn pushes_made_elsewhere_are_followed_when_created_after_the_selection() {
+async fn a_deployment_made_elsewhere_is_read_and_recorded_when_the_environment_stream_names_it() {
     let s = setup(plan(false)).await;
     s.server.reset().await;
-    let mut old = deployment(
-        "55555555-5555-4555-8555-555555555555",
-        "old",
-        "ready",
-        "push",
-    );
-    old["created_at"] = json!("2000-01-01T00:00:00Z");
     let mut fresh = deployment(DEP_ID, "abc1234", "ready", "push");
     fresh["created_at"] = json!("2999-01-01T00:00:00Z");
+    let event = json!({"type": "deployment", "at": "2026-11-29T14:00:00Z", "change": "created", "environment_id": ENV,
+        "deployment_id": DEP_ID, "number": 47, "deployment_type": "push", "status": "ready", "status_detail": null,
+        "commit": {"sha": "abc1234", "branch": "main"}, "triggered_by": {"user_id": "u1", "api_key_id": null}});
     Mock::given(method("GET"))
-        .and(path(dep_base()))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/events"
+        )))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({"deployments": [fresh, old]})),
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("id: 1\nevent: deployment\ndata: {event}\n\n")),
         )
         .mount(&s.server)
         .await;
     Mock::given(method("GET"))
-        .and(path_regex(r"/(logs|health|events)$"))
+        .and(path(format!("{}/{DEP_ID}", dep_base())))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fresh))
+        .mount(&s.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"/(logs|health)$"))
         .respond_with(ResponseTemplate::new(200).set_body_json(
             json!({"lines": [], "status": "healthy", "engine": "ready", "workers": []}),
         ))
@@ -1082,16 +1087,21 @@ async fn pushes_made_elsewhere_are_followed_when_created_after_the_selection() {
         .mount(&s.server)
         .await;
     s.h.ctx.store.update(|st| {
-        st.followed_since = Some("2026-11-25T00:00:00Z".into());
         st.put_check({
             let mut c = st.check.clone().unwrap();
             c.commit = "abc1234ffff".into();
             c
         });
     });
-    poll_once(&s.h.ctx).await;
+    iii_cloud::alerts::reconcile(&s.h.ctx);
+    for _ in 0..300 {
+        if !s.h.ctx.store.read(|st| st.deploys.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let deploys = s.h.ctx.store.read(|st| st.deploys.clone());
-    assert_eq!(deploys.len(), 1, "the old one was there before");
+    assert_eq!(deploys.len(), 1, "read once, from the id the event named");
     assert_eq!(deploys[0].id, DEP_ID);
     assert!(deploys[0].checked_ready, "a ready check has this commit");
 }
@@ -1804,18 +1814,42 @@ async fn a_changed_plan_waits_for_the_push_deployment_to_cancel_it_but_only_afte
         .expect(0)
         .mount(&s.server)
         .await;
-    // The push deployment shows up on the third look only.
-    let (origin, looks) = (
-        s.repo.origin.clone(),
-        std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-    );
-    Mock::given(method("GET")).and(path(dep_base())).respond_with(move |_: &Request| {
-        let sha = git(&origin, &["rev-parse", "main"]);
-        if looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
-            return ResponseTemplate::new(200).set_body_json(json!({"deployments": [], "next_cursor": null}));
-        }
-        ResponseTemplate::new(200).set_body_json(json!({"deployments": [deployment(DEP_ID, &sha, "queued", "push")], "next_cursor": null}))
-    }).mount(&s.server).await;
+    // The list never has the push deployment; the environment's stream names it (by the merge commit, which only
+    // exists once the merge landed).
+    let origin = s.repo.origin.clone();
+    Mock::given(method("GET"))
+        .and(path(dep_base()))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"deployments": [], "next_cursor": null})),
+        )
+        .mount(&s.server)
+        .await;
+    let sha = origin.clone();
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}/events")))
+        .respond_with(move |_: &Request| {
+            let data = json!({"type": "deployment", "at": "2026-11-29T14:00:00Z", "change": "created", "environment_id": ENV,
+                "deployment_id": DEP_ID, "number": 47, "deployment_type": "push", "status": "queued", "status_detail": null,
+                "commit": {"sha": git(&sha, &["rev-parse", "main"]), "branch": "main"}, "triggered_by": {"user_id": null, "api_key_id": null}});
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("event: deployment\ndata: {data}\n\n"))
+        })
+        .mount(&s.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{}/{DEP_ID}", dep_base())))
+        .respond_with(move |_: &Request| {
+            ResponseTemplate::new(200).set_body_json(deployment(
+                DEP_ID,
+                &git(&origin, &["rev-parse", "main"]),
+                "queued",
+                "push",
+            ))
+        })
+        .mount(&s.server)
+        .await;
     Mock::given(method("POST"))
         .and(path(format!("{}/{DEP_ID}/cancel", dep_base())))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
@@ -3054,6 +3088,74 @@ async fn a_failed_or_canceled_deployment_of_the_commit_is_never_adopted() {
             .unwrap();
         assert_eq!(got.is_some(), adopted, "{status}");
     }
+}
+
+#[tokio::test]
+async fn the_push_deployment_is_found_through_the_environment_stream_not_the_list() {
+    let s = setup(plan(false)).await;
+    s.server.reset().await;
+    let base = dep_base();
+    let base = base.trim_start_matches("/api/v1");
+    let target = s.check.commit.clone();
+    // The list never has it; the stream names one of another commit and then the push's.
+    Mock::given(method("GET"))
+        .and(path(dep_base()))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"deployments": [], "next_cursor": null})),
+        )
+        .mount(&s.server)
+        .await;
+    let event = |id: &str, sha: &str| {
+        let data = json!({"type": "deployment", "at": "2026-11-29T14:00:00Z", "change": "created", "environment_id": ENV,
+            "deployment_id": id, "number": 47, "deployment_type": "push", "status": "in_progress", "status_detail": null,
+            "commit": {"sha": sha, "branch": "main"}, "triggered_by": {"user_id": null, "api_key_id": null}});
+        format!("event: deployment\ndata: {data}\n\n")
+    };
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/events"
+        )))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!(
+                    "{}{}",
+                    event(NEW_ID, "other"),
+                    event(DEP_ID, &target)
+                )),
+        )
+        .mount(&s.server)
+        .await;
+    for (id, sha) in [(NEW_ID, "other"), (DEP_ID, target.as_str())] {
+        Mock::given(method("GET"))
+            .and(path(format!("{}/{id}", dep_base())))
+            .respond_with(ResponseTemplate::new(200).set_body_json(deployment(
+                id,
+                sha,
+                "in_progress",
+                "push",
+            )))
+            .mount(&s.server)
+            .await;
+    }
+    let got = iii_cloud::deploy::push_deployment(&s.h.ctx, base, &target, false, None, None)
+        .await
+        .unwrap()
+        .expect("found by the stream");
+    assert_eq!(got["id"], DEP_ID);
+    let lists = s
+        .server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == dep_base())
+        .count();
+    assert_eq!(
+        lists, 1,
+        "the list is read once at the start, then the stream is waited on"
+    );
 }
 
 const NEXT: &str = "worker-compose-next.yaml";

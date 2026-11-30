@@ -100,8 +100,8 @@ async fn run() -> Result<()> {
     iii_cloud::functions::register_all(&iii, &ctx);
     tokio::spawn(iii_cloud::run::clean_stale(stale));
     iii_cloud::ui::register(&iii);
-    // Resume the deploys that were still running, and follow pushes made elsewhere.
-    iii_cloud::watch::ensure_poller(&ctx);
+    // Resume the deploys that were still running, and open the environments' event streams.
+    iii_cloud::watch::resume(&ctx);
     tracing::info!("iii-cloud worker ready");
 
     wait_for_shutdown_signal().await?;

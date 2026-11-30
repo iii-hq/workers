@@ -182,8 +182,6 @@ pub struct Ctx {
     /// Ports the runs picked, held from the pick to the run's teardown.
     pub ports: Mutex<HashSet<u16>>,
     pub poller: Mutex<Option<JoinHandle<()>>>,
-    /// The background poll of deployments made elsewhere.
-    pub deploys_task: Mutex<Option<JoinHandle<()>>>,
     /// Values the person provided in this process: redacted even when no `.env` holds them.
     pub known_secrets: Mutex<Vec<String>>,
     /// Where iii cloud's functions are called: off when waits are shrunk (the tests,
@@ -195,7 +193,7 @@ pub struct Ctx {
     pub follows: Mutex<HashMap<String, JoinHandle<()>>>,
     /// The alerts now (`alerts.rs`), and what the person dismissed.
     pub alerts: Mutex<crate::alerts::AlertBook>,
-    /// The vigil: one machines stream per watched environment, by environment id.
+    /// The vigil: one environment events stream per watched environment, by environment id.
     pub vigil: Mutex<HashMap<String, JoinHandle<()>>>,
 }
 
@@ -226,7 +224,6 @@ impl Ctx {
             runs: Mutex::new(HashMap::new()),
             ports: Mutex::new(HashSet::new()),
             poller: Mutex::new(None),
-            deploys_task: Mutex::new(None),
             known_secrets: Mutex::new(Vec::new()),
             functions_at: Mutex::new(if tick.is_some() {
                 crate::cloud::FunctionsAt::Off
@@ -260,10 +257,6 @@ impl Ctx {
             }
             for (_, handle) in self.vigil.lock().unwrap().drain() {
                 handle.abort();
-            }
-            if let Some(handle) = self.deploys_task.lock().unwrap().take() {
-                handle.abort();
-                self.busy.lock().unwrap().remove("poller");
             }
             self.set_connection(Connection::signed_out(&cfg.cloud_url));
         }

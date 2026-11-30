@@ -1788,7 +1788,7 @@ async fn a_restart_with_nothing_selected_resumes_a_running_deploy() {
         Some(std::time::Duration::from_millis(10)),
     );
     ready.store(true, Ordering::SeqCst);
-    iii_cloud::watch::poll_once(&again).await;
+    iii_cloud::watch::resume(&again);
     outcome_of_a(&again, Outcome::Ready).await;
 }
 
