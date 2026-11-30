@@ -61,6 +61,9 @@ export function voiceSetupPlan(
 
 export function voiceSetupConfig(current: JsonObject, plan: VoiceSetupPlan): JsonObject {
   let next = useModelConfig(useModelConfig(current, plan.live), plan.transcription)
-  if (plan.transcription.kind === 'whisper_ggml') next = setPath(next, ['stt', 'whisper_cpp', 'language'], 'auto')
+  if (plan.transcription.kind === 'whisper_ggml') {
+    next = setPath(next, ['stt', 'whisper_cpp', 'language'], 'auto')
+    next = setPath(next, ['stt', 'whisper_cpp', 'command'], '')
+  }
   return { ...(plan.piper ? useModelConfig(next, plan.piper) : next), setup_completed: true }
 }

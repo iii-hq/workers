@@ -46,9 +46,7 @@ export function savedCustomModelPaths(current: JsonObject): string[] {
 }
 
 export function useWhisperModelConfig(current: JsonObject, model: string): JsonObject {
-  let next = setPath(current, ['stt', 'backend'], 'whisper_cpp')
-  next = setPath(next, ['stt', 'whisper_cpp', 'model'], model)
-  return setPath(next, ['stt', 'whisper_cpp', 'command'], '')
+  return setPath(setPath(current, ['stt', 'backend'], 'whisper_cpp'), ['stt', 'whisper_cpp', 'model'], model)
 }
 
 /** A catalog choice only changes the backend when that model requires it. */
