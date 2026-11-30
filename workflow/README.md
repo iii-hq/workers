@@ -45,6 +45,7 @@ the outcome; prefer push over polling `workflow::status` in a loop.
          "function_id": "workflow::on-run-completed",
          "args": { "run_id": "r_…" },
          "label": "workflow r_…",
+         "action": "Workflow finished: <title>",
          "lifecycle": { "expires_in_ms": 82800000 }
        },
        "then": "END YOUR TURN after this call; …"

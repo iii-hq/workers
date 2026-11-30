@@ -851,8 +851,21 @@ pub struct StartResponse {
 /// that expires always finds its run still stored.
 const NEXT_EXPIRES_IN_MS: i64 = super::sweep::TERMINAL_RETENTION_MS - 3_600_000;
 
+/// What the `next` wake's delivery says to a person: the run's title when it
+/// has one, never its id (the `label` keeps the id for the agent). Pure.
+fn next_action(title: Option<&str>) -> String {
+    match title.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(title) => format!("Workflow finished: {title}"),
+        None => "Workflow finished".to_string(),
+    }
+}
+
 /// The start response; `next` only for a hook-stamped agent caller. Pure.
-fn start_response(run_id: String, caller_session_id: Option<&str>) -> StartResponse {
+fn start_response(
+    run_id: String,
+    caller_session_id: Option<&str>,
+    title: Option<&str>,
+) -> StartResponse {
     let next = caller_session_id.map(|_| {
         json!({
             "call": "harness::observe",
@@ -860,6 +873,7 @@ fn start_response(run_id: String, caller_session_id: Option<&str>) -> StartRespo
                 "function_id": crate::events::ON_RUN_COMPLETED_FN,
                 "args": { "run_id": run_id },
                 "label": format!("workflow {run_id}"),
+                "action": next_action(title),
                 "lifecycle": { "expires_in_ms": NEXT_EXPIRES_IN_MS },
             },
             "then": format!(
@@ -1823,13 +1837,19 @@ fn idem_hit_decision(run: Result<Option<WorkflowRunRecord>, WorkflowError>) -> I
     }
 }
 
-/// The run id an idempotency key already started, if that run still exists.
-async fn idem_hit(deps: &Deps, key: &str) -> Result<Option<String>, WorkflowError> {
+/// The run an idempotency key already started, if that run still exists: its id
+/// and title.
+async fn idem_hit(
+    deps: &Deps,
+    key: &str,
+) -> Result<Option<(String, Option<String>)>, WorkflowError> {
     let Some(run_id) = state::get_idem(&deps.iii, key).await? else {
         return Ok(None);
     };
-    match idem_hit_decision(state::get_run(&deps.iii, &run_id).await) {
-        IdemHit::Hit => Ok(Some(run_id)),
+    let run = state::get_run(&deps.iii, &run_id).await;
+    let title = run.as_ref().ok().and_then(|r| r.as_ref()?.title.clone());
+    match idem_hit_decision(run) {
+        IdemHit::Hit => Ok(Some((run_id, title))),
         IdemHit::Dangling => Ok(None),
         IdemHit::Err(e) => Err(e),
     }
@@ -1905,9 +1925,13 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
 
     // Idempotency short-circuit (unlocked fast path; re-checked under the lock).
     if let Some(key) = &idem_key
-        && let Some(run_id) = idem_hit(deps, key).await?
+        && let Some((run_id, title)) = idem_hit(deps, key).await?
     {
-        return Ok(start_response(run_id, caller_session_id.as_deref()));
+        return Ok(start_response(
+            run_id,
+            caller_session_id.as_deref(),
+            title.as_deref(),
+        ));
     }
 
     // Bound sub-workflow nesting: a node that opted into `workflow::start` could
@@ -1939,9 +1963,13 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         None => None,
     };
     if let Some(key) = &idem_key
-        && let Some(run_id) = idem_hit(deps, key).await?
+        && let Some((run_id, title)) = idem_hit(deps, key).await?
     {
-        return Ok(start_response(run_id, caller_session_id.as_deref()));
+        return Ok(start_response(
+            run_id,
+            caller_session_id.as_deref(),
+            title.as_deref(),
+        ));
     }
 
     let run_id = new_run_id();
@@ -1995,7 +2023,11 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         return Err(e);
     }
 
-    Ok(start_response(run_id, record.caller_session_id.as_deref()))
+    Ok(start_response(
+        run_id,
+        record.caller_session_id.as_deref(),
+        record.title.as_deref(),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -2388,12 +2420,28 @@ mod tests {
     }
 
     #[test]
+    fn next_action_names_the_run_by_title_never_by_id() {
+        let action = |title: Option<&str>| {
+            start_response("r_1".into(), Some("s1"), title)
+                .next
+                .unwrap()["arguments"]["action"]
+                .clone()
+        };
+        assert_eq!(
+            action(Some("Fix login redirect")),
+            "Workflow finished: Fix login redirect"
+        );
+        assert_eq!(action(Some("  ")), "Workflow finished");
+        assert_eq!(action(None), "Workflow finished");
+    }
+
+    #[test]
     fn next_is_the_observe_call_for_a_stamped_caller_only() {
-        assert!(start_response("r_1".into(), None).next.is_none());
-        let wire = serde_json::to_value(start_response("r_1".into(), None)).unwrap();
+        assert!(start_response("r_1".into(), None, None).next.is_none());
+        let wire = serde_json::to_value(start_response("r_1".into(), None, None)).unwrap();
         assert_eq!(wire, json!({ "run_id": "r_1" }), "no `next` key");
 
-        let next = start_response("r_1".into(), Some("s1"))
+        let next = start_response("r_1".into(), Some("s1"), None)
             .next
             .expect("next for an agent caller");
         assert_eq!(next["call"], "harness::observe");
@@ -2403,6 +2451,7 @@ mod tests {
                 "function_id": "workflow::on-run-completed",
                 "args": { "run_id": "r_1" },
                 "label": "workflow r_1",
+                "action": "Workflow finished",
                 "lifecycle": { "expires_in_ms": 82_800_000 },
             })
         );
