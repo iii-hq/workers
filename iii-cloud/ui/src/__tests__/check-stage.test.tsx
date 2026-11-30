@@ -14,7 +14,7 @@ import { found, passed, rcFixing, rcFixingHere, rcVariables } from '../fixtures/
 import { DEV, live6, serving5 } from '../fixtures/deploy'
 import { rcValues, valueItem } from '../fixtures/values'
 import { hubOf, useStatus } from '../hub'
-import { agentAsks, checklist, handoffMessage, openProblems, runTail, wayOf } from '../model'
+import { agentAsks, checklist, handoffMessage, notConnected, openProblems, runTail, wayOf } from '../model'
 import { secretLike, waitingElsewhere } from '../parts'
 import type { Route } from '../route'
 import type { ChangeEvent, Status, WorkerError } from '../types'
@@ -1917,6 +1917,29 @@ describe("the run's last lines", () => {
   it('no matching line: the last six', () => {
     const tail = runTail(Array.from({ length: 12 }, (_, i) => `plain ${i}`))
     expect(tail).toEqual(Array.from({ length: 6 }, (_, i) => `plain ${i + 6}`))
+  })
+
+  it("a worker that did not connect: its own lines say why, not the compose file's progress", () => {
+    const log = [
+      "container 'mcp-server' failed and is not required: the project is up without it",
+      'up: 54 of 55 changed in 7.1s',
+      '✗ Containers Running (54/55) (0ms)',
+      '[mcp-server] 2026-11-30T16:37:42Z  INFO iii_helpers::observability::telemetry: OpenTelemetry initialized',
+      '[mcp-server] 2026-11-30T16:37:42Z  INFO iii_sdk::iii: iii connected address=ws://127.0.0.1:49200',
+      '[mcp-server] 2026-11-30T16:37:42Z  INFO iii_helpers::observability::telemetry::connection: Connected to engine WebSocket',
+      '[mcp-server] 2026-11-30T16:37:42Z  INFO mcp_server: rbac check passed',
+      "[mcp-server] mcp-server: refusing to serve /mcp: could not read http::status (FORBIDDEN: function 'http::status' not allowed)",
+      '[mcp-server]   Fix: let mcp-server read http::status (rbac-proxy must expose it), with the http',
+      '[mcp-server]   worker bound to 127.0.0.1. To serve without knowing:',
+      '[mcp-server]     III_MCP_DANGEROUSLY_ALLOW_PUBLIC_HTTP=true',
+      '!! Workers failed: WORKERS_NOT_READY: 54 of 55 workers connected. Did not connect: mcp-server.',
+    ]
+    const names = notConnected({ message: '54 of 55 workers connected. Did not connect: mcp-server.' })
+    expect(names).toEqual(['mcp-server'])
+    const tail = runTail(log, 6, names)
+    expect(tail[0]).toBe(log[7])
+    expect(tail.at(-1)).toBe(log[10])
+    expect(tail.join('\n')).not.toContain('not required')
   })
 
   it('a colour code without its escape character is not shown', () => {

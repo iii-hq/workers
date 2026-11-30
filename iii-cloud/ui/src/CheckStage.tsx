@@ -50,6 +50,7 @@ import {
   listMayHideServing,
   minutesLabel,
   needsAction,
+  notConnected,
   openProblems,
   opensToPublic,
   plainDetail,
@@ -1358,7 +1359,7 @@ export function CheckStage(props: CheckStageProps) {
     }
     const err = run?.status === 'failed' ? run.error : null
     // The last lines that say something (not blank, not a separator): what the generic line above does not.
-    const tail = runTail(run?.log_tail ?? [], 6, missing)
+    const tail = runTail(run?.log_tail ?? [], 6, [...missing, ...notConnected(err)])
     if (err?.code === 'DOCKER_MISSING') {
       const cloudN = open.filter((x) => x.source === 'cloud_plan').length
       stops.push({
@@ -1885,7 +1886,10 @@ export function CheckStage(props: CheckStageProps) {
               ? { stage: run.error.stage, label: stageLabel(run.error.stage) }
               : null
           }
-          linesShown={stops.some((x) => x.key === 'run') && runTail(run?.log_tail ?? [], 6, missing).length > 0}
+          linesShown={
+            stops.some((x) => x.key === 'run') &&
+            runTail(run?.log_tail ?? [], 6, [...missing, ...notConnected(run?.error)]).length > 0
+          }
           read={values}
           onSet={(names) => setEditing(names)}
           onSkip={async (names, skip) => {
