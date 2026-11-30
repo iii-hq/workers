@@ -1270,8 +1270,7 @@ describe('the check follows the canvas', () => {
     for (const panel of el.querySelectorAll('[role=status]')) {
       expect(panel.querySelector('button[data-variant=primary]')).toBeNull()
     }
-    // The one primary is Deploy: iii cloud's plan accepts the commit, so a stopped agent locks nothing.
-    expect(primaries().map((b) => b.textContent)).toEqual([expect.stringMatching(/deploy/i)])
+    expect(primaries()).toHaveLength(0)
   })
 
   it('the header says no "Unlocks when" line; the phone bar does, once', async () => {

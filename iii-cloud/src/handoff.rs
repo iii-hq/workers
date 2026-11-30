@@ -1379,9 +1379,13 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             // The hand-off's own local run, when the plan has nothing left to say.
             let mut run_going = false;
             let mut waiting: Option<((String, String), String)> = None;
+            // A setting of the person's (a group) does not keep the run from the agent: only what
+            // fails the run too (`person_blocks`), the one rule of `run_ask`.
             if forced.is_none()
                 && mine.is_empty()
-                && theirs.is_empty()
+                && !ctx
+                    .store
+                    .read(|s| own_checks(s, &handoff).next().is_some_and(person_blocks))
                 && !passed_run_here(ctx, &handoff)
             {
                 match run_judgment(ctx, &handoff) {
@@ -1755,8 +1759,8 @@ pub fn person_check_ended(ctx: &Ctx, check: &Check, workspace: &std::path::Path)
 }
 
 /// What the agent owns in that check: its blocking problems, and a failed local run
-/// that is its to fix (not while the person owes a value: a missing value makes the run
-/// fail too, as in the Done branch). Nothing when the check is ready
+/// that is its to fix (not while the person has something open that fails the run too:
+/// `person_blocks`, as in the Done branch). Nothing when the check is ready
 /// or only the person's things are open. None while its run still goes: not yet.
 fn person_check_lines(ctx: &Ctx, check_id: &str) -> Option<Vec<(String, String)>> {
     ctx.store.read(|s| {
@@ -1985,8 +1989,8 @@ pub enum RunOwner {
 /// `withheld`), `person_check_lines` and the Done branch. None for a run that did not fail.
 pub struct RunAsk {
     pub owner: RunOwner,
-    /// The worker would not send it to the agent now: the person owes a value (a missing value
-    /// fails the run too), so it is theirs first.
+    /// The worker would not send it to the agent now: the person has something open that fails
+    /// the run too (`person_blocks`), so it is theirs first.
     pub withheld: bool,
     /// The agent's line (`(code, text)`), if there is one to send.
     pub line: Option<(String, String)>,
@@ -2049,14 +2053,17 @@ fn own_run<'a>(s: &'a crate::store::State, h: &'a Handoff) -> Option<&'a Run> {
     own_check_run(s, h).map(|(_, r)| r)
 }
 
-/// The person owes a value on this check, the one thing of theirs that also fails the local run:
-/// the input of `run_ask`, the same in every place that calls it. Anything else of theirs (a
-/// group, a setting) never keeps a run's failure from the agent.
+/// The person has something open on this check that also fails the local run: a value, a check
+/// of this machine (a runtime's lock, the local iii), or a runtime iii cloud does not build. The
+/// input of `run_ask` and of the turn-end poll, the same in every place. A setting of iii cloud's
+/// (a worker's group, the web part, the branch) never keeps a run's failure from the agent.
 pub fn person_blocks(c: &Check) -> bool {
     c.problems.iter().any(|p| {
         p.owner == Owner::Person
             && p.severity == Severity::Block
-            && VALUE_CODES.contains(&p.code.as_str())
+            && (p.source == Source::CheckHere
+                || VALUE_CODES.contains(&p.code.as_str())
+                || p.code == "RUNTIME_UNSUPPORTED")
     })
 }
 

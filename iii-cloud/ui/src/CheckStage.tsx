@@ -39,6 +39,7 @@ import {
   cloudPendingNote,
   configDir,
   conflictFiles,
+  deployableCheck,
   deployBusy,
   duration,
   envHead,
@@ -1203,7 +1204,7 @@ export function CheckStage(props: CheckStageProps) {
   const ready = !!c?.ready && !running && !deployFix && !staleSource
   // Deploy needs only iii cloud's plan to accept the commit: the local run and what is checked here inform, and iii
   // cloud runs its own stages, keeping what is live when a deployment fails them.
-  const deployable = ready || (!!c && c.plan.status === 'clean' && !running && !deployFix && !staleSource)
+  const deployable = ready || (!!c && deployableCheck(c) && !running && !deployFix && !staleSource)
   // A hand-off exists (`engaged`); the agent works only while `starting` or `working`, else it waits for something.
   const engaged = fixing(s) && !ready
   const waits = engaged && s.agent?.state === 'waiting'
@@ -1345,10 +1346,12 @@ export function CheckStage(props: CheckStageProps) {
         key: 'outdated',
         variant: 'info',
         headline: `${source} moved after the check`,
-        detail: `${sha7(c.commit)} ${c.ready ? 'passed' : 'was checked'}, but ${source} now ends at ${sha7(tipHere)}. Only a commit that passed can be deployed.`,
+        detail: `${sha7(c.commit)} ${c.ready ? 'passed' : 'was checked'}, but ${source} now ends at ${sha7(tipHere)}. Only a checked commit can be deployed.`,
         acts: [
           { label: `Check ${sha7(tipHere)}`, onClick: () => void useCheckout(), disabled: running },
-          ...(c.ready ? [{ label: `Deploy ${sha7(c.commit)} without it`, onClick: startDeploy, deploys: true }] : []),
+          ...(deployableCheck(c)
+            ? [{ label: `Deploy ${sha7(c.commit)} without it`, onClick: startDeploy, deploys: true }]
+            : []),
         ],
         lock: `Check ${sha7(tipHere)} first.`,
       })
@@ -1990,7 +1993,7 @@ export function CheckStage(props: CheckStageProps) {
         </SectionCard>
       ) : null}
 
-      {ready && c && !runPending ? <Ready s={s} c={c} host={host} /> : null}
+      {deployable && c ? <Ready s={s} c={c} host={host} /> : null}
 
       {c && (replaced || doneN || youDid || warnings.length || past.length) ? (
         <Details summary={replaced ? `Check of the replaced source · ${summary}` : summary}>

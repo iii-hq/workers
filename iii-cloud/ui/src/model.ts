@@ -965,6 +965,20 @@ export const VALUE_CODES = new Set(['EMPTY_DEFAULT_VARIABLE', 'SECRET_MISSING', 
 export const isPersonValue = (p: { code: string; owner: Problem['owner'] }) =>
   VALUE_CODES.has(p.code) && p.owner === 'person'
 
+/** Codes of the checks here about the local run only: none changes what a deployment does. Mirrors `RUN_ONLY` in the
+ * worker's `check.rs`. */
+const RUN_ONLY = new Set(['LOCAL_ENGINE_VERSION', 'LOCAL_VARIABLE_UNSET', 'UNCOMMITTED_CHANGES'])
+
+/** Deploy can go: iii cloud's plan accepts the commit and no check here blocks it, the run-only ones aside; the local
+ * run informs. Mirrors the worker's `check::is_deployable`, which `iii-cloud::deploy` applies. */
+export function deployableCheck(c: Check): boolean {
+  return (
+    c.ready ||
+    (c.plan.status === 'clean' &&
+      !c.problems.some((p) => p.source === 'check_here' && p.severity === 'block' && !RUN_ONLY.has(p.code)))
+  )
+}
+
 /**
  * The one list every count comes from: the current check's problems that still need someone, without the person's
  * values (`withValues` keeps them, for the hand-off's own comparison and count).

@@ -8,10 +8,11 @@ import setup from '../../page'
 import { clock } from '../asked'
 import { CloudPage } from '../CloudPage'
 import { cardRecords } from '../fixtures'
-import { base, ENV, following, ready, secretRequests } from '../fixtures/base'
+import { base, ENV, following, problems, ready, secretRequests } from '../fixtures/base'
 import { forgetHubMemory, hubOf, useActions } from '../hub'
 import {
   configDir,
+  deployableCheck,
   deployOrigin,
   deployState,
   deployWay,
@@ -44,6 +45,18 @@ describe('how an environment deploys', () => {
         c.way === 'pull_request' ? { way: 'pull_request' } : { way: 'assisted', own: c.own, taken: c.taken },
       )
     }
+  })
+})
+
+describe("what Deploy needs (the worker's check::is_deployable)", () => {
+  it("iii cloud's plan and no blocking check here; the local run and the run-only checks inform", () => {
+    const here = (code: string) => ({ ...problems[0], source: 'check_here' as const, severity: 'block' as const, code })
+    const notRun = { ...ready, ready: false, run: null, problems: [] }
+    expect(deployableCheck(notRun)).toBe(true)
+    for (const code of ['LOCAL_ENGINE_VERSION', 'LOCAL_VARIABLE_UNSET', 'UNCOMMITTED_CHANGES'])
+      expect(deployableCheck({ ...notRun, problems: [here(code)] }), code).toBe(true)
+    expect(deployableCheck({ ...notRun, problems: [here('COMMAND_PRINTS_ENVIRONMENT')] })).toBe(false)
+    expect(deployableCheck({ ...notRun, plan: { ...notRun.plan, status: 'blocked' } })).toBe(false)
   })
 })
 

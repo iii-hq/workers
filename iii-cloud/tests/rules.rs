@@ -1822,7 +1822,7 @@ fn an_official_package_is_known_with_or_without_the_registry_host() {
 #[test]
 fn the_run_reads_the_environments_console_config() {
     let mut yaml: Value = serde_yaml_ng::from_str(
-        "containers:\n  app:\n    worker: path://./app\n  ade:\n    worker: package://ade\n",
+        "containers:\n  app:\n    worker: path://./app\n  ade:\n    worker: package://ade\n  database:\n    worker: package://api.workers.iii.dev/database\n",
     )
     .unwrap();
     let view = json!({"version": 2, "workers": [
@@ -1831,8 +1831,10 @@ fn the_run_reads_the_environments_console_config() {
             {"key": "sync.every", "value": 5, "source": "ui"},
             {"key": "cohort", "value": "Real Users", "source": "default"},
             {"key": "mode", "value": "fast", "source": "manifest"},
-            {"key": "draft_only", "value": null, "source": "ui"}
+            {"key": "draft_only", "value": null, "source": "ui"},
+            {"key": "api_key", "value": "${OPENAI_API_KEY}", "source": "ui"}
         ]},
+        {"name": "database", "fields": [{"key": "databases.primary.url", "value": "postgres://prod/db", "source": "ui"}]},
         {"name": "ade", "fields": [{"key": "http_host", "value": "0.0.0.0", "source": "ui"}]},
         {"name": "gone", "fields": [{"key": "x", "value": 1, "source": "ui"}]}
     ]});
@@ -1842,6 +1844,12 @@ fn the_run_reads_the_environments_console_config() {
         json!({"database": "primary", "sync": {"every": 5}})
     );
     assert!(yaml["containers"].get("gone").is_none());
+    // A resource worker keeps the run's own connections, never the environment's.
+    assert!(
+        yaml["containers"]["database"]
+            .get("config_override")
+            .is_none()
+    );
     let copy = rewrite_run_copy(&yaml, 41_000, &[], &[], &mut || 50_001).unwrap();
     assert_eq!(
         copy["containers"]["ade"]["config_override"]["http_host"],

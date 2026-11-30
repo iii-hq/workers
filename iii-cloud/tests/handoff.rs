@@ -3403,18 +3403,40 @@ async fn a_failed_run_carries_whose_it_is_and_whether_the_worker_holds_it_back()
         owner_of("DOCKER_MISSING", true),
         (Some(RunOwner::Person), false)
     );
-    // Only a value holds it back: a worker in no group (the person's, blocking) does not.
-    let mut run = failed_run(&id, "abc");
-    run.error.as_mut().unwrap().code = "WORKERS_NOT_READY".into();
+    // Only what fails the run too holds it back: a check of this machine does (a runtime's
+    // lock), a setting of iii cloud's (a worker in no group, blocking) does not.
+    let held = |code: &str, source: Source| {
+        let mut run = failed_run(&id, "abc");
+        run.error.as_mut().unwrap().code = "WORKERS_NOT_READY".into();
+        let mut p = prob("theirs", code);
+        p.owner = Owner::Person;
+        p.source = source;
+        let c = iii_cloud::check::update_check(&h.ctx, &id, |c| {
+            c.run = Some(run);
+            c.problems = vec![p];
+        })
+        .unwrap();
+        c.run.unwrap().error.unwrap().withheld
+    };
+    assert!(held("RUNTIME_LOCK_MISSING", Source::CheckHere));
+    assert!(held("RUNTIME_UNSUPPORTED", Source::CloudPlan));
+    assert!(!held("UNGROUPED_WORKER", Source::CloudPlan));
+}
+
+#[tokio::test]
+async fn a_setting_of_the_persons_does_not_keep_a_failed_run_from_the_agent() {
     let mut group = prob("group", "UNGROUPED_WORKER");
     group.owner = Owner::Person;
-    let c = iii_cloud::check::update_check(&h.ctx, &id, |c| {
-        c.run = Some(run);
-        c.problems = vec![group];
-    })
-    .unwrap();
-    let e = c.run.unwrap().error.unwrap();
-    assert_eq!((e.owner, e.withheld), (Some(RunOwner::Agent), false));
+    group.source = Source::CloudPlan;
+    let (_h, told) = person_check_while_waiting(
+        vec![group],
+        Some(failed_run("person-check", "abc")),
+        false,
+        1,
+    )
+    .await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("WORKERS_NOT_READY"), "{}", told[0]);
 }
 
 #[tokio::test]

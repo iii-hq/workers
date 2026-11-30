@@ -289,11 +289,16 @@ pub fn rewrite_run_copy(
 /// (`source: ui`) becomes its container's `config_override`. Without it the run
 /// reads defaults the environment replaced (a worker's database name, say) and
 /// fails where the deployment would not. `rewrite_run_copy` comes after, so the
-/// run's own ports and databases win.
+/// run's own ports and databases win. Left out: the resource workers (the run
+/// gives them its own connections, never the environment's) and a `${NAME}`
+/// (the vault's, which this machine does not have).
+/// ponytail: a field applied from the console whose draft reset it reads `source:
+/// default` here and is skipped; read the applied version if that matters.
 pub fn apply_console(yaml: &mut Value, view: &Value) {
     let Some(containers) = yaml.get_mut("containers").and_then(Value::as_object_mut) else {
         return;
     };
+    const RESOURCES: [&str; 4] = ["database", "queue", "state", "storage"];
     for w in view
         .get("workers")
         .and_then(Value::as_array)
@@ -304,7 +309,7 @@ pub fn apply_console(yaml: &mut Value, view: &Value) {
             .get("name")
             .and_then(Value::as_str)
             .and_then(|n| containers.get_mut(n))
-            .filter(|c| c.is_object())
+            .filter(|c| c.is_object() && !RESOURCES.iter().any(|r| Manifest::is_package(c, r)))
         else {
             continue;
         };
@@ -315,7 +320,9 @@ pub fn apply_console(yaml: &mut Value, view: &Value) {
             .flatten()
         {
             let key = f.get("key").and_then(Value::as_str);
-            let value = f.get("value").filter(|v| !v.is_null());
+            let value = f
+                .get("value")
+                .filter(|v| !v.is_null() && !v.to_string().contains("${"));
             if let (Some("ui"), Some(key), Some(value)) =
                 (f.get("source").and_then(Value::as_str), key, value)
             {
@@ -1486,23 +1493,21 @@ async fn prepare(
         .ok_or_else(|| CloudError::invalid("no such check"))?;
     let sel = sel.clone();
     let cfg = ctx.config().await;
-    let env_body = ctx
-        .call(&crate::cloud::Req::get(format!(
-            "/teams/{}/environments/{}",
-            sel.team_id, sel.env.id
-        )))
-        // No environment settings, no run: a null here would skip the release,
-        // the root directory and the healthcheck without a word.
-        .await?;
-    // What the console set on top of the file. Unreadable (iii cloud can't read the
-    // branch now), the run goes on the file alone, as before.
-    let console = ctx
-        .call(&crate::cloud::Req::get(format!(
-            "/teams/{}/environments/{}/config",
-            sel.team_id, sel.env.id
-        )))
-        .await
-        .unwrap_or(Value::Null);
+    let env_path = format!("/teams/{}/environments/{}", sel.team_id, sel.env.id);
+    let (env_req, config_req) = (
+        crate::cloud::Req::get(env_path.clone()),
+        crate::cloud::Req::get(format!("{env_path}/config")),
+    );
+    // The settings and, beside them, what the console set on top of the file (it reads
+    // the branch, so it may be slow: 5 s at most, then the run goes on the file alone).
+    let (env_body, console) = tokio::join!(
+        ctx.call(&env_req),
+        tokio::time::timeout(Duration::from_secs(5), ctx.call(&config_req)),
+    );
+    // No environment settings, no run: a null here would skip the release,
+    // the root directory and the healthcheck without a word.
+    let env_body = env_body?;
+    let console = console.ok().and_then(Result::ok).unwrap_or(Value::Null);
     let dir = cfg.data_path().join("runs").join(id);
     std::fs::create_dir_all(&dir)
         .map_err(|e| CloudError::new("GIT_FAILED", format!("cannot create the run folder: {e}")))?;
@@ -2279,9 +2284,14 @@ impl Exec {
         // login has fails here as it would there.
         let login_password = hex::encode(rand::random::<[u8; 12]>());
         self.secrets.push(login_password.clone());
-        setup_cloud_roles(&name, CLOUD_LOGIN, &login_password)
+        let vector = setup_cloud_roles(&name, CLOUD_LOGIN, &login_password)
             .await
             .map_err(|m| fail("RELEASE_FAILED", m))?;
+        if !vector {
+            self.note(&format!(
+                "{image} has no pgvector, so this database has no `vector` (iii cloud's has it); set postgres_image to pgvector/pgvector:pg17 to have it here"
+            ));
+        }
         Ok(format!(
             "postgres://{CLOUD_LOGIN}:{login_password}@127.0.0.1:{port}/app"
         ))
@@ -2898,17 +2908,24 @@ async fn psql(container: &str, db: &str, sql: &str) -> Result<(), String> {
 /// the database `app` owned by a NOLOGIN role of the same name, `REVOKE ALL ON
 /// DATABASE FROM PUBLIC`, `vector` created in template1 only, and the app
 /// connecting as a separate login that is a member of the owner and whose
-/// sessions `SET role` to it, never as the superuser.
-pub async fn setup_cloud_roles(container: &str, login: &str, password: &str) -> Result<(), String> {
+/// sessions `SET role` to it, never as the superuser. `false`: the image has no
+/// pgvector (a `postgres_image` without it), so the database has no `vector`.
+pub async fn setup_cloud_roles(
+    container: &str,
+    login: &str,
+    password: &str,
+) -> Result<bool, String> {
     psql(container, "postgres", r#"CREATE ROLE "app" NOLOGIN"#).await?;
     // pgvector lives in template1, so the new database has it (as in the cloud).
-    // An image without it fails here: the cloud's Postgres always has it.
-    psql(
+    // An image without it is this machine's setting, not the app's fault: the run
+    // goes on without it, and only an app that needs `vector` fails, at its own use.
+    let vector = psql(
         container,
         "template1",
         "CREATE EXTENSION IF NOT EXISTS vector",
     )
-    .await?;
+    .await
+    .is_ok();
     psql(
         container,
         "postgres",
@@ -2938,7 +2955,8 @@ pub async fn setup_cloud_roles(container: &str, login: &str, password: &str) -> 
         "postgres",
         &format!(r#"ALTER ROLE "{login}" IN DATABASE "app" SET role = 'app'"#),
     )
-    .await
+    .await?;
+    Ok(vector)
 }
 
 /// Delete the run copy, its lock and the compose state of the run's namespace.
