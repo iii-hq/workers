@@ -1989,6 +1989,21 @@ describe("a local run that failed at the release stage is the agent's to fix", (
   // The run's trouble is the foot of its line, in the check.
   const stop = () => el.querySelector('.iii-cloud-cs-lfoot[data-for=run]')
 
+  it("the failed stage says its sentence once, under the stage in plain type; the foot doesn't repeat it", async () => {
+    const st = release(note)
+    const run = st.check!.run!
+    const stages = run.stages.map((x) =>
+      x.name === 'release' ? { ...x, status: 'failed' as const, detail: 'pnpm db:migrate exited 1' } : x,
+    )
+    await stage({ ...st, check: { ...st.check!, run: { ...run, stages } } })
+    // Once in the run's line (the list's row sums it up apart); never inside the stage's name as code.
+    const said = [...el.querySelectorAll('.iii-cloud-cs-row .iii-cloud-cs-detail')].filter(
+      (d) => d.textContent === 'pnpm db:migrate exited 1',
+    )
+    expect(said).toHaveLength(1)
+    expect(stop()?.textContent).not.toContain('pnpm db:migrate exited 1')
+  })
+
   it('the title counts it, the stop offers the agent first, and Run again stays second', async () => {
     const openScreen = vi.fn()
     const reused = (sent: boolean) => ({

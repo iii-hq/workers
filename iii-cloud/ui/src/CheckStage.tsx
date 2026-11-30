@@ -613,17 +613,19 @@ function runRows(s: Status, r: Run): Row[] {
   const postgres = !!postgresNote(s)
   return r.stages.map((st) => {
     const t = stageText(r, st, postgres)
+    // A route or a health path is code; any other stage's failure is a sentence, under the stage in plain type.
+    const path = st.name === 'routes' || st.name === 'healthcheck'
     return {
       key: st.name,
       mark: st.status === 'passed' ? 'ok' : st.status === 'failed' ? 'bad' : st.status === 'running' ? 'work' : 'wait',
       label: (
         <>
           {t.label}
-          {t.mono ? <Mono>{t.mono}</Mono> : null}
+          {t.mono && path ? <Mono>{t.mono}</Mono> : null}
         </>
       ),
       state: st.status === 'pending' ? 'waiting' : st.status === 'running' ? 'running' : stageTime(r, st),
-      detail: t.note,
+      detail: t.note ?? (path ? null : t.mono),
     }
   })
 }
@@ -1245,6 +1247,15 @@ export function CheckStage(props: CheckStageProps) {
   const settling = idleAgent && endedMs > 0 && now - endedMs < 6000
   const stops: Stop[] = []
   const err = run?.status === 'failed' ? run.error : null
+  // The run's line shows the failed stage's sentence under it (runRows); its foot does not repeat it.
+  const saidInStage = !!run?.stages.some(
+    (st) =>
+      st.status === 'failed' &&
+      st.name === err?.stage &&
+      !!st.detail &&
+      st.name !== 'routes' &&
+      st.name !== 'healthcheck',
+  )
   // The last lines that say something (not blank, not a separator): what the line above does not.
   const tail = runTail(run?.log_tail ?? [], 6, [...missing, ...notConnected(err)])
   if (c) {
@@ -1374,7 +1385,8 @@ export function CheckStage(props: CheckStageProps) {
         headline: `The local run stopped at ${stageLabel(err.stage)}`,
         detail: (
           <>
-            {plainMessage(err)}
+            {/* The failed stage above already says it. */}
+            {saidInStage ? null : plainMessage(err)}
             {err.owner === 'person' ? " This one is yours to fix here, not your agent's." : ''}
             {err.owner === 'person' && err.code === 'ROUTE_OUTSIDE_HTTP_GROUP' && !(s.project?.repository && c)
               ? ' Tell your agent in the chat.'
@@ -1858,7 +1870,8 @@ export function CheckStage(props: CheckStageProps) {
   const planBlocks = shown?.problems.filter((x) => x.source === 'cloud_plan' && x.severity === 'block') ?? []
   const planValues = planBlocks.filter(isPersonValue).length
   const planBlock = planBlocks.length - planValues
-  const planWarn = shown ? shown.problems.filter((x) => x.source === 'cloud_plan' && x.severity === 'warn').length : 0
+  // The same count as the list's warnings row: the names left empty are in Secrets and variables, not warnings.
+  const planWarn = shown ? warnings.length : 0
   const planWhy = shown?.plan.error
   const planLine: CheckLine = {
     key: 'plan',
@@ -2146,29 +2159,28 @@ export function CheckStage(props: CheckStageProps) {
           }
           flush
         >
+          {/* One line under the other, each with what it opens and its trouble right under it. */}
           <div className="iii-cloud-cs-lines">
             {checkLines.map((l) => (
-              <LineButton
-                key={l.key}
-                line={l}
-                open={opened[l.key] ?? l.opens}
-                onToggle={() => setOpened((o) => ({ ...o, [l.key]: !(o[l.key] ?? l.opens) }))}
-              />
+              <div key={l.key} className="iii-cloud-cs-lineblock">
+                <LineButton
+                  line={l}
+                  open={opened[l.key] ?? l.opens}
+                  onToggle={() => setOpened((o) => ({ ...o, [l.key]: !(o[l.key] ?? l.opens) }))}
+                />
+                {l.body && (opened[l.key] ?? l.opens) ? (
+                  <section
+                    id={`iii-cloud-cs-body-${l.key}`}
+                    className="iii-cloud-cs-lbody"
+                    aria-label={`${l.name}, open`}
+                  >
+                    {l.body}
+                  </section>
+                ) : null}
+                {l.foot}
+              </div>
             ))}
           </div>
-          {checkLines.map((l) =>
-            l.body && (opened[l.key] ?? l.opens) ? (
-              <section
-                key={l.key}
-                id={`iii-cloud-cs-body-${l.key}`}
-                className="iii-cloud-cs-lbody"
-                aria-label={`${l.name}, open`}
-              >
-                {l.body}
-              </section>
-            ) : null,
-          )}
-          {checkLines.map((l) => (l.foot ? <div key={l.key}>{l.foot}</div> : null))}
         </SectionCard>
       ) : null}
 

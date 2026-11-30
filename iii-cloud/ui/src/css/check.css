@@ -572,10 +572,13 @@
   border: 2px dashed var(--color-ink-ghost);
 }
 
-/* The check: two lines side by side (one under the other in a narrow pane), each a button that opens in place. */
+/* The check: one line under the other, each a button that opens in place, right under it. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-lines {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-direction: column;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-lineblock + .iii-cloud-cs-lineblock {
+  border-top: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-cline {
   display: grid;
@@ -783,10 +786,7 @@
   color: var(--color-ink-faint);
 }
 
-/* A phone: the lines and the bar stack, and every target is 44 px. */
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-lines {
-  grid-template-columns: minmax(0, 1fr);
-}
+/* A phone: the run's lines and the bar stack, and every target is 44 px. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-runbody[data-lines] {
   grid-template-columns: minmax(0, 1fr);
   padding-right: 0;
