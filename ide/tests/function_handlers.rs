@@ -1078,5 +1078,115 @@ async fn exec_bg_stream_keeps_stdout_out_of_record() {
     assert_eq!(record.exit_code, Some(0));
 }
 
+/// Start `sleep <secs>` as a streamed job with `keep_alive_s`, and return its
+/// id, the write end of its stdin (kept open) and its stdout.
+async fn sleeping_stream_job(
+    name: &str,
+    secs: &str,
+    keep_alive_s: Value,
+) -> (String, tokio::io::DuplexStream, Arc<Collected>) {
+    let (pipes, stdin, stdout) = stream_pipes();
+    let id = stream_job_id(name);
+    functions::exec_bg::handle_with(
+        cfg_with_deny(&[]),
+        fresh_iii(),
+        typed(json!({
+            "command": "sleep",
+            "args": [secs],
+            "stream": true,
+            "keep_alive_s": keep_alive_s,
+            "job_id": id,
+        })),
+        &pipes,
+    )
+    .await
+    .unwrap();
+    (id, stdin, stdout)
+}
+
+#[tokio::test]
+async fn exec_bg_stream_keep_alive() {
+    let (unseen, _unseen_stdin, unseen_out) = sleeping_stream_job("unseen", "30", json!(1)).await;
+    let (seen, _seen_stdin, seen_out) = sleeping_stream_job("seen", "30", json!(1)).await;
+
+    // Refresh one job every 300 ms for 2.5 s; leave the other alone.
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(2_500);
+    while std::time::Instant::now() < until {
+        functions::status::handle(typed::<StatusRequest>(json!({"job_id": seen})))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+
+    let frames = unseen_out.finished().await;
+    assert_eq!(
+        frames.last(),
+        Some(&Sent::Text(r#"{"exit_code":null}"#.into())),
+        "{frames:?}"
+    );
+    let record = finished_job(&unseen).await;
+    assert_eq!(record.status, JobStatus::Killed);
+    assert!(record.stderr.contains("keep_alive_s"), "{}", record.stderr);
+
+    let alive = jobs::get(&seen).await.expect("job exists");
+    assert_eq!(alive.lock().await.record.status, JobStatus::Running);
+    assert!(!seen_out.closed.load(std::sync::atomic::Ordering::SeqCst));
+    functions::kill::handle(typed::<KillRequest>(json!({"job_id": seen})))
+        .await
+        .unwrap();
+    seen_out.finished().await;
+}
+
+#[tokio::test]
+async fn exec_bg_stream_keep_alive_zero() {
+    // Neither job is refreshed: with no watchdog both outlive a second and exit.
+    let (zero, _zero_stdin, zero_out) = sleeping_stream_job("zero", "2", json!(0)).await;
+    let (none, _none_stdin, none_out) = sleeping_stream_job("none", "2", Value::Null).await;
+    for (id, out) in [(zero, zero_out), (none, none_out)] {
+        let frames = out.finished().await;
+        assert_eq!(
+            frames.last(),
+            Some(&Sent::Text(r#"{"exit_code":0}"#.into())),
+            "{frames:?}"
+        );
+        let record = finished_job(&id).await;
+        assert_eq!(record.status, JobStatus::Finished);
+        assert_eq!(record.exit_code, Some(0));
+    }
+}
+
+#[tokio::test]
+async fn exec_bg_keep_alive_without_stream() {
+    let id = format!("fn-keep-alive-plain-{}", uuid::Uuid::new_v4());
+    functions::exec_bg::handle(
+        cfg_with_deny(&[]),
+        fresh_iii(),
+        typed(json!({
+            "command": "sleep",
+            "args": ["2"],
+            "keep_alive_s": 1,
+            "job_id": id,
+        })),
+    )
+    .await
+    .unwrap();
+    // Never refreshed, and still it runs its two seconds and exits 0.
+    let record = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let handle = jobs::get(&id).await.expect("created job exists");
+            let h = handle.lock().await;
+            if h.finalized {
+                return h.record.clone();
+            }
+            drop(h);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("job finalizes");
+    assert_eq!(record.status, JobStatus::Finished);
+    assert_eq!(record.exit_code, Some(0));
+}
+
 #[allow(dead_code)]
 fn _unused_value_marker(_: Value) {}

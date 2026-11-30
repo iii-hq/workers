@@ -186,6 +186,12 @@ pub struct ExecBgRequest {
     /// `{"exit_code": <int or null>}`. Not with a `stdin` string.
     #[serde(default)]
     pub stream: bool,
+    /// Stream mode only: kill the job's whole process group when no
+    /// `shell::status` for it arrives within this many seconds, so a job whose
+    /// caller went away does not run on. `0` or omitted sets no watchdog;
+    /// ignored without `stream: true`.
+    #[serde(default)]
+    pub keep_alive_s: Option<u64>,
     /// Where to run: the host (default) or { kind: "sandbox", sandbox_id }.
     #[serde(default)]
     pub target: Target,

@@ -15,6 +15,22 @@ export const HOST_BRIDGE_JOB_PREFIX = 'claude-bridge-';
 
 const SPAWN_TIMEOUT_MS = 30_000;
 const KILL_TIMEOUT_MS = 10_000;
+const STATUS_TIMEOUT_MS = 5_000;
+
+/**
+ * `ide` kills a streamed job that no `shell::status` refreshed for this long,
+ * so a host `claude` never outlives this worker by more than it.
+ */
+const KEEP_ALIVE_S = 30;
+/** How often a live job is refreshed: three chances inside `KEEP_ALIVE_S`. */
+const KEEP_ALIVE_EVERY_MS = 10_000;
+
+/** The turn's error when `ide` answers a streamed spawn without its pipes. */
+export const IDE_TOO_OLD = 'ide must be updated to support stream';
+
+/** The turn's error when the job's stdout stops before `ide`'s exit message. */
+export const HOST_STREAM_ENDED =
+  'the host claude stream ended without an exit code: ide stopped or lost its connection';
 
 /**
  * The exact names `ide` refuses in a per-call env (its `DANGEROUS_ENV_KEYS`);
@@ -124,6 +140,7 @@ class HostProcess extends EventEmitter implements SpawnedProcess {
   private started = false;
   private ended = false;
   private killSent = false;
+  private keepAlive: NodeJS.Timeout | undefined;
 
   constructor(iii: IIIClient, jobId: string, executable: string) {
     super();
@@ -159,6 +176,7 @@ class HostProcess extends EventEmitter implements SpawnedProcess {
         ...(options.cwd ? { cwd: options.cwd } : {}),
         env: hostEnv(options.env),
         stream: true,
+        keep_alive_s: KEEP_ALIVE_S,
         job_id: this.jobId,
       },
       timeoutMs: SPAWN_TIMEOUT_MS,
@@ -166,10 +184,21 @@ class HostProcess extends EventEmitter implements SpawnedProcess {
     const remoteStdin = job?.stdin;
     const remoteStdout = job?.stdout;
     if (!isWriteEnd(remoteStdin) || !isReadEnd(remoteStdout)) {
-      throw new Error('ide does not support stream');
+      // An `ide` from before stream mode started the job anyway, with no way
+      // in or out of it: end it before saying so. Its answer changes nothing.
+      await this.iii
+        .call({
+          function_id: 'shell::kill',
+          payload: { job_id: this.jobId },
+          timeoutMs: KILL_TIMEOUT_MS,
+        })
+        .catch(() => {});
+      throw new Error(IDE_TOO_OLD);
     }
     this.started = true;
     if (this.killed) this.sendKill();
+    this.keepAlive = setInterval(() => this.refresh(), KEEP_ALIVE_EVERY_MS);
+    this.keepAlive.unref?.();
 
     const sink = remoteStdin.toWritable();
     // A child that exited first fails this end; its exit message says so.
@@ -177,17 +206,32 @@ class HostProcess extends EventEmitter implements SpawnedProcess {
     this.stdin.pipe(sink);
 
     // One reader for bytes and for the exit message: a stream has one.
-    for await (const frame of remoteStdout.frames()) {
-      if (frame.type === 'binary') {
-        if (!this.stdout.write(frame.value)) await drained(this.stdout);
-        continue;
+    try {
+      for await (const frame of remoteStdout.frames()) {
+        if (frame.type === 'binary') {
+          if (!this.stdout.write(frame.value)) await drained(this.stdout);
+          continue;
+        }
+        const exit = exitCodeOf(frame.value);
+        if (!exit) continue;
+        this.finish(exit.code);
+        return;
       }
-      const exit = exitCodeOf(frame.value);
-      if (!exit) continue;
-      this.finish(exit.code);
-      return;
+    } catch {
+      // A read that broke is a stream that ended: neither says how the child did.
     }
-    throw new Error('host process ended without an exit code');
+    throw new Error(HOST_STREAM_ENDED);
+  }
+
+  /** Tells `ide` this job's reader is still here. A missed answer changes nothing. */
+  private refresh(): void {
+    this.iii
+      .call({
+        function_id: 'shell::status',
+        payload: { job_id: this.jobId },
+        timeoutMs: STATUS_TIMEOUT_MS,
+      })
+      .catch(() => {});
   }
 
   private sendKill(): void {
@@ -200,13 +244,19 @@ class HostProcess extends EventEmitter implements SpawnedProcess {
         timeoutMs: KILL_TIMEOUT_MS,
       })
       .catch(() => {
-        // Not delivered: the next kill() tries again.
+        // Not delivered, or the child is already gone (`S211`, a timeout): the
+        // turn keeps its own outcome, and the next kill() tries again.
         this.killSent = false;
       });
   }
 
-  private finish(code: number | null): void {
+  private end(): void {
     this.ended = true;
+    clearInterval(this.keepAlive);
+  }
+
+  private finish(code: number | null): void {
+    this.end();
     this.stdout.end();
     this.exitCode = code;
     // No exit code means the job was killed.
@@ -215,7 +265,7 @@ class HostProcess extends EventEmitter implements SpawnedProcess {
   }
 
   private fail(error: unknown): void {
-    this.ended = true;
+    this.end();
     this.stdout.end();
     this.emit('error', error instanceof Error ? error : new Error(String(error)));
   }

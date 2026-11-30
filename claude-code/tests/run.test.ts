@@ -78,6 +78,12 @@ function onHost(fake: FakeIii, script: HostScript = {}) {
     function_id: string;
     payload: Record<string, unknown>;
   }) => {
+    // `ide` is on the bus: a bridged turn checks for its `shell::exec_bg` first.
+    if (
+      req.function_id === 'engine::functions::info' &&
+      req.payload.function_id === 'shell::exec_bg'
+    )
+      return { function_id: 'shell::exec_bg' };
     if (req.function_id !== 'shell::exec') return realCall(req as never);
     const payload = req.payload;
     execs.push(payload);
@@ -832,6 +838,51 @@ describe('bridged turn on the prepared host', () => {
     expect(queryMock).not.toHaveBeenCalled();
     expect(savedStatuses(turn.fake)).not.toContain('working');
     expect(turn.fake.state.get('claude_sessions/s1')).toMatchObject({ status: 'done' });
+  });
+
+  it('bridge pre-flight: with ide not registered the turn errors naming ide, never working', async () => {
+    const fake = fakeIii();
+    onHost(fake);
+    fake.state.set('claude_sessions/s1', {
+      session_id: 's1',
+      claude_session_id: null,
+      cwd: '',
+      model: '',
+      status: 'done',
+      turns: 1,
+      total_cost_usd: 0,
+      usage: null,
+      updated_at_ms: 1,
+    });
+    const withIde = fake.iii.call.bind(fake.iii);
+    const asked: unknown[] = [];
+    (fake.iii as { call: unknown }).call = async (req: {
+      function_id: string;
+      payload: Record<string, unknown>;
+    }) => {
+      if (req.function_id === 'engine::functions::info') {
+        asked.push(req.payload);
+        throw new Error("Function 'shell::exec_bg' is not registered.");
+      }
+      return withIde(req as never);
+    };
+    const cfg = { ...(await baseConfig()), host_bridge: true };
+    const emit = (await observedFeeds(fake)).agent.emit;
+    await expect(
+      executeRun(
+        fake.iii,
+        cfg,
+        emit,
+        emit,
+        RunPayloadSchema.parse({ prompt: 'x', session_id: 's1' }),
+        undefined,
+        () => HOST,
+      ),
+    ).rejects.toThrow(/the ide worker is not running/);
+    expect(asked).toEqual([{ function_id: 'shell::exec_bg' }]);
+    expect(queryMock).not.toHaveBeenCalled();
+    expect(savedStatuses(fake)).not.toContain('working');
+    expect(fake.state.get('claude_sessions/s1')).toMatchObject({ status: 'done' });
   });
 
   it('bridged cwd missing: the turn ends with an error naming the folder', async () => {

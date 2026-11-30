@@ -2,8 +2,12 @@ import { once } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type { IIIClient, StreamFrame } from 'iii-sdk';
-import { describe, expect, it, vi } from 'vitest';
-import { hostSpawner } from '../src/host-spawn.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loadConfig } from '../src/config.js';
+import { HOST_STREAM_ENDED, IDE_TOO_OLD, hostSpawner } from '../src/host-spawn.js';
+import { executeRun, RunPayloadSchema } from '../src/run.js';
+import type { HostPrepared } from '../src/terminal/workspace.js';
+import { fakeIii } from './_helpers/fake-iii.js';
 
 type Request = { function_id: string; payload: Record<string, unknown> };
 
@@ -31,11 +35,17 @@ function frameQueue() {
   };
 }
 
+/** What `ide` answers to the calls a live job gets; each replaces the default. */
+type Answers = {
+  kill?: () => Promise<unknown>;
+  status?: () => Promise<unknown>;
+};
+
 /**
  * A stand-in for the bus with `ide` on it. `spawnAnswer` replaces what
  * `shell::exec_bg` answers; by default it is a streamed job.
  */
-function fakeHost(spawnAnswer?: () => Promise<unknown>) {
+function fakeHost(spawnAnswer?: (request: Request) => Promise<unknown>, answers: Answers = {}) {
   const calls: Request[] = [];
   const written: Buffer[] = [];
   const queue = frameQueue();
@@ -54,8 +64,10 @@ function fakeHost(spawnAnswer?: () => Promise<unknown>) {
     call: async (request: Request) => {
       calls.push(request);
       if (request.function_id === 'shell::exec_bg') {
-        return spawnAnswer ? spawnAnswer() : { ...job, job_id: request.payload.job_id };
+        return spawnAnswer ? spawnAnswer(request) : { ...job, job_id: request.payload.job_id };
       }
+      if (request.function_id === 'shell::kill' && answers.kill) return answers.kill();
+      if (request.function_id === 'shell::status' && answers.status) return answers.status();
       return { killed: true };
     },
   } as unknown as IIIClient;
@@ -76,6 +88,18 @@ function spawnOptions(over: Partial<SpawnOptions> = {}): SpawnOptions {
 
 const binary = (text: string): StreamFrame => ({ type: 'binary', value: Buffer.from(text) });
 const text = (value: string): StreamFrame => ({ type: 'text', value });
+
+/**
+ * Resolves once the job's stdin is piped: the spawn was answered. Polls with
+ * `setImmediate`, which fake intervals leave real, where `vi.waitFor` would
+ * move the faked clock itself.
+ */
+async function started(remoteStdin: Writable): Promise<void> {
+  for (let i = 0; i < 1_000 && remoteStdin.listenerCount('unpipe') === 0; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  expect(remoteStdin.listenerCount('unpipe')).toBe(1);
+}
 
 function nextError(process: ReturnType<ReturnType<typeof hostSpawner>>): Promise<Error> {
   return new Promise((resolve) => process.once('error', resolve));
@@ -238,12 +262,54 @@ describe('hostSpawner', () => {
     });
   });
 
-  it('missing stream refs fail the spawn with an error event', async () => {
+  it('old ide error: an answer without stream refs fails the spawn, asking for a newer ide', async () => {
     const host = fakeHost(async () => ({ job_id: 'job-1', argv: ['claude'] }));
     const process = hostSpawner(host.iii)(spawnOptions());
     const error = await nextError(process);
-    expect(error.message).toBe('ide does not support stream');
+    expect(error.message).toBe(IDE_TOO_OLD);
+    expect(error.message).toBe('ide must be updated to support stream');
     expect(process.exitCode).toBeNull();
+  });
+
+  it('old ide job killed: the job it started anyway is killed before the error', async () => {
+    for (const kill of [
+      async () => ({ killed: true }),
+      async () => {
+        throw new Error('S211: no such job');
+      },
+    ]) {
+      const host = fakeHost(async () => ({ job_id: 'job-1', argv: ['claude'] }), { kill });
+      const process = hostSpawner(host.iii)(spawnOptions());
+      const job_id = host.of('shell::exec_bg')[0]?.payload.job_id;
+      let killsAtError = -1;
+      const error = await new Promise<Error>((resolve) =>
+        process.once('error', (e: Error) => {
+          killsAtError = host.of('shell::kill').length;
+          resolve(e);
+        }),
+      );
+      expect(error.message).toBe(IDE_TOO_OLD);
+      expect(killsAtError).toBe(1);
+      expect(host.of('shell::kill').map((call) => call.payload)).toEqual([{ job_id }]);
+    }
+  });
+
+  it('refused spawn message: ide refusing the argv ends the turn with its message unchanged', async () => {
+    // What ide answers when its denylist matches the whole argv joined by spaces.
+    const refusal =
+      "command matches denylist pattern 'rm\\s+-rf\\s+/' — an advisory tripwire for catastrophic mistakes, not a security boundary; rephrase the command to avoid the pattern";
+    const host = fakeHost(async (request) => {
+      const argv = [request.payload.command, ...(request.payload.args as string[])].join(' ');
+      if (/rm\s+-rf\s+\//.test(argv)) throw new Error(refusal);
+      return { job_id: request.payload.job_id, argv: [] };
+    });
+    const process = hostSpawner(host.iii)(
+      spawnOptions({
+        args: ['--output-format', 'stream-json', '--disallowedTools', 'Bash(rm -rf /)'],
+      }),
+    );
+    expect((await nextError(process)).message).toBe(refusal);
+    expect(host.of('shell::kill')).toHaveLength(0);
   });
 
   it("a rejected spawn emits an error with ide's message", async () => {
@@ -292,7 +358,58 @@ describe('hostSpawner', () => {
     const failed = nextError(process);
     host.queue.push(binary('partial'));
     host.queue.push(null);
-    expect((await failed).message).toBe('host process ended without an exit code');
+    expect((await failed).message).toBe(HOST_STREAM_ENDED);
+  });
+
+  it('frames rejects: a broken read ends the process like a stream with no exit message', async () => {
+    const host = fakeHost();
+    host.job.stdout = {
+      frames: async function* () {
+        yield binary('partial');
+        throw new Error('the channel closed: socket hang up');
+      },
+    } as never;
+    const process = hostSpawner(host.iii)(spawnOptions());
+    process.stdout.resume();
+    const errors: Error[] = [];
+    process.on('error', (e: Error) => errors.push(e));
+    const ended = once(process.stdout, 'end');
+    await vi.waitFor(() => expect(errors).toHaveLength(1));
+    await ended;
+    expect(errors[0]?.message).toBe(HOST_STREAM_ENDED);
+    expect(process.exitCode).toBeNull();
+  });
+
+  it('stop after exit: any shell::kill answer is ignored and the exit stands', async () => {
+    const answers: Array<() => Promise<unknown>> = [
+      async () => ({ killed: false, status: 'finished', reason: 'not running' }),
+      async () => {
+        throw new Error('S211: no such job: claude-bridge-x');
+      },
+      async () => {
+        throw new Error('S216: kill failed');
+      },
+      async () => {
+        throw new Error('Invocation timeout after 10000ms');
+      },
+    ];
+    for (const kill of answers) {
+      const host = fakeHost(undefined, { kill });
+      const process = hostSpawner(host.iii)(spawnOptions());
+      process.stdout.resume();
+      const errors: Error[] = [];
+      process.on('error', (e: Error) => errors.push(e));
+      await vi.waitFor(() => expect(host.remoteStdin.listenerCount('unpipe')).toBe(1));
+      // The child already exited; its exit message is still on the way.
+      expect(process.kill('SIGKILL')).toBe(true);
+      await vi.waitFor(() => expect(host.of('shell::kill')).toHaveLength(1));
+      const exited = once(process as never, 'exit');
+      host.queue.push(text('{"exit_code":0}'));
+      expect(await exited).toEqual([0, null]);
+      expect(errors).toEqual([]);
+      expect(process.kill('SIGKILL')).toBe(false);
+      expect(host.of('shell::kill')).toHaveLength(1);
+    }
   });
 
   it('what is written to stdin reaches the host process, and its end closes it', async () => {
@@ -327,6 +444,62 @@ describe('hostSpawner', () => {
     ]);
   });
 
+  it('keep-alive calls: keep_alive_s 30 on the spawn, shell::status every 10 s until exit', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const host = fakeHost();
+    const process = hostSpawner(host.iii)(spawnOptions());
+    process.stdout.resume();
+    const [spawn] = host.of('shell::exec_bg');
+    expect(spawn?.payload).toMatchObject({ stream: true, keep_alive_s: 30 });
+    await started(host.remoteStdin);
+
+    vi.advanceTimersByTime(9_999);
+    expect(host.of('shell::status')).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    vi.advanceTimersByTime(20_000);
+    expect(host.of('shell::status').map((call) => call.payload)).toEqual([
+      { job_id: spawn?.payload.job_id },
+      { job_id: spawn?.payload.job_id },
+      { job_id: spawn?.payload.job_id },
+    ]);
+
+    const exited = once(process as never, 'exit');
+    host.queue.push(text('{"exit_code":0}'));
+    await exited;
+    vi.advanceTimersByTime(60_000);
+    expect(host.of('shell::status')).toHaveLength(3);
+  });
+
+  it('keep-alive failure ignored: a failing shell::status leaves the missing stream end the only error', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    for (const status of [
+      async () => {
+        throw new Error("Function 'shell::status' is not registered.");
+      },
+      async () => {
+        throw new Error('S211: no such job');
+      },
+    ]) {
+      const host = fakeHost(undefined, { status });
+      const process = hostSpawner(host.iii)(spawnOptions());
+      process.stdout.resume();
+      const errors: Error[] = [];
+      process.on('error', (e: Error) => errors.push(e));
+      await started(host.remoteStdin);
+      vi.advanceTimersByTime(30_000);
+      expect(host.of('shell::status')).toHaveLength(3);
+      // Let the rejected status calls settle before the stream ends.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(errors).toEqual([]);
+      host.queue.push(null);
+      await once(process as never, 'error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.message).toBe(HOST_STREAM_ENDED);
+      vi.advanceTimersByTime(30_000);
+      expect(host.of('shell::status')).toHaveLength(3);
+    }
+  });
+
   it('kill before spawn answers is sent once the answer arrives', async () => {
     let answer: (value: unknown) => void = () => {};
     const host = fakeHost(
@@ -346,5 +519,68 @@ describe('hostSpawner', () => {
     await vi.waitFor(() =>
       expect(host.of('shell::kill').map((call) => call.payload)).toEqual([{ job_id }]),
     );
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('bridged turn when ide goes away', () => {
+  const HOST: HostPrepared = {
+    home: '/ide/default/claude-code',
+    executable: '/Users/op/.local/bin/claude',
+    env: { USER: 'op', LOGNAME: 'op' },
+    bridge: '',
+    detail: '',
+  };
+
+  it('ide stops mid-turn: the turn ends with stop_reason error, the record not working', async () => {
+    const fake = fakeIii();
+    const queue = frameQueue();
+    const spawned: Array<Record<string, unknown>> = [];
+    const busCall = fake.iii.call.bind(fake.iii);
+    (fake.iii as { call: unknown }).call = async (req: {
+      function_id: string;
+      payload: Record<string, unknown>;
+    }) => {
+      if (req.function_id === 'engine::functions::info') return { function_id: 'shell::exec_bg' };
+      if (req.function_id === 'shell::exec_bg') {
+        spawned.push(req.payload);
+        return {
+          job_id: req.payload.job_id,
+          argv: ['claude'],
+          stdin: { toWritable: () => new Writable({ write: (_c, _e, done) => done() }) },
+          stdout: { frames: () => queue.frames() },
+        };
+      }
+      if (req.function_id === 'shell::kill' || req.function_id === 'shell::status') {
+        throw new Error('Function is not registered: ide stopped');
+      }
+      return busCall(req as never);
+    };
+    const cfg = { ...(await loadConfig('/nonexistent/config.yaml')), host_bridge: true };
+    const emit = async () => {};
+    const outcome = executeRun(
+      fake.iii,
+      cfg,
+      emit,
+      emit,
+      RunPayloadSchema.parse({ prompt: 'x', session_id: 'ide-gone', iii_context: false }),
+      undefined,
+      () => HOST,
+    );
+    // The host claude is running; then ide stops and its stdout ends unfinished.
+    await vi.waitFor(() => expect(spawned).toHaveLength(1), { timeout: 5_000 });
+    expect(fake.state.get('claude_sessions/ide-gone')).toMatchObject({ status: 'working' });
+    queue.push(null);
+
+    const result = await outcome;
+    expect(result).toMatchObject({ stop_reason: 'error', is_error: true });
+    expect(String(result.result)).toContain('stream ended without an exit code');
+    expect(fake.state.get('claude_sessions/ide-gone')).toMatchObject({
+      status: 'error',
+      stop_reason: 'error',
+    });
   });
 });

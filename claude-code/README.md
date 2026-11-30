@@ -542,6 +542,15 @@ compose v1 has no volume field, so a VM-booted worker cannot read the host's
   folder is not on the host, or that resumes a conversation whose transcript
   is not there (it ran in this worker's microVM), ends with an error saying
   so; nothing is migrated.
+- A `host_bridge` turn needs `ide` on the bus for its whole length. Without
+  it the turn fails before it is saved as `working`, with an error naming
+  `ide`; an `ide` too old to stream fails it with `ide must be updated to
+  support stream`, after killing the job it started; a spawn `ide` refuses
+  (its denylist) ends it with `ide`'s own message; and an `ide` that stops
+  mid-turn ends it with `stop_reason: error`. The host `claude` is started
+  with `keep_alive_s: 30` and refreshed by a `shell::status` every 10
+  seconds, so when this worker goes away `ide` kills it, with its whole
+  process group, within 30 seconds.
 
 ### If the worker that owns the terminal is virtualized
 

@@ -129,6 +129,12 @@ pub async fn handle_with(
             }
             // Opened last, after every refusal above: a refused call opens no pipe.
             let stream = pipes.open().await?;
+            // `0` is the same as none: a watchdog that fires at once would
+            // kill every job before its caller could refresh it.
+            let keep_alive = req
+                .keep_alive_s
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs);
             spawn_host_job_with(
                 req.session_id,
                 req.job_id,
@@ -136,6 +142,7 @@ pub async fn handle_with(
                 argv,
                 overrides,
                 Some(stream),
+                keep_alive,
             )
             .await
         }
@@ -280,10 +287,11 @@ pub(crate) async fn spawn_host_job(
     argv: Vec<String>,
     overrides: ExecOverrides,
 ) -> Result<ExecBgResponse, String> {
-    spawn_host_job_with(owner_session_id, job_id, cfg, argv, overrides, None).await
+    spawn_host_job_with(owner_session_id, job_id, cfg, argv, overrides, None, None).await
 }
 
-/// [`spawn_host_job`], with the pipes of the job when it is a streamed one.
+/// [`spawn_host_job`], with the pipes of the job when it is a streamed one, and
+/// how long it may go without a `shell::status` before it is killed.
 async fn spawn_host_job_with(
     owner_session_id: Option<String>,
     job_id: Option<String>,
@@ -291,6 +299,7 @@ async fn spawn_host_job_with(
     argv: Vec<String>,
     overrides: ExecOverrides,
     stream: Option<StreamEnds>,
+    keep_alive: Option<Duration>,
 ) -> Result<ExecBgResponse, String> {
     let id = resolve_job_id(job_id)?;
     let mut cmd = build_command(&argv, &cfg, &overrides)?;
@@ -354,6 +363,8 @@ async fn spawn_host_job_with(
     // code that signals the process — so a kill request can never land on a pid
     // that wait() already reaped and the OS reused.
     let kill_notify = jobs::register_kill_signal(&id);
+    // Its clock starts now, with the job, before the caller has its answer.
+    let keep_alive = keep_alive.map(|limit| jobs::register_keep_alive(&id, limit));
     tokio::spawn(async move {
         // Owns this job's contribution to the shell.jobs.running gauge: dropped
         // when this task ends (any path — completion, early return, or panic),
@@ -363,6 +374,7 @@ async fn spawn_host_job_with(
             Some(h) => h,
             None => {
                 jobs::unregister_kill_signal(&id_clone);
+                jobs::unregister_keep_alive(&id_clone);
                 return;
             }
         };
@@ -424,6 +436,8 @@ async fn spawn_host_job_with(
             tokio::pin!(cap);
             let stopped = stayed_stopped(pid);
             tokio::pin!(stopped);
+            let unseen = caller_gone(keep_alive.clone());
+            tokio::pin!(unseen);
             loop {
                 tokio::select! {
                     r = ch.wait() => break r.ok(),
@@ -439,6 +453,13 @@ async fn spawn_host_job_with(
                     }
                     signal = &mut stopped, if kill_reason.is_none() && !killed_by_request => {
                         kill_reason = Some(stopped_note(signal));
+                        crate::exec::host::kill_process_group(pid);
+                    }
+                    limit = &mut unseen, if kill_reason.is_none() && !killed_by_request => {
+                        kill_reason = Some(format!(
+                            "streamed job had no shell::status for {}s (its keep_alive_s) and was killed",
+                            limit.as_secs()
+                        ));
                         crate::exec::host::kill_process_group(pid);
                     }
                 }
@@ -516,6 +537,7 @@ async fn spawn_host_job_with(
         let finished = h.record.clone();
         drop(h);
         jobs::unregister_kill_signal(&id_clone);
+        jobs::unregister_keep_alive(&id_clone);
         // Announce AFTER the lock is released: a slow subscriber must never
         // hold up the job that woke it, or the next job's finalize.
         crate::job_events::fire(&finished).await;
@@ -742,6 +764,22 @@ async fn join_drain(task: Option<tokio::task::JoinHandle<KeptOutput>>) -> Option
             let _ = task.await;
             None
         }
+    }
+}
+
+/// Resolves, with the job's `keep_alive_s`, once no `shell::status` refreshed
+/// the job within it; never without a keep-alive clock. The deadline is read
+/// again on each wake, since a status call moves it.
+async fn caller_gone(clock: Option<Arc<jobs::KeepAlive>>) -> Duration {
+    let Some(clock) = clock else {
+        return std::future::pending().await;
+    };
+    loop {
+        let deadline = clock.deadline();
+        if Instant::now() >= deadline {
+            return clock.limit();
+        }
+        tokio::time::sleep_until(deadline.into()).await;
     }
 }
 

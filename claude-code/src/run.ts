@@ -286,8 +286,29 @@ async function transcriptOnHost(iii: IIIClient, claudeSessionId: string): Promis
 }
 
 /**
- * What a bridged turn must have on the terminal host before it starts: the
- * host's `claude`, the folder it runs in, and the transcript it resumes.
+ * Whether `ide`, which runs a bridged turn's `claude`, is on the bus: its
+ * `shell::exec_bg` is registered. Throws an error naming `ide` when not.
+ */
+async function checkIde(iii: IIIClient): Promise<void> {
+  const missing = (why: string) =>
+    new Error(
+      `host_bridge: the ide worker is not running on this engine, so the turn cannot start on the terminal host (${why})`,
+    );
+  const info = await iii
+    .call<unknown, unknown>({
+      function_id: 'engine::functions::info',
+      payload: { function_id: 'shell::exec_bg' },
+      timeoutMs: 5_000,
+    })
+    .catch((err: unknown) => {
+      throw missing(`shell::exec_bg: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  if (typeof info !== 'object' || info === null) throw missing('shell::exec_bg is not registered');
+}
+
+/**
+ * What a bridged turn must have on the terminal host before it starts: `ide`,
+ * the host's `claude`, the folder it runs in, and the transcript it resumes.
  * Throws, saying which is missing; checked before `working` is saved.
  */
 async function checkBridgedTurn(
@@ -297,6 +318,7 @@ async function checkBridgedTurn(
   resume: string | undefined,
   resumeWasBridged: boolean,
 ): Promise<void> {
+  await checkIde(iii);
   if (!host.executable) {
     throw new Error(`host_bridge: claude is not available on the terminal host: ${host.detail}`);
   }
