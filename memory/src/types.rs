@@ -119,7 +119,8 @@ impl Memory {
     /// A live, unpinned memory tagged [`TRANSIENT_TAG`], or naming a work
     /// item ([`names_work_item`]), whose fact was last
     /// stated over [`TRANSIENT_MAX_AGE_DAYS`] before `now`: a turn is no
-    /// longer given it. Hidden, not retired: list and get still return it.
+    /// longer given it. Hidden: list still returns it until the sweep retires
+    /// it (`crate::retire`), and get always does.
     pub fn expired(&self, now: u64) -> bool {
         self.is_live()
             && !self.pinned

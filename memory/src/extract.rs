@@ -759,10 +759,10 @@ pub(crate) fn same_fact(a: &str, b: &str) -> bool {
 // tags do not differ; parse the change phrase if the eval or a case shows
 // either.
 pub(crate) fn supersedes(old: &str, new: &str) -> bool {
-    let tokens = crate::index::tokenize(new);
-    if !tokens.iter().any(|t| CHANGE_MARKERS.contains(&t.as_str())) {
-        return false; // raw tokens: "now" is a stopword
+    if !states_a_change(new) {
+        return false;
     }
+    let tokens = crate::index::tokenize(new);
     let n = &names(old) | &names(new);
     let (vo, vn) = (values(old, &n), values(new, &n));
     if vo == vn {
@@ -806,6 +806,14 @@ pub(crate) fn supersedes(old: &str, new: &str) -> bool {
         && (0..old_tokens.len()).any(whole)
         && lead(old).is_some_and(|w| content_words(new).iter().any(|c| stem(c) == w));
     shared >= 1 && (shared * 2 >= old_words.len() || from_old)
+}
+
+/// Whether `text` holds a change word, without which it [`supersedes`] nothing.
+pub(crate) fn states_a_change(text: &str) -> bool {
+    // Raw tokens: "now" is a stopword.
+    crate::index::tokenize(text)
+        .iter()
+        .any(|t| CHANGE_MARKERS.contains(&t.as_str()))
 }
 
 /// The first live memory among `candidates` that `text` restates.
