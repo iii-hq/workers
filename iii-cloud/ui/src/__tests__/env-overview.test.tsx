@@ -419,6 +419,21 @@ describe('the environment page', () => {
     expect(path()).toBe('Home / registry · dev')
   })
 
+  it("Secrets and variables counts only the person's names, not iii cloud's built-ins, and none when there are none", async () => {
+    const vars = (variables: object[]) =>
+      mount(base, ctx({ at: 'env', env: ENV.id }), cloudAnswers({ [apiPath('/variables')]: { variables } }))
+    await vars([
+      { name: 'IIICLOUD_GIT_BRANCH', type: 'builtin' },
+      { name: 'IIICLOUD_API_KEY', type: 'builtin' },
+      { name: 'MINE', type: 'variable' },
+    ])
+    await settle()
+    expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toContain('Secrets and variables · 1')
+    await vars([{ name: 'IIICLOUD_GIT_BRANCH', type: 'builtin' }])
+    await settle()
+    expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toMatch(/Secrets and variables$/)
+  })
+
   it('an environment that deploys from a pull request says when: Deploys from', async () => {
     await mount(base, ctx({ at: 'env', env: ENV.id }), cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }))
     await settle()

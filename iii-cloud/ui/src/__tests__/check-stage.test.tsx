@@ -1364,6 +1364,11 @@ describe('the check follows the canvas', () => {
     expect(el.querySelector('.iii-cloud-cs-barnote')?.textContent).toMatch(/^Unlocks when the (problem|\d+ problems) below (is|are) fixed$/)
   })
 
+  it('a check that is running says Deploy unlocks when this check passes', async () => {
+    await stage(B('deploy-checking'))
+    expect(el.querySelector('.iii-cloud-stephead-reason')?.textContent).toBe('Unlocks when this check passes')
+  })
+
   it('ready: the commits and the compose file are links in the line under the title; the confirmation links the changes', async () => {
     await stage(B('deploy-review'))
     expect(btn('See changes')).toBeNull()

@@ -486,6 +486,23 @@ function PlaceRow({
           </>
         )
       }
+      // Nothing is live there: the row says how to start it, as a row that needs the person does.
+      if (!l.need && !l.going && l.word === 'Not deployed yet')
+        last = (
+          <>
+            {last}
+            <Button
+              size="sm"
+              variant="secondary"
+              className="iii-cloud-home-act"
+              aria-label={`Open ${name} · ${l.name} to start it`}
+              disabled={!!switching || (!place.current && locked)}
+              onClick={() => openAt(l.id, l.name)}
+            >
+              Open
+            </Button>
+          </>
+        )
       return (
         <div key={l.id} role="row" className="iii-cloud-home-row" data-tone={l.need?.tone}>
           <span role="cell" className="iii-cloud-home-env">
@@ -819,6 +836,7 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
         {narrow && !offline && !key ? <p className="iii-cloud-desc">{`Signed in as ${whoIs(status)}`}</p> : null}
         {places.length ? (
           <>
+            {narrow && canAdd ? <div className="iii-cloud-start-adds">{add('lg', 'secondary')}</div> : null}
             {counts.length ? (
               <div role="status" aria-label="Environments" className="iii-cloud-home-counts">
                 {counts.map((c) => (
@@ -859,7 +877,6 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
                 </a>
               </div>
             </div>
-            {narrow && canAdd ? <div className="iii-cloud-start-adds">{add('lg', 'secondary')}</div> : null}
           </>
         ) : (
           <EmptyState

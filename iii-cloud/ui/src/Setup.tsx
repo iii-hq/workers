@@ -31,6 +31,7 @@ import {
   liveOf,
   needsConnect,
   plural,
+  pullRequestWay,
   roleOf,
   sha7,
   signInRequired,
@@ -59,7 +60,11 @@ function pickFile(s: Status, picked: string | null, own: string | null | undefin
 function fileNote(f: ComposeFile, recommended: boolean, suggest = true): string {
   return [
     recommended ? 'Recommended' : null,
-    f.has_cloud_block === true ? 'It has a cloud section' : f.has_cloud_block === false ? 'No cloud section' : null,
+    f.has_cloud_block === true
+      ? 'Has its iii cloud settings'
+      : f.has_cloud_block === false
+        ? 'No iii cloud settings, so iii cloud picks them'
+        : null,
     f.workers != null ? plural(f.workers, 'worker') : null,
     suggest && f.suggested_environment ? `as ${f.suggested_environment}` : null,
     f.choosable ? null : (COMPOSE_ISSUE[f.issue ?? ''] ?? f.issue ?? "iii cloud can't take it"),
@@ -105,7 +110,7 @@ export function SetupArea(props: AreaProps<RouteAt<'setup'>>) {
   )
 }
 
-/** The path bar's end: who is signed in, and as what ("ana@example.com · team iii (Owner)"). */
+/** The path bar's end: who is signed in, and as what, as the console's header says it ("Ana · team iii (Owner)"). */
 function Who({ status }: { status: Status }) {
   const c = status.connection
   const team = status.project?.team?.name ?? c.teams[0]?.name
@@ -113,8 +118,8 @@ function Who({ status }: { status: Status }) {
   if (!c.user?.email) return null
   return (
     <span className="iii-cloud-desc">
-      {c.user.email}
-      {team ? ` · team ${team}${role ? ` (${role})` : ''}` : ''}
+      {c.user.name || c.user.email}
+      {team ? ` · team ${team}${role ? ` (${role.charAt(0).toUpperCase()}${role.slice(1)})` : ''}` : ''}
     </span>
   )
 }
@@ -463,20 +468,20 @@ function Confirm({
   }
 
   // ── the four rows, closed ──
-  const pullRequest = (branch: string) => `Deploys when a pull request into ${branch} is merged.`
+  const pullRequest = pullRequestWay
   // Production deploys by pull request; every other environment gets an assisted deploy.
   const wayRow = (e: { production?: boolean; branch: string }) => (e.production ? pullRequest(e.branch) : ASSISTED)
-  const wayNote = (e: { name: string; production?: boolean; branch: string }) =>
-    e.production ? pullRequest(e.branch) : `${ASSISTED}. ${assistedHow(e.name)}`
+  const wayNote = (e: { production?: boolean; branch: string }) =>
+    e.production ? pullRequest(e.branch) : assistedHow()
   const projectValue = creatingProject ? `New project: ${repoName}` : (cp?.name ?? '')
   const projectNote = creatingProject
     ? `No project in ${teams.find((t) => t.id === team)?.name ? `team ${teams.find((t) => t.id === team)?.name}` : 'your team'} is built from this repository yet`
     : `It is built from this repository · ${plural(envList.length, 'environment')}`
   const envValue = creatingProject || creatingEnv ? `New environment: ${envName || '…'}` : (env?.name ?? 'None yet')
   const envNote = creatingProject
-    ? wayNote({ name: np.env, production: np.production, branch: base })
+    ? wayNote({ production: np.production, branch: base })
     : creatingEnv
-      ? `${ASSISTED}. ${newEnv.copy === 'start-empty' ? 'You set everything.' : 'Its secrets and settings start as a copy.'}`
+      ? `${assistedHow()} ${newEnv.copy === 'start-empty' ? 'You set everything.' : 'Its secrets and settings start as a copy.'}`
       : env
         ? wayNote(env)
         : undefined
@@ -643,7 +648,7 @@ function Confirm({
       onDone={done}
     >
       {creatingProject ? (
-        <NewProjectFields part="env" teams={teams} value={{ ...np, team }} onChange={setNp} />
+        <NewProjectFields part="env" teams={teams} value={{ ...np, team }} onChange={setNp} branch={base} />
       ) : (
         <>
           <Choices
@@ -672,9 +677,7 @@ function Confirm({
             ]}
             onPick={setEnvPick}
           />
-          {creatingEnv || envList.some((e) => !e.production) ? (
-            <p className="iii-cloud-desc">{`${ASSISTED}: ${assistedHow('the environment')}`}</p>
-          ) : null}
+          {creatingEnv || envList.some((e) => !e.production) ? <p className="iii-cloud-desc">{assistedHow()}</p> : null}
           {creatingEnv && cp ? (
             <NewEnvironmentFields
               project={cp}

@@ -69,6 +69,24 @@ const takesUp = (s: Status, env: { id: string; name: string; production: boolean
 const primary = () => el.querySelector('button[data-variant=primary]') as HTMLButtonElement | null
 
 describe('sign in (First1)', () => {
+  it('an expired code offers a new sign-in with a new code, not the same page again', async () => {
+    const s = boards['setup-signin'].status
+    const h = await mount(
+      {
+        ...s,
+        connection: {
+          ...s.connection,
+          device: { ...s.connection.device!, expires_at: new Date(Date.now() - 1000).toISOString() },
+        },
+      },
+      ctx({ at: 'setup' }),
+    )
+    expect(text()).toContain('This code expired.')
+    expect(el.querySelector('a[href="https://cloud.iii.dev/device"]')).toBeNull()
+    await click(btn('Get a new code'))
+    expect(lastCall(h.calls)).toEqual({ id: 'iii-cloud::connect', payload: { method: 'browser' } })
+  })
+
   it('waiting: the code, the wait, the page again, one note, the API key under a disclosure; no list of steps, no rail', async () => {
     await board('setup-signin')
     expect(el.querySelector('h2#iii-cloud-signin')?.textContent).toBe('Sign in to iii cloud')
@@ -168,9 +186,9 @@ describe('confirm (First2): four rows, each filled with what the page found', ()
     })
     expect(detail('Environment')).toMatchObject({
       value: 'New environment: test',
-      note: `Assisted deploy. ${assistedHow('test')}`,
+      note: assistedHow(),
     })
-    expect(detail('Compose file')).toMatchObject({ value: FILE, note: 'It has a cloud section · 9 workers' })
+    expect(detail('Compose file')).toMatchObject({ value: FILE, note: 'Has its iii cloud settings · 9 workers' })
     for (const label of ['Folder', 'Project', 'Environment', 'Compose file']) {
       expect(changeOf(label)?.textContent).toBe('Change')
     }
@@ -246,7 +264,7 @@ describe('Change: each row opens in place, one at a time', () => {
       note: 'It is built from this repository · 2 environments',
     })
     expect(detail('Environment')?.value).toBe('dev')
-    expect(detail('Environment')?.note).toBe(`Assisted deploy. ${assistedHow('dev')}`)
+    expect(detail('Environment')?.note).toBe(assistedHow())
     expect(detail('Compose file')?.value).toBe(FILE)
     // Nothing is created: the button only links the folder.
     expect(primary()?.textContent).toBe('Use registry')
@@ -289,7 +307,7 @@ describe('Change: each row opens in place, one at a time', () => {
       'New environmentYou pick a name. Its secrets and settings start as a copy, and it gets an assisted deploy.',
     ])
     // The one sentence of the assisted deploy is said once, under the rows.
-    expect(text()).toContain(`Assisted deploy: ${assistedHow('the environment')}`)
+    expect(text()).toContain(assistedHow())
     expect(checked('Environment')).toMatch(/^dev/)
     await click(radio('Environment', 'production') ?? null)
     await click(btn('Done'))
@@ -332,7 +350,9 @@ describe('Change: each row opens in place, one at a time', () => {
     await board('setup-new')
     await click(changeOf('Environment') ?? null)
     await type(el.querySelector('#iii-cloud-np-env'), 'prod')
+    expect(text()).toContain('Not production: you confirm each deploy here.')
     await click(el.querySelector('input[type=checkbox]'))
+    expect(text()).toContain('Deploys when a pull request into main is merged.')
     await click(btn('Done'))
     expect(detail('Environment')).toMatchObject({
       value: 'New environment: prod',
@@ -344,7 +364,7 @@ describe('Change: each row opens in place, one at a time', () => {
     await board('setup-existing')
     await click(changeOf('Compose file') ?? null)
     expect(radios('Compose file the cloud runs').map((r) => r.textContent)).toEqual([
-      `${FILE}Recommended · It has a cloud section · 11 workers`,
+      `${FILE}Recommended · Has its iii cloud settings · 11 workers`,
       'api/worker-compose.staging.yaml11 workers',
       'api/workers-compose.yamlnot a worker-compose*.yaml',
     ])
@@ -585,7 +605,23 @@ describe('no folder known yet, and adding a project', () => {
     expect(text()).not.toContain('Only the button below does')
     expect(el.querySelector('.iii-cloud-setup-title')?.textContent).toBe("Choose your project's folder")
     // Who is signed in is in the bar, as on the board.
-    expect(el.querySelector('[role=toolbar]')?.textContent).toMatch(/@.+ · team .+\(.+\)/)
+    expect(el.querySelector('[role=toolbar]')?.textContent).toMatch(/you@example.com · team .+\(.+\)/)
+  })
+
+  it("the bar names the person as the console's header does: name, team, role capitalised", async () => {
+    const b = { ...base, project: null, check: null }
+    await mount(
+      {
+        ...b,
+        connection: {
+          ...b.connection,
+          user: { id: 'u1', email: 'ana@example.com', name: 'Ana' },
+          teams: b.connection.teams.map((t) => ({ ...t, role: 'owner' })),
+        },
+      },
+      ctx({ at: 'setup' }),
+    )
+    expect(el.querySelector('[role=toolbar]')?.textContent).toContain('Ana · team iii (Owner)')
   })
 
   const candidate = {

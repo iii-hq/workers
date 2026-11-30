@@ -106,7 +106,8 @@ function answerOf(v: unknown) {
 describe('the failed step where the agent fix is offered', () => {
   it('drops the "fix and push" sentence for the place of the cause, and keeps other hints', async () => {
     const { agentHint } = await import('../FailureCard')
-    const hand = 'Fix the build in your repository and push; the build log of this deployment (Logs, source Build) shows why.'
+    const hand =
+      'Fix the build in your repository and push; the build log of this deployment (Logs, source Build) shows why.'
     expect(agentHint(hand, ['error: x'])).toBe('The cause is in the lines below.')
     expect(agentHint(hand, [])).toBeNull()
     expect(agentHint('The base image timed out. Fix it and push.', [])).toBe('The base image timed out.')

@@ -11,11 +11,16 @@ const w = (group: string, worker: string) => ({ group, worker, ready: true, rest
 describe('WorkersPanel', () => {
   it('names the group over its tiles when there are several, and not when there is one', () => {
     const many = renderToStaticMarkup(
-      <WorkersPanel health={{ workers: [w('api', 'database'), w('jobs', 'database'), w('jobs', 'queue')] } as never} machines={null} />,
+      <WorkersPanel
+        health={{ workers: [w('api', 'database'), w('jobs', 'database'), w('jobs', 'queue')] } as never}
+        machines={null}
+      />,
     )
     expect(many).toContain('Group api')
     expect(many).toContain('Group jobs')
-    const one = renderToStaticMarkup(<WorkersPanel health={{ workers: [w('api', 'database')] } as never} machines={null} />)
+    const one = renderToStaticMarkup(
+      <WorkersPanel health={{ workers: [w('api', 'database')] } as never} machines={null} />,
+    )
     expect(one).not.toContain('Group api')
   })
 })
