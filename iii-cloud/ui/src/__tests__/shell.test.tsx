@@ -237,7 +237,8 @@ describe('Manage', () => {
     await click(btn('Add a project'))
     expect(el.querySelector('aside[aria-label="Setup steps"]')).toBeNull()
     expect(path()).toBe('Home / Add a project')
-    expect(text()).toContain('Use a project already in iii cloud')
+    expect(el.querySelector('.iii-cloud-setup-title')?.textContent).toBe("Choose your project's folder")
+    expect(text()).not.toContain('Choose how to start')
     await click(btn('Cancel'))
     expect(path()).toBe('Home')
     expect(uses(h)).toEqual([])
@@ -417,7 +418,7 @@ describe('the hand-over between places, end to end', () => {
     for (let i = 0; i < 5; i++) await flush()
   }
 
-  it('first time: Confirm takes the project up, starts the check, then opens the Deploy screen', async () => {
+  it('first time: Confirm takes the project up, checks nothing, then opens the environment', async () => {
     const b = boards['setup-existing']
     // The worker takes the project up on project::use: the status carries its environment from then on.
     let used = false
@@ -439,23 +440,15 @@ describe('the hand-over between places, end to end', () => {
         used = true
         return {}
       },
-      // The local run takes minutes: nothing waits for it before the Deploy screen opens.
-      'iii-cloud::check': () => new Promise(() => undefined),
     })
     // An older pick (a refused Change picked another file) must not outlive this Confirm.
     hubOf(h.host).setPickedManifest(DEV.id, 'api/old-pick.yaml')
     await click(el.querySelector('button[data-variant=primary]'))
     await settle()
     expect(hubOf(h.host).pickedManifest(DEV.id)).not.toBe('api/old-pick.yaml')
-    expect(calls(h, 'iii-cloud::project::use', 'iii-cloud::check')).toEqual([
-      'iii-cloud::project::use',
-      'iii-cloud::check',
-    ])
-    expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({
-      run: true,
-      manifest: expect.any(String),
-    })
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(calls(h, 'iii-cloud::project::use', 'iii-cloud::check')).toEqual(['iii-cloud::project::use'])
+    expect(hubOf(h.host).pickedManifest(DEV.id)).toBe(FILE)
+    expect(path()).toBe('Home / registry · dev')
   })
 
   it('the Deploy screen: Go to <env> returns to the environment', async () => {

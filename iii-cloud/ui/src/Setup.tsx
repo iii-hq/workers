@@ -1,12 +1,12 @@
-// First time (First1 to First2c): sign in once, then one screen that says what the page found (folder, project,
-// environment, compose file), each row changeable in place. The button creates what is new, selects it, starts
-// the check and goes to the Deploy place. Values, the check, the review and "live" belong to that place.
+// First time and Add a project, one screen (First1 to First2c): sign in once, then one screen that says what the
+// page found (folder, project, environment, compose file), each row changeable in place. The button creates what
+// is new, selects it and opens the environment. The check, the values, the review and "live" are Deploy's.
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog, DirectoryPicker, List, ListItem, PageMain, Select, Skeleton } from '@iii-dev/console-ui'
 import { Circle, CircleDot } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
-import { AddStart, Already, FolderStep, type Listed, ProjectList, ReadFailure, useAccountProjects } from './AddProject'
+import { type Listed, ReadFailure, Refusal, useAccountProjects } from './AddProject'
 import { useCloud } from './api'
 import { useLaunch } from './asked'
 import { ConnectView } from './ConnectView'
@@ -92,115 +92,15 @@ export function SetupArea(props: AreaProps<RouteAt<'setup'>>) {
       <div className="iii-cloud-setup" data-step={signedOut ? 'signin' : 'confirm'}>
         {signedOut ? (
           <SignIn host={host} status={status} cancel={cancel} go={go} />
-        ) : route.adding || (route.newProject && status.project?.workspace) ? (
-          <AddFlow {...props} cancel={cancel} />
         ) : (
-          <Confirm {...props} cancel={cancel} />
+          <Confirm
+            {...props}
+            route={route.newProject && status.project?.workspace ? { ...route, adding: true } : route}
+            cancel={cancel}
+          />
         )}
       </div>
     </PageMain>
-  )
-}
-
-type Flow =
-  | { at: 'start' }
-  | { at: 'list' }
-  | { at: 'folder'; cp?: Listed }
-  | { at: 'already'; project: Project }
-  | { at: 'confirm'; path: string; cp?: { id: string; name: string }; another?: boolean }
-
-/**
- * Add a project, from `{at:'setup', adding:true}`: it starts clean, with nothing read and nothing preselected
- * (not the chat's folder, not an earlier visit's candidate). A project already in iii cloud (its list, then its
- * folder) or a new one (its folder) ends in the same confirmation, whose button starts the check.
- */
-function AddFlow(props: AreaProps<RouteAt<'setup'>> & { cancel: Route | null }) {
-  const { host, status, route, go, cancel, workingDir } = props
-  const [flow, setFlow] = useState<Flow>(route.newProject ? { at: 'folder' } : { at: 'start' })
-  const account = useAccountProjects(status)
-  const back = () => go(cancel ?? { at: 'start' })
-  let step: ReactNode
-  if (flow.at === 'start')
-    step = (
-      <AddStart
-        existing={
-          !account.loaded || account.projects.length
-            ? null
-            : account.failed.length
-              ? "iii cloud's projects could not be read."
-              : 'You have no project in iii cloud yet.'
-        }
-        failure={
-          <ReadFailure failed={account.failed} teams={account.teams} error={account.error} retry={account.retry} />
-        }
-        onExisting={() => setFlow({ at: 'list' })}
-        onNew={() => setFlow({ at: 'folder' })}
-        cancel={back}
-      />
-    )
-  else if (flow.at === 'list')
-    step = (
-      <ProjectList
-        projects={account.projects}
-        loaded={account.loaded}
-        failure={
-          <ReadFailure failed={account.failed} teams={account.teams} error={account.error} retry={account.retry} />
-        }
-        onPick={(cp) => setFlow({ at: 'folder', cp })}
-        onBack={() => setFlow({ at: 'start' })}
-      />
-    )
-  else if (flow.at === 'folder') {
-    const cp = flow.cp
-    step = (
-      <FolderStep
-        host={host}
-        title={cp ? 'Where is it on this machine?' : 'Which folder?'}
-        lead={
-          cp
-            ? `Pick the folder of ${cp.repository || cp.name} on this machine.`
-            : 'Pick the folder of your project. The page reads its repository.'
-        }
-        projectId={cp?.id}
-        defaultDir={workingDir}
-        onRead={(project) =>
-          cp
-            ? setFlow({ at: 'confirm', path: project.path, cp: { id: cp.id, name: cp.name } })
-            : project.cloud_project
-              ? setFlow({ at: 'already', project })
-              : setFlow({ at: 'confirm', path: project.path })
-        }
-        onBack={() => setFlow(cp ? { at: 'list' } : { at: 'start' })}
-      />
-    )
-  } else if (flow.at === 'already') {
-    const { project } = flow
-    const cp = project.cloud_project
-    step = (
-      <Already
-        project={project}
-        onUse={() => cp && setFlow({ at: 'confirm', path: project.path, cp: { id: cp.id, name: cp.name } })}
-        onAnother={() => setFlow({ at: 'confirm', path: project.path, another: true })}
-        onBack={() => setFlow({ at: 'folder' })}
-      />
-    )
-  } else
-    step = (
-      <Confirm
-        {...props}
-        route={{ ...route, adding: true }}
-        cancel={cancel}
-        startPath={flow.path}
-        fixedCp={flow.cp}
-        startNew={flow.another}
-        onBackToList={() => setFlow({ at: 'list' })}
-      />
-    )
-  return (
-    <>
-      {account.readers(host)}
-      {step}
-    </>
   )
 }
 
@@ -344,19 +244,7 @@ function Confirm({
   go,
   workingDir,
   cancel,
-  startPath,
-  fixedCp,
-  startNew,
-  onBackToList,
-}: AreaProps<RouteAt<'setup'>> & {
-  cancel: Route | null
-  /** Add a project: the folder the person picked, already read by `project::resolve`. */
-  startPath?: string
-  /** Add a project from one in iii cloud: the Project row is this one; its Change goes back to the list. */
-  fixedCp?: { id: string; name: string }
-  startNew?: boolean
-  onBackToList?: () => void
-}) {
+}: AreaProps<RouteAt<'setup'>> & { cancel: Route | null }) {
   const actions = useActions(host)
   const checking = useChecking(host)
   const launching = useLaunch()?.kind === 'launching'
@@ -364,8 +252,8 @@ function Confirm({
   const selected = status.project
   // Adding leaves the project in use selected: the screen reads the folder `resolve` read beside it (the
   // candidate), once this screen read it with success, and only for the folder picked.
-  const [fresh, setFresh] = useState(!!startPath)
-  const [path, setPath] = useState((adding ? startPath : (selected?.path ?? workingDir)) ?? '')
+  const [fresh, setFresh] = useState(false)
+  const [path, setPath] = useState((adding ? '' : (selected?.path ?? workingDir)) ?? '')
   // The folder read by this visit: beside a project in use it is the candidate, else the selection itself.
   const candidate =
     fresh && status.candidate?.path === path
@@ -379,26 +267,35 @@ function Confirm({
   const [open, setOpen] = useState<Row | null>(null)
   const [mode, setMode] = useState<'worktree' | 'checkout'>((adding ? null : selected?.workspace?.mode) ?? 'worktree')
   const [askCheckout, setAskCheckout] = useState(false)
-  const [cpPick, setCpPick] = useState<string | null>(fixedCp ? fixedCp.id : startNew || route.newProject ? NEW : null)
+  const [cpPick, setCpPick] = useState<string | null>(route.newProject ? NEW : null)
   const [envPick, setEnvPick] = useState<string | null>(null)
   const [manifest, setManifest] = useState<string | null>(null)
   const [localCps, setLocalCps] = useState<CloudProjectChoice[] | null>(null)
+  // A project of another repository, picked in the Project row: its folder is asked there.
+  const [pin, setPin] = useState<Listed | null>(null)
+  const account = useAccountProjects(status)
   const [np, setNp] = useState<NewProject>({ team: '', env: 'test', production: false })
   const [ne, setNe] = useState<NewEnv>({ name: '', branch: '', copy: '' })
 
   const resolving = actions.busy === 'resolve'
-  const read = (dir: string, team?: string, arrival = false) => {
-    setPath(dir)
-    setManifest(null)
-    setCpPick(fixedCp?.id ?? null)
-    setEnvPick(null)
-    setLocalCps(null)
-    setFresh(false)
+  const read = (dir: string, team?: string, arrival = false, pinned: Listed | null = null) => {
+    const reset = () => {
+      setPath(dir)
+      setManifest(null)
+      setCpPick(pinned?.id ?? null)
+      setEnvPick(null)
+      setLocalCps(null)
+    }
+    // A project's folder keeps the screen as it is until the folder is accepted: a refusal leaves it where it was.
+    if (!pinned) {
+      reset()
+      setFresh(false)
+    }
     void actions
       .call<Project>('resolve', 'iii-cloud::project::resolve', {
         path: dir,
         ...(team ? { team_id: team } : {}),
-        ...(fixedCp ? { cloud_project_id: fixedCp.id } : {}),
+        ...(pinned ? { cloud_project_id: pinned.id } : {}),
       })
       .then(async (out) => {
         // The folder the page arrived with is the chat's, not the person's pick: one that cannot be read (gone, not a
@@ -409,21 +306,26 @@ function Confirm({
         }
         if (out === null) return
         // The worker reads the repository's top folder; the candidate arrives with the status (no event).
-        if (out?.path) setPath(out.path)
+        if (out?.path && !pinned) setPath(out.path)
         await hubOf(host).refresh(false)
+        if (pinned) {
+          reset()
+          if (out?.path) setPath(out.path)
+          setPin(null)
+          setOpen((o) => (o === 'project' ? null : o))
+        }
         setFresh(true)
       })
   }
-  // The folder resolves once, on arrival: the chat's folder; adding reads its own (a new cloud project may be
-  // for the folder in use).
+  // The folder resolves once, on arrival: the chat's folder. Adding starts on the picker, with nothing read.
   useEffect(() => {
-    // Add a project hands over a folder already read; the other arrivals read theirs once.
-    if (path && !startPath && (adding || !selected)) read(path, undefined, true)
+    if (path && !selected) read(path, undefined, true)
   }, [])
-  const pickFolder = (dir: string) => {
+  const pickFolder = (dir: string, pinned: Listed | null = null) => {
+    if (!pinned) setPin(null)
     // Another folder while a project is in use is added beside it: the worker keeps it as the candidate.
     if (!adding && selected?.workspace && dir !== selected.path) go({ at: 'setup', step: 'confirm', adding: true })
-    read(dir)
+    read(dir, undefined, false, pinned)
   }
 
   const teams = status.connection.teams
@@ -470,6 +372,7 @@ function Confirm({
       : undefined
   const noAccess = creatingProject && project?.github_access === false && !project.cloud_project
   const err = actions.error
+  const refused = err && ['AGENT_COPY', 'REPOSITORY_MISMATCH'].includes(err.code) ? err : null
 
   const pickProject = (id: string) => {
     const list = cloudProjects.find((c) => c.id === id)?.environments ?? []
@@ -546,18 +449,11 @@ function Confirm({
       { changesSource: true },
     )
     if (used === null) return
-    // The check names the compose file the row shows, always: with none, the worker takes the one the
-    // environment's newest check used, which can be another. A retry after a refusal checks it too, and an
-    // older pick (a refused Change) never outlives it.
-    const shown = fileValue || null
-    hubOf(host).setPickedManifest(envId, shown)
-    // The Deploy screen follows the check and shows a refusal: the local run can take minutes, so nothing waits here.
-    void actions.call('check', 'iii-cloud::check', {
-      run: true,
-      from_page: true,
-      ...(shown ? { manifest: shown } : {}),
-    })
-    go({ at: 'deploy', env: envId })
+    // The compose file the row shows is the one the later check uses, always: with none, the worker takes the
+    // one the environment's newest check used, which can be another. An older pick (a refused Change) never
+    // outlives it. Importing checks nothing: the environment's page has Deploy.
+    hubOf(host).setPickedManifest(envId, fileValue || null)
+    go({ at: 'env', env: envId })
   }
 
   // ── the four rows, closed ──
@@ -581,7 +477,11 @@ function Confirm({
   const fileValue = file?.path ?? composeFile(project?.environment?.manifest)
   const fileNoteText = file ? fileNote(file, false, false) : 'None found in this folder yet'
   const done = () => setOpen(null)
-  const toggle = (r: Row) => () => setOpen(r)
+  const toggle = (r: Row) => () => {
+    if (refused) actions.setError(null)
+    setPin(null)
+    setOpen(r)
+  }
 
   const folderEditor = (
     <Open label="Folder" onDone={project ? done : undefined}>
@@ -589,8 +489,9 @@ function Confirm({
         value={path || null}
         defaultDir={workingDir ?? null}
         emptyLabel="Choose folder"
-        onChange={pickFolder}
+        onChange={(dir) => pickFolder(dir)}
       />
+      {refused && !pin && !project ? <Refusal error={refused} onPath={pickFolder} /> : null}
       {project ? (
         <>
           <dl className="iii-cloud-facts">
@@ -618,6 +519,7 @@ function Confirm({
               </div>
             ) : null}
           </dl>
+          {refused && !pin ? <Refusal error={refused} onPath={pickFolder} /> : null}
           <p className="iii-cloud-desc">
             Another folder reads again: its repository decides the project, the environment and the compose file below.
           </p>
@@ -636,41 +538,89 @@ function Confirm({
     </Open>
   )
 
-  const others = project?.other_cloud_projects ?? []
+  const here = new Set(cloudProjects.map((c) => c.id))
+  const others = account.projects.filter((p) => !here.has(p.id))
+  const manyTeams = new Set(others.map((p) => p.team.id)).size > 1
+  const choosing = (id: string) => {
+    setPin(null)
+    if (refused) actions.setError(null)
+    if (id === NEW) setCpPick(NEW)
+    else pickProject(id)
+  }
   const projectEditor = project ? (
     <Open label="Project" onDone={done}>
+      {cloudProjects.length ? (
+        <>
+          <span className="iii-cloud-desc">{`Built from ${project.repository} (this folder)`}</span>
+          <Choices
+            label={`Built from ${project.repository} (this folder)`}
+            value={pin?.id ?? (creatingProject ? NEW : cp?.id)}
+            items={cloudProjects.map((c) => ({
+              id: c.id,
+              label: c.name,
+              description: [
+                plural(c.environments?.length ?? project.environments.length, 'environment'),
+                new Set(cloudProjects.map((x) => x.team?.id)).size > 1 && c.team ? `team ${c.team.name}` : null,
+              ]
+                .filter(Boolean)
+                .join(' · '),
+            }))}
+            onPick={choosing}
+          />
+        </>
+      ) : null}
+      {others.length ? (
+        <>
+          <span className="iii-cloud-desc">
+            {manyTeams ? 'Other projects' : `Other projects of team ${others[0].team.name}`}
+          </span>
+          <Choices
+            label="Other projects"
+            value={pin?.id ?? (creatingProject ? NEW : cp?.id)}
+            items={others.map((p) => ({
+              id: p.id,
+              label: p.name,
+              description: [
+                p.repository ? `Built from ${p.repository}` : null,
+                p.environments != null ? plural(p.environments, 'environment') : null,
+                manyTeams ? `team ${p.team.name}` : null,
+              ]
+                .filter(Boolean)
+                .join(' · '),
+            }))}
+            onPick={(id) => {
+              if (refused) actions.setError(null)
+              setPin(others.find((p) => p.id === id) ?? null)
+            }}
+          />
+        </>
+      ) : null}
+      <ReadFailure failed={account.failed} teams={account.teams} error={account.error} retry={account.retry} />
       <Choices
-        label="Project"
-        value={creatingProject ? NEW : cp?.id}
+        label="New project"
+        value={pin?.id ?? (creatingProject ? NEW : cp?.id)}
         items={[
-          ...cloudProjects.map((c) => ({
-            id: c.id,
-            label: c.name,
-            description: [
-              `Built from ${project.repository}`,
-              plural(c.environments?.length ?? project.environments.length, 'environment'),
-              new Set(cloudProjects.map((x) => x.team?.id)).size > 1 && c.team ? `team ${c.team.name}` : null,
-            ]
-              .filter(Boolean)
-              .join(' · '),
-          })),
           {
             id: NEW,
             label: 'New project',
             description: `Imports ${project.repository} and creates its first environment`,
           },
         ]}
-        onPick={(id) => (id === NEW ? setCpPick(NEW) : pickProject(id))}
+        onPick={choosing}
       />
-      {creatingProject ? <NewProjectFields part="team" teams={teams} value={{ ...np, team }} onChange={setNp} /> : null}
-      {others.length ? (
-        <p className="iii-cloud-desc">
-          {plural(others.length, 'other project')}
-          {project.team ? ` in team ${project.team.name}` : ''} {others.length === 1 ? 'is' : 'are'} built from{' '}
-          {others.length === 1 ? 'another repository' : 'other repositories'}: {others.map((o) => o.name).join(', ')}.
-          Open their folder to work on {others.length === 1 ? 'it' : 'them'}.
-        </p>
+      {pin ? (
+        <>
+          <span className="iii-cloud-desc">{`Where is ${pin.repository || pin.name} on this machine?`}</span>
+          <DirectoryPicker
+            value={null}
+            defaultDir={workingDir ?? null}
+            emptyLabel="Choose folder"
+            onChange={(dir) => pickFolder(dir, pin)}
+          />
+          {refused ? <Refusal error={refused} onPath={(dir) => pickFolder(dir, pin)} /> : null}
+        </>
       ) : null}
+      {creatingProject ? <NewProjectFields part="team" teams={teams} value={{ ...np, team }} onChange={setNp} /> : null}
     </Open>
   ) : null
 
@@ -748,16 +698,16 @@ function Confirm({
   )
 
   const button = creatingProject
-    ? `Create ${repoName} and check it`
+    ? `Create ${repoName} in iii cloud`
     : creatingEnv
-      ? `Create ${envName || 'the environment'} and check it`
-      : 'Continue to the check'
-  const nothing = 'Nothing is deployed until you confirm a deploy.'
+      ? `Add ${envName || 'the environment'} to ${cp?.name ?? 'the project'}`
+      : `Use ${cp?.name ?? 'the project'}`
+  const nothing = 'Nothing is checked or deployed until you press Deploy.'
   const effect = creatingProject
-    ? `This creates the project and its ${envName} environment in iii cloud and starts the check. ${nothing}`
+    ? `This creates ${repoName} and its ${envName} environment in iii cloud. ${nothing}`
     : creatingEnv
-      ? `This creates the ${envName} environment in iii cloud and starts the check. ${nothing}`
-      : `This starts the check of ${env?.name ?? 'the environment'}. ${nothing}`
+      ? `This adds the ${envName} environment to ${cp?.name} in iii cloud. ${nothing}`
+      : `This links the folder to ${cp?.name} · ${env?.name ?? 'the environment'}. ${nothing}`
   const agent =
     mode === 'checkout'
       ? 'Your agent changes the files in this folder directly, with no separate copy.'
@@ -766,6 +716,7 @@ function Confirm({
 
   return (
     <>
+      {account.readers(host)}
       <div className="iii-cloud-setup-head">
         <h2 className="iii-cloud-setup-title">
           {project ? `Put ${repoName} on iii cloud` : "Choose your project's folder"}
@@ -779,17 +730,7 @@ function Confirm({
       {loading ? (
         <Skeleton className="iii-cloud-setup-skel" />
       ) : !project ? (
-        <>
-          <div className="iii-cloud-detailcard">{folderEditor}</div>
-          {adding ? null : (
-            // The project may be in iii cloud already: its list, then its folder here (Add a project's first way).
-            <div className="iii-cloud-row">
-              <StepLink onClick={() => go({ at: 'setup', adding: true })}>
-                Or pick a project already in iii cloud
-              </StepLink>
-            </div>
-          )}
-        </>
+        <div className="iii-cloud-detailcard">{folderEditor}</div>
       ) : (
         <div className="iii-cloud-detailcard">
           {open === 'folder' ? (
@@ -806,7 +747,7 @@ function Confirm({
           {open === 'project' ? (
             projectEditor
           ) : (
-            <DetailRow label="Project" onChange={fixedCp ? onBackToList : toggle('project')} note={projectNote}>
+            <DetailRow label="Project" onChange={toggle('project')} note={projectNote}>
               <strong>{projectValue}</strong>
             </DetailRow>
           )}
@@ -859,7 +800,7 @@ function Confirm({
         />
       ) : null}
       {err ? (
-        err.code === 'TEAM_FORBIDDEN' ? (
+        refused ? null : err.code === 'TEAM_FORBIDDEN' ? (
           <CreateError error={err} />
         ) : (
           <ErrorPanel
