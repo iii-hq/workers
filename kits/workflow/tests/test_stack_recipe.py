@@ -108,8 +108,10 @@ class StackRecipeTests(unittest.TestCase):
 
     def test_wait_reads_each_state_and_a_dead_compose(self):
         up = self.start_up()
-        for status, ms, code in (('{"state":"starting"}', "2000", 4), ('{"state": "ready"}', "5000", 0),
-                                 ('{"state":"failed"}', "5000", 3), ('{"state":"stopped"}', "5000", 3)):
+        # A package still downloading reads "owned":false,"state":"stopped": that is a wait, not a failure.
+        for status, ms, code in (('{"state":"starting"}', "2000", 4), ('{"owned":false,"state":"stopped"}', "2000", 4),
+                                 ('{"state": "ready"}', "5000", 0), ('{"state":"failed"}', "5000", 3),
+                                 ('{"owned":true,"pid":7,"state":"stopped"}', "5000", 3)):
             with self.subTest(status=status):
                 self.status.write_text(self.answer(status))
                 self.assertEqual(self.run_step("WAIT", WF_MS=ms).returncode, code)
@@ -186,6 +188,33 @@ class StackRecipeTests(unittest.TestCase):
         out = self.run_end_sweep()
         self.assertTrue(out.startswith(f"{self.p}: "), out)
         self.assertIn(str(left.pid), out)
+    def foreign_base(self):
+        """A fake `id` makes the recipe use a base folder of its own, here a symlink to a folder elsewhere."""
+        uid = f"9{os.getpid()}{len(self.id())}"
+        (self.tmp / "bin/id").write_text(f"#!/bin/sh\necho {uid}\n")
+        (self.tmp / "bin/id").chmod(0o755)
+        base, target = Path(f"/tmp/wf-stack-{uid}"), self.tmp / "elsewhere"
+        target.mkdir()
+        base.symlink_to(target)
+        self.addCleanup(base.unlink)
+        return target
+
+    def test_p_refuses_a_base_folder_it_does_not_own(self):
+        target = self.foreign_base()
+        self.assertEqual(self.run_step("SWEEP").returncode, 7)
+        self.assertEqual(list(target.iterdir()), [])
+        self.assertFalse(self.log.exists())
+
+    def test_end_sweep_reads_no_stack_under_a_base_folder_it_does_not_own(self):
+        target = self.foreign_base()
+        (target / Path(self.p).name).mkdir()
+        (target / Path(self.p).name / "worker-compose.yaml").write_text("containers:\n")
+        self.assertEqual(self.run_end_sweep(), "clean")
+        self.assertFalse(self.log.exists())
+
+    def test_p_keeps_the_base_folder_private(self):
+        self.run_step("SWEEP")
+        self.assertEqual(os.stat(Path(self.p).parent).st_mode & 0o777, 0o700)
 
 if __name__ == "__main__":
     unittest.main()

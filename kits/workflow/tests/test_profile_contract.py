@@ -448,6 +448,10 @@ class ProfileContractTests(unittest.TestCase):
         port, panic = (self.verifier.index("`MANAGED_ENGINE_LISTENER_UNAVAILABLE`, `cannot listen at`"),
                        self.verifier.index("an error in a `path://` container's own log"))
         self.assertLess(port, panic, "a taken port is read before the containers' logs, which may be an earlier pass's")
+    def test_coderabbit_round_one(self):
+        self.assertIn("CALL, the time the call needs: at most 110000 in a `shell::exec`, and by the Long run recipe up to (Left − 2) × 60000.", self.verifier)
+        self.assertIn("SWEEP exits 7 when `/tmp/wf-stack-<uid>` is not a folder of this user (a symlink, another account's): start nothing; each Stack item is `unsure`, reason `<KEY>: live not checked: /tmp/wf-stack-<uid> is not this user's`.", self.verifier)
+        self.assertIn("`workflow::stop {\"run_id\":\"<active.run_id>\"}` when one is set, then, when that run is a batch run whose cards have a `Stack:` item, Step E's end sweep,", self.profile)
 
 if __name__ == "__main__":
     unittest.main()
