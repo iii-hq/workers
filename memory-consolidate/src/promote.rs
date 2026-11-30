@@ -43,7 +43,10 @@ words that attach the key to the sentence (a preposition, an article, \"ticket\"
 \"premissa\") and the brackets or punctuation around it. Keep every other word, number and \
 symbol as written, in the same order and language: do not rephrase, translate, fix or shorten \
 anything else. Example: \"ficou decidido (premissa no KAN-156) que X\" -> \"ficou decidido que \
-X\".";
+X\".\n\
+4. A line whose subject is the ticket itself (what the ticket implements, covers, adds, decides, is \
+or was: \"o KAN-180 adiciona um botão\", \"KAN-190 was implemented in commit X\") is status: \
+without the key it says nothing. Only a line that still makes sense with the key gone is durable.";
 
 /// Candidate lines per judge call.
 const BATCH: usize = 10;
@@ -52,11 +55,35 @@ const MAX_OUTPUT_TOKENS: u32 = 2_048;
 /// Words a rewrite may drop next to a ticket key ("premissa no KAN-156",
 /// "decided in MOT-12"), pt and en. Only before a key in a run of dropped
 /// words: elsewhere "no" is a negation and "de" carries meaning.
-const CONNECTORS: [&str; 36] = [
-    "a", "and", "ao", "as", "by", "card", "conforme", "da", "das", "de", "do", "dos", "e", "em",
-    "for", "from", "in", "issue", "na", "nas", "no", "nos", "o", "of", "on", "os", "para", "pela",
-    "pelo", "per", "premissa", "see", "the", "ticket", "ver", "via",
+const CONNECTORS: [&str; 33] = [
+    "a", "and", "ao", "as", "by", "conforme", "da", "das", "de", "do", "dos", "e", "em", "for",
+    "from", "in", "na", "nas", "no", "nos", "o", "of", "on", "os", "para", "pela", "pelo", "per",
+    "premissa", "see", "the", "ver", "via",
 ];
+
+/// The [`CONNECTORS`] that attach a key to a sentence as a reference ("no
+/// KAN-156", "decided in MOT-12"). A run with none, only an article ("o
+/// KAN-180 adiciona um botão"), drops the sentence's subject: what is left
+/// ("adiciona um botão") says nothing on its own, and it never expires.
+const PREPOSITIONS: [&str; 26] = [
+    "ao", "by", "conforme", "da", "das", "de", "do", "dos", "em", "for", "from", "in", "na", "nas",
+    "no", "nos", "of", "on", "para", "pela", "pelo", "per", "premissa", "see", "ver", "via",
+];
+
+/// The keys `text` writes in brackets ("No repositório claude-code (KAN-177),
+/// …"): an aside, droppable with no preposition.
+fn bracketed(text: &str) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    for (i, _) in text.char_indices().filter(|(_, c)| *c == '(' || *c == '[') {
+        let rest = text[i + 1..].trim_start();
+        let first = rest
+            .split(|c: char| !(c.is_alphanumeric() || c == '-'))
+            .next()
+            .unwrap_or("");
+        keys.extend(ticket_keys(first));
+    }
+    keys
+}
 
 /// Memory's standards and zones that look like ticket keys
 /// (`memory/src/types.rs`, `names_work_item`): keep both lists alike.
@@ -148,35 +175,55 @@ pub fn check(old: &str, new: &str) -> Result<String, &'static str> {
     // first match: in "Decidido no KAN-1 no deploy" -> "Decidido no deploy"
     // the first "no" goes with the key and the second stays.
     // `reach[j]`: the states possible with `j` new words matched: no dropped
-    // run open, an open run that still needs a key (`BARE`), or one that
-    // ends on a key (`KEYED`).
+    // run open (`NONE`); an open run that still needs a key, with or without
+    // a preposition so far (`BARE_P`, `BARE`); or one that ends on a key, with
+    // a preposition (`KEYED_P`), with none (`KEYED`), or alone in brackets
+    // (`KEYED_B`). Only `NONE`, `KEYED_P` and `KEYED_B` may close.
     const NONE: u8 = 1;
     const BARE: u8 = 2;
-    const KEYED: u8 = 4;
+    const BARE_P: u8 = 4;
+    const KEYED: u8 = 8;
+    const KEYED_P: u8 = 16;
+    const KEYED_B: u8 = 32;
+    const CLOSES: u8 = NONE | KEYED_P | KEYED_B;
+    let asides = bracketed(old);
     let mut reach = vec![0u8; new_words.len() + 1];
     reach[0] = NONE;
     for w in &old_words {
         let mut next = vec![0u8; reach.len()];
         for (j, &states) in reach.iter().enumerate().filter(|(_, s)| **s != 0) {
-            // A kept word closes a run only when the run ends on a key.
-            if new_words.get(j) == Some(w) && states & (NONE | KEYED) != 0 {
+            // A kept word closes a run only when the run may close.
+            if new_words.get(j) == Some(w) && states & CLOSES != 0 {
                 next[j + 1] |= NONE;
             }
             if keys.contains(w) {
-                next[j] |= KEYED;
+                if states & (BARE_P | KEYED_P) != 0 {
+                    next[j] |= KEYED_P;
+                }
+                if states & (BARE | KEYED | KEYED_B) != 0 {
+                    next[j] |= KEYED;
+                }
+                if states & NONE != 0 {
+                    next[j] |= if asides.contains(w) { KEYED_B } else { KEYED };
+                }
             } else if CONNECTORS.contains(&w.as_str()) {
                 // A connector leads to a key ("premissa no KAN-156"), so
                 // "KAN-1: no retries" keeps its "no"; only a noun for the key
                 // may follow it ("the KAN-1 ticket").
-                next[j] |= BARE;
-                if states & KEYED != 0 && AFTER_KEY.contains(&w.as_str()) {
-                    next[j] |= KEYED;
+                let prep = PREPOSITIONS.contains(&w.as_str());
+                if prep || states & (BARE_P | KEYED_P) != 0 {
+                    next[j] |= BARE_P;
+                } else {
+                    next[j] |= BARE;
                 }
+            } else if AFTER_KEY.contains(&w.as_str()) {
+                // Only right after its key: "cada ticket do KAN-162" keeps it.
+                next[j] |= states & (KEYED | KEYED_P | KEYED_B);
             }
         }
         reach = next;
     }
-    if reach[new_words.len()] & (NONE | KEYED) == 0 {
+    if reach[new_words.len()] & CLOSES == 0 {
         return Err(CHANGED);
     }
     Ok(new.to_string())
@@ -550,6 +597,46 @@ mod tests {
             .is_ok()
         );
         assert!(check("Per the KAN-1 ticket, use X.", "Use X.").is_ok());
+    }
+
+    #[test]
+    fn a_ticket_that_is_the_subject_or_a_noun_away_from_its_key_stays() {
+        // The ticket is the subject: without it the line says nothing.
+        assert_eq!(
+            check(
+                "No repositório claude-code, o KAN-180 adiciona um botão.",
+                "No repositório claude-code, adiciona um botão."
+            ),
+            Err(CHANGED)
+        );
+        assert_eq!(
+            check("O ticket KAN-167 foi criado.", "Foi criado."),
+            Err(CHANGED)
+        );
+        assert_eq!(
+            check(
+                "KAN-170 (leitor) junta os achados.",
+                "(leitor) junta os achados."
+            ),
+            Err(CHANGED)
+        );
+        // "ticket" away from its key is a word of the sentence.
+        assert_eq!(
+            check(
+                "Em cada ticket do KAN-162, um apontamento fica aberto.",
+                "Em cada um apontamento fica aberto."
+            ),
+            Err(CHANGED)
+        );
+        // A key in brackets, or after a preposition, is a reference.
+        assert!(
+            check(
+                "No repositório claude-code (KAN-177), a travessia lê uma vez.",
+                "No repositório claude-code, a travessia lê uma vez."
+            )
+            .is_ok()
+        );
+        assert!(check("No KAN-174, um pai é encontrado.", "Um pai é encontrado.").is_ok());
     }
 
     #[test]

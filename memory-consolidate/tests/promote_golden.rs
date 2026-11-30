@@ -76,30 +76,48 @@ async fn promote_golden_cases() {
             serde_json::from_value(json!({"id": format!("case-{i}"), "text": text})).unwrap()
         })
         .collect();
-    let reply = iii
-        .call(CallRequest {
-            function_id: "router::complete".into(),
-            payload: json!({
-                "model": model,
-                "system_prompt": PROMOTE_SYSTEM,
-                "messages": [{"role": "user", "content": [{"type": "text", "text": prompt(&batch)}], "timestamp": 0}],
-                "max_output_tokens": 2048,
-            }),
-            action: None,
-            timeout_ms: Some(120_000),
-        })
-        .await
-        .map_err(|e| e.to_string());
-    let items = match classify(&reply) {
-        Outcome::Reply(text) => parse_reply(&text).unwrap_or_else(|e| panic!("{e}\n{text}")),
-        other => panic!("{other:?}"),
-    };
-    // The answer per line; an unanswered line stays alone, as in the tier.
+    // As the tier does: an unusable reply (cut short by a reasoning model's
+    // thinking, or unparseable) splits the group; a lone line left without a
+    // usable reply gets no rewrite.
     let mut rewrites: BTreeMap<usize, String> = BTreeMap::new();
-    for item in items {
-        if let Item::Durable { line, text } = item {
-            let n: usize = line.trim_start_matches('l').parse().unwrap();
-            rewrites.insert(n - 1, text);
+    let mut unusable = 0;
+    let mut queue = std::collections::VecDeque::from([(0, batch.len())]);
+    while let Some((from, to)) = queue.pop_front() {
+        let group = &batch[from..to];
+        let reply = iii
+            .call(CallRequest {
+                function_id: "router::complete".into(),
+                payload: json!({
+                    "model": model,
+                    "system_prompt": PROMOTE_SYSTEM,
+                    "messages": [{"role": "user", "content": [{"type": "text", "text": prompt(group)}], "timestamp": 0}],
+                    "max_output_tokens": 2048,
+                }),
+                action: None,
+                timeout_ms: Some(120_000),
+            })
+            .await
+            .map_err(|e| e.to_string());
+        let items = match classify(&reply) {
+            Outcome::Reply(text) => parse_reply(&text).ok(),
+            Outcome::InputShaped(_) => None,
+            other => panic!("{other:?}"),
+        };
+        match items {
+            Some(items) => {
+                for item in items {
+                    if let Item::Durable { line, text } = item {
+                        let n: usize = line.trim_start_matches('l').parse().unwrap();
+                        rewrites.insert(from + n - 1, text);
+                    }
+                }
+            }
+            None if to - from > 1 => {
+                let mid = from + (to - from) / 2;
+                queue.push_front((mid, to));
+                queue.push_front((from, mid));
+            }
+            None => unusable += 1,
         }
     }
 
@@ -128,7 +146,10 @@ async fn promote_golden_cases() {
     for (label, (n, ok)) in &tally {
         report.push_str(&format!("{label:<8} {ok}/{n}\n"));
     }
-    report.push_str(&format!("harmful: {}\n", harmful.len()));
+    report.push_str(&format!(
+        "harmful: {}\nunusable lone lines: {unusable}\n",
+        harmful.len()
+    ));
     println!("model {model}\n{report}");
     assert!(harmful.is_empty(), "harmful promote answers: {harmful:?}");
 }
