@@ -631,6 +631,32 @@ fn write(dir: &Path, file: &str, text: &str) {
 }
 
 #[test]
+fn a_build_script_the_folder_lacks_is_named() {
+    // `pnpm build` in a worker whose package.json has only test and start: rbac-auth in activity-report.
+    let ws = tempfile::tempdir().unwrap();
+    let dir = ws.path();
+    write(
+        dir,
+        "package.json",
+        r#"{"scripts": {"test": "tsx --test", "start": "tsx src/index.ts"}}"#,
+    );
+    for cmd in [
+        "pnpm build",
+        "pnpm run build",
+        "npm run build",
+        "yarn build",
+        "bun run build",
+    ] {
+        assert_eq!(missing_script(cmd, dir).as_deref(), Some("build"), "{cmd}");
+    }
+    // Not a script call, a script that is there, or no package.json: nothing to say before it runs.
+    assert_eq!(missing_script("make build", dir), None);
+    assert_eq!(missing_script("pnpm install", dir), None);
+    assert_eq!(missing_script("pnpm start", dir), None);
+    assert_eq!(missing_script("pnpm build", &dir.join("none")), None);
+}
+
+#[test]
 fn a_worker_with_its_own_lock_needs_none_at_the_root() {
     // Like the cloud's build: the worker's folder when it has a lock of its own, else the root. A repository of
     // workers each with its own pnpm-lock.yaml (activity-report) has none at the root and is fine.

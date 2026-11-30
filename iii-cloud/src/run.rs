@@ -2158,6 +2158,20 @@ impl Exec {
                 Ok(r) if !r.as_os_str().is_empty() => format!(" in {}", r.display()),
                 _ => String::new(),
             };
+            // A package script the folder doesn't have: say that, not the tool's exit code.
+            if let Some(script) = missing_script(&cmd, &dir) {
+                let at = if place.is_empty() {
+                    " at the repository's root".to_string()
+                } else {
+                    place.clone()
+                };
+                return Err(fail(
+                    "BUILD_FAILED",
+                    format!(
+                        "`{cmd}` can't run{at}: its package.json has no \"{script}\" script. The cloud runs the build in each worker's folder."
+                    ),
+                ));
+            }
             // The cloud's build has no variables: only PATH, HOME, TMPDIR.
             let code = self.sh(&cmd, &dir, &[], limit).await?;
             if code != 0 {
@@ -3571,4 +3585,26 @@ mod tests {
         let kept = std::fs::read_to_string(left.path().join("c.yaml")).unwrap();
         assert!(kept.contains("other") && !kept.contains("pg-pass-xyz"));
     }
+}
+
+/// The package script a build command runs (`pnpm build`, `npm run build`, `yarn build`, `bun run build`) when
+/// the folder's package.json has none by that name. `None`: another command, no package.json, or the script is there.
+pub fn missing_script(cmd: &str, dir: &Path) -> Option<String> {
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    let script = match words.as_slice() {
+        ["npm" | "pnpm" | "yarn" | "bun", "run", s] => *s,
+        ["pnpm" | "yarn", s]
+            if !s.starts_with('-') && !matches!(*s, "install" | "i" | "add" | "exec" | "dlx") =>
+        {
+            *s
+        }
+        _ => return None,
+    };
+    let text = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    let pkg: Value = serde_json::from_str(&text).ok()?;
+    let has = pkg
+        .get("scripts")
+        .and_then(Value::as_object)
+        .is_some_and(|s| s.contains_key(script));
+    (!has).then(|| script.to_string())
 }

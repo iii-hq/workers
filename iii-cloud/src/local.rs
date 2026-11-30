@@ -1162,7 +1162,7 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
             out.push(here(
                 "HEALTHCHECK_MISSING",
                 "No healthcheck".into(),
-                Some("Without one, a deploy is Ready even when nothing answers.".into()),
+                Some("iii cloud can't tell when your app is up: a deploy shows Ready even when nothing answers. Your agent adds a health path (for example /health) to the compose file.".into()),
                 Owner::Agent,
                 None,
             ));
