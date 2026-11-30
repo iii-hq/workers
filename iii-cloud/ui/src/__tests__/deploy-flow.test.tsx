@@ -449,6 +449,13 @@ describe('the deployment', () => {
     expect(region('Problems')).toBeNull()
   })
 
+  it("an agent's proposal to cancel a deployment that has failed since says there is nothing to cancel", async () => {
+    const failed = boards['deploy-follow-failed'].status
+    await mount(failed, ctx({ at: 'deploy', env: DEV.id, deploy: 'dep-6', cancel: true }))
+    expect(text()).toContain('#6 is not running any more, so there is nothing to cancel')
+    expect(title()).toBe('The search worker ran out of memory while starting')
+  })
+
   it('arriving at a failed deployment the agent is fixing shows that deployment, with the agent on top, not an older check', async () => {
     const failed = boards['deploy-follow-failed'].status
     const fixing = {
@@ -871,9 +878,27 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     }
     await mount(signedOut, ctx({ ...route, deploy: 'dep-6' }, 2))
     expect(confirm()?.disabled).toBe(true)
-    const fixing = { ...s, deploys: [held, serving5], agent: { ...withAgent.agent, kind: 'deploy_fix' } as never }
-    await mount(fixing, ctx({ ...route, deploy: 'dep-6' }, 3))
+    // A deploy-fix agent locks it only when the check is of the failed deployment's own commit.
+    const failedOf = (sha: string) =>
+      ({
+        ...serving5,
+        id: 'dep-f',
+        number: 3,
+        status: 'failed',
+        outcome: 'failed',
+        commit: { sha, message: null },
+      }) as Deploy
+    const agentFix = { ...withAgent.agent, kind: 'deploy_fix' } as never
+    await mount(
+      { ...s, deploys: [held, failedOf(s.check!.commit), serving5], agent: agentFix },
+      ctx({ ...route, deploy: 'dep-6' }, 3),
+    )
     expect(confirm()?.disabled).toBe(true)
+    await mount(
+      { ...s, deploys: [held, failedOf('f'.repeat(40)), serving5], agent: agentFix },
+      ctx({ ...route, deploy: 'dep-6' }, 5),
+    )
+    expect(confirm()?.disabled).toBe(false)
     const other = { ...running6, id: 'dep-9', number: 9 }
     await mount({ ...s, deploys: [other, held, serving5] }, ctx({ ...route, deploy: 'dep-6' }, 4))
     expect(confirm()?.disabled).toBe(true)

@@ -171,20 +171,24 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
     )
   } else if (shown && asked && isFailedDeploy(asked)) {
     body = (
-      <FailureCard
-        host={host}
-        status={status}
-        deploy={asked}
-        narrow={narrow}
-        go={go}
-        servingNumber={servingNumberOf(status, env, feed.data)}
-        origin={deployOrigin(
-          status,
-          asked,
-          feed.data?.deployments.find((x) => x.id === asked.id),
-          members,
-        )}
-      />
+      <>
+        {/* An agent's card proposed canceling it: it failed, so there is nothing to cancel. */}
+        {route.cancel ? <NothingToCancel n={asked.number} /> : null}
+        <FailureCard
+          host={host}
+          status={status}
+          deploy={asked}
+          narrow={narrow}
+          go={go}
+          servingNumber={servingNumberOf(status, env, feed.data)}
+          origin={deployOrigin(
+            status,
+            asked,
+            feed.data?.deployments.find((x) => x.id === asked.id),
+            members,
+          )}
+        />
+      </>
     )
   } else if (shown && asked) {
     body = (
@@ -773,6 +777,17 @@ function Watching({
 
 /* ── The deployment itself ─────────────────────────────────────────── */
 
+/** An agent proposed canceling a deployment that has ended since: nothing to cancel, nothing changed. */
+function NothingToCancel({ n }: { n: number }) {
+  return (
+    <Notice
+      variant="info"
+      headline={`#${n} is not running any more, so there is nothing to cancel`}
+      detail="It ended after the agent proposed canceling it. Nothing was changed."
+    />
+  )
+}
+
 function Follow({
   host,
   status,
@@ -938,13 +953,7 @@ function Follow({
           narrow={narrow}
         />
       )}
-      {askCancel && !running && !held ? (
-        <Notice
-          variant="info"
-          headline={`#${d.number} is not running any more, so there is nothing to cancel`}
-          detail="It ended after the agent proposed canceling it. Nothing was changed."
-        />
-      ) : null}
+      {askCancel && !running && !held ? <NothingToCancel n={d.number} /> : null}
       {running && status.connection.status === 'expired' ? (
         <Notice
           variant="warn"

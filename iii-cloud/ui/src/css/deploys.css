@@ -181,71 +181,6 @@
   width: 100%;
 }
 
-/* A failed deployment with iii cloud's diagnosis (canvas Next5): the cause, where it stopped, the evidence chain, what to do. */
-[data-iii-ui='iii-cloud'] .iii-cloud-diag {
-  gap: 20px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-head {
-  display: flex;
-  align-items: flex-end;
-  gap: 24px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-head > :not(.iii-cloud-diag-title) {
-  flex-shrink: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-title {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-diag .iii-cloud-h {
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.35;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-title .iii-cloud-desc {
-  font-size: 13px;
-  line-height: normal;
-  color: var(--color-ink);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-stopped {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 18px 16px 16px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-legend {
-  display: grid;
-  grid-template-columns: var(--cols);
-  gap: 12px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-stage {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-stage-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 13px;
-  font-weight: 500;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-stage-time {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--color-ink);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-stage[data-tone='edge'] .iii-cloud-diag-stage-name,
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-stage[data-tone='edge'] .iii-cloud-diag-stage-time {
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-stage[data-tone='edge'] .iii-cloud-diag-stage-time {
-  font-family: inherit;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-diag-cols {
   display: grid;
   grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
@@ -364,15 +299,6 @@
   font-size: 14px;
   line-height: 1.5;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-note {
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-diag-todo > .iii-cloud-link {
-  margin-top: auto;
-  align-self: flex-start;
-}
 @container iii-cloud-mng (max-width: 639px) {
   [data-iii-ui='iii-cloud'] .iii-cloud-diag-cols {
     grid-template-columns: minmax(0, 1fr);
@@ -380,9 +306,6 @@
   [data-iii-ui='iii-cloud'] .iii-cloud-diag-cause {
     border-right: 0;
     border-bottom: 1px solid var(--color-edge);
-  }
-  [data-iii-ui='iii-cloud'] .iii-cloud-diag-legend {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-diag-pill {

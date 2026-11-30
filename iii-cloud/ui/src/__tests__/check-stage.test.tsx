@@ -17,7 +17,7 @@ import { hubOf, useStatus } from '../hub'
 import { agentAsks, checklist, handoffMessage, notConnected, openProblems, runTail, wayOf } from '../model'
 import { secretLike, waitingElsewhere } from '../parts'
 import type { Route } from '../route'
-import type { ChangeEvent, Status, WorkerError } from '../types'
+import type { ChangeEvent, Deploy, Status, WorkerError } from '../types'
 import { copyFlash } from './hooks-mock'
 import { fakeHost } from './host'
 import { btn, click, cloudAnswers, el, flush, lastCall, root, text, type, usePage } from './util'
@@ -1429,16 +1429,30 @@ describe('small things the review found', () => {
 
   it('the deploy lock says what a deploy-fix agent does: works, waits, stalls or asks', () => {
     const r = B('deploy-review')
-    const lock = (state: 'working' | 'waiting' | 'stalled' | 'waiting_for_you') =>
+    // The check is of the failed deployment's own commit: the only check a deploy-fix agent locks.
+    const failed = {
+      ...serving5,
+      id: 'dep-f',
+      number: 4,
+      status: 'failed',
+      outcome: 'failed',
+      commit: { sha: r.check!.commit, message: null },
+    } as Deploy
+    const lock = (
+      state: 'working' | 'waiting' | 'stalled' | 'waiting_for_you',
+      deploys: Deploy[] = [failed, serving5],
+    ) =>
       deployLockReason(
         {
           ...r,
           agent: { ...agent(state), kind: 'deploy_fix' as const, waiting_for: 'the deploy to end' },
-          deploys: [serving5],
+          deploys,
         },
         DEV.id,
         { stale: false, sending: false },
       )
+    // A failed deployment of another commit: the check is the agent's fix, nothing locks it.
+    expect(lock('working', [{ ...failed, commit: { sha: 'f'.repeat(40), message: null } }, serving5])).toBeNull()
     expect(lock('working')).toContain('is fixing a failed deployment')
     expect(lock('waiting')).toContain('waits for the deploy to end')
     expect(lock('stalled')).toContain('stopped making progress')
@@ -2540,6 +2554,55 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
     )
     expect(btn('Ask your agent to open the pull request')).toBeNull()
     expect(deployButton()?.hasAttribute('disabled')).toBe(true)
+    // Production with its pull request: "Merge and deploy" is open on the fix's check.
+    await stage(production({ agent: fixing, deploys: [failedDeploy], pr }))
+    expect(btn('Merge and deploy to production…')?.hasAttribute('disabled')).toBe(false)
+    // Dev: "Deploy to dev…" is open on the fix's clean check while the agent waits; the failed commit's check is not.
+    const dev = B('deploy-passed')
+    const failedDev = { ...failedDeploy, environment_id: dev.check!.environment_id }
+    await stage({ ...dev, agent: fixing, deploys: [failedDev] })
+    expect(btn('Deploy to dev…')?.hasAttribute('disabled')).toBe(false)
+    await stage({
+      ...dev,
+      agent: fixing,
+      deploys: [{ ...failedDev, commit: { sha: dev.check!.commit, message: null } }],
+    })
+    expect(deployButton()?.hasAttribute('disabled')).toBe(true)
+  })
+
+  it("on its fix's check, a deploy-fix agent keeps its own bar, and the failed deployment is not a problem there", async () => {
+    const working = { ...agent('working'), kind: 'deploy_fix' as const }
+    await stage(production({ agent: working, deploys: [failedDeploy] }))
+    expect(title()).not.toContain('open here')
+    expect(region('Problems')?.textContent ?? '').not.toContain(
+      failedDeploy.failure?.title ?? `#${failedDeploy.number}`,
+    )
+    const bar = region('Your agent')
+    expect(bar?.textContent).not.toContain('can fix')
+    expect([...(bar?.querySelectorAll('button') ?? [])].map((b) => b.textContent)).toContain('Stop')
+    // On the failed commit's own check, the failure is the agent's line.
+    await stage(
+      production({ agent: working, deploys: [failedDeploy], check: { ...ready, commit: failedDeploy.commit.sha } }),
+    )
+    expect(region('Problems')?.textContent).toContain(failedDeploy.failure?.title ?? `#${failedDeploy.number}`)
+  })
+
+  it('the failed deployment a deploy-fix agent is on is the one its hand-off names, not the newest failed one', async () => {
+    const fixing = { ...agent('waiting_for_you'), kind: 'deploy_fix' as const }
+    // A newer failure of the checked commit, and the hand-off's own (another commit).
+    const newer = { ...failedDeploy, id: 'dep-new', number: 43, commit: { sha: ready.commit, message: null } }
+    const brief = {
+      handoff_id: 'h1',
+      kind: 'deploy_fix',
+      agent_problems: [],
+      person_problems: [],
+      deploy: { id: failedDeploy.id, stage: null, worker: null, code: null, hint: null, log_tail: [] },
+    } as never
+    await stage(production({ agent: fixing, deploys: [newer, failedDeploy], handoff_brief: brief }))
+    expect(btn('Ask your agent to open the pull request')?.hasAttribute('disabled')).toBe(false)
+    // Without a brief naming it, the newest failed one stands in (an older worker), and its check is locked.
+    await stage(production({ agent: fixing, deploys: [newer, failedDeploy], handoff_brief: null }))
+    expect(btn('Ask your agent to open the pull request')).toBeNull()
   })
 
   it("what locks Deploy and is not the code is one notice above the agent's bar, with its action", async () => {

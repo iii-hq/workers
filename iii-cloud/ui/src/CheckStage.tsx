@@ -157,6 +157,18 @@ const elapsed = (ms: number) => {
   return t < 60 ? `${t} s` : `${Math.floor(t / 60)} min ${t % 60} s`
 }
 const agentOn = (s: Status) => !!s.agent && ACTIVE.includes(s.agent.state)
+
+/**
+ * The failed deployment a deploy-fix agent is on: the one its hand-off names (`handoff_brief.deploy`), else the
+ * environment's newest failed one (an older worker's brief names none). Undefined when no such agent is on.
+ */
+export function fixedDeploy(s: Status, envId: string): Deploy | undefined {
+  if (!agentOn(s) || (s.agent?.kind ?? s.handoff_brief?.kind) !== 'deploy_fix') return undefined
+  const named = s.handoff_brief?.kind === 'deploy_fix' ? s.handoff_brief.deploy?.id : undefined
+  return named
+    ? s.deploys.find((d) => d.id === named)
+    : s.deploys.find((d) => d.environment_id === envId && isFailedDeploy(d))
+}
 /** The agent is on the check's fixes (a ready or deploy-fix hand-off); stalled stays here. */
 const fixing = (s: Status) => agentOn(s) && (s.agent?.kind ?? s.handoff_brief?.kind ?? 'ready') !== 'pull_request'
 const github = (s: Status, path: string) => `https://github.com/${s.project?.repository ?? ''}/${path}`
@@ -173,7 +185,9 @@ export function deployLockReason(
 ): string | null {
   if (o.stale) return 'The page is out of date or signed out. Sign in or refresh first.'
   if (o.sending) return 'A deploy is being sent.'
-  if (agentOn(s) && (s.agent?.kind ?? s.handoff_brief?.kind) === 'deploy_fix') {
+  // A deploy-fix agent locks only a check of the failed deployment's own commit; its fix's check deploys as any other.
+  const fixed = fixedDeploy(s, envId)
+  if (fixed && s.check?.commit === fixed.commit.sha) {
     // Said by what the agent is really doing: only a working one is "fixing"; the rest say what moves it on.
     const st = s.agent?.state
     return st === 'waiting'
@@ -1187,12 +1201,11 @@ export function CheckStage(props: CheckStageProps) {
       detail: plainMessage(runError),
       id: null,
     })
-  // The agent fixing a failed deployment: a check of that deployment's own commit is not a go-ahead; a check of
-  // another commit (the agent's fix) is judged like any other.
-  const deployFix = agentOn(s) && (s.agent?.kind ?? s.handoff_brief?.kind) === 'deploy_fix'
-  const failedDeploy = deployFix ? s.deploys.find((d) => d.environment_id === envId && isFailedDeploy(d)) : undefined
+  // The agent fixing a failed deployment: a check of that deployment's own commit is not a go-ahead (the failure is
+  // the agent's line there); a check of another commit (the agent's fix) is judged like any other.
+  const failedDeploy = fixedDeploy(s, envId)
   const ofFailed = !!failedDeploy && c?.commit === failedDeploy.commit.sha
-  if (failedDeploy && !lines.length) {
+  if (failedDeploy && ofFailed && !lines.length) {
     lines.push({
       key: failedDeploy.id,
       title: failedDeploy.failure?.title ?? `Deployment #${failedDeploy.number} failed`,
@@ -1211,7 +1224,8 @@ export function CheckStage(props: CheckStageProps) {
   // cloud runs its own stages, keeping what is live when a deployment fails them.
   const deployable = ready || (!!c && deployableCheck(c) && !running && !ofFailed && !staleSource)
   // A hand-off exists (`engaged`); the agent works only while `starting` or `working`, else it waits for something.
-  const engaged = fixing(s) && !ready
+  // A deploy-fix agent stays engaged on its fix's passed check: its bar (working, asks, Stop) is still the truth.
+  const engaged = fixing(s) && (!ready || !!failedDeploy)
   // Its question stays on screen on a ready check too.
   const asks = fixing(s) && agentAsks(s)
   const working = engaged && agentWorking(s)

@@ -1,33 +1,30 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Chip } from '@iii-dev/console-ui'
 import { Braces, FileCode, Terminal } from 'lucide-react'
-import { type CSSProperties, type ReactNode, useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { AgentBar, AgentControls, type BarMark } from './AgentRow'
 import { useCloud } from './api'
 import { clock, useLaunch } from './asked'
-import { type CheckLine, LineList } from './CheckStage'
+import { type CheckLine, fixedDeploy, LineList } from './CheckStage'
 import { handOff, openAgentChat } from './handoff'
 import {
   activeSameKind,
   agentAsks,
-  barParts,
   diagnosed,
   failedStage,
   failureWords,
+  lapse,
   minutesLabel,
   missingVariable,
   type Origin,
   sendLabel,
   sha7,
   stageRows,
-  usualOf,
   waitsFor,
-  wentLiveOf,
   when,
 } from './model'
-import { Dot, Mono, SectionCard, StatePill } from './parts'
+import { Mono, SectionCard, StatePill, useNow } from './parts'
 import type { Route } from './route'
-import { barScale, StageBar } from './StageBar'
 import type { Deploy, DiagnosisEvidence, DiagnosisView, Status, VariableNames } from './types'
 
 /** The failure in one plain sentence: the worker's title, else the stage and what happened there. */
@@ -50,16 +47,6 @@ export function failureTail(d: Deploy): string[] {
   return d.failure ? d.failure.log_tail : d.log_tail
 }
 
-/** "Plan ✓ · Build ✓ · Database and secrets ✕ · Workers not run · Address not run": where the deployment stopped. */
-export function stageLine(d: Deploy): string {
-  return stageRows(d)
-    .map(
-      (r) =>
-        `${r.short}${r.tone === 'ok' ? ' ✓' : r.tone === 'alert' ? ' ✕' : r.tone === 'live' ? ' running' : ' not run'}`,
-    )
-    .join(' · ')
-}
-
 /** The kept lines from the first one that says what broke: the error itself, not only what came after it. */
 export function fromFirstError(lines: string[]): string[] {
   const i = lines.findIndex((l) => /\berror\b|ERR_|fatal|panic/i.test(l))
@@ -72,7 +59,11 @@ export function LogLines({ lines }: { lines: string[] }) {
 }
 
 /** Your agent on this failure: its state, what it says or asks, its chat and Stop; null when it is not on it. */
-function fixBar(host: Host, status: Status): { mark: BarMark; title: string; sub?: ReactNode; acts: ReactNode } | null {
+function fixBar(
+  host: Host,
+  status: Status,
+  now: number,
+): { mark: BarMark; title: string; sub?: ReactNode; acts: ReactNode } | null {
   const a = status.agent
   if (!a || (a.kind ?? status.handoff_brief?.kind) !== 'deploy_fix') return null
   const acts = (chat: string) => (
@@ -97,7 +88,7 @@ function fixBar(host: Host, status: Status): { mark: BarMark; title: string; sub
       return {
         mark: 'live',
         title: 'Your agent is fixing this failure',
-        sub: `working ${minutesLabel(Date.now() - Date.parse(a.started_at))}, in a separate copy${a.current ? ` · ${a.current}` : ''}`,
+        sub: `working ${minutesLabel(now - Date.parse(a.started_at))}, in a separate copy${a.current ? ` · ${a.current}` : ''}`,
         acts: acts('Open chat'),
       }
     case 'waiting':
@@ -115,24 +106,6 @@ function fixBar(host: Host, status: Status): { mark: BarMark; title: string; sub
       return null
   }
 }
-
-/** "A push by bruno at 16:10, not checked": who started it, when, and whether it was checked. */
-function startedLine(o: Origin, at: string): string {
-  const what =
-    o.from === 'push' ? `A push${o.by ? ` by ${o.by}` : ''}` : o.origin.charAt(0).toUpperCase() + o.origin.slice(1)
-  return `${what} at ${clock(at)}${o.checked ? ' · checked' : ', not checked'}`
-}
-
-/** "3 s", "2 min 1 s", "1 min": the legend's times as the board writes them. */
-export function lapse(ms: number | null): string {
-  if (ms == null) return '–'
-  const total = Math.round(ms / 1000)
-  const [m, s] = [Math.floor(total / 60), total % 60]
-  return m ? `${m} min${s ? ` ${s} s` : ''}` : `${s} s`
-}
-
-/** The columns of the stage legend, as wide as the board draws them. */
-const LEGEND_WEIGHT: Record<string, number> = { plan: 1, build: 1.6, data: 1.3, workers: 2, routes: 1 }
 
 const seconds = (e: DiagnosisEvidence) =>
   new Date(
@@ -194,9 +167,10 @@ export function FixButton({
 }
 
 /**
- * A failed deployment's page: the cause as the title with Failed, what it was and what still serves, "Fix with your
- * agent" (the agent's bar instead while it is on it: the person stays here), then "Where it stopped" as the check's
- * lines, the failed step open with its lines from the first error. On a narrow pane the action is a bar at the bottom.
+ * A failed deployment's page: the cause as the title with Failed, what it was and what still serves, its action
+ * ("Fix with your agent", or setting a missing variable), the agent's bar instead while it fixes this one (the person
+ * stays here), then "Where it stopped" as the check's lines with the failed step open and its lines from the first
+ * error, and iii cloud's diagnosis when it has one. On a narrow pane the action is a bar at the bottom.
  */
 export function FailureCard({
   host,
@@ -219,19 +193,11 @@ export function FailureCard({
 }) {
   const f = deploy.failure
   const hint = f ? f.hint : deploy.error?.hint
-  const env = status.project?.environments.find((e) => e.id === deploy.environment_id)?.name ?? 'the environment'
-  // From iii cloud's list (the worker keeps only its latest records): until it is read, no line says either way.
-  const serving = servingNumber
+  const envRow = status.project?.environments.find((e) => e.id === deploy.environment_id)
+  const env = envRow?.name ?? 'the environment'
   const lines = failureTail(deploy)
-  const readLines = go ? (
-    <button
-      type="button"
-      className="iii-cloud-linkbtn iii-cloud-small"
-      onClick={() => go({ at: 'logs', env: deploy.environment_id, deploy: deploy.id })}
-    >
-      {`Lines of #${deploy.number} here`}
-    </button>
-  ) : null
+  const now = useNow(15_000)
+  const [opened, setOpened] = useState<Record<string, boolean>>({})
   const diagnosis = useCloud<DiagnosisView>(host, status, deploy.environment_id, `/deployments/${deploy.id}/diagnoses`)
   const names = useCloud<VariableNames>(
     host,
@@ -239,12 +205,31 @@ export function FailureCard({
     deploy.environment_id,
     diagnosed(diagnosis.data) ? '/variables' : null,
   )
-  // The agent on it: its bar replaces the button, and the page stays (it never jumps to an older check).
-  const bar = fixBar(host, status)
-  const act = bar ? null : <FixButton host={host} status={status} deploy={deploy} />
-  const [opened, setOpened] = useState<Record<string, boolean>>({})
-  const why =
-    'Your agent gets these log lines and works in a separate copy. Its fix goes through the check, and you confirm the deploy.'
+  const diag = diagnosed(diagnosis.data)
+  const missing = diag
+    ? missingVariable(
+        diag,
+        (names.data?.variables ?? []).map((v) => v.name),
+      )
+    : null
+  const worker = deploy.error?.worker ?? f?.worker
+  const secrets = () => go?.({ at: 'secrets', env: deploy.environment_id })
+  // The agent's bar only on the deployment it fixes: the page stays (it never jumps to an older check); another
+  // failure keeps its own button.
+  const bar = fixedDeploy(status, deploy.environment_id)?.id === deploy.id ? fixBar(host, status, now) : null
+  // A missing variable is the person's alone: the action opens the variables, never the agent.
+  const act = missing ? (
+    <Button variant="primary" onClick={secrets}>
+      {`Set ${missing} in ${env}`}
+    </Button>
+  ) : bar ? null : (
+    <FixButton host={host} status={status} deploy={deploy} />
+  )
+  // Production deploys through a pull request: the person merges it here.
+  const yours = envRow?.production ? 'you merge its pull request here' : 'you confirm the deploy'
+  const why = `Your agent gets these log lines and works in a separate copy. Its fix goes through the check, and ${yours}.`
+  const only = 'Only you set variables. Your agent never sets or reads their values.'
+  const actNote = missing ? only : why
   // The agent's fix is checked once a check of another commit exists after the failure: the line leads to it.
   const c = status.check
   const fix =
@@ -267,94 +252,135 @@ export function FailureCard({
           >
             See the check
           </button>
-          , then you confirm the deploy.
+          {`, then ${yours}.`}
         </>
       ) : (
-        'Next: its fix is checked, then you confirm the deploy.'
+        `Next: its fix is checked, then ${yours}.`
       )}
     </p>
   ) : null
-  const diag = diagnosed(diagnosis.data)
-  const missing = diag
-    ? missingVariable(
-        diag,
-        (names.data?.variables ?? []).map((v) => v.name),
-      )
-    : null
-  const desc = (
-    <p className="iii-cloud-desc">
-      {serving
-        ? `${env} still serves #${serving}. Nothing changed for your users.`
-        : `Nothing was live on ${env} then, so nobody saw an error.`}
-    </p>
-  )
-  const descShown = serving === undefined ? null : desc
-  if (diag) {
-    const rows = stageRows(deploy)
-    const usual = usualOf(wentLiveOf(status.deploys.filter((x) => x.environment_id === deploy.environment_id)))
-    const parts = barParts(deploy, usual, undefined, true)
-    const worker = deploy.error?.worker ?? f?.worker
-    const secrets = () => go?.({ at: 'secrets', env: deploy.environment_id })
-    // A missing variable is the person's alone: the action opens the variables, never the agent.
-    const diagAct = missing ? (
-      <Button variant="primary" onClick={secrets}>
-        {`Set ${missing} in ${env}`}
-      </Button>
-    ) : (
-      act
+  // From iii cloud's list (the worker keeps only its latest records): until it is read, no line says either way.
+  const servingLine =
+    servingNumber === undefined ? null : (
+      <p className="iii-cloud-desc">
+        {servingNumber
+          ? `${env} still serves #${servingNumber}. Nothing changed for your users.`
+          : `Nothing was live on ${env} then, so nobody saw an error.`}
+      </p>
     )
-    const log = diag.evidence.find((e) => e.locator.kind === 'log')
-    const file = diag.evidence.find((e) => e.locator.kind === 'file')
-    const count = names.data?.variables.length
-    const only = 'Only you set variables. Your agent never sets or reads their values.'
-    return (
-      <div className="iii-cloud-failure iii-cloud-diag">
-        <div className="iii-cloud-diag-head">
-          <div className="iii-cloud-diag-title">
+  const readLines = go ? (
+    <button
+      type="button"
+      className="iii-cloud-linkbtn iii-cloud-small"
+      onClick={() => go({ at: 'logs', env: deploy.environment_id, deploy: deploy.id })}
+    >
+      {`Lines of #${deploy.number} here`}
+    </button>
+  ) : null
+  // What went wrong, with its lines and the way to the whole log: in the failed step, or under the steps when none is
+  // marked failed (a deployment that served no route, a stage iii cloud left unmarked).
+  const detail = (
+    <>
+      <div className="iii-cloud-stopped">
+        {f?.silent ? <p className="iii-cloud-text">The command exited without printing an error.</p> : null}
+        {hint ? <p className="iii-cloud-text">{hint}</p> : null}
+        {f?.release_command ? (
+          <p className="iii-cloud-text">
+            Release command: <Mono>{f.release_command}</Mono>
+          </p>
+        ) : null}
+        {lines.length ? <LogLines lines={fromFirstError(lines)} /> : null}
+      </div>
+      <div className="iii-cloud-stopped-foot">
+        {readLines}
+        <a className="iii-cloud-link iii-cloud-small" href={deploy.console_url} target="_blank" rel="noreferrer">
+          Full log in iii cloud
+        </a>
+      </div>
+    </>
+  )
+  const rows = stageRows(deploy)
+  const failedRows = rows.filter((r) => r.tone === 'alert')
+  const notRun = rows.filter((r) => r.tone === 'edge')
+  const steps: CheckLine[] = [
+    ...rows
+      .filter((r) => r.tone !== 'edge')
+      .map(
+        (r): CheckLine => ({
+          key: r.key,
+          name: r.short,
+          mark: r.tone === 'ok' ? 'ok' : r.tone === 'alert' ? 'bad' : r.tone === 'live' ? 'work' : 'wait',
+          // The detail once, beside the name; the time alone on the right, in one format.
+          sub: r.detail ?? '',
+          state:
+            r.tone === 'alert'
+              ? `failed${r.ms != null ? ` · ${lapse(r.ms)}` : ''}`
+              : r.tone === 'live'
+                ? 'running'
+                : r.ms != null
+                  ? lapse(r.ms)
+                  : '',
+          opens: r.tone === 'alert',
+          foot: null,
+          body: r.tone === 'alert' ? detail : null,
+        }),
+      ),
+    ...(notRun.length
+      ? [
+          {
+            key: 'not-run',
+            name: notRun.map((r) => r.short).join(' · '),
+            mark: 'wait' as const,
+            sub: "Didn't run",
+            state: 'not run',
+            opens: false,
+            foot: null,
+            body: null,
+          },
+        ]
+      : []),
+  ]
+  const ended = deploy.finished_at ? ` · ended ${clock(deploy.finished_at)}` : ''
+  const log = diag?.evidence.find((e) => e.locator.kind === 'log')
+  const file = diag?.evidence.find((e) => e.locator.kind === 'file')
+  const count = names.data?.variables.length
+  return (
+    <div className="iii-cloud-failure iii-cloud-cs" data-narrow={narrow ? '' : undefined}>
+      <div className="iii-cloud-rec-head">
+        <div className="iii-cloud-rec-title">
+          <span className="iii-cloud-row">
             <h2 className="iii-cloud-h">
               {missing
                 ? `${worker ?? 'The deploy'} stops at start: it needs ${missing}, and ${env} doesn't have it`
                 : failureTitle(deploy)}
             </h2>
-            {descShown}
-          </div>
-          {narrow ? null : diagAct}
+            <StatePill state={{ label: 'Failed', tone: 'alert' }} />
+          </span>
+          <p className="iii-cloud-desc">
+            {`#${deploy.number} · `}
+            <Mono>{sha7(deploy.commit.sha)}</Mono>
+            {` · started ${when(deploy.created_at)}${origin ? ` · ${origin.origin}` : ''}${origin ? (origin.checked ? ' · checked first' : ' · not checked first') : ''}`}
+          </p>
+          {servingLine}
+          {act && !narrow ? <p className="iii-cloud-desc">{actNote}</p> : null}
         </div>
-        {bar ? <AgentBar {...bar} /> : null}
-        {next}
-        <SectionCard
-          title="Where it stopped"
-          note={origin ? startedLine(origin, deploy.created_at) : stageLine(deploy)}
-          flush
-        >
-          <div className="iii-cloud-diag-stopped">
-            <StageBar
-              parts={parts}
-              scaleMs={barScale([parts.reduce((n, p) => n + p.ms, 0)])}
-              label={stageLine(deploy)}
-            />
-            <div
-              className="iii-cloud-diag-legend"
-              style={{ '--cols': rows.map((r) => `${LEGEND_WEIGHT[r.key] ?? 1}fr`).join(' ') } as CSSProperties}
-            >
-              {rows.map((r) => (
-                <span key={r.key} className="iii-cloud-diag-stage" data-tone={r.tone}>
-                  <span className="iii-cloud-diag-stage-name">
-                    {r.tone === 'alert' ? <Dot tone="alert" /> : null}
-                    {r.key === 'routes' ? 'Address and certificate' : r.short}
-                  </span>
-                  <span className="iii-cloud-diag-stage-time">
-                    {r.tone === 'edge'
-                      ? 'not run'
-                      : r.tone === 'alert'
-                        ? [`stopped after ${lapse(r.ms)}`, r.detail].filter(Boolean).join(' · ')
-                        : lapse(r.ms)}
-                  </span>
-                </span>
-              ))}
-            </div>
-          </div>
-        </SectionCard>
+        {narrow ? null : act}
+      </div>
+      {bar ? <AgentBar {...bar} /> : null}
+      {next}
+      <SectionCard
+        title="Where it stopped"
+        note={
+          failedRows.length
+            ? `${failedRows.length} of ${rows.length} steps failed${ended}`
+            : `${rows.length} steps, none marked failed${ended}`
+        }
+        flush
+      >
+        <LineList lines={steps} opened={opened} setOpened={setOpened} />
+        {failedRows.length ? null : detail}
+      </SectionCard>
+      {diag ? (
         <SectionCard
           title="Likely cause"
           end={<Chip className="iii-cloud-diag-pill">iii cloud's diagnosis, not tried yet</Chip>}
@@ -406,113 +432,14 @@ export function FailureCard({
               <p className="iii-cloud-diag-step-text">
                 {missing ? `Set ${missing} in ${env}, then deploy #${deploy.number} again.` : diag.nextStep}
               </p>
-              <span className="iii-cloud-diag-note">{missing ? only : why}</span>
-              {readLines}
-              <a className="iii-cloud-link iii-cloud-small" href={deploy.console_url} target="_blank" rel="noreferrer">
-                Full log in iii cloud
-              </a>
             </div>
           </div>
         </SectionCard>
-        {narrow && diagAct ? (
-          <div className="iii-cloud-recbar">
-            {diagAct}
-            <span className="iii-cloud-desc">{missing ? only : why}</span>
-          </div>
-        ) : null}
-      </div>
-    )
-  }
-  const rows = stageRows(deploy)
-  const failedRows = rows.filter((r) => r.tone === 'alert')
-  const notRun = rows.filter((r) => r.tone === 'edge')
-  const sha = sha7(deploy.commit.sha)
-  const steps: CheckLine[] = [
-    ...rows
-      .filter((r) => r.tone !== 'edge')
-      .map(
-        (r): CheckLine => ({
-          key: r.key,
-          name: r.short,
-          mark: r.tone === 'ok' ? 'ok' : r.tone === 'alert' ? 'bad' : r.tone === 'live' ? 'work' : 'wait',
-          sub: r.detail ?? '',
-          state: r.tone === 'alert' ? `failed${r.ms != null ? ` · ${lapse(r.ms)}` : ''}` : r.time,
-          opens: r.tone === 'alert',
-          foot: null,
-          body:
-            r.tone === 'alert' ? (
-              <>
-                <div className="iii-cloud-stopped">
-                  {f?.silent ? <p className="iii-cloud-text">The command exited without printing an error.</p> : null}
-                  {hint ? <p className="iii-cloud-text">{hint}</p> : null}
-                  {f?.release_command ? (
-                    <p className="iii-cloud-text">
-                      Release command: <Mono>{f.release_command}</Mono>
-                    </p>
-                  ) : null}
-                  {lines.length ? <LogLines lines={fromFirstError(lines)} /> : null}
-                </div>
-                <div className="iii-cloud-stopped-foot">
-                  {readLines}
-                  <a
-                    className="iii-cloud-link iii-cloud-small"
-                    href={deploy.console_url}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Full log in iii cloud
-                  </a>
-                </div>
-              </>
-            ) : null,
-        }),
-      ),
-    ...(notRun.length
-      ? [
-          {
-            key: 'not-run',
-            name: notRun.map((r) => r.short).join(' · '),
-            mark: 'wait' as const,
-            sub: "Didn't run",
-            state: 'not run',
-            opens: false,
-            foot: null,
-            body: null,
-          },
-        ]
-      : []),
-  ]
-  return (
-    <div className="iii-cloud-failure iii-cloud-cs" data-narrow={narrow ? '' : undefined}>
-      <div className="iii-cloud-rec-head">
-        <div className="iii-cloud-rec-title">
-          <span className="iii-cloud-row">
-            <h2 className="iii-cloud-h">{failureTitle(deploy)}</h2>
-            <StatePill state={{ label: 'Failed', tone: 'alert' }} />
-          </span>
-          <p className="iii-cloud-desc">
-            {`#${deploy.number} · `}
-            <Mono>{sha}</Mono>
-            {` · started ${when(deploy.created_at)}${origin ? ` · ${origin.origin}` : ''}${origin ? (origin.checked ? ' · checked first' : ' · not checked first') : ''}`}
-          </p>
-          {descShown}
-          {act && !narrow ? <p className="iii-cloud-desc">{why}</p> : null}
-        </div>
-        {narrow ? null : act}
-      </div>
-      {bar ? <AgentBar {...bar} /> : null}
-      {next}
-      <SectionCard
-        title="Where it stopped"
-        note={`${failedRows.length} of ${rows.length} steps failed${deploy.finished_at ? ` · ended ${clock(deploy.finished_at)}` : ''}`}
-        flush
-      >
-        <LineList lines={steps} opened={opened} setOpened={setOpened} />
-      </SectionCard>
+      ) : null}
       {narrow && act ? (
         <div className="iii-cloud-recbar">
           {act}
-          <span className="iii-cloud-desc">{why}</span>
+          <span className="iii-cloud-desc">{actNote}</span>
         </div>
       ) : null}
     </div>
