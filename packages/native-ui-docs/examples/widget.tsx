@@ -62,7 +62,8 @@ const machine = defineWidget({
     // Two to a row; each row takes its share of the height, each Stat's chart what its text leaves.
     const rows = () => [shown().slice(0, 2), shown().slice(2)].filter((row) => row.length)
     return (
-      <Widget subtitle={`workstation · ${w.params().window}`} badge="24%">
+      // At S the one Stat is CPU, so a CPU badge beside the title would only repeat it and squeeze the subtitle.
+      <Widget subtitle={`workstation · ${w.params().window}`} badge={w.size() === 'S' ? undefined : '24%'}>
         <Show
           when={w.size() === 'XL' && w.params().chart}
           fallback={
@@ -91,22 +92,37 @@ const machine = defineWidget({
           }
         >
           <Row gap={12} weight={1} align="stretch">
+            {/* Each series in its metric's hue, as on the Stats; the axes say the empty top is room to 100 %. */}
             <Chart
               weight={1}
               kind="area"
               series={[[...METRICS.cpu.series], [...METRICS.gpu.series]]}
+              hues={[METRICS.cpu.hue, METRICS.gpu.hue]}
               legend={['CPU', 'GPU']}
               min={0}
               max={100}
               unit="%"
+              axes
               height={-1}
             />
+            {/* The Stats share the chart's height, so both columns end on the same edge; their series fill what the text leaves. */}
             <Column gap={8} width={260}>
               <For each={rows()}>
                 {(row) => (
-                  <Row gap={8}>
+                  <Row gap={8} weight={1} align="stretch">
                     <For each={row}>
-                      {(m) => <Stat weight={1} label={m.label} value={m.value} unit={m.unit} hue={m.hue} />}
+                      {(m) => (
+                        <Stat
+                          weight={1}
+                          label={m.label}
+                          value={m.value}
+                          unit={m.unit}
+                          icon={m.icon}
+                          hue={m.hue}
+                          series={[...m.series]}
+                          chart="backdrop"
+                        />
+                      )}
                     </For>
                   </Row>
                 )}

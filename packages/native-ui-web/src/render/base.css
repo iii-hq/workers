@@ -1313,8 +1313,9 @@
   background: var(--nui-card);
   overflow: hidden;
   transition:
-    background-color 120ms,
-    border-color 120ms;
+    background-color 120ms var(--nui-ease-out),
+    border-color 120ms var(--nui-ease-out),
+    transform 160ms var(--nui-ease-out);
 }
 
 .nui-root .nui-widget[data-cell] {
@@ -1324,10 +1325,31 @@
 
 .nui-root .nui-widget.nui-pressable {
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 
-.nui-root .nui-widget.nui-pressable:hover {
-  border-color: color-mix(in srgb, var(--nui-text) 18%, var(--nui-hairline));
+/* Hover only where a pointer hovers: on touch it would latch after the tap that opens the page. */
+@media (hover: hover) and (pointer: fine) {
+  .nui-root .nui-widget.nui-pressable:hover {
+    border-color: color-mix(in srgb, var(--nui-text) 18%, var(--nui-hairline));
+  }
+}
+
+/*
+ * A press sinks the whole cell a little (a large surface: 0.98, where a button takes 0.97); a scrub over a chart
+ * inside it reads the series and leaves the cell still.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  .nui-root
+    .nui-widget.nui-pressable:active:not(
+      :has(.nui-chart-plot:active, .nui-stat-spark:active, .nui-stat-backdrop:active)
+    ) {
+    transform: scale(0.98);
+  }
+}
+
+.nui-root .nui-widget.nui-pressable:active {
+  background: color-mix(in srgb, var(--nui-text) 3%, var(--nui-card));
 }
 
 .nui-root .nui-widget-head {
@@ -1354,6 +1376,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  /* A live count or percentage: its digits keep one width, so the title beside it never jumps. */
+  font-variant-numeric: tabular-nums;
 }
 
 /* The body fills the rest of the cell and never scrolls: what does not fit is cut. */

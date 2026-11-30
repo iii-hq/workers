@@ -296,7 +296,8 @@ function Widget({ p, parent }: NodeProps): ReactNode {
     <div {...attrs} {...handlers} data-size={frame?.size} data-cell={frame ? true : undefined}>
       <header className="nui-widget-head">
         {frame?.icon ? <Icon name={frame.icon} size={16} color="var(--nui-muted)" /> : null}
-        <div className="nui-widget-titles">
+        {/* The whole title and subtitle on hover, where a narrow cell cuts them. */}
+        <div className="nui-widget-titles" title={subtitle ? `${title} · ${subtitle}` : title || undefined}>
           <span className="nui-t-strong nui-one-line">{title}</span>
           {subtitle !== null ? <span className="nui-t-small nui-one-line nui-faint">{subtitle}</span> : null}
         </div>

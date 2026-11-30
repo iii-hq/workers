@@ -31,18 +31,18 @@ function Root() {
           <Segmented options={CURVES} selected={curve()} onSelect={setCurve} compact />
           <Chart kind="line" height={140} series={QUEUE} hues={['purple']} curve={CURVES[curve()]} axes />
           <Text role="micro" tone="muted">
-            The same area, smooth (the default) and straight
+            Smooth (the default) and straight
           </Text>
           <Row gap={12}>
             <Chart weight={1} kind="area" height={96} series={QUEUE} hues={['teal']} />
             <Chart weight={1} kind="area" height={96} series={QUEUE} hues={['teal']} curve="straight" />
           </Row>
           <Text role="micro" tone="muted">
-            Two areas: each fill fainter, both lines over both fills
+            Two areas: fainter fills, lines on top
           </Text>
           <Chart kind="area" height={120} series={[API, DB]} legend={['api', 'db']} unit="ms" />
           <Text role="micro" tone="muted">
-            A gap (null) breaks the curve; a lone point is a dot
+            A gap breaks the curve; one point, a dot
           </Text>
           <Chart kind="line" height={64} series={[3, 4, 6, 5, null, 7, null, 8, 6, 9, 8, 11]} hues={['green']} />
         </Column>

@@ -277,7 +277,7 @@ export const EXAMPLES: ExampleMeta[] = [
     title: 'Smooth or straight',
     component: 'Chart',
     description: 'curve smooth (the default) against straight, the fading area fill, and gaps.',
-    height: 560,
+    height: 700,
   },
   {
     id: 'chart-bars',
