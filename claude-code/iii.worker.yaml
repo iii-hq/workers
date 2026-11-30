@@ -12,7 +12,21 @@ runtime:
   kind: javascript
 
 scripts:
-  start: node ./dist/bundle/index.mjs
+  # A source checkout has no `dist/` (it is git-ignored), so the worker builds
+  # its bundle before it runs. A published artifact ships `dist/bundle` and no
+  # `src` (see this worker's `include` list in `.deploy/workers.yaml`), so the
+  # guard skips the build there and it goes straight to `node`.
+  #
+  # The build lives in `start`, not in `install`: for a `path://` worker on
+  # the host, Compose reads `scripts.start` alone (`scripts.install` runs only
+  # in a VM build, and `scripts.build` belongs to `worker-compose.yaml`).
+  # This worker stays on the host on purpose: it drives the `claude` CLI
+  # against host directories, and `build:ui` needs the repo's pnpm workspace
+  # (`pnpm --dir ..`), which a VM guest holding only this directory lacks.
+  #
+  # The test is on the SOURCE, not on `dist`, so a source edit reaches the
+  # worker on its next start instead of an old bundle being served forever.
+  start: if [ -f src/index.ts ]; then pnpm install --frozen-lockfile && pnpm run build:bundle; fi && exec node ./dist/bundle/index.mjs
 
 dependencies:
   state: "latest"
