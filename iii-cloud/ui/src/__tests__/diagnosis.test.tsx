@@ -111,6 +111,10 @@ describe('the failed step where the agent fix is offered', () => {
     expect(agentHint(hand, ['error: x'])).toBe('The cause is in the lines below.')
     expect(agentHint(hand, [])).toBeNull()
     expect(agentHint('The base image timed out. Fix it and push.', [])).toBe('The base image timed out.')
+    // Kept words, then where the cause is: iii cloud's "Building api failed. Fix the build … and push; …".
+    expect(agentHint('Building api failed. Fix the build in your repository and push; the log shows why.', ['error: x'])).toBe(
+      'Building api failed. The cause is in the lines below.',
+    )
     expect(agentHint('The base image timed out.', [])).toBe('The base image timed out.')
   })
 })

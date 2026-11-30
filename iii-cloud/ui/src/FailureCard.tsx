@@ -50,7 +50,8 @@ export function agentHint(hint: string | null | undefined, lines: string[]): str
   if (!hint) return null
   const kept = hint.split(/(?<=[.!?])\s+/).filter((x) => !/\bpush\b/i.test(x))
   if (kept.length === hint.split(/(?<=[.!?])\s+/).length) return hint
-  return kept.length ? kept.join(' ') : lines.length ? 'The cause is in the lines below.' : null
+  // ponytail: iii cloud's hint is matched by its words ("…and push"); a code from it would be sturdier.
+  return [...kept, ...(lines.length ? ['The cause is in the lines below.'] : [])].join(' ') || null
 }
 
 /** The failing stage's last lines, as the worker kept them. */
