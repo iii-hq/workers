@@ -13,6 +13,7 @@ pub mod judge;
 pub mod logging;
 pub mod manifest;
 pub mod native_ui;
+pub mod obscura;
 pub mod scrapling;
 pub mod session;
 pub mod snapshot;

@@ -29,7 +29,7 @@ use crate::session::now_ms;
 pub const MANIFEST_URL: &str = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
 /// Points the installer at a mirror of [`MANIFEST_URL`].
 pub const MANIFEST_URL_ENV: &str = "III_BROWSER_CFT_MANIFEST_URL";
-const LOCK_FILE: &str = ".install.lock";
+pub(crate) const LOCK_FILE: &str = ".install.lock";
 /// A lock older than this is a leftover from a crashed install.
 const STALE_LOCK: Duration = Duration::from_secs(2 * 60 * 60);
 /// No bytes for this long and the download is declared stalled.
@@ -418,7 +418,7 @@ pub fn pick_download(manifest: &str, platform: &str) -> Result<Pick, String> {
 // client does not apply.
 // ---------------------------------------------------------------------------
 
-fn http_client() -> Result<reqwest::Client, String> {
+pub(crate) fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(concat!("iii-browser-worker/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(30))
@@ -762,10 +762,10 @@ pub fn dependency_hint(libraries: &[String], deb_deps: Option<&str>) -> Option<S
 /// `<install dir>/.install.lock`, holding the installing worker's pid. A
 /// lock whose pid is gone (or that is hours old) is a crash leftover and is
 /// taken over.
-struct InstallLock(PathBuf);
+pub(crate) struct InstallLock(PathBuf);
 
 impl InstallLock {
-    fn acquire(dir: &Path) -> Result<Self, String> {
+    pub(crate) fn acquire(dir: &Path) -> Result<Self, String> {
         use std::io::Write;
         let path = dir.join(LOCK_FILE);
         for _ in 0..2 {
@@ -785,8 +785,8 @@ impl InstallLock {
                     }
                     let holder = std::fs::read_to_string(&path).unwrap_or_default();
                     return Err(format!(
-                        "another browser worker (pid {}) is installing Chromium into {} right \
-                         now; wait for it to finish",
+                        "another browser worker (pid {}) is installing into {} right now; \
+                         wait for it to finish",
                         holder.trim(),
                         dir.display()
                     ));

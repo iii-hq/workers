@@ -77,7 +77,8 @@ pub fn ffmpeg_available() -> bool {
 /// shared resolver ([`crate::chromium::resolve_executable`]: config,
 /// `$CHROME`, system installs, the managed download, Playwright/Puppeteer
 /// caches); for Lightpanda and Obscura, the configured `executable` or the
-/// engine's binary on PATH.
+/// engine's binary on PATH, and for Obscura then the copy
+/// `browser::obscura::install` downloaded.
 pub fn detect_executable(cfg: &WorkerConfig) -> Option<std::path::PathBuf> {
     detect(cfg).map(|(path, _)| path)
 }
@@ -94,11 +95,13 @@ pub fn detect(cfg: &WorkerConfig) -> Option<(std::path::PathBuf, Option<Source>)
                 let path = std::path::PathBuf::from(&cfg.executable);
                 return path.exists().then_some((path, None));
             }
-            let binary = match cfg.engine {
-                BrowserEngine::Obscura => OBSCURA_BINARY,
-                _ => LIGHTPANDA_BINARY,
-            };
-            find_on_path(binary).map(|p| (p, None))
+            match cfg.engine {
+                // Then the copy browser::obscura::install put in the cache.
+                BrowserEngine::Obscura => find_on_path(OBSCURA_BINARY)
+                    .or_else(|| crate::obscura::managed_executable(&crate::obscura::install_dir())),
+                _ => find_on_path(LIGHTPANDA_BINARY),
+            }
+            .map(|p| (p, None))
         }
     }
 }
@@ -148,7 +151,8 @@ pub fn missing_executable_issue(cfg: &WorkerConfig) -> DoctorIssue {
         },
         BrowserEngine::Obscura => DoctorIssue {
             what: configured.unwrap_or_else(|| "no `obscura` binary found on PATH".to_string()),
-            enable_how: "download a release archive from \
+            enable_how: "call browser::obscura::install (the worker also installs it on the \
+                         first Obscura launch), or download a release archive from \
                          https://github.com/h4ckf0r0day/obscura/releases (the default build, \
                          which renders) and put `obscura` on PATH, or point the worker config \
                          `executable` at it"

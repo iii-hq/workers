@@ -2269,6 +2269,18 @@ impl Sessions {
         self: &Arc<Self>,
         headful: Option<bool>,
     ) -> Result<Arc<SharedBrowser>, String> {
+        // Nothing configured or on PATH: an Obscura installs itself first
+        // (the ~70 MB download), outside the browser slot so nothing else
+        // waits on it.
+        let cfg = self.config.load_full();
+        if cfg.engine == BrowserEngine::Obscura
+            && cfg.executable.is_empty()
+            && doctor::detect_executable(&cfg).is_none()
+        {
+            crate::obscura::install(false)
+                .await
+                .map_err(|e| format!("installing Obscura failed: {e}"))?;
+        }
         let mut slot = self.browser.lock().await;
         if let Some(shared) = slot.as_ref() {
             return Ok(shared.clone());

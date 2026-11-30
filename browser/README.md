@@ -185,7 +185,7 @@ DevTools Protocol, so the `browser::*` functions are the same code path:
 |---|---|---|
 | `chromium` (default) | Chrome, Chromium, or Edge installed | Everything: live view, real screenshots, pick mode, styles, downloads, `headless: false` |
 | `lightpanda` | The [Lightpanda](https://lightpanda.io) binary (`lightpanda` on PATH, or `executable`) | DOM + JavaScript without rendering: navigate, snapshot, act, evaluate/execute, console and network capture, cookies, history, dom::read |
-| `obscura` | The [Obscura](https://github.com/h4ckf0r0day/obscura) binary (`obscura` on PATH, or `executable`) | Lightpanda's DOM surface plus its own renderer: real screenshots and the live view (screencast) |
+| `obscura` | The [Obscura](https://github.com/h4ckf0r0day/obscura) binary (`obscura` on PATH, `executable`, or installed by the worker) | Lightpanda's DOM surface plus its own renderer: real screenshots and the live view (screencast) |
 
 Lightpanda is a headless browser written in Zig (V8 for JavaScript, its own
 DOM, libcurl for HTTP) that drops the rendering engine on purpose: a single
@@ -231,13 +231,20 @@ text needs fonts it can find); phone emulation only resizes the viewport (no
 touch or mobile user agent); `file://` pages are refused; `headful: true`
 and `browser::sessions::attach` are Chromium only.
 
+Set `engine: obscura` in the browser configuration and you are done: when
+no `executable` is configured and no `obscura` is on PATH, the first tab's
+launch downloads the pinned release (Obscura 0.2.8, about 70 MB, for
+linux x86-64/arm64, macOS x86-64/arm64 and Windows x86-64) into
+`${XDG_CACHE_HOME:-~/.cache}/iii/browser/obscura/<version>/`, refuses it
+unless its sha256 matches the digest pinned in the worker, and runs it.
+That first launch waits for the download. To fetch it ahead of time:
+
 ```bash
-# the default (rendering) build for your platform, e.g. Linux x86-64:
-gh release download -R h4ckf0r0day/obscura -p 'obscura-x86_64-linux.tar.gz'
-tar -xzf obscura-x86_64-linux.tar.gz && mv obscura ~/.local/bin/
+iii call browser::obscura::install --timeout-ms 300000   # { status, path, version }
 ```
 
-Then set `engine: obscura` in the browser configuration.
+An `obscura` on PATH or a configured `executable` always wins over the
+downloaded copy.
 
 ## Quickstart
 

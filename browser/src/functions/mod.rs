@@ -22,6 +22,7 @@ pub mod history;
 pub mod history_list;
 pub mod navigate;
 pub mod network;
+pub mod obscura;
 pub mod pdf;
 pub mod pick;
 pub mod recording;
@@ -185,6 +186,13 @@ pub const CHROMIUM_INSTALL_DESC: &str = "Download Chromium (Chrome for Testing, 
      with a job_id; progress arrives as calls of browser::on-chromium-install-progress (observe \
      it) and in browser::chromium::status. A Chrome installed on the system still takes \
      precedence. Does nothing when a Chromium is already found, unless force=true.";
+pub const OBSCURA_INSTALL_ID: &str = "browser::obscura::install";
+pub const OBSCURA_INSTALL_DESC: &str = "Download the pinned Obscura release (about 70 MB) into the worker's cache \
+     (~/.cache/iii/browser/obscura) for `engine: obscura`, refusing an archive whose sha256 does \
+     not match. Waits until installed (pass a timeout_ms of a few minutes). The worker also runs \
+     this on its own the first time an Obscura browser launches with no binary found; an \
+     `obscura` on PATH or a configured `executable` still takes precedence. Does nothing when \
+     the pinned version is already installed, unless force=true.";
 pub const HANDOFF_ID: &str = "browser::handoff";
 pub const HANDOFF_DESC: &str = "Pause a session for a step only a human can do (CAPTCHA, 2FA, payment): show an in-page \
      continue banner and block until the human clicks it, a browser::handoff::confirm call \
@@ -335,6 +343,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             CHROMIUM_INSTALL_ID,
             CHROMIUM_INSTALL_DESC,
         ),
+        spec::<obscura::ObscuraInstallInput, obscura::ObscuraInstallOutput>(
+            OBSCURA_INSTALL_ID,
+            OBSCURA_INSTALL_DESC,
+        ),
         spec::<navigate::NavigateInput, navigate::NavigateOutput>(NAVIGATE_ID, NAVIGATE_DESC),
         spec::<snapshot::SnapshotInput, snapshot::SnapshotOutput>(SNAPSHOT_ID, SNAPSHOT_DESC),
         spec::<elements::ElementsInput, elements::ElementsOutput>(ELEMENTS_ID, ELEMENTS_DESC),
@@ -440,6 +452,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_doctor(iii, sessions);
     register_chromium_status(iii, sessions);
     register_chromium_install(iii, sessions);
+    register_obscura_install(iii);
     register_navigate(iii, sessions);
     register_snapshot(iii, sessions);
     register_elements(iii, sessions);
@@ -2254,6 +2267,27 @@ fn register_chromium_install(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(CHROMIUM_INSTALL_DESC),
+    );
+}
+
+fn register_obscura_install(iii: &Arc<IIIClient>) {
+    iii.register_function(
+        OBSCURA_INSTALL_ID,
+        RegisterFunction::new_async(move |req: obscura::ObscuraInstallInput| async move {
+            let done = crate::obscura::install(req.force)
+                .await
+                .map_err(|e| handler_err(format!("obscura install failed: {e}")))?;
+            Ok::<_, Error>(obscura::ObscuraInstallOutput {
+                status: if done.downloaded {
+                    obscura::ObscuraInstallStatus::Installed
+                } else {
+                    obscura::ObscuraInstallStatus::AlreadyInstalled
+                },
+                path: done.path.display().to_string(),
+                version: done.version,
+            })
+        })
+        .description(OBSCURA_INSTALL_DESC),
     );
 }
 

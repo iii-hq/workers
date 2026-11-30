@@ -81,6 +81,9 @@ enum Lane {
     Chromium,
     Lightpanda,
     Obscura,
+    /// `engine: obscura` with no binary anywhere: the worker downloads it.
+    /// Runs only with `BROWSER_TEST_OBSCURA_INSTALL=1` (a ~70 MB download).
+    ObscuraInstall,
 }
 
 fn obscura_binary() -> Option<PathBuf> {
@@ -151,6 +154,10 @@ async fn boot_with(lane: Lane, chromium_seed: Option<String>) -> Option<Harness>
                 "browser:\n  engine: lightpanda\n  executable: {}\n",
                 serde_json::to_string(&bin.to_string_lossy()).ok()?
             ))
+        }
+        Lane::ObscuraInstall => {
+            std::env::var_os("BROWSER_TEST_OBSCURA_INSTALL")?;
+            Some("browser:\n  engine: obscura\n".to_string())
         }
         Lane::Obscura => {
             let bin = obscura_binary()?;
@@ -226,6 +233,10 @@ async fn boot_with(lane: Lane, chromium_seed: Option<String>) -> Option<Harness>
         .env("III_COMPOSE_DIR", &data_dir)
         // The worker writes its `iii ps` marker under $HOME/.iii/run.
         .env("HOME", &data_dir);
+    if lane == Lane::ObscuraInstall {
+        // A cold cache of its own, so the download really happens.
+        worker_cmd.env(browser::chromium::CACHE_DIR_ENV, data_dir.join("cache"));
+    }
     if seed.is_some() {
         worker_cmd.arg("--config").arg(&seed_path);
     }
@@ -1162,6 +1173,76 @@ async fn obscura_engine_drives_the_dom_and_paints() {
     )
     .await;
 
+    client.shutdown_async().await;
+}
+
+/// `engine: obscura` on a machine with none: the first tab's launch
+/// downloads the pinned release into the (private, cold) cache, checks its
+/// digest, and runs it; `browser::obscura::install` then has nothing to do.
+/// Skips unless `BROWSER_TEST_OBSCURA_INSTALL=1` (a ~70 MB download) and
+/// no `obscura` is on PATH.
+#[tokio::test]
+async fn obscura_installs_itself_on_first_launch() {
+    if which::which("obscura").is_ok() {
+        eprintln!("skipping: an obscura on PATH would win over the download");
+        return;
+    }
+    let Some(h) = boot_lane(Lane::ObscuraInstall).await else {
+        eprintln!("skipping: `iii` missing or BROWSER_TEST_OBSCURA_INSTALL unset");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &str, payload: serde_json::Value, timeout_ms: u64| {
+        let client = &client;
+        let function_id = function_id.to_string();
+        async move {
+            client
+                .call(CallRequest {
+                    function_id,
+                    payload,
+                    action: None,
+                    timeout_ms: Some(timeout_ms),
+                })
+                .await
+                .expect("call failed")
+        }
+    };
+
+    let doctor = call("browser::doctor", json!({}), 10_000).await;
+    assert_eq!(doctor["ok"], false, "nothing installed yet: {doctor}");
+
+    let url = serve_html("<!doctype html><title>installed</title><p>hi</p>");
+    let started = call("browser::sessions::start", json!({ "url": url }), 300_000).await;
+    let session_id = started["session_id"]
+        .as_str()
+        .expect("session_id")
+        .to_string();
+    let title = call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": "document.title" }),
+        15_000,
+    )
+    .await;
+    assert_eq!(title["value"], "installed", "{title}");
+
+    let doctor = call("browser::doctor", json!({}), 10_000).await;
+    assert_eq!(doctor["ok"], true, "{doctor}");
+    assert!(
+        doctor["chromium_path"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("cache/obscura/0.2.8/obscura")),
+        "{doctor}"
+    );
+    let again = call("browser::obscura::install", json!({}), 60_000).await;
+    assert_eq!(again["status"], "already-installed", "{again}");
+
+    call(
+        "browser::sessions::stop",
+        json!({ "session_id": session_id }),
+        15_000,
+    )
+    .await;
     client.shutdown_async().await;
 }
 
