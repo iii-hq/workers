@@ -6,6 +6,8 @@ import type { Deploy, Health, LogHistogram, Status } from '../types'
 import { apiPath, type Board, base, DEPLOY_BASE, st } from './base'
 import { DEV, devList, devProject } from './deploys'
 
+const DEV_CONSOLE = 'https://cloud.iii.dev/iii/registry/dev'
+
 export const LOGS_NOW = Date.parse('2026-11-29T03:20:00Z')
 export const TRACE = '4f1c9a2e7b3d4a6c9e1f0b8d5a2c7e31'
 
@@ -22,7 +24,7 @@ const dep = (n: number, sha: string, live: string): Deploy => ({
   stages: [st('validation', 'passed', null, 5_000)],
   created_at: new Date(Date.parse(live) - 200_000).toISOString(),
   finished_at: live,
-  console_url: `https://cloud.iii.dev/iii/registry/dev/deployments/${n}`,
+  console_url: `${DEV_CONSOLE}/deployments/${n}`,
 })
 const d17 = dep(17, '98a3223f1b2c3d4e5f60718293a4b5c6d7e8f901', '2026-11-27T10:55:00Z')
 const d16 = { ...dep(16, '5be1d09a2b3c4d5e6f708192a3b4c5d6e7f80912', '2026-11-27T09:50:00Z'), status: 'replaced', outcome: 'replaced' } as Deploy

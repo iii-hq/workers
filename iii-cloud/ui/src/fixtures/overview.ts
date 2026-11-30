@@ -6,6 +6,8 @@ import { apiPath, type Board, base, DEPLOY_BASE, ENV, TEAM } from './base'
 import { DEV as DEV_DEPLOYS, devDeploys, devList, devProject } from './deploys'
 import { DEV, health, home, homeCloud, NEW_SHA } from './manage'
 
+const DEV_CONSOLE = 'https://cloud.iii.dev/iii/registry/dev'
+
 const manageOverview: Board = {
   status: home,
   context: { at: 'env', env: DEV.id },
@@ -102,7 +104,7 @@ const worker = (
   check_id: `chk-${n}`,
   created_at: at,
   finished_at: at,
-  console_url: `https://cloud.iii.dev/iii/registry/dev/deployments/${n}`,
+  console_url: `${DEV_CONSOLE}/deployments/${n}`,
   stages: [],
   ...over,
 })

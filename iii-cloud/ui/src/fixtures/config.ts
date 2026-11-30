@@ -5,6 +5,8 @@ import type { Status, Values } from '../types'
 import { apiPath, type Board, base, check, DEPLOY_BASE, ENV, project } from './base'
 import { devSecretValues } from './settings'
 
+const PROD_CONSOLE = 'https://cloud.iii.dev/iii/activity-report/production'
+
 const D = (number: number) => `dep-activity-${number}`
 const version = (
   number: number,
@@ -34,7 +36,7 @@ const deploy = (n: number, sha: string) => ({
   status: 'ready' as const,
   outcome: 'ready' as const,
   pr: null,
-  console_url: `https://cloud.iii.dev/iii/activity-report/production/deployments/${n}`,
+  console_url: `${PROD_CONSOLE}/deployments/${n}`,
 })
 
 export const activityStatus: Status = {
