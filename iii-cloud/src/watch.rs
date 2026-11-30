@@ -245,11 +245,20 @@ fn names_for(ctx: &Ctx, id: &str) -> (Option<String>, Option<String>, String) {
 /// `replaced` is not terminal: the confirmed deployment that replaced it is
 /// the one to follow.
 pub fn record(ctx: &Ctx, deploy: &Deploy) {
+    record_with(ctx, deploy, false);
+}
+
+/// `only_new`: only when the store has no record of it yet, checked in the same store update, so a discovery
+/// (`learn`) never replaces what another writer stored after it looked.
+fn record_with(ctx: &Ctx, deploy: &Deploy, only_new: bool) {
     let selected_team = crate::check::selected(ctx)
         .ok()
         .filter(|sel| sel.env.id == deploy.environment_id)
         .map(|sel| sel.team_id);
-    let prev_status = ctx.store.update(|st| {
+    let Some(prev_status) = ctx.store.update(|st| {
+        if only_new && st.deploys.iter().any(|d| d.id == deploy.id) {
+            return None;
+        }
         // Where it was made from, the first time it is seen with its project selected.
         if !st.deploy_origins.contains_key(&deploy.id)
             && let Some(origin) = origin_of(st, &deploy.environment_id, selected_team.clone())
@@ -262,8 +271,10 @@ pub fn record(ctx: &Ctx, deploy: &Deploy) {
             .find(|d| d.id == deploy.id)
             .map(|d| d.status.clone());
         st.put_deploy(deploy.clone());
-        prev
-    });
+        Some(prev)
+    }) else {
+        return;
+    };
     crate::alerts::on_deploy(ctx, deploy, prev_status.as_deref());
     let wakes = deploy.status == "needs_action" && prev_status.as_deref() != Some("needs_action");
     // A deployment replaced by one this worker did not make ends for us: wake
@@ -867,14 +878,23 @@ pub fn learn(ctx: &Arc<Ctx>, team: &str, at: &crate::alerts::Place, id: String) 
 
 async fn read_unknown(ctx: &Arc<Ctx>, team: &str, at: &crate::alerts::Place, id: &str) {
     let env = &at.environment_id;
-    let Ok(body) = ctx
-        .call(&Req::get(format!(
-            "/teams/{team}/environments/{env}/deployments/{id}"
-        )))
-        .await
-    else {
-        return;
-    };
+    let req = Req::get(format!("/teams/{team}/environments/{env}/deployments/{id}"));
+    // A read that failed is tried again a few times (its last event may never come again), until it is known.
+    let mut body = None;
+    for rest in [2, 4, 8, 0] {
+        match ctx.call(&req).await {
+            Ok(b) => {
+                body = Some(b);
+                break;
+            }
+            Err(_) if rest > 0 => tokio::time::sleep(ctx.secs(rest)).await,
+            Err(_) => {}
+        }
+        if ctx.store.read(|st| st.deploys.iter().any(|d| d.id == id)) {
+            break;
+        }
+    }
+    let Some(body) = body else { return };
     let cfg = ctx.config().await;
     let release = has_release(ctx, team, env).await;
     // The console's names are the selected project's only for its own environments.
@@ -885,7 +905,8 @@ async fn read_unknown(ctx: &Arc<Ctx>, team: &str, at: &crate::alerts::Place, id:
         })
     });
     let n = if mine {
-        names(ctx)
+        let (team, project, _) = names(ctx);
+        (team, project, at.environment.clone())
     } else {
         (None, None, at.environment.clone())
     };
@@ -902,8 +923,12 @@ async fn read_unknown(ctx: &Arc<Ctx>, team: &str, at: &crate::alerts::Place, id:
     if is_terminal(&deploy.status) {
         deploy = finish(ctx, team, env, deploy).await;
     }
-    record(ctx, &deploy);
-    if !is_terminal(&deploy.status) {
+    record_with(ctx, &deploy, true);
+    // Ours, or the one another writer stored meanwhile: followed while it moves.
+    if ctx
+        .store
+        .read(|st| st.deploys.iter().any(|d| d.id == id && d.is_moving()))
+    {
         follow(ctx, deploy.id.clone());
     }
 }

@@ -224,15 +224,16 @@ async fn cancel_push(
     loop {
         // After an answer that settled nothing, the next change of status of the deployment is what is waited for.
         let prior = seen.clone();
-        let Some(d) = watch
+        let found = watch
             .wait(ctx, target, since, old, deadline, |d| {
                 status_of(d) != prior.as_deref().unwrap_or("")
             })
-            .await
-            .ok()
-            .flatten()
-        else {
-            return running;
+            .await;
+        let d = match found {
+            Ok(Some(d)) => d,
+            // A failed read is not "nothing carries it": wait on, as far as the deadline.
+            Err(_) if Instant::now() < deadline => continue,
+            Ok(None) | Err(_) => return running,
         };
         seen = Some(status_of(&d).to_string());
         match (
@@ -342,6 +343,8 @@ impl PushWatch {
         let until = tokio::time::Instant::from_std(deadline);
         loop {
             match tokio::time::timeout_at(until, self.rx.recv()).await {
+                // Ids that queued up meanwhile: past the deadline, the list read below covers them.
+                Ok(Some(_)) if Instant::now() >= deadline => break,
                 Ok(Some(id)) => {
                     if let Ok(body) = ctx.call(&Req::get(format!("{}/{id}", self.base))).await
                         && let Some(d) = found(&json!({ "deployments": [body] }))
