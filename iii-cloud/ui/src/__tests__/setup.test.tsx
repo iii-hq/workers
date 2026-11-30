@@ -676,7 +676,9 @@ describe('no folder known yet, and adding a project', () => {
     const sentence =
       'This folder is iii-hq/notes. billing is built from iii-hq/billing: pick a folder of that repository.'
     const f = following((p) => {
-      if (p.cloud_project_id) throw Object.assign(new Error(sentence), { code: 'REPOSITORY_MISMATCH' })
+      // As the engine hands it over: the code in front of the worker's sentence.
+      if (p.cloud_project_id)
+        throw Object.assign(new Error(`REPOSITORY_MISMATCH: ${sentence}`), { code: 'REPOSITORY_MISMATCH' })
       return fresh
     })
     await mount(f.status, add, { ...cloud, 'iii-cloud::project::resolve': f.resolve })
@@ -688,6 +690,10 @@ describe('no folder known yet, and adding a project', () => {
     expect(text().split(sentence)).toHaveLength(2)
     expect(text()).toContain('Where is iii-hq/billing on this machine?')
     expect(opened()).toEqual(['Project'])
+    // The sentence only, never the code; and the button can't import the folder read before while billing waits.
+    expect(text()).not.toContain('REPOSITORY_MISMATCH')
+    expect(primary()?.hasAttribute('disabled')).toBe(true)
+    expect(text()).toContain('Pick the folder of iii-hq/billing first.')
   })
 
   it('the import button creates nothing checked: use, never check, then the environment page', async () => {
@@ -696,6 +702,8 @@ describe('no folder known yet, and adding a project', () => {
     expect(text()).toContain(
       'This links the folder to billing · production. Nothing is checked or deployed until you press Deploy.',
     )
+    // A project already in iii cloud lists no file of the folder: the one shown is the environment's, said so.
+    expect(text()).not.toContain('None found in this folder yet')
     await click(primary())
     expect(of(h, 'iii-cloud::project::use')).toEqual([
       { path: '/home/you/workspaces/billing', cloud_project_id: 'p-billing', environment_id: 'e-b', mode: 'worktree' },

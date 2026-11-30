@@ -5,6 +5,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
 import { useCallback, useEffect, useState } from 'react'
 import { useCloud } from './api'
+import { plainMessage } from './model'
 import { Notice } from './parts'
 import type { Status, WorkerError } from './types'
 
@@ -122,7 +123,7 @@ export function Refusal({ error, onPath }: { error: WorkerError; onPath: (dir: s
   return (
     <Notice
       variant="warn"
-      headline={error.message}
+      headline={plainMessage(error)}
       action={
         main ? (
           <Button size="sm" variant="secondary" onClick={() => onPath(main)}>

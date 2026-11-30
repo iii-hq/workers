@@ -383,7 +383,9 @@ function Confirm({
   // Why the button waits, in words; null when it can go.
   const why = !project
     ? 'Pick the folder of your project first.'
-    : !project.team && project.teams.length > 0
+    : pin
+      ? `Pick the folder of ${pin.repository || pin.name} first.`
+      : !project.team && project.teams.length > 0
       ? 'Choose a team first.'
       : noAccess
         ? `iii cloud can't see ${project.repository} on GitHub yet.`
@@ -475,7 +477,12 @@ function Confirm({
         ? wayNote(env)
         : undefined
   const fileValue = file?.path ?? composeFile(project?.environment?.manifest)
-  const fileNoteText = file ? fileNote(file, false, false) : 'None found in this folder yet'
+  // No file listed (a project already in iii cloud lists none here): the one shown is the environment's own.
+  const fileNoteText = file
+    ? fileNote(file, false, false)
+    : fileValue
+      ? `The file ${env?.name ?? 'the environment'} deploys from`
+      : 'None found in this folder yet'
   const done = () => setOpen(null)
   const toggle = (r: Row) => () => {
     if (refused) actions.setError(null)
