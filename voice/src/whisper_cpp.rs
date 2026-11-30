@@ -297,13 +297,27 @@ fn check_model(cfg: &WorkerConfig) -> Result<ModelFile, String> {
     if !model_installed(cfg) {
         return Err(model_error(&path, "is missing or incomplete"));
     }
+    read_model_file(path, external_command(cfg).is_none())
+}
 
+pub(crate) fn custom_model_size(configured: &str) -> Result<u64, String> {
+    if configured.is_empty() || models::find(configured).is_some() {
+        return Err("Enter the path to a Whisper GGML model file on the worker".to_string());
+    }
+    let path = iii_worker_paths::resolve_path(configured);
+    if !path.is_file() {
+        return Err(model_error(&path, "is missing or is not a file"));
+    }
+    read_model_file(path, true).map(|model| model.len)
+}
+
+fn read_model_file(path: PathBuf, require_ggml: bool) -> Result<ModelFile, String> {
     let mut file = std::fs::File::open(&path)
         .map_err(|e| model_error(&path, &format!("cannot be opened ({e})")))?;
     let metadata = file
         .metadata()
         .map_err(|e| model_error(&path, &format!("cannot be read ({e})")))?;
-    if external_command(cfg).is_none() {
+    if require_ggml {
         let mut magic = [0; 4];
         file.read_exact(&mut magic)
             .map_err(|e| model_error(&path, &format!("cannot be read ({e})")))?;

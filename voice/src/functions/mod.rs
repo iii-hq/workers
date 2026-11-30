@@ -93,6 +93,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<speak::StopRequest, speak::StopResponse>(speak::STOP_ID, speak::STOP_DESC),
         spec::<catalog::ListRequest, catalog::ListResponse>(catalog::LIST_ID, catalog::LIST_DESC),
+        spec::<catalog::InspectCustomRequest, catalog::CustomModelEntry>(
+            catalog::INSPECT_CUSTOM_ID,
+            catalog::INSPECT_CUSTOM_DESC,
+        ),
         spec::<catalog::DownloadRequest, catalog::DownloadResponse>(
             catalog::DOWNLOAD_ID,
             catalog::DOWNLOAD_DESC,
@@ -176,6 +180,13 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
+        catalog::INSPECT_CUSTOM_ID,
+        catalog::INSPECT_CUSTOM_DESC,
+        catalog::inspect_custom
+    );
+    register!(
+        iii,
+        state,
         catalog::DOWNLOAD_ID,
         catalog::DOWNLOAD_DESC,
         catalog::download
@@ -197,7 +208,7 @@ mod tests {
     #[test]
     fn every_function_id_is_namespaced_and_unique() {
         let ids: Vec<&str> = catalog().iter().map(|s| s.function_id).collect();
-        assert_eq!(ids.len(), 13);
+        assert_eq!(ids.len(), 14);
         for id in &ids {
             assert!(id.starts_with("voice::"), "{id}");
         }

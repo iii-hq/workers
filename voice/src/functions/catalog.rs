@@ -1,5 +1,6 @@
 //! `voice::models::*` — the local model catalog and its downloads.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::AppState;
 use crate::events::EventKind;
 use crate::models::{self, Progress, ProgressSink};
+use crate::whisper_cpp;
 
 pub const LIST_ID: &str = "voice::models::list";
 pub const LIST_DESC: &str = "List the speech models the local backend can run, which one is active, \
@@ -26,7 +28,7 @@ pub struct ModelEntry {
     pub id: String,
     pub name: String,
     /// `streaming_transducer` (live partials), `offline_nemo_transducer`
-    /// (second pass), `whisper_ggml` (whisper-cli weights), or `piper_onnx` (neural TTS).
+    /// (second pass), `whisper_ggml` (Whisper weights), or `piper_onnx` (neural TTS).
     pub kind: crate::models::ModelKind,
     pub languages: Vec<String>,
     /// SPDX id of the model weights' license.
@@ -45,11 +47,25 @@ pub struct ListResponse {
     pub active: String,
     pub models_dir: String,
     pub models: Vec<ModelEntry>,
+    pub whisper_languages: Vec<&'static str>,
+    pub custom_models: Vec<CustomModelEntry>,
 }
 
 pub async fn list(state: &AppState, _req: ListRequest) -> Result<ListResponse, String> {
     let cfg = state.cfg.read().await.clone();
     let dir = cfg.models_path();
+    let custom_paths = cfg.stt.whisper_cpp.custom_models.clone();
+    let custom_models = tokio::task::spawn_blocking(move || {
+        custom_paths
+            .into_iter()
+            .map(|path| {
+                let size = whisper_cpp::custom_model_size(&path).ok();
+                CustomModelEntry::new(path, size)
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| format!("Cannot list custom voice models: {e}"))?;
     Ok(ListResponse {
         active: cfg.stt.model.clone(),
         models_dir: dir.to_string_lossy().into_owned(),
@@ -67,7 +83,57 @@ pub async fn list(state: &AppState, _req: ListRequest) -> Result<ListResponse, S
                 installed: m.is_installed(&dir),
             })
             .collect(),
+        whisper_languages: (0..=whisper_rs::get_lang_max_id())
+            .filter_map(whisper_rs::get_lang_str)
+            .collect(),
+        custom_models,
     })
+}
+
+pub const INSPECT_CUSTOM_ID: &str = "voice::models::inspect_custom";
+pub const INSPECT_CUSTOM_DESC: &str = "Check that a custom Whisper model path points to a readable \
+                                      GGML file on the worker and return its name and size.";
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct InspectCustomRequest {
+    /// Absolute path or path relative to the Compose project directory.
+    pub path: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CustomModelEntry {
+    pub path: String,
+    pub name: String,
+    /// Null when the saved path is unavailable or has an invalid header.
+    pub size_bytes: Option<u64>,
+}
+
+impl CustomModelEntry {
+    fn new(path: String, size_bytes: Option<u64>) -> Self {
+        let name = Path::new(&path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&path)
+            .to_owned();
+        Self {
+            path,
+            name,
+            size_bytes,
+        }
+    }
+}
+
+pub async fn inspect_custom(
+    _state: &AppState,
+    request: InspectCustomRequest,
+) -> Result<CustomModelEntry, String> {
+    tokio::task::spawn_blocking(move || {
+        let path = request.path.trim();
+        let size = whisper_cpp::custom_model_size(path)?;
+        Ok(CustomModelEntry::new(path.to_owned(), Some(size)))
+    })
+    .await
+    .map_err(|e| format!("Cannot check custom voice model: {e}"))?
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]

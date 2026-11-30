@@ -226,6 +226,18 @@ language and prefers your browser's region when it matches the language. Setup
 applies the settings after the downloads finish. You can change the speech model
 later in **Voice → Overview → Transcription model**.
 
+### Find and add transcription models
+
+In **Voice → Models**, choose a language under **Listening models** to see
+compatible catalog models. Select **Setup suggestions only** to see the same
+recommendation and alternatives as the microphone setup for that language.
+
+Under **Custom transcription models**, enter the path to a Whisper GGML file
+on the worker and select **Add custom model**. Paths can be absolute or relative
+to the Compose project directory. The worker checks that it can read the file
+and that it has a GGML header. Choose **Use for transcription** to activate the
+saved model. **Remove saved path** clears its entry and keeps the file on disk.
+
 ### Choose a read-aloud voice manually
 
 Piper is not limited to Brazilian Portuguese. In Overview → Neural voice,
@@ -412,6 +424,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.whisper_cpp.command` | empty | Empty or `whisper-cli` uses embedded Whisper. An explicit path or custom command name selects an external program. |
 | `stt.whisper_cpp.device` | `auto` | Embedded Whisper compute device. `auto` prefers Vulkan on Linux and otherwise uses CPU. `cpu` forces CPU. |
 | `stt.whisper_cpp.model` | `whisper-large-v3-turbo` | Catalog id (`whisper-tiny`, `whisper-base`, `whisper-small`, `whisper-medium`, `whisper-large-v3-turbo`) or a custom GGML file path. Download catalog models from the Voice page or `voice::models::download`; custom paths remain user-managed. |
+| `stt.whisper_cpp.custom_models` | `[]` | Saved local GGML paths shown under Custom transcription models. |
 | `stt.whisper_cpp.language`, `timeout_secs` | `auto`, `300` | ISO 639-1 language hint (`pt`) or automatic detection, and the transcription timeout in seconds. |
 | `tts.backend` | `host` | `piper` (natural local neural voice), `host` (local WAV synthesis with `say` on macOS or `espeak-ng` on Linux, returned to the browser), `openai` (`/v1/audio/speech`, audio returned to the caller), `router` (llm-router's `router::speak`, any registered speech provider, audio returned to the caller), or `off`. |
 | `tts.piper.device` | `auto` | Prefer NVIDIA CUDA, with CPU fallback; `cpu` forces CPU. Requires GPU dependencies in the Piper environment to accelerate. |
@@ -438,6 +451,7 @@ the `openai` backend with an empty `api_key`.
 | `voice::speech::prepare` | Prepare a growing Markdown snapshot without audio; returns plain text and the chunk character cap. |
 | `voice::speak::stop` | Legacy compatibility: returns `stopped: 0`; browser playback is stopped locally. |
 | `voice::models::list` / `voice::models::download` / `voice::models::remove` | Local model catalog, install, delete. |
+| `voice::models::inspect_custom` | Check a custom Whisper GGML file on the worker and return its name and size. |
 | `voice::doctor` | Backends, model state, the clean-up model, open sessions. |
 
 ## Events

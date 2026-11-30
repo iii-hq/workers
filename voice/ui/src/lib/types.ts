@@ -135,8 +135,15 @@ export interface ModelsListResponse {
   active: string
   models_dir: string
   models: ModelInfo[]
+  whisper_languages?: string[]
+  custom_models?: CustomModelEntry[]
 }
 
+export interface CustomModelEntry {
+  path: string
+  name: string
+  size_bytes: number | null
+}
 export type ModelsDownloadRequest = {
   id?: string
 }

@@ -28,6 +28,11 @@ describe('automatic Voice setup', () => {
       .toEqual([whisper.id, detector.id])
   })
 
+  it('suggests multilingual models for Chinese without including English-only models', () => {
+    expect(voiceSetupTranscriptionOptions(catalog, 'zh').map(({ model }) => model.id))
+      .toEqual([whisper.id, detector.id, turbo.id])
+  })
+
   it('recommends Parakeet v2 for English and selects its embedded recognizer', () => {
     const plan = voiceSetupPlan({ ...portuguese, language: 'en' }, catalog, live.id, ['en-US'])
     expect(plan.transcription).toEqual(parakeet)

@@ -225,6 +225,10 @@ pub struct WhisperCppSttConfig {
     #[serde(default = "default_whisper_cpp_model")]
     pub model: String,
 
+    /// Saved paths to user-managed Whisper GGML files on the worker.
+    #[serde(default)]
+    pub custom_models: Vec<String>,
+
     /// ISO 639-1 language code such as `pt`; empty or `auto` detects it.
     #[serde(default = "default_whisper_cpp_language")]
     pub language: String,
@@ -544,6 +548,7 @@ impl Default for WhisperCppSttConfig {
             command: default_whisper_cpp_command(),
             device: WhisperDevice::default(),
             model: default_whisper_cpp_model(),
+            custom_models: Vec::new(),
             language: default_whisper_cpp_language(),
             timeout_secs: default_whisper_cpp_timeout_secs(),
         }

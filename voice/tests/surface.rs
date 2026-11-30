@@ -21,6 +21,7 @@ fn the_catalog_lists_every_public_function_in_order() {
             "voice::speech::prepare",
             "voice::speak::stop",
             "voice::models::list",
+            "voice::models::inspect_custom",
             "voice::models::download",
             "voice::models::remove",
             "voice::doctor",

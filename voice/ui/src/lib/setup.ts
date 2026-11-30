@@ -1,5 +1,5 @@
 import { DEFAULTS, type JsonObject, setPath } from './config'
-import { isTranscriptionModel, useModelConfig } from './models'
+import { isTranscriptionModel, supportsLanguage, useModelConfig } from './models'
 import type { ModelInfo, SetupLanguageResponse } from './types'
 
 export interface VoiceSetupPlan {
@@ -17,8 +17,7 @@ const WHISPER_OPTIONS = [
 ] as const
 
 export function voiceSetupTranscriptionOptions(models: readonly ModelInfo[], language: string) {
-  const supported = models.filter((model) => isTranscriptionModel(model) && model.languages.some((code) =>
-    code === 'multilingual' || code.split('-')[0].toLowerCase() === language))
+  const supported = models.filter((model) => isTranscriptionModel(model) && supportsLanguage(model, language))
   const native = supported.filter((model) => model.kind === 'offline_nemo_transducer')
   const whisper = WHISPER_OPTIONS.flatMap(({ id, description }) => {
     const model = supported.find((entry) => entry.id === id && entry.kind === 'whisper_ggml')

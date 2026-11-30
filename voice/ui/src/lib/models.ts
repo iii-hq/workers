@@ -1,5 +1,5 @@
 import type { JsonObject } from './config'
-import { setPath } from './config'
+import { getPath, setPath } from './config'
 import { formatBytes } from '@iii-dev/console-ui/format'
 import type { ModelInfo } from './types'
 
@@ -36,15 +36,28 @@ export function isTranscriptionModel(model: ModelInfo): boolean {
   return model.kind === 'whisper_ggml' || model.kind === 'offline_nemo_transducer'
 }
 
+export function supportsLanguage(model: ModelInfo, language: string): boolean {
+  return model.languages.some((code) => code === 'multilingual' || code.split('-')[0].toLowerCase() === language)
+}
+
+export function savedCustomModelPaths(current: JsonObject): string[] {
+  const paths = getPath(current, ['stt', 'whisper_cpp', 'custom_models'])
+  return Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string') : []
+}
+
+export function useWhisperModelConfig(current: JsonObject, model: string): JsonObject {
+  let next = setPath(current, ['stt', 'backend'], 'whisper_cpp')
+  next = setPath(next, ['stt', 'whisper_cpp', 'model'], model)
+  return setPath(next, ['stt', 'whisper_cpp', 'command'], '')
+}
+
 /** A catalog choice only changes the backend when that model requires it. */
 export function useModelConfig(current: JsonObject, model: ModelInfo): JsonObject {
   if (model.kind === 'piper_onnx') {
     return setPath(setPath(current, ['tts', 'backend'], 'piper'), ['tts', 'piper', 'model'], model.id)
   }
   if (model.kind === 'whisper_ggml') {
-    let next = setPath(current, ['stt', 'backend'], 'whisper_cpp')
-    next = setPath(next, ['stt', 'whisper_cpp', 'model'], model.id)
-    return setPath(next, ['stt', 'whisper_cpp', 'command'], '')
+    return useWhisperModelConfig(current, model.id)
   }
   if (model.kind === 'offline_nemo_transducer') {
     return setPath(setPath(current, ['stt', 'backend'], 'local'), ['stt', 'final_model'], model.id)

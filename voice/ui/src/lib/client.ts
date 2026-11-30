@@ -7,6 +7,7 @@
 
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import type {
+  CustomModelEntry,
   DictationListResponse,
   DictationPushRequest,
   DictationPushResponse,
@@ -65,6 +66,10 @@ export function speakStop(iii: ExtensionIii, req: SpeakStopRequest = {}): Promis
 
 export function modelsList(iii: ExtensionIii): Promise<ModelsListResponse> {
   return iii.call<ModelsListResponse>('voice::models::list', {})
+}
+
+export function inspectCustomModel(iii: ExtensionIii, path: string): Promise<CustomModelEntry> {
+  return iii.call<CustomModelEntry>('voice::models::inspect_custom', { path })
 }
 
 export function modelsDownload(iii: ExtensionIii, req: ModelsDownloadRequest = {}): Promise<ModelsDownloadResponse> {
