@@ -6,7 +6,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { loadConfig, type Config } from '../src/config.js';
 import { ON_AGENT_EVENT_FN, ON_RAW_EVENT_FN, registerAgentFeeds } from '../src/agent-feed.js';
 import { localRun } from '../src/iii-plugin/local-run.js';
-import { executeRun, RunPayloadSchema } from '../src/run.js';
+import { executeRun, RunPayloadSchema, register } from '../src/run.js';
 import { fakeClaude } from './_helpers/fake-claude.js';
 import { type FakeIii, fakeIii } from './_helpers/fake-iii.js';
 import {
@@ -15,6 +15,7 @@ import {
   initMsg,
   resultMsg,
   scriptedQuery,
+  toolResultMsg,
   type QueryCapture,
 } from './_helpers/fake-query.js';
 
@@ -903,5 +904,129 @@ describe('turn settle in claude_turns', () => {
   it('rejects an empty or oversized turn_id', () => {
     expect(() => RunPayloadSchema.parse({ prompt: 'x', turn_id: '' })).toThrow();
     expect(() => RunPayloadSchema.parse({ prompt: 'x', turn_id: 'x'.repeat(201) })).toThrow();
+  });
+});
+
+describe('bridged turn stop', () => {
+  const errorResult = {
+    ...resultMsg,
+    subtype: 'error_during_execution',
+    is_error: true,
+    result: '',
+    errors: ['the model call failed'],
+  };
+
+  /**
+   * A live bridged turn, driven like the Agent SDK drives one: after its
+   * result the process's input is closed, so an interrupt is never answered,
+   * and the process runs on until `close()` ends it.
+   */
+  async function liveBridgedTurn(script: {
+    result?: Record<string, unknown>;
+    closeThrows?: boolean;
+  }) {
+    const fake = fakeIii();
+    const cfg = { ...(await baseConfig()), host_bridge: true };
+    const feeds = registerAgentFeeds(fake.iii);
+    register(fake.iii, () => cfg, feeds.agent.emit, feeds.raw.emit);
+    const seen = { interrupts: 0, closes: 0, bridged: false };
+    let toolCallLive: () => void = () => {};
+    const duringToolCall = new Promise<void>((resolve) => {
+      toolCallLive = resolve;
+    });
+    let resultTaken: () => void = () => {};
+    const afterResult = new Promise<void>((resolve) => {
+      resultTaken = resolve;
+    });
+    let interrupted: () => void = () => {};
+    const interruptSent = new Promise<void>((resolve) => {
+      interrupted = resolve;
+    });
+    let closed: () => void = () => {};
+    const processEnded = new Promise<void>((resolve) => {
+      closed = resolve;
+    });
+    let inputOpen = true;
+    queryMock.mockImplementation(((args: { options: Record<string, unknown> }) => {
+      seen.bridged = typeof args.options.spawnClaudeCodeProcess === 'function';
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield initMsg;
+          yield assistantMsg;
+          if (script.result) {
+            yield toolResultMsg;
+            inputOpen = false;
+            yield script.result;
+            resultTaken();
+            await processEnded;
+            if (script.closeThrows) throw new Error('Claude Code process terminated by signal');
+            return;
+          }
+          toolCallLive();
+          await interruptSent;
+          yield { ...errorResult, errors: ['[Request interrupted by user for tool use]'] };
+        },
+        interrupt: () => {
+          seen.interrupts += 1;
+          if (!inputOpen) return new Promise<void>(() => {});
+          interrupted();
+          return Promise.resolve();
+        },
+        close: () => {
+          seen.closes += 1;
+          closed();
+        },
+      };
+    }) as never);
+    const run = fake.registered.get('claude::run')?.({
+      prompt: 'Run the shell command: sleep 120',
+      session_id: 'bridge-stop',
+    }) as Promise<Record<string, unknown>>;
+    const stop = () =>
+      Promise.race([
+        fake.registered.get('claude::stop')?.({ session_id: 'bridge-stop' }),
+        new Promise((resolve) => setTimeout(() => resolve('claude::stop never answered'), 1_000)),
+      ]);
+    return { fake, seen, run, stop, duringToolCall, afterResult };
+  }
+
+  it('bridge stop during a tool call: the turn ends as interrupted', async () => {
+    const turn = await liveBridgedTurn({});
+    await turn.duringToolCall;
+    expect(await turn.stop()).toEqual({ session_id: 'bridge-stop', stopped: true });
+    expect(await turn.run).toMatchObject({
+      stop_reason: 'interrupted',
+      is_error: false,
+      result: 'Stopped by claude::stop.',
+    });
+    expect(turn.seen).toEqual({ interrupts: 1, closes: 0, bridged: true });
+    expect(turn.fake.state.get('claude_turns/bridge-stop')).toMatchObject({ status: 'stopped' });
+  });
+
+  it('bridge stop after the result: ends the process a background command keeps alive', async () => {
+    for (const closeThrows of [false, true]) {
+      const turn = await liveBridgedTurn({ result: resultMsg, closeThrows });
+      await turn.afterResult;
+      expect(await turn.stop()).toEqual({ session_id: 'bridge-stop', stopped: true });
+      expect(await turn.run).toMatchObject({
+        stop_reason: 'interrupted',
+        is_error: false,
+        result: 'done',
+      });
+      expect(turn.seen).toEqual({ interrupts: 0, closes: 1, bridged: true });
+      expect(turn.fake.state.get('claude_turns/bridge-stop')).toMatchObject({ status: 'stopped' });
+    }
+  });
+
+  it('bridge stop after a failed result: the turn keeps its failure', async () => {
+    const turn = await liveBridgedTurn({ result: errorResult });
+    await turn.afterResult;
+    expect(await turn.stop()).toEqual({ session_id: 'bridge-stop', stopped: true });
+    expect(await turn.run).toMatchObject({
+      stop_reason: 'error_during_execution',
+      is_error: true,
+      result: 'the model call failed',
+    });
+    expect(turn.seen).toEqual({ interrupts: 0, closes: 1, bridged: true });
   });
 });

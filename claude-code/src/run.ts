@@ -547,12 +547,24 @@ async function runReserved(
     // between this check and the handle's promotion, so no stop slips between.
     const stoppedEarly = handle.stopped === true;
     const q = stoppedEarly ? null : query({ prompt, options });
+    /** The turn's result has arrived: the SDK closes the process's input with it. */
+    let outcomeSeen = false;
+    /** A stop ended the process after its result, while it was still running. */
+    let cutAfterOutcome = false;
     // promote the placeholder to the real interrupt now that the query exists.
     // Its answer is discarded on purpose: a caller of `claude::stop` learns
     // whether a run WAS live from the stop response, and the SDK's control
     // reply adds nothing a caller can act on.
     if (q) {
       handle.interrupt = async () => {
+        // After the result an interrupt cannot reach the process, whose input
+        // is closed, and its answer never comes; a background task can keep
+        // the process, and with it this run, alive for long. End it instead.
+        if (outcomeSeen) {
+          cutAfterOutcome = true;
+          q.close();
+          return;
+        }
         await q.interrupt();
       };
     }
@@ -583,7 +595,10 @@ async function runReserved(
         // The child transcript sees every event before the feeds or the record
         // do, so neither failing can lose what the turn produced.
         if (msg.type === 'stream_event') sink?.streamEvent((msg as { event?: unknown }).event);
-        if (msg.type === 'result') stoppedAtOutcome = handle.stopped === true;
+        if (msg.type === 'result') {
+          stoppedAtOutcome = handle.stopped === true;
+          outcomeSeen = true;
+        }
         await rawFeed(session_id, msg);
         if (msg.type === 'system' && msg.subtype === 'init') {
           markHeadless(msg.session_id);
@@ -653,10 +668,14 @@ async function runReserved(
         }
       }
     } catch (err) {
-      stoppedAtOutcome = handle.stopped === true;
-      isError = true;
-      stopReason = 'error';
-      resultText = String(err);
+      // Ending the process after its result may end the stream with an error:
+      // the turn's outcome is the result it already gave.
+      if (!cutAfterOutcome) {
+        stoppedAtOutcome = handle.stopped === true;
+        isError = true;
+        stopReason = 'error';
+        resultText = String(err);
+      }
     }
     // A requested stop: the interrupted query answers with an error result (or
     // throws), which is how it was stopped, not a failure. A turn that finished
@@ -665,6 +684,11 @@ async function runReserved(
       isError = false;
       stopReason = 'interrupted';
       resultText = 'Stopped by claude::stop.';
+    } else if (cutAfterOutcome && !isError && stopReason === 'end') {
+      // The stop ended what the process still ran after a good result: the
+      // turn keeps its reply and says it was stopped. A failed one keeps its
+      // failure.
+      stopReason = 'interrupted';
     }
     // slot release is handled by executeRun's finally (covers setup throws too)
 
