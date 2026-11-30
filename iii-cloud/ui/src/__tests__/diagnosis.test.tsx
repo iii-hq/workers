@@ -25,7 +25,7 @@ describe('a failed deployment with a diagnosis (Next5)', () => {
     expect(el.querySelector('.iii-cloud-rec-title')?.textContent).toContain('Failed')
     const t = text()
     expect(t).toContain('dev still serves #7. Nothing changed for your users.')
-    expect(t).toMatch(/#8 · 5d0e3aa · started .*16:10 · a push to GitHub by bruno · not checked first/)
+    expect(t).toMatch(/#8 · 5d0e3aa · started .*16:10 · a push to GitHub by bruno · deployed without a check/)
     // Where it stopped: the same lines as a plain failure, the failed one open with its log.
     const lines = [...el.querySelectorAll('.iii-cloud-cs-cline')].map((l) => l.textContent)
     expect(lines).toEqual([
@@ -102,3 +102,14 @@ function answerOf(v: unknown) {
     [apiPath('/variables', DEV.id)]: { variables: [{ name: 'LOG_LEVEL' }] },
   })
 }
+
+describe('the failed step where the agent fix is offered', () => {
+  it('drops the "fix and push" sentence for the place of the cause, and keeps other hints', async () => {
+    const { agentHint } = await import('../FailureCard')
+    const hand = 'Fix the build in your repository and push; the build log of this deployment (Logs, source Build) shows why.'
+    expect(agentHint(hand, ['error: x'])).toBe('The cause is in the lines below.')
+    expect(agentHint(hand, [])).toBeNull()
+    expect(agentHint('The base image timed out. Fix it and push.', [])).toBe('The base image timed out.')
+    expect(agentHint('The base image timed out.', [])).toBe('The base image timed out.')
+  })
+})

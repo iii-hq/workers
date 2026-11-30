@@ -59,9 +59,9 @@ describe('Env7: #20 failed at Build while dev still serves #17', () => {
     expect(card()).toContain('iii cloud stopped it after 10 min: pulling the base image rust:1.91 timed out.')
     expect(card()).toContain('took 1 to 3 min in all.')
     const buttons = [...el.querySelectorAll('.iii-cloud-next-actions button')].map((b) => b.textContent)
-    expect(buttons).toEqual(["Read #20's logs", 'Retry #20', 'Ask your agent to fix it'])
-    expect(btn('Ask your agent to fix it')?.getAttribute('data-variant')).toBe('primary')
-    expect(btn('Retry #20')?.getAttribute('data-variant')).toBe('secondary')
+    expect(buttons).toEqual(["Read #20's logs", 'Fix with your agent', 'Retry #20'])
+    expect(btn('Fix with your agent')?.getAttribute('data-variant')).toBe('primary')
+    expect(btn('Retry #20')?.getAttribute('data-variant')).toBe('ghost')
     // The list is not Retry's: no row of Deployments offers it.
     expect([...el.querySelectorAll('li.iii-cloud-dep button')].map((b) => b.textContent).join()).not.toContain('Retry')
   })
@@ -91,7 +91,7 @@ describe('Env7: #20 failed at Build while dev still serves #17', () => {
   it('Ask your agent hands the failure over, then goes to the Deploy place', async () => {
     const h = await board('env-failed')
     await settle()
-    await click(btn('Ask your agent to fix it'))
+    await click(btn('Fix with your agent'))
     await settle()
     expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({
       kind: 'deploy_fix',

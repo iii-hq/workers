@@ -91,11 +91,11 @@ export function FailedActions({
       <Button variant="secondary" onClick={() => go({ at: 'logs', env: deploy.environment_id, deploy: deploy.id })}>
         {`Read #${deploy.number}'s logs`}
       </Button>
-      <Button variant="secondary" disabled={locked} onClick={() => onRetry(deploy)}>
+      <FixButton host={host} status={status} deploy={deploy} go={go} />
+      <Button variant="ghost" disabled={locked} onClick={() => onRetry(deploy)}>
         <RotateCw size={16} aria-hidden />
         {`Retry #${deploy.number}`}
       </Button>
-      <FixButton host={host} status={status} deploy={deploy} go={go} label="Ask your agent to fix it" />
     </>
   )
 }

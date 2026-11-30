@@ -164,16 +164,26 @@ export function WorkersPanel({
         ? plural(groups.length, 'group')
         : undefined
   const workers = [...health.workers].sort((a, b) => a.worker.localeCompare(b.worker))
+  // Several groups run workers of the same name (database, queue, state): each tile sits under its group's name.
+  const names = [...new Set(workers.map((w) => w.group ?? ''))].sort()
+  const byGroup = names.length > 1 ? names : ['*']
   return (
     <SectionCard title="Workers" end={end ? <span className="iii-cloud-desc">{end}</span> : undefined}>
-      <ul className="iii-cloud-workers">
-        {workers.map((w) => (
-          <li key={`${w.group ?? ''}/${w.worker}`} className="iii-cloud-worker">
-            <Dot tone={!w.ready ? 'alert' : w.crashloop || (w.restarts ?? 0) > 0 ? 'warn' : 'ok'} />
-            {w.worker}
-          </li>
-        ))}
-      </ul>
+      {byGroup.map((g) => (
+        <div key={g}>
+          {g === '*' ? null : <p className="iii-cloud-lbl iii-cloud-faint">{g ? `Group ${g}` : 'No group'}</p>}
+          <ul className="iii-cloud-workers">
+            {workers
+              .filter((w) => g === '*' || (w.group ?? '') === g)
+              .map((w) => (
+                <li key={`${w.group ?? ''}/${w.worker}`} className="iii-cloud-worker">
+                  <Dot tone={!w.ready ? 'alert' : w.crashloop || (w.restarts ?? 0) > 0 ? 'warn' : 'ok'} />
+                  {w.worker}
+                </li>
+              ))}
+          </ul>
+        </div>
+      ))}
       <p className="iii-cloud-desc iii-cloud-workers-foot">
         <span className="iii-cloud-grow">
           {down.length

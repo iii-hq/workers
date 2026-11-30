@@ -1122,6 +1122,7 @@ export function CheckStage(props: CheckStageProps) {
           title={`Check ${source} for ${env}`}
           sub={<GoesSub s={s} c={null} env={env} onChange={onChange} />}
           action={<PageAction onClick={() => undefined} disabled>{`Deploy to ${env}`}</PageAction>}
+          note={UNLOCKS}
           narrow={narrow}
         />
         {panel}
@@ -1741,7 +1742,14 @@ export function CheckStage(props: CheckStageProps) {
     barNote = off ?? barNote
   } else {
     primary = <PageAction onClick={() => undefined} disabled>{`Deploy to ${env}`}</PageAction>
-    barNote = UNLOCKS
+    // The reason says what the button waits for in this state; the phone bar says the same under it.
+    note = barNote = running
+      ? 'Unlocks when this check passes'
+      : c && problemsN
+        ? problemsN === 1
+          ? 'Unlocks when the problem below is fixed'
+          : `Unlocks when the ${problemsN} problems below are fixed`
+        : UNLOCKS
   }
   const action = (
     <span className="iii-cloud-row">

@@ -144,7 +144,7 @@ describe("a failed deployment's record (Env3)", () => {
     expect(el.querySelector('.iii-cloud-rec-title')?.textContent).toContain('Failed')
     // The three cells are one line under the title.
     expect(el.querySelectorAll('.iii-cloud-cell')).toHaveLength(0)
-    expect(t).toMatch(/#2 · 86c49e1 · started .* · a push to GitHub by a teammate · not checked first/)
+    expect(t).toMatch(/#2 · 86c49e1 · started .* · a push to GitHub by a teammate · deployed without a check/)
     expect(t).toContain('dev still serves #6. Nothing changed for your users.')
     expect(t).toContain('Where it stopped')
     const lines = [...el.querySelectorAll('.iii-cloud-cs-cline')]

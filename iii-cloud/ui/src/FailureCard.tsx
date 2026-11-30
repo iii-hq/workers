@@ -42,6 +42,17 @@ export function failedLine(d: Deploy): string {
   return `Deployment #${d.number} failed at ${failedStage(d)}${d.error ? `: ${failureWords(d.error)}` : ''}`
 }
 
+/**
+ * The hint where the page offers the agent's fix: the sentences that send the person to fix and push by hand are
+ * dropped, and the step says where the cause is instead.
+ */
+export function agentHint(hint: string | null | undefined, lines: string[]): string | null {
+  if (!hint) return null
+  const kept = hint.split(/(?<=[.!?])\s+/).filter((x) => !/\bpush\b/i.test(x))
+  if (kept.length === hint.split(/(?<=[.!?])\s+/).length) return hint
+  return kept.length ? kept.join(' ') : lines.length ? 'The cause is in the lines below.' : null
+}
+
 /** The failing stage's last lines, as the worker kept them. */
 export function failureTail(d: Deploy): string[] {
   return d.failure ? d.failure.log_tail : d.log_tail
@@ -193,7 +204,7 @@ export function FailureCard({
   origin?: Origin
 }) {
   const f = deploy.failure
-  const hint = f ? f.hint : deploy.error?.hint
+  const rawHint = f ? f.hint : deploy.error?.hint
   const envRow = status.project?.environments.find((e) => e.id === deploy.environment_id)
   const env = envRow?.name ?? 'the environment'
   const lines = failureTail(deploy)
@@ -214,6 +225,8 @@ export function FailureCard({
       )
     : null
   const worker = deploy.error?.worker ?? f?.worker
+  // Where the agent's fix is offered, the step doesn't also say "fix it by hand and push".
+  const hint = missing ? rawHint : agentHint(rawHint, lines)
   const secrets = () => go?.({ at: 'secrets', env: deploy.environment_id })
   // The agent's bar only on the deployment it fixes: the page stays (it never jumps to an older check); another
   // failure keeps its own button.
@@ -360,7 +373,7 @@ export function FailureCard({
           <p className="iii-cloud-desc">
             {`#${deploy.number} · `}
             <Mono>{sha7(deploy.commit.sha)}</Mono>
-            {` · started ${when(deploy.created_at)}${origin ? ` · ${origin.origin}` : ''}${origin ? (origin.checked ? ' · checked first' : ' · not checked first') : ''}`}
+            {` · started ${when(deploy.created_at)}${origin ? ` · ${origin.origin}` : ''}${origin ? (origin.checked ? ' · checked first' : ' · deployed without a check') : ''}`}
           </p>
           {servingLine}
           {act && !narrow ? <p className="iii-cloud-desc">{actNote}</p> : null}

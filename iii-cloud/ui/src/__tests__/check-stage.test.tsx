@@ -84,9 +84,8 @@ describe('opening the screen', () => {
     expect(text()).toContain("billing: 2 commits dev doesn't have, to dev")
     expect(text()).toContain('api/worker-compose-prod.yaml')
     expect(deployButton()?.hasAttribute('disabled')).toBe(true)
-    // The canvas draws no line under the header's action; the phone's bar is where it says when Deploy unlocks.
-    expect(el.querySelector('.iii-cloud-stephead-reason')).toBeNull()
-    expect(text()).not.toContain('Unlocks when')
+    // The grey Deploy says under itself when it unlocks.
+    expect(el.querySelector('.iii-cloud-stephead-reason')?.textContent).toBe('Unlocks when a check passes')
     expect(h.calls.filter((c) => c.id !== 'iii-cloud::status')).toEqual([])
     await click(btn('Check'))
     expect(lastCall(h.calls)).toEqual({
@@ -1358,12 +1357,11 @@ describe('the check follows the canvas', () => {
     expect(primaries()).toHaveLength(0)
   })
 
-  it('the header says no "Unlocks when" line; the phone bar does, once', async () => {
+  it('the grey Deploy says what it waits for under the header action, and the phone bar says the same', async () => {
     await stage(B('deploy-problems'))
-    expect(el.querySelector('.iii-cloud-stephead-reason')).toBeNull()
-    expect(text()).not.toContain('Deploy unlocks when a check passes.')
+    expect(el.querySelector('.iii-cloud-stephead-reason')?.textContent).toMatch(/^Unlocks when the (problem|\d+ problems) below (is|are) fixed$/)
     await stage(B('deploy-problems'), {}, { narrow: true })
-    expect(el.querySelector('.iii-cloud-cs-barnote')?.textContent).toBe('Unlocks when a check passes')
+    expect(el.querySelector('.iii-cloud-cs-barnote')?.textContent).toMatch(/^Unlocks when the (problem|\d+ problems) below (is|are) fixed$/)
   })
 
   it('ready: the commits and the compose file are links in the line under the title; the confirmation links the changes', async () => {
