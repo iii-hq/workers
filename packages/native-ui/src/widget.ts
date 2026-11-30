@@ -10,6 +10,7 @@
 
 import { type Accessor, type Component, createContext, useContext } from 'solid-js'
 import { ICONS, LIMITS } from './generated/catalog'
+import { widgetSupport } from './runtime/widget-support'
 import type { JsonObject, JsonValue } from './types'
 
 // ── Declarations ────────────────────────────────────────────────────────────
@@ -167,6 +168,15 @@ export interface WidgetDefinition<P extends Record<string, ParamSpec> = Record<s
 export function defineWidget<P extends Record<string, ParamSpec> = Record<string, never>>(
   widget: WidgetOptions<P>,
 ): WidgetDefinition<P> {
+  // The first widget brings in the code defineApp and the mount need for it
+  // (runtime/widget-support), so a bundle without widgets carries none of it.
+  widgetSupport.current ??= {
+    declaration: widgetDeclaration,
+    resolveParams,
+    maxOf,
+    readSurface,
+    context: WidgetContext,
+  }
   return { ...widget, __widget: true }
 }
 
@@ -205,7 +215,7 @@ export interface WidgetDeclaration {
 
 const ID = /^[a-z][a-z0-9-]{0,31}$/
 const ICON = /^[a-z0-9]+(-[a-z0-9]+)*$/
-const KNOWN_ICONS = new Set<string>(ICONS)
+let knownIcons: Set<string> | undefined
 
 function fail(where: string, message: string): never {
   throw new Error(`defineApp: widget ${where}: ${message}`)
@@ -339,7 +349,8 @@ export function widgetDeclaration(id: string, w: WidgetDefinition, appCatalog: n
   if (typeof w.view !== 'function') fail(`"${id}"`, 'has no view')
   const title = text(`"${id}" title`, w.title, 40)
   if (typeof w.icon !== 'string' || !ICON.test(w.icon)) fail(`"${id}" icon`, 'must be a kebab-case Lucide name')
-  if (!KNOWN_ICONS.has(w.icon))
+  knownIcons ??= new Set<string>(ICONS)
+  if (!knownIcons.has(w.icon))
     console.warn(
       `native-ui: widget "${id}" icon "${w.icon}" is not in the catalogue's icons; hosts draw a neutral square`,
     )
@@ -493,7 +504,7 @@ export interface WidgetHandle<P extends Record<string, ParamSpec> = Record<strin
   max(key: keyof P & string): number
 }
 
-export const WidgetContext = createContext<WidgetHandle>()
+export const WidgetContext = /* @__PURE__ */ createContext<WidgetHandle>()
 
 /** The widget being rendered: its size, box and parameters, as signals. */
 export function useWidget<W extends WidgetDefinition = WidgetDefinition>(): W extends WidgetDefinition<infer P>

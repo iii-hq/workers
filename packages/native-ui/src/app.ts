@@ -17,19 +17,11 @@ import {
 } from 'solid-js'
 import { CATALOG_VERSION, FEATURES, IN, LIMITS, OP, ROOT_PAGE } from './generated/catalog'
 import { appCatalog, clearPage, ElementNode, hasPageRoot, nodeById, setPageRoot, warnOnce } from './runtime/tree'
+import { widgetSupport } from './runtime/widget-support'
 import { isVmStop, onEntry, push, reportError, run } from './runtime/wire'
 import type { JsonObject } from './types'
 import { SDK_VERSION } from './version'
-import {
-  maxOf,
-  readSurface,
-  resolveParams,
-  WidgetContext,
-  type WidgetDeclaration,
-  type WidgetDefinition,
-  type WidgetHandle,
-  widgetDeclaration,
-} from './widget'
+import type { WidgetDeclaration, WidgetDefinition, WidgetHandle } from './widget'
 
 /** A mounted page instance. */
 export interface PageRef {
@@ -102,7 +94,12 @@ export function defineApp(app: AppDefinition): void {
   if (widgets.length > LIMITS.maxWidgetsPerApp) {
     throw new Error(`defineApp: at most ${LIMITS.maxWidgetsPerApp} widgets, got ${widgets.length}`)
   }
-  for (const [id, def] of widgets) declaredWidgets.set(id, { def, decl: widgetDeclaration(id, def, catalog) })
+  for (const [id, def] of widgets) {
+    // Installed by defineWidget (runtime/widget-support): without it, this is not one of its results.
+    const support = widgetSupport.current
+    if (!support) throw new Error(`defineApp: widget "${id}": is not a defineWidget(…) result`)
+    declaredWidgets.set(id, { def, decl: support.declaration(id, def, catalog) })
+  }
   appCatalog.version = catalog
   appCatalog.widgets = declaredWidgets.size ? Math.max(...[...declaredWidgets.values()].map((w) => w.decl.catalog)) : 0
   push([
@@ -184,6 +181,10 @@ function mountWidget(inst: number, id: string, given: JsonObject, surfaceValue: 
     return
   }
   const { def, decl } = widget
+  // Declared, so defineWidget installed the support.
+  const { readSurface, resolveParams, maxOf, context } = widgetSupport.current as NonNullable<
+    typeof widgetSupport.current
+  >
   const first = readSurface(surfaceValue, decl.size)
   const [size, setSize] = createSignal(first.size)
   const [box, setBox] = createSignal({ w: first.w, h: first.h }, { equals: (a, b) => a.w === b.w && a.h === b.h })
@@ -214,7 +215,7 @@ function mountWidget(inst: number, id: string, given: JsonObject, surfaceValue: 
     })
     catchError(
       () => {
-        const content = createComponent(WidgetContext.Provider, {
+        const content = createComponent(context.Provider, {
           value: handle,
           get children() {
             return createComponent(def.view, {})
