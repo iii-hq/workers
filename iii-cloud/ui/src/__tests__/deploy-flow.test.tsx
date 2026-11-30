@@ -219,18 +219,18 @@ describe('the canvas: Change and the deployment', () => {
     )
   })
 
-  it('failed: What happened is inline with the log link at its foot, the failed stage is tinted, the one not run says so', async () => {
+  it("failed: the failed deployment's own page, where it stopped as lines, the failed one open with the log link at its foot", async () => {
     await board('deploy-follow-failed')
-    const cause = region('What happened')
-    expect(cause?.querySelector('[role=toolbar], header, .iii-cloud-panel-head')).toBeNull()
-    expect(cause?.querySelector('.iii-cloud-cs-causefoot a')?.textContent).toBe('Full log in iii cloud')
-    const rows = [...(region('Deployment stages')?.querySelectorAll('li') ?? [])]
-    expect(rows.map((r) => r.getAttribute('data-tone'))).toEqual(['ok', 'ok', 'ok', 'alert', 'edge'])
-    expect(rows.at(-1)?.textContent).toContain('not run')
-    expect(rows.at(-1)?.textContent).not.toContain('not reached')
-    // One primary on the view, and the header carries no extra line under it.
+    const marks = [...el.querySelectorAll('.iii-cloud-cs-cline .iii-cloud-mark')].map((m) =>
+      m.getAttribute('data-mark'),
+    )
+    expect(marks).toEqual(['ok', 'ok', 'ok', 'bad', 'wait'])
+    const open = region('Workers, open')
+    expect([...(open?.querySelectorAll('a') ?? [])].map((a) => a.textContent)).toContain('Full log in iii cloud')
+    const lines = [...el.querySelectorAll('.iii-cloud-cs-cline')]
+    expect(lines.at(-1)?.textContent).toContain('not run')
+    // One primary on the view.
     expect(el.querySelectorAll('button[data-variant=primary]')).toHaveLength(1)
-    expect(el.querySelector('.iii-cloud-stephead-reason')).toBeNull()
   })
 
   it('a phone: the bar names the place "Deploy to dev"', async () => {
@@ -400,18 +400,17 @@ describe('the deployment', () => {
 
   it('failed on the cloud: the cause in one sentence, the explanation, the log lines, the way out', async () => {
     await board('deploy-follow-failed')
-    expect(title()).toBe('Deployment #6 stopped while starting the workers')
+    expect(title()).toBe('The search worker ran out of memory while starting')
     expect(text()).toContain('dev still serves #5. Nothing changed for your users.')
-    const cause = region('What happened')
-    expect(cause?.textContent).toContain('The search worker ran out of memory while starting')
+    const cause = region('Workers, open')
     expect(cause?.textContent).toContain('Machines in the jobs group on dev have 512 MB')
     expect(cause?.textContent).toContain('search: heap 498 MB / 512 MB')
-    expect(cause?.querySelector('a')?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev/deployments/6')
-    expect(cause?.querySelector('a')?.textContent).toContain('Full log in iii cloud')
+    const log = [...(cause?.querySelectorAll('a') ?? [])].find((a) => a.textContent === 'Full log in iii cloud')
+    expect(log?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev/deployments/6')
     expect(btn('Fix with your agent')).toBeTruthy()
   })
 
-  it('Fix with your agent hands the failure to the agent and the screen returns to the check', async () => {
+  it('Fix with your agent hands the failure to the agent, and the screen stays on the failed deployment', async () => {
     const h = await board(
       'deploy-follow-failed',
       {},
@@ -421,11 +420,11 @@ describe('the deployment', () => {
     await flush()
     const handoff = h.calls.find((c) => c.id === 'iii-cloud::handoff')
     expect(handoff?.payload).toMatchObject({ kind: 'deploy_fix', deployment_id: 'dep-6' })
-    expect(title()).not.toMatch(/stopped/)
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(title()).toBe('The search worker ran out of memory while starting')
+    expect(region('Problems')).toBeNull()
   })
 
-  it('arriving at a failed deployment the agent is already fixing shows the check, where the agent is', async () => {
+  it('arriving at a failed deployment the agent is fixing shows that deployment, with the agent on top, not an older check', async () => {
     const failed = boards['deploy-follow-failed'].status
     const fixing = {
       ...failed,
@@ -442,9 +441,13 @@ describe('the deployment', () => {
       },
     } as Status
     await mount(fixing, ctx({ at: 'deploy', env: DEV.id, deploy: 'dep-6' }))
-    // Its bar says what it does; the failed deployment is the problem it works on.
-    expect(region('Your agent')?.textContent).toContain('Your agent is fixing 1 problem')
-    expect(region('Problems')?.textContent).toContain('The search worker ran out of memory while starting')
+    // Its bar says what it does, over the failure it works on; the check comes when its fix is checked.
+    expect(title()).toBe('The search worker ran out of memory while starting')
+    expect(region('Your agent')?.textContent).toContain('Your agent is fixing this failure')
+    expect(region('Your agent')?.textContent).toContain('Reading the log')
+    expect(text()).toContain('Next: its fix is checked, then you confirm the deploy.')
+    expect(region('Problems')).toBeNull()
+    expect(btn('Fix with your agent')).toBeNull()
     expect(btn('Stop')).toBeTruthy()
   })
 
@@ -913,7 +916,7 @@ describe('a narrow pane', () => {
     const { ui } = await import('./util')
     ui.narrow = true
     await board('deploy-follow-failed')
-    expect(el.querySelector('.iii-cloud-cs-bar')?.textContent).toContain('Fix with your agent')
-    expect(el.querySelector('.iii-cloud-stephead-fwd')).toBeNull()
+    expect(el.querySelector('.iii-cloud-recbar')?.textContent).toContain('Fix with your agent')
+    expect(el.querySelector('.iii-cloud-rec-head button')).toBeNull()
   })
 })

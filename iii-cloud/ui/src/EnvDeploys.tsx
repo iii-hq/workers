@@ -3,7 +3,7 @@ import { EmptyState } from '@iii-dev/console-ui'
 import type { ReactNode } from 'react'
 import { useCloud } from './api'
 import { type DeploymentList, StateChip, useBars } from './EnvOverview'
-import { FailureCard, failureTitle, stoppedAt } from './FailureCard'
+import { FailureCard, failureTitle } from './FailureCard'
 import { useLocked } from './hub'
 import {
   dealtIn,
@@ -283,7 +283,6 @@ export function DeploymentRecord({
     ],
     ['Started', `${when(d.created_at)} · ${o.origin}`],
     ['Checked first', o.checked ? 'Yes, before it was deployed.' : 'No.'],
-    ...(narrow && failed ? ([['Stopped at', stoppedAt(d)]] as [string, string][]) : []),
   ]
   const cells = (
     <dl className="iii-cloud-cells">
@@ -305,9 +304,7 @@ export function DeploymentRecord({
         narrow={narrow}
         go={go}
         origin={o}
-      >
-        {cells}
-      </FailureCard>
+      />
     )
   }
   return (

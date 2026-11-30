@@ -19,7 +19,7 @@ import {
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { ChevronDown, CircleAlert, CircleDashed, Check as Done, Info, Loader2 } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { AgentControls } from './AgentRow'
+import { AgentBar, AgentControls, StateMark } from './AgentRow'
 import { useDeployments } from './api'
 import { askedAt, clock, FOLDER_NOTE, useFolderNote, useLaunch } from './asked'
 import { ConfigImportDialog } from './ConfigImport'
@@ -661,8 +661,8 @@ function Rows({ rows }: { rows: Row[] }) {
 }
 
 /** One of the check's two lines: a button that opens its body in place (a line with no body is plain). */
-type CheckLine = {
-  key: 'plan' | 'run'
+export type CheckLine = {
+  key: string
   name: string
   mark: Mark
   sub: string
@@ -671,6 +671,37 @@ type CheckLine = {
   /** It opens by itself: the check's own trouble (its foot says what to do), or a run in progress. */
   opens: boolean
   foot: ReactNode
+}
+
+/** Lines one under the other (the check's, a failed deployment's steps), each opening in place, its trouble under it. */
+export function LineList({
+  lines,
+  opened,
+  setOpened,
+}: {
+  lines: CheckLine[]
+  opened: Record<string, boolean>
+  setOpened: (f: (o: Record<string, boolean>) => Record<string, boolean>) => void
+}) {
+  return (
+    <div className="iii-cloud-cs-lines">
+      {lines.map((l) => (
+        <div key={l.key} className="iii-cloud-cs-lineblock">
+          <LineButton
+            line={l}
+            open={opened[l.key] ?? l.opens}
+            onToggle={() => setOpened((o) => ({ ...o, [l.key]: !(o[l.key] ?? l.opens) }))}
+          />
+          {l.body && (opened[l.key] ?? l.opens) ? (
+            <section id={`iii-cloud-cs-body-${l.key}`} className="iii-cloud-cs-lbody" aria-label={`${l.name}, open`}>
+              {l.body}
+            </section>
+          ) : null}
+          {l.foot}
+        </div>
+      ))}
+    </div>
+  )
 }
 
 function LineButton({ line, open, onToggle }: { line: CheckLine; open: boolean; onToggle: () => void }) {
@@ -776,15 +807,6 @@ function PlainNeed({ item: i }: { item: Item }) {
 /* ── The problems: one row each, who fixes it ──────────────────────── */
 
 type Line = { key: string; title: ReactNode; detail: string | null; id: string | null }
-
-/** The mark of a bar or a row: a status dot, or a ring (solid: starting or on it now; dashed: next). */
-function StateMark({ mark }: { mark: 'alert' | 'warn' | 'live' | 'ok' | 'ring' | 'dashed' }) {
-  return mark === 'ring' || mark === 'dashed' ? (
-    <span className="iii-cloud-cs-ring" data-mark={mark} aria-hidden />
-  ) : (
-    <Dot tone={mark} />
-  )
-}
 
 /** A row of the problems list: a mark, what and the controls, and who fixes it (and where it is). */
 function ProblemRow({
@@ -2132,16 +2154,7 @@ export function CheckStage(props: CheckStageProps) {
         />
       ))}
 
-      {bar ? (
-        <section className="iii-cloud-cs-agent" aria-label="Your agent">
-          <StateMark mark={bar.mark} />
-          <span className="iii-cloud-cs-agenttext">
-            <span className="iii-cloud-cs-agenttitle">{bar.title}</span>
-            {bar.sub ? <span className="iii-cloud-cs-detail">{bar.sub}</span> : null}
-          </span>
-          <span className="iii-cloud-cs-agentacts">{bar.acts}</span>
-        </section>
-      ) : null}
+      {bar ? <AgentBar {...bar} /> : null}
 
       {!replaced ? (
         <SectionCard
@@ -2162,28 +2175,7 @@ export function CheckStage(props: CheckStageProps) {
           }
           flush
         >
-          {/* One line under the other, each with what it opens and its trouble right under it. */}
-          <div className="iii-cloud-cs-lines">
-            {checkLines.map((l) => (
-              <div key={l.key} className="iii-cloud-cs-lineblock">
-                <LineButton
-                  line={l}
-                  open={opened[l.key] ?? l.opens}
-                  onToggle={() => setOpened((o) => ({ ...o, [l.key]: !(o[l.key] ?? l.opens) }))}
-                />
-                {l.body && (opened[l.key] ?? l.opens) ? (
-                  <section
-                    id={`iii-cloud-cs-body-${l.key}`}
-                    className="iii-cloud-cs-lbody"
-                    aria-label={`${l.name}, open`}
-                  >
-                    {l.body}
-                  </section>
-                ) : null}
-                {l.foot}
-              </div>
-            ))}
-          </div>
+          <LineList lines={checkLines} opened={opened} setOpened={setOpened} />
         </SectionCard>
       ) : null}
 

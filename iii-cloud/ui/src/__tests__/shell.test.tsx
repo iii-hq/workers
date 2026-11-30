@@ -519,7 +519,7 @@ describe('the hand-over between places, end to end', () => {
     expect(path()).toBe('Home / registry · dev / Secrets and variables')
   })
 
-  it("a failed deployment's record: Fix with your agent hands off, then opens the Deploy screen", async () => {
+  it("a failed deployment's record: Fix with your agent hands off, and the record stays", async () => {
     const h = await board('manage-deploys-failed')
     await settle()
     expect(path()).toBe('Home / registry · dev / Deployment #2')
@@ -529,7 +529,7 @@ describe('the hand-over between places, end to end', () => {
       kind: 'deploy_fix',
       deployment_id: 'dep-2',
     })
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deployment #2')
   })
 
   it('chat cards open routes that exist: the check, the secrets page, a deployment followed, a deployment recorded', async () => {
