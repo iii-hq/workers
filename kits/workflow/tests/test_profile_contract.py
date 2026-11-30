@@ -374,6 +374,11 @@ class ProfileContractTests(unittest.TestCase):
             "the stacks your run's checks started are your run's (Step E's end sweep)"])
         for name, text in (("workflow", self.profile), ("verifier", self.verifier)):
             self.assertEqual((text.count("pkill"), text.count("killall")), (0, 0), name)
+    def test_a_check_without_a_login_ends_live_not_checked(self):
+        # The stack runs on a private HOME: a worker that signs in with the user's login never is.
+        self.assertHasAll(self.verifier, [
+            "   - a container whose log says it is not signed in (no login, no credentials, unauthorized): each item whose list has it is `unsure`, its card too, reason `<KEY>: live not checked: <container> has no login`;\n   - an error in a `path://` container's own log",
+            "A call whose output says a container is not signed in is `unsure`, reason `<KEY>: live not checked: <container> has no login`, never a reason."])
 
 if __name__ == "__main__":
     unittest.main()
