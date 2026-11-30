@@ -379,6 +379,27 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll(self.verifier, [
             "   - a container whose log says it is not signed in (no login, no credentials, unauthorized): each item whose list has it is `unsure`, its card too, reason `<KEY>: live not checked: <container> has no login`;\n   - an error in a `path://` container's own log",
             "A call whose output says a container is not signed in is `unsure`, reason `<KEY>: live not checked: <container> has no login`, never a reason."])
+    def test_the_run_ticket_says_what_review_ran_and_why(self):
+        self.assertHasAll(self.profile, [
+            "followed on the direct path by `Review: none (direct: no independent check)`",
+            "- **Review:** card check, ticket check; second vote: <V>; branch review: <B>",
+            "Here it reads `second vote: pending; branch review: pending`",
+            "`none (no Hard card)`", "in the plain flow, `none (plain flow)`",
+            "`<KEY> (Hard: <signal>, marked by <planner | card check>)`",
+            "`: held`, `: refuted` or `: not settled (<reason>)`",
+            "`will run (<critic=on | Hard ticket <KEY> | the goal asks for <a review | an audit | a thorough pass>>)`",
+            "`if two or more tickets are verified (critic=auto)`",
+            "`not run (critic=off)`",
+            "`ran (<reason>): <pass | fail>, <kept> of <found> findings kept`",
+            "`not run (<one verified ticket, no Hard card | no verified ticket | critic=off | stopped: <reason>>)`",
+            "3. Rewrite R's `Review` bullet with its end form (Step A.4), then comment the report on R",
+            "and R's `Review` bullet as it ends, one bullet each",
+            "and a new card with one rewrites R's `Review` bullet",
+            ": not voted (<the card ended <outcome> before a pass>)`",
+            "Each rewrite is one `kanban::ticket::update` of R's description, as Step A.10 records the Baseline bullet",
+            "a resume keeps the bullet it reads",
+            "With the board off there is no R: the plan message carries the bullet as one line `Review: …`"])
+        self.assertEqual(self.profile.count("review: not run (<one verified ticket | critic=off>)"), 0)
 
 if __name__ == "__main__":
     unittest.main()
