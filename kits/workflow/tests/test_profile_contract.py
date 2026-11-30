@@ -271,7 +271,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertEqual(slots, {
             "explore-<angle>": "read", "design-<stance>": "plan", "refute-<stance>": "check",
             "plan": "plan", "cards": "check", "<k>-work": "work", "<k>-check": "check",
-            "<k>-code": "code", "batch-work": "code", "batch-check": "check",
+            "<k>-code": "code", "batch-work": "code", "batch-check": "check", "batch-vote": "check",
             "critic": "check", "refute": "check"})
         self.assertIn('one node `baseline` = `{"profile":"workflow-verifier","model":"<work model>"',
                       self.profile)
@@ -406,6 +406,26 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll(self.verifier, [
             "`<KEY>: hard: <signal>: \"<the card's words that meet it>\"`",
             "Never a reason to remove a `Hard` bullet."])
+    def test_a_hard_pass_gets_a_second_vote_that_holds_only_with_proof(self):
+        self.assertHasAll(self.profile, [
+            '"batch-vote":{"profile":"workflow-verifier","model":"<check model>","schema":VERDICT,"filesystem_root":"<W>","reads":"batch-check"',
+            "The input is a check's verdict; the claim is its `pass` entry for each Hard card.",
+            '"label":"refute:pass r<N>w<b>","phase":"verify"',
+            '`["batch-check","batch-vote"]`', '`["batch-check","batch-work","batch-vote"]`',
+            "and the second vote, when the run has one, is not `fail`",
+            "a card whose `cards` entry is `pass` and that no `vote:` reason names",
+            "`batch-vote` runs after the check whatever its verdict",
+            "`vote: <reason>`", '"on_error":"continue","read_only":true}', "`Vote: <reasons>`", "`second vote: not settled (<reason>)`",
+            "a run with a `batch-vote` node adds verify_deadline_min + 2"])
+        self.assertHasAll(self.verifier, [
+            "**A pass** (the task says `The input is a check's verdict`)",
+            "whatever that verdict's own `verdict`",
+            "`no pass to vote on`", "Start no stack and run no suite.",
+            "`<KEY>: <file>:<line>: <input>: expected <…>, observed <…>`",
+            "a flaw you cannot show that way is a `note:` line in `checks`",
+            "A `Vote: <reasons>` line in your task"])
+        self.assertIn("the critic, every refuter and the second vote on a Hard pass",
+                      (KIT / "agents/workflow-models.md").read_text())
 
 if __name__ == "__main__":
     unittest.main()
