@@ -1631,6 +1631,8 @@ pub enum AlertKind {
     NeedsAction,
     EngineRestarting,
     EngineDown,
+    /// A worker of the environment keeps restarting.
+    Crashloop,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

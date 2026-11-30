@@ -4,7 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AlertOverlay, routeOf } from '../AlertOverlay'
-import { alerts } from '../fixtures/alerts'
+import { alerts, crashloop } from '../fixtures/alerts'
 import { type Board, boards } from '../fixtures/index'
 import type { CloudAlert } from '../types'
 import { fakeHost } from './host'
@@ -143,6 +143,24 @@ describe('the alerts overlay', () => {
     await flush()
     expect(button('2 more')).toBeUndefined()
     expect(h.calls.length).toBeGreaterThan(0)
+  })
+})
+
+describe('a worker that keeps restarting', () => {
+  it('is red, opens its environment, and ranks with the failures above a wait for the person', async () => {
+    mount([crashloop])
+    await flush()
+    expect(el.textContent).toContain('api keeps restarting on dev')
+    expect(el.textContent).toContain('calls to it fail while it restarts')
+    expect(button('Open')).toBeDefined()
+    expect(routeOf(crashloop)).toEqual({ at: 'env', env: crashloop.environment_id })
+    phone = true
+    act(() => root.render(null))
+    // The wait for the person came first in the list, the crash loop is still the one shown.
+    mount([alerts[1], crashloop])
+    await flush()
+    expect(el.querySelectorAll('.iii-cloud-alert')).toHaveLength(1)
+    expect(el.textContent).toContain('api keeps restarting on dev')
   })
 })
 

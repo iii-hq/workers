@@ -397,7 +397,7 @@ export type DeployFailure = {
 export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent' | 'alerts'
 
 /** What iii cloud says while the person works elsewhere (`iii-cloud::alerts`): one per event that needs a look. */
-export type AlertKind = 'failed' | 'needs_action' | 'engine_restarting' | 'engine_down'
+export type AlertKind = 'failed' | 'needs_action' | 'engine_restarting' | 'engine_down' | 'crashloop'
 export type CloudAlert = {
   /** The event's: a dismissed id does not come back. */
   id: string

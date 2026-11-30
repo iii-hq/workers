@@ -1,4 +1,4 @@
-//! The vigil and the alerts it feeds, against wiremock: one machines stream per watched environment, the
+//! The vigil and the alerts it feeds, against wiremock: one environment events stream per watched environment, the
 //! limit, and an engine alert from a snapshot to its dismissal.
 
 mod support;
@@ -62,9 +62,15 @@ fn recent(n: usize) -> RecentProject {
 }
 
 fn snapshot(status: &str, at: &str) -> String {
-    let data = json!({"type": "snapshot", "at": at, "machines": {"status": "running", "current_deployment_id": null,
-        "engine": {"status": status, "version": "0.27.0", "restarted_at": null}, "groups": [], "limits": {}}});
+    let data = json!({"type": "snapshot", "at": at, "deployments": [],
+        "health": {"status": "healthy", "checked_at": at, "engine": status, "workers": []}});
     format!("id: 1\nevent: snapshot\ndata: {data}\n\n")
+}
+
+fn health(at: &str, restarts: u64, crashloop: bool) -> String {
+    let data = json!({"type": "health", "at": at, "status": "degraded", "checked_at": at, "engine": "ready",
+        "workers": [{"group": "g", "worker": "api", "ready": false, "restarts": restarts, "crashloop": crashloop}]});
+    format!("id: 2\nevent: health\ndata: {data}\n\n")
 }
 
 fn sse(body: &str) -> ResponseTemplate {
@@ -102,7 +108,7 @@ async fn one_stream_per_environment_however_often_it_is_asked_and_never_past_the
         .store
         .update(|s| s.recent_projects = (0..MAX_WATCHED + 3).map(recent).collect());
     Mock::given(method("GET"))
-        .and(path_regex(r"/machines/stream$"))
+        .and(path_regex(r"/events$"))
         .respond_with(sse(&snapshot("ready", "2026-11-29T23:00:00Z")))
         .mount(&server)
         .await;
@@ -118,7 +124,7 @@ async fn one_stream_per_environment_however_often_it_is_asked_and_never_past_the
         .unwrap()
         .iter()
         .map(|r| r.url.path().to_string())
-        .filter(|p| p.ends_with("/machines/stream"))
+        .filter(|p| p.ends_with("/events"))
         .collect();
     paths.sort();
     paths.dedup();
@@ -138,7 +144,7 @@ async fn an_engine_restart_lights_an_alert_that_ready_puts_out_and_a_dismissed_o
         .ctx
         .store
         .read(|s| s.recent_projects[0].environment_id.clone().unwrap());
-    let stream = format!("/api/v1/teams/{TEAM}/environments/{env}/machines/stream");
+    let stream = format!("/api/v1/teams/{TEAM}/environments/{env}/events");
     // Restarting, then (on the next connection, after Last-Event-ID) still restarting: a hold-over.
     Mock::given(method("GET"))
         .and(path(&stream))
@@ -199,4 +205,52 @@ async fn an_engine_restart_lights_an_alert_that_ready_puts_out_and_a_dismissed_o
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn a_worker_that_crash_loops_lights_an_alert_that_the_next_health_reading_puts_out() {
+    let server = MockServer::start().await;
+    let h = connected(&server).await;
+    h.ctx.store.update(|s| s.recent_projects = vec![recent(1)]);
+    let env = h
+        .ctx
+        .store
+        .read(|s| s.recent_projects[0].environment_id.clone().unwrap());
+    let stream = format!("/api/v1/teams/{TEAM}/environments/{env}/events");
+    // The first connection says it loops; the next one (a later connection of the same stream) says it does not.
+    Mock::given(method("GET"))
+        .and(path(&stream))
+        .respond_with(sse(&health("2026-11-29T23:58:00Z", 7, true)))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&stream))
+        .respond_with(sse(&health("2026-11-29T23:59:00Z", 7, false)))
+        .mount(&server)
+        .await;
+    reconcile(&h.ctx);
+    until("the crash-loop alert", || {
+        alert_events(&h).iter().any(|e| {
+            e["alerts"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|a| a["kind"] == "crashloop"))
+        })
+    })
+    .await;
+    let lit = alert_events(&h)
+        .into_iter()
+        .find_map(|e| e["alerts"].as_array().and_then(|a| a.first().cloned()))
+        .unwrap();
+    assert_eq!(lit["title"], "api keeps restarting on production");
+    assert_eq!(
+        lit["detail"],
+        "api restarted 7 times, and calls to it fail while it restarts."
+    );
+    until("the alert goes out", || {
+        alert_events(&h)
+            .last()
+            .is_some_and(|e| e["alerts"].as_array().is_some_and(Vec::is_empty))
+    })
+    .await;
 }

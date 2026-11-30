@@ -1,5 +1,5 @@
 // What iii cloud says while the person works elsewhere: a failed deploy, one waiting for them, an engine restarting
-// or down. Drawn over any console screen (an `OverlayRegistration`), from the worker's book of alerts: read once
+// or down, a worker that keeps restarting. Drawn over any console screen (an `OverlayRegistration`), from the worker's book of alerts: read once
 // (`iii-cloud::alerts`), then pushed (`iii-cloud::on-change`, kind `alerts`). Nothing here reads on a timer.
 // Desktop: a stack of up to 3 at the top right. A phone (under 640px): one white band at the top, the most important.
 
@@ -16,8 +16,9 @@ const HANDLER = 'iii::iii-cloud-ui::alerts'
 const STACK = 3
 const PHONE = '(max-width: 639px)'
 
-/** A failure or a down engine is red; waiting for the person, or an engine coming back, is amber. */
-const tone = (a: CloudAlert) => (a.kind === 'failed' || a.kind === 'engine_down' ? 'alert' : 'warn')
+/** What fails now (a failure, a down engine, a crash loop whose calls fail) is red; waiting for the person, or an engine coming back, is amber. */
+const failing = (a: CloudAlert) => a.kind === 'failed' || a.kind === 'engine_down' || a.kind === 'crashloop'
+const tone = (a: CloudAlert) => (failing(a) ? 'alert' : 'warn')
 const action = (a: CloudAlert) => (a.kind === 'needs_action' ? 'Review' : 'Open')
 
 /** Where the alert's action goes: the deployment's screen to approve it, its record when it failed, else the environment. */
@@ -101,8 +102,8 @@ export function AlertOverlay({ host }: { host: Host }) {
   const note = (a: CloudAlert) => `${a.project} · ${a.environment} · ${ago(a.at).replace('just now', 'now')}`
 
   if (phone) {
-    // The most important first (a failure or a dead engine, then a wait for the person, then a restart); "N more" opens the rest.
-    const rank = (a: CloudAlert) => (a.kind === 'failed' || a.kind === 'engine_down' ? 0 : a.kind === 'needs_action' ? 1 : 2)
+    // The most important first (a failure, a dead engine or a crash loop, then a wait for the person, then a restart); "N more" opens the rest.
+    const rank = (a: CloudAlert) => (failing(a) ? 0 : a.kind === 'needs_action' ? 1 : 2)
     const ranked = [...alerts].sort((x, y) => rank(x) - rank(y))
     const list = expanded ? ranked : ranked.slice(0, 1)
     return (

@@ -587,7 +587,14 @@ async fn follow_loop(ctx: &Arc<Ctx>, id: &str) {
     let Some(env_id) = env_id.or_else(|| sel.as_ref().map(|s| s.env.id.clone())) else {
         return;
     };
-    let Some(team_id) = team.or_else(|| sel.map(|s| s.team_id)) else {
+    // An environment of another watched project is known by the alerts' vigil.
+    let watched = || {
+        crate::alerts::targets(ctx)
+            .into_iter()
+            .find(|(_, p)| p.environment_id == env_id)
+            .map(|(team, _)| team)
+    };
+    let Some(team_id) = team.or_else(watched).or_else(|| sel.map(|s| s.team_id)) else {
         return;
     };
     let release = has_release(ctx, &team_id, &env_id).await;
@@ -823,80 +830,80 @@ pub async fn watch(ctx: &Arc<Ctx>, request: WatchRequest) -> Res<Deploy> {
     Ok(deploy)
 }
 
-/// Pushes made elsewhere: while connected with a selected environment, poll
-/// the deployments every 30 s and follow every one created after the
-/// environment was selected. Also resumes the non-terminal deploys of the
-/// store after a restart.
-pub fn ensure_poller(ctx: &Arc<Ctx>) {
-    if !ctx.busy.lock().unwrap().insert("poller".into()) {
-        return;
-    }
-    let ctx2 = ctx.clone();
-    let task = tokio::spawn(async move {
-        loop {
-            poll_once(&ctx2).await;
-            // ponytail: a pushed deployment shows up only in the list (see `deploy::push_deployment`): iii cloud has
-            // no stream of an environment's events, so this reads it every 30 s. Every deployment it finds is then
-            // followed by its own event stream.
-            tokio::time::sleep(ctx2.secs(30)).await;
-        }
-    });
-    // Kept, so a changed cloud URL (which signs out) stops it.
-    *ctx.deploys_task.lock().unwrap() = Some(task);
-}
-
-pub async fn poll_once(ctx: &Arc<Ctx>) {
-    // The engine watch: a stream that ended, or an environment that came with a new project, is opened here.
+/// Resume what a restart or a new selection must not drop: every known deploy still moving is followed (of any
+/// project, with nothing selected), and each watched environment's event stream is open, which is where a deployment
+/// made elsewhere shows up (`alerts::reconcile`).
+pub fn resume(ctx: &Arc<Ctx>) {
     crate::alerts::reconcile(ctx);
-    // Every known deploy still moving is followed, of any project and with
-    // nothing selected: a switch or a restart never drops one.
-    let (since, known) = ctx
-        .store
-        .read(|st| (st.followed_since.clone(), st.deploys.clone()));
+    let known = ctx.store.read(|st| st.deploys.clone());
     for d in known.iter().filter(|d| d.is_moving()) {
         follow(ctx, d.id.clone());
     }
-    let Ok(sel) = selected(ctx) else { return };
-    let list = ctx
+}
+
+/// A deployment the environment's event stream names (`alerts.rs`): one the store knows and that still moves is
+/// followed (a no-op when it already is), one that ended is left alone, one it does not know is read, recorded
+/// (which alerts a failure or a wait for the person) and followed when it has not ended.
+pub fn learn(ctx: &Arc<Ctx>, team: &str, at: &crate::alerts::Place, id: String) {
+    let known = ctx
+        .store
+        .read(|st| st.deploys.iter().find(|d| d.id == id).cloned());
+    match known {
+        Some(d) if d.is_moving() => follow(ctx, id),
+        Some(_) => {}
+        None => {
+            let key = format!("learn:{id}");
+            if !ctx.busy.lock().unwrap().insert(key.clone()) {
+                return;
+            }
+            let (ctx, team, at) = (ctx.clone(), team.to_string(), at.clone());
+            tokio::spawn(async move {
+                read_unknown(&ctx, &team, &at, &id).await;
+                ctx.busy.lock().unwrap().remove(&key);
+            });
+        }
+    }
+}
+
+async fn read_unknown(ctx: &Arc<Ctx>, team: &str, at: &crate::alerts::Place, id: &str) {
+    let env = &at.environment_id;
+    let Ok(body) = ctx
         .call(&Req::get(format!(
-            "/teams/{}/environments/{}/deployments",
-            sel.team_id, sel.env.id
+            "/teams/{team}/environments/{env}/deployments/{id}"
         )))
-        .await;
-    let Ok(list) = list else { return };
+        .await
+    else {
+        return;
+    };
     let cfg = ctx.config().await;
-    let release = has_release(ctx, &sel.team_id, &sel.env.id).await;
-    for d in list
-        .get("deployments")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let created = s(d, "created_at").unwrap_or_default();
-        let id = s(d, "id").unwrap_or_default();
-        if since
-            .as_deref()
-            .is_some_and(|since| created.as_str() <= since)
-            || known.iter().any(|k| k.id == id)
-        {
-            continue;
-        }
-        let n = names(ctx);
-        if let Some(mut deploy) = to_deploy(
-            &cfg.cloud_url,
-            (n.0.as_deref(), n.1.as_deref(), &n.2),
-            d,
-            None,
-            release,
-        ) {
-            deploy.checked_ready = checked_ready(ctx, &deploy.environment_id, &deploy.commit.sha);
-            if is_terminal(&deploy.status) {
-                deploy = finish(ctx, &sel.team_id, &sel.env.id, deploy).await;
-            }
-            record(ctx, &deploy);
-            if !is_terminal(&deploy.status) {
-                follow(ctx, deploy.id.clone());
-            }
-        }
+    let release = has_release(ctx, team, env).await;
+    // The console's names are the selected project's only for its own environments.
+    let mine = ctx.store.read(|st| {
+        st.project.as_ref().is_some_and(|p| {
+            p.environment.iter().any(|e| e.id == *env)
+                || p.environments.iter().any(|e| e.id == *env)
+        })
+    });
+    let n = if mine {
+        names(ctx)
+    } else {
+        (None, None, at.environment.clone())
+    };
+    let Some(mut deploy) = to_deploy(
+        &cfg.cloud_url,
+        (n.0.as_deref(), n.1.as_deref(), &n.2),
+        &body,
+        None,
+        release,
+    ) else {
+        return;
+    };
+    deploy.checked_ready = checked_ready(ctx, &deploy.environment_id, &deploy.commit.sha);
+    if is_terminal(&deploy.status) {
+        deploy = finish(ctx, team, env, deploy).await;
+    }
+    record(ctx, &deploy);
+    if !is_terminal(&deploy.status) {
+        follow(ctx, deploy.id.clone());
     }
 }

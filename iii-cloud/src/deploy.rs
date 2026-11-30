@@ -211,44 +211,155 @@ fn find_push(list: &Value, target: &str, since: Since, old: Option<&[String]>) -
 /// begun). Any other answer (a 404 because it ended meanwhile, a network error)
 /// reads the list again; at the deadline the one last seen is returned.
 async fn cancel_push(
-    ctx: &Ctx,
+    ctx: &Arc<Ctx>,
     base: &str,
     target: &str,
     since: Since,
     old: Option<&[String]>,
 ) -> Option<Value> {
     let deadline = Instant::now() + ctx.secs(120);
+    let mut watch = PushWatch::open(ctx, base, target);
     let mut running = None;
+    let mut seen: Option<String> = None;
     loop {
-        if let Ok(list) = ctx.call(&Req::get(base)).await
-            && let Some(d) = find_push(&list, target, since, old)
-        {
-            match (
-                d.get("status").and_then(Value::as_str),
-                d.get("id").and_then(Value::as_str),
-            ) {
-                (Some("failed" | "canceled"), _) => return None,
-                (Some("queued" | "in_progress" | "needs_action"), Some(id)) => {
-                    match ctx
-                        .raw(&Req::post(format!("{base}/{id}/cancel"), json!({})))
-                        .await
-                    {
-                        Ok((200..=299, _)) => return None,
-                        Ok((409, _)) => return Some(d),
-                        _ => running = Some(d),
-                    }
+        // After an answer that settled nothing, the next change of status of the deployment is what is waited for.
+        let prior = seen.clone();
+        let Some(d) = watch
+            .wait(ctx, target, since, old, deadline, |d| {
+                status_of(d) != prior.as_deref().unwrap_or("")
+            })
+            .await
+            .ok()
+            .flatten()
+        else {
+            return running;
+        };
+        seen = Some(status_of(&d).to_string());
+        match (
+            d.get("status").and_then(Value::as_str),
+            d.get("id").and_then(Value::as_str),
+        ) {
+            (Some("failed" | "canceled"), _) => return None,
+            (Some("queued" | "in_progress" | "needs_action"), Some(id)) => {
+                match ctx
+                    .raw(&Req::post(format!("{base}/{id}/cancel"), json!({})))
+                    .await
+                {
+                    Ok((200..=299, _)) => return None,
+                    Ok((409, _)) => return Some(d),
+                    _ => running = Some(d),
                 }
-                _ => return Some(d),
+            }
+            _ => return Some(d),
+        }
+    }
+}
+
+fn status_of(d: &Value) -> &str {
+    d.get("status").and_then(Value::as_str).unwrap_or_default()
+}
+
+/// The environment's own event stream, read for the deployments of one commit: a `deployment` event, or an entry of
+/// the first `snapshot`, with the commit's sha says which deployment to read. Nothing here reads the list on a
+/// timer: the list is read once at the start (what already exists), and once at the deadline (what the stream did
+/// not say, or all of it when the cloud refused the stream).
+struct PushWatch {
+    rx: tokio::sync::mpsc::UnboundedReceiver<String>,
+    reader: tokio::task::JoinHandle<()>,
+    base: String,
+    listed: bool,
+}
+
+impl Drop for PushWatch {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+impl PushWatch {
+    /// `base` is the environment's `.../deployments`.
+    fn open(ctx: &Arc<Ctx>, base: &str, target: &str) -> Self {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let path = format!(
+            "{}/events",
+            base.strip_suffix("/deployments").unwrap_or(base)
+        );
+        let (ctx2, target) = (ctx.clone(), target.to_string());
+        let reader = tokio::spawn(async move {
+            ctx2.follow_sse(&path, &[], |ev| {
+                let of_commit = |d: &Value| {
+                    let sha = d.pointer("/commit/sha").and_then(Value::as_str);
+                    let id = d
+                        .get("deployment_id")
+                        .or(d.get("id"))
+                        .and_then(Value::as_str);
+                    sha.zip(id)
+                        .filter(|(sha, _)| same_commit(sha, &target))
+                        .map(|(_, id)| id.to_string())
+                };
+                let ids: Vec<String> = match ev.kind() {
+                    "snapshot" => ev
+                        .data
+                        .get("deployments")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(of_commit)
+                        .collect(),
+                    "deployment" => of_commit(&ev.data).into_iter().collect(),
+                    _ => vec![],
+                };
+                ids.into_iter().all(|id| tx.send(id).is_ok())
+            })
+            .await;
+        });
+        Self {
+            rx,
+            reader,
+            base: base.to_string(),
+            listed: false,
+        }
+    }
+
+    /// The push's deployment for `target` that `accept` takes, or `None` at the deadline. What `find_push` says of
+    /// a deployment holds here too.
+    async fn wait(
+        &mut self,
+        ctx: &Ctx,
+        target: &str,
+        since: Since,
+        old: Option<&[String]>,
+        deadline: Instant,
+        accept: impl Fn(&Value) -> bool,
+    ) -> Res<Option<Value>> {
+        let found = |list: &Value| find_push(list, target, since, old).filter(&accept);
+        if !self.listed {
+            self.listed = true;
+            if let Some(d) = found(&list_pages(ctx, &self.base, target, since, old).await?) {
+                return Ok(Some(d));
             }
         }
-        if Instant::now() >= deadline {
-            return running;
+        let until = tokio::time::Instant::from_std(deadline);
+        loop {
+            match tokio::time::timeout_at(until, self.rx.recv()).await {
+                Ok(Some(id)) => {
+                    if let Ok(body) = ctx.call(&Req::get(format!("{}/{id}", self.base))).await
+                        && let Some(d) = found(&json!({ "deployments": [body] }))
+                    {
+                        return Ok(Some(d));
+                    }
+                }
+                // The cloud refused the stream or it is down: the deadline, then one read of the list.
+                Ok(None) => {
+                    tokio::time::sleep_until(until).await;
+                    break;
+                }
+                Err(_) => break,
+            }
         }
-        // ponytail: bounded wait (the deadline above), then read the list again. iii cloud has no stream of an
-        // environment's events: the deployments list is the only place a push deployment shows up, and logs/tail
-        // only carries a deployment's lines once it logs (a held or build-less one never does), so no push says
-        // "a deployment appeared". Replace it when the cloud gives one.
-        tokio::time::sleep(ctx.secs(5)).await;
+        Ok(found(
+            &list_pages(ctx, &self.base, target, since, old).await?,
+        ))
     }
 }
 
@@ -356,33 +467,24 @@ async fn commit_deployments(ctx: &Ctx, base: &str, commit: &str) -> Res<Vec<Stri
 /// environment followed it) before it makes the deployment itself.
 const FIRST_PUSH_GRACE_S: u64 = 10;
 
-/// A push deployment of `target` shows up in the list within the grace.
+/// A push deployment of `target` shows up on the environment's stream within the grace.
 async fn push_coming(
-    ctx: &Ctx,
+    ctx: &Arc<Ctx>,
     base: &str,
     target: &str,
     since: Since,
     old: Option<&[String]>,
 ) -> Res<bool> {
     let deadline = Instant::now() + ctx.secs(FIRST_PUSH_GRACE_S);
-    loop {
-        let list = list_pages(ctx, base, target, since, old).await?;
-        if find_push(&list, target, since, old).is_some() {
-            return Ok(true);
-        }
-        if Instant::now() >= deadline {
-            return Ok(false);
-        }
-        // ponytail: bounded wait (the deadline above), then read the list again. iii cloud has no stream of an
-        // environment's events: the deployments list is the only place a push deployment shows up, and logs/tail
-        // only carries a deployment's lines once it logs (a held or build-less one never does), so no push says
-        // "a deployment appeared". Replace it when the cloud gives one.
-        tokio::time::sleep(ctx.secs(1)).await;
-    }
+    let mut watch = PushWatch::open(ctx, base, target);
+    Ok(watch
+        .wait(ctx, target, since, old, deadline, |_| true)
+        .await?
+        .is_some())
 }
 
 pub async fn push_deployment(
-    ctx: &Ctx,
+    ctx: &Arc<Ctx>,
     base: &str,
     target: &str,
     need_confirm: bool,
@@ -390,45 +492,37 @@ pub async fn push_deployment(
     old: Option<&[String]>,
 ) -> Res<Option<Value>> {
     let deadline = Instant::now() + ctx.secs(120);
-    loop {
-        let list = list_pages(ctx, base, target, since, old).await?;
-        if let Some(d) = find_push(&list, target, since, old) {
-            let status = d.get("status").and_then(Value::as_str).unwrap_or_default();
-            // One that already failed is history, not this deploy: start a new one.
-            if matches!(status, "failed" | "canceled" | "gone") {
-                return Ok(None);
-            }
-            // One waiting for a person was planned earlier (its validation may have
-            // failed, its plan may differ from the check's): never approved here by
-            // adoption. A new deployment carries the check's own fingerprint.
-            if status == "needs_action" {
-                return Ok(None);
-            }
-            if !need_confirm {
-                return Ok(Some(d));
-            }
-            if status == "needs_action" {
-                return Ok(None);
-            }
-            if is_terminal(status) {
-                return Ok(Some(d));
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err(CloudError::new(
-                "CLOUD_ERROR",
-                format!(
-                    "iii cloud has no deployment of {} waiting for you after 120 s. Call deploy again, or redeploy it from the console.",
-                    crate::ctx::short(target)
-                ),
-            ));
-        }
-        // ponytail: bounded wait (the deadline above), then read the list again. iii cloud has no stream of an
-        // environment's events: the deployments list is the only place a push deployment shows up, and logs/tail
-        // only carries a deployment's lines once it logs (a held or build-less one never does), so no push says
-        // "a deployment appeared". Replace it when the cloud gives one.
-        tokio::time::sleep(ctx.secs(5)).await;
+    let mut watch = PushWatch::open(ctx, base, target);
+    // Without a confirmation any deployment of the push will do; with one, the wait is for it to hold for the
+    // person or to end.
+    let settled = |d: &Value| {
+        let status = status_of(d);
+        !need_confirm
+            || matches!(status, "failed" | "canceled" | "gone" | "needs_action")
+            || is_terminal(status)
+    };
+    let Some(d) = watch
+        .wait(ctx, target, since, old, deadline, settled)
+        .await?
+    else {
+        return Err(CloudError::new(
+            "CLOUD_ERROR",
+            format!(
+                "iii cloud has no deployment of {} waiting for you after 120 s. Call deploy again, or redeploy it from the console.",
+                crate::ctx::short(target)
+            ),
+        ));
+    };
+    // One that already failed is history, not this deploy: start a new one. One waiting for a person was planned
+    // earlier (its validation may have failed, its plan may differ from the check's): never approved here by
+    // adoption. A new deployment carries the check's own fingerprint.
+    if matches!(
+        status_of(&d),
+        "failed" | "canceled" | "gone" | "needs_action"
+    ) {
+        return Ok(None);
     }
+    Ok(Some(d))
 }
 
 /// What landed must be what was checked: the merge commit's first parent is

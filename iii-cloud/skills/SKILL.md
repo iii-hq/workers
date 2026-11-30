@@ -114,7 +114,9 @@ switches the page the person is on.
 
 A failed deployment: `iii-cloud::watch` brings the evidence, and `E/logs` with
 its `deployment_id` the lines. iii cloud's own diagnosis
-(`…/deployments/{id}/diagnoses`) answers 403 to the worker: don't call it.
+(`GET …/deployments/{id}/diagnoses`, `diagnosis.diagnosis.result` of kind
+`likely_cause`) is a lead, not proof: check it against the log before you say
+it. Null means none yet; `ASSISTANT_NOT_AVAILABLE` means the team's assistant is off.
 Say what the data says, with times and numbers; never guess a cause the logs
 don't show. Give times in the person's local time (the machine's time zone),
 not UTC. A route that answers `BROWSER_SESSION_ONLY` is the console's only: say
@@ -183,7 +185,7 @@ and always give the environment's own link, never the console's home: from
 `project.cloud_project.slug` + `/` + the environment's name (for example
 `https://cloud.iii.dev/acme/shop-2/dev`).
 
-- Restart, stop or resize machines, and scaling (iii cloud takes these from a browser session only).
+- Restart, stop or resize machines, and scaling. The page restarts only the groups a changed variable needs, as the person.
 - Add or check a domain.
 - Delete an environment or a project; restore a deleted one.
 - Team members and roles, billing.

@@ -269,7 +269,10 @@ async fn finish(ctx: &Arc<Ctx>, body: &Value) {
     }
     .await;
     match result {
-        Ok(conn) => ctx.set_connection(conn),
+        Ok(conn) => {
+            ctx.set_connection(conn);
+            crate::alerts::reconcile(ctx);
+        }
         Err(error) => {
             let mut conn = Connection::signed_out(&cfg.cloud_url);
             conn.status = ConnStatus::Error;
@@ -382,5 +385,6 @@ async fn connect_key(
         environment_id: environment,
     });
     ctx.set_connection(conn.clone());
+    crate::alerts::reconcile(ctx);
     Ok(conn)
 }

@@ -1,8 +1,10 @@
 //! `iii-cloud::alerts`: what iii cloud says while the person works elsewhere, held as a few alerts
 //! the page draws over any screen. Nothing here reads on a timer: a deploy alert comes from the
-//! deploy records `watch.rs` already follows (a failure, a wait for the person's approval), an
-//! engine alert from one `machines/stream` per environment, shared by every tab (the book lives
-//! here, in the worker, not in the page). Each change is an `on-change` of kind `alerts`.
+//! deploy records `watch.rs` follows (a failure, a wait for the person's approval), an engine or a
+//! crash-loop alert from the environment's own event stream, one per environment, shared by every
+//! tab (the book lives here, in the worker, not in the page). That stream also names every
+//! deployment of the environment, whoever started it, so the vigil reads and follows the ones the
+//! store does not know. Each change is an `on-change` of kind `alerts`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -17,7 +19,7 @@ use crate::types::*;
 /// Streams the vigil keeps open. iii cloud allows 16 per credential, and each deployment being followed and each
 /// open page follow (logs, a deployment, the machines) takes one too: this leaves them 6.
 /// ponytail: the selected project's environments first, then the recent projects' last one, newest first; the
-/// rest are not watched. Past that, one environment event stream from iii cloud would carry them all in one.
+/// rest are not watched (a stream each, and the credential's 16 are shared).
 pub const MAX_WATCHED: usize = 10;
 const MAX_DISMISSED: usize = 200;
 /// A failure the worker meets already ended counts as news for this long (the poll found it, nothing followed it).
@@ -32,8 +34,7 @@ pub struct Place {
     pub environment: String,
 }
 
-/// The engine as one source says it. Swapping the source (the environment's own event stream, once iii cloud has
-/// it, which also covers a crash loop and deploys started elsewhere) is a new `Source` for the vigil.
+/// The engine as the environment's stream says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineReading {
     /// `ready`, `restarting`, `down` or `stopped`.
@@ -44,29 +45,85 @@ pub struct EngineReading {
     pub serving: Option<String>,
 }
 
-/// An event stream of one environment and how its events read as the engine's state.
-pub struct Source {
-    pub path: fn(team: &str, env: &str) -> String,
-    pub read: fn(&SseEvent) -> Option<EngineReading>,
+/// A worker that keeps restarting, with how many times it did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Crash {
+    pub worker: String,
+    pub restarts: u64,
 }
 
-/// `machines/stream`: a snapshot on connect and on every change, with `engine.status`.
-pub const MACHINES: Source = Source {
-    path: |team, env| format!("/teams/{team}/environments/{env}/machines/stream"),
-    read: |ev| {
-        if ev.kind() != "snapshot" {
-            return None;
-        }
-        let m = ev.data.get("machines")?;
-        let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_owned);
-        Some(EngineReading {
-            status: text(m.pointer("/engine/status"))?,
-            at: text(ev.data.get("at")).unwrap_or_else(crate::ctx::now),
-            restarted_at: text(m.pointer("/engine/restarted_at")),
-            serving: text(m.get("current_deployment_id")),
-        })
-    },
+/// The environment's event stream: `snapshot` on connect, then `deployment` and `health`.
+pub struct Source {
+    pub path: fn(team: &str, env: &str) -> String,
+}
+
+pub const EVENTS: Source = Source {
+    path: |team, env| format!("/teams/{team}/environments/{env}/events"),
 };
+
+/// The health an event carries: a `snapshot`'s (null when the probe has not read yet) or a `health` event itself.
+fn health_of(ev: &SseEvent) -> Option<&Value> {
+    match ev.kind() {
+        "snapshot" => ev.data.get("health").filter(|h| h.is_object()),
+        "health" => Some(&ev.data),
+        _ => None,
+    }
+}
+
+/// The engine an event says. `None` for an event without a health reading.
+pub fn read_engine(ev: &SseEvent) -> Option<EngineReading> {
+    let status = health_of(ev)?.get("engine")?.as_str()?.to_owned();
+    Some(EngineReading {
+        status,
+        at: ev
+            .data
+            .get("at")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(crate::ctx::now),
+        restarted_at: None,
+        serving: None,
+    })
+}
+
+/// The workers an event says are crash-looping (empty: none is). `None` for an event without a health reading.
+pub fn read_crashes(ev: &SseEvent) -> Option<Vec<Crash>> {
+    let workers = health_of(ev)?.get("workers")?.as_array()?;
+    Some(
+        workers
+            .iter()
+            .filter(|w| w.get("crashloop").and_then(Value::as_bool) == Some(true))
+            .filter_map(|w| {
+                Some(Crash {
+                    worker: w.get("worker")?.as_str()?.to_owned(),
+                    restarts: w.get("restarts").and_then(Value::as_u64).unwrap_or(0),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// The deployment ids an event names: a `deployment` event's, or each one of a `snapshot`.
+pub fn deployment_ids(ev: &SseEvent) -> Vec<String> {
+    let id = |d: &Value| {
+        d.get("deployment_id")
+            .or(d.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    match ev.kind() {
+        "deployment" => id(&ev.data).into_iter().collect(),
+        "snapshot" => ev
+            .data
+            .get("deployments")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(id)
+            .collect(),
+        _ => vec![],
+    }
+}
 
 /// The alerts now, and the ones the person dismissed. Pure: the tests drive it without a cloud.
 #[derive(Default)]
@@ -76,6 +133,8 @@ pub struct AlertBook {
     dismissed: Vec<String>,
     /// When each environment's engine left `ready`: one episode, one id, even as it flips restarting and down.
     engine_since: HashMap<String, String>,
+    /// The same for a crash loop: when each environment's first worker began to crash-loop.
+    crash_since: HashMap<String, String>,
 }
 
 fn stage_name(stage: &str) -> String {
@@ -302,12 +361,83 @@ impl AlertBook {
         changed
     }
 
-    /// The engine alerts of an environment that is no longer watched: nothing says how its engine is.
+    /// The workers of an environment that crash-loop, as of `now`: one alert per episode, from the first reading
+    /// with one until a reading with none.
+    pub fn crashloop(&mut self, at: &Place, now: &str, crashes: &[Crash]) -> bool {
+        let env = &at.environment_id;
+        if crashes.is_empty() {
+            self.crash_since.remove(env);
+            return self.clear(|a| a.environment_id == *env && a.kind == AlertKind::Crashloop);
+        }
+        let since = self
+            .crash_since
+            .entry(env.clone())
+            .or_insert_with(|| now.to_string())
+            .clone();
+        let times = |n: u64| {
+            if n == 1 {
+                "1 time".to_string()
+            } else {
+                format!("{n} times")
+            }
+        };
+        let names: Vec<&str> = crashes.iter().map(|c| c.worker.as_str()).collect();
+        let (title, detail) = match crashes {
+            [c] => (
+                format!("{} keeps restarting on {}", c.worker, at.environment),
+                format!(
+                    "{} restarted {}, and calls to it fail while it restarts.",
+                    c.worker,
+                    times(c.restarts)
+                ),
+            ),
+            _ => {
+                let (last, first) = names.split_last().unwrap_or((&"", &[]));
+                (
+                    format!(
+                        "{} and {last} keep restarting on {}",
+                        first.join(", "),
+                        at.environment
+                    ),
+                    format!(
+                        "{}. Calls to them fail while they restart.",
+                        crashes
+                            .iter()
+                            .map(|c| format!("{} restarted {}", c.worker, times(c.restarts)))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                )
+            }
+        };
+        let id = format!("crashloop:{env}:{since}");
+        let mut changed = self
+            .clear(|a| a.environment_id == *env && a.kind == AlertKind::Crashloop && a.id != id);
+        changed |= self.light(Alert {
+            id,
+            environment_id: env.clone(),
+            cloud_project_id: at.cloud_project_id.clone(),
+            project: at.project.clone(),
+            environment: at.environment.clone(),
+            kind: AlertKind::Crashloop,
+            deployment: None,
+            title,
+            detail,
+            at: since,
+        });
+        changed
+    }
+
+    /// The engine and crash-loop alerts of an environment that is no longer watched: nothing says how it is.
     pub fn unwatched(&mut self, env: &str) -> bool {
         self.engine_since.remove(env);
+        self.crash_since.remove(env);
         self.clear(|a| {
             a.environment_id == env
-                && matches!(a.kind, AlertKind::EngineRestarting | AlertKind::EngineDown)
+                && matches!(
+                    a.kind,
+                    AlertKind::EngineRestarting | AlertKind::EngineDown | AlertKind::Crashloop
+                )
         })
     }
 
@@ -356,7 +486,7 @@ fn changed(ctx: &Ctx) {
 
 /// The selected project's facts for a deploy's alert: where it was made from, else the selection.
 fn place_of(ctx: &Ctx, d: &Deploy) -> Option<Place> {
-    ctx.store.read(|s| {
+    let from_store = ctx.store.read(|s| {
         if let Some(o) = s.deploy_origins.get(&d.id) {
             return Some(Place {
                 environment_id: d.environment_id.clone(),
@@ -384,6 +514,13 @@ fn place_of(ctx: &Ctx, d: &Deploy) -> Option<Place> {
                 .unwrap_or_else(|| p.repository.clone()),
             environment: e.1.clone(),
         })
+    });
+    // An environment of another watched project (a recent one) is known by the vigil's targets.
+    from_store.or_else(|| {
+        targets(ctx)
+            .into_iter()
+            .map(|(_, place)| place)
+            .find(|p| p.environment_id == d.environment_id)
     })
 }
 
@@ -458,7 +595,12 @@ pub fn targets(ctx: &Ctx) -> Vec<(String, Place)> {
         }
         let mut selected_project = None;
         if let Some(p) = &s.project {
-            let team = p.team.as_ref().map(|t| t.id.clone());
+            // A key's connection has no team on the project: the key's own.
+            let team = p.team.as_ref().map(|t| t.id.clone()).or_else(|| {
+                s.connection
+                    .as_ref()
+                    .and_then(|c| c.api_key.as_ref().map(|k| k.team_id.clone()))
+            });
             let c = p.cloud_project.as_ref();
             selected_project = c.map(|c| c.id.clone());
             let name = c.map(|c| c.name.as_str()).unwrap_or(&p.repository);
@@ -491,11 +633,14 @@ pub fn targets(ctx: &Ctx) -> Vec<(String, Place)> {
 }
 
 /// Open the stream of each environment to watch that has none, close the ones no longer wanted. One stream per
-/// environment, whatever the number of tabs: the page only reads the book. Called when the selection changes and
-/// on `watch.rs`'s own 30 s round, which is how a stream that ended gets opened again.
+/// environment, whatever the number of tabs: the page only reads the book. Called when the selection changes, when
+/// the worker starts and when it connects; a stream that drops is opened again by its own task.
 pub fn reconcile(ctx: &Arc<Ctx>) {
-    reconcile_with(ctx, &MACHINES)
+    reconcile_with(ctx, &EVENTS)
 }
+
+/// The longest rest between two attempts to open a stream that does not stay up.
+const MAX_REST_S: u64 = 60;
 
 pub fn reconcile_with(ctx: &Arc<Ctx>, source: &'static Source) {
     let wanted = targets(ctx);
@@ -519,18 +664,30 @@ pub fn reconcile_with(ctx: &Arc<Ctx>, source: &'static Source) {
         }
         let task_ctx = ctx.clone();
         let env = place.environment_id.clone();
-        tracing::info!(project = %place.project, environment = %place.environment, id = %env, "alerts: one engine stream opened");
+        tracing::info!(project = %place.project, environment = %place.environment, id = %env, "alerts: one environment stream opened");
         let task = tokio::spawn(async move {
             let path = (source.path)(&team, &place.environment_id);
-            task_ctx
-                .follow_sse(&path, &[], |ev| {
-                    if let Some(r) = (source.read)(&ev) {
-                        on_engine(&task_ctx, &place, &r);
-                    }
-                    true
-                })
-                .await;
-            // Over: nothing says how the engine is now.
+            let mut rest = 1u64;
+            loop {
+                let mut heard = false;
+                let why = task_ctx
+                    .follow_sse(&path, &[], |ev| {
+                        heard = true;
+                        on_event(&task_ctx, &team, &place, &ev);
+                        true
+                    })
+                    .await;
+                let wanted = targets(&task_ctx)
+                    .iter()
+                    .any(|(_, p)| p.environment_id == place.environment_id);
+                if !wanted || !matches!(why, "unreachable" | "stream_ended") {
+                    break;
+                }
+                // Not reached: rest, then open it again (it resumes from the last event it read).
+                rest = if heard { 1 } else { (rest * 2).min(MAX_REST_S) };
+                tokio::time::sleep(task_ctx.secs(rest)).await;
+            }
+            // Over for good: nothing says how the environment is now.
             if task_ctx
                 .alerts
                 .lock()
@@ -549,6 +706,27 @@ pub fn reconcile_with(ctx: &Arc<Ctx>, source: &'static Source) {
     }
     if any {
         changed(ctx);
+    }
+}
+
+/// One event of an environment's stream: its engine, its crash-looping workers, its deployments.
+fn on_event(ctx: &Arc<Ctx>, team: &str, place: &Place, ev: &SseEvent) {
+    if let Some(r) = read_engine(ev) {
+        on_engine(ctx, place, &r);
+    }
+    if let Some(crashes) = read_crashes(ev) {
+        let now = ev
+            .data
+            .get("at")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(crate::ctx::now);
+        if ctx.alerts.lock().unwrap().crashloop(place, &now, &crashes) {
+            changed(ctx);
+        }
+    }
+    for id in deployment_ids(ev) {
+        crate::watch::learn(ctx, team, place, id);
     }
 }
 
@@ -810,28 +988,140 @@ mod tests {
         assert_eq!(b.list()[0].kind, AlertKind::Failed);
     }
 
-    #[test]
-    fn the_machines_stream_reads_the_engine() {
-        let ev = |data: Value| SseEvent {
+    fn ev(data: Value) -> SseEvent {
+        SseEvent {
             id: None,
             event: None,
             data,
-        };
+        }
+    }
+
+    #[test]
+    fn health_events_and_snapshots_read_the_engine() {
+        let health = |engine: &str| serde_json::json!({"status":"degraded","checked_at":"x","engine":engine,"workers":[]});
         let snap = ev(
-            serde_json::json!({"type":"snapshot","at":"2026-11-29T23:58:00Z","machines":{"status":"running","current_deployment_id":"d56","engine":{"status":"restarting","version":"0.27.0","restarted_at":"2026-11-29T23:57:50Z"}}}),
+            serde_json::json!({"type":"snapshot","at":"2026-11-29T23:58:00Z","health":health("restarting"),"deployments":[]}),
         );
-        let r = (MACHINES.read)(&snap).unwrap();
+        let r = read_engine(&snap).unwrap();
         assert_eq!(
-            (
-                r.status.as_str(),
-                r.serving.as_deref(),
-                r.restarted_at.as_deref()
-            ),
-            ("restarting", Some("d56"), Some("2026-11-29T23:57:50Z"))
+            (r.status.as_str(), r.at.as_str(), r.restarted_at, r.serving),
+            ("restarting", "2026-11-29T23:58:00Z", None, None)
         );
-        assert!((MACHINES.read)(&ev(serde_json::json!({"type":"ping","at":"x"}))).is_none());
+        let mut h = health("down");
+        h["type"] = "health".into();
+        h["at"] = "2026-11-29T23:59:00Z".into();
+        assert_eq!(read_engine(&ev(h)).unwrap().status, "down");
+        // No reading yet, or not a health event: nothing to say.
         assert!(
-            (MACHINES.read)(&ev(serde_json::json!({"type":"scale","at":"x","scale":{}}))).is_none()
+            read_engine(&ev(
+                serde_json::json!({"type":"snapshot","at":"x","health":null,"deployments":[]})
+            ))
+            .is_none()
         );
+        assert!(read_engine(&ev(serde_json::json!({"type":"ping"}))).is_none());
+        assert!(
+            read_engine(&ev(
+                serde_json::json!({"type":"deployment","at":"x","deployment_id":"d1"})
+            ))
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn workers_that_crash_loop_are_read_from_health() {
+        let workers = serde_json::json!([
+            {"group":"g","worker":"api","ready":false,"restarts":7,"crashloop":true},
+            {"group":"g","worker":"web","ready":true,"restarts":1,"crashloop":false}
+        ]);
+        let health = ev(
+            serde_json::json!({"type":"health","at":"t","status":"degraded","checked_at":"t","engine":"ready","workers":workers}),
+        );
+        assert_eq!(
+            read_crashes(&health).unwrap(),
+            vec![Crash {
+                worker: "api".into(),
+                restarts: 7
+            }]
+        );
+        let snap = ev(
+            serde_json::json!({"type":"snapshot","at":"t","health":{"status":"healthy","engine":"ready","workers":[]},"deployments":[]}),
+        );
+        assert_eq!(read_crashes(&snap).unwrap(), vec![]);
+        assert!(
+            read_crashes(&ev(
+                serde_json::json!({"type":"snapshot","at":"t","health":null,"deployments":[]})
+            ))
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn deployment_events_and_snapshots_name_their_deployments() {
+        assert_eq!(
+            deployment_ids(&ev(
+                serde_json::json!({"type":"deployment","at":"t","change":"status","deployment_id":"d1"})
+            )),
+            vec!["d1"]
+        );
+        assert_eq!(
+            deployment_ids(&ev(
+                serde_json::json!({"type":"snapshot","at":"t","health":null,"deployments":[{"id":"d2"},{"id":"d3"}]})
+            )),
+            vec!["d2", "d3"]
+        );
+        assert!(deployment_ids(&ev(serde_json::json!({"type":"ping"}))).is_empty());
+    }
+
+    fn crash(worker: &str, restarts: u64) -> Crash {
+        Crash {
+            worker: worker.into(),
+            restarts,
+        }
+    }
+
+    #[test]
+    fn a_crash_loop_is_one_alert_per_episode_until_no_worker_crash_loops() {
+        let mut b = AlertBook::default();
+        let dev = at("env-dev");
+        assert!(!b.crashloop(&dev, "2026-11-29T23:00:00Z", &[]));
+        assert!(b.crashloop(&dev, "2026-11-29T23:01:00Z", &[crash("api", 7)]));
+        let a = b.list()[0].clone();
+        assert_eq!(a.kind, AlertKind::Crashloop);
+        assert_eq!(a.title, "api keeps restarting on dev");
+        assert_eq!(
+            a.detail,
+            "api restarted 7 times, and calls to it fail while it restarts."
+        );
+        // The same reading says nothing new; more restarts and a second worker are the same episode in new words.
+        assert!(!b.crashloop(&dev, "2026-11-29T23:01:30Z", &[crash("api", 7)]));
+        assert!(b.crashloop(
+            &dev,
+            "2026-11-29T23:02:00Z",
+            &[crash("api", 9), crash("web", 1)]
+        ));
+        assert_eq!(b.list().len(), 1);
+        let a2 = &b.list()[0];
+        assert_eq!(
+            (a2.id.as_str(), a2.at.as_str()),
+            (a.id.as_str(), "2026-11-29T23:01:00Z")
+        );
+        assert_eq!(a2.title, "api and web keep restarting on dev");
+        assert_eq!(
+            a2.detail,
+            "api restarted 9 times, web restarted 1 time. Calls to them fail while they restart."
+        );
+        // Another environment's reading does not touch it; none crash-looping puts it out.
+        assert!(!b.crashloop(&at("env-prod"), "2026-11-29T23:03:00Z", &[]));
+        assert!(b.crashloop(&dev, "2026-11-29T23:04:00Z", &[]));
+        assert!(b.list().is_empty());
+        // The next loop is another event, so a dismissed one does not hide it.
+        b.crashloop(&dev, "2026-11-29T23:05:00Z", &[crash("api", 3)]);
+        b.dismiss(None, true);
+        assert!(!b.crashloop(&dev, "2026-11-29T23:05:30Z", &[crash("api", 4)]));
+        b.crashloop(&dev, "2026-11-29T23:06:00Z", &[]);
+        assert!(b.crashloop(&dev, "2026-11-29T23:07:00Z", &[crash("api", 3)]));
+        // No longer watched: it goes out too.
+        assert!(b.unwatched("env-dev"));
+        assert!(b.list().is_empty());
     }
 }

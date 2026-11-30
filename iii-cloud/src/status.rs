@@ -613,7 +613,7 @@ async fn refresh(ctx: &Arc<Ctx>) {
         crate::watch::refresh_recent(ctx, &sel.team_id, &sel.env.id, &sel.env.name).await;
     }
     // The deployments.
-    crate::watch::poll_once(ctx).await;
+    crate::watch::resume(ctx);
     // The checkout's commits the selected environment does not serve yet.
     let served = ctx.store.read(|s| {
         let env = s.environment_id()?;
