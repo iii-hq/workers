@@ -30,14 +30,14 @@ fn require_or_skip(connected: Option<Arc<IIIClient>>) -> Option<Arc<IIIClient>> 
 
     if std::env::var("III_E2E_REQUIRE").is_ok() {
         panic!(
-            "e2e requires a running iii engine at {} - start `iii` or set \
+            "e2e requires a usable iii engine at {} - start `iii` or set \
              III_ENGINE_WS_URL to point at one",
             ws_url()
         );
     }
 
     eprintln!(
-        "[skip] no iii engine reachable at {} - skipping e2e test (set III_E2E_REQUIRE=1 to \
+        "[skip] no usable iii engine at {} - skipping e2e test (set III_E2E_REQUIRE=1 to \
          fail instead)",
         ws_url()
     );
@@ -71,6 +71,18 @@ async fn try_connect_raw(namespace: Option<&str>, name: Option<&str>) -> Option<
             })
             .await;
         match probe {
+            Ok(list) if runs_a_system_worker(&list) => {
+                // These tests start the sampler and register `system::*`
+                // themselves: on an engine that already runs the worker (a
+                // dev environment on the default port), that worker's
+                // samples would reach the tests' observers instead.
+                eprintln!(
+                    "[skip] the engine at {url} already runs a `system` worker - set \
+                     III_ENGINE_WS_URL to an engine of the tests' own"
+                );
+                iii.shutdown_async().await;
+                return None;
+            }
             Ok(_) => return Some(iii),
             Err(Error::NotConnected) => continue,
             Err(_) => continue,
@@ -79,6 +91,15 @@ async fn try_connect_raw(namespace: Option<&str>, name: Option<&str>) -> Option<
 
     iii.shutdown_async().await;
     None
+}
+
+/// Whether `engine::workers::list` shows a connected worker named `system`.
+fn runs_a_system_worker(list: &serde_json::Value) -> bool {
+    list["workers"].as_array().is_some_and(|workers| {
+        workers
+            .iter()
+            .any(|w| w["name"] == "system" && w["runtime"] != "engine")
+    })
 }
 
 pub async fn connect_fresh() -> Option<Arc<IIIClient>> {
