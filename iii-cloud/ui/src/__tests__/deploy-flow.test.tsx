@@ -522,11 +522,6 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
     // The failed stage says why beside it.
     expect(region('Deployment stages')?.textContent).toContain('The plan has 3 blocking issues')
     expect(links()).toContainEqual(['Open it in iii cloud', blocked.console_url])
-    await click(btn('Check dev here'))
-    expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({
-      run: true,
-      manifest: 'api/worker-compose-prod.yaml',
-    })
     await click(btn('Cancel deployment #6'))
     expect(text()).toContain('dev keeps serving #5.')
     await click([...el.querySelectorAll('button')].filter((b) => b.textContent === 'Cancel deployment #6').at(-1))
@@ -541,6 +536,16 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
       kind: 'deploy_fix',
       deployment_id: 'dep-6',
     })
+  })
+
+  it('1b. checking here leaves the held deployment for the check, so the check shows while it runs', async () => {
+    const h = await mount(status(blocked), at, { 'iii-cloud::check': {} })
+    await click(btn('Check dev here'))
+    expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({
+      run: true,
+      manifest: 'api/worker-compose-prod.yaml',
+    })
+    expect(title()).not.toContain('Deployment #6')
   })
 
   it('3b. started here, its check no longer the newest: a passed check of the same commit confirms it again', async () => {
@@ -602,6 +607,7 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
       run: true,
       manifest: 'api/worker-compose-prod.yaml',
     })
+    expect(title()).not.toContain('Deployment #6')
   })
 })
 

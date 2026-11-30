@@ -794,6 +794,11 @@ function Follow({
   const canceling = cancelOpen
   const stale = useLocked(host, status)
   const envId = d.environment_id
+  // Checking here shows the check: staying on this deployment would show nothing of it while it runs.
+  const checkHere = () => {
+    checkAgain()
+    go({ at: 'deploy', env: envId })
+  }
   const running = d.outcome === 'running' && !needsAction(d)
   // Going on: the clock moves by the second; the screen is read now and then.
   const now = useNow(running ? 1000 : 15_000)
@@ -1004,7 +1009,7 @@ function Follow({
                 </Button>
               </Choice>
               <Choice line="Lists every problem with its file and line. Nothing is deployed.">
-                <Button size="sm" variant="secondary" onClick={checkAgain}>
+                <Button size="sm" variant="secondary" onClick={checkHere}>
                   {`Check ${env.name} here`}
                 </Button>
               </Choice>
@@ -1059,7 +1064,7 @@ function Follow({
           action={
             <div className="iii-cloud-cs-decide">
               <Choice line="Runs iii cloud's plan and the local run on this environment. Nothing is deployed.">
-                <Button size="sm" variant="primary" onClick={checkAgain}>
+                <Button size="sm" variant="primary" onClick={checkHere}>
                   {`Check ${env.name} here`}
                 </Button>
               </Choice>
