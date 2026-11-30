@@ -82,6 +82,8 @@ pub struct CleanupReport {
 pub struct Response {
     pub stt: SttReport,
     pub tts: TtsReport,
+    /// Whether the Voice setup has applied the selected models.
+    pub setup_completed: bool,
     /// The clean-up pass over finished dictations.
     pub cleanup: CleanupReport,
     /// Whether the Read aloud / Voice chat controls show above the composer.
@@ -245,6 +247,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
     Ok(Response {
         stt,
         tts,
+        setup_completed: cfg.setup_completed,
         cleanup,
         chat_controls: cfg.tts.chat_controls,
         fn_key: crate::hotkey::status(),

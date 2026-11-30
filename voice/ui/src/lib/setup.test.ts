@@ -65,6 +65,7 @@ describe('automatic Voice setup', () => {
     }
     expect(voiceSetupConfig(current, plan)).toEqual({
       models_dir: 'custom',
+      setup_completed: true,
       stt: {
         backend: 'whisper_cpp', model: live.id, openai: current.stt.openai,
         whisper_cpp: { device: 'cpu', command: '', model: whisper.id, language: 'auto' },

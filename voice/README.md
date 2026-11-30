@@ -210,9 +210,9 @@ This is a model-configuration layout change, not a new microphone/playback mode.
 
 ### Set up Voice with the microphone
 
-The Voice page opens Setup for a fresh default installation. You can also open
-**Voice → Setup**, the first item in the sidebar, to configure an existing
-installation. Start the microphone and speak a full sentence. The worker
+The Voice page opens **Setup** until you finish it. After that it opens
+**Overview**. You can reopen Setup from the first item in the sidebar. Start
+the microphone and speak a full sentence. The worker
 downloads Whisper tiny if needed and detects the spoken language locally.
 
 Review the detected language and choose a transcription model. Setup recommends

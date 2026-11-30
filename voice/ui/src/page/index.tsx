@@ -64,7 +64,7 @@ export function VoicePage({
   panelContext,
 }: { host: Host; controller: DictationController } & PageRenderProps) {
   const [selectedSection, setSection] = useState<SectionId | null>(null)
-  const section = selectedSection ?? 'overview'
+  const section = selectedSection ?? 'setup'
   const [report, setReport] = useState<DoctorResponse | null>(null)
   const [reportError, setReportError] = useState<string | null>(null)
   const [models, setModels] = useState<ModelsListResponse | null>(null)
@@ -83,10 +83,7 @@ export function VoicePage({
     try {
       const [nextReport, nextSessions] = await Promise.all([doctor(host.iii), dictationList(host.iii)])
       setReport(nextReport)
-      const { stt } = nextReport
-      const needsSetup = stt.backend === 'local' && !stt.live_installed &&
-        stt.final_state !== 'installed' && stt.final_state !== 'loaded'
-      setSection((selected) => selected ?? (needsSetup ? 'setup' : 'overview'))
+      setSection((selected) => selected ?? (nextReport.setup_completed ? 'overview' : 'setup'))
       setSessions(nextSessions.sessions)
       setReportError(null)
       // Dictation always uses a local live model, even with a remote final pass.

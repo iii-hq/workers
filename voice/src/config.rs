@@ -26,6 +26,10 @@ pub struct WorkerConfig {
     #[serde(default = "default_models_dir")]
     pub models_dir: String,
 
+    /// Whether the Voice setup has applied the selected models.
+    #[serde(default)]
+    pub setup_completed: bool,
+
     /// Speech-to-text settings: the local model and its endpointing, or an
     /// OpenAI-compatible transcription endpoint.
     #[serde(default)]
@@ -506,6 +510,7 @@ impl Default for WorkerConfig {
     fn default() -> Self {
         Self {
             models_dir: default_models_dir(),
+            setup_completed: false,
             stt: SttConfig::default(),
             tts: TtsConfig::default(),
             max_audio_bytes: default_max_audio_bytes(),
@@ -744,6 +749,7 @@ mod tests {
     fn an_empty_object_is_the_full_default() {
         let parsed = WorkerConfig::from_json(&serde_json::json!({})).expect("parses");
         assert_eq!(parsed, WorkerConfig::default());
+        assert!(!parsed.setup_completed);
         assert_eq!(parsed.stt.backend, SttBackend::Local);
         assert_eq!(parsed.tts.backend, TtsBackend::Host);
     }
