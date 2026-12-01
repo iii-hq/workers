@@ -453,5 +453,36 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn("SWEEP exits 7 when `/tmp/wf-stack-<uid>` is not a folder of this user (a symlink, another account's): start nothing; each Stack item is `unsure`, reason `<KEY>: live not checked: /tmp/wf-stack-<uid> is not this user's`.", self.verifier)
         self.assertIn("`workflow::stop {\"run_id\":\"<active.run_id>\"}` when one is set, then, when that run is a batch run whose cards have a `Stack:` item, Step E's end sweep,", self.profile)
 
+    def test_the_mixed_row_alternates_two_families(self):
+        table = (KIT / "agents/workflow-models.md").read_text()
+        rows = {cells[0]: cells[1:] for cells in (
+            [c.strip() for c in line.strip("|").split("|")]
+            for line in table.splitlines() if line.startswith("| "))}
+        def family(model):
+            return {"claude-code": "anthropic", "codex": "openai"}.get(model.split("/")[0], model)
+        cells = [[model.strip() for model in cell.split(",")] for cell in rows["mixed"]]
+        for cell in cells:  # subscription ids only, the two families taking turns
+            self.assertEqual([family(a) != family(b) for a, b in zip(cell, cell[1:])], [True] * (len(cell) - 1), cell)
+            self.assertEqual({family(model) for model in cell}, {"anthropic", "openai"}, cell)
+        self.assertEqual([cell[0] for cell in cells], [
+            "claude-code/claude-fable-5-2", "claude-code/claude-opus-5-5", "codex/gpt-6.1-terra",
+            "claude-code/claude-sonnet-5-5", "claude-code/claude-haiku-5-5"])
+        self.assertHasAll(table, [
+            "The `mixed` row is not a provider: a run started with `models=mixed` uses it while its cells hold ids of two families",
+            "Families: `anthropic` (providers `claude-code` and `anthropic`) and `openai` (providers `openai-codex` and `openai`); a provider not named here is its own family.",
+            "and the check runs on the family the code model is not of (a light card's code, on the `work` model, may share it)",
+            "Under `models=mixed` a light card's code or solo node runs on the `work` model at `low` effort instead, until a retry or the last round.",
+            "and `workflow-impl-low`, the implementer at `low` for a light card)."])
+
+    def test_the_low_effort_implementer_only_lowers_the_effort(self):
+        head, body = (KIT / "agents/workflow-impl-low.md").read_text().split("---\n", 2)[1:]
+        self.assertEqual(body.strip(), "")
+        self.assertHasAll(head.splitlines(), ["extends: workflow-impl", "hidden: true", "reasoning_effort: low"])
+        self.assertNotIn("model:", head)
+        efforts = {path.name: re.findall(r"^reasoning_effort: *(\S+)$", path.read_text(), re.M)
+                   for path in (KIT / "agents").glob("*.md")}
+        self.assertEqual({name: found for name, found in efforts.items()
+                          if not set(found) <= {"low", "medium", "high"}}, {})
+
 if __name__ == "__main__":
     unittest.main()
