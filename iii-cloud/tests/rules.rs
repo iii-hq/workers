@@ -71,7 +71,7 @@ fn issues_become_problems_with_the_iii_code_and_the_owner_table() {
 fn the_owner_table_is_pinned() {
     // (code, kind, severity): the rule, one row per case of spec §4 and plan-codes.md.
     let rows: Vec<(&str, Option<&str>, Severity)> = vec![
-        ("LOCK_MISSING", Some("fix_in_repo"), Severity::Block),
+        ("LOCK_MISSING", Some("fix_in_repo"), Severity::Warn),
         ("INVALID_COMPOSE_FILE", Some("fix_in_repo"), Severity::Block),
         (
             "MISSING_WORKER_DIRECTORY",
@@ -765,10 +765,6 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
         Some(".github/workflows/ci.yml runs db:migrate; it moves to cloud.release.")
     );
     assert_eq!(by("HEALTHCHECK_MISSING").owner, Owner::Agent);
-    assert_eq!(
-        by("LOCK_MISSING").detail.as_deref(),
-        Some(iii_cloud::problems::lock_detail("worker-compose.lock").as_str())
-    );
     let unset: Vec<_> = problems
         .iter()
         .filter(|p| p.code == "LOCAL_VARIABLE_UNSET")
@@ -995,7 +991,7 @@ fn a_real_plan_gives_readable_problems_with_a_fix_each() {
         "{:?}",
         lock.fix
     );
-    assert_eq!(lock.owner, Owner::Agent);
+    assert_eq!(lock.owner, Owner::Person);
     let http = &problems[1];
     assert_eq!(http.code, "MISSING_WORKER_DIRECTORY");
     assert_eq!(http.cloud_code.as_deref(), Some("INVALID_COMPOSE_FILE"));
@@ -1072,7 +1068,6 @@ fn every_code_the_worker_can_emit_has_a_title_and_a_one_line_fix() {
         "RELEASE_IN_CI",
         "HEALTHCHECK_MISSING",
         "LOCAL_VARIABLE_UNSET",
-        "LOCK_MISSING",
         "BASE_NOT_IN_HISTORY",
         "UNCOMMITTED_CHANGES",
     ] {
@@ -1977,5 +1972,17 @@ fn the_lock_missing_fix_names_no_iii_version() {
     assert!(
         fix.contains("worker-compose.yaml") && !fix.contains("0.27"),
         "{fix}"
+    );
+}
+
+#[test]
+fn a_lock_the_cloud_wrote_itself_is_a_warning_that_names_what_it_picked() {
+    let issue = json!({"code": "LOCK_MISSING", "severity": "warn", "kind": "fix_in_repo",
+        "context": {"resolved": {"http": "iii-http@1.2.3", "queue": "iii-queue@0.4.0"}}});
+    assert_eq!(
+        iii_cloud::problems::plan_detail(&issue).as_deref(),
+        Some(
+            "iii cloud locked 2 packages itself (http: iii-http@1.2.3, queue: iii-queue@0.4.0). Commit a lock to pin them."
+        )
     );
 }

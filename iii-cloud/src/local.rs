@@ -1262,18 +1262,6 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
             problem.line = u.line;
             out.push(problem);
         }
-        if !matches!(i.plan_status, PlanStatus::Clean | PlanStatus::Blocked)
-            && !m.lock_path().exists()
-        {
-            let lock = rel(i.workspace, &m.lock_path());
-            out.push(here(
-                "LOCK_MISSING",
-                "Lock missing".into(),
-                Some(crate::problems::lock_detail(&lock)),
-                Owner::Agent,
-                Some(lock),
-            ));
-        }
     }
     out
 }

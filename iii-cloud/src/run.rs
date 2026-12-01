@@ -619,23 +619,6 @@ pub async fn start_with(
             ),
         ));
     }
-    // Without its lock file compose stops at once, after the install, build and database stages
-    // were skipped: the agent creates it first.
-    let lock = ctx.store.read(|s| {
-        s.find_check(&check_id)
-            .into_iter()
-            .flat_map(|c| c.problems.iter())
-            .find(|p| p.code == "LOCK_MISSING" && !p.skipped)
-            .map(|p| p.file.clone().unwrap_or_else(|| "the lock file".into()))
-    });
-    if let Some(file) = lock {
-        return Err(CloudError::new(
-            "RUN_WAITS_FOR_LOCK",
-            format!(
-                "The local run waits for the lock file {file}. Your agent creates it; the run starts once it is committed."
-            ),
-        ));
-    }
     let slot = sel.workspace.to_string_lossy().into_owned();
     let (id, cancel_rx, guard, followers) = 'slot: loop {
         let step = {
@@ -796,9 +779,6 @@ pub async fn start_with(
 /// The first line of a process's output that reads as an error (at most 300 characters).
 fn first_error_line(text: &str) -> Option<String> {
     text.lines().map(str::trim).find_map(|l| {
-        if l.contains("COMPOSE_LOCK_REQUIRED") {
-            return Some("The compose file has no lock file yet. Your agent creates it with `iii compose build`.".to_string());
-        }
         let low = l.to_lowercase();
         ["error", "not set", "failed"]
             .iter()
@@ -1877,7 +1857,7 @@ impl Exec {
         command
             .args(["compose", "--up", "-f"])
             .arg(&copy)
-            .args(["-n", "iii-cloud-run", "--frozen"])
+            .args(["-n", "iii-cloud-run"])
             .current_dir(&dir)
             .env_clear()
             .envs(Self::base_env())
@@ -2864,8 +2844,5 @@ mod tests {
             Some("Error: variable ${API_TOKEN} is not set")
         );
         assert_eq!(first_error_line("all fine\n"), None);
-        let lock =
-            "error[COMPOSE_LOCK_REQUIRED]: /x/worker-compose.iii-cloud-run.lock does not exist";
-        assert!(!first_error_line(lock).unwrap().contains("/x/"));
     }
 }

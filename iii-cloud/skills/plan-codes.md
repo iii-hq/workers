@@ -45,8 +45,8 @@ directory and fixes the path, and asks the person only when no such directory ex
 | `PATH_OUTSIDE_BUNDLE` | block | fix_in_repo | agent | Edit: a `path://` leaves the repository. Move that folder inside the repository, or use a `package://` worker. Verify: the path stays under the repo root. |
 | `INVALID_COMPOSE_FILE` | block | fix_in_repo | agent | Edit the compose file at the issue's file and line, as its `message` says. `MISSING_WORKER_DIRECTORY` is one case. Verify: `iii compose build -f <manifest>`, then `check`. |
 | `INVALID_CLOUD_BLOCK` | block | fix_in_repo | agent | Edit the `cloud:` block at the issue's line: keep only `web`, `build`, `release`, `healthcheck` and `runtimes`, with the types the message names. Verify: `check` again. |
-| `COMPOSE_LOCK_OUT_OF_DATE` | block | fix_in_repo | agent | Regenerate the lock: run `iii compose build -f <manifest>` with the iii version iii cloud's engine runs, in the worktree, and commit the `.lock`. Verify: the same command with `--frozen` succeeds. |
-| `LOCK_MISSING` | block | fix_in_repo | agent | Create the lock: run `iii compose build -f <manifest>` with the iii version iii cloud's engine runs, in the worktree, and commit `<manifest stem>.lock` next to the manifest. Verify: the same command with `--frozen` succeeds. |
+| `COMPOSE_LOCK_OUT_OF_DATE` | block | fix_in_repo | agent | Edit the `version:` in the compose file: iii cloud could not resolve a package version it asks for (the `message` names the container and what the registry refused). Verify: `check` again. |
+| `LOCK_MISSING` | warn | fix_in_repo | person | Nothing to fix: iii cloud picked the worker versions itself (`context.resolved`) and deploys. The person may pin them by running `iii compose build -f <manifest>` and committing `<manifest stem>.lock`; the agent does not do this unasked. |
 | `ENGINE_SECTION_UNSUPPORTED` | block | fix_in_repo | agent | Edit the compose file: remove the `engine:` setting the message names (the cloud runs its own engine). Verify: `check` again. |
 | `MISSING_DEPENDENCY` | block | fix_in_repo | agent | Edit the compose file: add the worker the message names as a dependency (a `package://` entry), then regenerate the lock with `iii compose build -f <manifest>`. |
 | `UNSUPPORTED_ARCH` | block | fix_in_repo | agent | Edit: pin the worker to a version published for linux x86_64 and regenerate the lock with `iii compose build -f <manifest>`. Verify: `check` again. |
@@ -131,7 +131,6 @@ These come from the checks on this machine. All block, except where noted. Ready
 | `PROJECT_DELETED` | person | The selected project was removed in iii cloud (`status.problems`). Tell the person; they choose another with `iii-cloud::project::use`. |
 | `ENVIRONMENT_DELETED` | person | The selected environment was removed in iii cloud (`status.problems`). The person picks another environment. |
 | `REPOSITORY_MISMATCH` | person | `project::use` stopped on a project that deploys another repository. Open that repository's folder, or pick a project of this one (`project.cloud_projects`). |
-| `LOCK_MISSING` | agent | Create the lock: run `iii compose build -f <manifest>` with the iii version iii cloud's engine runs, in the worktree, and commit `<manifest stem>.lock` next to the manifest. Verify: the same command with `--frozen` succeeds. |
 
 ## Local run failures
 
@@ -172,7 +171,6 @@ The cloud table above also lists `BUILD_FAILED`, `RELEASE_FAILED`,
 Besides problems, a call can fail with a code:
 
 - `RUN_BUSY`: "A local run (run <id>) is going since HH:MM. Wait for it, or stop it on the page." You cannot stop it: commit your fix, then wait on `iii-cloud::on-change` kind `run` with that id and `terminal`, with an expiry.
-- `RUN_WAITS_FOR_LOCK`: the local run did not start: the lock file is missing (the message names it). Create it as `LOCK_MISSING` says, commit it, then check with `run: true` again.
 - `RUN_WAITS_FOR_VALUES`: the local run did not start: a value it needs is missing (the message names it). The page asks the person for it and checks again once it is saved. Do not ask for it and do not start the run again; check without `run`.
 - `DATABASE_FROM_CLOUD`: `iii-cloud::secret` answers this for a database URL. iii cloud creates the database: follow `DATABASE_NOT_MANAGED`. Pass `external: true` only when the person chose a database outside iii cloud.
 - `OWN_BRANCH_TAKEN`: GitHub already has `iii-cloud/<env>` with other commits, so the first assisted deploy stopped before changing anything. The person deletes that branch or sets the environment's branch in iii cloud.

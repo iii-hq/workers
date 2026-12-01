@@ -464,16 +464,6 @@ async fn a_cloud_that_plans_another_file_or_none_is_a_cloud_error() {
             format!("iii cloud planned {said} instead of worker-compose-next.yaml.")
         );
         assert!(!c.ready);
-        // Without a plan the lock is looked for here, beside the asked file.
-        assert!(
-            c.problems.iter().any(|p| p.code == "LOCK_MISSING"
-                && p.file.as_deref() == Some("worker-compose-next.lock")
-                && p.detail
-                    .as_deref()
-                    .is_some_and(|d| d.contains("pins the exact version"))),
-            "{:?}",
-            c.problems
-        );
     }
 }
 

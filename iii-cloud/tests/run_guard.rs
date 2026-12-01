@@ -1699,27 +1699,3 @@ async fn a_compose_that_exits_early_keeps_its_message_short_and_puts_the_cause_i
         Some("Error: variable ${API_TOKEN} is not set")
     );
 }
-
-#[tokio::test]
-async fn a_run_does_not_start_while_the_lock_file_is_missing() {
-    let server = MockServer::start().await;
-    let (h, _ws) = with_check(&server, "containers: {}\nengine: nope\n").await;
-    h.ctx.store.update(|s| {
-        let p = iii_cloud::local::here(
-            "LOCK_MISSING",
-            "Lock missing".into(),
-            None,
-            Owner::Agent,
-            Some("worker-compose.lock".into()),
-        );
-        s.check.as_mut().unwrap().problems.push(p);
-    });
-    let e = start(&h.ctx, "chk".into()).await.unwrap_err();
-    assert_eq!(e.code, "RUN_WAITS_FOR_LOCK");
-    assert!(e.message.contains("worker-compose.lock"), "{}", e.message);
-    assert!(
-        h.ctx
-            .store
-            .read(|s| s.check.as_ref().unwrap().run.is_none())
-    );
-}

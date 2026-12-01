@@ -40,7 +40,8 @@ pub fn problem_id(
 
 /// Codes that always go to the person, whatever their `kind` (spec §4).
 /// Pinned by a golden test; `skills/plan-codes.md` lists the same set.
-pub const PERSON_CODES: [&str; 8] = [
+pub const PERSON_CODES: [&str; 9] = [
+    "LOCK_MISSING",
     "RUNTIME_UNSUPPORTED",
     "LITERAL_CREDENTIAL",
     "SECRET_MISSING",
