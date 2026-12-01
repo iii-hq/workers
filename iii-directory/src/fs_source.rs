@@ -2564,4 +2564,26 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn shipped_kit_agent_profiles_parse() {
+        let kits = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kits");
+        let files: Vec<PathBuf> = glob::glob(&format!("{}/*/agents/*.md", kits.display()))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(
+            files
+                .iter()
+                .any(|p| p.ends_with("workflow/agents/workflow.md")),
+            "no kit profiles under {}",
+            kits.display()
+        );
+        for path in &files {
+            let raw = std::fs::read_to_string(path).unwrap();
+            if let Err(e) = parse_agent_frontmatter(&raw) {
+                panic!("{}: {e}", path.display());
+            }
+        }
+    }
 }
