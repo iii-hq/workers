@@ -539,5 +539,14 @@ class ProfileContractTests(unittest.TestCase):
             "With no words of the card that meet its signal, a `hard` card stays `standard`.",
             "Routing never removes or changes a `Hard` bullet, and a card with one is never light."])
 
+    def test_the_run_ticket_shows_the_routing_only_under_mixed(self):
+        self.assertHasAll(self.profile, [
+            "   - **Routing:** <anthropic + openai | one family: <family> (<why>)>; check on <family>; tiers: <pending | off (<why>) | <n> light, <n> standard, <n> hard, by <judge | orchestrator (<why>) | judge and orchestrator>>",
+            "The `Routing` bullet is written only with models=mixed (Models: Mixed models).",
+            "(`plain flow`, `workflow-impl is pinned`, `work_model is set`, `no workflow-impl-low`, `no listed work model`)",
+            "It reads `tiers: pending` until the first Routing (Step C), which rewrites it after each card check",
+            "With the board off, the plan message carries it as one line `Routing: …`."])
+        self.assertLess(self.profile.index("   - **Models:**"), self.profile.index("   - **Routing:**"))
+
 if __name__ == "__main__":
     unittest.main()
