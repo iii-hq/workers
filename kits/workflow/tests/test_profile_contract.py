@@ -468,6 +468,7 @@ class ProfileContractTests(unittest.TestCase):
             "claude-code/claude-sonnet-5-5", "claude-code/claude-haiku-5-5"])
         self.assertHasAll(table, [
             "The `mixed` row is not a provider: a run started with `models=mixed` uses it while its cells hold ids of two families",
+            "and still once a failed sign-in has skipped one family's ids, so no id of the signed-out provider runs again.",
             "Families: `anthropic` (providers `claude-code` and `anthropic`) and `openai` (providers `openai-codex` and `openai`); a provider not named here is its own family.",
             "and the check runs on the family the code model is not of (a light card's code, on the `work` model, may share it)",
             "Under `models=mixed` a light card's code or solo node runs on the `work` model at `low` effort instead, until a retry or the last round.",
