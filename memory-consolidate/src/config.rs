@@ -92,7 +92,8 @@ pub struct WorkerConfig {
     pub semantic_batch: usize,
 
     /// Neighbours fetched per arm (lexical and semantic) for each new
-    /// memory; interleaved, so up to twice this many candidates.
+    /// memory; interleaved, so up to twice this many candidates, plus up
+    /// to this many more naming the same ticket key.
     #[serde(default = "default_semantic_candidates")]
     pub semantic_candidates: usize,
 
