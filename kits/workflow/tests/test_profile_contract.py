@@ -73,7 +73,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.19", "harness: ^1.10.0", "kanban: ^0.2.7"])
+                          ["version: 0.1.20", "harness: ^1.10.0", "kanban: ^0.2.7"])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
         self.assertHasAll(self.readme, [f"`{function}`" for function in NEW_FUNCTIONS])
@@ -435,8 +435,7 @@ class ProfileContractTests(unittest.TestCase):
             "second vote", "`Review` bullet", "(not checked live: needs the sandbox)"])
         self.assertIn("the iii CLI", self.manifest)
         changelog = (KIT / "CHANGELOG.md").read_text()
-        self.assertTrue(changelog.startswith(
-            "# Changelog\n\n## 0.1.19\n\n- **A live criterion is checked inside the batch run, on a private stack.**"))
+        self.assertIn("\n## 0.1.19\n\n- **A live criterion is checked inside the batch run, on a private stack.**", changelog)
         self.assertNotRegex(changelog.split("\n## 0.1.18", 1)[0], r"\b(MOT|KAN)-\d")
     def test_review_fixes_hold(self):
         self.assertIn('"timeout_ms":…,"on_error":"continue","read_only":true<a B card has a Stack: item: ,"functions": the batch-check\'s>}', self.profile)
@@ -547,6 +546,19 @@ class ProfileContractTests(unittest.TestCase):
             "It reads `tiers: pending` until the first Routing (Step C), which rewrites it after each card check",
             "With the board off, the plan message carries it as one line `Routing: …`."])
         self.assertLess(self.profile.index("   - **Models:**"), self.profile.index("   - **Routing:**"))
+
+    def test_readme_and_changelog_describe_mixed_models(self):
+        self.assertHasAll(self.readme, [
+            "## Mixed models", "`workflow-impl-low`", "through `judge::evaluate` with no provider named",
+            "at most 600 characters per card", "it never marks hard, which the planner and the card check already do",
+            "listed is not signed in",
+            "In 0.1.20 a card's complexity changes only the model and effort of a light card's code; the family split is by stage.",
+            "a failed sign-in skips every listed id of that provider",
+            "`mixed` takes them from the file's `mixed` row"])
+        self.assertIn("once per card check to give its cards a tier", self.manifest)
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.1.20\n\n- **One run can mix model families.**"))
+        self.assertNotRegex(changelog.split("\n## 0.1.19", 1)[0], r"\b(MOT|KAN)-\d")
 
 if __name__ == "__main__":
     unittest.main()
