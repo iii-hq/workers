@@ -73,7 +73,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.19", "harness: ^1.10.0", "kanban: ^0.2.7"])
+                          ["version: 0.1.20", "harness: ^1.10.0", "kanban: ^0.2.7"])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
         self.assertHasAll(self.readme, [f"`{function}`" for function in NEW_FUNCTIONS])
@@ -241,10 +241,10 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_a_failed_model_reruns_only_its_failed_nodes_once(self):
         self.assertHasAll(self.profile, [
-            "a node on one ends in `node_errors` with an error that names a usage limit or a refused or unknown model",
+            "a node on one ends in `node_errors` with an error that names a usage limit, a failed sign-in (`authentication needs attention`, `auth_expired`, `provider <id> not configured`, `Sign in again`) or a refused or unknown model",
             "**A failed model's nodes run again, alone.**",
             "never start the whole run again",
-            "Start one run of only the nodes whose error put a model in `skip_models` (an error that names a usage limit or a refused or unknown model; on a model that failed every node on it, any error but `cancelled` or `node_timeout`) and every node that reads a node of the rerun",
+            "Start one run of only the nodes whose error put a model in `skip_models` (an error that names a usage limit, a failed sign-in or a refused or unknown model; on a model that failed every node on it, any error but `cancelled` or `node_timeout`) and every node that reads a node of the rerun",
             "A rerun node with neither `reads` nor `fanout` (the `baseline`) receives that `input` too",
             "with the failed run's label + `-2`",
             "A rerun node whose `reads` name only nodes outside the rerun drops its `reads`: their results are the run's `input`",
@@ -385,7 +385,7 @@ class ProfileContractTests(unittest.TestCase):
             "- **Review:** card check, ticket check; second vote: <V>; branch review: <B>",
             "Here it reads `second vote: pending; branch review: pending`",
             "`none (no Hard card)`", "in the plain flow, `none (plain flow)`",
-            "`<KEY> (Hard: <signal>, marked by <planner | card check>)`",
+            "`<KEY> (Hard: <signal>, marked by <planner | card check | routing>)`",
             "`: held`, `: refuted` or `: not settled (<reason>)`",
             "`will run (<critic=on | Hard ticket <KEY> | the goal asks for <a review | an audit | a thorough pass>>)`",
             "`if two or more tickets are verified (critic=auto)`",
@@ -435,8 +435,7 @@ class ProfileContractTests(unittest.TestCase):
             "second vote", "`Review` bullet", "(not checked live: needs the sandbox)"])
         self.assertIn("the iii CLI", self.manifest)
         changelog = (KIT / "CHANGELOG.md").read_text()
-        self.assertTrue(changelog.startswith(
-            "# Changelog\n\n## 0.1.19\n\n- **A live criterion is checked inside the batch run, on a private stack.**"))
+        self.assertIn("\n## 0.1.19\n\n- **A live criterion is checked inside the batch run, on a private stack.**", changelog)
         self.assertNotRegex(changelog.split("\n## 0.1.18", 1)[0], r"\b(MOT|KAN)-\d")
     def test_review_fixes_hold(self):
         self.assertIn('"timeout_ms":…,"on_error":"continue","read_only":true<a B card has a Stack: item: ,"functions": the batch-check\'s>}', self.profile)
@@ -452,6 +451,119 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn("CALL, the time the call needs: at most 110000 in a `shell::exec`, and by the Long run recipe up to (Left − 2) × 60000.", self.verifier)
         self.assertIn("SWEEP exits 7 when `/tmp/wf-stack-<uid>` is not a folder of this user (a symlink, another account's): start nothing; each Stack item is `unsure`, reason `<KEY>: live not checked: /tmp/wf-stack-<uid> is not this user's`.", self.verifier)
         self.assertIn("`workflow::stop {\"run_id\":\"<active.run_id>\"}` when one is set, then, when that run is a batch run whose cards have a `Stack:` item, Step E's end sweep,", self.profile)
+
+    def test_the_mixed_row_alternates_two_families(self):
+        table = (KIT / "agents/workflow-models.md").read_text()
+        rows = {cells[0]: cells[1:] for cells in (
+            [c.strip() for c in line.strip("|").split("|")]
+            for line in table.splitlines() if line.startswith("| "))}
+        def family(model):
+            return {"claude-code": "anthropic", "codex": "openai"}.get(model.split("/")[0], model)
+        cells = [[model.strip() for model in cell.split(",")] for cell in rows["mixed"]]
+        for cell in cells:  # subscription ids only, the two families taking turns
+            self.assertEqual([family(a) != family(b) for a, b in zip(cell, cell[1:])], [True] * (len(cell) - 1), cell)
+            self.assertEqual({family(model) for model in cell}, {"anthropic", "openai"}, cell)
+        self.assertEqual([cell[0] for cell in cells], [
+            "claude-code/claude-fable-5-2", "claude-code/claude-opus-5-5", "codex/gpt-6.1-terra",
+            "claude-code/claude-sonnet-5-5", "claude-code/claude-haiku-5-5"])
+        self.assertHasAll(table, [
+            "The `mixed` row is not a provider: a run started with `models=mixed` uses it while its cells hold ids of two families",
+            "and still once a failed sign-in has skipped one family's ids, so no id of the signed-out provider runs again.",
+            "Families: `anthropic` (providers `claude-code` and `anthropic`) and `openai` (providers `openai-codex` and `openai`); a provider not named here is its own family.",
+            "and the check runs on the family the code model is not of (a light card's code, on the `work` model, may share it)",
+            "Under `models=mixed` a light card's code or solo node runs on the `work` model at `low` effort instead, until a retry or the last round.",
+            "and `workflow-impl-low`, the implementer at `low` for a light card)."])
+
+    def test_the_low_effort_implementer_only_lowers_the_effort(self):
+        head, body = (KIT / "agents/workflow-impl-low.md").read_text().split("---\n", 2)[1:]
+        self.assertEqual(body.strip(), "")
+        self.assertHasAll(head.splitlines(), ["extends: workflow-impl", "hidden: true", "reasoning_effort: low"])
+        self.assertNotIn("model:", head)
+        efforts = {path.name: re.findall(r"^reasoning_effort: *(\S+)$", path.read_text(), re.M)
+                   for path in (KIT / "agents").glob("*.md")}
+        self.assertEqual({name: found for name, found in efforts.items()
+                          if not set(found) <= {"low", "medium", "high"}}, {})
+
+    def test_mixed_is_opt_in_and_finds_the_check_family_by_lookup(self):
+        self.assertHasAll(self.profile, [
+            "`mixed` picks them from the list's `mixed` row, across provider families, and gives each code card a tier (Models: Mixed models); `own`, or any other value, runs them on your own model.",
+            "that `auto` and `mixed` never pick (Models)",
+            "Your row is the one named as the `provider` of your model's catalog row (models=mixed: Mixed models).",
+            "**Mixed models** (models=mixed; with any other value, skip this paragraph). Your row is the `mixed` row while its cells hold ids of two families (the models file names them) that the stage rule above could pick, and still once a failed sign-in has skipped one family's ids (A failed model is skipped); otherwise your provider's row, as models=auto.",
+            "the listed `<check model>` is the first id of the check cell that the stage rule could pick and whose family is not the family of `<code model>`, else the cell's first such id.",
+            "Write R's `Routing` bullet (Step A.4) with the Models bullet, and rewrite it wherever you rewrite that one.",
+            'Also call `directory::agents::get {"id":"workflow-impl-low"}` once: when it answers with a null `model`, `work_model` is empty and `<work model>` is listed, each card of the dev flow gets a tier (Step C, Routing); otherwise none does, and the bullet says why.'])
+        self.assertEqual(self.profile.count("<vote model>"), 0)  # the second vote stays on the check model
+        self.assertLess(self.profile.index("**Auto model**"), self.profile.index("**Mixed models**"))
+        self.assertLess(self.profile.index("**Mixed models**"), self.profile.index("**It gets one round.**"))
+
+    def test_a_failed_sign_in_skips_every_id_of_its_provider(self):
+        self.assertIn("add its id to `skip_models` (a failed sign-in: every id of your row whose catalog row has its `provider`) and resolve the models again", self.profile)
+        self.assertEqual(self.profile.count("names a usage limit or a refused or unknown model"), 0)
+
+    def test_a_light_card_codes_on_the_work_model_at_low_effort_for_one_round(self):
+        self.assertHasAll(self.profile, [
+            "a code node keeps `<code model>`, but a light card's `<k>-code` node or solo `batch-work` (Step C, Routing), when the card has no `Hard` bullet, is a node on the listed work model:",
+            'it passes `<work model>` and `"profile":"workflow-impl-low"`, and `"profile":"workflow-impl"` again whenever this rule gives it another model.',
+            "With no listed work model, a light card runs as a standard one.",
+            "A pass the check loop repeats inside that run is no retry: it keeps `<work model>` and `workflow-impl-low` (a node keeps its model for its run), and the next round's `Retry:` line moves the card to `<code model>`.",
+            "a node that changes files never runs on the auto model"])
+        # The templates keep the full implementer; only this rule swaps the profile.
+        self.assertEqual(self.profile.count('"profile":"workflow-impl-low"'), 1)
+
+    def test_the_routing_judge_call_names_no_provider_and_asks_one_question_per_signal(self):
+        at = self.profile.index("**Routing** (models=mixed, dev flow).")
+        start = self.profile.index("judge::evaluate {", at) + len("judge::evaluate ")
+        call = json.JSONDecoder().raw_decode(self.profile[start:])[0]
+        self.assertNotIn("provider", call)
+        self.assertEqual(call["timeout_ms"], 20000)
+        (evaluation,) = call["evaluations"]
+        self.assertEqual({key: (q["type"], q["instructions"]) for key, q in evaluation["questions"].items()}, {
+            "concurrency": ("noul", "Does this change write state that parallel threads, processes or concurrent requests share?"),
+            "security": ("noul", "Does this change touch a permission check, authentication or a secret?"),
+            "compatibility": ("noul", "Does this change alter a stored data format, migrate data, or change what existing callers of a public interface receive?"),
+            "algorithm": ("noul", "Must this change hold an invariant, such as a parser, a state machine, or date or money arithmetic?"),
+            "mechanical": ("noul", "Is this a mechanical change only (docs, a typo, a config value, a rename) with no new logic?")})
+        self.assertHasAll(self.profile, [
+            "each item cut before its `Verify:`, `Stack:` or `Serve:`, first 600 characters.",
+            "`results.<KEY>.answers.<signal>.noul` is 0.9 or more makes it `hard`, on the highest one; else `mechanical` at 0.9 or more makes it `light`; else `standard`.",
+            "naming no `provider` (skipped when your preloaded functions name `judge::evaluate` as not available)",
+            "You decide a card's tier when the call is skipped or fails, its `status` is not `ok`, or one of that card's five answers is missing or not a number from 0 to 1",
+            "`light` only when every Acceptance item is a mechanical change (docs, a typo, a config value, a rename) with no new logic, else `standard`"])
+        self.assertEqual(self.profile.count("judge::evaluate {"), 2)  # the project choice and this one
+
+    def test_routing_only_raises_and_never_touches_a_hard_bullet(self):
+        self.assertHasAll(self.profile, [
+            "never `hard`, which only the planner, the card check and the judge mark.",
+            "`- **Hard:** <signal>: <the card's own words that meet it> (marked by routing)`",
+            "`- **Light:** mechanical (marked by routing)`",
+            "With no words of the card that meet its signal, a `hard` card stays `standard`.",
+            "Routing never removes or changes a `Hard` bullet, and a card with one is never light.",
+            "unless it has a `Hard` or a `Light` bullet or this card check's verdict gives it a `hard:` reason",
+            "but a light card's `<k>-code` node or solo `batch-work` (Step C, Routing), when the card has no `Hard` bullet, is a node on the listed work model:"])
+
+    def test_the_run_ticket_shows_the_routing_only_under_mixed(self):
+        self.assertHasAll(self.profile, [
+            "   - **Routing:** <anthropic + openai | one family: <family> (<why>)>; check on <family>; tiers: <pending | off (<why>) | <n> light, <n> standard, <n> hard, by <judge | orchestrator (<why>) | judge and orchestrator>>",
+            "The `Routing` bullet is written only with models=mixed (Models: Mixed models).",
+            "(`plain flow`, `workflow-impl is pinned`, `work_model is set`, `no workflow-impl-low`, `no listed work model`)",
+            "It reads `tiers: pending` until the first Routing (Step C), which rewrites it after each card check",
+            "With the board off, the plan message carries it as one line `Routing: …`."])
+        self.assertLess(self.profile.index("   - **Models:**"), self.profile.index("   - **Routing:**"))
+
+    def test_readme_and_changelog_describe_mixed_models(self):
+        self.assertHasAll(self.readme, [
+            "## Mixed models", "`workflow-impl-low`", "through `judge::evaluate` with no provider named",
+            "at most 600 characters per card", "it never marks hard, which the planner and the card check already do",
+            "listed is not signed in",
+            "In 0.1.20 a card's complexity changes only the model and effort of a light card's code; the family split is by stage.",
+            "a failed sign-in skips every listed id of that provider",
+            "`mixed` takes them from the file's `mixed` row"])
+        self.assertIn("once per card check to give its cards a tier", self.manifest)
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.1.20\n\n- **One run can mix model families.**"))
+        self.assertIn("A hosted default judge receives each card's title and Acceptance criteria, at most 600 characters per card.", changelog.split("\n## 0.1.19", 1)[0])
+        self.assertNotRegex(changelog.split("\n## 0.1.19", 1)[0], r"\b(MOT|KAN)-\d")
 
 if __name__ == "__main__":
     unittest.main()
