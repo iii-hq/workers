@@ -402,3 +402,79 @@ func TestCanceledTransactionRollbackHasBoundedCleanup(t *testing.T) {
 		t.Fatal("canceled transaction was not rolled back")
 	}
 }
+
+func TestConnections(t *testing.T) {
+	ctx := context.Background()
+	problem := func(s string) *string { return &s }
+	list := func(t *testing.T, reply string) []Connection {
+		t.Helper()
+		calls := 0
+		call := func(_ context.Context, id string, input any) (json.RawMessage, error) {
+			calls++
+			if id != "database::listDatabases" {
+				t.Fatalf("Connections dispatched %s; it must not probe a pool", id)
+			}
+			return json.RawMessage(reply), nil
+		}
+		got, err := Connections(ctx, call, time.Second)
+		if err != nil {
+			t.Fatalf("Connections: %v", err)
+		}
+		if calls != 1 {
+			t.Fatalf("Connections made %d calls, want 1", calls)
+		}
+		return got
+	}
+	for _, tc := range []struct {
+		name, reply string
+		want        []Connection
+	}{
+		{"sqlite_pool", `{"databases":[{"name":"whatsapp","driver":"sqlite","pool":{"max":1}},{"name":"shared","driver":"sqlite","pool":{"max":4}}]}`, []Connection{
+			{Name: "whatsapp", Driver: "sqlite", Usable: true},
+			{Name: "shared", Driver: "sqlite", Problem: problem("sqlite_pool")},
+		}},
+		{"server_drivers", `{"databases":[{"name":"pg","driver":"postgres","pool":{"max":10}},{"name":"my","driver":"mysql","pool":{"max":10}}]}`, []Connection{
+			{Name: "pg", Driver: "postgres", Usable: true},
+			{Name: "my", Driver: "mysql", Usable: true},
+		}},
+		{"unavailable", `{"databases":[{"name":"pg","driver":"postgres","pool":{"max":10},"error":"connection refused"},{"name":"lite","driver":"sqlite","pool":{"max":1},"error":"disk I/O error"}]}`, []Connection{
+			{Name: "pg", Driver: "postgres", Problem: problem("unavailable")},
+			{Name: "lite", Driver: "sqlite", Problem: problem("unavailable")},
+		}},
+		{"unsupported_driver", `{"databases":[{"name":"ora","driver":"oracle","pool":{"max":1}},{"name":"caps","driver":"SQLite","pool":{"max":1}}]}`, []Connection{
+			{Name: "ora", Driver: "oracle", Problem: problem("unsupported_driver")},
+			{Name: "caps", Driver: "SQLite", Problem: problem("unsupported_driver")},
+		}},
+		{"rule_order", `{"databases":[{"name":"ora","driver":"oracle","pool":{"max":4},"error":"down"},{"name":"lite","driver":"sqlite","pool":{"max":4},"error":"down"}]}`, []Connection{
+			{Name: "ora", Driver: "oracle", Problem: problem("unsupported_driver")},
+			{Name: "lite", Driver: "sqlite", Problem: problem("sqlite_pool")},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := list(t, tc.reply)
+			if !reflect.DeepEqual(got, tc.want) {
+				gotJSON, _ := json.Marshal(got)
+				wantJSON, _ := json.Marshal(tc.want)
+				t.Fatalf("Connections = %s, want %s", gotJSON, wantJSON)
+			}
+		})
+	}
+	t.Run("empty_list", func(t *testing.T) {
+		for _, reply := range []string{`{"databases":[]}`, `{"databases":null}`, `{}`} {
+			got := list(t, reply)
+			encoded, err := json.Marshal(got)
+			if err != nil || string(encoded) != "[]" {
+				t.Fatalf("reply %s: Connections encodes as %s (%v), want []", reply, encoded, err)
+			}
+		}
+	})
+	t.Run("list_failure", func(t *testing.T) {
+		call := func(context.Context, string, any) (json.RawMessage, error) {
+			return nil, errors.New("synthetic password and connection string")
+		}
+		got, err := Connections(ctx, call, time.Second)
+		if !errors.Is(err, ErrUnavailable) || got != nil || strings.Contains(err.Error(), "synthetic") {
+			t.Fatalf("Connections = (%v, %v), want no list and a sanitized ErrUnavailable", got, err)
+		}
+	})
+}

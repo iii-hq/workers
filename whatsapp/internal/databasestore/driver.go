@@ -418,42 +418,104 @@ func (d Dialect) binaryColumn(typ string) bool {
 	}
 }
 
+// Problems a database worker connection can have for WhatsApp, in the order
+// they are checked.
+const (
+	ProblemUnsupportedDriver = "unsupported_driver"
+	ProblemSQLitePool        = "sqlite_pool"
+	ProblemUnavailable       = "unavailable"
+)
+
+// listedDatabase is the part of a database::listDatabases entry WhatsApp reads.
+// Its url, host, user and error text are never copied out.
+type listedDatabase struct {
+	Name, Driver string
+	Pool         struct{ Max int }
+	Error        *string
+}
+
+// classify applies the per-driver rules shared by Discover and Connections.
+// The problem is empty when WhatsApp can use the connection.
+func (entry listedDatabase) classify() (Dialect, string) {
+	var dialect Dialect
+	switch entry.Driver {
+	case "sqlite":
+		if entry.Pool.Max != 1 {
+			return SQLite, ProblemSQLitePool
+		}
+		dialect = SQLite
+	case "postgres":
+		dialect = Postgres
+	case "mysql":
+		dialect = MySQL
+	default:
+		return SQLite, ProblemUnsupportedDriver
+	}
+	if entry.Error != nil {
+		return SQLite, ProblemUnavailable
+	}
+	return dialect, ""
+}
+
+func listDatabases(ctx context.Context, call Call, timeout time.Duration) ([]listedDatabase, error) {
+	c := &connection{connector: &connector{call: call, timeout: timeout}}
+	var response struct{ Databases []listedDatabase }
+	if err := c.invoke(ctx, "listDatabases", map[string]any{}, &response); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return response.Databases, nil
+}
+
+// Connection is one database worker connection as WhatsApp sees it: never its
+// url, host, user or error text, which may carry credentials.
+type Connection struct {
+	Name    string  `json:"name"`
+	Driver  string  `json:"driver"`
+	Usable  bool    `json:"usable"`
+	Problem *string `json:"problem" jsonschema:"nullable"`
+}
+
+// Connections lists the database worker's connections with the rules Discover
+// applies to the selected one, without probing any pool.
+func Connections(ctx context.Context, call Call, timeout time.Duration) ([]Connection, error) {
+	listed, err := listDatabases(ctx, call, timeout)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Connection, 0, len(listed))
+	for _, entry := range listed {
+		c := Connection{Name: entry.Name, Driver: entry.Driver, Usable: true}
+		if _, problem := entry.classify(); problem != "" {
+			c.Usable = false
+			c.Problem = &problem
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
 // Discover checks the exact named connection and probes the selected pool
 // without changing schema. Never include connection configuration or SQL errors
 // in diagnostics; the worker may return them with credentials or data.
 func Discover(ctx context.Context, call Call, db string, timeout time.Duration) (Dialect, error) {
-	c := &connection{connector: &connector{call: call, db: db, timeout: timeout}}
-	var response struct {
-		Databases []struct {
-			Name, Driver string
-			Pool         struct{ Max int }
-			Error        *string
-		}
+	listed, err := listDatabases(ctx, call, timeout)
+	if err != nil {
+		return SQLite, err
 	}
-	if err := c.invoke(ctx, "listDatabases", map[string]any{}, &response); err != nil {
-		return SQLite, fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	for _, entry := range response.Databases {
+	for _, entry := range listed {
 		if entry.Name != db {
 			continue
 		}
-		var dialect Dialect
-		switch entry.Driver {
-		case "sqlite":
-			if entry.Pool.Max != 1 {
-				return SQLite, fmt.Errorf("%w: SQLite requires a dedicated pool with max=1", ErrConfiguration)
-			}
-			dialect = SQLite
-		case "postgres":
-			dialect = Postgres
-		case "mysql":
-			dialect = MySQL
-		default:
+		dialect, problem := entry.classify()
+		switch problem {
+		case ProblemSQLitePool:
+			return SQLite, fmt.Errorf("%w: SQLite requires a dedicated pool with max=1", ErrConfiguration)
+		case ProblemUnsupportedDriver:
 			return SQLite, fmt.Errorf("%w: unsupported driver", ErrConfiguration)
-		}
-		if entry.Error != nil {
+		case ProblemUnavailable:
 			return SQLite, ErrUnavailable
 		}
+		c := &connection{connector: &connector{call: call, db: db, timeout: timeout}}
 		if err := c.invoke(ctx, "query", map[string]any{"db": db, "sql": "SELECT 1 AS ready"}, nil); err != nil {
 			return SQLite, fmt.Errorf("%w: %w", ErrUnavailable, err)
 		}
