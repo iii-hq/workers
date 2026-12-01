@@ -484,5 +484,18 @@ class ProfileContractTests(unittest.TestCase):
         self.assertEqual({name: found for name, found in efforts.items()
                           if not set(found) <= {"low", "medium", "high"}}, {})
 
+    def test_mixed_is_opt_in_and_finds_the_check_family_by_lookup(self):
+        self.assertHasAll(self.profile, [
+            "`mixed` picks them from the list's `mixed` row, across provider families, and gives each code card a tier (Models: Mixed models); `own`, or any other value, runs them on your own model.",
+            "that `auto` and `mixed` never pick (Models)",
+            "Your row is the one named as the `provider` of your model's catalog row (models=mixed: Mixed models).",
+            "**Mixed models** (models=mixed; with any other value, skip this paragraph). Your row is the `mixed` row while its cells hold ids of two families (the models file names them) that the stage rule above could pick; otherwise your provider's row, as models=auto.",
+            "the listed `<check model>` is the first id of the check cell that the stage rule could pick and whose family is not the family of `<code model>`, else the cell's first such id.",
+            "Write R's `Routing` bullet (Step A.4) with the Models bullet, and rewrite it wherever you rewrite that one.",
+            'Also call `directory::agents::get {"id":"workflow-impl-low"}` once: when it answers with a null `model`, `work_model` is empty and `<work model>` is listed, each card of the dev flow gets a tier (Step C, Routing); otherwise none does, and the bullet says why.'])
+        self.assertEqual(self.profile.count("<vote model>"), 0)  # the second vote stays on the check model
+        self.assertLess(self.profile.index("**Auto model**"), self.profile.index("**Mixed models**"))
+        self.assertLess(self.profile.index("**Mixed models**"), self.profile.index("**It gets one round.**"))
+
 if __name__ == "__main__":
     unittest.main()
