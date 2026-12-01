@@ -28,12 +28,14 @@ iii call memory-consolidate::run bank=blog
 
 The report names every group: the surviving memory, the retired duplicates, and anything skipped because it is pinned. The retired records stay on disk and remain queryable with `include_superseded: true`.
 
+Each bank's report also counts the live memories the pass read, dry runs included, from the same read and with no model call: `scanned`, `live_chars` (their text length in characters, not bytes), `ticket_lines` (those that name a ticket key such as `KAN-162`, by memory's rule), `agent_notes` (notes an agent saved from inside a turn) and `transient` (those tagged `transient`). Compared across the reports `status` keeps, they show whether a bank grows; they do not show how much the memories compress the transcripts they came from, which the counts never read.
+
 ## Functions
 
 | Function | Input | What it does |
 |---|---|---|
 | `memory-consolidate::run` | `{ bank?, dry_run? }` | One consolidation pass on demand, over every configured bank or one bank; returns the per-bank report |
-| `memory-consolidate::status` | `{}` | The schedule and the last passes: `enabled`, `interval_hours`, `last_run`, `due`, and `reports`, the last 30 pass reports newest first (`{ ms, dry_run, banks }`, each bank with its LLM calls, tokens and cost; only the newest keeps its banks' `groups`, `aliases` and `semantic` lists) |
+| `memory-consolidate::status` | `{}` | The schedule and the last passes: `enabled`, `interval_hours`, `last_run`, `due`, and `reports`, the last 30 pass reports newest first (`{ ms, dry_run, banks }`, each bank with its counts of live memories and its LLM calls, tokens and cost; only the newest keeps its banks' `groups`, `aliases` and `semantic` lists) |
 | `memory-consolidate::alias-undo` | `{ bank, from }` | Undo an alias merge: the pair turns `distinct` in the ledger, then each memory the merge retagged that is live, unpinned, still carries the canonical handle and does not already carry `from` gets it back; returns `{ bank, from, to, restored, skipped }`. Operator-only, like `run` |
 | `memory-consolidate::on-tick` | the `cron::on-tick` event | Internal: the schedule heartbeat |
 | `memory-consolidate::on-config-change` | the `configuration::on-updated` event | Internal: hot-reloads the configuration |

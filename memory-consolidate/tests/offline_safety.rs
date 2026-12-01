@@ -563,6 +563,52 @@ async fn configured_dry_run_and_rejected_bank_preserve_state() {
 }
 
 #[tokio::test]
+async fn a_dry_run_counts_bank_health_into_the_kept_report() {
+    let mut note = row("note", "The agent saved this.", 3);
+    note["confidence"] = json!("stated");
+    note["source"]["turn_id"] = json!("turn-1");
+    let mut temp = row("temp", "Build is red today.", 4);
+    temp["tags"] = json!(["transient"]);
+    let boundary = Boundary::with_rows(vec![
+        // None of the three kinds; 31 chars in 34 bytes.
+        row("plain", "Usuário prefere café às sextas.", 1),
+        row("ticket", "KAN-158 foi para Done.", 2),
+        note,
+        temp,
+    ]);
+    let cfg = WorkerConfig {
+        dry_run: true,
+        banks: vec!["offline".into()],
+        ..WorkerConfig::default()
+    };
+    let response = functions::run_with_transport(&deps(cfg), RunRequest::default(), &boundary)
+        .await
+        .unwrap();
+    assert!(response.dry_run);
+    let bank = &response.banks[0];
+    assert_eq!(
+        (
+            bank.scanned,
+            bank.live_chars,
+            bank.ticket_lines,
+            bank.agent_notes,
+            bank.transient
+        ),
+        (4, 93, 1, 1, 1)
+    );
+    // The report `status` returns carries them too.
+    let kept = &boundary.snapshot()["state"]["reports"][0]["banks"][0];
+    for (field, n) in [
+        ("live_chars", 93),
+        ("ticket_lines", 1),
+        ("agent_notes", 1),
+        ("transient", 1),
+    ] {
+        assert_eq!(kept[field], n, "{field}");
+    }
+}
+
+#[tokio::test]
 async fn deterministic_corpus_requires_positive_merges_and_zero_harmful_calls() {
     let mut positives = 0;
     let mut harmful = Vec::new();

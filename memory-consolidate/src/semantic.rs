@@ -150,7 +150,7 @@ pub fn interleave<'a>(
 /// The ticket keys a text names (`KAN-162`), in order: the key part of
 /// memory's `names_work_item` (memory/src/types.rs `ticket_keys`); both run
 /// memory/tests/fixtures/ticket-key-cases.json, so they cannot drift apart.
-fn ticket_keys(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn ticket_keys(text: &str) -> impl Iterator<Item = &str> {
     static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([A-Z]{2,10})-\d+\b").unwrap());
     // Standards and zones (UTF-8, UTC-3) read like keys.
     const STANDARDS: [&str; 34] = [
