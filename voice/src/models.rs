@@ -498,6 +498,20 @@ pub async fn download(
     target_os = "macos",
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 ))]
+pub(crate) fn accelerator_download_client() -> Result<reqwest::Client, reqwest::Error> {
+    use std::time::Duration;
+
+    reqwest::Client::builder()
+        .user_agent(concat!("iii-voice/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(120))
+        .build()
+}
+
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+))]
 pub(crate) async fn download_accelerator_weights(
     spec: &ModelSpec,
     file: &ModelFile,
@@ -511,16 +525,8 @@ pub(crate) async fn download_accelerator_weights(
     {
         return Ok(());
     }
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("iii-voice/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| format!("http client: {e}"))?;
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(120),
-        download_one(&client, spec, file, &target, progress),
-    )
-    .await
-    .unwrap_or_else(|_| Err(format!("download of {} timed out", file.name)));
+    let client = accelerator_download_client().map_err(|e| format!("http client: {e}"))?;
+    let result = download_one(&client, spec, file, &target, progress).await;
     report_download_error(spec, file, progress, &result);
     result.map(|_| ())
 }

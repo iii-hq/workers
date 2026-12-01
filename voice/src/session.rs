@@ -76,7 +76,7 @@ async fn refine_within<T>(
 impl Refiner {
     async fn refine(&self, audio: Vec<f32>) -> Result<String, String> {
         match self {
-            Refiner::Local(loaded) => loaded.refine(&audio).await,
+            Refiner::Local(loaded) => refine_within(loaded.refine(&audio), REFINE_TIMEOUT_MS).await,
             Refiner::WhisperCpp { engine, cfg } => refine_within(
                 engine.whisper.transcribe(cfg, audio, None),
                 REFINE_TIMEOUT_MS,

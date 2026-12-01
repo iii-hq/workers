@@ -143,11 +143,7 @@ impl Backend {
     ) -> Result<PathBuf> {
         let _guard =
             tokio::time::timeout(Duration::from_secs(120), self.install_lock.lock()).await?;
-        let dir = tokio::time::timeout(
-            Duration::from_secs(120),
-            install_runtime(&self.runtime_cache, runtime.archive()),
-        )
-        .await??;
+        let dir = install_runtime(&self.runtime_cache, runtime.archive()).await?;
         if let Some(file) = runtime.weights(spec) {
             models::download_accelerator_weights(spec, &file, model_dir, progress)
                 .await
@@ -308,15 +304,24 @@ async fn install_runtime(cache: &Path, artifact: Archive) -> Result<PathBuf> {
         return Ok(dir);
     }
     tokio::fs::create_dir_all(cache).await?;
-    let lock_path = cache.join(format!("{stem}.lock"));
-    let install_lock = tokio::task::spawn_blocking(move || -> Result<_> {
-        let file = std::fs::File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_path)?;
-        file.lock()?;
-        Ok(file)
+    let install_lock = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(cache.join(format!("{stem}.lock")))
+        .await?
+        .into_std()
+        .await;
+    tokio::time::timeout(Duration::from_secs(120), async {
+        loop {
+            match install_lock.try_lock() {
+                Ok(()) => break Ok(()),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                Err(std::fs::TryLockError::Error(error)) => break Err(error),
+            }
+        }
     })
     .await??;
     if files_present(&dir, files) {
@@ -326,9 +331,7 @@ async fn install_runtime(cache: &Path, artifact: Archive) -> Result<PathBuf> {
     let archive = staging.path().join("runtime.archive");
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
     let gzip = url.ends_with(".tar.gz");
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("iii-voice/", env!("CARGO_PKG_VERSION")))
-        .build()?;
+    let client = models::accelerator_download_client()?;
     let mut stream = client
         .get(url)
         .send()
