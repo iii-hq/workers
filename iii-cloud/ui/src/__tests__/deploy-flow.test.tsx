@@ -7,7 +7,7 @@ import { CloudPage } from '../CloudPage'
 import { failureTitle } from '../FailureCard'
 import { boards } from '../fixtures'
 import { apiPath, NOW } from '../fixtures/base'
-import { DEV, live6, running6, serving5 } from '../fixtures/deploy'
+import { DEV, devDeployments, live6, running6, serving5 } from '../fixtures/deploy'
 import { forgetHubMemory, hubOf } from '../hub'
 import type { BranchRef, Deploy, Status } from '../types'
 import { type Call, fakeHost } from './host'
@@ -424,6 +424,37 @@ describe('Deploying, as the canvas has it (Next1 at 150 s)', () => {
     expect(waiting).toHaveLength(11)
     expect(new Set(waiting)).toEqual(new Set(['waiting']))
     expect(region('Where the deploy is')?.textContent).not.toContain('Starting the workers')
+  })
+
+  it('the stages that have not started yet are listed too, as next', async () => {
+    const b = boards['next-deploying']
+    const stages = b.status.deploys[0].stages.filter((s) => s.name !== 'workers' && s.name !== 'routes_tls')
+    await mount({ ...b.status, deploys: [{ ...b.status.deploys[0], stages }, serving5] }, ctx(b.context), {
+      ...cloudAnswers(b.cloud),
+    })
+    expect(steps().find((s) => s?.startsWith('Workers'))).toContain('next')
+    expect(steps().find((s) => s?.startsWith('Address and certificate'))).toContain('next')
+  })
+
+  it("what keeps serving comes from iii cloud's list when this machine never recorded it", async () => {
+    const b = boards['next-deploying']
+    await mount({ ...b.status, deploys: [b.status.deploys[0]] }, ctx(b.context), { ...cloudAnswers(b.cloud) })
+    expect(region('Where the deploy is')?.textContent).toContain('dev keeps serving #5 until #6 is live.')
+  })
+
+  it("what keeps serving is the list's current one, not the newest that went live (#65 replaced, #56 current)", async () => {
+    const b = boards['next-deploying']
+    const deployments = devDeployments.deployments.map((x) =>
+      x.number === 5
+        ? { ...x, status: 'replaced' as const, current: false }
+        : x.number === 3
+          ? { ...x, current: true }
+          : x,
+    )
+    await mount({ ...b.status, deploys: [b.status.deploys[0]] }, ctx(b.context), {
+      ...cloudAnswers({ ...b.cloud, [apiPath('/deployments', DEV.id)]: { deployments } }),
+    })
+    expect(region('Where the deploy is')?.textContent).toContain('dev keeps serving #3 until #6 is live.')
   })
 
   it('with no deploy that went live before, there is no estimate and no "No estimate yet"', async () => {

@@ -166,6 +166,10 @@
   gap: 6px;
   min-width: 0;
 }
+/* In a step's column the bar keeps its 4 px (flex: 1 would give it the column's height, none). */
+[data-iii-ui='iii-cloud'] .iii-cloud-nx-steps .iii-cloud-nx-bar {
+  flex: none;
+}
 /* A 4 px bar: done is ok and full, running is ink, filled by how far it is. */
 [data-iii-ui='iii-cloud'] .iii-cloud-nx-bar {
   display: block;
@@ -309,7 +313,7 @@
   height: 36px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-nx[data-narrow] .iii-cloud-nx-ghead {
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-nx[data-narrow] .iii-cloud-nx-ghead .iii-cloud-nx-bar {
   grid-column: 1 / -1;

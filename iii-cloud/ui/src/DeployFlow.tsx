@@ -59,6 +59,7 @@ import {
   planCodeWords,
   plural,
   RESOURCE_KIND,
+  STAGE_GROUPS,
   type StageRow,
   sendLabel,
   servingId,
@@ -549,7 +550,7 @@ function Watching({
   logs: { lines: LogLine[] }
   /** How many events the deployment's stream has delivered: the picked worker's lines are read again as it grows. */
   marks: number
-  prev: Deploy | undefined
+  prev: { number: number } | undefined
   onCancel: (() => void) | null
 }) {
   const env = status.project?.environment
@@ -563,7 +564,19 @@ function Watching({
 
   // The stages: what each took, the one going on at what it usually takes (or longer), the rest at usual.
   let left = 0
-  const rows = stageRows(d).map((r) => {
+  const begun = stageRows(d)
+  const ahead: StageRow[] = live
+    ? []
+    : STAGE_GROUPS.filter(([key]) => !begun.some((r) => r.key === key)).map(([key, short]) => ({
+        key,
+        short,
+        tone: 'edge',
+        detail: null,
+        time: '',
+        ms: null,
+        from: null,
+      }))
+  const rows = [...begun, ...ahead].map((r) => {
     const state = r.tone === 'ok' ? 'done' : r.tone === 'live' ? 'run' : r.tone === 'alert' ? 'failed' : 'next'
     const u = usual[r.key]
     const el = state === 'run' ? Math.max(0, now - (r.from ?? now)) : 0
@@ -1099,6 +1112,9 @@ function Follow({
   )
   // What stays live is iii cloud's list (a rollback in the console moves it), never the worker's memory.
   const serving = servingNamed(status, envId, feed.data?.deployments)
+  // While this one runs, what keeps serving is that one; once this one is live it is the current one, so what it
+  // replaced is this machine's record.
+  const before = serving && serving.number !== d.number ? serving : prev
   const servingSays = serving
     ? `${env.name} keeps serving #${serving.number}.`
     : feed.data
@@ -1249,7 +1265,7 @@ function Follow({
           machines={machines}
           logs={logs}
           marks={events.marks}
-          prev={prev}
+          prev={before}
           onCancel={running && deployOrigin(status, d).from === 'machine' ? () => setCanceling(true) : null}
         />
       ) : (
