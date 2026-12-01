@@ -696,18 +696,20 @@ async fn start_with_delivery_lock(
     // Normalise the incoming message and validate its role.
     let message = normalize_message(req.message)?;
     tag_send_span_with_message(&message);
+    let settings = send_metadata(existing_metadata.as_ref(), req.session.as_ref());
     options.response_language = resolve_response_language(
-        existing_metadata
-            .as_ref()
-            .or(req
-                .session
-                .as_ref()
-                .and_then(|init| init.metadata.as_ref())
-                .and_then(Value::as_object))
-            .and_then(crate::language::from_metadata),
+        settings.and_then(crate::language::from_metadata),
         prev.as_ref().map(|record| &record.options),
         &message,
     );
+    // Re-read on every send that seeds a turn; a merged send keeps the
+    // running turn's (`seed_or_merge`), and `seed_new` never inherits it.
+    options.composer_args = settings.and_then(|metadata| {
+        crate::composer_args::from_metadata(
+            metadata,
+            options.agent.as_ref().map(|agent| agent.id.as_str()),
+        )
+    });
 
     // Resolve the session (ensure if id given, else create).
     let (title, metadata, kind) = req
@@ -982,6 +984,16 @@ fn read_only_error(session_id: &str) -> HarnessError {
     HarnessError::InvalidRequest(format!(
         "session `{session_id}` is read-only and cannot accept messages"
     ))
+}
+
+/// The metadata a send reads its session settings (response language,
+/// composer args) from: the stored session's, else the metadata a send that
+/// creates the session carries.
+fn send_metadata<'a>(
+    existing: Option<&'a serde_json::Map<String, Value>>,
+    init: Option<&'a SessionInit>,
+) -> Option<&'a serde_json::Map<String, Value>> {
+    existing.or_else(|| init?.metadata.as_ref()?.as_object())
 }
 
 async fn writable_session_metadata(
@@ -1602,9 +1614,9 @@ fn build_options(
 
 /// The options a send that names nothing would start the session's next
 /// turn on, after `prev`: its model, provider, reasoning, prompt, agent
-/// identity, skills, policy, budget and language, with the configured
-/// per-turn limits and none of the last send's own metadata (`seed_new`
-/// keeps its working folder). `harness::retry` runs a failed turn again on
+/// identity, skills, policy, budget, language and composer args, with the
+/// configured per-turn limits and none of the last send's own metadata
+/// (`seed_new` keeps its working folder). `harness::retry` runs a failed turn again on
 /// them (chat-projects §4.2.4), with the failed turn's output contract, the
 /// part of the exchange it re-runs. The Claude Code account is left for the
 /// turn's first step to resolve.
@@ -1631,6 +1643,7 @@ pub(crate) async fn next_turn_options(
     inherit_prior_reasoning(&mut options, &prev.options);
     prepare_skill_context(deps, &mut options, Some(&prev.options), None, true).await?;
     options.response_language = prev.options.response_language.clone();
+    options.composer_args = prev.options.composer_args.clone();
     options.output = prev.options.output.clone();
     crate::budget::prepare_root(deps, &prev.session_id, &mut options, Some(prev)).await?;
     if let Some(provider_options) = options.provider_options.as_mut() {
@@ -2395,6 +2408,59 @@ mod tests {
         let mut pinned = options_with(None);
         pinned.response_language = Some(language("por", "Portuguese"));
         assert!(!merge_refresh_needed(&pinned, &incoming));
+    }
+
+    /// Prevents: a started chat's composer picks read from a stale
+    /// `session.metadata` the send carries instead of the stored session.
+    #[test]
+    fn session_settings_come_from_the_stored_session_first() {
+        let stored = serde_json::json!({ "profile_args": { "workflow": { "finish": "pr" } } });
+        let stored = stored.as_object().unwrap();
+        let init = SessionInit {
+            metadata: Some(
+                serde_json::json!({ "profile_args": { "workflow": { "finish": "keep" } } }),
+            ),
+            ..SessionInit::default()
+        };
+        assert_eq!(send_metadata(Some(stored), Some(&init)), Some(stored));
+        let created = send_metadata(None, Some(&init)).unwrap();
+        assert_eq!(
+            crate::composer_args::from_metadata(created, Some("workflow")).as_deref(),
+            Some("finish=keep")
+        );
+        let not_an_object = SessionInit {
+            metadata: Some(serde_json::json!("x")),
+            ..SessionInit::default()
+        };
+        assert_eq!(send_metadata(None, Some(&not_an_object)), None);
+        assert_eq!(send_metadata(None, None), None);
+    }
+
+    #[test]
+    fn composer_args_never_reach_a_running_turn() {
+        let mut running = options_with(None);
+        running.composer_args = Some("approve=on".into());
+        let mut incoming = options_with(None);
+        incoming.composer_args = Some("finish=pr".into());
+        assert!(!merge_refresh_needed(&running, &incoming));
+        incoming.response_language = Some(language("eng", "English"));
+        assert!(running.adopt_response_language_from(&incoming));
+        assert_eq!(running.composer_args.as_deref(), Some("approve=on"));
+    }
+
+    #[tokio::test]
+    async fn a_retried_turn_keeps_its_composer_args() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let mut prev = crate::types::turn::tests::record();
+        prev.options.composer_args = Some("approve=on".into());
+        let options = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            next_turn_options(&deps, &WorkerConfig::default(), &prev),
+        )
+        .await
+        .expect("no engine call")
+        .unwrap();
+        assert_eq!(options.composer_args.as_deref(), Some("approve=on"));
     }
 
     #[test]
