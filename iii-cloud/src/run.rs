@@ -37,6 +37,9 @@ use crate::local::{
 use crate::tool;
 use crate::types::*;
 
+pub use crate::redact::{redact, redact_named, redact_urls};
+pub use crate::snapshot::*;
+
 const MAX_RUNS_KEPT: usize = 20;
 const TAIL: usize = 40;
 /// Lines of a container's own log kept in a failed workers stage.
@@ -418,23 +421,51 @@ pub fn free_port() -> u16 {
     }
 }
 
-/// Why `docker run` of the local Postgres failed: a taken port is its own code,
-/// not a missing docker.
+/// What docker's own words say about a failure of the daemon: not running, or
+/// the socket refusing this user. `None` when it is neither.
+fn docker_daemon_failure(low: &str) -> Option<(&'static str, String)> {
+    if low.contains("permission denied") {
+        Some((
+            "DOCKER_PERMISSION",
+            "This user may not use Docker's socket. Add it to the docker group (or start Docker the way that lets it in), then run the check again.".into(),
+        ))
+    } else if low.contains("cannot connect to the docker daemon")
+        || low.contains("is the docker daemon running")
+    {
+        Some((
+            "DOCKER_NOT_RUNNING",
+            "Docker is not running. Start Docker, then run the check again.".into(),
+        ))
+    } else {
+        None
+    }
+}
+
+/// Why `docker run` of the local Postgres failed: a taken port, a daemon that is
+/// not running, a socket that refuses this user, or docker's own first error line.
 pub fn docker_failure(port: u16, stderr: &str) -> (&'static str, String) {
     let why = cut(stderr.trim(), 600);
+    let low = why.to_lowercase();
     if why.contains("already allocated") || why.contains("address already in use") {
-        (
+        return (
             "PORT_IN_USE",
             format!(
                 "Port {port} on this machine is taken, so Postgres could not start; check again. {why}"
             ),
-        )
-    } else {
-        (
-            "DOCKER_MISSING",
-            format!("docker could not start Postgres: {why}"),
-        )
+        );
     }
+    if let Some(found) = docker_daemon_failure(&low) {
+        return found;
+    }
+    let lines = || why.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines()
+        .find(|l| l.to_lowercase().contains("error"))
+        .or_else(|| lines().next())
+        .unwrap_or("no message");
+    (
+        "DOCKER_FAILED",
+        format!("docker could not start Postgres: {}", cut(first, 300)),
+    )
 }
 
 /// A free port no other run of this worker holds; kept in `ctx.ports` (and in
@@ -517,6 +548,39 @@ pub async fn start(ctx: &Arc<Ctx>, check_id: String) -> Res<Run> {
     start_with(ctx, check_id, sel, None, until).await
 }
 
+/// `RUN_BUSY`: the run `running` goes, and the call may not take its place.
+fn busy_error(ctx: &Ctx, running: &str) -> CloudError {
+    let since = ctx
+        .store
+        .read(|s| {
+            s.checks
+                .iter()
+                .filter_map(|c| c.run.as_ref())
+                .find(|r| r.id == running)
+                .map(|r| r.started_at.clone())
+        })
+        .map(|t| local_clock(&t))
+        .unwrap_or_else(|| local_clock(&now()));
+    CloudError::new(
+        "RUN_BUSY",
+        format!(
+            "A local run (run {running}) is going since {since}. Wait for it, or stop it on the page."
+        ),
+    )
+}
+
+/// What `start_with` would answer `RUN_BUSY` to, asked before the call stores anything.
+pub fn refuse_if_busy(ctx: &Ctx, sel: &crate::check::Selected, key: Option<String>) -> Res<()> {
+    let slot = sel.workspace.to_string_lossy().into_owned();
+    let runs = ctx.runs.lock().unwrap();
+    match runs.get(&slot) {
+        Some(a) if *a.cancel.borrow() => Ok(()),
+        Some(a) if key.is_some() && a.key == key && a.env_id == sel.env.id => Ok(()),
+        Some(a) => Err(busy_error(ctx, &a.id)),
+        None => Ok(()),
+    }
+}
+
 /// Start a run for a check, on the environment and worktree `sel` names (a
 /// hand-off's own, which may not be the page's current selection).
 ///
@@ -524,7 +588,8 @@ pub async fn start(ctx: &Arc<Ctx>, check_id: String) -> Res<Run> {
 /// of the running one attaches to it: the run publishes to the call's check
 /// too, and the call returns when the run ends, says it waits on a worker, or
 /// `until` passes. Anything else for the workspace (another commit, another
-/// environment, no key) replaces the running one, after its teardown.
+/// environment, no key) is refused with `RUN_BUSY` while the run goes: it may be
+/// a person's 15 minutes. A run already told to stop (`cancel`) is waited for.
 pub async fn start_with(
     ctx: &Arc<Ctx>,
     check_id: String,
@@ -547,10 +612,9 @@ pub async fn start_with(
                     a.followers.lock().unwrap().push(check_id.clone());
                     Err((a.id.clone(), a.done.clone(), false))
                 }
-                Some(a) => {
-                    let _ = a.cancel.send(true);
-                    Err((a.id.clone(), a.done.clone(), true))
-                }
+                // Told to stop: the call waits for its teardown, then takes the slot.
+                Some(a) if *a.cancel.borrow() => Err((a.id.clone(), a.done.clone(), true)),
+                Some(a) => return Err(busy_error(ctx, &a.id)),
                 None => {
                     let id = new_id();
                     let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -578,7 +642,7 @@ pub async fn start_with(
         };
         match step {
             Ok(own) => break own,
-            // Replaced: wait for its teardown, then take its place.
+            // Stopped: wait for its teardown, then take its place.
             Err((_, mut done, true)) => {
                 let waited = tokio::time::timeout_at(until.into(), done.wait_for(|d| *d)).await;
                 if waited.is_err() {
@@ -690,6 +754,49 @@ pub async fn start_with(
     Ok(run)
 }
 
+/// `HH:MM` on this machine's clock of an RFC 3339 time (the run's `started_at`).
+fn local_clock(rfc3339: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(rfc3339)
+        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_else(|_| rfc3339.to_string())
+}
+
+/// Stop the local run going for the selected environment's workspace, and answer
+/// the run as it ended (`failed`, `RUN_CANCELLED`). `NO_RUN` when none is going.
+pub async fn cancel(ctx: &Arc<Ctx>) -> Res<Run> {
+    cancel_run(ctx, None).await
+}
+
+/// `cancel`, for the run the page shows: the one `run_id` names, or else any run going in the
+/// selected folder or for the selected environment (a hand-off's run goes in its own worktree,
+/// and two environments may share a folder).
+pub async fn cancel_run(ctx: &Arc<Ctx>, run_id: Option<&str>) -> Res<Run> {
+    let sel = selected(ctx)?;
+    let slot = sel.workspace.to_string_lossy().into_owned();
+    let (id, mut done) = {
+        let runs = ctx.runs.lock().unwrap();
+        let a = match run_id {
+            Some(id) => runs.values().find(|a| a.id == id),
+            None => runs
+                .get(&slot)
+                .or_else(|| runs.values().find(|a| a.env_id == sel.env.id)),
+        }
+        .ok_or_else(|| CloudError::new("NO_RUN", "No local run is going."))?;
+        let _ = a.cancel.send(true);
+        (a.id.clone(), a.done.clone())
+    };
+    // Its teardown (containers, ports, set-aside files) is over before the answer.
+    let _ = tokio::time::timeout(Duration::from_secs(60), done.wait_for(|d| *d)).await;
+    ctx.store
+        .read(|s| {
+            s.checks
+                .iter()
+                .filter_map(|c| c.run.clone())
+                .find(|r| r.id == id)
+        })
+        .ok_or_else(|| CloudError::new("NO_RUN", "No local run is going."))
+}
+
 /// The run's record into every check that attached to it.
 fn put_in_followers(ctx: &Ctx, followers: &Mutex<Vec<String>>, owner: &str, run: &Run) {
     let mut ids = followers.lock().unwrap().clone();
@@ -712,750 +819,6 @@ impl Drop for ActiveGuard {
         drop(runs);
         let _ = self.3.send(true);
     }
-}
-
-/// The most paths a run's leftovers are kept for; beyond that none are, and the run says so.
-const MAX_WROTE: usize = 500;
-
-/// The most bytes one run's `left/` holds; beyond it the remaining files stay set aside.
-const LEFT_BYTES_MAX: u64 = 64 * 1024 * 1024;
-
-/// Over this size a file is compared by size and mtime, not read.
-const HASH_LIMIT: u64 = 4 * 1024 * 1024;
-
-/// Every changed path of the worktree (`status --porcelain -z --untracked-files=all`, so an
-/// untracked directory is its files) with a fingerprint of its content now: a hash (`-` when
-/// it is gone; a symlink by its target; a file over `HASH_LIMIT` by size and mtime). With
-/// `Fingerprints::None` they are empty (nothing is read); `Only(record)` only the paths the record
-/// holds are read (no other path can match it). None when git can't say.
-async fn dirty_entries(
-    ws: &Path,
-    which: Fingerprints<'_>,
-) -> Option<std::collections::BTreeMap<String, String>> {
-    let out = tool::git(
-        ws,
-        &["status", "--porcelain", "-z", "--untracked-files=all"],
-    )
-    .await
-    .ok()?;
-    let mut entries = out.split('\0').filter(|e| !e.is_empty());
-    let mut paths = vec![];
-    while let Some(e) = entries.next() {
-        if e.len() < 4 {
-            return None;
-        }
-        // A rename or copy lists the old path next: not a path of its own.
-        if e.starts_with(['R', 'C']) || e[1..2].starts_with(['R', 'C']) {
-            entries.next();
-        }
-        paths.push(e[3..].to_string());
-    }
-    let wanted: Option<std::collections::BTreeSet<String>> = match which {
-        Fingerprints::All => None,
-        Fingerprints::None => Some(Default::default()),
-        Fingerprints::Only(record) => Some(record.keys().cloned().collect()),
-    };
-    let ws = ws.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        paths
-            .into_iter()
-            .map(|p| {
-                let h = if wanted.as_ref().is_none_or(|w| w.contains(&p)) {
-                    fingerprint(&ws.join(&p))
-                } else {
-                    String::new()
-                };
-                (p, h)
-            })
-            .collect()
-    })
-    .await
-    .ok()
-}
-
-/// Which changed paths `dirty_entries` reads.
-enum Fingerprints<'a> {
-    All,
-    None,
-    Only(&'a std::collections::BTreeMap<String, String>),
-}
-
-fn fingerprint(path: &Path) -> String {
-    use sha2::{Digest, Sha256};
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return "-".to_string();
-    };
-    if meta.file_type().is_symlink() {
-        return match std::fs::read_link(path) {
-            Ok(t) => format!("link:{}", t.display()),
-            Err(_) => "-".to_string(),
-        };
-    }
-    if meta.len() > HASH_LIMIT {
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
-        return format!("big:{}:{mtime}", meta.len());
-    }
-    match std::fs::read(path) {
-        Ok(bytes) => hex::encode(Sha256::digest(bytes)),
-        Err(_) => "-".to_string(),
-    }
-}
-
-/// The one info line for what a run changed in the copy and the worker undid: tracked files put
-/// back as committed, and files the run created moved out. Never their content.
-pub fn restored_problem(restored: &[String], moved: &[String], dir: &Path) -> Problem {
-    let n = restored.len() + moved.len();
-    // Up to five paths in all, the put-back ones first.
-    let mut left = 5usize;
-    let mut take = |list: &[String]| -> String {
-        let shown: Vec<String> = list.iter().take(left).cloned().collect();
-        left -= shown.len();
-        shown.join(", ")
-    };
-    let mut parts: Vec<String> = vec![];
-    let put_back = take(restored);
-    if !put_back.is_empty() {
-        parts.push(format!("Put back as committed: {put_back}."));
-    }
-    let taken_out = take(moved);
-    if !taken_out.is_empty() {
-        parts.push(format!(
-            "Moved out of the copy (created during the run): {taken_out}."
-        ));
-    }
-    let more = if n > 5 {
-        format!(" And {} more.", n - 5)
-    } else {
-        String::new()
-    };
-    let mut p = crate::local::here(
-        "RUN_FILES_RESTORED",
-        format!(
-            "The local run changed {n} file{} in the agent's copy; the copy is as it was before the run",
-            if n == 1 { "" } else { "s" }
-        ),
-        Some(format!(
-            "{}{more} The versions the run left are in {}; values of secrets are replaced in those copies (a value that came from a variable reads `[redacted:NAME]`, so an ordinary one is recovered from its name). If one of them was your own edit made during the run, apply it again and commit it. Read a version with `iii-cloud::check::read` (`left: \"<path>\"`) and compare it with the file.",
-            parts.join(" "),
-            dir.display()
-        )),
-        Owner::None,
-        None,
-    );
-    p.severity = Severity::Info;
-    p
-}
-
-/// What the worktree has changed now, to compare with when a run ends (`set_aside`).
-/// None when git can't say: without a snapshot the run's end records nothing new.
-///
-/// Besides the changed files, the snapshot lists the directories that exist then, under the key
-/// `DIR_KEY<dir>` (every folder with a tracked or visible untracked file in it, and every untracked
-/// folder, empty ones too): a file the run creates in a folder that was not there is the run's own data.
-pub async fn dirty_snapshot(ws: &Path) -> Option<std::collections::BTreeMap<String, String>> {
-    let mut snapshot = dirty_entries(ws, Fingerprints::All).await?;
-    let mut dirs: std::collections::BTreeSet<String> = Default::default();
-    // Every parent folder of a path.
-    fn parents(dirs: &mut std::collections::BTreeSet<String>, path: &str) {
-        let mut at = Path::new(path).parent();
-        while let Some(d) = at.filter(|d| !d.as_os_str().is_empty()) {
-            dirs.insert(d.to_string_lossy().into_owned());
-            at = d.parent();
-        }
-    }
-    if let Ok(listed) = tool::git(
-        ws,
-        &[
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ],
-    )
-    .await
-    {
-        for p in listed.split('\0').filter(|p| !p.is_empty()) {
-            parents(&mut dirs, p);
-        }
-    }
-    if let Ok(listed) = tool::git(
-        ws,
-        &[
-            "ls-files",
-            "-z",
-            "--others",
-            "--directory",
-            "--exclude-standard",
-        ],
-    )
-    .await
-    {
-        let tops: Vec<String> = listed
-            .split('\0')
-            .filter(|p| p.ends_with('/'))
-            .map(|p| p.trim_end_matches('/').to_string())
-            .collect();
-        for dir in &tops {
-            dirs.insert(dir.clone());
-            parents(&mut dirs, dir);
-        }
-        // git collapses an untracked folder to its top: every folder under it was there too. One
-        // bound for the whole walk, and the ignored folders (`node_modules`, build output) are not entered.
-        let ignored: std::collections::BTreeSet<String> = tool::git(
-            ws,
-            &[
-                "ls-files",
-                "-z",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--directory",
-            ],
-        )
-        .await
-        .map(|o| {
-            o.split('\0')
-                .filter(|p| p.ends_with('/'))
-                .map(|p| p.trim_end_matches('/').to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-        let root = ws.to_path_buf();
-        let below = tokio::task::spawn_blocking(move || {
-            let mut found: Vec<String> = vec![];
-            let mut todo: Vec<String> = tops;
-            while let Some(d) = todo.pop() {
-                if found.len() > 5000 {
-                    break;
-                }
-                let Ok(read) = std::fs::read_dir(root.join(&d)) else {
-                    continue;
-                };
-                for e in read.flatten() {
-                    if e.file_type().is_ok_and(|t| t.is_dir()) {
-                        let sub = format!("{d}/{}", e.file_name().to_string_lossy());
-                        if ignored.contains(&sub) {
-                            continue;
-                        }
-                        found.push(sub.clone());
-                        todo.push(sub);
-                    }
-                }
-            }
-            found
-        })
-        .await
-        .unwrap_or_default();
-        dirs.extend(below);
-    }
-    snapshot.extend(
-        dirs.into_iter()
-            .map(|d| (format!("{DIR_KEY}{d}"), String::new())),
-    );
-    Some(snapshot)
-}
-
-/// The prefix of a snapshot entry that is a directory, not a changed file.
-const DIR_KEY: &str = "\0dir:";
-
-/// A run ended: what it changed or added since `before` is its own, not the agent's, as long as the
-/// content stays what it left; what an earlier run left and is still there with that content stays
-/// the run's (a run that writes nothing, or the same bytes again, drops nothing). A path that was
-/// dirty before the run with content that was not the run's stays the agent's, even if the run
-/// rewrote it. Nothing is deleted or restored. A file the agent edited WHILE the run went is
-/// set aside too (the run can't tell it from its own): the check names every set-aside path
-/// (`RUN_LEFT_FILES`) so one that is the agent's own work is seen. More than `MAX_WROTE` paths
-/// keep none, and the line to put in the run's record says so (returned).
-pub async fn set_aside(
-    ctx: &Ctx,
-    ws: &Path,
-    before: &std::collections::BTreeMap<String, String>,
-) -> Option<String> {
-    set_aside_run(ctx, ws, before, None).await.note
-}
-
-/// What a run's end did to its worktree.
-#[derive(Default)]
-pub struct SetAside {
-    /// A line for the run's record (more than `MAX_WROTE` paths).
-    pub note: Option<String>,
-    /// The tracked files put back as committed.
-    pub restored: Vec<String>,
-    /// The untracked files the run created, moved out of the copy.
-    pub moved: Vec<String>,
-    /// Where their rewritten versions were kept.
-    pub saved_in: Option<PathBuf>,
-    /// Of those, the ones kept as their bytes because they are not text.
-    pub binary: Vec<String>,
-}
-
-/// `set_aside`, and with the run's folder: each tracked file that was clean when the run began and
-/// that it rewrote or deleted is saved under `<run folder>/left/<path>` (0600, folders 0700) and
-/// put back with `git checkout -- <path>`, only once the save worked. Never in the person's own
-/// folder; a file over `HASH_LIMIT`, or more than `MAX_WROTE` files, stay set aside as they are;
-/// a path dirty before the run is never touched; untracked files are not deleted. What a run kept in
-/// its `left/` goes with its folder (the prune of old run folders), not before: the agent's next run
-/// must not take away a version it has not looked at yet.
-pub async fn set_aside_run(
-    ctx: &Ctx,
-    ws: &Path,
-    before: &std::collections::BTreeMap<String, String>,
-    run_dir: Option<&Path>,
-) -> SetAside {
-    set_aside_run_with(ctx, ws, before, run_dir, &crate::handoff::env_pairs(ctx)).await
-}
-
-/// The index of a run's kept files, beside its `left/` folder: what a listed (redacted) name is
-/// on disk and whether the kept copy is text.
-pub const LEFT_INDEX: &str = "left.paths.json";
-
-#[derive(serde::Serialize, serde::Deserialize)]
-pub struct LeftEntry {
-    pub path: String,
-    pub text: bool,
-}
-
-/// A secret value and the variable it came from, when it came from one.
-pub type Named = (Option<String>, String);
-
-/// `set_aside_run` with the secret values to replace in the kept copies: the run's own full set.
-pub async fn set_aside_run_with(
-    ctx: &Ctx,
-    ws: &Path,
-    before: &std::collections::BTreeMap<String, String>,
-    run_dir: Option<&Path>,
-    secrets: &[Named],
-) -> SetAside {
-    // The person's own folder: every change in it is theirs to judge, none is the run's.
-    if is_persons_folder(ctx, ws) {
-        return SetAside::default();
-    }
-    let Some(mut after) = dirty_entries(ws, Fingerprints::All).await else {
-        mark_unrecorded(ctx, ws);
-        return SetAside::default();
-    };
-    let previous = ctx
-        .store
-        .read(|s| s.run_wrote.get(&ws.to_string_lossy().into_owned()).cloned())
-        .unwrap_or_default();
-    // Tracked files the run rewrote or deleted, clean when it began: back as committed.
-    let mut restored: Vec<String> = vec![];
-    let mut moved: Vec<String> = vec![];
-    let mut left_dir: Option<PathBuf> = None;
-    let mut binary: Vec<String> = vec![];
-    if let Some(run_dir) = run_dir {
-        let tracked: std::collections::BTreeSet<String> =
-            tool::git(ws, &["ls-files", "-z", "--modified", "--deleted"])
-                .await
-                .map(|o| {
-                    o.split('\0')
-                        .filter(|p| !p.is_empty())
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-        let candidates: Vec<String> = after
-            .keys()
-            .filter(|p| !before.contains_key(*p) && tracked.contains(*p))
-            .cloned()
-            .collect();
-        let candidates = if candidates.len() <= MAX_WROTE {
-            candidates
-        } else {
-            vec![]
-        };
-        let dir = run_dir.join("left");
-        let before_dirs: std::collections::BTreeSet<String> = before
-            .keys()
-            .map(|k| k.strip_prefix(DIR_KEY).unwrap_or(k).to_string())
-            .collect();
-        // One byte budget for the put-back and the moved files together.
-        let mut budget = LEFT_BYTES_MAX;
-        // Tracked files: save each, check it again, then put it back.
-        let (ws2, dir2, secrets2) = (ws.to_path_buf(), dir.clone(), secrets.to_vec());
-        let (saved, left_over, binary_saved) = tokio::task::spawn_blocking(move || {
-            let mut budget = budget;
-            let mut binary = vec![];
-            let kept = keep_files(&ws2, &dir2, candidates, &mut budget, &secrets2, &mut binary);
-            (kept, budget, binary)
-        })
-        .await
-        .unwrap_or_default();
-        binary.extend(binary_saved);
-        budget = left_over;
-        restored = put_back(ws, &saved).await;
-        for p in &restored {
-            after.remove(p);
-        }
-        // Untracked, not ignored files the run created, listed AFTER the put-back (a `.gitignore` the
-        // run changed is back by now): moved out of the copy, or the agent's staging would sweep them
-        // into a commit.
-        let untracked: std::collections::BTreeSet<String> =
-            tool::git(ws, &["ls-files", "-z", "--others", "--exclude-standard"])
-                .await
-                .map(|o| {
-                    o.split('\0')
-                        .filter(|p| !p.is_empty())
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-        let existing_dir = |d: &str| before.contains_key(&format!("{DIR_KEY}{d}"));
-        // Moved only when it is the run's own data: the file lies under a folder that was not there
-        // when the run began, or an earlier run of this worktree already moved or set aside that
-        // path. A new file beside existing ones (the agent's or a subagent's source) stays.
-        let is_runs = |p: &str| {
-            let mut at = Path::new(p).parent();
-            while let Some(d) = at.filter(|d| !d.as_os_str().is_empty()) {
-                if !existing_dir(&d.to_string_lossy()) {
-                    return true;
-                }
-                at = d.parent();
-            }
-            previous.files.contains_key(p) || previous.moved.iter().any(|m| m == p)
-        };
-        let created: Vec<String> = after
-            .keys()
-            .filter(|p| !before.contains_key(*p) && untracked.contains(*p) && is_runs(p))
-            .cloned()
-            .collect();
-        let created = if created.len() <= MAX_WROTE {
-            created
-        } else {
-            vec![]
-        };
-        if !created.is_empty() {
-            let (ws3, dir3, secrets3) = (ws.to_path_buf(), dir.clone(), secrets.to_vec());
-            let (gone, binary_moved) = tokio::task::spawn_blocking(move || {
-                let mut budget = budget;
-                let mut binary = vec![];
-                let kept = keep_files(&ws3, &dir3, created, &mut budget, &secrets3, &mut binary);
-                // The moved files leave the copy now (their copies are in `left/`).
-                let gone = kept
-                    .into_iter()
-                    .filter(|p| remove_moved(&ws3, p, &before_dirs))
-                    .collect::<Vec<String>>();
-                (gone, binary)
-            })
-            .await
-            .unwrap_or_default();
-            moved = gone;
-            binary.extend(binary_moved);
-            for p in &moved {
-                after.remove(p);
-            }
-        }
-        if !restored.is_empty() || !moved.is_empty() {
-            left_dir = Some(dir);
-        }
-    }
-    let mut files: std::collections::BTreeMap<String, String> = after
-        .into_iter()
-        .filter(|(p, _)| {
-            before
-                .get(p)
-                .is_none_or(|b| previous.files.get(p) == Some(b))
-        })
-        .collect();
-    let note = (files.len() > MAX_WROTE).then(|| {
-        format!(
-            "The run left more than {MAX_WROTE} changed files in the worktree; none are set aside, so all of them count as uncommitted changes."
-        )
-    });
-    if note.is_some() {
-        files.clear();
-        // Nothing is recorded as the run's: what is dirty may be partly its, so the check must not
-        // call these the agent's own.
-        mark_unrecorded(ctx, ws);
-    }
-    ctx.store.update(|s| {
-        // A record of a worktree that is gone goes with it.
-        s.run_wrote.retain(|p, _| Path::new(p).exists());
-        s.run_unrecorded.retain(|p| Path::new(p).exists());
-        s.run_wrote.insert(
-            ws.to_string_lossy().into_owned(),
-            crate::store::RunWrote {
-                files,
-                restored: restored.clone(),
-                moved: moved.clone(),
-                left_dir: left_dir.as_ref().map(|d| d.to_string_lossy().into_owned()),
-            },
-        );
-    });
-    SetAside {
-        note,
-        restored,
-        moved,
-        saved_in: left_dir,
-        binary,
-    }
-}
-
-/// Save each file of `list` under `dir`, within the byte budget, and keep those that still are what
-/// was saved when looked at again (`recheck`).
-fn keep_files(
-    ws: &Path,
-    dir: &Path,
-    list: Vec<String>,
-    budget: &mut u64,
-    secrets: &[Named],
-    binary: &mut Vec<String>,
-) -> Vec<String> {
-    let mut kept: Vec<(String, String)> = vec![];
-    for p in list {
-        let Some((hash, len, text)) = save_left(ws, dir, &p, secrets) else {
-            continue;
-        };
-        if len > *budget {
-            // Over the cap: left as it is, stays set aside.
-            let _ = std::fs::remove_file(dir.join(&p));
-            continue;
-        }
-        *budget -= len;
-        if !text {
-            binary.push(p.clone());
-        }
-        kept.push((p, hash));
-    }
-    recheck(ws, dir, kept, secrets)
-}
-
-/// Take a moved file out of the copy (its saved copy is in `left/`), and the directories it leaves
-/// empty, unless the run's snapshot had a file in them. False when it could not be removed.
-fn remove_moved(ws: &Path, rel: &str, before: &std::collections::BTreeSet<String>) -> bool {
-    if std::fs::remove_file(ws.join(rel)).is_err() {
-        return false;
-    }
-    let mut dir = Path::new(rel).parent();
-    while let Some(d) = dir.filter(|d| !d.as_os_str().is_empty()) {
-        let prefix = format!("{}/", d.display());
-        // A folder that was there when the run began (even empty) stays. A range query: the first
-        // entry at or after the prefix is the only one that can start with it.
-        if before.contains(d.to_string_lossy().as_ref())
-            || before
-                .range(prefix.clone()..)
-                .next()
-                .is_some_and(|b| b.starts_with(&prefix))
-            || std::fs::remove_dir(ws.join(d)).is_err()
-        {
-            break;
-        }
-        dir = d.parent();
-    }
-    true
-}
-
-/// Right before the checkout: each saved file is hashed again. One whose content changed since its
-/// save is saved again, and put back only if it holds still: `left/` always has the bytes that
-/// the checkout replaces.
-fn recheck(ws: &Path, dir: &Path, kept: Vec<(String, String)>, secrets: &[Named]) -> Vec<String> {
-    kept.into_iter()
-        .filter_map(|(p, hash)| {
-            if fingerprint(&ws.join(&p)) == hash {
-                return Some(p);
-            }
-            let (again, ..) = save_left(ws, dir, &p, secrets)?;
-            (fingerprint(&ws.join(&p)) == again).then_some(p)
-        })
-        .collect()
-}
-
-/// Put the saved files back as committed: ONE `git checkout` with literal pathspecs (a name with
-/// `[`, `*`, `?` or a leading `:` is a name, not a pattern), the paths on stdin. An old git without
-/// `--pathspec-from-file`, or a refusal of the batch, falls back to one literal checkout per file.
-/// The paths that are back.
-async fn put_back(ws: &Path, paths: &[String]) -> Vec<String> {
-    if paths.is_empty() {
-        return vec![];
-    }
-    let mut list = paths.join("\0").into_bytes();
-    list.push(0);
-    let batch = tool::run(
-        "git",
-        &[
-            "--literal-pathspecs",
-            "checkout",
-            "--pathspec-from-file=-",
-            "--pathspec-file-nul",
-        ],
-        Some(ws),
-        Some(&list),
-        "TOOL_MISSING",
-    )
-    .await;
-    if batch.is_ok_and(|o| o.ok()) {
-        return paths.to_vec();
-    }
-    for p in paths {
-        let _ = tool::git(ws, &["--literal-pathspecs", "checkout", "--", p]).await;
-    }
-    // Which are back, whatever the batch or the single checkouts answered: the ones git no longer
-    // lists as modified or deleted.
-    let still: std::collections::BTreeSet<String> =
-        tool::git(ws, &["ls-files", "-z", "--modified", "--deleted"])
-            .await
-            .map(|o| o.split('\0').map(str::to_owned).collect())
-            .unwrap_or_default();
-    paths
-        .iter()
-        .filter(|p| !still.contains(*p))
-        .cloned()
-        .collect()
-}
-
-/// Every parent of `rel` that exists in `ws` is a real directory (not a file, not a symlink).
-fn parents_are_directories(ws: &Path, rel: &str) -> bool {
-    let mut at = ws.to_path_buf();
-    let parts: Vec<&str> = rel.split('/').collect();
-    for part in &parts[..parts.len().saturating_sub(1)] {
-        at.push(part);
-        match std::fs::symlink_metadata(&at) {
-            Ok(m) if m.is_dir() => {}
-            Ok(_) => return false,
-            // A parent that is gone too: the whole directory was deleted.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
-            Err(_) => return false,
-        }
-    }
-    true
-}
-
-/// Keep what the run left of one tracked file under `dir` (0600, folders 0700): the hash of what was
-/// kept (`-` for a deletion: nothing to keep) and its size. None when it can't be kept: the file
-/// then stays as the run left it.
-/// The copy is WRITTEN with the run's secret values replaced (a `${…}` the run resolved would
-/// otherwise sit there in the clear, for anyone who reads `left/`); putting a file back uses
-/// `git checkout`, never this copy. The hash returned is of the SOURCE bytes, so the guard that
-/// looks at the file again compares what is really there. A file that is not text is kept as its
-/// bytes (nothing to replace in them; `check::read` refuses it, and the folder is 0700): the run's
-/// binary data still leaves the copy, and a tracked one is still put back. The last value says
-/// whether it is text.
-fn save_left(ws: &Path, dir: &Path, rel: &str, secrets: &[Named]) -> Option<(String, u64, bool)> {
-    use sha2::{Digest, Sha256};
-    use std::io::Write;
-    let from = ws.join(rel);
-    let meta = match std::fs::symlink_metadata(&from) {
-        Ok(m) => m,
-        // Deleted: only when it is NotFound and no parent that exists is a file or a link (a file
-        // where a directory was is the run's own data: it is not for a checkout to remove).
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && parents_are_directories(ws, rel) => {
-            return Some(("-".to_string(), 0, true));
-        }
-        Err(_) => return None,
-    };
-    if !meta.is_file() || meta.len() > HASH_LIMIT {
-        return None;
-    }
-    let to = dir.join(rel);
-    let mut dirs = std::fs::DirBuilder::new();
-    dirs.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut dirs, 0o700);
-    dirs.create(to.parent()?).ok()?;
-    let bytes = std::fs::read(&from).ok()?;
-    let text = std::str::from_utf8(&bytes).ok();
-    let kept = match text {
-        Some(t) => redact_named(
-            t,
-            &secrets
-                .iter()
-                .map(|(n, v)| (n.as_deref(), v.as_str()))
-                .collect::<Vec<_>>(),
-        )
-        .into_bytes(),
-        None => bytes.clone(),
-    };
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(&to)
-        .and_then(|mut f| f.write_all(&kept))
-        .ok()?;
-    Some((
-        hex::encode(Sha256::digest(&bytes)),
-        bytes.len() as u64,
-        text.is_some(),
-    ))
-}
-
-/// The changed paths of the worktree that are the agent's: not what the last local run left
-/// there (a path counts again once its content is not what the run left). None when git
-/// can't say: that counts as dirty.
-pub async fn dirty_paths(ctx: &Ctx, ws: &Path) -> Option<Vec<String>> {
-    dirty_split(ctx, ws).await.map(|(agent, _)| agent)
-}
-
-/// A run ended in `ws` without its leftovers recorded: until the worktree is clean, what is
-/// dirty there may be partly the run's.
-fn mark_unrecorded(ctx: &Ctx, ws: &Path) {
-    ctx.store
-        .update(|s| s.run_unrecorded.insert(ws.to_string_lossy().into_owned()));
-}
-
-/// Set-aside paths that are tracked and modified or deleted now (a rebase, merge or checkout
-/// would stop on them).
-pub async fn tracked_aside_dirty(ctx: &Ctx, ws: &Path) -> bool {
-    let aside: Vec<String> = ctx.store.read(|s| {
-        s.run_wrote
-            .get(&ws.to_string_lossy().into_owned())
-            .map(|w| w.files.keys().cloned().collect())
-            .unwrap_or_default()
-    });
-    if aside.is_empty() {
-        return false;
-    }
-    tool::git(ws, &["ls-files", "-z", "--modified", "--deleted"])
-        .await
-        .is_ok_and(|o| o.split('\0').any(|p| aside.iter().any(|a| a == p)))
-}
-
-/// The worktree has a run's unrecorded leftovers (see `mark_unrecorded`).
-pub fn unrecorded(ctx: &Ctx, ws: &Path) -> bool {
-    ctx.store.read(|s| {
-        s.run_unrecorded
-            .contains(&ws.to_string_lossy().into_owned())
-    })
-}
-
-/// The workspace is the person's own folder (checkout mode), not a worktree of the worker's.
-fn is_persons_folder(ctx: &Ctx, ws: &Path) -> bool {
-    ctx.store
-        .read(|s| s.project.as_ref().is_some_and(|p| Path::new(&p.path) == ws))
-}
-
-/// `(the agent's changed paths, the paths set aside as the last run's)`; None when git can't say.
-pub async fn dirty_split(ctx: &Ctx, ws: &Path) -> Option<(Vec<String>, Vec<String>)> {
-    let left = ctx
-        .store
-        .read(|s| s.run_wrote.get(&ws.to_string_lossy().into_owned()).cloned())
-        .filter(|_| !is_persons_folder(ctx, ws));
-    // A worktree no run has left anything in (an empty record is none): every changed path is the
-    // agent's, and nothing is read. With a record, only its paths are.
-    let left = left.filter(|l| !l.files.is_empty());
-    let now = match &left {
-        Some(l) => dirty_entries(ws, Fingerprints::Only(&l.files)).await?,
-        None => dirty_entries(ws, Fingerprints::None).await?,
-    };
-    let left = left.unwrap_or_default();
-    let (aside, agent): (Vec<_>, Vec<_>) = now
-        .into_iter()
-        .partition(|(p, h)| left.files.get(p) == Some(h));
-    // Nothing of the agent's is dirty: whatever a run left unrecorded is gone or set aside.
-    if agent.is_empty() && unrecorded(ctx, ws) {
-        ctx.store
-            .update(|s| s.run_unrecorded.remove(&ws.to_string_lossy().into_owned()));
-    }
-    Some((
-        agent.into_iter().map(|(p, _)| p).collect(),
-        aside.into_iter().map(|(p, _)| p).collect(),
-    ))
 }
 
 /// What the run proves: HEAD, and `+dirty` when the agent has anything uncommitted. Ready
@@ -1721,7 +1084,7 @@ impl Exec {
     async fn drive(&mut self) {
         let budget = Duration::from_secs(self.ctx.config().await.run_timeout_s);
         let mut cancel = self.cancel.clone();
-        // None: a newer commit of the workspace replaced this run. Dropping
+        // None: the person stopped this run (`cancel`). Dropping
         // the stages stops their children; teardown does the rest.
         let outcome = tokio::select! {
             r = tokio::time::timeout(budget, self.stages()) => Some(r),
@@ -1739,10 +1102,7 @@ impl Exec {
                     .map(|s| s.name)
                     .unwrap_or(StageName::Install);
                 let f = if other.is_none() {
-                    fail(
-                        "RUN_REPLACED",
-                        "A newer commit of this workspace started a run, so this one stopped.",
-                    )
+                    fail("RUN_CANCELLED", "You stopped the local run.")
                 } else {
                     fail(
                         "RUN_TIMEOUT",
@@ -1835,7 +1195,31 @@ impl Exec {
         self.publish();
     }
 
-    fn finish_failed(&mut self, stage: StageName, f: Fail) {
+    fn finish_failed(&mut self, stage: StageName, mut f: Fail) {
+        // The budget went to a cold install or an image pull on this machine, not to the app's
+        // own start: nothing for the agent to fix, run it again.
+        // The same commit timing out again at the same stage is not the first cold start: it is the
+        // agent's to fix (a postinstall that never ends), with the original sentence.
+        let repeated = self.ctx.store.read(|s| {
+            s.checks.iter().filter_map(|c| c.run.as_ref()).any(|r| {
+                r.id != self.run.id
+                    && r.commit == self.run.commit
+                    && r.error.as_ref().is_some_and(|e| {
+                        e.stage == stage
+                            && matches!(e.code.as_str(), "RUN_TIMEOUT" | "RUN_TIMEOUT_SETUP")
+                    })
+            })
+        });
+        if f.code == "RUN_TIMEOUT"
+            && !repeated
+            && matches!(stage, StageName::Install | StageName::ComposeUp)
+        {
+            f.code = "RUN_TIMEOUT_SETUP".into();
+            f.message = format!(
+                "{} A first install or image pull on this machine is slow; run the check again.",
+                f.message
+            );
+        }
         self.run.waiting_on = None;
         self.note(&format!("!! {:?} failed: {}: {}", stage, f.code, f.message));
         self.set(stage, StageStatus::Failed, Some(cut(&f.message, 200)));
@@ -2028,6 +1412,14 @@ impl Exec {
             ));
         }
         self.prep()?;
+        // A run that needs Postgres fails in seconds when Docker is not there, not after the install.
+        if !self
+            .prep
+            .as_ref()
+            .is_some_and(|p| p.manifest.database_aliases().is_empty())
+        {
+            self.docker_probe().await?;
+        }
         // The plan's runtime of each worker (what the cloud will install), else
         // `cloud.runtimes`, else the worker's own iii.worker.yaml.
         let planned: Option<Vec<(String, Option<String>)>> =
@@ -2280,6 +1672,27 @@ impl Exec {
         passed(cut(&release.command, 80))
     }
 
+    /// `docker info`, 10 s at most: the daemon answers, or the run says why it cannot go on.
+    async fn docker_probe(&self) -> Result<(), Fail> {
+        let asked = tokio::time::timeout(
+            Duration::from_secs(10),
+            tool::run("docker", &["info"], None, None, "DOCKER_MISSING"),
+        )
+        .await;
+        match asked {
+            Err(_) => Err(fail(
+                "DOCKER_NOT_RUNNING",
+                "Docker did not answer in 10 s. Start Docker, then run the check again.",
+            )),
+            Ok(Err(e)) => Err(fail(&e.code, e.message)),
+            Ok(Ok(out)) if out.ok() => Ok(()),
+            Ok(Ok(out)) => {
+                let (code, message) = docker_failure(0, &out.stderr);
+                Err(fail(code, message))
+            }
+        }
+    }
+
     async fn start_postgres(&mut self, image: &str) -> Result<String, Fail> {
         let name = format!("iii-cloud-run-pg-{}-{}", &self.run.id[..8], self.pg.len());
         let password = hex::encode(rand::random::<[u8; 12]>());
@@ -2333,12 +1746,12 @@ impl Exec {
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
         };
-        tokio::time::timeout(Duration::from_secs(30), ready)
+        tokio::time::timeout(self.ctx.secs(30), ready)
             .await
             .map_err(|_| {
                 fail(
-                    "RELEASE_FAILED",
-                    "Postgres did not accept connections in 30 s.",
+                    "POSTGRES_NOT_READY",
+                    "Postgres did not accept connections in 30 s. This machine may be slow; run the check again.",
                 )
             })?;
         // The cloud's role model, so a migration that needs more than the app's
@@ -3088,7 +2501,8 @@ pub async fn recover_runs(ctx: &Arc<Ctx>) -> Stale {
                 run.error = Some(RunError {
                     stage,
                     code: "WORKER_RESTARTED".into(),
-                    message: "The worker restarted while the run was going.".into(),
+                    message: "The worker restarted while the run was going. Run the check again."
+                        .into(),
                     owner: None,
                     withheld: false,
                 });
@@ -3222,31 +2636,6 @@ async fn remove_containers(names: &[String]) -> Vec<String> {
     left
 }
 
-/// Hide the password of every `scheme://user:password@host` in `text`.
-pub fn redact_urls(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("://") {
-        let (head, after) = rest.split_at(at + 3);
-        out.push_str(head);
-        let end = after
-            .find(|c: char| c.is_whitespace() || c == '/' || c == '"' || c == '\'')
-            .unwrap_or(after.len());
-        let authority = &after[..end];
-        match (authority.rfind('@'), authority.find(':')) {
-            (Some(a), Some(c)) if c < a => {
-                out.push_str(&authority[..=c]);
-                out.push_str("[redacted]");
-                out.push_str(&authority[a..]);
-            }
-            _ => out.push_str(authority),
-        }
-        rest = &after[end..];
-    }
-    out.push_str(rest);
-    out
-}
-
 /// Copy `out` into `file` (appended) a line at a time, each line redacted.
 // ponytail: a value split across a 64 KiB line cut is not caught; values are short.
 /// Run folders are for the person who runs them: 0700, their logs 0600 (new ones and the older
@@ -3301,74 +2690,6 @@ async fn pump(out: impl tokio::io::AsyncRead + Unpin, file: PathBuf, secrets: Ar
             return;
         }
     }
-}
-
-/// Replace every secret value (3 characters or more) with `[redacted]`. The longest value goes
-/// first, so a short one that sits inside a longer secret (`test` in `sk_test_51N…`) cannot
-/// leave the rest of that secret in the clear. A value is also caught as a writer may have
-/// written it: JSON-escaped, YAML single-quoted (`'` doubled), and, when it has several lines,
-/// each line of 8 characters or more (a block scalar indents them).
-pub fn redact(text: &str, secrets: &[String]) -> String {
-    redact_named(
-        text,
-        &secrets
-            .iter()
-            .map(|s| (None, s.as_str()))
-            .collect::<Vec<_>>(),
-    )
-}
-
-/// `redact`, where a value that came from a named variable is replaced by `[redacted:NAME]`
-/// (the first name given for a value wins). Used for the kept copies only: there the agent
-/// needs to tell an ordinary value (`LOG_LEVEL=info`) from a secret to apply a file again.
-pub fn redact_named(text: &str, secrets: &[(Option<&str>, &str)]) -> String {
-    // Every non-empty value, so `s3cret` goes too; only 1-2 characters would turn the log into
-    // noise.
-    let mut needles: Vec<(String, String)> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    // A "name" that is not a variable name (a pasted `postgres://u:pw@db/x?a=b` line splits at its
-    // first `=`) is never shown in a marker: its text is itself a value to replace.
-    let is_name = |n: &str| {
-        n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    };
-    let mut all: Vec<(Option<&str>, &str)> = Vec::new();
-    for &(name, value) in secrets {
-        match name {
-            Some(n) if !is_name(n) => all.extend([(None, value), (None, n)]),
-            _ => all.push((name, value)),
-        }
-    }
-    for (name, value) in all.into_iter().filter(|(_, v)| v.len() >= 3) {
-        let marker = match name {
-            Some(n) => format!("[redacted:{n}]"),
-            None => "[redacted]".to_string(),
-        };
-        let json = serde_json::to_string(value).unwrap_or_default();
-        let mut forms = vec![
-            value.to_string(),
-            json.trim_matches('"').to_string(),
-            value.replace('\'', "''"),
-        ];
-        if value.contains('\n') {
-            forms.extend(
-                value
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| l.len() >= 8)
-                    .map(str::to_string),
-            );
-        }
-        for f in forms {
-            if f.len() >= 3 && seen.insert(f.clone()) {
-                needles.push((f, marker.clone()));
-            }
-        }
-    }
-    needles.sort_by_key(|n| std::cmp::Reverse(n.0.len()));
-    needles
-        .into_iter()
-        .fold(text.to_string(), |acc, (n, m)| acc.replace(&n, &m))
 }
 
 fn tail_of(file: &Path) -> Vec<String> {
@@ -3453,158 +2774,4 @@ pub fn missing_script(cmd: &str, dir: &Path) -> Option<String> {
         .and_then(Value::as_object)
         .is_some_and(|s| s.contains_key(script));
     (!has).then(|| script.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{recheck, redact, redact_named, save_left};
-
-    #[test]
-    fn a_kept_copy_names_the_variable_a_value_came_from() {
-        let ws = tempfile::tempdir().unwrap();
-        let left = tempfile::tempdir().unwrap();
-        std::fs::write(
-            ws.path().join("c.yaml"),
-            "level: info\nsee the info page\nkey: sk_live_abcdef\n",
-        )
-        .unwrap();
-        let secrets = vec![
-            (Some("LOG_LEVEL".to_string()), "info".to_string()),
-            (None, "sk_live_abcdef".to_string()),
-        ];
-        save_left(ws.path(), left.path(), "c.yaml", &secrets).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(left.path().join("c.yaml")).unwrap(),
-            "level: [redacted:LOG_LEVEL]\nsee the [redacted:LOG_LEVEL] page\nkey: [redacted]\n"
-        );
-    }
-
-    #[test]
-    fn a_name_that_is_not_a_name_is_replaced_not_shown() {
-        let line = "postgres://app:Hunter2pw@db/app?sslmode";
-        let named = [(Some(line), "require")];
-        assert_eq!(
-            redact_named(&format!("sslmode: require\nurl: {line}=require"), &named),
-            "sslmode: [redacted]\nurl: [redacted]=[redacted]"
-        );
-    }
-
-    #[test]
-    fn a_blank_line_of_a_multi_line_value_is_no_needle() {
-        let value = "{\n        \n  \"key\": \"abcdefgh\"\n}";
-        let out = redact_named("services:\n        api:\n", &[(None, value)]);
-        assert_eq!(out, "services:\n        api:\n");
-    }
-
-    #[test]
-    fn a_value_is_caught_as_a_writer_may_have_written_it() {
-        let pem = "-----BEGIN KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQ\nsecondlineofthekey==\n-----END KEY-----";
-        let quoted = "it's-a-secret-v4lue";
-        let secrets = vec![pem.to_string(), quoted.to_string()];
-        let block = "key: |-\n  -----BEGIN KEY-----\n  MIIEvQIBADANBgkqhkiG9w0BAQ\n  secondlineofthekey==\n  -----END KEY-----\n";
-        let out = redact(block, &secrets);
-        assert!(
-            !out.contains("MIIEvQ") && !out.contains("secondline"),
-            "{out}"
-        );
-        let yaml = "pw: 'it''s-a-secret-v4lue'\n";
-        assert_eq!(redact(yaml, &secrets), "pw: '[redacted]'\n");
-        let json = format!("{{\"pem\":{}}}", serde_json::to_string(pem).unwrap());
-        assert_eq!(redact(&json, &secrets), "{\"pem\":\"[redacted]\"}");
-    }
-
-    #[test]
-    fn a_short_value_inside_a_longer_secret_does_not_leave_the_secret_in_the_clear() {
-        let key = "sk_test_51NabcSECRETPART";
-        let secrets = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let text = format!("key: {key}");
-        assert_eq!(redact(&text, &secrets(&["test", key])), "key: [redacted]");
-        let url = "postgres://app:Hunter2pw@db.example.com/app";
-        assert_eq!(
-            redact(&format!("url: {url}"), &secrets(&["app", url, "app"])),
-            "url: [redacted]"
-        );
-        // The same through a kept copy.
-        let ws = tempfile::tempdir().unwrap();
-        let left = tempfile::tempdir().unwrap();
-        std::fs::write(
-            ws.path().join("c.yaml"),
-            format!("key: {key}\nurl: {url}\n"),
-        )
-        .unwrap();
-        save_left(
-            ws.path(),
-            left.path(),
-            "c.yaml",
-            &secrets(&["test", "app", key, url])
-                .into_iter()
-                .map(|v| (None, v))
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(left.path().join("c.yaml")).unwrap(),
-            "key: [redacted]\nurl: [redacted]\n"
-        );
-    }
-
-    #[test]
-    fn a_file_changed_between_its_save_and_the_checkout_is_saved_again() {
-        let ws = tempfile::tempdir().unwrap();
-        let left = tempfile::tempdir().unwrap();
-        std::fs::write(ws.path().join("a.yaml"), "as the run left it\n").unwrap();
-        std::fs::write(ws.path().join("b.yaml"), "unchanged\n").unwrap();
-        let kept: Vec<(String, String)> = ["a.yaml", "b.yaml"]
-            .iter()
-            .map(|p| {
-                (
-                    p.to_string(),
-                    save_left(ws.path(), left.path(), p, &[]).unwrap().0,
-                )
-            })
-            .collect();
-        // The agent edits one of them after it was saved.
-        std::fs::write(ws.path().join("a.yaml"), "the agent's edit\n").unwrap();
-        let back = recheck(ws.path(), left.path(), kept, &[]);
-        assert_eq!(back, vec!["a.yaml", "b.yaml"]);
-        // What the checkout will replace is what `left/` holds.
-        assert_eq!(
-            std::fs::read_to_string(left.path().join("a.yaml")).unwrap(),
-            "the agent's edit\n"
-        );
-    }
-
-    #[test]
-    fn the_kept_copy_has_secrets_replaced_and_the_guard_compares_the_source() {
-        let ws = tempfile::tempdir().unwrap();
-        let left = tempfile::tempdir().unwrap();
-        let secrets = vec![(None, "pg-pass-xyz".to_string())];
-        std::fs::write(
-            ws.path().join("c.yaml"),
-            "url: postgres://u:pg-pass-xyz@h/db\n",
-        )
-        .unwrap();
-        let (hash, ..) = save_left(ws.path(), left.path(), "c.yaml", &secrets).unwrap();
-        let kept = std::fs::read_to_string(left.path().join("c.yaml")).unwrap();
-        assert!(!kept.contains("pg-pass-xyz"), "{kept}");
-        // The source is unchanged: the guard passes, though the copy differs from it.
-        let back = recheck(
-            ws.path(),
-            left.path(),
-            vec![("c.yaml".into(), hash.clone())],
-            &secrets,
-        );
-        assert_eq!(back, vec!["c.yaml"]);
-        // The source changed since the save: caught, saved again (still redacted).
-        std::fs::write(ws.path().join("c.yaml"), "url: other pg-pass-xyz\n").unwrap();
-        let back = recheck(
-            ws.path(),
-            left.path(),
-            vec![("c.yaml".into(), hash)],
-            &secrets,
-        );
-        assert_eq!(back, vec!["c.yaml"]);
-        let kept = std::fs::read_to_string(left.path().join("c.yaml")).unwrap();
-        assert!(kept.contains("other") && !kept.contains("pg-pass-xyz"));
-    }
 }

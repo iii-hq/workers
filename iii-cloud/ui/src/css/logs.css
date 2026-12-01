@@ -365,7 +365,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-search input {
   height: 44px;
-  font-size: 15px;
+  font-size: 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-search {
   flex-basis: 100%;
@@ -375,6 +375,21 @@
   height: 36px;
   padding: 0 4px 0 12px;
   border-radius: var(--radius-full);
+}
+/* The trace pill and a chip's x stay small to the eye; their hit area is 44px. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] button.iii-cloud-lrow-trace,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-drop button {
+  position: relative;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] button.iii-cloud-lrow-trace::after,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-drop button::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-field[data-on] {
   border-color: var(--color-surface-selected);

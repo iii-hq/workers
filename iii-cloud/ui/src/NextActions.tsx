@@ -131,6 +131,7 @@ export function PromoteAction({ host, status, promote }: { host: Host; status: S
           <a href={made.url} target="_blank" rel="noreferrer">
             <GitPullRequest size={16} aria-hidden />
             {`Open pull request #${made.number}`}
+            <span className="iii-cloud-cs-sr"> (opens in a new tab)</span>
           </a>
         </Button>
       ) : (
@@ -143,9 +144,7 @@ export function PromoteAction({ host, status, promote }: { host: Host; status: S
         {made ? (made.created ? 'Opened from ' : 'Already open, from ') : 'From '}
         <Mono>{promote.from.branch}</Mono>
         {` into ${promote.to.branch}`}
-        {made ? '.' : ', with your '}
-        {made ? null : <Mono>gh</Mono>}
-        {made ? null : '.'}
+        {made ? '.' : ', with your GitHub CLI login.'}
         <br />
         Merging it and the deploy stay yours.
       </span>

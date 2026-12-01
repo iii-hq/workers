@@ -1,5 +1,5 @@
 // Home, the project selector and the New environment dialog: the three Home boards of the canvas ("Next").
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { TEAM } from '../fixtures/base'
 import { boards } from '../fixtures/start'
 import type { Status } from '../types'
@@ -20,9 +20,6 @@ import {
   type,
   usePage,
 } from './util'
-
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
 
 usePage()
 
@@ -58,9 +55,9 @@ describe('Home (board Home4)', () => {
     expect(homeCell('release-control', 'test', 'last')).toBe('Open the check')
     expect(el.querySelector('section[aria-labelledby=iii-cloud-home-needs]')).toBeNull()
     // In each project, the row that needs you or deploys comes first.
-    expect([...(homeGroup('release-control')?.querySelectorAll('.iii-cloud-home-env') ?? [])].map((x) => x.textContent)).toEqual(
-      ['test', 'production'],
-    )
+    expect(
+      [...(homeGroup('release-control')?.querySelectorAll('.iii-cloud-home-env') ?? [])].map((x) => x.textContent),
+    ).toEqual(['test', 'production'])
     expect(homeCell('billing', 'dev', 'now')).toBe('Deploying #13starting the workers')
     expect(homeCell('billing', 'dev', 'last')).toBe('3 min so far')
     expect(homeCell('registry-2', 'dev', 'now')).toBe('Live')
@@ -83,7 +80,9 @@ describe('Home (board Home4)', () => {
     // registry-2's dev serves #6: its bar is not the lighter one.
     expect(homeRow('registry-2', 'dev')?.querySelector('.iii-cloud-sbar')?.hasAttribute('data-past')).toBe(false)
     expect(homeCell('registry-2', 'dev', 'last')).toBe('3 min 14 s · you · 14:34')
-    expect(el.querySelector('a[href="https://cloud.iii.dev"]')?.textContent).toBe('All deployments in iii cloud')
+    expect(el.querySelector('a[href="https://cloud.iii.dev"]')?.textContent).toBe(
+      'All deployments in iii cloud (opens in a new tab)',
+    )
   })
 
   it('nothing needs the person: the counts say so, and no row is tinted', async () => {
@@ -206,6 +205,11 @@ describe('The project selector (board Home2)', () => {
     const row = newEnvRow()
     expect(row.getAttribute('aria-disabled')).toBe('true')
     expect(row.textContent).toContain('needs a browser sign-in')
+    // The project menu can't add one either: disabled, with the reason.
+    await click(trigger())
+    const add = [...el.querySelectorAll('[role=menuitem]')].find((i) => i.textContent === 'Add a project')
+    expect(add?.hasAttribute('disabled')).toBe(true)
+    expect(el.querySelector('[role=menu]')?.textContent).toContain('Adding one needs a browser sign-in')
   })
 })
 
@@ -249,7 +253,7 @@ describe('New environment (board Home3)', () => {
     expect(d.textContent).toContain(
       'staging shows under Environments as Not deployed yet, and the page opens it. Its first deploy goes through the check, like every deploy from this machine.',
     )
-    expect(d.querySelector('a')?.textContent).toBe("Set it up in iii cloud's console instead")
+    expect(d.querySelector('a')?.textContent).toBe("Set it up in iii cloud's console instead (opens in a new tab)")
     expect(d.querySelector('a')?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry-2/dev/new-environment')
     expect(btn('Cancel')).toBeTruthy()
     expect(btn('Create staging')).toBeTruthy()

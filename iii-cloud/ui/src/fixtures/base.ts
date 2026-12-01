@@ -1,6 +1,6 @@
 // Builders every board starts from. A board's `status` is what `iii-cloud::status`
 // returns; `node fixtures/sync.mjs` writes the same record as a store file
-// (`ui/fixtures/<board>/state.json`, not committed) for the visual check.
+// (`ui/fixtures/<board>/status.json`, not committed) for the visual check.
 
 import type { DeploymentEvent, LogEvent, MachinesEvent } from '../follow'
 import type { Route } from '../route'
@@ -28,7 +28,11 @@ export type Board = {
   dialog?: boolean
   cloud?: Record<string, unknown>
   /** What the worker pushes once the page follows: a deployment's events, the machines stream's or the logs', oldest first. */
-  stream?: { deployment?: DeploymentEvent[]; machines?: MachinesEvent[]; logs?: Omit<LogEvent, 'follow_id' | 'environment_id'>[] }
+  stream?: {
+    deployment?: DeploymentEvent[]
+    machines?: MachinesEvent[]
+    logs?: Omit<LogEvent, 'follow_id' | 'environment_id'>[]
+  }
   /** What `iii-cloud::values` answers. */
   values?: Values
   /** What `iii-cloud::config::import` answers (the dry run's preview). */
@@ -434,8 +438,8 @@ export const secretRequests = [
     'waiting',
     "Signs the organization dashboard's sessions. Left empty, sign-in stays off, which is fine while you only validate.",
   ),
-  request('SUPABASE_URL', 'decide', 'noted', "Empty by default: the dashboard's sign-in stays off", 5),
-  request('SUPABASE_ANON_KEY', 'decide', 'noted', "Empty by default: the dashboard's sign-in stays off", 5),
+  request('SUPABASE_URL', 'not_needed', 'noted', "Empty by default: the dashboard's sign-in stays off", 5),
+  request('SUPABASE_ANON_KEY', 'not_needed', 'noted', "Empty by default: the dashboard's sign-in stays off", 5),
   request('OPENAI_API_KEY', 'not_needed', 'noted', 'Only used when EMBEDDING_PROVIDER is openai', 5),
 ]
 

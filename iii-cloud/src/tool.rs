@@ -105,6 +105,6 @@ pub async fn git(cwd: &Path, args: &[&str]) -> Res<String> {
     must("git", args, Some(cwd), "GIT_FAILED", "TOOL_MISSING").await
 }
 
-pub async fn gh(cwd: &Path, args: &[&str]) -> Res<String> {
-    must("gh", args, Some(cwd), "GH_FAILED", "GH_FAILED").await
+pub async fn gh(bin: &str, cwd: &Path, args: &[&str]) -> Res<String> {
+    must(bin, args, Some(cwd), "GH_FAILED", "GH_FAILED").await
 }

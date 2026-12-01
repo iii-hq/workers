@@ -107,7 +107,7 @@ export function ReadFailure({
     <Notice
       variant="warn"
       headline={`${who} projects could not be read`}
-      detail={error.message}
+      detail={plainMessage(error)}
       action={
         <Button size="sm" variant="secondary" onClick={retry}>
           Try again

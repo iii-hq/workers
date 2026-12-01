@@ -20,6 +20,7 @@ import {
   type NewProject,
   NewProjectFields,
   newEnvReady,
+  validName,
 } from './CreateForms'
 import { handOff } from './handoff'
 import { hubOf, useActions, useChecking } from './hub'
@@ -37,7 +38,7 @@ import {
   signInRequired,
   tilde,
 } from './model'
-import { DetailRow, ErrorPanel, Mono, Notice, PathBar, StepLink, secretsNote, uncommittedCount } from './parts'
+import { DetailRow, ErrorPanel, Mono, Notice, PathBar, Spinner, StepLink, secretsNote, uncommittedCount } from './parts'
 import { type AreaProps, pathOf, type Route, type RouteAt } from './route'
 import type { CloudProjectChoice, ComposeFile, DeploymentList, Project, Status } from './types'
 
@@ -259,7 +260,7 @@ function Confirm({
   // Adding leaves the project in use selected: the screen reads the folder `resolve` read beside it (the
   // candidate), once this screen read it with success, and only for the folder picked.
   const [fresh, setFresh] = useState(false)
-  const [path, setPath] = useState((adding ? '' : (selected?.path ?? workingDir)) ?? '')
+  const [path, setPath] = useState(route.path ?? (adding ? '' : (selected?.path ?? workingDir)) ?? '')
   // The folder read by this visit: beside a project in use it is the candidate, else the selection itself.
   const candidate =
     fresh && status.candidate?.path === path
@@ -270,7 +271,7 @@ function Confirm({
   const view: Status = adding ? { ...status, project: candidate, check: null, compose_files: [] } : status
   const project = view.project
 
-  const [open, setOpen] = useState<Row | null>(null)
+  const [open, setOpen] = useState<Row | null>(route.open ?? null)
   const [mode, setMode] = useState<'worktree' | 'checkout'>((adding ? null : selected?.workspace?.mode) ?? 'worktree')
   const [askCheckout, setAskCheckout] = useState(false)
   const [cpPick, setCpPick] = useState<string | null>(route.newProject ? NEW : null)
@@ -324,8 +325,17 @@ function Confirm({
       })
   }
   // The folder resolves once, on arrival: the chat's folder. Adding starts on the picker, with nothing read.
+  // Home's "No environment yet" arrives with the folder and the project to read it for.
   useEffect(() => {
-    if (path && !selected) read(path, undefined, true)
+    if (route.path && route.cp)
+      read(route.path, undefined, false, {
+        id: route.cp,
+        name: '',
+        repository: '',
+        team: { id: '', name: '' },
+        environments: null,
+      })
+    else if (path && !selected) read(path, undefined, true)
   }, [])
   const pickFolder = (dir: string, pinned: Listed | null = null) => {
     if (!pinned) setPin(null)
@@ -358,7 +368,15 @@ function Confirm({
         envList.find((e) => e.production) ??
         envList[0])
   const repoName = project?.repository.split('/').pop() ?? ''
-  const team = np.team || project?.team?.id || teams[0]?.id || ''
+  // A team that has a project built from this repository already is refused another one: only the others can take it.
+  const lacking = teams.filter((t) => !cloudProjects.some((c) => (c.team?.id ?? project?.team?.id) === t.id))
+  const canNew = !project || teams.length === 0 || lacking.length > 0
+  const team =
+    np.team ||
+    (lacking.find((t) => t.id === project?.team?.id) ?? lacking[0])?.id ||
+    project?.team?.id ||
+    teams[0]?.id ||
+    ''
   const envName = creatingProject ? np.env.trim() : creatingEnv ? ne.name.trim() : (env?.name ?? '')
   const base = project?.default_branch ?? 'main'
   const newEnv: NewEnv = { ...ne, branch: ne.branch || base }
@@ -399,11 +417,15 @@ function Confirm({
           ? `iii cloud can't see ${project.repository} on GitHub yet.`
           : creatingProject && (!team || !np.env.trim())
             ? 'Name the first environment first.'
-            : creatingEnv && !newEnvReady(newEnv)
-              ? 'Name the new environment first.'
-              : !creatingProject && !creatingEnv && !env
-                ? 'Pick an environment first.'
-                : null
+            : creatingProject && !validName(np.env.trim())
+              ? 'Name the first environment with lowercase letters, digits and hyphens, at most 30.'
+              : creatingEnv && !newEnvReady(newEnv)
+                ? 'Name the new environment first.'
+                : !creatingProject && !creatingEnv && !env
+                  ? 'Pick an environment first.'
+                  : (creatingProject && !file) || (creatingEnv && !file && !manifestOf(envList[0]))
+                    ? 'No compose file was found in this folder yet. Add one, then change the folder again.'
+                    : null
   const busy = !!actions.busy || checking
 
   const go2 = async () => {
@@ -411,7 +433,7 @@ function Confirm({
     let cpId = cp?.id
     let envId = env?.id
     if (creatingProject) {
-      const out = await createProject(actions.call, project.path, file?.path ?? 'worker-compose.yaml', {
+      const out = await createProject(actions.call, project.path, file?.path ?? composeFile(null), {
         ...np,
         team,
       })
@@ -481,11 +503,12 @@ function Confirm({
   const envNote = creatingProject
     ? wayNote({ production: np.production, branch: base })
     : creatingEnv
-      ? `${assistedHow()} ${newEnv.copy === 'start-empty' ? 'You set everything.' : 'Its secrets and settings start as a copy.'}`
+      ? `${assistedHow()} ${newEnv.copy === 'start-empty' ? 'You set everything.' : 'Its secrets and variables start as a copy.'}`
       : env
         ? wayNote(env)
         : undefined
-  const fileValue = file?.path ?? composeFile(ownFile)
+  // A value only when a file exists: never the fallback name beside "None found".
+  const fileValue = file?.path ?? (env || ownFile ? composeFile(ownFile) : '')
   // No file listed (a project already in iii cloud lists none here): the one shown is the environment's own.
   const fileNoteText = file
     ? fileNote(file, false, false)
@@ -613,18 +636,24 @@ function Confirm({
         </>
       ) : null}
       <ReadFailure failed={account.failed} teams={account.teams} error={account.error} retry={account.retry} />
-      <Choices
-        label="New project"
-        value={pin?.id ?? (creatingProject ? NEW : cp?.id)}
-        items={[
-          {
-            id: NEW,
-            label: 'New project',
-            description: `Imports ${project.repository} and creates its first environment`,
-          },
-        ]}
-        onPick={choosing}
-      />
+      {canNew ? (
+        <Choices
+          label="New project"
+          value={pin?.id ?? (creatingProject ? NEW : cp?.id)}
+          items={[
+            {
+              id: NEW,
+              label: 'New project',
+              description: `Imports ${project.repository} and creates its first environment`,
+            },
+          ]}
+          onPick={choosing}
+        />
+      ) : (
+        <p className="iii-cloud-desc">
+          {`${teams.length > 1 ? 'Every team you are in' : 'Your team'} already has a project built from ${project.repository}, so iii cloud would refuse a second one. Pick one of the projects above.`}
+        </p>
+      )}
       {pin ? (
         <>
           <span className="iii-cloud-desc">{`Where is ${pin.repository || pin.name} on this machine?`}</span>
@@ -637,7 +666,14 @@ function Confirm({
           {refused ? <Refusal error={refused} onPath={(dir) => pickFolder(dir, pin)} /> : null}
         </>
       ) : null}
-      {creatingProject ? <NewProjectFields part="team" teams={teams} value={{ ...np, team }} onChange={setNp} /> : null}
+      {creatingProject ? (
+        <NewProjectFields
+          part="team"
+          teams={lacking.length ? lacking : teams}
+          value={{ ...np, team }}
+          onChange={setNp}
+        />
+      ) : null}
     </Open>
   ) : null
 
@@ -672,7 +708,7 @@ function Confirm({
                 id: NEW,
                 label: 'New environment',
                 description:
-                  'You pick a name. Its secrets and settings start as a copy, and it is deployed after a check.',
+                  'You pick a name. Its secrets and variables start as a copy, and it is deployed after a check.',
               },
             ]}
             onPick={setEnvPick}
@@ -753,6 +789,7 @@ function Confirm({
           ) : (
             <DetailRow
               label="Folder"
+              changeLabel="Change folder"
               onChange={toggle('folder')}
               note={`${project.repository} on GitHub · you are on ${project.checkout.branch ?? 'a detached HEAD'}${project.checkout.ahead ? ` · ${plural(project.checkout.ahead, 'commit')} ahead of ${base}` : ''}${project.github_access === false ? " · iii cloud can't see it yet" : ''}`}
             >
@@ -762,22 +799,27 @@ function Confirm({
           {open === 'project' ? (
             projectEditor
           ) : (
-            <DetailRow label="Project" onChange={toggle('project')} note={projectNote}>
+            <DetailRow label="Project" changeLabel="Change project" onChange={toggle('project')} note={projectNote}>
               <strong>{projectValue}</strong>
             </DetailRow>
           )}
           {open === 'env' ? (
             envEditor
           ) : (
-            <DetailRow label="Environment" onChange={toggle('env')} note={envNote}>
+            <DetailRow label="Environment" changeLabel="Change environment" onChange={toggle('env')} note={envNote}>
               <strong>{envValue}</strong>
             </DetailRow>
           )}
           {open === 'file' ? (
             fileEditor
           ) : (
-            <DetailRow label="Compose file" onChange={toggle('file')} note={fileNoteText}>
-              <Mono>{fileValue}</Mono>
+            <DetailRow
+              label="Compose file"
+              changeLabel="Change compose file"
+              onChange={toggle('file')}
+              note={fileNoteText}
+            >
+              {fileValue ? <Mono>{fileValue}</Mono> : <span className="iii-cloud-faint">None</span>}
             </DetailRow>
           )}
         </div>
@@ -799,7 +841,9 @@ function Confirm({
         <Notice
           variant="info"
           headline={`iii cloud can't see ${project.repository} on GitHub yet`}
-          detail="Your agent imports it; you authorize iii cloud on GitHub once."
+          detail={`Your agent imports it; iii cloud's website asks you to authorize it on GitHub once.${
+            host.chat?.compose ? '' : " Open an agent chat in this console first: the import is the agent's step."
+          }`}
           action={
             <Button
               size="sm"
@@ -843,7 +887,8 @@ function Confirm({
       {project || cancel ? (
         <div className="iii-cloud-row">
           {project ? (
-            <Button variant="primary" disabled={!!why || busy} onClick={go2}>
+            <Button variant="primary" disabled={!!why || busy} aria-busy={busy || undefined} onClick={go2}>
+              {actions.busy === 'create' || actions.busy === 'use' ? <Spinner /> : null}
               {button}
             </Button>
           ) : null}

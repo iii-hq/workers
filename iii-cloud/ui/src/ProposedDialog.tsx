@@ -70,9 +70,14 @@ export function ProposedDialog({
     if (record) void host.iii.call('iii-cloud::watch', { deployment_id: propose.deploy }).catch(() => undefined)
   }, [record, host, propose.deploy])
 
-  const title = propose.action === 'rollback' ? 'This rollback no longer holds' : 'This retry no longer holds'
+  const title =
+    propose.action === 'rollback'
+      ? 'This rollback is no longer valid: check again.'
+      : 'This retry is no longer valid: check again.'
   if (read.error)
-    return <Stale title={title} text={`iii cloud could not read the deployment: ${read.error.message}`} onClose={onClose} />
+    return (
+      <Stale title={title} text={`iii cloud could not read the deployment: ${read.error.message}`} onClose={onClose} />
+    )
   if (!d)
     return (
       <Dialog open onOpenChange={(o) => (o ? undefined : onClose())}>

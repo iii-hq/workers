@@ -398,7 +398,12 @@ export const blockedPlan = {
   plan: {
     deploy_issues: [],
     issues: [
-      { code: 'LOCK_MISSING', kind: 'fix_in_repo', severity: 'block', location: { file: 'api/worker-compose-prod.lock' } },
+      {
+        code: 'LOCK_MISSING',
+        kind: 'fix_in_repo',
+        severity: 'block',
+        location: { file: 'api/worker-compose-prod.lock' },
+      },
       {
         code: 'INVALID_COMPOSE_FILE',
         kind: 'fix_in_repo',
@@ -411,7 +416,11 @@ export const blockedPlan = {
       },
       { code: 'LITERAL_CREDENTIAL', kind: 'fix_in_repo', severity: 'warn', location: { file: 'api/.env' } },
     ],
-    source: { branch: 'main', commit: 'a9f74adebe9c8685cd3d87ae9e4192646f62a321', manifest: 'api/worker-compose-prod.yaml' },
+    source: {
+      branch: 'main',
+      commit: 'a9f74adebe9c8685cd3d87ae9e4192646f62a321',
+      manifest: 'api/worker-compose-prod.yaml',
+    },
   },
 }
 const envBlocked: Board = {
@@ -424,11 +433,46 @@ const envBlocked: Board = {
     [`/teams/${TEAM.id}/projects/p1/activity`]: {
       next_cursor: null,
       entries: [
-        { id: 'a1', at: ago(60 * 24), type: 'deployment.expire', summary: 'Deployment #19 expired after 24 hours.', environment_id: ENV.id, actor: SYSTEM },
-        { id: 'a2', at: ago(60 * 48), type: 'deployment.need_action', summary: 'Deployment #19 needs your action.', environment_id: ENV.id, actor: SYSTEM },
-        { id: 'a3', at: ago(60 * 48 + 1), type: 'deployment.create', summary: 'Started deployment #19 of a9f74ad.', environment_id: ENV.id, actor: TEAMMATE },
-        { id: 'a4', at: ago(60 * 49), type: 'deployment.create', summary: 'Started deployment #17 of 98a3223.', environment_id: 'e-other', actor: { id: 'u1', name: 'you', type: 'user' } },
-        { id: 'a5', at: ago(60 * 50), type: 'environment.update', summary: 'Changed settings of production.', environment_id: ENV.id, actor: { id: 'u1', name: 'you', type: 'user' } },
+        {
+          id: 'a1',
+          at: ago(60 * 24),
+          type: 'deployment.expire',
+          summary: 'Deployment #19 expired after 24 hours.',
+          environment_id: ENV.id,
+          actor: SYSTEM,
+        },
+        {
+          id: 'a2',
+          at: ago(60 * 48),
+          type: 'deployment.need_action',
+          summary: 'Deployment #19 needs your action.',
+          environment_id: ENV.id,
+          actor: SYSTEM,
+        },
+        {
+          id: 'a3',
+          at: ago(60 * 48 + 1),
+          type: 'deployment.create',
+          summary: 'Started deployment #19 of a9f74ad.',
+          environment_id: ENV.id,
+          actor: TEAMMATE,
+        },
+        {
+          id: 'a4',
+          at: ago(60 * 49),
+          type: 'deployment.create',
+          summary: 'Started deployment #17 of 98a3223.',
+          environment_id: 'e-other',
+          actor: { id: 'u1', name: 'you', type: 'user' },
+        },
+        {
+          id: 'a5',
+          at: ago(60 * 50),
+          type: 'environment.update',
+          summary: 'Changed settings of production.',
+          environment_id: ENV.id,
+          actor: { id: 'u1', name: 'you', type: 'user' },
+        },
       ],
     },
   },
@@ -461,9 +505,13 @@ const below = [
   line('d738d2f', 'Drop cloud.web: the http package receives the traffic', at(2, 11, 26), 'Dana'),
 ]
 /** Env7: dev's branch above #17's commit. */
-const sinceSeventeen = { commits: [...ahead7, line('98a3223', 'Merge iii-cloud/ready-production into dev', at(14, 13, 26)), ...below] }
+const sinceSeventeen = {
+  commits: [...ahead7, line('98a3223', 'Merge iii-cloud/ready-production into dev', at(14, 13, 26)), ...below],
+}
 /** Env9: the same seven above production's commit. */
-const sinceProduction = { commits: [...ahead7, line('e3d145b', 'Merge pull request #41 into main', at(19, 10), 'Dana'), ...below] }
+const sinceProduction = {
+  commits: [...ahead7, line('e3d145b', 'Merge pull request #41 into main', at(19, 10), 'Dana'), ...below],
+}
 
 const start = (h: number, m: number, day = 28) => at(h, m, day)
 const dev = (n: number, sha: string, message: string, from: string, over: Partial<Deploy> = {}): Deploy =>
@@ -505,7 +553,14 @@ const older = (n: number, sha: string, build: number, outcome: 'ready' | 'replac
     status: outcome === 'ready' ? 'ready' : 'replaced',
     stages: passed(start(13 - (20 - n), 0, 27), [3, build, 5, 50, 12]),
   })
-const failedDeploys = [failed20, live17, older(16, '6345b96', 55, 'replaced'), older(15, '98a3223', 52, 'replaced'), older(14, '6345b96', 100, 'ready'), older(13, 'd738d2f', 120, 'ready')]
+const failedDeploys = [
+  failed20,
+  live17,
+  older(16, '6345b96', 55, 'replaced'),
+  older(15, '98a3223', 52, 'replaced'),
+  older(14, '6345b96', 100, 'ready'),
+  older(13, 'd738d2f', 120, 'ready'),
+]
 const failedList = {
   deployments: failedDeploys.map((d) =>
     listed(d, d.number === 20 ? null : 'u1', {
@@ -537,7 +592,12 @@ const failedCloud = {
   [apiPath('/deployments')]: { deployments: [], next_cursor: null },
   [apiPath('/deployments', DEV7.id)]: failedList,
   [apiPath('/commits', DEV7.id)]: sinceSeventeen,
-  [apiPath('/config/versions', DEV7.id)]: { versions: [{ number: 6, deployment_id: 'dep-20' }, { number: 5, deployment_id: 'dep-17' }] },
+  [apiPath('/config/versions', DEV7.id)]: {
+    versions: [
+      { number: 6, deployment_id: 'dep-20' },
+      { number: 5, deployment_id: 'dep-17' },
+    ],
+  },
   [apiPath('/health', DEV7.id)]: { ...health, workers: workersOf() },
   ...envReads(DEV7.id),
 }
@@ -547,15 +607,40 @@ const envRetry: Board = { ...envFailed, dialog: true }
 
 // Env9: production serves #22 (merged into main); dev has run #21 (2be71d0) for 16 hours.
 const prod = (n: number, sha: string, over: Partial<Deploy>): Deploy => ({
-  ...worker(n, 'Merge pull request into main', ago(60 * (28 - n)), { type: 'merge', pr: n === 22 ? 41 : null, ...over }, sha),
+  ...worker(
+    n,
+    'Merge pull request into main',
+    ago(60 * (28 - n)),
+    { type: 'merge', pr: n === 22 ? 41 : null, ...over },
+    sha,
+  ),
   environment_id: ENV.id,
   id: `dep-p${n}`,
   check_id: null,
 })
-const prod22 = prod(22, 'e3d145b', { created_at: ago(60 * 5), finished_at: ago(60 * 5), stages: passed(ago(60 * 5), [3, 40, 5, 30, 10]) })
-const prod19 = prod(19, 'a9f74ad', { status: 'canceled', outcome: 'canceled', created_at: ago(60 * 30), finished_at: ago(60 * 6), type: 'push' })
-const prod18 = prod(18, '9fbbe29', { status: 'replaced', outcome: 'replaced', created_at: ago(60 * 31), finished_at: ago(60 * 30), type: 'push' })
-const dev21 = dev(21, '2be71d0', 'Pin storage to the rust SDK 0.1.14', ago(60 * 16), { stages: passed(ago(60 * 16), [3, 30, 5, 25, 10]), finished_at: ago(60 * 16) })
+const prod22 = prod(22, 'e3d145b', {
+  created_at: ago(60 * 5),
+  finished_at: ago(60 * 5),
+  stages: passed(ago(60 * 5), [3, 40, 5, 30, 10]),
+})
+const prod19 = prod(19, 'a9f74ad', {
+  status: 'canceled',
+  outcome: 'canceled',
+  created_at: ago(60 * 30),
+  finished_at: ago(60 * 6),
+  type: 'push',
+})
+const prod18 = prod(18, '9fbbe29', {
+  status: 'replaced',
+  outcome: 'replaced',
+  created_at: ago(60 * 31),
+  finished_at: ago(60 * 30),
+  type: 'push',
+})
+const dev21 = dev(21, '2be71d0', 'Pin storage to the rust SDK 0.1.14', ago(60 * 16), {
+  stages: passed(ago(60 * 16), [3, 30, 5, 25, 10]),
+  finished_at: ago(60 * 16),
+})
 const promoteStatus: Status = {
   ...failedStatus,
   project: {
@@ -566,7 +651,11 @@ const promoteStatus: Status = {
   deploys: [prod22, prod19, prod18],
 }
 const asCloud = (d: Deploy, by: string, over: Record<string, unknown> = {}) =>
-  listed(d, by, { environment_id: d.environment_id, commit: { sha: d.commit.sha, branch: 'main', message: d.commit.message }, ...over })
+  listed(d, by, {
+    environment_id: d.environment_id,
+    commit: { sha: d.commit.sha, branch: 'main', message: d.commit.message },
+    ...over,
+  })
 const envPromote: Board = {
   status: promoteStatus,
   context: { at: 'env', env: ENV.id },
@@ -576,7 +665,10 @@ const envPromote: Board = {
       deployments: [asCloud(prod22, 'u1', { current: true }), asCloud(prod19, 'u-dana'), asCloud(prod18, 'u-dana')],
       next_cursor: null,
     },
-    [apiPath('/deployments', DEV7.id)]: { deployments: [asCloud(dev21, 'u1', { current: true, environment_id: DEV7.id })], next_cursor: null },
+    [apiPath('/deployments', DEV7.id)]: {
+      deployments: [asCloud(dev21, 'u1', { current: true, environment_id: DEV7.id })],
+      next_cursor: null,
+    },
     [apiPath('/commits', DEV7.id)]: sinceProduction,
     [apiPath('/health', DEV7.id)]: { ...health, workers: workersOf() },
     [apiPath('/logs/histogram', DEV7.id)]: histogram({ 21: [3, 0] }),
@@ -585,7 +677,11 @@ const envPromote: Board = {
     ...Object.fromEntries(Object.entries(envReads(ENV.id)).filter(([k]) => !k.includes('/logs/histogram'))),
     [`/teams/${TEAM.id}/members`]: {
       members: [
-        { user: { id: 'u1', email: 'you@example.com', name: 'Ada Example' }, role: 'developer', joined_at: today(1, 0) },
+        {
+          user: { id: 'u1', email: 'you@example.com', name: 'Ada Example' },
+          role: 'developer',
+          joined_at: today(1, 0),
+        },
         { user: { id: 'u-dana', email: 'dana@example.com', name: 'Dana' }, role: 'developer', joined_at: today(1, 0) },
       ],
       invitations: [],

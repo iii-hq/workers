@@ -40,6 +40,10 @@ async fn setup() -> Setup {
     let server = MockServer::start().await;
     let repo = repo();
     let h = connected(&server, "worker-compose.yaml").await;
+    // The worker runs the `gh` named in its config: the fake on PATH.
+    let mut cfg = (*h.ctx.config().await).clone();
+    cfg.gh_bin = "gh".into();
+    *h.ctx.cfg.write().await = std::sync::Arc::new(cfg);
     use_project(
         &h.ctx,
         UseRequest {

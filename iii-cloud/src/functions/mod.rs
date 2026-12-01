@@ -34,6 +34,8 @@ pub const DEPLOY_ID: &str = "iii-cloud::deploy";
 pub const PROMOTE_ID: &str = "iii-cloud::promote";
 pub const PROPOSE_ID: &str = "iii-cloud::propose";
 pub const WATCH_ID: &str = "iii-cloud::watch";
+pub const DISCONNECT_ID: &str = "iii-cloud::disconnect";
+pub const CHECK_CANCEL_ID: &str = "iii-cloud::check::cancel";
 pub const HANDOFF_ID: &str = "iii-cloud::handoff";
 pub const HANDOFF_STOP_ID: &str = "iii-cloud::handoff::stop";
 pub const HANDOFF_PROGRESS_ID: &str = "iii-cloud::handoff::progress";
@@ -62,8 +64,10 @@ pub const API_DESC: &str = "Read any iii cloud route as the person (GET only); t
 pub const API_WRITE_DESC: &str = "The page's own: change an iii cloud route as the person (POST, PUT, PATCH, DELETE); secret values are refused. Agents never call it.";
 pub const CHECK_DESC: &str = "The cloud plan for a commit plus the fast checks here; with run: true, also the run here. Without manifest it checks the file the work is on: the newest check's of this environment if it named one and the environment's file is unchanged since, else the environment's own. manifest checks another worker-compose*.yaml instead, changing nothing in iii cloud. push: true pushes the workspace's fix branch first, never an environment's branch.";
 pub const CHECK_READ_DESC: &str = "Read, for a kept check, a slice of its run's whole redacted log (`log: {from_line, lines}`, at most 400 lines a call, with the line count) and/or a file the run left that the worker kept (`left: <path>`, only a path in the run's `restored` or `moved`, text up to 256 KiB). No path is read from disk by you.";
+pub const DISCONNECT_DESC: &str = "The page's own: sign out of iii cloud. Stops a sign-in that is waiting for approval and forgets the stored credential; the vault's secret stays. Answers the connection with status signed_out. Agents never call it.";
+pub const CHECK_CANCEL_DESC: &str = "The page's own: stop the local run going for the selected folder or environment (run_id names one). Answers the run as it ended (failed, RUN_CANCELLED); NO_RUN when none is going. Agents never call it.";
 pub const CHECK_GET_DESC: &str = "Read one kept check by id (status.checks lists them, a deploy names its check_id), as it was recorded; nothing runs again.";
-pub const SECRET_DESC: &str = "Ask the person, on the page, for the value of one secret the compose file reads (a name like STRIPE_KEY in ${STRIPE_KEY}), or mark such a name as not needed or their decision. It is not for workers, groups or any choice that is not a variable: a decision goes to the person with harness::ask.";
+pub const SECRET_DESC: &str = "Ask the person, on the page, for the value of one secret the compose file reads (a name like STRIPE_KEY in ${STRIPE_KEY}), or mark such a name as not needed (mode: not_needed). It is not for workers, groups or any choice that is not a variable: a decision goes to the person with harness::ask.";
 pub const PROVIDE_DESC: &str = "The page's own: the person's secret value goes to iii cloud and the worktree's .env. Agents never call it, and the value never comes back.";
 pub const DEPLOY_DESC: &str = "The page's own: merge the pull request and deploy, push the checked commit to an environment's own branch and deploy it, or confirm a waiting deployment, pinned to the plan the person saw. A check of another compose file switches the environment to it first. Only the person deploys; agents never call it.";
 pub const PROMOTE_DESC: &str = "The page's own: open a pull request from one environment's branch into another's (dev into production) with the person's gh, in their project folder, listing the commits; returns the one already open for that head and base instead of a second. Merging it and the deploy stay the person's. Agents never call it.";
@@ -122,6 +126,7 @@ fn spec<Req: JsonSchema, Resp: JsonSchema>(
 pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<ConnectRequest, Connection>(CONNECT_ID, CONNECT_DESC),
+        spec::<DisconnectRequest, Connection>(DISCONNECT_ID, DISCONNECT_DESC),
         spec::<StatusRequest, Status>(STATUS_ID, STATUS_DESC),
         spec::<ResolveRequest, Project>(RESOLVE_ID, RESOLVE_DESC),
         spec::<UseRequest, Project>(USE_ID, USE_DESC),
@@ -133,6 +138,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ApiRequest, ApiResponse>(API_ID, API_DESC),
         spec::<ApiRequest, ApiResponse>(API_WRITE_ID, API_WRITE_DESC),
         spec::<CheckRequest, Check>(CHECK_ID, CHECK_DESC),
+        spec::<CheckCancelRequest, Run>(CHECK_CANCEL_ID, CHECK_CANCEL_DESC),
         spec::<CheckGetRequest, Check>(CHECK_GET_ID, CHECK_GET_DESC),
         spec::<CheckReadRequest, CheckRead>(CHECK_READ_ID, CHECK_READ_DESC),
         spec::<SecretAsk, SecretRequest>(SECRET_ID, SECRET_DESC),
@@ -167,22 +173,40 @@ pub fn catalog() -> Vec<FunctionSpec> {
     ]
 }
 
-/// Deserialize without quoting the input back: only a missing field is named.
+/// Fields an older page sent that nothing reads now (`project::use`'s `bring_changes`).
+const LEGACY_FIELDS: &[&str] = &["bring_changes"];
+
+/// Deserialize without quoting the input back: serde's own message is kept only
+/// for a missing field, an unknown field and an unknown variant, and only when
+/// the word it names is short and plain (a value pasted in an enum field is not).
 pub fn parse_request<T: DeserializeOwned>(payload: Value) -> Res<T> {
-    let payload = if payload.is_null() {
+    let mut payload = if payload.is_null() {
         json!({})
     } else {
         payload
     };
+    // An older page still sends these: refusing them would break it.
+    if let Some(map) = payload.as_object_mut() {
+        for field in LEGACY_FIELDS {
+            map.remove(*field);
+        }
+        // The engine stamps `_caller_worker_id` (and may add other `_` keys) on every call.
+        map.retain(|key, _| !key.starts_with('_'));
+    }
     serde_json::from_value(payload).map_err(|error| {
         let text = error.to_string();
-        let missing = text
-            .strip_prefix("missing field `")
-            .and_then(|rest| rest.split('`').next())
-            .filter(|f| f.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-        CloudError::invalid(match missing {
-            Some(field) => format!("missing field `{field}`"),
-            None => "the request does not match the function's input".to_string(),
+        let named = ["missing field `", "unknown field `", "unknown variant `"]
+            .iter()
+            .any(|p| text.starts_with(p));
+        let word = text.split('`').nth(1).unwrap_or_default();
+        let plain = word.len() <= 40
+            && word
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        CloudError::invalid(if named && plain {
+            text.lines().next().unwrap_or_default().to_string()
+        } else {
+            "the request does not match the function's input".to_string()
         })
     })
 }
@@ -260,6 +284,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
     register(
         iii,
         ctx,
+        DISCONNECT_ID,
+        DISCONNECT_DESC,
+        false,
+        |c, r: DisconnectRequest| async move { crate::connect::disconnect(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
         STATUS_ID,
         STATUS_DESC,
         false,
@@ -320,6 +352,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         CHECK_DESC,
         false,
         |c, r: CheckRequest| async move { crate::check::check(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        CHECK_CANCEL_ID,
+        CHECK_CANCEL_DESC,
+        false,
+        |c, r: CheckCancelRequest| async move { crate::run::cancel_run(&c, r.run_id.as_deref()).await },
     );
     register(
         iii,

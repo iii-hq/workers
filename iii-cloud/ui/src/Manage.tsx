@@ -5,7 +5,6 @@ import { useCloud } from './api'
 import { CommitList } from './CommitList'
 import { compareUrl } from './commits'
 import { DeploymentRecord, Deployments, useMembers } from './EnvDeploys'
-import { ActivityPanel, AddressPanel, DataPanel, PlanIssues, usePlanBlock, WorkersPanel } from './EnvSide'
 import {
   blockedNext,
   deploysFrom,
@@ -22,8 +21,9 @@ import {
   WatchWarn,
 } from './EnvOverview'
 import { EnvSettings } from './EnvSettings'
-import { LogsPage } from './Logs'
+import { ActivityPanel, AddressPanel, DataPanel, PlanIssues, usePlanBlock, WorkersPanel } from './EnvSide'
 import { useActions, useLocked, useStale } from './hub'
+import { LogsPage } from './Logs'
 import {
   deletionsUrl,
   deployState,
@@ -37,12 +37,12 @@ import {
   wayOf,
   when,
 } from './model'
-import { ErrorPanel, Fresh, Notice, PathBar, StaleNotice, useSwitch } from './parts'
 import { FailedActions, PromoteAction, useMissing, usePromote } from './NextActions'
 import { ProposedDialog } from './ProposedDialog'
+import { ErrorPanel, Fresh, NewTabHint, Notice, PathBar, StaleNotice, useSwitch } from './parts'
 import { RetryDialog } from './RetryDialog'
 import { RollbackDialog } from './RollbackDialog'
-import { type AreaProps, envState, pathOf, type Proposed, type Route, type RouteAt } from './route'
+import { type AreaProps, envState, type Proposed, pathOf, type Route, type RouteAt } from './route'
 import { useEnvTabs } from './Sidebar'
 import type { CloudDeployment, Deploy, Status, WorkerError } from './types'
 import { useValues } from './ValuesEditor'
@@ -129,6 +129,7 @@ export function Deleted({ host, status, problem }: { host: Host; status: Status;
           <Button asChild variant="secondary" size="sm">
             <a href={url} target="_blank" rel="noreferrer">
               Open in iii cloud
+              <NewTabHint />
             </a>
           </Button>
         ) : undefined
@@ -360,7 +361,13 @@ function EnvHome({
           }
         />
         <div className="iii-cloud-envside">
-          {live ? <WorkersPanel health={health} machines={machines} restartUrl={env ? envPageUrl(status, '', env.name) : null} /> : null}
+          {live ? (
+            <WorkersPanel
+              health={health}
+              machines={machines}
+              restartUrl={env ? envPageUrl(status, '', env.name) : null}
+            />
+          ) : null}
           <DataPanel host={host} status={status} envId={envId} />
           {live && env ? <AddressPanel host={host} status={status} envId={envId} envName={env.name} /> : null}
           {live ? null : <ActivityPanel host={host} status={status} envId={envId} />}
@@ -426,7 +433,11 @@ function EnvPage(props: ManageProps) {
   const url = selected ? project.environment?.url : null
   const gone = selected ? status.problems?.find((p) => p.code === 'ENVIRONMENT_DELETED') : undefined
   // Until the environment is the selected one (or when it is deleted) a page shows this instead of itself.
-  const blocked = !selected ? <Skeleton className="iii-cloud-skeleton" /> : gone ? <Deleted host={host} status={status} problem={gone} /> : null
+  const blocked = !selected ? (
+    <Skeleton className="iii-cloud-skeleton" />
+  ) : gone ? (
+    <Deleted host={host} status={status} problem={gone} />
+  ) : null
   if (route.at === 'logs') return <LogsPage {...props} route={route} blocked={blocked} />
   const body =
     blocked ??
@@ -461,6 +472,7 @@ function EnvPage(props: ManageProps) {
         {url && home && !narrow ? (
           <a className="iii-cloud-mono iii-cloud-url iii-cloud-link" href={url} target="_blank" rel="noreferrer">
             {url.replace(/^https?:\/\//, '')}
+            <NewTabHint />
           </a>
         ) : null}
       </PathBar>

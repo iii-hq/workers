@@ -1,15 +1,12 @@
 // Deployments on the environment page (Env1) and a deployment's record (Env3, Phone-Failed): every deployment reads
 // the same here as everywhere (deployOrigin, deployState), a failed one opens its record, whose action hands off.
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { agent, apiPath, T } from '../fixtures/base'
 import { DEV, devDeploys, devList } from '../fixtures/deploys'
 import { envPageStatus } from '../fixtures/overview'
 import { deployOrigin, deployState, servingId, when } from '../model'
 import type { CloudDeployment, Status } from '../types'
 import { board, btn, byText, click, cloudAnswers, ctx, el, flush, lastCall, mount, text, ui, usePage } from './util'
-
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
 
 usePage()
 

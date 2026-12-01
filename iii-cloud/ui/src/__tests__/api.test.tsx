@@ -2,7 +2,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorCode } from '@iii-dev/console-ui/format'
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { type Cloud, cloudPath, cloudWrite, useCloud } from '../api'
 import { apiPath, base, ENV, following, TEAM } from '../fixtures/base'
 import { plainMessage } from '../model'
@@ -10,19 +10,10 @@ import type { Status } from '../types'
 import { fakeHost } from './host'
 import { flush, root, usePage } from './util'
 
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
-
 usePage()
 
 type Seen = Cloud<unknown>[]
-function Probe(p: {
-  host: Host
-  status: Status
-  env: string | null
-  path: string | null
-  seen: Seen
-}) {
+function Probe(p: { host: Host; status: Status; env: string | null; path: string | null; seen: Seen }) {
   p.seen.push(useCloud(p.host, p.status, p.env, p.path))
   return null
 }
@@ -148,6 +139,25 @@ describe('cloudWrite', () => {
     const keys = writes.map((w) => w.idempotency_key)
     for (const k of keys) expect(k).toMatch(/^[0-9a-f-]{36}$/)
     expect(new Set(keys).size).toBe(2)
+  })
+
+  it('a key from the caller is the idempotency_key: the same key twice is the same write', async () => {
+    const h = fakeHost(base, { 'iii-cloud::api::write': () => ({ status: 202, body: {} }) })
+    await cloudWrite(h.host, base, ENV.id, 'POST', '/deployments/d1/retry', undefined, 'once')
+    await cloudWrite(h.host, base, ENV.id, 'POST', '/deployments/d1/retry', undefined, 'once')
+    const keys = h.calls.filter((c) => c.id === 'iii-cloud::api::write').map((c) => c.payload?.idempotency_key)
+    expect(keys).toEqual(['once', 'once'])
+  })
+
+  it("the SDK's invocation timeout reaches the person in plain words", async () => {
+    const h = fakeHost(base, {
+      'iii-cloud::api::write': () => {
+        throw new Error('Invocation timeout after 60000ms: iii-cloud::api::write')
+      },
+    })
+    const err = (await cloudWrite(h.host, base, ENV.id, 'POST', '/domains', { hostname: 'x' }).catch((e) => e)) as Error
+    expect(err.message).toBe(plainMessage({ code: 'TIMEOUT', message: '' }))
+    expect(err.message).not.toContain('Invocation')
   })
 
   it('a refusal rejects with the code, the status and a plain message', async () => {

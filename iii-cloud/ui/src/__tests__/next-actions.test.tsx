@@ -1,6 +1,6 @@
 // Env7, Env8 and Env9 of the canvas: a deploy that failed (its three ways on, the commits not live yet), retrying it
 // from the page, and opening the pull request that promotes dev; plus the two small changes beside them.
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { authorOf, between, compareUrl } from '../commits'
 import { nextAction } from '../EnvOverview'
 import { apiPath, ENV } from '../fixtures/base'
@@ -9,10 +9,7 @@ import { DEV } from '../fixtures/deploys'
 import { boards } from '../fixtures/index'
 import { plain } from '../loglines'
 import type { CloudCommit } from '../types'
-import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, usePage } from './util'
-
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
+import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, type, usePage } from './util'
 
 usePage()
 
@@ -98,9 +95,15 @@ describe('Env7: #20 failed at Build while dev still serves #17', () => {
 
   it('a list that does not reach the served commit: no count, no lines, the comparison only', async () => {
     const b = boards['env-failed']
-    await board('env-failed', {}, cloudAnswers({ ...b.cloud, [apiPath('/commits', DEV.id)]: { commits: commitsOf('env-failed').slice(0, 7) } }))
+    await board(
+      'env-failed',
+      {},
+      cloudAnswers({ ...b.cloud, [apiPath('/commits', DEV.id)]: { commits: commitsOf('env-failed').slice(0, 7) } }),
+    )
     await settle()
-    expect(el.querySelector('[aria-label=Commits]')?.textContent).toBe('In #20, not live on dev yet' + 'Compare in GitHub')
+    expect(el.querySelector('[aria-label=Commits]')?.textContent).toBe(
+      'In #20, not live on dev yet' + 'Compare in GitHub (opens in a new tab)',
+    )
     expect(el.querySelectorAll('.iii-cloud-commit')).toHaveLength(0)
   })
 
@@ -122,7 +125,9 @@ describe('Env7: #20 failed at Build while dev still serves #17', () => {
     await click(btn("Read #20's logs"))
     await settle()
     expect(path()).toContain('Logs')
-    expect(h.calls.some((c) => (c.payload?.query as { deployment_id?: string } | undefined)?.deployment_id === 'dep-20')).toBe(true)
+    expect(
+      h.calls.some((c) => (c.payload?.query as { deployment_id?: string } | undefined)?.deployment_id === 'dep-20'),
+    ).toBe(true)
   })
 
   it('the Workers panel sends a restart to the console: a link, never a button', async () => {
@@ -148,16 +153,27 @@ describe('Env8: retry #20', () => {
     expect(boards['env-retry'].dialog).toBe(true)
     const d = dialog()?.textContent ?? ''
     expect(d).toContain('Retry #20 on dev?')
-    expect(d).toContain('iii cloud deploys the same commit again as a new deployment. dev keeps serving #17 until it is live.')
+    expect(d).toContain(
+      'iii cloud deploys the same commit again as a new deployment. dev keeps serving #17 until it is live.',
+    )
     expect(d).toContain('Failed#202be71d0Pin storage to the rust SDK 0.1.14stopped at Build after 10 min')
     expect(d).toContain('Runs again asa new deployment2be71d0')
     expect(d).toContain('builds from the start')
     expect(d).toContain('10 min 4 s')
     expect(d).toContain('1–3 min')
-    for (const t of ['The same as #20', 'Commit 2be71d0', 'Compose file api/worker-compose.yaml', 'Config version 6', 'Variables and secrets, as they are now'])
+    for (const t of [
+      'The same as #20',
+      'Commit 2be71d0',
+      'Compose file api/worker-compose.yaml',
+      'Config version 6',
+      'Secrets and variables, as they are now',
+    ])
       expect(d).toContain(t)
-    for (const t of ['Not in it', 'Commits pushed after 2be71d0', 'The 4 uncommitted changes in your folder']) expect(d).toContain(t)
-    expect(d).toContain('A retry runs the code again as it is. If #20 failed because of the code, it fails the same way: ask your agent to fix it instead.')
+    for (const t of ['Not in it', 'Commits pushed after 2be71d0', 'The 4 uncommitted changes in your folder'])
+      expect(d).toContain(t)
+    expect(d).toContain(
+      'A retry runs the code again as it is. If #20 failed because of the code, it fails the same way: ask your agent to fix it instead.',
+    )
     expect(d).toContain("Only you can confirm this. Your agent can't.")
     expect(writes(h)).toEqual([])
     await click(inDialog('Cancel'))
@@ -178,11 +194,146 @@ describe('Env8: retry #20', () => {
   })
 
   it('a refusal stays in the dialog and goes nowhere', async () => {
-    await open({ 'iii-cloud::api::write': () => ({ status: 403, body: { code: 'FORBIDDEN', message: 'Your role cannot deploy.' } }) })
+    await open({
+      'iii-cloud::api::write': () => ({
+        status: 403,
+        body: { code: 'FORBIDDEN', message: 'Your role cannot deploy.' },
+      }),
+    })
     await click(inDialog('Retry as a new deployment'))
     await settle()
     expect(dialog()?.textContent).toContain('Your role cannot deploy.')
     expect(path()).not.toContain('Deploy')
+  })
+})
+
+describe('Env8: a retry written twice is one write, and production types its name', () => {
+  const key = (h: { calls: { id: string; payload?: Record<string, unknown> }[] }) =>
+    h.calls.filter((c) => c.id === 'iii-cloud::api::write').map((c) => c.payload?.idempotency_key)
+
+  it('clicking Retry again after a timeout sends the same idempotency key', async () => {
+    let n = 0
+    const h = await board(
+      'env-failed',
+      {},
+      {
+        'iii-cloud::api::write': () => {
+          if (++n === 1) throw Object.assign(new Error('timed out'), { code: 'TIMEOUT' })
+          return { status: 201, body: { id: 'dep-21', number: 21 } }
+        },
+      },
+    )
+    await settle()
+    await click(btn('Retry #20'))
+    await settle()
+    await click(inDialog('Retry as a new deployment'))
+    await settle()
+    await click(inDialog('Retry as a new deployment'))
+    await settle()
+    const keys = key(h)
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1]).toBe(keys[0])
+  })
+
+  it('closing the dialog after a timeout and opening it again keeps the idempotency key', async () => {
+    let n = 0
+    const h = await board(
+      'env-failed',
+      {},
+      {
+        'iii-cloud::api::write': () => {
+          if (++n === 1) throw Object.assign(new Error('timed out'), { code: 'TIMEOUT' })
+          return { status: 201, body: { id: 'dep-21', number: 21 } }
+        },
+      },
+    )
+    await settle()
+    await click(btn('Retry #20'))
+    await settle()
+    await click(inDialog('Retry as a new deployment'))
+    await settle()
+    await click(inDialog('Cancel'))
+    await settle()
+    await click(btn('Retry #20'))
+    await settle()
+    await click(inDialog('Retry as a new deployment'))
+    await settle()
+    const keys = key(h)
+    expect(keys).toHaveLength(2)
+    expect(keys[1]).toBe(keys[0])
+  })
+
+  it('a 500 or 504 keeps the key: the write may have happened', async () => {
+    let n = 0
+    const h = await board(
+      'env-failed',
+      {},
+      {
+        'iii-cloud::api::write': () =>
+          ++n === 1 ? { status: 504, body: {} } : { status: 201, body: { id: 'dep-21', number: 21 } },
+      },
+    )
+    await settle()
+    await click(btn('Retry #20'))
+    await settle()
+    await click(inDialog('Retry as a new deployment'))
+    await settle()
+    await click(inDialog('Cancel'))
+    await settle()
+    await click(btn('Retry #20'))
+    await settle()
+    await click(inDialog('Retry as a new deployment'))
+    await settle()
+    const keys = key(h)
+    expect(keys).toHaveLength(2)
+    expect(keys[1]).toBe(keys[0])
+  })
+
+  it('after a 4xx refusal a second click in the same dialog is a new write', async () => {
+    const h = await board(
+      'env-failed',
+      {},
+      {
+        'iii-cloud::api::write': () => ({
+          status: 403,
+          body: { code: 'FORBIDDEN', message: 'Your role cannot deploy.' },
+        }),
+      },
+    )
+    await settle()
+    await click(btn('Retry #20'))
+    await settle()
+    await click(inDialog('Retry as a new deployment'))
+    await settle()
+    await click(inDialog('Retry as a new deployment'))
+    await settle()
+    const keys = key(h)
+    expect(keys).toHaveLength(2)
+    expect(keys[1]).not.toBe(keys[0])
+  })
+
+  it('on production a retry asks for the environment name first', async () => {
+    const b = boards['env-failed']
+    const p = b.status.project as NonNullable<typeof b.status.project>
+    const status = {
+      ...b.status,
+      project: { ...p, environments: p.environments.map((e) => (e.id === DEV.id ? { ...e, production: true } : e)) },
+    }
+    const h = await mount(status, ctx(b.context), {
+      ...cloudAnswers(b.cloud ?? {}),
+      'iii-cloud::api::write': () => ({ status: 201, body: { id: 'dep-21', number: 21 } }),
+    })
+    await settle()
+    await click(btn('Retry #20'))
+    await settle()
+    await click(inDialog('Retry as a new deployment'))
+    expect(writes(h)).toEqual([])
+    const ask = [...el.querySelectorAll('[role=dialog]')].at(-1)
+    await type(ask?.querySelector('input') ?? null, 'dev')
+    await click([...(ask?.querySelectorAll('button') ?? [])].find((x) => x.textContent === 'Retry as a new deployment'))
+    await settle()
+    expect(writes(h)).toHaveLength(1)
   })
 })
 
@@ -191,9 +342,11 @@ describe('Env9: production takes what dev has run', () => {
     await board('env-promote')
     await settle()
     expect(card()).toContain("dev has 7 commits production doesn't")
-    expect(card()).toContain('dev serves #21 (2be71d0) and has run it for 16 h: no restarts, no errors. production serves #22 (e3d145b, main).')
+    expect(card()).toContain(
+      'dev serves #21 (2be71d0) and has run it for 16 h: no restarts, no errors. production serves #22 (e3d145b, main).',
+    )
     expect(btn("Open a pull request with dev's #21")).toBeTruthy()
-    expect(card()).toContain('From iii-cloud/ready-production into main, with your gh.')
+    expect(card()).toContain('From iii-cloud/ready-production into main, with your GitHub CLI login.')
     expect(card()).toContain('Merging it and the deploy stay yours.')
     expect(el.querySelector('[aria-label=Commits]')?.textContent).toContain('On dev, not on production: 7 commits')
     expect(el.querySelectorAll('.iii-cloud-commit')).toHaveLength(5)
@@ -204,7 +357,11 @@ describe('Env9: production takes what dev has run', () => {
 
   it('opens the pull request through the worker’s promote, and offers the link to it', async () => {
     const url = 'https://github.com/iii-hq/registry/pull/42'
-    const h = await board('env-promote', {}, { 'iii-cloud::promote': { number: 42, url, title: 'T', head: 'h', base: 'main', created: true } })
+    const h = await board(
+      'env-promote',
+      {},
+      { 'iii-cloud::promote': { number: 42, url, title: 'T', head: 'h', base: 'main', created: true } },
+    )
     await settle()
     await click(btn("Open a pull request with dev's #21"))
     await settle()
@@ -218,7 +375,20 @@ describe('Env9: production takes what dev has run', () => {
   })
 
   it('says so when one was already open', async () => {
-    await board('env-promote', {}, { 'iii-cloud::promote': { number: 7, url: 'https://github.com/iii-hq/registry/pull/7', title: 'T', head: 'h', base: 'main', created: false } })
+    await board(
+      'env-promote',
+      {},
+      {
+        'iii-cloud::promote': {
+          number: 7,
+          url: 'https://github.com/iii-hq/registry/pull/7',
+          title: 'T',
+          head: 'h',
+          base: 'main',
+          created: false,
+        },
+      },
+    )
     await settle()
     await click(btn("Open a pull request with dev's #21"))
     await settle()
@@ -268,7 +438,11 @@ describe('Env9: production takes what dev has run', () => {
 
   it('without the commits between them, there is no promote card', async () => {
     const b = boards['env-promote']
-    await board('env-promote', {}, cloudAnswers({ ...b.cloud, [apiPath('/commits', DEV.id)]: { commits: commitsOf('env-promote').slice(7) } }))
+    await board(
+      'env-promote',
+      {},
+      cloudAnswers({ ...b.cloud, [apiPath('/commits', DEV.id)]: { commits: commitsOf('env-promote').slice(7) } }),
+    )
     await settle()
     expect(card()).not.toContain("doesn't")
     expect(btn("Open a pull request with dev's #21")).toBeNull()

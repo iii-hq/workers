@@ -388,7 +388,7 @@ async fn the_browser_flow_waits_backs_off_and_stores_the_token_only_in_the_vault
     Mock::given(method("GET")).and(path("/api/v1/me")).and(header("authorization", "Bearer iiia_secrettoken")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"user": {"id": "u1", "email": "ada@example.test", "name": "Ada"}, "teams": [{"id": TEAM, "name": "Acme", "slug": "acme", "personal": false, "role": "owner"}]}))).mount(&server).await;
     let fake = Arc::new(Fake::default()).with_secret("IIICLOUD_SESSION", "old-token");
     let h = harness(&server.uri(), fake);
-    let waiting = connect(&h.ctx, ConnectRequest::Browser).await.unwrap();
+    let waiting = connect(&h.ctx, ConnectRequest::Browser {}).await.unwrap();
     assert_eq!(waiting.status, ConnStatus::Waiting);
     let device = waiting.device.unwrap();
     assert_eq!(device.user_code, "ABCD-1234");
@@ -432,7 +432,7 @@ async fn an_expired_device_code_ends_the_wait() {
         .mount(&server)
         .await;
     let h = harness(&server.uri(), Arc::new(Fake::default()));
-    connect(&h.ctx, ConnectRequest::Browser).await.unwrap();
+    connect(&h.ctx, ConnectRequest::Browser {}).await.unwrap();
     let conn = wait_for(&h, ConnStatus::Error).await;
     assert_eq!(conn.error.unwrap().code, "DEVICE_CODE_EXPIRED");
 }
@@ -442,7 +442,9 @@ async fn a_cloud_without_worker_sign_in_says_so() {
     let server = MockServer::start().await;
     Mock::given(method("POST")).and(path("/api/v1/auth/device")).respond_with(ResponseTemplate::new(422).set_body_json(json!({"code": "VALIDATION_FAILED", "message": "platform: must be ios, ipados, macos or android."}))).mount(&server).await;
     let h = harness(&server.uri(), Arc::new(Fake::default()));
-    let err = connect(&h.ctx, ConnectRequest::Browser).await.unwrap_err();
+    let err = connect(&h.ctx, ConnectRequest::Browser {})
+        .await
+        .unwrap_err();
     assert_eq!(err.code, "BROWSER_SIGN_IN_UNAVAILABLE");
     assert_eq!(h.ctx.conn().await.status, ConnStatus::SignedOut);
 }
@@ -539,7 +541,9 @@ async fn only_a_platform_422_means_no_worker_sign_in_yet() {
     let server = MockServer::start().await;
     Mock::given(method("POST")).and(path("/api/v1/auth/device")).respond_with(ResponseTemplate::new(422).set_body_json(json!({"code": "VALIDATION_FAILED", "message": "name: no control or invisible formatting characters."}))).mount(&server).await;
     let h = harness(&server.uri(), Arc::new(Fake::default()));
-    let err = connect(&h.ctx, ConnectRequest::Browser).await.unwrap_err();
+    let err = connect(&h.ctx, ConnectRequest::Browser {})
+        .await
+        .unwrap_err();
     assert_eq!(err.code, "CLOUD_ERROR");
     assert!(err.message.contains("VALIDATION_FAILED"));
 }
@@ -619,4 +623,214 @@ async fn api_reads_only_and_api_write_is_the_pages() {
             .iter()
             .any(|s| s.function_id == "iii-cloud::api::write")
     );
+}
+
+#[tokio::test]
+async fn a_key_pasted_as_the_secret_name_is_never_echoed() {
+    let server = MockServer::start().await;
+    let h = harness(&server.uri(), Arc::new(Fake::default()));
+    let err = connect(
+        &h.ctx,
+        ConnectRequest::ApiKey {
+            secret: KEY.into(),
+            team_id: None,
+            environment_id: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(!err.message.contains(&KEY[..16]));
+    // A name shaped like one the vault could hold gets the same fixed answer.
+    let err = connect(
+        &h.ctx,
+        ConnectRequest::ApiKey {
+            secret: "iii_0123456789abcdef".into(),
+            team_id: None,
+            environment_id: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.message, "No secret with that name in the vault.");
+}
+
+#[tokio::test]
+async fn a_second_connect_answers_the_waiting_code_and_not_connected_names_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/auth/device"))
+        .respond_with(device_start())
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/auth/device/token"))
+        .respond_with(
+            ResponseTemplate::new(400)
+                .set_body_json(json!({"code": "AUTHORIZATION_PENDING", "message": "wait"})),
+        )
+        .mount(&server)
+        .await;
+    let h = harness(&server.uri(), Arc::new(Fake::default()));
+    let first = connect(&h.ctx, ConnectRequest::Browser {}).await.unwrap();
+    let second = connect(&h.ctx, ConnectRequest::Browser {}).await.unwrap();
+    assert_eq!(first.device, second.device);
+    assert_eq!(second.status, ConnStatus::Waiting);
+    // `expect(1)` is checked when the server drops: one code was issued.
+    let err = h.ctx.call(&Req::get("/me")).await.unwrap_err();
+    assert_eq!(err.code, "NOT_CONNECTED");
+    assert_eq!(
+        err.message,
+        "Sign-in is waiting for approval of code ABCD-1234."
+    );
+    assert!(err.fix.is_some());
+}
+
+#[tokio::test]
+async fn disconnect_stops_a_waiting_sign_in_and_keeps_the_vault_secret() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/auth/device"))
+        .respond_with(device_start())
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/auth/device/token"))
+        .respond_with(
+            ResponseTemplate::new(400)
+                .set_body_json(json!({"code": "AUTHORIZATION_PENDING", "message": "wait"})),
+        )
+        .mount(&server)
+        .await;
+    let fake = Arc::new(Fake::default()).with_secret("IIICLOUD_SESSION", "old-token");
+    let h = harness(&server.uri(), fake);
+    connect(&h.ctx, ConnectRequest::Browser {}).await.unwrap();
+    let out = iii_cloud::connect::disconnect(&h.ctx, DisconnectRequest {})
+        .await
+        .unwrap();
+    assert_eq!(out.status, ConnStatus::SignedOut);
+    assert!(out.device.is_none());
+    assert!(h.ctx.poller.lock().unwrap().is_none());
+    assert_eq!(h.ctx.conn().await.status, ConnStatus::SignedOut);
+    assert!(
+        h.fake
+            .secrets
+            .lock()
+            .unwrap()
+            .contains_key("IIICLOUD_SESSION")
+    );
+    // Signed out, a call is the plain NOT_CONNECTED.
+    let err = h.ctx.call(&Req::get("/me")).await.unwrap_err();
+    assert!(err.message.starts_with("Not signed in to iii cloud."));
+}
+
+#[tokio::test]
+async fn an_html_error_page_does_not_become_the_message() {
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/boom"))
+        .respond_with(
+            ResponseTemplate::new(502).set_body_string("<html><body>Bad Gateway</body></html>"),
+        )
+        .mount(&server)
+        .await;
+    let err = h.ctx.call(&Req::get("/boom")).await.unwrap_err();
+    assert_eq!(err.status, Some(502));
+    assert_eq!(
+        err.message,
+        "iii cloud answered with an error page. Try again in a moment."
+    );
+    // The agent's copy of the error names the status once.
+    let agent: iii_sdk::errors::Error = err.into();
+    let iii_sdk::errors::Error::Remote { message, .. } = agent else {
+        panic!("a remote error");
+    };
+    assert_eq!(message.matches("HTTP 502").count(), 1, "{message}");
+}
+
+#[test]
+fn the_agents_error_keeps_the_status_and_the_fix() {
+    let error: iii_sdk::errors::Error = iii_cloud::error::CloudError::new("CLOUD_ERROR", "Down.")
+        .with_status(503)
+        .with_fix(Some("Try later.".into()))
+        .into();
+    let iii_sdk::errors::Error::Remote { message, .. } = error else {
+        panic!("a remote error");
+    };
+    assert_eq!(message, "Down. (HTTP 503) Fix: Try later.");
+    assert_eq!(
+        iii_cloud::error::CloudError::no_project().message,
+        "No environment is selected."
+    );
+}
+
+#[test]
+fn the_engine_caller_stamp_is_dropped_before_parsing() {
+    use iii_cloud::functions::parse_request;
+    let stamp = json!("worker-1");
+    parse_request::<CheckCancelRequest>(json!({"_caller_worker_id": stamp})).unwrap();
+    parse_request::<StatusRequest>(json!({"_caller_worker_id": stamp})).unwrap();
+    let status =
+        parse_request::<StatusRequest>(json!({"refresh": true, "_caller_worker_id": stamp}))
+            .unwrap();
+    assert_eq!(status.refresh, Some(true));
+    // Only `_` keys are dropped; a typo still names the field.
+    assert!(
+        parse_request::<StatusRequest>(json!({"refreh": true}))
+            .unwrap_err()
+            .message
+            .starts_with("unknown field `refreh`")
+    );
+}
+
+#[test]
+fn unknown_fields_and_variants_are_named_and_lowercase_methods_work() {
+    use iii_cloud::functions::parse_request;
+    let err = parse_request::<UseRequest>(json!({"path": "/x", "env": "e", "mode": "worktree"}))
+        .unwrap_err();
+    assert_eq!(err.code, "INVALID_REQUEST");
+    assert!(
+        err.message
+            .starts_with("unknown field `env`, expected one of")
+    );
+    let err = parse_request::<UseRequest>(json!({"path": "/x", "mode": "folder"})).unwrap_err();
+    assert!(
+        err.message
+            .starts_with("unknown variant `folder`, expected")
+    );
+    // A long value pasted in an enum field is not echoed.
+    let err = parse_request::<UseRequest>(json!({"path": "/x", "mode": KEY})).unwrap_err();
+    assert!(!err.message.contains(&KEY[..16]));
+    let api = parse_request::<ApiRequest>(json!({"method": "get", "path": "/me"})).unwrap();
+    assert_eq!(api.method, HttpMethod::Get);
+    let env = parse_request::<EnvironmentCreateRequest>(
+        json!({"cloud_project_id": "p", "environment_name": "dev"}),
+    )
+    .unwrap();
+    assert_eq!(env.name, "dev");
+    let err =
+        parse_request::<ConnectRequest>(json!({"method": "browser", "secret": "X"})).unwrap_err();
+    assert!(err.message.starts_with("unknown field"), "{}", err.message);
+}
+
+#[test]
+fn decide_is_read_from_stored_state_and_refused_as_input() {
+    use iii_cloud::functions::parse_request;
+    let err = parse_request::<SecretAsk>(
+        json!({"name": "API_KEY", "description": "d", "mode": "decide"}),
+    )
+    .unwrap_err();
+    assert!(
+        err.message.starts_with("unknown variant `decide`"),
+        "{}",
+        err.message
+    );
+    let stored: SecretRequest = serde_json::from_value(json!({
+        "id": "i", "environment_id": "e", "name": "API_KEY", "description": "d",
+        "mode": "decide", "state": "waiting", "cloud": null, "local": null,
+        "asked_at": "t", "resolved_at": null, "error": null
+    }))
+    .unwrap();
+    assert_eq!(stored.mode, SecretMode::Ask);
 }

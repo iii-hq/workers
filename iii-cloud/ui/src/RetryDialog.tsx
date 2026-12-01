@@ -6,9 +6,10 @@ import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { ArrowRight, Check, Info, Lock, RotateCw } from 'lucide-react'
 import { useState } from 'react'
 import { cloudWrite, useCloud, useDeployments } from './api'
+import { TypedConfirm } from './CheckStage'
 import { servingOf } from './EnvOverview'
-import { hubOf, useLocked } from './hub'
-import { barParts, barTotal, failedStage, minutesLabel, sha7, STAGE_GROUPS, took, usualOf, wentLiveOf } from './model'
+import { dialogWriteKey, hubOf, LOCKED_WHY, settleWriteKey, useLocked } from './hub'
+import { barParts, barTotal, failedStage, minutesLabel, STAGE_GROUPS, sha7, took, usualOf, wentLiveOf } from './model'
 import { Dot, ErrorPanel, Mono, uncommittedCount } from './parts'
 import { barScale, StageBar } from './StageBar'
 import type { ConfigVersions, Deploy, Status, WorkerError } from './types'
@@ -44,6 +45,7 @@ export function RetryDialog({
   const serving = servingOf(status, envId, feed.data?.deployments)
   const versions = useCloud<ConfigVersions>(host, status, envId, '/config/versions')
   const [busy, setBusy] = useState(false)
+  const [typing, setTyping] = useState(false)
   const [error, setError] = useState<WorkerError | null>(null)
   const mine = status.deploys.filter((d) => d.environment_id === envId)
   const past = wentLiveOf(mine, 5)
@@ -67,15 +69,25 @@ export function RetryDialog({
     setBusy(true)
     setError(null)
     try {
-      const out = await cloudWrite<{ id?: string }>(host, status, envId, 'POST', `/deployments/${deploy.id}/retry`)
+      const out = await cloudWrite<{ id?: string }>(
+        host,
+        status,
+        envId,
+        'POST',
+        `/deployments/${deploy.id}/retry`,
+        undefined,
+        dialogWriteKey('retry', deploy.id),
+      )
       const id = typeof out?.id === 'string' ? out.id : null
       // The answer is the new deployment: the worker records it and follows it, then the page does.
       if (id) {
         await host.iii.call('iii-cloud::watch', { deployment_id: id }).catch(() => undefined)
         await hubOf(host).refresh(false)
       }
+      settleWriteKey('retry', deploy.id)
       onDone(id)
     } catch (err) {
+      settleWriteKey('retry', deploy.id, err)
       setError({ code: errorCode(err) ?? 'ERROR', message: errorMessage(err) })
     } finally {
       setBusy(false)
@@ -131,13 +143,26 @@ export function RetryDialog({
           </div>
           <div className="iii-cloud-rb-bars">
             <span className="iii-cloud-rb-this">{`#${deploy.number}`}</span>
-            <StageBar parts={failedParts} scaleMs={scaleMs} size="card" label={`Stages of deployment #${deploy.number}`} />
+            <StageBar
+              parts={failedParts}
+              scaleMs={scaleMs}
+              size="card"
+              label={`Stages of deployment #${deploy.number}`}
+            />
             <span className="iii-cloud-mono iii-cloud-rb-time">{ran > 0 ? took(ran) : ''}</span>
             {lastFive.length ? (
               <>
                 <span className="iii-cloud-desc">{`${name}'s last ${past.length === 1 ? 'one' : past.length === 5 ? 'five' : past.length}`}</span>
-                <StageBar parts={lastFive} scaleMs={scaleMs} size="card" past label={`The last ${past.length} deploys of ${name}`} />
-                <span className="iii-cloud-mono iii-cloud-desc iii-cloud-rb-time">{range(past.map((p) => p.total))}</span>
+                <StageBar
+                  parts={lastFive}
+                  scaleMs={scaleMs}
+                  size="card"
+                  past
+                  label={`The last ${past.length} deploys of ${name}`}
+                />
+                <span className="iii-cloud-mono iii-cloud-desc iii-cloud-rb-time">
+                  {range(past.map((p) => p.total))}
+                </span>
               </>
             ) : null}
           </div>
@@ -164,7 +189,7 @@ export function RetryDialog({
                   )
                 : null}
               {config != null ? row('config', 'same', `Config version ${config}`) : null}
-              {row('vars', 'same', 'Variables and secrets, as they are now')}
+              {row('vars', 'same', 'Secrets and variables, as they are now')}
             </ul>
           </div>
           <div className="iii-cloud-rb-col">
@@ -172,7 +197,11 @@ export function RetryDialog({
             <ul>
               {row('after', 'not', `Commits pushed after ${sha}`)}
               {changed
-                ? row('folder', 'not', `The ${changed === 1 ? '1 uncommitted change' : `${changed} uncommitted changes`} in your folder`)
+                ? row(
+                    'folder',
+                    'not',
+                    `The ${changed === 1 ? '1 uncommitted change' : `${changed} uncommitted changes`} in your folder`,
+                  )
                 : null}
             </ul>
           </div>
@@ -192,14 +221,35 @@ export function RetryDialog({
 
         <div className="iii-cloud-rb-foot">
           <span className="iii-cloud-desc iii-cloud-rb-only">Only you can confirm this. Your agent can't.</span>
+          {locked ? (
+            <span className="iii-cloud-desc" role="status">
+              {LOCKED_WHY}
+            </span>
+          ) : null}
           <Button variant="secondary" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={busy || locked} onClick={() => void confirm()}>
+          <Button
+            variant="primary"
+            disabled={busy || locked}
+            onClick={() => (env?.production ? setTyping(true) : void confirm())}
+          >
             <RotateCw size={16} aria-hidden />
             Retry as a new deployment
           </Button>
         </div>
+        {env?.production ? (
+          <TypedConfirm
+            open={typing}
+            onOpenChange={setTyping}
+            name={name}
+            title={`Retry #${deploy.number} on ${name}?`}
+            description={`${name} is production. iii cloud deploys the same commit again as a new deployment.`}
+            confirmLabel="Retry as a new deployment"
+            onConfirm={confirm}
+            locked={locked ? LOCKED_WHY : null}
+          />
+        ) : null}
       </DialogContent>
     </Dialog>
   )

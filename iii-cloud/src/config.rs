@@ -37,6 +37,9 @@ pub struct Config {
     pub cloud_url: String,
     /// The `iii` binary the run here uses. It must report the cloud's engine version.
     pub iii_bin: String,
+    /// The `gh` binary the check asks whether you are logged in to GitHub (`gh auth status`),
+    /// before it says a production environment is ready to merge.
+    pub gh_bin: String,
     /// `merge`, `squash` or `rebase`: the `gh pr merge` flag.
     pub merge_method: MergeMethod,
     /// The local Postgres image for a database resource. pgvector is in the
@@ -56,6 +59,7 @@ impl Default for Config {
         Self {
             cloud_url: "https://cloud.iii.dev".into(),
             iii_bin: "iii".into(),
+            gh_bin: "gh".into(),
             merge_method: MergeMethod::Squash,
             postgres_image: "pgvector/pgvector:pg17".into(),
             run_timeout_s: 900,
@@ -111,5 +115,20 @@ impl Config {
             anyhow::bail!("run_timeout_s must be above 0");
         }
         Ok(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn a_config_file_that_does_not_parse_is_an_error_and_a_missing_one_is_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("config.yaml");
+        std::fs::write(&bad, "data_dir: [unclosed").unwrap();
+        assert!(Config::load(bad.to_str().unwrap()).is_err());
+        let missing = dir.path().join("none.yaml");
+        assert!(Config::load(missing.to_str().unwrap()).is_ok());
     }
 }

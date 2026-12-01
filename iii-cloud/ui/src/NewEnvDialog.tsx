@@ -7,7 +7,7 @@ import { useState } from 'react'
 import { CreateError, createEnvironment, type NewEnv, NewEnvironmentFields, newEnvReady } from './CreateForms'
 import { hubOf, useActions } from './hub'
 import { composeFile, envPageUrl } from './model'
-import { Dot } from './parts'
+import { Dot, NewTabHint, Spinner } from './parts'
 import type { Route } from './route'
 import type { CloudProjectChoice, Status } from './types'
 
@@ -72,7 +72,9 @@ export function NewEnvDialog({
       ...(p.checkout.branches ?? []).map((r) => (r.remote ? r.name.replace(/^origin\//, '') : r.name)),
     ]),
   ]
-  const files = [...new Set([value.manifest ?? '', ...(status.compose_files ?? []).filter((f) => f.choosable).map((f) => f.path)])].filter(Boolean)
+  const files = [
+    ...new Set([value.manifest ?? '', ...(status.compose_files ?? []).filter((f) => f.choosable).map((f) => f.path)]),
+  ].filter(Boolean)
   const name = value.name.trim()
   const url = envPageUrl(status, 'new-environment')
   const create = async () => {
@@ -114,10 +116,18 @@ export function NewEnvDialog({
             {`${name || 'The new environment'} shows under Environments as Not deployed yet, and the page opens it. Its first deploy goes through the check, like every deploy from this machine.`}
           </span>
         </div>
+        {newEnvReady(value) ? null : (
+          <p className="iii-cloud-desc">
+            {name
+              ? 'Use lowercase letters, digits and hyphens for the name, and pick a branch.'
+              : 'Name the environment first.'}
+          </p>
+        )}
         <div className="iii-cloud-ned-foot">
           {url ? (
             <a className="iii-cloud-linkbtn iii-cloud-small iii-cloud-grow" href={url} target="_blank" rel="noreferrer">
               Set it up in iii cloud's console instead
+              <NewTabHint />
             </a>
           ) : (
             <span className="iii-cloud-grow" />
@@ -125,7 +135,13 @@ export function NewEnvDialog({
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={!newEnvReady(value) || !!busy} onClick={() => void create()}>
+          <Button
+            variant="primary"
+            disabled={!newEnvReady(value) || !!busy}
+            aria-busy={!!busy || undefined}
+            onClick={() => void create()}
+          >
+            {busy ? <Spinner /> : null}
             {name ? `Create ${name}` : 'Create'}
           </Button>
         </div>

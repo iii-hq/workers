@@ -109,6 +109,10 @@ async fn setup(plan_value: Value) -> Setup {
     let server = MockServer::start().await;
     let repo = repo();
     let h = connected(&server, "worker-compose.yaml").await;
+    // The worker runs the `gh` named in its config: the fake on PATH.
+    let mut cfg = (*h.ctx.config().await).clone();
+    cfg.gh_bin = "gh".into();
+    *h.ctx.cfg.write().await = std::sync::Arc::new(cfg);
     let p = use_project(
         &h.ctx,
         UseRequest {
@@ -503,6 +507,12 @@ async fn a_second_deploy_after_the_merge_resumes_without_merging_again() {
     .await
     .unwrap_err();
     assert_eq!(err.code, "CLOUD_ERROR");
+    assert!(
+        err.message.contains("Pull request #12 is merged into main")
+            && err.message.contains("deploy button again"),
+        "{}",
+        err.message
+    );
     drop(failing);
     Mock::given(method("GET"))
         .and(path(dep_base()))
@@ -757,6 +767,50 @@ async fn a_merge_that_gh_refuses_is_pr_not_mergeable() {
     .unwrap_err();
     assert_eq!(err.code, "PR_NOT_MERGEABLE");
     assert!(err.message.contains("base branch policy"));
+}
+
+#[tokio::test]
+async fn a_merge_when_gh_is_not_signed_in_says_so_in_plain_words() {
+    let s = setup(plan(false)).await;
+    std::fs::write(
+        s.fakegh.join("merge.sh"),
+        "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2\nexit 1\n",
+    )
+    .unwrap();
+    let err = deploy(&s.h.ctx, req("chk", Some(12), None))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "GH_NOT_LOGGED_IN");
+    assert!(err.message.starts_with("The GitHub CLI is not signed in."));
+}
+
+#[tokio::test]
+async fn a_second_deploy_of_the_environment_while_one_is_sent_is_refused() {
+    let s = setup(plan(false)).await;
+    Mock::given(method("GET"))
+        .and(path(dep_base()))
+        .respond_with(
+            ResponseTemplate::new(503)
+                .set_body_json(json!({"code": "UNAVAILABLE", "message": "down"}))
+                .set_delay(Duration::from_millis(1500)),
+        )
+        .mount(&s.server)
+        .await;
+    let ctx = s.h.ctx.clone();
+    let first = tokio::spawn(async move { deploy(&ctx, req("chk", Some(12), None)).await });
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let err = deploy(&s.h.ctx, req("chk", Some(12), None))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "DEPLOY_BUSY");
+    assert!(err.message.starts_with("A deploy of "), "{}", err.message);
+    // The first one ends, and the environment is free again.
+    let _ = first.await.unwrap();
+    let again = deploy(&s.h.ctx, req("chk", Some(12), None)).await;
+    assert_ne!(
+        again.map_err(|e| e.code).err().as_deref(),
+        Some("DEPLOY_BUSY")
+    );
 }
 
 #[tokio::test]
@@ -1340,20 +1394,48 @@ async fn a_secret_value_reaches_the_env_file_and_nothing_else() {
     )
     .await
     .unwrap();
+    // A value of several lines goes to iii cloud and stays out of `.env`.
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/variables/TWO$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .with_priority(1)
+        .mount(&s.server)
+        .await;
+    let multi = provide(
+        &s.h.ctx,
+        ProvideRequest {
+            request_id: again.id.clone(),
+            value: Some("a\nb".into()),
+            leave_empty: None,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(
-        provide(
-            &s.h.ctx,
-            ProvideRequest {
-                request_id: again.id.clone(),
-                value: Some("a\nb".into()),
-                leave_empty: None
-            }
+        (multi.state, multi.cloud, multi.local),
+        (
+            SecretState::Set,
+            Some(CloudOutcome::Set),
+            Some(LocalOutcome::Skipped)
         )
-        .await
-        .unwrap_err()
-        .code,
-        "INVALID_REQUEST"
     );
+    assert!(
+        !std::fs::read_to_string(s.ws.join(".env"))
+            .unwrap_or_default()
+            .contains("TWO=")
+    );
+    let again = ask(
+        &s.h.ctx,
+        SecretAsk {
+            handoff_id: None,
+            name: "TWO".into(),
+            description: "x".into(),
+            mode: None,
+            external: None,
+        },
+    )
+    .await
+    .unwrap();
     let empty = provide(
         &s.h.ctx,
         ProvideRequest {
@@ -2174,9 +2256,8 @@ async fn a_commit_off_the_environment_branch_is_refused_at_once_with_merge_first
     let err = deploy(&s.h.ctx, req("chk", None, None)).await.unwrap_err();
     assert_eq!(err.code, "MERGE_FIRST");
     assert!(
-        err.message.starts_with(
-            "Merge the pull request first: Deploy… merges it and deploys the merged commit."
-        ),
+        err.message
+            .starts_with("Merge the pull request first: \"Merge to main and deploy to "),
         "{}",
         err.message
     );
@@ -2220,9 +2301,17 @@ async fn only_the_pull_request_of_this_try_counts() {
         current_pr(&s).await.is_none(),
         "a closed unmerged pull request is never the current one"
     );
-    // A merged one is history: it shows in the deploys, not as the current PR.
+    // A merged one of the checked commit stays, so the deploy can resume from it.
     set_pr(&s, json!({"state": "MERGED"}));
+    assert_eq!(current_pr(&s).await.unwrap().state, PrState::Merged);
+    // A merged one of another commit that no merge recorded is history.
+    set_pr(
+        &s,
+        json!({"headRefOid": "86c49e1000000000000000000000000000000aa"}),
+    );
     assert!(current_pr(&s).await.is_none());
+    set_pr(&s, json!({"headRefOid": head}));
+    set_pr(&s, json!({"state": "OPEN"}));
     // Open, but its head is not in this worktree's history (the earlier try's 86c49e1).
     set_pr(
         &s,
@@ -2842,7 +2931,7 @@ async fn a_push_whose_outcome_is_unknown_keeps_the_switch_and_says_so() {
         err.message.starts_with(&format!(
             "Could not tell whether {} reached main",
             &s.check.commit[..7]
-        )) && err.message.contains("See Deploys")
+        )) && err.message.contains("See Deployments")
             && err
                 .message
                 .ends_with(&format!("production stays on {NEXT}.")),
@@ -2968,6 +3057,72 @@ async fn a_followed_deployment_is_read_when_its_stream_says_it_moved_and_not_on_
     // The event arrives: one more read.
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(record.received_requests().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_followed_deployment_is_read_one_last_time_at_the_hour_even_with_a_quiet_stream() {
+    let s = setup(plan(false)).await;
+    s.server.reset().await;
+    let running = watch_record(&s, DEP_ID, "running");
+    s.h.ctx.store.update(|st| st.put_deploy(running));
+    // The first read is in progress; the one at the deadline finds it ready.
+    Mock::given(method("GET"))
+        .and(path(format!("{}/{DEP_ID}", dep_base())))
+        .respond_with(ResponseTemplate::new(200).set_body_json(deployment(
+            DEP_ID,
+            "abc1234",
+            "in_progress",
+            "push",
+        )))
+        .up_to_n_times(1)
+        .mount(&s.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{}/{DEP_ID}", dep_base())))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(deployment(DEP_ID, "abc1234", "ready", "push")),
+        )
+        .mount(&s.server)
+        .await;
+    // A stream that only holds the connection: no event ever arrives.
+    Mock::given(method("GET"))
+        .and(path(format!("{}/{DEP_ID}/events", dep_base())))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(": heartbeat\n\n")
+                .set_delay(Duration::from_secs(120)),
+        )
+        .mount(&s.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"/(logs|health)$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"lines": [], "status": "healthy", "engine": "ready", "workers": []}),
+        ))
+        .mount(&s.server)
+        .await;
+    iii_cloud::watch::follow(&s.h.ctx, DEP_ID.into());
+    // An hour is 3600 ticks of 10 ms: 36 s.
+    let mut last = String::new();
+    for _ in 0..(50 * 55) {
+        last =
+            s.h.ctx
+                .store
+                .read(|st| {
+                    st.deploys
+                        .iter()
+                        .find(|d| d.id == DEP_ID)
+                        .map(|d| d.status.clone())
+                })
+                .unwrap_or_default();
+        if last == "ready" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(last, "ready");
 }
 
 #[tokio::test]
@@ -3527,7 +3682,7 @@ async fn a_create_whose_answer_is_lost_keeps_the_switch() {
     assert_eq!((err.code.as_str(), err.status), ("CLOUD_ERROR", None));
     assert!(
         err.message.ends_with(&format!(
-            "The answer was lost: production stays on {NEXT}; see Deploys."
+            "The answer was lost: production stays on {NEXT}; see Deployments."
         )),
         "{}",
         err.message
@@ -3584,7 +3739,11 @@ async fn deploy_refuses_a_check_whose_source_or_compose_file_was_replaced() {
     reuse(&s).await.unwrap();
     // It goes past the guard (this cloud has no deployments route, so the call ends there).
     let before = deploy_chk(&s).await.unwrap_err();
-    assert_eq!(before.message, "iii cloud answered 404");
+    assert!(
+        before.message.starts_with("iii cloud answered 404"),
+        "{}",
+        before.message
+    );
     // The environment's compose file is another one now (a refused check leaves C1 the latest).
     Mock::given(method("GET"))
         .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}")))

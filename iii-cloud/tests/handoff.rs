@@ -663,6 +663,14 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
         (HandoffKind::Import, None)
     );
     assert!(brief.next_step.contains("project::resolve"));
+    // The agent cannot import: the person does, and the agent waits for it.
+    assert!(
+        brief.next_step.contains("You cannot import the project")
+            && brief.next_step.contains("iii-cloud::on-change")
+            && brief.next_step.contains("project::use"),
+        "{}",
+        brief.next_step
+    );
     // A ready hand-off over a check with problems for both owners, and a secret in the .env.
     std::fs::write(ws.join(".env"), "TOKEN=hunter2hunter2\n").unwrap();
     let problem = |owner, title: &str, detail: &str| Problem {
@@ -729,6 +737,18 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
         (Some("a.yaml"), Some(3), Some("Do the thing."))
     );
     assert!(brief.next_step.contains("check {run: true}"));
+    // On the pull request path the push comes before the check: a check of an unpushed commit says `not_pushed`.
+    let at = |t: &str| {
+        brief
+            .next_step
+            .find(t)
+            .unwrap_or_else(|| panic!("{t}: {}", brief.next_step))
+    };
+    assert!(
+        at("push the branch") < at("run `iii-cloud::check {}`"),
+        "{}",
+        brief.next_step
+    );
     assert!(!serde_json::to_string(&brief).unwrap().contains("hunter2"));
     // deploy_fix: the failed deployment's stage, worker, code and log tail.
     let mut dep = iii_cloud::watch::to_deploy("http://x", (None, None, "production"), &json!({"id": "44444444-4444-4444-8444-444444444444", "number": 7, "environment_id": ENV, "type": "push", "status": "failed", "commit": {"sha": "abc", "branch": "main"}, "stages": [], "error": {"stage": "workers", "worker": "api", "code": "WORKERS_NOT_READY", "hint": "OOMKilled", "action": null}, "created_at": "2026-11-25T10:00:00Z"}), None, false).unwrap();
@@ -1664,6 +1684,55 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         .update(|s| s.handoffs[0].agent.state = AgentPhase::Done);
     let out = create(&h.ctx, again).await.unwrap();
     assert!(!out.delivered && out.session_id.is_none());
+}
+
+/// A chat that is gone ends its record with the reason: a "working" record of a dead chat would
+/// take every new hand-off of the environment into itself.
+#[tokio::test]
+async fn a_hand_off_whose_chat_is_gone_ends_and_no_longer_takes_new_ones() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let first = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &first.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.session_id.as_deref() == Some("s-ours")).await;
+    *w.status.lock().unwrap() = "working".into();
+    *w.last_ms.lock().unwrap() = NOW_FN() + 5_000;
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    h.fake.on("session::get", |_| Ok(json!({"meta": null})));
+    until(&h, "stopped", |a| a.state == AgentPhase::Stopped).await;
+    let stopped = h.ctx.store.read(|s| s.handoffs[0].agent.clone());
+    assert_eq!(stopped.note.as_deref(), Some("The agent's chat is gone."));
+    // Another kind (the any-kind lookup) starts a hand-off of its own.
+    let other = HandoffRequest {
+        check_id: Some("chk".into()),
+        kind: HandoffKind::DeployFix,
+        deployment_id: Some("d1".into()),
+        text: None,
+        candidate: None,
+    };
+    let b = create(&h.ctx, other).await.unwrap();
+    assert!(!b.reused && b.id != first.id);
+    // (A later request goes into that new one, never into the dead one.)
+    let c = create(&h.ctx, ready_req()).await.unwrap();
+    assert_eq!(c.id, b.id);
+}
+
+/// A session read that fails (a timeout) does not say the chat is gone: no second agent starts.
+#[tokio::test]
+async fn a_failed_session_read_keeps_the_hand_off() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let first = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &first.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.session_id.as_deref() == Some("s-ours")).await;
+    h.fake.on("session::get", |_| {
+        Err(iii_cloud::error::CloudError::new("TIMEOUT", "slow"))
+    });
+    h.ctx
+        .store
+        .update(|s| s.handoffs[0].agent.state = AgentPhase::Done);
+    let again = create(&h.ctx, ready_req()).await.unwrap();
+    assert!(again.reused && again.id == first.id);
 }
 
 #[tokio::test]
@@ -2669,7 +2738,7 @@ fn a_run_codes_owner_is_the_one_the_skills_table_gives_it() {
         let owner = match cells[2] {
             "agent" => RunOwner::Agent,
             "person" => RunOwner::Person,
-            "none" if code == "RUN_REPLACED" => RunOwner::Replaced,
+            "none" if code == "RUN_REPLACED" || code == "RUN_CANCELLED" => RunOwner::Replaced,
             "none" => RunOwner::Interrupted,
             other => panic!("{code}: owner {other}"),
         };
@@ -2677,6 +2746,13 @@ fn a_run_codes_owner_is_the_one_the_skills_table_gives_it() {
         rows += 1;
     }
     assert!(rows >= 16, "{rows} rows read");
+    // The codes the table may not list yet, still sorted.
+    for code in ["DOCKER_NOT_RUNNING", "DOCKER_PERMISSION", "DOCKER_FAILED"] {
+        assert_eq!(run_code_owner(code), RunOwner::Person, "{code}");
+    }
+    assert_eq!(run_code_owner("RUN_CANCELLED"), RunOwner::Replaced);
+    assert_eq!(run_code_owner("POSTGRES_NOT_READY"), RunOwner::Interrupted);
+    assert_eq!(run_code_owner("RUN_TIMEOUT_SETUP"), RunOwner::Interrupted);
     for code in ["GIT_FAILED", "SOMETHING_NEW"] {
         assert_eq!(run_code_owner(code), RunOwner::Interrupted, "{code}");
     }
@@ -3665,10 +3741,15 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
         (followed.id.as_str(), followed.reused),
         (a.id.as_str(), true)
     );
-    // A different deployment is a different hand-off once the first is over.
-    h.ctx
-        .store
-        .update(|s| s.handoffs[0].agent.state = AgentPhase::Done);
+    // A different deployment is a different hand-off once the first is over. Stop it: the poller
+    // leaves a stopped hand-off alone, where a state forced to Done is flipped back to Working
+    // by the next poll while the fake session still works.
+    h.fake
+        .on("harness::stop", |_| Ok(json!({"stopping": true})));
+    stop(&h.ctx, HandoffStopRequest { id: a.id.clone() })
+        .await
+        .unwrap();
+    until(&h, "stopped", |x| x.state == AgentPhase::Stopped).await;
     let b = create(&h.ctx, fix.clone()).await.unwrap();
     assert_ne!(b.id, a.id);
     h.ctx

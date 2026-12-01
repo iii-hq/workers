@@ -17,6 +17,7 @@ import {
   List,
   ListItem,
   Panel,
+  SearchField,
   SegmentedControl,
   ShadcnTextarea,
   Skeleton,
@@ -38,11 +39,11 @@ import { ConfigHistory } from './ConfigHistory'
 import { preselected, valuesPlan } from './findings'
 import { useActions } from './hub'
 import { plainMessage, plural, servingDeploy, valueMessage, when } from './model'
-import { ErrorPanel, Mono, Notice } from './parts'
+import { ErrorPanel, Mono, Notice, useDraft } from './parts'
 import type { EnvTabProps } from './route'
 import { SecretEntry } from './SecretEntry'
 import type { SaveItem, SecretRequest, Status, ValueItem, Values, ValuesSaved, WorkerError } from './types'
-import { parseEnv, ReadOnly, useValues, ValuesDialog, type ValuesRead } from './ValuesEditor'
+import { isVariableName, parseEnv, ReadOnly, useValues, ValuesDialog, type ValuesRead } from './ValuesEditor'
 
 /* ── what iii cloud answers (cloud-v1.yaml: Variable) ── */
 
@@ -223,6 +224,9 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
   const [adding, setAdding] = useState(false)
   const [pasting, setPasting] = useState(false)
   const [reviewing, setReviewing] = useState(false)
+  const [query, setQuery] = useState('')
+  // What the last save did, said to a screen reader (and shown, so nobody has to guess).
+  const [said, setSaid] = useState('')
   const c: Ctx = { host, status, envId, envName: status.project?.environment?.name ?? 'this environment' }
   const v = values.data
   const rows = secretRows(status, envId, v, vars.data?.variables ?? null)
@@ -230,14 +234,16 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
   const loading = (vars.loading && !vars.data) || (values.loading && !v)
   // The names iii cloud sets in every deploy are one line under the list, not a row each.
   const builtins = rows.filter((r) => r.kind === 'managed' && !r.database)
-  const shown = rows.filter((r) => !builtins.includes(r))
+  const all = rows.filter((r) => !builtins.includes(r))
+  const shown = all.filter((r) => r.name.toLowerCase().includes(query.trim().toLowerCase()))
   const optional = rows.filter((r) => !r.set && r.optional).length
   const missing = rows.filter((r) => !r.set && !r.optional && r.kind !== 'managed').length
   const reads = rows.find((r) => r.required_by.length > 0)
   // Exactly what the review dialog will offer to save: one rule, `preselected`.
   const offered = valuesPlan(v).offered
 
-  const done = () => {
+  const done = (say?: string) => {
+    if (say) setSaid(say)
     setOpen(null)
     vars.refetch()
     values.refetch()
@@ -259,31 +265,33 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
     )
   }
   /** The kind is the row's own; turning a secret into a variable (or back) takes the value again. */
+  const kindMenu = (r: Row) =>
+    r.kind === 'managed' || readOnly ? null : (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <IconButton label={`Make ${r.name} a ${r.kind === 'secret' ? 'variable' : 'secret'}`} variant="ghost">
+            <Ellipsis />
+          </IconButton>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start">
+          <DropdownMenuItem
+            onSelect={() => setOpen({ name: r.name, kind: r.kind === 'secret' ? 'variable' : 'secret' })}
+          >
+            {r.kind === 'secret' ? 'Make it a variable' : 'Make it a secret'}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
   const kindCell = (r: Row) => (
     <span className="iii-cloud-kind">
       {kindText(r)}
-      {r.kind === 'managed' || readOnly ? null : (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <IconButton label={`Change the kind of ${r.name}`} variant="ghost">
-              <Ellipsis />
-            </IconButton>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuItem
-              onSelect={() => setOpen({ name: r.name, kind: r.kind === 'secret' ? 'variable' : 'secret' })}
-            >
-              {r.kind === 'secret' ? 'Make it a variable' : 'Make it a secret'}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
+      {kindMenu(r)}
     </span>
   )
   const remove = (r: Row) =>
     r.set ? (
       <Button
-        variant="secondary"
+        variant="destructive"
         disabled={r.required_by.length > 0}
         onClick={() =>
           setConfirm({
@@ -293,7 +301,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
             tone: 'danger',
             run: async () => {
               await cloudWrite(host, status, envId, 'DELETE', `/variables/${enc(r.name)}?confirm=${enc(r.name)}`)
-              done()
+              done(`${r.name} deleted.`)
             },
           })
         }
@@ -309,7 +317,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         item={v?.items.find((i) => i.name === r.name)}
         kind={open?.kind ?? 'secret'}
         disabled={readOnly}
-        onSaved={done}
+        onSaved={() => done(`${r.name} saved.`)}
       >
         {entry(r)}
       </Offers>
@@ -326,7 +334,10 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
           (r.required_by.length ? `Read by ${and(r.required_by)}.` : 'Set on the Secrets and variables page.')
         }
         request={r.request?.state === 'waiting' ? r.request : undefined}
-        onSaved={vars.refetch}
+        onSaved={() => {
+          setSaid(`${r.name} saved.`)
+          vars.refetch()
+        }}
         extra={
           <>
             <Button variant="secondary" onClick={() => setOpen(null)}>
@@ -342,7 +353,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         name={r.name}
         initial={r.value ?? ''}
         onCancel={() => setOpen(null)}
-        onSaved={done}
+        onSaved={() => done(`${r.name} saved.`)}
         extra={remove(r)}
       />
     )
@@ -424,23 +435,40 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
           <AddForm
             c={c}
             onClose={() => setAdding(false)}
-            onSaved={() => {
+            onSaved={(say) => {
               setAdding(false)
-              done()
+              done(say)
             }}
-            onSecretSaved={vars.refetch}
+            onSecretSaved={(say) => {
+              setSaid(say)
+              vars.refetch()
+            }}
           />
         </Panel>
       ) : null}
       <Panel className="iii-cloud-panel" role="region" aria-label="Secrets and variables">
-        {loading && shown.length === 0 ? (
+        {all.length > 0 ? (
+          <SearchField
+            className="iii-cloud-set-search"
+            value={query}
+            onChange={setQuery}
+            placeholder="Search names"
+            aria-label="Search names"
+          />
+        ) : null}
+        {loading && all.length === 0 ? (
           <Skeleton className="iii-cloud-set-skel" />
-        ) : shown.length === 0 ? (
+        ) : all.length === 0 && (values.error || vars.error) ? (
+          // The reads failed: the notice above says so; "none yet" would be a guess.
+          <p className="iii-cloud-desc">The list can't be shown until iii cloud has been read.</p>
+        ) : all.length === 0 ? (
           <EmptyState
             compact
             title="No secrets or variables yet"
             description="Press Add to type one, press Paste a .env to bring several, or let your agent ask you for the ones the app needs."
           />
+        ) : shown.length === 0 ? (
+          <p className="iii-cloud-desc">{`No name has “${query.trim()}” in it.`}</p>
         ) : narrow ? (
           <List aria-label="Names">
             {shown.map((r) => (
@@ -454,7 +482,12 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
                       {takesText(r) ? ` · ${takesText(r)}` : ''}
                     </>
                   }
-                  trailing={action(r)}
+                  trailing={
+                    <span className="iii-cloud-row">
+                      {kindMenu(r)}
+                      {action(r)}
+                    </span>
+                  }
                 />
                 {open?.name === r.name ? <div className="iii-cloud-set-form">{form(r)}</div> : null}
               </Fragment>
@@ -498,6 +531,9 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
           </TableViewport>
         )}
       </Panel>
+      <p className="iii-cloud-desc" role="status">
+        {said}
+      </p>
       {builtins.length ? (
         <p className="iii-cloud-desc">{`Set by iii cloud at each deploy, nothing to do: ${builtins.map((r) => r.name).join(', ')}.`}</p>
       ) : null}
@@ -522,7 +558,16 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         />
       ) : null}
       {pasting && v ? (
-        <PasteEnv host={host} values={v} read={values} onClose={() => setPasting(false)} onSaved={vars.refetch} />
+        <PasteEnv
+          host={host}
+          values={v}
+          read={values}
+          onClose={() => setPasting(false)}
+          onSaved={(say) => {
+            setSaid(say)
+            vars.refetch()
+          }}
+        />
       ) : null}
       <ConfirmDialog
         open={confirm !== null}
@@ -780,8 +825,6 @@ function VariableForm({
   )
 }
 
-const NAME = /^[A-Z_][A-Z0-9_]*$/
-
 /** Add: a name and its kind (a secret unless said otherwise), then the value. */
 function AddForm({
   c,
@@ -791,13 +834,23 @@ function AddForm({
 }: {
   c: Ctx
   onClose: () => void
-  onSaved: () => void
-  onSecretSaved: () => void
+  onSaved: (say: string) => void
+  onSecretSaved: (say: string) => void
 }) {
   const [name, setName] = useState('')
   const [kind, setKind] = useState<Kind>('secret')
   const id = useId()
   const reserved = name.startsWith('III_')
+  const ruleId = useId()
+  // Why the name is not accepted, said once under the field; nothing is removed from what the person typed.
+  const bad = [...new Set(name.replace(/[A-Z0-9_]/g, ''))]
+  const why = !name
+    ? null
+    : bad.length
+      ? `Not allowed in a name: ${bad.map((ch) => `“${ch}”`).join(' ')}. iii cloud takes only capital letters, digits and underscores.`
+      : /^[0-9]/.test(name)
+        ? "A name can't start with a digit: iii cloud takes it as a shell variable."
+        : null
   return (
     <div className="iii-cloud-set-body">
       <label className="iii-cloud-lbl" htmlFor={id}>
@@ -808,8 +861,10 @@ function AddForm({
           <Input
             id={id}
             value={name}
-            onChange={(v) => setName(v.toUpperCase().replace(/[^A-Z0-9_]/g, ''))}
+            onChange={(v) => setName(v.toUpperCase())}
             autoComplete="off"
+            aria-invalid={!!why || reserved}
+            aria-describedby={ruleId}
           />
         </div>
         <SegmentedControl
@@ -823,8 +878,13 @@ function AddForm({
           ]}
         />
       </div>
-      {reserved ? <span className="iii-cloud-psmall">Names that start with III_ are iii cloud's own.</span> : null}
-      {!NAME.test(name) || reserved ? (
+      <span id={ruleId} className="iii-cloud-psmall" role={why ? 'alert' : undefined}>
+        {why ??
+          (reserved
+            ? "Names that start with III_ are iii cloud's own."
+            : 'Capital letters, digits and underscores; it can’t start with a digit.')}
+      </span>
+      {!isVariableName(name) || reserved ? (
         <div className="iii-cloud-row">
           <Button variant="secondary" onClick={onClose}>
             Cancel
@@ -837,7 +897,7 @@ function AddForm({
           status={c.status}
           name={name}
           why="Added on the Secrets and variables page."
-          onSaved={onSecretSaved}
+          onSaved={() => onSecretSaved(`${name} saved.`)}
           extra={
             <Button variant="secondary" onClick={onClose}>
               Close
@@ -845,7 +905,14 @@ function AddForm({
           }
         />
       ) : (
-        <VariableForm key={name} c={c} name={name} initial="" onCancel={onClose} onSaved={onSaved} />
+        <VariableForm
+          key={name}
+          c={c}
+          name={name}
+          initial=""
+          onCancel={onClose}
+          onSaved={() => onSaved(`${name} saved.`)}
+        />
       )}
     </div>
   )
@@ -867,7 +934,7 @@ function PasteEnv({
   values: Values
   read: ValuesRead
   onClose: () => void
-  onSaved: () => void
+  onSaved: (say: string) => void
 }) {
   const [text, setText] = useState('')
   const [failed, setFailed] = useState<{ name: string; message: string }[]>([])
@@ -875,8 +942,15 @@ function PasteEnv({
   const id = useId()
   const listed = new Map<string, ValueItem>(v.items.map((i) => [i.name, i]))
   const found = parseEnv(text)
-  const mine = found.filter((e) => listed.has(e.name) && !listed.get(e.name)?.database)
-  const other = found.filter((e) => !listed.has(e.name)).map((e) => e.name)
+  // The entries that did not save stay here as parsed, for the retry: never written back to the box as text.
+  const [kept, setKept] = useState<{ name: string; value: string }[]>([])
+  useDraft(!!text.trim() || kept.length > 0)
+  const mine = [...new Map([...kept, ...found].map((e) => [e.name, e])).values()].filter(
+    (e) => listed.has(e.name) && !listed.get(e.name)?.database && !('unread' in e && e.unread),
+  )
+  // A quote that never closes: not read, never saved as a cut-off value.
+  const unread = found.filter((e) => e.unread && isVariableName(e.name)).map((e) => e.name)
+  const other = found.filter((e) => !listed.has(e.name) && isVariableName(e.name)).map((e) => e.name)
   // What a save may overwrite: every name that is not known to be unset (set, or unreadable). The person confirms
   // those before it saves; any change of the text asks again.
   const replaces = mine.filter((e) => listed.get(e.name)?.in_cloud !== 'unset').map((e) => e.name)
@@ -889,9 +963,13 @@ function PasteEnv({
       items: mine.map((e) => ({ name: e.name, from: 'typed', type: 'secret', value: e.value })),
     })
     if (out === null) return
-    onSaved()
-    read.refetch()
     const bad = (out.results ?? []).filter((r) => !r.ok)
+    onSaved(
+      bad.length
+        ? `Saved ${mine.length - bad.length} of ${plural(mine.length, 'value')}; ${and(bad.map((r) => r.name))} did not save.`
+        : `Saved ${plural(mine.length, 'value')}.`,
+    )
+    read.refetch()
     if (!bad.length) return onClose()
     setFailed(
       bad.map((r) => ({
@@ -901,12 +979,8 @@ function PasteEnv({
     )
     // What saved is done: only the names that did not stay in the box.
     setConfirmed(false)
-    setText((t) =>
-      parseEnv(t)
-        .filter((e) => bad.some((b) => b.name === e.name))
-        .map((e) => `${e.name}=${e.value}`)
-        .join('\n'),
-    )
+    setKept(mine.filter((e) => bad.some((b) => b.name === e.name)))
+    setText('')
   }
   return (
     <Dialog open onOpenChange={(o) => (o ? undefined : onClose())}>
@@ -939,6 +1013,13 @@ function PasteEnv({
             {other.length ? ` Not read by the compose file, so skipped: ${other.join(', ')}.` : ''}
           </p>
         ) : null}
+        {unread.length ? (
+          <Notice
+            variant="warn"
+            headline={`Multi-line value not read: ${and(unread)}`}
+            detail="A quote opens and never closes, so the value is not saved. Close the quote, then paste again."
+          />
+        ) : null}
         {replaces.length ? (
           <Checkbox
             checked={confirmed}
@@ -949,6 +1030,9 @@ function PasteEnv({
                 : `${plural(replaces.length, 'name')} already set in ${v.environment} will be replaced: ${replaces.join(', ')}.`
             }
           />
+        ) : null}
+        {kept.length ? (
+          <p className="iii-cloud-desc">Kept for another try: {kept.map((e) => e.name).join(', ')}.</p>
         ) : null}
         {failed.map((f) => (
           <Notice key={f.name} variant="alert" headline={`${f.name} did not save`} detail={f.message} />
@@ -963,7 +1047,7 @@ function PasteEnv({
             disabled={!mine.length || busy === 'save' || (replaces.length > 0 && !confirmed)}
             onClick={() => void save()}
           >
-            {busy === 'save' ? 'Saving…' : mine.length ? `Save ${plural(mine.length, 'secret')}` : 'Save'}
+            {busy === 'save' ? 'Saving…' : mine.length ? `Save ${plural(mine.length, 'value')}` : 'Save'}
           </Button>
         </div>
       </DialogContent>

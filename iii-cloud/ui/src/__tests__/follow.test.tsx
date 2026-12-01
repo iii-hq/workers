@@ -11,9 +11,6 @@ import { hubOf } from '../hub'
 import { fakeHost, push } from './host'
 import { board, el, flush, pushEvent, text, usePage } from './util'
 
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
-
 usePage()
 afterEach(() => vi.useRealTimers())
 
@@ -80,7 +77,11 @@ describe('a deployment on screen', () => {
     expect(text()).toContain('replaying the dump')
     // The bursts of a replay and a stage that follows are one read, 300 ms after the last.
     const before = healthReads(h, RUNNING_DEV.id)
-    await pushEvent(h, { kind: 'deployment' }, { type: 'stage', at: 'x', stage: { name: 'workers', status: 'running' } })
+    await pushEvent(
+      h,
+      { kind: 'deployment' },
+      { type: 'stage', at: 'x', stage: { name: 'workers', status: 'running' } },
+    )
     await pushEvent(h, { kind: 'deployment' }, { type: 'status', at: 'x', status: 'in_progress' })
     expect(healthReads(h, RUNNING_DEV.id)).toBe(before)
     await wait(400)
@@ -133,7 +134,11 @@ describe('the watch window', () => {
     await wait(400)
     expect(healthReads(h, DEV.id)).toBe(before + 1)
     // A scale step is no snapshot: nothing new to read.
-    await pushEvent(h, { kind: 'machines' }, { type: 'scale', at: 'x', scale: { at: 'x', group: 'api', from: 5, to: 6 } })
+    await pushEvent(
+      h,
+      { kind: 'machines' },
+      { type: 'scale', at: 'x', scale: { at: 'x', group: 'api', from: 5, to: 6 } },
+    )
     await wait(400)
     expect(healthReads(h, DEV.id)).toBe(before + 1)
   })

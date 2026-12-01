@@ -8,12 +8,9 @@ import { rcFixing, TEST_ENV } from '../fixtures/check'
 import { devValues, RC_PROD, RC_URL, rcSkippedValues, rcValues, valueItem } from '../fixtures/values'
 import { Destinations } from '../SecretEntry'
 import type { Status, Values } from '../types'
-import { parseEnv, ValuesEditor, type ValuesEditorProps } from '../ValuesEditor'
+import { isVariableName, parseEnv, ValuesDialog, ValuesEditor, type ValuesEditorProps } from '../ValuesEditor'
 import { type Call, fakeHost } from './host'
 import { btn, byText, click, el, flush, root, text, type, ui, usePage } from './util'
-
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
 
 usePage()
 
@@ -72,11 +69,70 @@ const DATABASE_REF = '$' + '{DATABASE_PRIMARY_URL}'
 const tab = (label: string) => [...el.querySelectorAll('[role=tab]')].find((t) => t.textContent === label)
 
 describe('parseEnv', () => {
+  // The Rust file reader keeps a quote that never closes as plain text (the fixture); a pasted text reads it as
+  // unread, with no value, and the keys after it still read.
+  const unclosed = (v: string) => v.startsWith('"') || v.startsWith("'")
   it.each(envCases as { text: string; expected: { name: string; value: string }[] }[])('reads the shared case %#', ({
     text,
     expected,
   }) => {
-    expect(parseEnv(text)).toEqual(expected)
+    expect(parseEnv(text)).toEqual(
+      expected.map((e) => (unclosed(e.value) ? { name: e.name, value: '', unread: true } : e)),
+    )
+  })
+
+  it('a quote that never closes swallows nothing: the keys after it still read', () => {
+    expect(parseEnv('JWT_SECRET="abc\\"\nSTRIPE_KEY=sk_live_123\nSENTRY_DSN="https://x"\nLAST=1')).toEqual([
+      { name: 'JWT_SECRET', value: '', unread: true },
+      { name: 'STRIPE_KEY', value: 'sk_live_123' },
+      { name: 'SENTRY_DSN', value: 'https://x' },
+      { name: 'LAST', value: '1' },
+    ])
+    expect(parseEnv("MOTTO='tis the season\nB=1\nC='x'")).toEqual([
+      { name: 'MOTTO', value: '', unread: true },
+      { name: 'B', value: '1' },
+      { name: 'C', value: 'x' },
+    ])
+    expect(parseEnv('A="oops\nB=1\nC=2')).toEqual([
+      { name: 'A', value: '', unread: true },
+      { name: 'B', value: '1' },
+      { name: 'C', value: '2' },
+    ])
+  })
+
+  it('an unread value never lists its body lines as names, and a later NAME=value line does not close it', () => {
+    const body =
+      'KEY="-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC==\nabc=\n-----END PRIVATE KEY-----\n'
+    expect(
+      parseEnv(body)
+        .map((e) => e.name)
+        .filter(isVariableName),
+    ).toEqual(['KEY'])
+    expect(parseEnv('A="oops\nB=5"')).toEqual([
+      { name: 'A', value: '', unread: true },
+      { name: 'B', value: '5"' },
+    ])
+  })
+
+  const pem = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC==\nabc=\n-----END PRIVATE KEY-----'
+  it('reads a quoted value across lines up to its closing quote (a PEM)', () => {
+    expect(parseEnv(`KEY="${pem}"\nNEXT=1\n`)).toEqual([
+      { name: 'KEY', value: pem },
+      { name: 'NEXT', value: '1' },
+    ])
+    expect(parseEnv(`KEY='${pem}' # a key\r\nNEXT=1`)).toEqual([
+      { name: 'KEY', value: pem },
+      { name: 'NEXT', value: '1' },
+    ])
+  })
+
+  it('a quote never closed is flagged unread, never a truncated value', () => {
+    // The lines after the opening one are read as lines (nothing is swallowed), the PEM body included.
+    expect(parseEnv(`KEY="${pem}\n`)[0]).toEqual({ name: 'KEY', value: '', unread: true })
+    expect(parseEnv("A=1\nQ='\n")).toEqual([
+      { name: 'A', value: '1' },
+      { name: 'Q', value: '', unread: true },
+    ])
   })
 })
 
@@ -330,6 +386,19 @@ describe('Save', () => {
 })
 
 describe('Paste a .env', () => {
+  it('a PEM pasted whole fills one row; an unclosed quote is flagged "Multi-line value not read"', async () => {
+    await editor(rcValues)
+    await click(btn('Paste a .env'))
+    const area = el.querySelector('.iii-cloud-val-paste textarea')
+    await typeArea(area, 'GH_APP_PRIVATE_KEY="-----BEGIN-----\nabc=\n-----END-----"\nGH_ORG="never closed\n')
+    await click(btn('Apply'))
+    expect(el.querySelector('[role=status]')?.textContent).toBe(
+      'Filled 1 of 22. Multi-line value not read (its closing quote is missing): GH_ORG.',
+    )
+    expect(input('GH_APP_PRIVATE_KEY').value).toBe('-----BEGIN-----\nabc=\n-----END-----')
+    expect(text()).not.toContain('abc=:')
+  })
+
   it('fills the listed names as typed values, reports the others by name, and clears', async () => {
     const h = await editor(rcValues)
     await click(btn('Paste a .env'))
@@ -351,11 +420,46 @@ describe('Paste a .env', () => {
   })
 })
 
+describe('a pasted .env with an unread key', () => {
+  it('lists only names shaped like variable names, never the key body', async () => {
+    await editor(rcValues)
+    await click(btn('Paste a .env'))
+    const area = el.querySelector('.iii-cloud-val-paste textarea')
+    await typeArea(area, 'KEY="-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC==\nabc=\nFOO=1\n')
+    await click(btn('Apply'))
+    const said = el.querySelector('[role=status]')?.textContent ?? ''
+    expect(said).toContain('FOO')
+    expect(said).not.toContain('MIIEvQ')
+    expect(said).not.toContain('abc')
+  })
+})
+
+describe('the dialog', () => {
+  it('Cancel asks first while a row holds a typed value, and closes at once without one', async () => {
+    const s = selecting(rcValues)
+    const h = fakeHost(s, { 'iii-cloud::values': rcValues })
+    const onClose = vi.fn()
+    await act(async () => root.render(<ValuesDialog host={h.host} status={s} narrow={false} onClose={onClose} />))
+    await flush()
+    await click(btn('Cancel'))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    await type(input('SESSION_SECRET'), 's3cret')
+    await click(btn('Cancel'))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(el.querySelector('[role=alertdialog]')?.textContent).toContain('Close without saving?')
+    await click(btn('Keep editing'))
+    expect(input('SESSION_SECRET').value).toBe('s3cret')
+    await click(btn('Cancel'))
+    await click(btn('Close and discard'))
+    expect(onClose).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('Destinations', () => {
   it("an API key points at the environment's config page, not at a variables page", async () => {
     const s = { ...rcFixing, connection: { ...rcFixing.connection, method: 'api_key' as const } }
     await act(async () => root.render(<Destinations status={s} saved={false} />))
-    expect(byText('a', "Set it in iii cloud's console too")?.getAttribute('href')).toMatch(/\/test\/config$/)
+    expect(byText('a', "Set it on iii cloud's website too")?.getAttribute('href')).toMatch(/\/test\/config$/)
   })
 })
 
@@ -363,7 +467,7 @@ describe('read-only', () => {
   it('an API key: the list without pickers, the console link and the browser sign-in; Check still works', async () => {
     const h = await editor({ ...rcValues, save: 'api_key' }, {}, { mode: 'step' }, { ...rcFixing })
     expect(text()).toContain(
-      "An API key can't write secrets and variables. Set them in iii cloud's console, or sign in with the browser.",
+      "An API key can't write secrets and variables. Set them on iii cloud's website, or sign in with the browser.",
     )
     const link = byText('a', "Open test's values in iii cloud")
     expect(link?.getAttribute('href')).toMatch(/\/test\/config$/)
@@ -526,7 +630,7 @@ describe('the step', () => {
     expect([...select('NEW_ONE').options].map((o) => o.textContent)).toEqual([
       'Type a value',
       'Leave empty',
-      'Skip for now',
+      'Skip this value for now',
     ])
   })
 })
@@ -544,7 +648,7 @@ describe('SKIP-VALUES', () => {
       { 'iii-cloud::values::save': saved, 'iii-cloud::values::skip': skipAnswer },
       { mode: 'step' },
     )
-    expect([...select('LOG_LEVEL').options].map((o) => o.textContent)).toContain('Skip for now')
+    expect([...select('LOG_LEVEL').options].map((o) => o.textContent)).toContain('Skip this value for now')
     expect(btn('Save 12 values and check')).toBeTruthy()
     await click(btn('Skip the rest'))
     // 21 not set: 12 chosen, the database row has no picker, SESSION_SECRET and 7 more get skipped.
@@ -565,6 +669,16 @@ describe('SKIP-VALUES', () => {
     expect(skip.names).toContain('LOG_LEVEL')
     expect(skip.names).not.toContain('DATABASE_URL')
     expect(h.onSaved).toHaveBeenCalledTimes(1)
+  })
+
+  it('"Skip the rest" leaves a required name alone', async () => {
+    const two = { ...rcValues, items: [valueItem('LOG_LEVEL'), valueItem('API_TOKEN', { need: 'required' })] }
+    const h = await editor(two, { 'iii-cloud::values::skip': skipAnswer }, { mode: 'step' })
+    await click(btn('Skip the rest'))
+    expect(select('LOG_LEVEL').value).toBe('skip')
+    expect(select('API_TOKEN').value).toBe('typed')
+    expect(btn('Skip the rest')).toBeNull()
+    expect(h.calls.filter((c) => c.id === 'iii-cloud::values::skip')).toEqual([])
   })
 
   it('only skips: "Skip N and check", no save call', async () => {

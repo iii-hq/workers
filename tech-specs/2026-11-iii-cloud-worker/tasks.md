@@ -151,7 +151,7 @@ configuration form, and the palette command.
 - `iii-cloud/ui/**`: `package.json`, `build.mjs`, `tsconfig.json`,
   `vitest.config.ts`, `page.tsx`, `styles.css`, `src/**`, among them
   `src/types.ts`, `src/fixtures.ts` and the tests;
-- `iii-cloud/ui/fixtures/<board>/state.json`: the 12 store files for the
+- `iii-cloud/ui/fixtures/<board>/status.json`: the 12 store files for the
   visual check;
 - the line `- iii-cloud/ui` in `pnpm-workspace.yaml`;
 - the `iii-cloud/ui:` importer block in `pnpm-lock.yaml`.

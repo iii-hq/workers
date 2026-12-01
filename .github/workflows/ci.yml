@@ -302,11 +302,17 @@ jobs:
 
       # memory: the rule editor's save merges and retries; workflow: the chat
       # cards and the Context section; mcp-client: the page's rules
-      # (presentation, access, schema form). Installed by the pre-build.
+      # (presentation, access, schema form); iii-cloud: the page's model and
+      # components, plus its biome lint. Installed by the pre-build.
       - name: UI tests
-        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client'
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud'
         working-directory: ${{ matrix.worker }}/ui
         run: pnpm test
+
+      - name: UI lint (iii-cloud)
+        if: matrix.worker == 'iii-cloud'
+        working-directory: iii-cloud/ui
+        run: pnpm lint
 
       # The worker's web/, ui/ and native-ui/ projects are members of the root
       # pnpm workspace, which the pre-build above installed. Warning only.
@@ -388,6 +394,22 @@ jobs:
           docker run -d --name redis -p 6379:6379 valkey/valkey:8.1.10-alpine
           for _ in $(seq 1 30); do docker exec redis valkey-cli ping 2>/dev/null | grep -q PONG && break; sleep 1; done
           echo "III_REDIS_REQUIRE=1" >> "$GITHUB_ENV"
+
+      # iii-cloud: its real-engine tests (delivery, traces: a secret value is
+      # not recorded) need III_ENGINE_BIN. Under CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud)
+        if: matrix.worker == 'iii-cloud'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
+          iii --version
 
       - name: Run tests
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'

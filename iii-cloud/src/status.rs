@@ -515,6 +515,7 @@ async fn refresh(ctx: &Arc<Ctx>) {
                 .cloned()
         });
         let result = crate::deploy::read_pr(
+            &ctx.config().await.gh_bin,
             Path::new(&ws.path),
             &project.repository,
             &ws.branch,
@@ -525,7 +526,15 @@ async fn refresh(ctx: &Arc<Ctx>) {
         .await;
         ctx.store.update(|s| match result {
             Ok(pr) => {
-                s.pr = pr;
+                // A merged one stays only while it is the checked commit's or a recorded merge:
+                // the deploy resumes from it. Any other merged one is history.
+                s.pr = pr.filter(|p| {
+                    p.state != PrState::Merged
+                        || s.merges.iter().any(|m| m.pr == p.number)
+                        || s.check.as_ref().is_some_and(|c| {
+                            !p.head_sha.is_empty() && c.commit.starts_with(&p.head_sha)
+                        })
+                });
                 s.pr_error = None;
             }
             // A gh failure keeps the last good answer and says what went wrong.

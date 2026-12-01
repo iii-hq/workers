@@ -1,5 +1,5 @@
 // Home: the account, the projects on this machine as one table (a row per environment), opening one and its guard.
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { base, ENV, request, signedOut, TEAM } from '../fixtures/base'
 import { running6 } from '../fixtures/deploy'
 import { ACME, billing, startCloud, startStatus } from '../fixtures/start'
@@ -23,9 +23,6 @@ import {
   usePage,
 } from './util'
 
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
-
 usePage()
 
 const settle = async () => {
@@ -44,7 +41,6 @@ const showStart = async (status: Status = startStatus, answers = {}) => {
   await settle()
   return h
 }
-
 
 describe('Home (desktop)', () => {
   it('the bar counts and adds; the projects in order (needs you, deploying, the rest), a row per environment', async () => {
@@ -69,10 +65,10 @@ describe('Home (desktop)', () => {
     // No footnote, no separate list of deploys, no Open per project: a row opens its environment.
     expect(text()).not.toContain("Opening a project doesn't stop the others.")
     expect(el.querySelector('[aria-label="Latest deploys"]')).toBeNull()
-    expect(text()).not.toMatch(/Switch|In use|this worker|the worker/)
+    expect(text()).not.toMatch(/Switch(?! account)|In use|this worker|the worker/)
     // Deleted in iii cloud: until when it can be restored, the way to iii cloud, and nothing to open.
     expect(message('old')).toBe('Deletedrestorable until 3 Dec')
-    expect(homeGroup('old')?.querySelector('a')?.textContent).toBe('Open in iii cloud')
+    expect(homeGroup('old')?.querySelector('a')?.textContent).toContain('Open in iii cloud')
     expect(homeGroup('old')?.querySelector('a')?.getAttribute('href')).toMatch(
       /^https:\/\/cloud\.iii\.dev\/iii\/deletions$/,
     )
@@ -166,7 +162,12 @@ describe('Home (desktop)', () => {
     await settle()
     await click(homeOpen('registry-3', 'production'))
     expect(uses(h)).toEqual([
-      { path: '/home/you/workspaces/registry-3', cloud_project_id: 'p-r3', environment_id: 'e-r3-prod', mode: 'worktree' },
+      {
+        path: '/home/you/workspaces/registry-3',
+        cloud_project_id: 'p-r3',
+        environment_id: 'e-r3-prod',
+        mode: 'worktree',
+      },
     ])
   })
 
@@ -206,6 +207,17 @@ describe('Home (desktop)', () => {
     await settle()
     expect(text()).not.toContain("Couldn't read")
     expect(homeOpen('billing', 'dev')).not.toBeNull()
+  })
+
+  it('a read that fails with raw text shows plain words, never "fatal:"', async () => {
+    const answers = cloudAnswers(startCloud)
+    const api = (q: Record<string, unknown>) =>
+      String(q.path).includes('p-billing')
+        ? { status: 500, body: { code: 'CLOUD_ERROR', message: 'fatal: unable to access the host' } }
+        : answers['iii-cloud::api'](q)
+    await showStart(startStatus, { 'iii-cloud::api': api })
+    expect(text()).toContain('iii cloud had a problem. Try again in a moment.')
+    expect(text()).not.toContain('fatal:')
   })
 
   it('something waits on the person: leaving asks first, and Stay sends nothing', async () => {
@@ -341,5 +353,33 @@ describe('Home (phone)', () => {
         mode: 'checkout',
       },
     ])
+  })
+})
+
+describe('Home: the account and a project without an environment', () => {
+  const callsOf = (h: { calls: Call[] }, id: string) => h.calls.filter((c) => c.id === id).map((c) => c.payload)
+
+  it('a browser session can sign out, or switch account (sign out, then the browser sign-in)', async () => {
+    const h = await showStart()
+    expect(text()).toContain('Signed in as ana@example.com')
+    await click(btn('Sign out'))
+    expect(callsOf(h, 'iii-cloud::disconnect')).toEqual([{}])
+    expect(callsOf(h, 'iii-cloud::connect')).toEqual([])
+    await click(btn('Switch account'))
+    expect(callsOf(h, 'iii-cloud::disconnect')).toHaveLength(2)
+    expect(callsOf(h, 'iii-cloud::connect')).toEqual([{ method: 'browser' }])
+  })
+
+  it('a project with no environment opens the setup on its environment row, never project::use', async () => {
+    const cloud = { ...startCloud, [`/teams/${ACME.id}/projects/p-billing/environments`]: { environments: [] } }
+    const h = await mount(startStatus, ctx({ at: 'start' }), cloudAnswers(cloud))
+    await settle()
+    expect(message('billing')).toBe('No environment yet')
+    await click(btn('Add an environment to billing'))
+    expect(uses(h)).toEqual([])
+    expect(callsOf(h, 'iii-cloud::project::resolve')).toEqual([
+      { path: '/home/you/workspaces/billing', cloud_project_id: 'p-billing' },
+    ])
+    expect(path()).toBe('Home / Add a project')
   })
 })

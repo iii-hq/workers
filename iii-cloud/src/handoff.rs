@@ -7,7 +7,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -422,6 +421,12 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 .cloned()
         })
     });
+    // Both must be alive: a record whose chat or worktree is gone stands for nothing.
+    // One with no chat yet is still starting; `poll` ends it after 90 s.
+    let same = match same {
+        Some(h) if h.agent.session_id.is_none() || hand_off_alive(ctx, &h).await => Some(h),
+        _ => None,
+    };
     // The same kind already exists and its agent is not working (it ended its turn, waits on a
     // wake, or stalled): that one is reused, and sent on.
     let idle = if same.is_none() {
@@ -1076,8 +1081,22 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     else {
         return Poll::Continue;
     };
-    // The chat is gone: nothing left to follow.
+    // The chat is gone: the record ends with the reason, or it stays "working" for ever and
+    // blocks every new hand-off of the environment.
     if meta.get("meta").is_none_or(Value::is_null) {
+        let ended = ctx.store.update(|s| {
+            let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
+            if h.agent.state == AgentPhase::Stopped {
+                return None;
+            }
+            h.agent.state = AgentPhase::Stopped;
+            h.agent.working_on.clear();
+            h.agent.note = Some("The agent's chat is gone.".into());
+            Some(h.agent.clone())
+        });
+        if let Some(agent) = ended {
+            emit(ctx, &agent);
+        }
         return Poll::Finished;
     }
     obs.status = meta
@@ -1695,11 +1714,16 @@ async fn hand_off_alive(ctx: &Ctx, h: &Handoff) -> bool {
     let Some(session) = h.agent.session_id.as_deref() else {
         return false;
     };
-    let chat = ctx
+    // Gone only when the session manager says so (no meta): a call that failed or timed out says
+    // nothing, and a second agent beside a working one is worse than waiting.
+    let chat = match ctx
         .plat
         .call("session::get", json!({ "session_id": session }))
         .await
-        .is_ok_and(|m| m.get("meta").is_some_and(|m| !m.is_null()));
+    {
+        Ok(m) => m.get("meta").is_some_and(|m| !m.is_null()),
+        Err(_) => true,
+    };
     chat && (h.workspace_path.is_empty() || Path::new(&h.workspace_path).exists())
 }
 
@@ -1992,8 +2016,8 @@ fn passed_run_here(ctx: &Ctx, handoff: &Handoff) -> bool {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum RunOwner {
-    /// A newer run of the workspace replaced this one: nothing to fix and nothing to send (the
-    /// newer run is judged in its turn).
+    /// A newer run of the workspace replaced this one, or the person stopped it: nothing to fix
+    /// and nothing to send (a newer run is judged in its turn).
     Replaced,
     /// The agent fixes it in the worktree.
     Agent,
@@ -2051,10 +2075,14 @@ pub fn run_code_owner(code: &str) -> RunOwner {
         | "ROUTE_OUTSIDE_PREFIX"
         | "HEALTHCHECK_FAILED"
         | "RUN_TIMEOUT" => RunOwner::Agent,
-        "RUN_REPLACED" => RunOwner::Replaced,
-        "TOOL_MISSING" | "DOCKER_MISSING" | "ROUTE_OUTSIDE_HTTP_GROUP" | "LOCAL_ENGINE_VERSION" => {
-            RunOwner::Person
-        }
+        "RUN_REPLACED" | "RUN_CANCELLED" => RunOwner::Replaced,
+        "TOOL_MISSING"
+        | "DOCKER_MISSING"
+        | "DOCKER_NOT_RUNNING"
+        | "DOCKER_PERMISSION"
+        | "DOCKER_FAILED"
+        | "ROUTE_OUTSIDE_HTTP_GROUP"
+        | "LOCAL_ENGINE_VERSION" => RunOwner::Person,
         _ => RunOwner::Interrupted,
     }
 }
@@ -2145,11 +2173,6 @@ fn run_judgment(ctx: &Ctx, h: &Handoff) -> Option<RunJudgment> {
             }
         }
     })
-}
-
-/// Used by tests: the phase now, from what was observed.
-pub fn phase_of(obs: &Observed, seen_working: bool, stall: Duration) -> AgentPhase {
-    derive_phase(obs, now_ms(), stall.as_millis() as i64, seen_working)
 }
 
 /// One look at a hand-off's session, from a fresh follower: what `status.agent`
@@ -2312,9 +2335,9 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         });
     let diagnosed = deploy.as_ref().is_some_and(|d| d.diagnosis.is_some());
     let next_step = match h.kind {
-        HandoffKind::Ready => "Fix the problems that are yours in the worktree, commit, run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open the pull request.",
-        HandoffKind::DeployFix => "Read the failure, fix it in the worktree, commit, run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open a new pull request.",
-        HandoffKind::Import => "Import the project: `iii-cloud::project::resolve`, follow its import steps (the GitHub install is the person's one click), then `iii-cloud::project::use`.",
+        HandoffKind::Ready => "Fix the problems that are yours in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open the pull request.",
+        HandoffKind::DeployFix => "Read the failure, fix it in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open a new pull request.",
+        HandoffKind::Import => "You cannot import the project: the person imports it on the page (the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use`.",
         HandoffKind::PullRequest => "Push the worktree's branch and open the pull request with `gh pr create`, using the ready check's report as the body.",
     }
     .to_string();

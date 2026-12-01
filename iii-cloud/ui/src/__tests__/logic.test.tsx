@@ -31,9 +31,6 @@ import type { ChangeEvent, CloudDeployment, Deploy, Status } from '../types'
 import { fakeHost } from './host'
 import { btn, click, ctx, el, flush, mount, root, text, ui, usePage } from './util'
 
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
-
 usePage()
 
 describe('how an environment deploys', () => {
@@ -231,7 +228,7 @@ describe('check events', () => {
 })
 
 describe('final core fields', () => {
-  it('the new codes read as plain sentences; RUN_BUSY reads its start from the message', () => {
+  it('the new codes read as plain sentences', () => {
     for (const code of ['NO_COMMITS', 'WRONG_WORKTREE', 'NEEDS_BROWSER_SIGN_IN']) {
       const m = plainMessage({ code, message: `${code}: raw` })
       expect(m).not.toContain(code)
@@ -243,9 +240,32 @@ describe('final core fields', () => {
     expect(plainMessage({ code: 'PR_HEAD_CHANGED', message: 'x' })).toBe(
       'The pull request changed after the check. Check again.',
     )
-    expect(workerError(null, 'RUN_BUSY', 'run run-1a2b3c is running since 2026-11-25T14:03:00.000Z').started_at).toBe(
-      '2026-11-25T14:03:00.000Z',
+    // RUN_BUSY keeps the worker's own sentence, with the clock in it.
+    expect(
+      plainMessage({
+        code: 'RUN_BUSY',
+        message: 'A local run (run r-1a2b3c) is going since 14:03. Wait for it, or stop it on the page.',
+      }),
+    ).toBe('A local run (run r-1a2b3c) is going since 14:03. Wait for it, or stop it on the page.')
+    expect(plainMessage({ code: 'RUN_TIMEOUT_SETUP', message: 'x' })).toContain('ran out of time while installing')
+    expect(plainMessage({ code: 'ENGINE_VERSION_NOT_COMPARED', message: 'x' })).toContain('compared')
+  })
+
+  it('workerError strips the agent-facing " (HTTP n)" and " Fix: ..." from the message', () => {
+    const e = workerError(
+      null,
+      'NO_ENVIRONMENT',
+      'No environment is selected. (HTTP 409) Fix: Call iii-cloud::project::use.',
     )
+    expect(e).toEqual({
+      code: 'NO_ENVIRONMENT',
+      message: 'No environment is selected.',
+      status: 409,
+      fix: 'Call iii-cloud::project::use.',
+    })
+    const own = workerError(null, 'NO_ACCESS', 'You are not a member of team acme. (HTTP 403)')
+    expect(plainMessage(own)).toBe('You are not a member of team acme.')
+    expect(workerError(null, 'X', 'Plain.').fix).toBeUndefined()
   })
 })
 
@@ -406,7 +426,7 @@ describe('board 11: chat cards', () => {
     expect(text()).toContain('Workers: 2 of 3 ready')
     expect(text()).toMatch(/Release command · 22(\.0)?s/)
     // A deployment going is followed in the Deploy place.
-    await click(btn('Follow'))
+    await click(btn(`Watch deployment #${cardRecords.watch.number}`))
     expect(h.open).toHaveBeenCalledWith({
       pageId: 'iii-cloud',
       context: { at: 'deploy', env: cardRecords.watch.environment_id, deploy: cardRecords.watch.id },

@@ -59,6 +59,7 @@ export function NewProjectFields({
   branch?: string
 }) {
   if (part === 'team' && teams.length < 2) return null
+  const badEnv = value.env.trim() !== '' && !validName(value.env.trim())
   return (
     <fieldset className="iii-cloud-form" aria-label="New project in iii cloud">
       {part === 'team'
@@ -79,7 +80,18 @@ export function NewProjectFields({
           {field(
             'iii-cloud-np-env',
             'Name',
-            <Input id="iii-cloud-np-env" value={value.env} onChange={(env) => onChange({ ...value, env })} />,
+            <>
+              <Input
+                id="iii-cloud-np-env"
+                value={value.env}
+                onChange={(env) => onChange({ ...value, env })}
+                aria-invalid={badEnv || undefined}
+                aria-describedby="iii-cloud-np-env-hint"
+              />
+              <span id="iii-cloud-np-env-hint" className="iii-cloud-psmall">
+                Lowercase letters, digits and hyphens, at most 30.
+              </span>
+            </>,
           )}
           <Checkbox
             label="Production environment"
@@ -106,7 +118,7 @@ export const createProject = (call: Call, path: string, manifest: string, v: New
   })
 
 /** The environment name rule of iii cloud (`valid_env_name`): checked here so the person sees it before Create. */
-const validName = (n: string) => n.length <= 30 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(n)
+export const validName = (n: string) => n.length <= 30 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(n)
 /** The "Start empty" choice: environment ids are UUIDs, so it never names one. */
 const START_EMPTY = 'start-empty'
 type Choice = { value: string; label: string; description: string }

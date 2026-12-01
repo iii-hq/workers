@@ -8,9 +8,6 @@ import { ELSEWHERE_AT, WATCHING_AT } from '../fixtures/overview'
 import { barParts, took } from '../model'
 import { board, btn, click, el, flush, usePage } from './util'
 
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
-
 usePage()
 afterEach(() => vi.useRealTimers())
 
@@ -142,6 +139,26 @@ describe('board 3: roll back from the page', () => {
   })
 })
 
+describe('board 3: a rollback preview that failed', () => {
+  it('offers Try again, which reads the preview again', async () => {
+    at(WATCHING_AT)
+    const h = await board('next-rollback', {}, {})
+    await settle()
+    let n = 0
+    const preview = apiPath('/deployments/dep-5/rollback', DEV.id)
+    h.host.iii.call = ((id: string, payload?: Record<string, unknown>) =>
+      id === 'iii-cloud::api' && payload?.path === preview && ++n === 1
+        ? Promise.resolve({ status: 500, body: { code: 'BOOM', message: 'It broke.' } })
+        : Promise.resolve({ status: 200, body: boards['next-rollback'].cloud?.[preview] })) as never
+    await click(btn('Roll back to #5'))
+    await settle()
+    expect([...(dialog()?.querySelectorAll('button') ?? [])].some((b) => b.textContent === 'Try again')).toBe(true)
+    await click([...(dialog()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === 'Try again'))
+    await settle()
+    expect(dialog()?.textContent).toContain('Comes back from #5')
+  })
+})
+
 describe('board 4: a deployment that did not start here', () => {
   it('the Next card says who pushed, Live now and the list show it going, a rollback reads "nothing built"', async () => {
     at(ELSEWHERE_AT)
@@ -180,7 +197,7 @@ describe('board 4: a deployment that did not start here', () => {
     expect(el.querySelector('section[aria-label^="Watching"]')).toBeNull()
     expect(reads(h).filter((p) => /machines/.test(p))).toHaveLength(1)
 
-    await click(btn('Watch #8'))
+    await click(btn('Watch deployment #8'))
     await settle()
     expect(el.querySelector('[role=toolbar] nav')?.textContent).toBe('Home / registry · dev / Deploy')
   })

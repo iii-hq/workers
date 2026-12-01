@@ -1,20 +1,17 @@
 // First time: sign in once, then one confirmation with the four rows (folder, project, environment, compose
 // file), each changeable in place. What happens after the button is the Deploy place's.
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { CloudPage } from '../CloudPage'
 import { boards, cardRecords } from '../fixtures'
 import { base, project, TEAM } from '../fixtures/base'
 import { chosen, DEV, FILE, notImported, registry } from '../fixtures/setup'
 import { startStatus } from '../fixtures/start'
 import { hubOf } from '../hub'
-import { assistedHow } from '../model'
+import { assistedHow, plainMessage } from '../model'
 import type { Status } from '../types'
 import { type Call, fakeHost } from './host'
 import { board, btn, click, cloudAnswers, ctx, el, flush, lastCall, mount, root, text, type, usePage } from './util'
-
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
 
 usePage()
 
@@ -90,27 +87,58 @@ describe('sign in (First1)', () => {
   it('waiting: the code, the wait, the page again, one note, the API key under a disclosure; no list of steps, no rail', async () => {
     await board('setup-signin')
     expect(el.querySelector('h2#iii-cloud-signin')?.textContent).toBe('Sign in to iii cloud')
-    expect(text()).toContain('Check that it shows this code, then approve.')
+    expect(text()).toContain('check that it shows this code, then approve.')
+    expect(el.querySelector('.iii-cloud-setup-lead')?.textContent).not.toContain('opened')
     expect(text()).toContain('WXYZ-1234')
     expect(text()).toMatch(/Waiting for your approval · the code expires in 9 min/)
     const link = el.querySelector('a[href="https://cloud.iii.dev/device"]')
     expect(link?.getAttribute('target')).toBe('_blank')
-    expect(link?.textContent).toBe('Open the page again')
+    expect(link?.textContent).toBe('Open cloud.iii.dev/device (opens in a new tab)')
     expect(el.innerHTML).not.toMatch(/href="[^"]*WXYZ/)
     expect(text()).toContain('The session stays on this machine. Your agent can use it but never reads it.')
     expect(text()).toContain('After you approve, this page goes on by itself.')
     expect(text()).not.toMatch(/You step in|Where you step in/)
     expect(el.querySelector('aside')).toBeNull()
-    // Nothing to go back to on the first run.
-    expect(btn('Cancel')).toBeNull()
+    // A waiting sign-in can always be cancelled, on the first run too: it ends in the worker.
+    expect(btn('Cancel')).toBeTruthy()
     expect(path()).toBe('Put this project on iii cloud')
   })
 
-  it('with projects on this machine, Cancel goes back to Projects', async () => {
-    await mount({ ...startStatus, connection: boards['setup-signin'].status.connection }, ctx({ at: 'setup' }))
+  it('with projects on this machine, Cancel ends the sign-in and goes back to Projects', async () => {
+    const h = await mount(
+      { ...startStatus, connection: boards['setup-signin'].status.connection },
+      ctx({ at: 'setup' }),
+    )
     expect(text()).toContain('WXYZ-1234')
     await click(btn('Cancel'))
+    expect(of(h, 'iii-cloud::disconnect')).toEqual([{}])
     expect(path()).toBe('Home')
+  })
+
+  it('on the first run Cancel ends the sign-in and stays on the sign-in', async () => {
+    const h = await board('setup-signin')
+    await click(btn('Cancel'))
+    expect(of(h, 'iii-cloud::disconnect')).toEqual([{}])
+    expect(path()).toBe('Put this project on iii cloud')
+  })
+
+  it('a key iii cloud refuses stays typed: Save works again without typing it twice', async () => {
+    const err = Object.assign(new Error('rejected'), { code: 'KEY_REJECTED' })
+    const h = await mount(
+      { ...boards['setup-signin'].status, connection: { ...cardRecords.signedOut } },
+      {},
+      { 'iii-cloud::connect': err },
+    )
+    await click(btn("Can't use a browser here? Use an API key"))
+    expect(text()).toContain("under your team's API keys")
+    expect(text()).toContain('Paste the key first.')
+    const key = () => el.querySelector('input[type="password"]') as HTMLInputElement
+    await type(key(), 'k-123')
+    await click(btn('Save key'))
+    expect(key().value).toBe('k-123')
+    expect(btn('Save key')?.hasAttribute('disabled')).toBe(false)
+    expect(text()).toContain('iii cloud rejected the API key')
+    expect(of(h, 'iii-cloud::connect')).toHaveLength(1)
   })
 
   it('the key goes to the vault with secrets::set, then connect carries only its name', async () => {
@@ -191,6 +219,7 @@ describe('confirm (First2): four rows, each filled with what the page found', ()
     expect(detail('Compose file')).toMatchObject({ value: FILE, note: 'Has its iii cloud settings · 9 workers' })
     for (const label of ['Folder', 'Project', 'Environment', 'Compose file']) {
       expect(changeOf(label)?.textContent).toBe('Change')
+      expect(changeOf(label)?.getAttribute('aria-label')).toBe(`Change ${label.toLowerCase()}`)
     }
     expect(text()).toContain(
       'Your agent works in a clean copy of what is committed, so your folder stays as it is. The 4 uncommitted changes in your folder stay there: commit them to include them.',
@@ -282,17 +311,12 @@ describe('Change: each row opens in place, one at a time', () => {
       'learn-iiiBuilt from iii-hq/learn-iii · 3 environments',
     ])
     expect(text()).toContain('Other projects of team iii')
-    expect(radios('New project').map((r) => r.textContent)).toEqual([
-      'New projectImports iii-hq/registry and creates its first environment',
-    ])
+    // The team already has a project built from this repository: iii cloud would refuse a second, so none is offered.
+    expect(radios('New project')).toEqual([])
+    expect(text()).toContain('already has a project built from iii-hq/registry')
     expect(checked('Built from iii-hq/registry (this folder)')).toMatch(/^registry/)
     expect(text()).not.toContain('Open their folder to work on')
     expect(text()).not.toContain('are built from other repositories')
-    await click(radio('New project', 'New project') ?? null)
-    await click(btn('Done'))
-    expect(detail('Project')?.value).toBe('New project: registry')
-    expect(detail('Environment')?.value).toBe('New environment: test')
-    expect(primary()?.textContent).toBe('Create registry in iii cloud')
   })
 
   it('Environment: the environments with what iii cloud has live, a new one with its name and branch', async () => {
@@ -304,7 +328,7 @@ describe('Change: each row opens in place, one at a time', () => {
     expect(radios('Environment').map((r) => r.textContent)).toEqual([
       'productionDeploys when a pull request into main is merged.',
       'devCheck, then deployLive · 9c04e7f',
-      'New environmentYou pick a name. Its secrets and settings start as a copy, and it is deployed after a check.',
+      'New environmentYou pick a name. Its secrets and variables start as a copy, and it is deployed after a check.',
     ])
     // The one sentence of the assisted deploy is said once, under the rows.
     expect(text()).toContain(assistedHow())
@@ -336,9 +360,7 @@ describe('Change: each row opens in place, one at a time', () => {
     expect(hint()).toBe('Its first checked deploy gives it its own branch, iii-cloud/staging. main is never pushed.')
     // A branch another environment follows (dev's).
     await type(branch, 'develop')
-    expect(hint()).toBe(
-      'Its first checked deploy gives it its own branch, iii-cloud/staging. develop is never pushed.',
-    )
+    expect(hint()).toBe('Its first checked deploy gives it its own branch, iii-cloud/staging. develop is never pushed.')
     // A branch nobody follows.
     await type(branch, 'feature')
     expect(hint()).toBe(
@@ -358,6 +380,39 @@ describe('Change: each row opens in place, one at a time', () => {
       value: 'New environment: prod',
       note: 'Deploys when a pull request into main is merged.',
     })
+  })
+
+  it('a new project\'s first environment takes the name rule: "Staging" waits, with the rule and the reason', async () => {
+    await board('setup-new')
+    await click(changeOf('Environment') ?? null)
+    await type(el.querySelector('#iii-cloud-np-env'), 'Staging')
+    expect(text()).toContain('Lowercase letters, digits and hyphens, at most 30.')
+    expect(el.querySelector('#iii-cloud-np-env')?.getAttribute('aria-invalid')).toBe('true')
+    expect(primary()?.hasAttribute('disabled')).toBe(true)
+    expect(text()).toContain('Name the first environment with lowercase letters, digits and hyphens')
+    await type(el.querySelector('#iii-cloud-np-env'), 'staging')
+    expect(primary()?.hasAttribute('disabled')).toBe(false)
+  })
+
+  it('a folder with no compose file shows no file and no fallback name, and waits with the reason', async () => {
+    await mount(
+      { ...base, project: { ...notImported, importable: null }, compose_files: [], check: null },
+      ctx({ at: 'setup', step: 'confirm' }),
+    )
+    expect(detail('Compose file')?.note).toBe('None found in this folder yet')
+    expect(text()).not.toContain('worker-compose.yaml')
+    expect(primary()?.hasAttribute('disabled')).toBe(true)
+    expect(text()).toContain('No compose file was found in this folder yet.')
+  })
+
+  it('INVALID_REQUEST outside a value save is not "Nothing was saved"', () => {
+    expect(plainMessage({ code: 'INVALID_REQUEST', message: 'the vault did not answer' })).toBe(
+      'the vault did not answer',
+    )
+    expect(plainMessage({ code: 'INVALID_REQUEST', message: 'x\nstderr: boom' })).toBe("That request can't be taken.")
+    expect(
+      plainMessage({ code: 'NO_PROJECT', message: 'No environment is selected. Call iii-cloud::project::use.' }),
+    ).not.toContain('iii-cloud::')
   })
 
   it('Compose file: the files, the recommended one marked, one iii cloud cannot take off; the pick changes the row', async () => {
@@ -433,6 +488,20 @@ describe('the button: imports only, then the environment page', () => {
     await click(changeOf('Project') ?? null)
     expect(text()).toContain('docs-site')
     expect(text()).not.toContain('loose-ends')
+  })
+
+  it('the projects read failing says it in plain words, never the raw text', async () => {
+    const b = boards['setup-existing']
+    const raw = { status: 500, body: { code: 'CLOUD_ERROR', message: 'fatal: unable to access the host' } }
+    await mount(b.status, ctx(b.context!), {
+      ...cloudAnswers(b.cloud ?? {}),
+      'iii-cloud::api': (q: Record<string, unknown>) =>
+        String(q.path) === `/teams/${TEAM.id}/projects` ? raw : cloudAnswers(b.cloud ?? {})['iii-cloud::api'](q),
+    })
+    await click(changeOf('Project') ?? null)
+    expect(text()).toContain('projects could not be read')
+    expect(text()).toContain('iii cloud had a problem. Try again in a moment.')
+    expect(text()).not.toContain('fatal:')
   })
 
   it('a new project: create, then use the made ids; its first environment is the one opened', async () => {

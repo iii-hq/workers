@@ -34,7 +34,7 @@ import {
 import { useMembers } from './EnvDeploys'
 import { useDeployments } from './EnvOverview'
 import { FailureCard } from './FailureCard'
-import { type LogLine, useDeploymentEvents } from './follow'
+import { ENDED, type LogLine, useDeploymentEvents } from './follow'
 import { handOff } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
 import { logsQuery, plain } from './loglines'
@@ -75,11 +75,13 @@ import {
   Fresh,
   LinkButton,
   Mono,
+  NewTabHint,
   Notice,
   PageAction,
   PathBar,
   SectionCard,
   Spinner,
+  StaleNotice,
   StatePill,
   secretsNote,
   uncommittedCount,
@@ -93,9 +95,9 @@ type Act = ReturnType<typeof useActions>
 const span = (from: string, to: string) => Date.parse(to) - Date.parse(from)
 const DONE: Record<string, string> = {
   build: 'Built the image',
-  data: 'Database, secrets and settings',
+  data: 'Database and secrets',
   workers: 'Started the workers',
-  routes: 'Address and certificate',
+  routes: 'Address',
 }
 const SAYS: Record<string, string> = { ...DONE, build: 'Building the image', workers: 'Starting the workers' }
 /** A stage row's words, as the canvas has them: done in the past tense, the one going or stopped in the present. */
@@ -256,6 +258,17 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
       />
       <div className="iii-cloud-body iii-cloud-scroll">
         <div className="iii-cloud-depcol">
+          {/* One polite live region that stays mounted: the deployment's Live and Failed are announced here. */}
+          <div className="iii-cloud-sr" role="status" aria-live="polite">
+            {shown && asked
+              ? asked.outcome === 'ready'
+                ? `Deployment #${asked.number} is live`
+                : isFailedDeploy(asked)
+                  ? `Deployment #${asked.number} failed`
+                  : ''
+              : ''}
+          </div>
+          <StaleNotice host={host} status={status} />
           {act.error ? (
             <ActionError host={host} status={status} error={act.error} checkAgain={checkAgain} go={go} />
           ) : refused && !gone ? (
@@ -499,7 +512,6 @@ function ChangePanel({
 
 /* ── Deploying: the deploy watched as it happens (canvas Next1) ───────── */
 
-const STAGE_NAME: Record<string, string> = { routes: 'Address and certificate' }
 const seconds = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour12: false })
 const Tick = () => (
   <span className="iii-cloud-nx-tick" aria-hidden>
@@ -536,6 +548,7 @@ function Watching({
   marks,
   prev,
   onCancel,
+  ended,
 }: {
   host: Host
   status: Status
@@ -552,6 +565,8 @@ function Watching({
   marks: number
   prev: { number: number } | undefined
   onCancel: (() => void) | null
+  /** Why the deployment's stream ended while it still goes on, and how to follow again. */
+  ended: ReactNode
 }) {
   const env = status.project?.environment
   // undefined: nothing picked or cleared yet (a worker in trouble is picked for the person); null: cleared.
@@ -630,9 +645,13 @@ function Watching({
   const sha = sha7(d.commit.sha)
   const clockAt = (ms: number) => clock(new Date(ms).toISOString())
   const serves = prev ? `${env.name} keeps serving #${prev.number} until #${d.number} is live.` : ''
-  const estimate = past.length
-    ? `${left > 50_000 ? `About ${Math.round(left / 60_000)} min left` : left > 0 ? `About ${Math.max(10, Math.ceil(left / 10_000) * 10)} s left` : 'Any moment now'}, live around ${clockAt(now + left)}.`
-    : ''
+  // A stage past its usual time adds nothing to `left`: say so, instead of "any moment now".
+  const late = rows.find((r) => r.state === 'run' && r.u != null && r.el > r.u)
+  const estimate = late
+    ? `Taking longer than usual (${minutesLabel(late.el)}). Read the latest lines below${onCancel ? ', or cancel the deployment' : ''}.`
+    : past.length
+      ? `${left > 50_000 ? `About ${Math.round(left / 60_000)} min left` : left > 0 ? `About ${Math.max(10, Math.ceil(left / 10_000) * 10)} s left` : 'Any moment now'}, live around ${clockAt(now + left)}.`
+      : ''
   const going = rows.find((r) => r.state === 'run') ?? rows.find((r) => r.state === 'next')
   const notUp = groups.filter((g) => g.up < g.workers.length)
   const notUpN = total - up
@@ -657,6 +676,7 @@ function Watching({
             {" If something's off, "}
             <a href={back} target="_blank" rel="noreferrer">
               {`roll back to #${prev?.number} in iii cloud`}
+              <NewTabHint />
             </a>
             .
           </>
@@ -714,6 +734,7 @@ function Watching({
         ) : null}
       </div>
 
+      {ended}
       <Panel className="iii-cloud-panel" role="region" aria-label="Where the deploy is">
         <div className="iii-cloud-nx-status">
           <div className="iii-cloud-nx-say">
@@ -753,7 +774,7 @@ function Watching({
                     ) : (
                       <span className="iii-cloud-nx-next" aria-hidden />
                     )}
-                    {STAGE_NAME[r.key] ?? r.short}
+                    {r.short}
                   </span>
                   <span className="iii-cloud-nx-lval">
                     {r.state === 'run' ? `${lapse(r.el)} so far` : r.state === 'next' ? 'next' : lapse(r.ms)}
@@ -921,6 +942,7 @@ function Watching({
             {cloudLog ? (
               <a className="iii-cloud-link" href={cloudLog} target="_blank" rel="noreferrer">
                 Full log in iii cloud
+                <NewTabHint />
               </a>
             ) : null}
           </span>
@@ -951,7 +973,7 @@ function Watching({
               <div key={i}>
                 <span>{l.time ? seconds(l.time) : ''}</span>
                 <span>{l.worker ?? l.source ?? ''}</span>
-                <span>{l.message}</span>
+                <span>{plain(l.message)}</span>
               </div>
             ))
           )}
@@ -1106,6 +1128,7 @@ function Follow({
       {d.console_url ? (
         <a className="iii-cloud-link iii-cloud-small" href={d.console_url} target="_blank" rel="noreferrer">
           {blocked || confirmable ? 'Open it in iii cloud' : 'Approve it in iii cloud'}
+          <NewTabHint />
         </a>
       ) : null}
     </span>
@@ -1213,12 +1236,11 @@ function Follow({
           detail={`iii cloud holds this deployment until you approve what it creates and changes${approves.length ? `: ${approves.join(', ')}` : ''}.`}
           action={
             <div className="iii-cloud-cs-decide">
-              <Choice line="Approves what it creates and changes, and lets it go on.">
+              <Choice line={deployLock ?? 'Approves what it creates and changes, and lets it go on.'}>
                 <Button
                   size="sm"
                   variant="primary"
                   disabled={!!deployLock}
-                  title={deployLock ?? undefined}
                   onClick={() => (env.production ? setConfirming(true) : void confirm())}
                 >
                   Confirm deploy
@@ -1266,7 +1288,23 @@ function Follow({
           logs={logs}
           marks={events.marks}
           prev={before}
-          onCancel={running && deployOrigin(status, d).from === 'machine' ? () => setCanceling(true) : null}
+          onCancel={
+            running && ['machine', 'merge'].includes(deployOrigin(status, d).from) ? () => setCanceling(true) : null
+          }
+          ended={
+            running && events.ended ? (
+              <Notice
+                variant={events.ended === 'stream_ended' || events.ended === 'time_limit' ? 'info' : 'alert'}
+                headline="Following stopped"
+                detail={ENDED[events.ended] ?? `iii cloud ended the stream (${events.ended}).`}
+                action={
+                  <Button size="sm" variant="secondary" onClick={events.follow}>
+                    Follow again
+                  </Button>
+                }
+              />
+            ) : null
+          }
         />
       ) : (
         <Panel className="iii-cloud-panel" role="region" aria-label="Deployment stages">
@@ -1337,7 +1375,7 @@ function Follow({
         onOpenChange={setConfirming}
         name={env.name}
         title={`Confirm deployment #${d.number} to ${env.name}?`}
-        description={`This approves what deployment #${d.number} creates and changes, so iii cloud lets it go on.`}
+        description={`iii cloud holds deployment #${d.number} until you approve${approves.length ? `: ${approves.join(', ')}` : ' what it creates and changes'}. Confirming lets it go on, and ${env.name} serves it once it is live.`}
         confirmLabel="Confirm deploy"
         onConfirm={confirm}
         locked={deployLockReason(status, envId, { stale, sending: false, exceptId: d.id })}

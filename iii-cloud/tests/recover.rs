@@ -173,3 +173,36 @@ async fn a_restart_kills_the_process_group_of_the_stage_that_was_running() {
     assert!(status.code().is_none());
     assert!(!run_dir.join("run.json").exists());
 }
+
+/// The shipped worker wrote `mode: "decide"`; one such record must not cost the whole state.
+#[test]
+fn a_stored_secret_request_with_the_old_decide_mode_still_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let request = SecretRequest {
+        id: "s1".into(),
+        environment_id: "e".into(),
+        name: "KEY".into(),
+        description: "x".into(),
+        mode: SecretMode::Ask,
+        state: SecretState::Waiting,
+        cloud: None,
+        local: None,
+        asked_at: "t".into(),
+        resolved_at: None,
+        error: None,
+        external: false,
+        target: None,
+    };
+    let old = serde_json::to_string(&request)
+        .unwrap()
+        .replace("\"mode\":\"ask\"", "\"mode\":\"decide\"");
+    assert!(old.contains("decide"));
+    std::fs::write(
+        dir.path().join("state.json"),
+        format!("{{\"secrets\":[{old}]}}"),
+    )
+    .unwrap();
+    let store = iii_cloud::store::Store::open(dir.path());
+    let loaded = store.read(|s| s.secrets.clone());
+    assert_eq!(loaded, vec![request]);
+}

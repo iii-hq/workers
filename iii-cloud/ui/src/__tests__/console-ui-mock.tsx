@@ -131,6 +131,11 @@ export const StatusBar = ({ end, children }: P) => (
 )
 export const Eyebrow = passthrough('span')
 export const Skeleton = passthrough('span')
+export const LiveRegion = ({ announcement }: P) => (
+  <div role="status" aria-live="polite" data-live-region>
+    {(announcement as { text: string } | null)?.text}
+  </div>
+)
 export const StatusPanel = ({ variant, headline, detail, action, className }: P) => (
   <div role="status" data-variant={variant as string} className={className as string}>
     <b>{headline as ReactNode}</b>
@@ -165,6 +170,14 @@ export const Input = ({ value, onChange, ...p }: P) => (
 )
 /** The searchable picker: a plain select of its options here (typing a new one is not mocked). */
 export const Selector = (p: P) => Select(p)
+export const SearchField = ({ value, onChange, ...p }: P) => (
+  <input
+    type="search"
+    value={value as string}
+    onChange={(e) => cb(onChange)(e.target.value)}
+    {...(strip(p).rest as object)}
+  />
+)
 export const ShadcnTextarea = (p: P) => <textarea {...(strip(p).rest as object)} />
 export const Select = ({ value, options, groups, onChange, ...p }: P) => {
   const all = [
@@ -341,8 +354,8 @@ export const DropdownMenuRadioItem = ({ children, value, disabled, onSelect }: P
     </button>
   )
 }
-export const DropdownMenuItem = ({ children, onSelect }: P) => (
-  <button type="button" role="menuitem" onClick={onSelect as () => void}>
+export const DropdownMenuItem = ({ children, onSelect, disabled }: P) => (
+  <button type="button" role="menuitem" disabled={disabled as boolean | undefined} onClick={onSelect as () => void}>
     {children}
   </button>
 )

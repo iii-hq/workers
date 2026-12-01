@@ -1,13 +1,10 @@
 // Next5: a failed deployment that starts from iii cloud's diagnosis; a missing variable is the person's alone to set.
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { apiPath } from '../fixtures/base'
 import { DEV } from '../fixtures/deploys'
 import { diagnosis as view } from '../fixtures/diagnosis'
 import { diagnosed, missingVariable } from '../model'
 import { board, btn, byText, click, el, flush, text, usePage } from './util'
-
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
 
 usePage()
 
@@ -37,7 +34,8 @@ describe('a failed deployment with a diagnosis (Next5)', () => {
     ])
     expect(el.querySelector('pre.iii-cloud-log')?.textContent).toContain('REDIS_URL is not set')
     expect(t).toContain('Likely cause')
-    expect(t).toContain("iii cloud's guess, not confirmed")
+    expect(t).toContain('Not confirmed')
+    expect(t).toContain("iii cloud's guess from the log and your code")
     const steps = [...el.querySelectorAll('.iii-cloud-diag-step')].map((s) => s.textContent)
     expect(steps[0]).toBe('In the log, 16:12:31search  Error: REDIS_URL is not set')
     expect(steps[1]).toContain('In 5d0e3aa, src/search/cache.ts')
@@ -115,9 +113,39 @@ describe('the failed step where the agent fix is offered', () => {
     expect(agentHint(hand, [])).toBeNull()
     expect(agentHint('The base image timed out. Fix it and push.', [])).toBe('The base image timed out.')
     // Kept words, then where the cause is: iii cloud's "Building api failed. Fix the build … and push; …".
-    expect(agentHint('Building api failed. Fix the build in your repository and push; the log shows why.', ['error: x'])).toBe(
-      'Building api failed. The cause is in the lines below.',
-    )
+    expect(
+      agentHint('Building api failed. Fix the build in your repository and push; the log shows why.', ['error: x']),
+    ).toBe('Building api failed. The cause is in the lines below.')
     expect(agentHint('The base image timed out.', [])).toBe('The base image timed out.')
+  })
+})
+
+describe('a diagnosis that is still being read, or could not be', () => {
+  it("draws a skeleton in the card's place while it loads, and a retry when it fails", async () => {
+    await board('next-diagnosis', {}, { 'iii-cloud::api': () => new Promise(() => undefined) })
+    await settle()
+    expect(el.querySelector('[role=region][aria-label="Likely cause"] .iii-cloud-skeleton')).toBeTruthy()
+  })
+
+  it('says it could not be read, with Try again', async () => {
+    const answer = cloudAnswers({ [apiPath('/variables', DEV.id)]: { variables: [] } })['iii-cloud::api']
+    let fails = true
+    const h = await board(
+      'next-diagnosis',
+      {},
+      {
+        'iii-cloud::api': (p: Record<string, unknown>) => {
+          if (fails && String(p.path).includes('/diagnoses'))
+            throw Object.assign(new Error('x'), { code: 'CLOUD_ERROR' })
+          return answer(p)
+        },
+      },
+    )
+    await settle()
+    expect(text()).toContain('iii cloud had a problem')
+    fails = false
+    await click(btn('Try again'))
+    await settle()
+    expect(h.calls.filter((c) => String(c.payload?.path).includes('/diagnoses')).length).toBeGreaterThan(1)
   })
 })

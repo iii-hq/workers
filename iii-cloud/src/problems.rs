@@ -103,6 +103,8 @@ pub fn title_for(code: &str) -> String {
         "RUN_LEFT_FILES" => "The local run left files changed in the worktree",
         "BROUGHT_FILES" => "The worktree holds copies of files from your folder",
         "BROUGHT_FILES_COMMIT" => "A commit holds files copied from your folder",
+        "GH_NOT_LOGGED_IN" => "GitHub's gh is not logged in",
+        "ENGINE_VERSION_NOT_COMPARED" => "The iii version here was not compared with the cloud's",
         "SIGN_IN_REQUIRED" => "Not signed in to iii cloud",
         _ => "",
     };
@@ -237,7 +239,7 @@ pub fn plan_fix(code: &str, issue: &Value, plan: &Value) -> Option<String> {
             if let Some(f) = file {
                 let manifest = format!("{}.yaml", f.trim_end_matches(".lock"));
                 return Some(format!(
-                    "Create the lock: run `iii compose build -f {manifest}` with iii 0.27 in the worktree, and commit {f} next to it."
+                    "Create the lock: run `iii compose build -f {manifest}` with the iii version iii cloud's engine runs, in the worktree, and commit {f} next to it."
                 ));
             }
         }
