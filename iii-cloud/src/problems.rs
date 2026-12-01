@@ -74,7 +74,7 @@ pub fn title_for(code: &str) -> String {
     let named = match code {
         "MISSING_WORKER_DIRECTORY" => "A worker directory is missing",
         "LOCK_MISSING" => "iii cloud picked the worker versions",
-        "COMPOSE_LOCK_OUT_OF_DATE" => "A worker could not be locked",
+        "WORKER_VERSION_REFUSED" => "iii cloud could not use a worker version",
         "INVALID_COMPOSE_FILE" => "The compose file is not valid",
         "MANIFEST_NOT_FOUND" => "The compose file was not found",
         "INVALID_CLOUD_BLOCK" => "The cloud: block is not valid",
