@@ -159,11 +159,13 @@ impl BankInner {
     /// The live record at the end of `id`'s `superseded_by` chain, if any.
     fn live_successor(&self, id: &str) -> Option<&Memory> {
         let mut next = self.memories.get(id)?.superseded_by.as_deref();
-        // shortcut: 8 hops stop a cycle and also end a chain of more than 8
-        // changes of one fact, whose oldest lines then reach nothing; walk
-        // with a visited set if such chains show up.
-        for _ in 0..8 {
-            let m = self.memories.get(next?)?;
+        let mut seen = HashSet::new();
+        while let Some(n) = next {
+            // A line met twice is a cycle with no live line on it.
+            if !seen.insert(n) {
+                return None;
+            }
+            let m = self.memories.get(n)?;
             if m.is_live() {
                 return Some(m);
             }
@@ -3989,6 +3991,30 @@ mod tests {
             assert_eq!(ids(&hits), [c.id.as_str()], "{q}");
         }
         assert_eq!(bank.live_successor(&a.id).await.map(|m| m.id), Some(c.id));
+    }
+
+    #[tokio::test]
+    async fn a_chain_of_ten_changes_reaches_its_live_memory_from_the_first_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        let mut lines = vec![memory("dana is on call for payments-api")];
+        lines.extend((1..=10).map(|i| memory(&format!("pager rotation handoff {i}"))));
+        for m in &lines {
+            bank.commit(m.clone()).await.unwrap();
+        }
+        for pair in lines.windows(2) {
+            bank.supersede(&pair[0].id, &pair[1].id, false, (None, None))
+                .await
+                .unwrap();
+        }
+        let (first, live) = (&lines[0], &lines[10]);
+        assert_eq!(
+            bank.live_successor(&first.id).await.map(|m| m.id),
+            Some(live.id.clone())
+        );
+        let hits = bank.recall("payments-api", None, "", 5, 30, false).await;
+        assert_eq!(ids(&hits), [live.id.as_str()]);
     }
 
     #[tokio::test]
