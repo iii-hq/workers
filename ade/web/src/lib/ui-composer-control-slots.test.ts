@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { metadataFor, patchSessionMetadata } from '@/hooks/use-conversations'
+import {
+  CONSOLE_METADATA_KEYS,
+  consoleMetadataPatch,
+  metadataFor,
+  patchSessionMetadata,
+} from '@/hooks/use-conversations'
 import type { Conversation } from '@/types/chat'
 import type { RegisteredComposerControl } from './ui-slots'
 import { getExtComposerControls, registerExtComposerControl } from './ui-slots'
@@ -57,5 +62,37 @@ describe('session metadata written by a composer control', () => {
     const written = metadataFor(conversation)
     expect(written.judge_provider).toBe('semif')
     expect(written.model).toBe('claude-opus-5-5')
+  })
+
+  it('writes profile_args whole, keeps it on creation and sends it through patch-meta', () => {
+    const next = patchSessionMetadata(
+      { profile_args: { deepwork: { finish: 'pr' } } },
+      {
+        profile_args: {
+          deepwork: { finish: 'pr' },
+          workflow: { approve: 'on' },
+        },
+      },
+    )
+    expect(next.profile_args).toEqual({
+      deepwork: { finish: 'pr' },
+      workflow: { approve: 'on' },
+    })
+    expect(
+      metadataFor({
+        model: 'claude-opus-5-5',
+        sessionMetadata: next,
+      } as unknown as Conversation).profile_args,
+    ).toEqual(next.profile_args)
+    expect(
+      consoleMetadataPatch(next, ['profile_args']).set.profile_args,
+    ).toEqual(next.profile_args)
+    expect(
+      consoleMetadataPatch(
+        patchSessionMetadata(next, { profile_args: undefined }),
+        ['profile_args'],
+      ).unset,
+    ).toContain('profile_args')
+    expect(CONSOLE_METADATA_KEYS).not.toContain('profile_args')
   })
 })

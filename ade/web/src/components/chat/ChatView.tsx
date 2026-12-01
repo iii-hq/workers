@@ -1624,12 +1624,14 @@ export function ChatView({
       setMetadata,
       workingDir: conversationWorkingDir,
       locked: streamingIndicator || harnessBlocked,
+      agentProfile: conversation.agentProfile,
     })
   }, [
     extComposerControls,
     setSessionMetadata,
     conversation.id,
     conversation.sessionMetadata,
+    conversation.agentProfile,
     conversationWorkingDir,
     streamingIndicator,
     harnessBlocked,

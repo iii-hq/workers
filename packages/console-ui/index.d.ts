@@ -641,6 +641,12 @@ export interface ComposerControlProps {
    * predate it; `isStreaming` is the fallback.
    */
   locked?: boolean
+  /**
+   * The chat's selected Directory agent profile. A draft's is included: a draft's
+   * profile is not in `metadata` until its first send. Absent when the chat has
+   * none, and on consoles that predate it; then read `metadata.agent_profile`.
+   */
+  agentProfile?: { id: string; name?: string; icon?: string; color?: string }
 }
 
 /**
