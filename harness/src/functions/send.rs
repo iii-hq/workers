@@ -1596,6 +1596,7 @@ fn build_options(
         seeded_contracts: None,
         // Resolved in `start` once the message is normalised.
         response_language: None,
+        composer_args: None,
     }
 }
 
@@ -2892,6 +2893,7 @@ mod tests {
             seeded_contracts: None,
             system_prompt_ref: None,
             response_language: None,
+            composer_args: None,
         }
     }
 
