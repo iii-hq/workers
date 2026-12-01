@@ -241,7 +241,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_a_failed_model_reruns_only_its_failed_nodes_once(self):
         self.assertHasAll(self.profile, [
-            "a node on one ends in `node_errors` with an error that names a usage limit, a failed sign-in (`auth_expired`, `provider <id> not configured`, `Sign in again`) or a refused or unknown model",
+            "a node on one ends in `node_errors` with an error that names a usage limit, a failed sign-in (`authentication needs attention`, `auth_expired`, `provider <id> not configured`, `Sign in again`) or a refused or unknown model",
             "**A failed model's nodes run again, alone.**",
             "never start the whole run again",
             "Start one run of only the nodes whose error put a model in `skip_models` (an error that names a usage limit, a failed sign-in or a refused or unknown model; on a model that failed every node on it, any error but `cancelled` or `node_timeout`) and every node that reads a node of the rerun",
