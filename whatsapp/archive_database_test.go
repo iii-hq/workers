@@ -25,6 +25,10 @@ func TestArchiveDB(t *testing.T) {
 			if storage.dialect != driver.dialect {
 				t.Fatalf("configured driver %s resolved as %v", driver.name, storage.dialect)
 			}
+			// Archive-only cases create session directories without manager metadata.
+			// Keep them outside the manager's data directory for the replay case.
+			archiveOnly := *storage
+			archiveOnly.root = filepath.Join(f.dir, "archive-cases")
 			for _, tc := range []struct {
 				name string
 				run  func(*testing.T, context.Context, *databaseStorage)
@@ -40,7 +44,7 @@ func TestArchiveDB(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 					defer cancel()
-					tc.run(t, ctx, storage)
+					tc.run(t, ctx, &archiveOnly)
 				})
 			}
 			t.Run("cloud_replay", func(t *testing.T) { archiveCloudReplay(t, f, storage) })
@@ -48,7 +52,7 @@ func TestArchiveDB(t *testing.T) {
 				t.Run("resume_schema", func(t *testing.T) {
 					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 					defer cancel()
-					archiveResumeMySQL(t, ctx, storage)
+					archiveResumeMySQL(t, ctx, &archiveOnly)
 				})
 			}
 		})

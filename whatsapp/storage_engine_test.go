@@ -29,6 +29,7 @@ func isolatedDatabaseStorage(t *testing.T) (*databaseStorage, Config, string) {
 }
 
 type archiveWorkerFixture struct {
+	owner                  *testing.T
 	client                 *iii.Client
 	config                 Config
 	dir, engineURL, binary string
@@ -89,7 +90,7 @@ func startArchiveWorker(t *testing.T, driver string) *archiveWorkerFixture {
 	config.Cloud = cloudTestConfig().Cloud
 	t.Setenv("III_NAMESPACE", smokeNamespace)
 	t.Setenv("III_CONFIG_NAME", "storage-test-whatsapp")
-	fixture := &archiveWorkerFixture{client: client, config: config, dir: dir, engineURL: engineURL, binary: database, seed: seed}
+	fixture := &archiveWorkerFixture{owner: t, client: client, config: config, dir: dir, engineURL: engineURL, binary: database, seed: seed}
 	fixture.restart(t)
 	return fixture
 }
@@ -130,11 +131,12 @@ func (f *archiveWorkerFixture) restart(t *testing.T) {
 		}
 	}
 	stop := f.stopWorker
-	t.Cleanup(func() {
+	// A restart from a subtest replaces the shared worker for its siblings.
+	f.owner.Cleanup(func() {
 		stop()
-		if t.Failed() {
+		if f.owner.Failed() {
 			content, _ := os.ReadFile(path)
-			t.Logf("database worker log: %s", content)
+			f.owner.Logf("database worker log: %s", content)
 		}
 	})
 	smokeWait(t, "selected database worker pool", func() bool {
