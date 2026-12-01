@@ -31,12 +31,10 @@ fn default_port() -> u16 {
 /// `engine_url` must parse and use `ws` or `wss`; anything else fails every
 /// connection the proxy forwards.
 pub fn validate_engine_url(s: &str) -> Result<(), String> {
-    let u = url::Url::parse(s).map_err(|e| format!("engine_url is not a URL: {e}"))?;
+    // The value is never echoed: a URL can carry a credential.
+    let u = url::Url::parse(s).map_err(|_| "engine_url is not a valid URL".to_string())?;
     if !matches!(u.scheme(), "ws" | "wss") || u.host_str().is_none() {
-        return Err(format!(
-            "engine_url must be a ws:// or wss:// URL with a host, got scheme `{}`",
-            u.scheme()
-        ));
+        return Err("engine_url must be a ws:// or wss:// URL with a host".to_string());
     }
     Ok(())
 }
@@ -479,6 +477,6 @@ mod tests {
         let bad = |v: &Value, d: &str| WorkerConfig::from_json_with(v, d).unwrap_err();
         assert!(bad(&json!({ "engine_url": "http://x:1" }), "ws://a:1").contains("ws://"));
         assert!(bad(&json!({}), "http://x:1").contains("ws://"));
-        assert!(bad(&json!({}), "not a url").contains("not a URL"));
+        assert!(bad(&json!({}), "not a url").contains("not a valid URL"));
     }
 }

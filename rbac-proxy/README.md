@@ -161,8 +161,9 @@ the config; else the engine the worker was started against (`--url`, or the
 else `ws://127.0.0.1:49134`. A value from any of these must be a `ws://` or
 `wss://` URL with a host. A reload that removes `engine_url` falls back to the
 same default. At startup the worker logs which upstream it chose and from where
-(`config`, `III_URL`, `--url` or `default`), as scheme, host and port only;
-any userinfo, path or query is left out.
+(`config`, `III_URL`, `--url` or `default`), as scheme and port only: a URL can carry a credential in its userinfo, host,
+path or query, so none of those is logged, and a refused `engine_url` is
+reported without its value.
 
 Namespaces work as in the engine's RBAC: a rule answers in the namespace it
 names, `default` when it names none. The auth function may return scoped
