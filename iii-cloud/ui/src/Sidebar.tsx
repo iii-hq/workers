@@ -2,6 +2,7 @@ import type { Host } from '@iii-dev/console-ui'
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
@@ -269,16 +270,18 @@ export function ProjectShell({
                     </DropdownMenuRadioGroup>
                     <DropdownMenuSeparator />
                     {/* An API key reaches one environment: it can't create a project, as Home's button says. */}
-                    <DropdownMenuItem
-                      disabled={!!status.connection.api_key}
-                      onSelect={() => go({ at: 'setup', adding: true })}
-                    >
-                      <Plus aria-hidden />
-                      Add a project
-                    </DropdownMenuItem>
-                    {status.connection.api_key ? (
-                      <DropdownMenuLabel>Adding one needs a browser sign-in, not an API key</DropdownMenuLabel>
-                    ) : null}
+                    <DropdownMenuGroup>
+                      <DropdownMenuItem
+                        disabled={!!status.connection.api_key}
+                        onSelect={() => go({ at: 'setup', adding: true })}
+                      >
+                        <Plus aria-hidden />
+                        Add a project
+                      </DropdownMenuItem>
+                      {status.connection.api_key ? (
+                        <DropdownMenuLabel>Adding one needs a browser sign-in, not an API key</DropdownMenuLabel>
+                      ) : null}
+                    </DropdownMenuGroup>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
