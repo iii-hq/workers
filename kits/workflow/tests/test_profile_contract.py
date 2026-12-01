@@ -584,7 +584,9 @@ class ProfileContractTests(unittest.TestCase):
             '"about":{"ticket":"<R>","blocks":[<their keys>],"class":"scope","why":"The plan adds work the brief did not promise."}',
             "`Only what you approved` settles each such card as `canceled`, its terminal comment's sentence `Left out by the Scope answer: <the plan's reason>.`",
             "drops it from every other card's `Depends on` and rewrites the cards that remain so each holds without it: the answer is the person's.",
-            "Either answer goes to R's `Decided by the user` list; then Step A.9."])
+            "The person's answer goes to R's `Decided by the user` list, a recommendation taken because nobody could answer goes under `## Notes`; then Step A.9."])
+        self.assertIn('first move each to `kanban::ticket::update {"id":"<KEY>","status":"backlog","add_labels":["pending"],"actor":"workflow","compact":true}`, so no step, a resume included, checks or dispatches it while the card waits', self.profile)
+        self.assertIn('`The whole plan` moves each back with `kanban::ticket::update {"id":"<KEY>","status":"todo","remove_labels":["pending"],"actor":"workflow","compact":true}`.', self.profile)
         self.assertNotIn("stay on the board as canceled", self.profile)
         self.assertIn("Step C's Edge cases card (it takes its recommendations), Step A.8's Scope card (it takes its recommendation) and Step E's Moving target card (it takes its recommendation) go on past a refused card", self.profile)
         past = self.profile.index("- **Past the brief** (dev flow).")
@@ -593,12 +595,13 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_readme_and_changelog_describe_0121(self):
         self.assertHasAll(self.readme, [
-            "When the plan adds work past what the `Start` answer approved (a card that delivers none of its things and changes another part of the product), a `Scope` card asks before anything is checked or built",
+            "When the plan adds work past what you approved (a card that nothing in your goal, the `Start` answer or your later answers covers, and that changes another part of the product), a `Scope` card asks before anything is checked or built",
             "the brief, a Scope card, an Edge cases card and a Moving target card take their recommendations"])
         self.assertIn("version: 0.1.21", self.manifest)
         changelog = (KIT / "CHANGELOG.md").read_text()
         self.assertTrue(changelog.startswith("# Changelog\n\n## 0.1.21\n\n- **Each stage runs on its listed model again.**"))
         self.assertIn("- **A plan that goes past the brief asks first.**", changelog.split("\n## 0.1.20", 1)[0])
+        self.assertIn("Now a card that nothing you approved covers (your goal's words, the brief's `You get` and `My calls`, your later answers) and that changes a file outside the folders those name is past the brief; a card that only adds tests, fixtures, docs or config for an approved thing is covered wherever the repository keeps them.", changelog)
         self.assertNotRegex(changelog.split("\n## 0.1.20", 1)[0], r"\b(MOT|KAN)-\d")
 
 if __name__ == "__main__":
