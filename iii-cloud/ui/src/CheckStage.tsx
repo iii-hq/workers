@@ -44,7 +44,7 @@ import {
 import { ConfigImportDialog } from './ConfigImport'
 import { servingOf } from './EnvOverview'
 import { configAction, findings, groupSame, type Item, location, needsYou } from './findings'
-import { canOpenChat, handOff, openAgentChat } from './handoff'
+import { canOpenChat, chatOf, handOff, openAgentChat } from './handoff'
 import { hubOf, useActions, useCheckError, useChecking, useLocked, useMovedFrom } from './hub'
 import {
   ACTIVE_AGENT,
@@ -98,6 +98,8 @@ import {
   stageTime,
   totalsRange,
   typicalDeployMs,
+  UNSENT,
+  unsent,
   usablePr,
   waitsFor,
   wayOf,
@@ -2162,6 +2164,13 @@ export function CheckStage(props: CheckStageProps) {
         sub: [a.last_activity_at ? `waiting ${minutesLabel(idle)}.` : null, note].filter(Boolean).join(' '),
         acts: chatEnd('Open chat'),
       }
+    } else if (unsent(a)) {
+      bar = {
+        mark: 'dashed',
+        title: 'Send the message in the chat',
+        sub: [UNSENT, folder].filter(Boolean).join(' '),
+        acts: chatEnd('Open chat'),
+      }
     } else if (a.state === 'starting') {
       bar = {
         mark: 'ring',
@@ -2623,11 +2632,13 @@ export function CheckStage(props: CheckStageProps) {
         <p>
           {agentAsks(s)
             ? 'Your agent is waiting for your answer in its chat.'
-            : l === leader
-              ? 'Your agent is fixing this'
-              : 'Your agent fixes this next'}
+            : unsent(s.agent)
+              ? 'The message is in the chat. Send it to start your agent.'
+              : l === leader
+                ? 'Your agent is fixing this'
+                : 'Your agent fixes this next'}
         </p>
-        {canOpenChat(host) ? (
+        {canOpenChat(host) && chatOf(s.agent) ? (
           <Button variant="secondary" onClick={() => void openAgentChat(host, s)}>
             Open chat
           </Button>

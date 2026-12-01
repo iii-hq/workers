@@ -51,6 +51,14 @@
           "null"
         ]
       },
+      "draft": {
+        "default": null,
+        "description": "The page leaves the message in a new chat for the person to send (after choosing the model) instead of sending it: the hand-off waits for that chat up to 30 minutes, not 90 s.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "kind": {
         "$ref": "#/definitions/HandoffKind"
       },

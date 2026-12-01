@@ -3,7 +3,7 @@ import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { WorkersPanel } from '../EnvSide'
 import { agent, base } from '../fixtures/base'
-import { handOff } from '../handoff'
+import { chatOf, handOff } from '../handoff'
 import { Guard } from '../parts'
 import type { Health, Status } from '../types'
 import { fakeHost } from './host'
@@ -90,15 +90,28 @@ describe('the hand-off chat', () => {
     return { h, chat, calls, openScreen }
   }
 
-  it('a draft whose composer is not mounted yet gets the message once it is (retried, not dropped)', async () => {
+  it('a click leaves the message in the draft, unsent, and the chat button brings that draft back', async () => {
+    const { h, chat, calls } = draftHost(() => 'composed')
+    await handOff(h.host, base, 'ready')
+    // The person may change the model first: nothing is composed or sent, the text is the draft's own.
+    expect(chat.openDraft).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('[m]') }), {
+      show: true,
+    })
+    expect(calls.compose).toHaveLength(0)
+    expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({ draft: true })
+    // Until a chat carries the marker the hand-off has no session: "Open chat" is the draft.
+    expect(chatOf({ handoff_id: 'h', session_id: null })).toBe('d1')
+  })
+
+  it('automatic: a draft whose composer is not mounted yet gets the message once it is (retried, not dropped)', async () => {
     let n = 0
     const { h, calls } = draftHost(() => (++n < 3 ? 'unavailable' : 'composed'))
-    await handOff(h.host, base, 'ready')
+    await handOff(h.host, base, 'ready', undefined, undefined, undefined, { auto: true })
     expect(calls.compose).toHaveLength(3)
     expect(calls.compose[2]).toMatchObject({ sessionId: 'd1', submit: true })
   })
 
-  it('the folder move is asked again until the new chat takes it, before the message goes (the agent starts in its copy)', async () => {
+  it('automatic: the folder move is asked again until the new chat takes it, before the message goes (the agent starts in its copy)', async () => {
     const order: string[] = []
     let moves = 0
     const { h, chat } = draftHost(() => {
@@ -109,7 +122,7 @@ describe('the hand-off chat', () => {
       order.push('move')
       return ++moves >= 3
     })
-    await handOff(h.host, base, 'ready')
+    await handOff(h.host, base, 'ready', undefined, undefined, undefined, { auto: true })
     expect(chat.requestWorkingDirectoryChange).toHaveBeenCalledTimes(3)
     expect(order).toEqual(['move', 'move', 'move', 'compose'])
   })

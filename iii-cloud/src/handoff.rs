@@ -695,6 +695,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             waiting_for: None,
             question_source: None,
             problem_ids: request.problem_ids.clone().unwrap_or_default(),
+            draft: request.draft == Some(true),
         },
         checked: false,
         pending_text: None,
@@ -1148,9 +1149,15 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         match find_session(ctx, &handoff, local).await {
             Some(session) => agent.session_id = Some(session),
             None => {
-                // Never `starting` forever: no chat after 90 s means the message did not land.
+                // Never `starting` forever: no chat after 90 s means the message did not land
+                // (30 min when it waits in a chat for the person to send it).
                 let waited = now_ms() - handoff.asked_at_ms;
-                if waited > ctx.secs(NO_SESSION_SECONDS).as_millis() as i64 {
+                let limit = if handoff.agent.draft {
+                    DRAFT_SECONDS
+                } else {
+                    NO_SESSION_SECONDS
+                };
+                if waited > ctx.secs(limit).as_millis() as i64 {
                     // Nobody is asked anything: the hand-off ends, the reason in `note`.
                     agent.state = AgentPhase::Stopped;
                     agent.note = Some(NO_CHAT_TEXT.to_string());
@@ -1663,6 +1670,8 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
 }
 
 const NO_SESSION_SECONDS: u64 = 90;
+/// How long a message left in a chat for the person to send keeps the hand-off starting.
+const DRAFT_SECONDS: u64 = 30 * 60;
 const NO_CHAT_TEXT: &str = "The chat didn't start. Hand it off again from the page.";
 /// How long a hand-off that ended with no chat keeps looking for one.
 const LATE_CHAT_SECONDS: i64 = 30 * 60;

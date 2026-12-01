@@ -2,7 +2,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog } from '@iii-dev/console-ui'
 import { type ReactNode, useState } from 'react'
 import { clearRefusal, useLaunch } from './asked'
-import { canOpenChat, handOff, openChatFor } from './handoff'
+import { canOpenChat, chatOf, handOff, openChatFor } from './handoff'
 import { hubOf, useActions } from './hub'
 import { ACTIVE_AGENT, chatDidntStart, isFailedDeploy } from './model'
 import { Dot, ErrorPanel, Notice } from './parts'
@@ -99,8 +99,8 @@ export function AgentControls({
   /** The chat button's label; false when the screen already has a button for it. */
   chat?: string | false
 }) {
-  const open =
-    chat && agent.session_id && canOpenChat(host) ? () => openChatFor(host, agent.session_id as string) : null
+  const id = chat ? chatOf(agent) : null
+  const open = id && canOpenChat(host) ? () => openChatFor(host, id) : null
   return (
     <span className="iii-cloud-agent-acts">
       {open ? (

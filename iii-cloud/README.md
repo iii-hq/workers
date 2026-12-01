@@ -87,6 +87,13 @@ iii call iii-cloud::connect method=api_key secret=<secret name>
 `iii-cloud::disconnect` signs out: it stops a sign-in that is waiting and
 forgets the stored credential. It never deletes the secret from the vault.
 
+`iii-cloud::project::forget` removes a project from this machine. Only what
+is in iii cloud stays, along with the person's own checkout. Its row on Home
+goes, with the worker's records of its environments (choices, checks,
+hand-offs, local runs) and the worktrees and `iii-cloud/` branches the worker
+made. Without `confirm` it deletes nothing and lists what would go, including
+work that is on no remote. A running agent on the project is stopped first.
+
 The worker finds the key's team and environment through the cloud. Older
 clouds cannot do that: pass `team_id` and `environment_id` too. A key can check
 and deploy one environment. It cannot import a project or change settings.
