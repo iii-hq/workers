@@ -1,4 +1,4 @@
-// Package databasestore adapts the database worker's SQLite contracts to
+// Package databasestore adapts the database worker's SQL contracts to
 // database/sql. Each store uses its own deterministic table prefix.
 package databasestore
 
@@ -21,6 +21,19 @@ import (
 
 type Call func(context.Context, string, any) (json.RawMessage, error)
 
+type Dialect uint8
+
+const (
+	SQLite Dialect = iota
+	Postgres
+	MySQL
+)
+
+var (
+	ErrConfiguration = errors.New("invalid WhatsApp database configuration")
+	ErrUnavailable   = errors.New("configured WhatsApp database is unavailable")
+)
+
 // Prefix is stable across restarts, independent of host filesystem paths.
 func Prefix(namespace, configID, scope, kind string) string {
 	sum := sha256.Sum256([]byte(namespace + "\x00" + configID + "\x00" + scope + "\x00" + kind))
@@ -31,6 +44,7 @@ type connector struct {
 	call       Call
 	db, prefix string
 	timeout    time.Duration
+	dialect    Dialect
 }
 type connection struct {
 	*connector
@@ -45,6 +59,7 @@ type statement struct {
 type transaction struct{ c *connection }
 type result struct{ affected, inserted int64 }
 type rows struct {
+	dialect Dialect
 	columns []column
 	values  []map[string]any
 	offset  int
@@ -55,17 +70,30 @@ type column struct {
 }
 
 // Open never loads a local SQL driver or retries failed mutations.
-func Open(call Call, db, prefix string, timeout time.Duration) *sql.DB {
-	dbConn := sql.OpenDB(&connector{call, db, prefix, timeout})
-	dbConn.SetMaxOpenConns(1)
+func Open(call Call, db, prefix string, timeout time.Duration, dialect Dialect) *sql.DB {
+	dbConn := sql.OpenDB(&connector{call: call, db: db, prefix: prefix, timeout: timeout, dialect: dialect})
+	if dialect == SQLite {
+		dbConn.SetMaxOpenConns(1)
+	}
 	return dbConn
 }
 func (c *connector) Connect(context.Context) (driver.Conn, error) {
 	return &connection{connector: c}, nil
 }
-func (c *connector) Driver() driver.Driver { return remoteDriver{} }
+func (c *connector) Driver() driver.Driver { return remoteDriver{c.dialect, c.prefix} }
 
-type remoteDriver struct{}
+// ConnectionScope also supports local SQLite handles used by the offline fixtures.
+func ConnectionScope(db *sql.DB) (Dialect, string) {
+	if d, ok := db.Driver().(remoteDriver); ok {
+		return d.dialect, d.prefix
+	}
+	return SQLite, ""
+}
+
+type remoteDriver struct {
+	dialect Dialect
+	prefix  string
+}
 
 func (remoteDriver) Open(string) (driver.Conn, error) {
 	return nil, errors.New("use databasestore.Open")
@@ -90,8 +118,10 @@ func (c *connection) BeginTx(ctx context.Context, opts driver.TxOptions) (driver
 	}
 	// A pooled connection may have been replaced since Open. Foreign keys
 	// must be enabled before BEGIN; this dedicated pool has one connection.
-	if err := c.invoke(ctx, "execute", map[string]any{"db": c.db, "sql": "PRAGMA foreign_keys=ON"}, nil); err != nil {
-		return nil, err
+	if c.dialect == SQLite {
+		if err := c.invoke(ctx, "execute", map[string]any{"db": c.db, "sql": "PRAGMA foreign_keys=ON"}, nil); err != nil {
+			return nil, err
+		}
 	}
 	var response struct {
 		Transaction struct {
@@ -114,9 +144,11 @@ func (c *connection) BeginTx(ctx context.Context, opts driver.TxOptions) (driver
 	}
 	c.tx = response.Transaction.ID
 	c.txContext = ctx
-	if _, err := c.ExecContext(ctx, "PRAGMA secure_delete=ON; PRAGMA busy_timeout=5000", nil); err != nil {
-		_ = c.finish(false)
-		return nil, err
+	if c.dialect == SQLite {
+		if _, err := c.ExecContext(ctx, "PRAGMA secure_delete=ON; PRAGMA busy_timeout=5000", nil); err != nil {
+			_ = c.finish(false)
+			return nil, err
+		}
 	}
 	return &transaction{c}, nil
 }
@@ -192,7 +224,7 @@ func (c *connection) invoke(ctx context.Context, fn string, request, out any) er
 	return nil
 }
 func (c *connection) payload(query string, args []driver.NamedValue) (map[string]any, error) {
-	query, params, err := rewrite(query, c.prefix, args)
+	query, params, err := rewrite(query, c.prefix, c.dialect, args)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +256,7 @@ func (c *connection) ExecContext(ctx context.Context, query string, args []drive
 		fn := "execute"
 		if c.tx != "" {
 			fn = "transactionExecute"
-		} else if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(part)), "PRAGMA ") {
+		} else if c.dialect == SQLite && !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(part)), "PRAGMA ") {
 			if err := c.invoke(ctx, "execute", map[string]any{"db": c.db, "sql": "PRAGMA secure_delete=ON"}, nil); err != nil {
 				return nil, err
 			}
@@ -270,7 +302,7 @@ func (c *connection) QueryContext(ctx context.Context, query string, args []driv
 	if err = c.invoke(ctx, fn, p, &response); err != nil {
 		return nil, err
 	}
-	return &rows{columns: response.Columns, values: response.Rows}, nil
+	return &rows{dialect: c.dialect, columns: response.Columns, values: response.Rows}, nil
 }
 func (s *statement) Close() error  { return nil }
 func (s *statement) NumInput() int { return -1 }
@@ -334,12 +366,18 @@ func (r *rows) Next(dest []driver.Value) error {
 				dest[i] = n
 			}
 		case string:
-			if strings.EqualFold(c.Type, "bytea") || strings.EqualFold(c.Type, "blob") {
+			if r.dialect.binaryColumn(c.Type) {
 				b, e := base64.StdEncoding.DecodeString(value)
 				if e != nil {
 					return errors.New("invalid database binary value")
 				}
 				dest[i] = b
+			} else if r.dialect == Postgres && strings.EqualFold(c.Type, "int8") {
+				n, err := strconv.ParseInt(value, 10, 64)
+				if err != nil {
+					return errors.New("invalid database integer")
+				}
+				dest[i] = n
 			} else {
 				dest[i] = value
 			}
@@ -350,26 +388,59 @@ func (r *rows) Next(dest []driver.Value) error {
 	return nil
 }
 
-// Validate requires a dedicated, single-connection SQLite pool. This keeps
-// PRAGMA settings stable for the library's schema upgrades.
-func Validate(ctx context.Context, call Call, db string, timeout time.Duration) error {
+func (d Dialect) binaryColumn(typ string) bool {
+	switch strings.ToLower(typ) {
+	case "blob":
+		return d == SQLite || d == MySQL
+	case "bytea":
+		return d == Postgres || d == SQLite
+	case "tinyblob", "mediumblob", "longblob", "binary", "varbinary", "geometry":
+		return d == MySQL
+	default:
+		return false
+	}
+}
+
+// Discover checks the exact named connection and probes the selected pool
+// without changing schema. Never include connection configuration or SQL errors
+// in diagnostics; the worker may return them with credentials or data.
+func Discover(ctx context.Context, call Call, db string, timeout time.Duration) (Dialect, error) {
 	c := &connection{connector: &connector{call: call, db: db, timeout: timeout}}
 	var response struct {
 		Databases []struct {
 			Name, Driver string
 			Pool         struct{ Max int }
+			Error        *string
 		}
 	}
 	if err := c.invoke(ctx, "listDatabases", map[string]any{}, &response); err != nil {
-		return err
+		return SQLite, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	for _, entry := range response.Databases {
-		if entry.Name == db {
-			if entry.Driver != "sqlite" || entry.Pool.Max != 1 {
-				return errors.New("WhatsApp requires a dedicated SQLite database worker pool with max=1")
-			}
-			return nil
+		if entry.Name != db {
+			continue
 		}
+		var dialect Dialect
+		switch entry.Driver {
+		case "sqlite":
+			if entry.Pool.Max != 1 {
+				return SQLite, fmt.Errorf("%w: SQLite requires a dedicated pool with max=1", ErrConfiguration)
+			}
+			dialect = SQLite
+		case "postgres":
+			dialect = Postgres
+		case "mysql":
+			dialect = MySQL
+		default:
+			return SQLite, fmt.Errorf("%w: unsupported driver", ErrConfiguration)
+		}
+		if entry.Error != nil {
+			return SQLite, ErrUnavailable
+		}
+		if err := c.invoke(ctx, "query", map[string]any{"db": db, "sql": "SELECT 1 AS ready"}, nil); err != nil {
+			return SQLite, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		}
+		return dialect, nil
 	}
-	return fmt.Errorf("configure database %q in the database worker before starting WhatsApp", db)
+	return SQLite, fmt.Errorf("%w: named connection is missing", ErrConfiguration)
 }

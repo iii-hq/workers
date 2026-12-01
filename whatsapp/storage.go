@@ -22,6 +22,7 @@ type databaseStorage struct {
 	call                          databasestore.Call
 	db, root, namespace, configID string
 	timeout                       time.Duration
+	dialect                       databasestore.Dialect
 }
 
 func databaseCall(client *iii.Client, namespace string, timeout time.Duration) databasestore.Call {
@@ -40,10 +41,11 @@ func newDatabaseStorage(ctx context.Context, client *iii.Client, config Config) 
 	}
 	timeout := time.Duration(config.OperationTimeoutSecs) * time.Second
 	call := databaseCall(client, namespace, timeout)
-	if err := databasestore.Validate(ctx, call, config.Database.Name, timeout); err != nil {
+	dialect, err := databasestore.Discover(ctx, call, config.Database.Name, timeout)
+	if err != nil {
 		return nil, err
 	}
-	return &databaseStorage{call: call, db: config.Database.Name, root: config.DataDir, namespace: Namespace(), configID: ConfigID(), timeout: timeout}, nil
+	return &databaseStorage{call: call, db: config.Database.Name, root: config.DataDir, namespace: Namespace(), configID: ConfigID(), timeout: timeout, dialect: dialect}, nil
 }
 func (s *databaseStorage) prefix(dir, kind string) (string, error) {
 	rel, err := filepath.Rel(s.root, dir)
@@ -71,10 +73,17 @@ func (s *databaseStorage) Open(ctx context.Context, dir, kind string) (*sql.DB, 
 	if err = privateInboxDirectory(dir); err != nil {
 		return nil, err
 	}
-	db := databasestore.Open(s.call, s.db, prefix, s.timeout)
+	db := databasestore.Open(s.call, s.db, prefix, s.timeout, s.dialect)
 	if err = databasestore.CheckLegacy(ctx, db, filepath.Join(dir, kind+".db")); err != nil {
 		db.Close()
 		return nil, err
+	}
+	if s.dialect != databasestore.SQLite {
+		if kind == "device" {
+			db.Close()
+			return nil, errors.New("WhatsApp native device storage requires a SQLite database worker connection")
+		}
+		return db, nil
 	}
 	// These statements target the database worker's single SQLite connection.
 	if _, err = db.ExecContext(ctx, "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON"); err != nil {
@@ -93,10 +102,13 @@ func (s *databaseStorage) ClearDevice(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	db := databasestore.Open(s.call, s.db, prefix, s.timeout)
+	db := databasestore.Open(s.call, s.db, prefix, s.timeout, s.dialect)
 	defer db.Close()
 	if err = databasestore.CheckLegacy(ctx, db, filepath.Join(dir, "device.db")); err != nil {
 		return err
+	}
+	if s.dialect != databasestore.SQLite {
+		return nil // This backend never opens a native device store.
 	}
 	if err = databasestore.Clear(ctx, db, prefix, "whatsmeow_"); err != nil {
 		return err
