@@ -96,7 +96,7 @@ pub async fn handle_connection(
             Err(e) => {
                 tracing::warn!(
                     error = %e,
-                    engine_url = %crate::redact_url(&cfg.engine_url),
+                    engine_url = %crate::url_shape(&cfg.engine_url),
                     "failed to dial upstream engine; closing downstream"
                 );
                 let mut client = client;

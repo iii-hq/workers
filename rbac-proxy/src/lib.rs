@@ -28,26 +28,6 @@ pub fn worker_name() -> &'static str {
     "rbac-proxy"
 }
 
-/// Strip userinfo (`user:pass@`), the query and the fragment from a URL
-/// before logging or returning it. The engine WebSocket URL is
-/// operator-controlled and can carry credentials in `wss://user:secret@host`
-/// or `?token=` form, and a channel URL carries its access key in the query;
-/// the redactor keeps them out of `tracing` output and out of the
-/// agent-callable `rbac-proxy::status` probe. A string that does not parse is
-/// cut at its first `?`.
-pub fn redact_url(s: &str) -> String {
-    match url::Url::parse(s) {
-        Ok(mut u) => {
-            let _ = u.set_username("");
-            let _ = u.set_password(None);
-            u.set_query(None);
-            u.set_fragment(None);
-            u.to_string()
-        }
-        Err(_) => s.split('?').next().unwrap_or_default().to_string(),
-    }
-}
-
 /// The scheme and port of `s`, for the startup log. A URL can carry a
 /// credential in its userinfo, host, path or query, so nothing else is logged.
 pub fn url_shape(s: &str) -> String {
@@ -67,7 +47,7 @@ pub fn upstream_notice(engine_url: &str, source: &str) -> String {
 
 #[cfg(test)]
 mod redact_tests {
-    use super::{redact_url, upstream_notice};
+    use super::{upstream_notice, url_shape};
 
     #[test]
     fn the_upstream_notice_holds_only_the_source_scheme_and_port() {
@@ -80,25 +60,7 @@ mod redact_tests {
             assert!(!line.contains(leak), "{line}");
         }
         assert!(!upstream_notice("garbage?token=x", "config").contains("token"));
-    }
-
-    #[test]
-    fn redact_url_strips_userinfo_only() {
-        assert_eq!(redact_url("ws://127.0.0.1:49134"), "ws://127.0.0.1:49134/");
-        assert_eq!(
-            redact_url("wss://user:secret@iii.example.com:1234/path"),
-            "wss://iii.example.com:1234/path"
-        );
-        assert_eq!(redact_url("not a url"), "not a url");
-    }
-
-    #[test]
-    fn redact_url_drops_query_credentials() {
-        assert_eq!(
-            redact_url("ws://e:1/ws/channels/c?key=secret&dir=read"),
-            "ws://e:1/ws/channels/c"
-        );
-        assert_eq!(redact_url("ws://e:1/?token=t#frag"), "ws://e:1/");
-        assert_eq!(redact_url("not a url?key=secret"), "not a url");
+        // A channel URL carries its access key in the query.
+        assert_eq!(url_shape("ws://e:1/ws/channels/c?key=secret"), "ws, port 1");
     }
 }

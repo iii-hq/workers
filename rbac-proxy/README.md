@@ -427,11 +427,11 @@ them with `observable: false`. Details:
 
 | Function | Input | Output |
 |---|---|---|
-| `rbac-proxy::status` | `{}` | `{ host, port, engine_url, rbac_enabled, auth, expose_endpoints, active_connections, version }` |
+| `rbac-proxy::status` | `{}` | `{ host, port, engine_url (scheme and port only), rbac_enabled, auth, expose_endpoints, active_connections, version }` |
 | `rbac-proxy::session` | `{}` | `{ proxied: true, session_id, function_registration_prefix, worker_names, policy: { auth_function, auth, expose_functions, expose_endpoints } }` |
 
 `rbac-proxy::status` is a read-only health and identity probe: the bound
-host and port, the upstream engine URL with any `user:pass@` redacted,
+host and port, the upstream engine's scheme and port (never the URL),
 whether an auth function is configured, which authentication is in force
 for worker and telemetry connections (`auth`: `"function"`, `"loopback"` or
 `"none"`; channel sockets are checked by the engine in every mode), the live
