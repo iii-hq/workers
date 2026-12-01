@@ -2,7 +2,7 @@
 
 [package]
 name = "rbac-proxy"
-version = "1.1.10"
+version = "1.1.11"
 edition = "2024"
 publish = false
 
@@ -46,6 +46,7 @@ which = "8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"
+regex = "1"
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller
