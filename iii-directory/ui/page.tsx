@@ -11,12 +11,14 @@
  * - src/page/             — the skills & agent profiles browser/editor
  * - src/configuration/    — custom form for the `iii-directory` configuration entry
  * - src/function-call/    — how directory::* function calls render in chat/traces
+ * - src/composer/         — a profile's run settings in the composer
  *
  * Registrations go through `host` so the loader disposes them on hot
  * reload / worker disconnect.
  */
 
 import type { Host } from '@iii-dev/console-ui'
+import { createProfileOptionsControl } from './src/composer/profile-options'
 import { DirectoryConfigForm } from './src/configuration'
 import { createDirectoryCallRenderer } from './src/function-call'
 import { DirectoryPage } from './src/page'
@@ -54,4 +56,6 @@ export default function setup(host: Host) {
     render: DirectoryPassLine,
   })
 
+  // A profile's run settings (frontmatter options) in the composer's Options list; older consoles lack the slot.
+  host.chat?.registerComposerControl?.({ id: 'profile-options', render: createProfileOptionsControl(host) })
 }
