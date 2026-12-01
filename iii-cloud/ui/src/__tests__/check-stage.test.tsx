@@ -344,6 +344,16 @@ describe('Your agent', () => {
     expect(text()).not.toContain('Start my agent')
   })
 
+  it('a message left in the chat for the person to send: the bar says to send it, nothing is marked fixing', async () => {
+    const fixing = B('deploy-fixing')
+    await stage({ ...fixing, agent: { ...fixing.agent!, state: 'starting', session_id: null, draft: true } })
+    const bar = region('Your agent')
+    expect(bar?.textContent).toContain('Send the message in the chat')
+    expect(bar?.textContent).toContain('Your agent starts when you send it.')
+    expect(bar?.textContent).not.toMatch(/is starting|is fixing/)
+    expect(pane()?.textContent).toContain('The message is in the chat. Send it to start your agent.')
+  })
+
   it('working: its bar on top (what it does, how long and where, Open chat and Stop together), its row marked fixing', async () => {
     const openScreen = vi.fn()
     const h = await stage(B('deploy-fixing'), { 'iii-cloud::handoff::stop': {} }, { openScreen })

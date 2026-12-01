@@ -36,6 +36,43 @@ pub enum ConnectRequest {
 #[serde(deny_unknown_fields)]
 pub struct DisconnectRequest {}
 
+/// `iii-cloud::project::forget` input: the row of Home's projects on this machine to drop.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectForget {
+    /// The folder, as `recent_projects[].path` has it.
+    pub path: String,
+    pub cloud_project_id: String,
+    /// true: delete. Otherwise nothing is deleted and the answer says what would be.
+    #[serde(default)]
+    pub confirm: Option<bool>,
+}
+
+/// `iii-cloud::project::forget` answer.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct ProjectForgotten {
+    /// true: it was deleted. false: nothing was (no `confirm`, or the list had no such row).
+    pub removed: bool,
+    /// The worktrees this worker made of the folder.
+    pub worktrees: Vec<String>,
+    /// Its `iii-cloud/` branches.
+    pub branches: Vec<String>,
+    /// What only this machine holds and is lost with them.
+    pub unsaved: Vec<UnsavedWork>,
+    /// An agent is still working on the project: it is stopped.
+    pub agent_working: bool,
+}
+
+/// Work found only on this machine: in a worktree (`place` is its folder) or on a branch with none.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnsavedWork {
+    pub place: String,
+    /// Files changed and not committed.
+    pub files: usize,
+    /// Commits on no remote.
+    pub commits: usize,
+}
+
 /// `iii-cloud::check::cancel` input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -394,6 +431,10 @@ pub struct HandoffRequest {
     /// Absent or empty: all of them.
     #[serde(default)]
     pub problem_ids: Option<Vec<String>>,
+    /// The page leaves the message in a new chat for the person to send (after choosing the
+    /// model) instead of sending it: the hand-off waits for that chat up to 30 minutes, not 90 s.
+    #[serde(default)]
+    pub draft: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -525,6 +566,10 @@ pub struct AgentState {
     /// The items this hand-off covers (`Problem.id`s, `"local_run"`); empty: all of them.
     #[serde(default)]
     pub problem_ids: Vec<String>,
+    /// The message waits in a chat for the person to send it: until a chat carries the
+    /// marker, the agent has not started.
+    #[serde(default)]
+    pub draft: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

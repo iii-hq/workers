@@ -137,6 +137,7 @@ fn ready_req() -> HandoffRequest {
         text: None,
         candidate: None,
         problem_ids: None,
+        draft: None,
     }
 }
 
@@ -353,6 +354,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         text: None,
         candidate: None,
         problem_ids: None,
+        draft: None,
     };
     let follow_up = create(&h.ctx, other_kind.clone()).await.unwrap();
     assert_eq!(
@@ -389,6 +391,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         text: None,
         candidate: None,
         problem_ids: None,
+        draft: None,
     };
     assert_eq!(
         create(&h.ctx, bad).await.unwrap_err().code,
@@ -401,6 +404,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         text: None,
         candidate: None,
         problem_ids: None,
+        draft: None,
     };
     assert_eq!(
         create(&h.ctx, fix).await.unwrap_err().code,
@@ -634,6 +638,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             text: None,
             candidate: None,
             problem_ids: None,
+            draft: None,
         },
     )
     .await
@@ -653,6 +658,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
                 text: None,
                 candidate: None,
                 problem_ids: None,
+                draft: None,
             }
         )
         .await
@@ -772,6 +778,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             text: None,
             candidate: None,
             problem_ids: None,
+            draft: None,
         },
     )
     .await
@@ -823,6 +830,7 @@ async fn an_import_from_the_add_project_steps_briefs_the_folder_being_added_and_
         text: None,
         candidate,
         problem_ids: None,
+        draft: None,
     };
     let brief_path = || async {
         iii_cloud::status::status(&h.ctx, StatusRequest::default())
@@ -1589,6 +1597,31 @@ async fn a_hand_off_that_finds_no_chat_in_90_seconds_stops_with_the_reason_in_no
 }
 
 #[tokio::test]
+async fn a_message_left_for_the_person_to_send_keeps_the_hand_off_starting_past_90_seconds() {
+    let (h, _s, _r, _ws) = setup().await;
+    let created = create(
+        &h.ctx,
+        HandoffRequest {
+            draft: Some(true),
+            ..ready_req()
+        },
+    )
+    .await
+    .unwrap();
+    // 150 s with no chat (a test second is 10 ms): the person is still choosing the model.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let a = until(&h, "starting", |a| a.state == AgentPhase::Starting).await;
+    assert_eq!((a.draft, a.note, a.session_id), (true, None, None));
+    // They send it: the worker finds the chat and follows it.
+    let w = world();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| {
+        a.state == AgentPhase::Working && a.session_id.as_deref() == Some("s-ours")
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_chat_that_starts_after_the_hand_off_ended_revives_it() {
     let (h, _s, _r, _ws) = setup().await;
     let created = create(&h.ctx, ready_req()).await.unwrap();
@@ -1629,6 +1662,7 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         text: Some("Please open the pull request.".into()),
         candidate: None,
         problem_ids: None,
+        draft: None,
     };
     // The first one is over; the follow-up goes into its chat.
     h.ctx
@@ -1707,6 +1741,7 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         text: Some("Fix it.".into()),
         candidate: None,
         problem_ids: None,
+        draft: None,
     };
     h.ctx
         .store
@@ -1739,6 +1774,7 @@ async fn a_hand_off_whose_chat_is_gone_ends_and_no_longer_takes_new_ones() {
         text: None,
         candidate: None,
         problem_ids: None,
+        draft: None,
     };
     let b = create(&h.ctx, other).await.unwrap();
     assert!(!b.reused && b.id != first.id);
@@ -3722,6 +3758,7 @@ async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check
             text: Some("PAGE TEXT: deployment #68 failed at Build".into()),
             candidate: None,
             problem_ids: None,
+            draft: None,
         },
     )
     .await
@@ -3769,6 +3806,7 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
         text: None,
         candidate: None,
         problem_ids: None,
+        draft: None,
     };
     let followed = create(&h.ctx, fix.clone()).await.unwrap();
     assert_eq!(
@@ -3813,6 +3851,7 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
                 text: None,
                 candidate: None,
                 problem_ids: None,
+                draft: None,
             }
         }),
     )
@@ -3934,6 +3973,7 @@ fn fix_req() -> HandoffRequest {
         text: None,
         candidate: None,
         problem_ids: None,
+        draft: None,
     }
 }
 

@@ -21,6 +21,7 @@ pub const CONNECT_ID: &str = "iii-cloud::connect";
 pub const STATUS_ID: &str = "iii-cloud::status";
 pub const RESOLVE_ID: &str = "iii-cloud::project::resolve";
 pub const USE_ID: &str = "iii-cloud::project::use";
+pub const FORGET_ID: &str = "iii-cloud::project::forget";
 pub const CREATE_PROJECT_ID: &str = "iii-cloud::project::create";
 pub const CREATE_ENVIRONMENT_ID: &str = "iii-cloud::project::create_environment";
 pub const API_ID: &str = "iii-cloud::api";
@@ -58,6 +59,7 @@ pub const CONNECT_DESC: &str = "Sign in with the browser (the person types a cod
 pub const STATUS_DESC: &str = "The stored state: connection, project, latest check, run, secrets, pull request and deploy. refresh re-reads the checkout, the pull request, the variables and the deployments.";
 pub const RESOLVE_DESC: &str = "Read the local folder and find its project and environment in iii cloud. While a project with a workspace is selected, the folder is kept as status.candidate, not selected: project::use selects it.";
 pub const USE_DESC: &str = "Select the environment and prepare a worktree for you to work in.";
+pub const FORGET_DESC: &str = "The page's own: take a project off this machine. Only what is in iii cloud stays: its row on Home, the worker's records of its environments, its local runs, the worktrees this worker made and their iii-cloud/ branches are deleted; the person's checkout stays. Without confirm nothing is deleted and the answer lists what would be, unsaved work included. Agents never call it.";
 pub const CREATE_PROJECT_DESC: &str = "The page's own: import the repository as a new cloud project with its first environment, on the person's explicit choice, then select it (while another project is selected, it becomes status.candidate instead). Agents never call it.";
 pub const CREATE_ENVIRONMENT_DESC: &str = "The page's own: make a new environment in a cloud project (branch, compose file and copy_from default sensibly), on the person's explicit choice, then select it (an environment of status.candidate's project is not selected). Agents never call it.";
 pub const API_DESC: &str = "Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page. Every path starts with /teams/{team_id}: an environment is /teams/{team}/environments/{env} (+ /deployments, /deployments/{id}, /health, /machines, /logs, /logs/histogram, /plan, /resources, /domains, /variables, /commits), a project /teams/{team}/projects/{project} (+ /environments, /activity). Filters go in `query`, never `?` in `path`. The ids are in iii-cloud::status (project.team.id, project.environments, recent_projects). Skill iii-cloud, Reading what runs: what each answers.";
@@ -130,6 +132,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<StatusRequest, Status>(STATUS_ID, STATUS_DESC),
         spec::<ResolveRequest, Project>(RESOLVE_ID, RESOLVE_DESC),
         spec::<UseRequest, Project>(USE_ID, USE_DESC),
+        spec::<ProjectForget, ProjectForgotten>(FORGET_ID, FORGET_DESC),
         spec::<ProjectCreateRequest, CreateResponse>(CREATE_PROJECT_ID, CREATE_PROJECT_DESC),
         spec::<EnvironmentCreateRequest, CreateResponse>(
             CREATE_ENVIRONMENT_ID,
@@ -312,6 +315,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         USE_DESC,
         false,
         |c, r: UseRequest| async move { crate::project::use_project(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        FORGET_ID,
+        FORGET_DESC,
+        false,
+        |c, r: ProjectForget| async move { crate::project::forget(&c, r).await },
     );
     register(
         iii,

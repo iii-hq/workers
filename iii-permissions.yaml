@@ -799,6 +799,8 @@ rules:
   - '!iii-cloud::handoff'
   # The page's sign-out and cancel of a waiting sign-in.
   - '!iii-cloud::disconnect'
+  # Removing a project from this machine deletes local work: the person's, on the page.
+  - '!iii-cloud::project::forget'
   # The person's "Stop" of a local run, on the page.
   - '!iii-cloud::check::cancel'
   # Making a project or an environment is the person's explicit choice, on the page.

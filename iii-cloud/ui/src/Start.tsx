@@ -3,7 +3,7 @@
 // serves and its last deploy, the bars to one scale. Every read is a GET through `iii-cloud::api`.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Button, EmptyState, PageMain, Skeleton } from '@iii-dev/console-ui'
+import { Button, ConfirmDialog, EmptyState, PageMain, Skeleton } from '@iii-dev/console-ui'
 import { ChevronRight, Cloud } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { useCloud } from './api'
@@ -53,7 +53,7 @@ import {
 } from './parts'
 import { type AreaProps, pathOf, type Route, type RouteAt } from './route'
 import { type BarPart, barScale, StageBar } from './StageBar'
-import type { CloudDeployment, Deploy, DeploymentList, Status } from './types'
+import type { CloudDeployment, Deploy, DeploymentList, ProjectForgotten, Status } from './types'
 
 /** One project on this machine: a folder and a cloud project, and how the worker takes it up again. */
 export type Place = {
@@ -69,6 +69,8 @@ export type Place = {
   env: string | null
   envName?: string | null
   mode: 'worktree' | 'checkout'
+  /** A project used here before (not the one in use): the person can take it off the list. */
+  recent?: boolean
 }
 
 const MAX = 9
@@ -118,6 +120,7 @@ export function placesOf(s: Status): Place[] {
       env: r.environment_id ?? null,
       envName: r.environment_name ?? null,
       mode: r.mode ?? 'worktree',
+      recent: true,
     })
   }
   for (const c of p?.cloud_projects ?? []) {
@@ -321,6 +324,28 @@ type RowProps = {
 }
 
 /** One project: its name, folder and team, then a row per environment (or one line saying why there are none). */
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
+
+/** What Remove deletes, and the work it loses, in the person's words. */
+export function forgetText(a: ProjectForgotten, folder: string): string {
+  const lost = a.unsaved.map((u) => {
+    const what = [
+      u.files ? count(u.files, 'changed file') : '',
+      u.commits ? `${count(u.commits, 'commit')} not on GitHub` : '',
+    ]
+      .filter(Boolean)
+      .join(' and ')
+    return `${tilde(u.place)} has ${what}`
+  })
+  return [
+    `Your folder ${tilde(folder)} stays, and so does everything in iii cloud. What this machine keeps for it is deleted: iii cloud's copies of your code, their branches, your choices and its checks.`,
+    a.agent_working ? 'Your agent working on it stops.' : '',
+    lost.length ? `Saved nowhere else, and lost for good: ${lost.join('; ')}.` : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
 function PlaceRow({
   host,
   status,
@@ -393,6 +418,44 @@ function PlaceRow({
 
   const name = key ? place.repository : place.name
   const mine = switching === place.key
+  // Only what is in iii cloud stays: the worker first says what goes (nothing is deleted), the person confirms.
+  const removing = useActions(host)
+  const [asked, setAsked] = useState<ProjectForgotten | null>(null)
+  const target = { path: place.path, cloud_project_id: place.cp }
+  const remove =
+    place.recent && place.cp ? (
+      <>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="iii-cloud-home-remove"
+          aria-label={`Remove ${name} in ${tilde(place.path)} from this machine`}
+          aria-busy={!!removing.busy || undefined}
+          disabled={!!switching || !!removing.busy}
+          onClick={async () => {
+            const a = await removing.call<ProjectForgotten>('forget', 'iii-cloud::project::forget', target)
+            if (a) setAsked(a)
+          }}
+        >
+          Remove
+        </Button>
+        <ConfirmDialog
+          open={!!asked}
+          onOpenChange={(open) => {
+            if (!open) setAsked(null)
+          }}
+          title={`Remove ${name} from this machine?`}
+          description={asked ? forgetText(asked, place.path) : ''}
+          confirmLabel="Remove"
+          busyLabel="Removing…"
+          tone="danger"
+          onConfirm={async () => {
+            await removing.call('forget', 'iii-cloud::project::forget', { ...target, confirm: true })
+            setAsked(null)
+          }}
+        />
+      </>
+    ) : null
   const listedEnv = listed?.some((e) => e.id === place.env) ? place.env : null
   // The project in use opens where it is; another is taken up with project::use, on the environment asked for.
   const openAt = (envId: string | null, envName?: string | null) =>
@@ -592,6 +655,12 @@ function PlaceRow({
         </span>
         <Mono>{tilde(place.path)}</Mono>
         {place.teamName ? <span className="iii-cloud-desc">{`team ${place.teamName}`}</span> : null}
+        {removing.error ? (
+          <span role="alert" className="iii-cloud-desc">
+            {plainMessage(removing.error)}
+          </span>
+        ) : null}
+        {remove}
       </div>
       {body}
     </div>

@@ -53,6 +53,11 @@
               "null"
             ]
           },
+          "draft": {
+            "default": false,
+            "description": "The message waits in a chat for the person to send it: until a chat carries the marker, the agent has not started.",
+            "type": "boolean"
+          },
           "handoff_id": {
             "type": "string"
           },

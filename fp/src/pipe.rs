@@ -353,6 +353,7 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::alerts::dismiss"
             | "iii-cloud::handoff"
             | "iii-cloud::disconnect"
+            | "iii-cloud::project::forget"
             | "iii-cloud::check::cancel"
             | "iii-cloud::stream::follow"
             | "iii-cloud::stream::unfollow"

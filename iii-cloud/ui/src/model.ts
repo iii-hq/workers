@@ -667,7 +667,15 @@ export function chatDidntStart(s: Status): boolean {
 }
 
 /** The agent is actually working: `starting` or `working`. Not `waiting` (a wake), `stalled` (no progress) or `waiting_for_you` (its question). */
-export const agentWorking = (s: Status) => !!s.agent && ['starting', 'working'].includes(s.agent.state)
+export const agentWorking = (s: Status) =>
+  !!s.agent && ['starting', 'working'].includes(s.agent.state) && !unsent(s.agent)
+
+/** What the person does while the hand-off's message waits in the chat. */
+export const UNSENT = 'Your agent starts when you send it. Choose its model there first if you want another one.'
+
+/** The hand-off's message waits in a chat for the person to send it: the agent has not begun. */
+export const unsent = (a: { state: string; draft?: boolean; session_id?: string | null } | null | undefined) =>
+  !!a && a.state === 'starting' && !!a.draft && !a.session_id
 
 const WORKER_WAKES = new Set(['the run here to end', 'the check to end', 'the deploy to end'])
 /** What the agent waits for, after "waits": " for the check to end" for the worker's own texts, else the agent's label quoted (cut at 80). */

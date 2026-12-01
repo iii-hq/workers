@@ -461,9 +461,21 @@ export type AgentRun = {
   waiting_for?: string | null
   /** The items this hand-off covers (`Problem.id`s, `local_run`); empty or absent: all of them. */
   problem_ids?: string[]
+  /** The message waits in a chat for the person to send it: while `starting`, the agent has not begun. */
+  draft?: boolean
 }
 
 export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import'
+/** `iii-cloud::project::forget` answer: without `confirm`, what would be deleted. */
+export interface ProjectForgotten {
+  removed: boolean
+  worktrees: string[]
+  branches: string[]
+  /** Work only this machine holds: in a worktree (its folder) or on a branch with none. */
+  unsaved: { place: string; files: number; commits: number }[]
+  agent_working: boolean
+}
+
 export type HandoffResult = {
   id: string
   marker: string

@@ -85,6 +85,11 @@
   font-size: 14px;
   font-weight: 600;
 }
+/* Taking a project off the list: quiet, at the header's end. */
+[data-iii-ui='iii-cloud'] .iii-cloud-home-remove {
+  margin-left: auto;
+  align-self: center;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-home-project .iii-cloud-mono {
   font-size: 12px;
   color: var(--color-ink-faint);
