@@ -17,7 +17,7 @@ Keep the page open beside the chat:
 ade::workspace::open {screen: "ext:iii-cloud"}
 ```
 
-A chat message with the marker `iii-cloud hand-off <id8>` comes from the page. Call `iii-cloud::handoff::brief {handoff_id}`, read its `kind` (`ready`, `deploy_fix`, `import` or `pull_request`), and continue at the step it names.
+A chat message with the marker `iii-cloud hand-off <id8>` comes from the page. Call `iii-cloud::handoff::brief {handoff_id}`, read its `kind` (`ready`, `deploy_fix`, `import` or `pull_request`), and continue at the step it names. When its `problem_ids` is not empty, fix only those problems and leave every other one as it is.
 
 ## 1. Connect
 
@@ -39,7 +39,9 @@ With `BROWSER_SIGN_IN_UNAVAILABLE`, the cloud is too old for browser sign-in.
 Offer an API key. The person saves it on the page. Then call
 `iii-cloud::connect {method: "api_key", secret: "<the secret's name>"}`. The
 worker finds the team and the environment from the key. A key cannot import a
-project or change settings, so tell the person what it cannot do.
+project or change settings, so tell the person what it cannot do. With
+`KEY_SIGN_IN_UNAVAILABLE` the cloud cannot find them from the key: use the browser,
+or send `team_id` and `environment_id` with the key.
 
 ## 2. Resolve the project
 

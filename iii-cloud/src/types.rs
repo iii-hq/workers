@@ -390,6 +390,10 @@ pub struct HandoffRequest {
     /// true when sent from the add-project steps: brief the folder being added.
     #[serde(default)]
     pub candidate: Option<bool>,
+    /// The items to fix: `Problem.id`s, and `"local_run"` for the check's failed local run.
+    /// Absent or empty: all of them.
+    #[serde(default)]
+    pub problem_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -518,6 +522,9 @@ pub struct AgentState {
     /// worker made from the check's open problems. Absent when there is no question.
     #[serde(default)]
     pub question_source: Option<QuestionSource>,
+    /// The items this hand-off covers (`Problem.id`s, `"local_run"`); empty: all of them.
+    #[serde(default)]
+    pub problem_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -761,6 +768,9 @@ pub struct HandoffBrief {
     pub agent_problems: Vec<BriefProblem>,
     /// The ones the person decides: bring each with a recommendation.
     pub person_problems: Vec<BriefProblem>,
+    /// The items this hand-off covers (`Problem.id`s, `"local_run"`); empty: all of them.
+    #[serde(default)]
+    pub problem_ids: Vec<String>,
     pub deploy: Option<BriefDeploy>,
     pub next_step: String,
 }
@@ -1629,6 +1639,10 @@ pub struct Status {
     /// plan by its name (`issue`: `NOT_WORKER_COMPOSE`).
     #[serde(default)]
     pub compose_files: Vec<ImportableManifest>,
+    /// The same for `candidate`'s folder (an add-project step): its files, even for a repository
+    /// iii cloud already has.
+    #[serde(default)]
+    pub candidate_compose_files: Vec<ImportableManifest>,
     /// The names the person skipped for now (`values::skip`) in the selected environment, sorted.
     #[serde(default)]
     pub skipped_values: Vec<String>,

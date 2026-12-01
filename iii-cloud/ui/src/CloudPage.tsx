@@ -3,13 +3,13 @@ import { Button, EmptyState, PageBody, PageHeader, PageMain, PageShell, Skeleton
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Cloud } from 'lucide-react'
 import { useCallback, useEffect, useRef } from 'react'
-import { LaunchNote } from './AgentRow'
+import { ChatDidntStart, LaunchNote } from './AgentRow'
 import { clearRefusal } from './asked'
 import { DeployArea } from './DeployFlow'
 import { useActions, useStatus } from './hub'
 import { ManageArea } from './Manage'
-import { needsConnect, needsProject, whoLine } from './model'
-import { ErrorPanel, Notice } from './parts'
+import { isConnected, needsConnect, needsProject, whoLine } from './model'
+import { ErrorPanel, Guard, Notice } from './parts'
 import { type AreaProps, defaultRoute, envState, type Route, routeFromContext } from './route'
 import { SetupArea } from './Setup'
 import { ProjectShell } from './Sidebar'
@@ -163,16 +163,18 @@ export function CloudPage({
       <PageHeader
         icon={<Cloud />}
         title="iii cloud"
-        description={status ? whoLine(status) : undefined}
+        // Home says who is signed in itself, with its own Sign out: not twice.
+        description={status && !(route?.at === 'start' && isConnected(status.connection)) ? whoLine(status) : undefined}
         onClose={onRequestClose}
       />
       {status ? <LaunchNote check={status.check?.id} /> : null}
+      {status ? <ChatDidntStart host={host} status={status} /> : null}
       {actionError ? (
         <div className="iii-cloud-body">
           <ErrorPanel error={actionError} />
         </div>
       ) : null}
-      {body}
+      <Guard what="This part of the page">{body}</Guard>
     </PageShell>
   )
 }

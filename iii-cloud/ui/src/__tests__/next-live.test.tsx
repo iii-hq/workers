@@ -6,7 +6,7 @@ import { DEV } from '../fixtures/deploys'
 import { boards } from '../fixtures/index'
 import { ELSEWHERE_AT, WATCHING_AT } from '../fixtures/overview'
 import { barParts, took } from '../model'
-import { board, btn, click, el, flush, usePage } from './util'
+import { board, btn, click, cloudAnswers, el, flush, usePage } from './util'
 
 usePage()
 afterEach(() => vi.useRealTimers())
@@ -220,4 +220,20 @@ describe('took', () => {
     expect(took(86_410_000)).toBe('24 h')
     expect(took(3_900_000)).toBe('1 h 5 min')
   })
+})
+
+describe('a /health answer without workers', () => {
+  const noWorkers = { status: 'healthy', checked_at: '2026-12-01T08:00:00Z' }
+  for (const id of ['next-watching', 'next-deploying', 'manage-home'] as const) {
+    it(`${id}: the page still renders, no panel is replaced by an error`, async () => {
+      at(WATCHING_AT)
+      const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const b = boards[id] as { cloud: Record<string, unknown> }
+      await board(id, {}, cloudAnswers({ ...b.cloud, [apiPath('/health', DEV.id)]: noWorkers }))
+      await settle()
+      quiet.mockRestore()
+      expect(el.textContent).not.toContain("can't be shown")
+      expect(el.textContent).not.toContain('This part of the page')
+    })
+  }
 })

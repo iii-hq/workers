@@ -9,6 +9,8 @@ import { Dot, ErrorPanel, NewTabHint, StepLink, useNow } from './parts'
 import type { Connection } from './types'
 
 const DEFAULT_SECRET = 'IIICLOUD_API_KEY'
+/** The worker's final answers to a key (never a timeout or a lost connection): it will not take it. */
+const DEFINITIVE = new Set(['KEY_REJECTED', 'KEY_SIGN_IN_UNAVAILABLE', 'INVALID_REQUEST'])
 
 /** The code to type at the device page, the wait, and the way to open the page again; the code is never in a link. */
 function DeviceCode({
@@ -104,24 +106,49 @@ export function ConnectView({
   useEffect(() => {
     if (blocked) nameRef.current?.focus()
   }, [!!blocked])
+  // An API key cannot sign in here: the browser is the way, said in plain words, not as an error about ids.
+  const keyless =
+    error?.code === 'KEY_SIGN_IN_UNAVAILABLE'
+      ? error
+      : connection.error?.code === 'KEY_SIGN_IN_UNAVAILABLE'
+        ? connection.error
+        : null
   const idsOk = ids.trim() === '' || parseEnvironmentIds(ids) !== null
-  const shown = connection.error && connection.status !== 'waiting' && !blocked ? connection.error : null
+  const shown = connection.error && connection.status !== 'waiting' && !blocked && !keyless ? connection.error : null
   const browser = () => call('browser', 'iii-cloud::connect', { method: 'browser' })
   // Cancelling a waiting sign-in ends it in the worker too; then the person goes back where they came from, if anywhere.
   const cancel = async () => {
     if ((await call('cancel', 'iii-cloud::disconnect', {})) !== null) onCancel?.()
   }
 
+  // The secret this save created: removed again when iii cloud definitively refuses the key (never one that existed).
+  const created = useRef<string | null>(null)
+  useEffect(() => {
+    if (!created.current || !error || !DEFINITIVE.has(error.code)) return
+    const name = created.current
+    created.current = null
+    void host.iii.call('secrets::delete', { name }).catch(() => undefined)
+  }, [error, host])
+
   async function saveKey() {
+    // A list that cannot be read counts as "existed".
+    const existed = await host.iii
+      .call<{ secrets?: { name: string }[] }>('secrets::list', {})
+      .then((r) => !r?.secrets || r.secrets.some((x) => x.name === secret))
+      .catch(() => true)
     const stored = await call('key', 'secrets::set', { name: secret, value: typed, consumers: ['iii-cloud'] })
     if (stored === null) return
+    created.current = existed ? null : secret
     // The key stays typed until iii cloud takes it: a refusal leaves it there to save again.
     const out = await call('key', 'iii-cloud::connect', {
       method: 'api_key',
       secret,
       ...(parseEnvironmentIds(ids) ?? {}),
     })
-    if (out !== null) setTyped('')
+    if (out !== null) {
+      created.current = null
+      setTyped('')
+    }
   }
 
   return (
@@ -130,6 +157,17 @@ export function ConnectView({
         Sign in to iii cloud
       </h2>
       {shown ? <ErrorPanel error={shown} /> : null}
+      {keyless ? (
+        <ErrorPanel
+          error={keyless}
+          variant="warn"
+          action={
+            <Button size="sm" disabled={busy === 'browser'} onClick={browser}>
+              Sign in with the browser
+            </Button>
+          }
+        />
+      ) : null}
       {blocked ? (
         <ErrorPanel
           error={blocked}
@@ -200,10 +238,13 @@ export function ConnectView({
               onClick={() => setShowIds(!showIds)}
             >
               {showIds ? <ChevronDown /> : <ChevronRight />}
-              Environment ids, if the key cannot be resolved
+              Environment ids, for an older iii cloud
             </Button>
             {showIds ? (
               <>
+                <p className="iii-cloud-desc">
+                  Only an older iii cloud needs these. Signing in with the browser works without them.
+                </p>
                 <label className="iii-cloud-lbl" htmlFor="iii-cloud-env-ids">
                   Environment
                 </label>
@@ -239,7 +280,7 @@ export function ConnectView({
           </div>
         ) : null}
       </div>
-      {error && !blocked ? <ErrorPanel error={error} /> : null}
+      {error && !blocked && !keyless ? <ErrorPanel error={error} /> : null}
     </section>
   )
 }

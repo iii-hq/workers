@@ -45,6 +45,9 @@ stop silently. When the hand-off points at the person's folder, call
 `iii-cloud::handoff::worktree {handoff_id}`: it finds or makes your worktree.
 Work there, never in the person's checkout.
 
+When the brief's `problem_ids` is not empty, fix only the problems it lists and
+leave every other problem as it is: the person chooses those.
+
 ## Plan first
 
 Before any call, tell the person the plan as a short list. Mark who does each

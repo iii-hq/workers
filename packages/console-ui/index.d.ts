@@ -2636,8 +2636,11 @@ export interface DirectoryPickerProps {
   /** The stack's launch folder, pinned at the top of the projects list. */
   defaultDir?: string | null
   className?: string
-  /** `inline`: a text-only trigger for use inside a sentence. */
-  triggerAppearance?: 'default' | 'inline'
+  /**
+   * `inline`: a text-only trigger for use inside a sentence. `chip`: a
+   * dropdown-looking trigger (hover fill and a caret) for a standalone choice.
+   */
+  triggerAppearance?: 'default' | 'inline' | 'chip'
   /** Trigger copy while no directory has been resolved yet. */
   emptyLabel?: string
   /** `embedded`: only the picker content, inside an existing sheet page. */

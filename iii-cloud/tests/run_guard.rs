@@ -1165,7 +1165,7 @@ fn a_graceful_stop_leaves_no_stage_id_in_run_json() {
 }
 
 #[tokio::test]
-async fn a_run_that_leaves_over_five_hundred_files_says_so_in_the_run_it_publishes() {
+async fn a_run_that_leaves_over_five_hundred_files_in_a_new_folder_sets_them_aside_whole() {
     let server = MockServer::start().await;
     let (h, ws) = with_check(&server, SLOW_START).await;
     // A worker's folder, not the person's own: the leftovers of a run there are set aside.
@@ -1183,10 +1183,13 @@ async fn a_run_that_leaves_over_five_hundred_files_says_so_in_the_run_it_publish
     }
     let run = ended(&h, "chk").await;
     assert!(
-        run.log_tail.iter().any(|l| l.contains("more than 500")),
+        !run.log_tail.iter().any(|l| l.contains("more than 500")),
         "{:?}",
         run.log_tail
     );
+    // None of them is the agent's: a later check has nothing uncommitted to say.
+    let (agent, aside) = iii_cloud::run::dirty_split(&h.ctx, &ws).await.unwrap();
+    assert!(agent.is_empty() && aside.len() >= 501, "{agent:?}");
 }
 
 #[tokio::test]
@@ -1640,4 +1643,83 @@ async fn two_paths_that_redact_to_one_name_are_each_read_and_a_root_index_name_i
         .collect();
     got.sort();
     assert_eq!(got, ["one\n", "root\n", "two\n"]);
+}
+
+#[tokio::test]
+async fn a_run_does_not_start_while_a_value_it_needs_is_missing() {
+    let server = MockServer::start().await;
+    let (h, _ws) = with_check(&server, "containers: {}\nengine: nope\n").await;
+    h.ctx.store.update(|s| {
+        let mut p = iii_cloud::local::here(
+            "LOCAL_VARIABLE_UNSET",
+            "API_TOKEN has no value here".into(),
+            None,
+            Owner::Person,
+            None,
+        );
+        p.variable = Some("API_TOKEN".into());
+        s.check.as_mut().unwrap().problems.push(p);
+    });
+    let e = start(&h.ctx, "chk".into()).await.unwrap_err();
+    assert_eq!(e.code, "RUN_WAITS_FOR_VALUES");
+    assert!(e.message.contains("API_TOKEN"), "{}", e.message);
+    // Nothing started: no run, and the slot is free.
+    assert!(
+        h.ctx
+            .store
+            .read(|s| s.check.as_ref().unwrap().run.is_none())
+    );
+}
+
+#[tokio::test]
+async fn a_compose_that_exits_early_keeps_its_message_short_and_puts_the_cause_in_the_stage() {
+    let server = MockServer::start().await;
+    let (h, _ws) = with_check(&server, SLOW_START).await;
+    let bin = fake_iii(
+        &h,
+        "echo 'starting' >&2; echo 'Error: variable ${API_TOKEN} is not set' >&2; exit 1;",
+    );
+    use_iii(&h, &server, &bin).await;
+    set_workers(&h, ONLY_ALPHA);
+    start(&h.ctx, "chk".into()).await.unwrap();
+    let run = ended(&h, "chk").await;
+    let e = run.error.unwrap();
+    assert_eq!(e.code, "COMPOSE_FAILED");
+    assert_eq!(
+        e.message,
+        "`iii compose` exited 1 before the workers connected."
+    );
+    let stage = run
+        .stages
+        .iter()
+        .find(|s| s.status == StageStatus::Failed)
+        .unwrap();
+    assert_eq!(
+        stage.detail.as_deref(),
+        Some("Error: variable ${API_TOKEN} is not set")
+    );
+}
+
+#[tokio::test]
+async fn a_run_does_not_start_while_the_lock_file_is_missing() {
+    let server = MockServer::start().await;
+    let (h, _ws) = with_check(&server, "containers: {}\nengine: nope\n").await;
+    h.ctx.store.update(|s| {
+        let p = iii_cloud::local::here(
+            "LOCK_MISSING",
+            "Lock missing".into(),
+            None,
+            Owner::Agent,
+            Some("worker-compose.lock".into()),
+        );
+        s.check.as_mut().unwrap().problems.push(p);
+    });
+    let e = start(&h.ctx, "chk".into()).await.unwrap_err();
+    assert_eq!(e.code, "RUN_WAITS_FOR_LOCK");
+    assert!(e.message.contains("worker-compose.lock"), "{}", e.message);
+    assert!(
+        h.ctx
+            .store
+            .read(|s| s.check.as_ref().unwrap().run.is_none())
+    );
 }

@@ -144,7 +144,7 @@ pub fn plan_detail(issue: &Value) -> Option<String> {
         let file = text(issue, "/location/file");
         let line = issue.pointer("/location/line").and_then(Value::as_u64);
         detail = match (issue.get("code").and_then(Value::as_str), file, line) {
-            (Some("LOCK_MISSING"), Some(f), _) => format!("{f} is not in the repository."),
+            (Some("LOCK_MISSING"), Some(f), _) => lock_detail(f),
             (_, Some(f), Some(l)) => format!("See {f}:{l}."),
             (_, Some(f), None) => format!("See {f}."),
             _ => String::new(),
@@ -156,6 +156,13 @@ pub fn plan_detail(issue: &Value) -> Option<String> {
         detail = format!("{detail} (at {path})").trim().to_string();
     }
     (!detail.is_empty()).then_some(detail)
+}
+
+/// What a missing lock file is, in plain words.
+pub fn lock_detail(file: &str) -> String {
+    format!(
+        "{file} is not in the repository. It pins the exact version of every worker, so iii cloud installs what you tested; your agent creates it."
+    )
 }
 
 /// The directory a `MISSING_WORKER_DIRECTORY` message names.

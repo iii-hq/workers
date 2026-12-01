@@ -136,6 +136,7 @@ fn ready_req() -> HandoffRequest {
         deployment_id: None,
         text: None,
         candidate: None,
+        problem_ids: None,
     }
 }
 
@@ -351,6 +352,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         deployment_id: None,
         text: None,
         candidate: None,
+        problem_ids: None,
     };
     let follow_up = create(&h.ctx, other_kind.clone()).await.unwrap();
     assert_eq!(
@@ -386,6 +388,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         deployment_id: None,
         text: None,
         candidate: None,
+        problem_ids: None,
     };
     assert_eq!(
         create(&h.ctx, bad).await.unwrap_err().code,
@@ -397,6 +400,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         deployment_id: None,
         text: None,
         candidate: None,
+        problem_ids: None,
     };
     assert_eq!(
         create(&h.ctx, fix).await.unwrap_err().code,
@@ -629,6 +633,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             deployment_id: None,
             text: None,
             candidate: None,
+            problem_ids: None,
         },
     )
     .await
@@ -646,7 +651,8 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
                 kind: HandoffKind::Ready,
                 deployment_id: None,
                 text: None,
-                candidate: None
+                candidate: None,
+                problem_ids: None,
             }
         )
         .await
@@ -765,6 +771,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             deployment_id: Some("44444444-4444-4444-8444-444444444444".into()),
             text: None,
             candidate: None,
+            problem_ids: None,
         },
     )
     .await
@@ -815,6 +822,7 @@ async fn an_import_from_the_add_project_steps_briefs_the_folder_being_added_and_
         deployment_id: None,
         text: None,
         candidate,
+        problem_ids: None,
     };
     let brief_path = || async {
         iii_cloud::status::status(&h.ctx, StatusRequest::default())
@@ -853,9 +861,11 @@ async fn the_brief_names_the_environments_compose_file_and_the_others() {
     )
     .unwrap();
     std::fs::write(ws.join("api/docker-compose.yml"), "services:\n  db: {}\n").unwrap();
+    // As deep as `api/`, sorted after it: the cap cuts these, not the file the brief names.
+    std::fs::create_dir_all(ws.join("zz")).unwrap();
     for i in 0..12 {
         std::fs::write(
-            ws.join(format!("extra-compose-{i}.yaml")),
+            ws.join(format!("zz/extra-compose-{i}.yaml")),
             "containers: {}\n",
         )
         .unwrap();
@@ -1417,21 +1427,22 @@ async fn the_brief_function_answers_the_brief_alone_by_short_or_full_id_with_the
 }
 
 #[tokio::test]
-async fn auto_fix_is_on_by_default_and_the_status_follows_the_config() {
+async fn auto_fix_is_off_by_default_and_the_status_follows_the_config() {
     let (h, _s, _r, _ws) = setup().await;
     let status = iii_cloud::status::status(&h.ctx, StatusRequest::default())
         .await
         .unwrap();
-    assert!(status.auto_fix, "on by default");
+    assert!(!status.auto_fix, "off by default");
+    assert!(!Config::default().auto_fix);
     let cfg = Config {
-        auto_fix: false,
+        auto_fix: true,
         ..(**h.ctx.cfg.read().await).clone()
     };
     iii_cloud::configuration::apply_config(&h.ctx.cfg, cfg).await;
     let status = iii_cloud::status::status(&h.ctx, StatusRequest::default())
         .await
         .unwrap();
-    assert!(!status.auto_fix);
+    assert!(status.auto_fix);
 }
 
 fn prob(id: &str, code: &str) -> Problem {
@@ -1554,26 +1565,42 @@ async fn the_agent_says_what_it_works_on_and_it_clears_when_the_problems_go() {
 }
 
 #[tokio::test]
-async fn a_hand_off_that_finds_no_chat_in_90_seconds_waits_for_you_and_still_picks_one_up() {
+async fn a_hand_off_that_finds_no_chat_in_90_seconds_stops_with_the_reason_in_note_and_asks_nothing()
+ {
+    let (h, _s, _r, _ws) = setup().await;
+    create(&h.ctx, ready_req()).await.unwrap();
+    // No session ever shows up (a test second is 10 ms: 90 s is 0.9 s).
+    let a = until(&h, "stopped", |a| a.state == AgentPhase::Stopped).await;
+    assert_eq!(
+        a.note.as_deref(),
+        Some("The chat didn't start. Hand it off again from the page.")
+    );
+    // Nothing asks the person: no question, and the state is never waiting_for_you.
+    assert_eq!(
+        (a.question, a.question_source, a.session_id, a.kind),
+        (None, None, None, Some(HandoffKind::Ready))
+    );
+    // The hand-off is over, so a new one can be made for the environment.
+    assert!(h.ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .all(|x| x.agent.state == AgentPhase::Stopped)
+    }));
+}
+
+#[tokio::test]
+async fn a_chat_that_starts_after_the_hand_off_ended_revives_it() {
     let (h, _s, _r, _ws) = setup().await;
     let created = create(&h.ctx, ready_req()).await.unwrap();
-    // No session ever shows up (a test second is 10 ms: 90 s is 0.9 s).
-    let a = until(&h, "waiting for you", |a| {
-        a.state == AgentPhase::WaitingForYou
-    })
-    .await;
-    assert_eq!(
-        a.question.as_deref(),
-        Some("The chat didn't start. Open the chat and send the message, or try again.")
-    );
-    assert_eq!((a.session_id, a.kind), (None, Some(HandoffKind::Ready)));
-    // The person sends the message after all: the worker finds the chat and follows it.
+    until(&h, "stopped", |a| a.state == AgentPhase::Stopped).await;
+    // The person sends the unsent draft after all: the worker finds the chat and follows it.
     let w = world();
     install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
-    until(&h, "working", |a| {
+    let a = until(&h, "working", |a| {
         a.state == AgentPhase::Working && a.session_id.as_deref() == Some("s-ours")
     })
     .await;
+    assert_eq!(a.note, None);
 }
 
 #[tokio::test]
@@ -1601,6 +1628,7 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         deployment_id: None,
         text: Some("Please open the pull request.".into()),
         candidate: None,
+        problem_ids: None,
     };
     // The first one is over; the follow-up goes into its chat.
     h.ctx
@@ -1678,6 +1706,7 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         deployment_id: Some("d1".into()),
         text: Some("Fix it.".into()),
         candidate: None,
+        problem_ids: None,
     };
     h.ctx
         .store
@@ -1709,6 +1738,7 @@ async fn a_hand_off_whose_chat_is_gone_ends_and_no_longer_takes_new_ones() {
         deployment_id: Some("d1".into()),
         text: None,
         candidate: None,
+        problem_ids: None,
     };
     let b = create(&h.ctx, other).await.unwrap();
     assert!(!b.reused && b.id != first.id);
@@ -1829,36 +1859,6 @@ async fn done_is_provisional_the_chat_is_followed_on_and_a_pending_ask_wins() {
     assert!(a.current.is_some(), "the new call is shown");
     // last_activity_at follows the newest message.
     assert!(a.last_activity_at.unwrap() > first_activity);
-}
-
-#[tokio::test]
-async fn a_hand_off_that_never_finds_its_chat_is_stalled_after_30_minutes_not_dropped() {
-    let (h, _s, _r, _ws) = setup().await;
-    let created = create(&h.ctx, ready_req()).await.unwrap();
-    // A test second is 10 ms: 30 minutes is 18 s.
-    let mut a = None;
-    for _ in 0..1_000 {
-        a = iii_cloud::status::status(&h.ctx, StatusRequest::default())
-            .await
-            .unwrap()
-            .agent;
-        if a.as_ref().is_some_and(|a| a.state == AgentPhase::Stalled) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    let a = a.unwrap();
-    assert_eq!(a.state, AgentPhase::Stalled);
-    assert!(a.question.unwrap().starts_with("No progress for 30 min"));
-    assert_eq!(a.handoff_id, created.id);
-    assert!(
-        h.fake
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| e.kind == EventKind::Agent && e.record["state"] == "stalled")
-    );
 }
 
 #[tokio::test]
@@ -2050,13 +2050,14 @@ fn what_a_wake_waits_for_reads_from_its_observer() {
 }
 
 #[tokio::test]
-async fn a_reused_handoff_delivers_its_text_or_queues_it_until_the_chat_is_found() {
+async fn a_reused_handoff_without_a_chat_keeps_no_text_and_one_with_a_chat_gets_it_at_once() {
     let (h, _s, _r, _ws) = setup().await;
     let w = world();
     let mut req = ready_req();
     req.text = Some("first".into());
     let a = create(&h.ctx, req.clone()).await.unwrap();
-    // No chat yet: the text of the second click is queued, nothing is launched twice.
+    // No chat yet: the page starts the chat with its own text, so none is queued here (it would
+    // go in a second time); nothing is launched twice.
     req.text = Some("second".into());
     let b = create(&h.ctx, req.clone()).await.unwrap();
     assert_eq!(
@@ -2065,13 +2066,13 @@ async fn a_reused_handoff_delivers_its_text_or_queues_it_until_the_chat_is_found
     );
     assert_eq!(
         h.ctx.store.read(|s| s.handoffs[0].pending_text.clone()),
-        Some("second".into())
+        None
     );
-    // The chat appears: the queued text goes in, with the marker.
     h.fake.on("harness::send", |_| {
         Ok(json!({"session_id": "s-ours", "turn_id": "t"}))
     });
     install(&h.fake, &a.marker, &w, NOW_FN() + 1_000);
+    until(&h, "a session", |a| a.session_id.is_some()).await;
     let sent = |h: &Harness| -> Vec<Value> {
         h.fake
             .calls
@@ -2082,19 +2083,8 @@ async fn a_reused_handoff_delivers_its_text_or_queues_it_until_the_chat_is_found
             .map(|(_, p)| p.clone())
             .collect()
     };
-    for _ in 0..200 {
-        if !sent(&h).is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    let first = sent(&h);
-    assert_eq!(first.len(), 1);
-    assert_eq!(first[0]["message"], format!("{}\nsecond", a.marker));
-    assert_eq!(
-        h.ctx.store.read(|s| s.handoffs[0].pending_text.clone()),
-        None
-    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(sent(&h).is_empty(), "the queued text is not sent twice");
     // With a chat, the text goes straight in and says so.
     req.text = Some("third".into());
     let c = create(&h.ctx, req).await.unwrap();
@@ -2335,6 +2325,43 @@ async fn status_lists_the_compose_files_the_page_can_pick() {
     assert_eq!(facts("worker-compose-dev.yaml"), Some((Some(0), false)));
 }
 
+#[tokio::test]
+async fn compose_files_list_real_files_before_test_fixtures_and_the_candidates_too() {
+    let (h, _s, _r, ws) = setup().await;
+    let fixture = "apps/api/test/race/worker-compose.yaml";
+    let real = "apps/api/worker-compose.yaml";
+    for file in [fixture, real] {
+        std::fs::create_dir_all(ws.join(file).parent().unwrap()).unwrap();
+        std::fs::write(ws.join(file), "containers: {}\n").unwrap();
+    }
+    git(&ws, &["add", "-A"]);
+    git(&ws, &["commit", "-m", "composes"]);
+    let paths = |files: Vec<iii_cloud::types::ImportableManifest>| {
+        files.into_iter().map(|f| f.path).collect::<Vec<_>>()
+    };
+    // `git ls-files` order puts `test/` first: the list does not.
+    let st = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        paths(st.compose_files),
+        ["worker-compose.yaml", real, fixture]
+    );
+    // An add-project step's folder lists its files whatever iii cloud knows of the repository.
+    h.ctx.store.update(|s| {
+        let mut c = s.project.clone().unwrap();
+        c.path = ws.to_string_lossy().into();
+        s.candidate = Some(c);
+    });
+    let st = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        paths(st.candidate_compose_files),
+        ["worker-compose.yaml", real, fixture]
+    );
+}
+
 /// "Edits this folder": the selected workspace is the person's checkout on `main`,
 /// with a commit of theirs and changed files, and production's check `chk`.
 async fn here() -> (Harness, MockServer, Repo) {
@@ -2500,10 +2527,15 @@ async fn an_older_hand_off_on_the_persons_folder_gets_its_worktree_and_never_a_p
             .workspace,
         wt
     );
-    // Again, with the default hand-off: the same worktree, not made again.
-    let again = iii_cloud::handoff::worktree(&h.ctx, HandoffWorktreeRequest::default())
-        .await
-        .unwrap();
+    // Again: the same worktree, not made again (by id: with no chat in 90 s the hand-off has ended).
+    let again = iii_cloud::handoff::worktree(
+        &h.ctx,
+        HandoffWorktreeRequest {
+            handoff_id: Some(id.clone()),
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!((again.path, again.created), (first.path, false));
     assert_eq!(
         h.ctx
@@ -3689,6 +3721,7 @@ async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check
             deployment_id: Some("d1".into()),
             text: Some("PAGE TEXT: deployment #68 failed at Build".into()),
             candidate: None,
+            problem_ids: None,
         },
     )
     .await
@@ -3735,6 +3768,7 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
         deployment_id: Some("d1".into()),
         text: None,
         candidate: None,
+        problem_ids: None,
     };
     let followed = create(&h.ctx, fix.clone()).await.unwrap();
     assert_eq!(
@@ -3778,6 +3812,7 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
                 deployment_id: x.deployment_id.clone(),
                 text: None,
                 candidate: None,
+                problem_ids: None,
             }
         }),
     )
@@ -3898,6 +3933,7 @@ fn fix_req() -> HandoffRequest {
         deployment_id: Some(FAILED_DEP.into()),
         text: None,
         candidate: None,
+        problem_ids: None,
     }
 }
 
@@ -3963,4 +3999,179 @@ async fn another_diagnosed_failure_starts_the_brief_with_the_diagnosis() {
         "file: src/search/cache.ts:7-9 const c = createClient({ url: process.env.REDIS_URL })"
     );
     assert!(brief.next_step.contains("diagnosis"));
+}
+
+fn scoped_req(ids: &[&str]) -> HandoffRequest {
+    HandoffRequest {
+        problem_ids: Some(ids.iter().map(|i| i.to_string()).collect()),
+        ..ready_req()
+    }
+}
+
+fn scope_of(h: &Harness) -> Vec<String> {
+    h.ctx
+        .store
+        .read(|s| s.handoffs[0].agent.problem_ids.clone())
+}
+
+#[tokio::test]
+async fn a_scoped_hand_off_briefs_only_its_problems_and_its_run_only_with_local_run() {
+    let brief_of = |h: &Harness, id: &str| {
+        h.ctx.store.read(|s| {
+            let hf = s.handoffs.iter().find(|x| x.id == id).unwrap();
+            iii_cloud::handoff::brief(s, hf, &[])
+        })
+    };
+    let run_failure = |h: &Harness, id: &str| {
+        let id = id.to_string();
+        let h = h.ctx.clone();
+        async move {
+            iii_cloud::handoff::brief_for(&h, HandoffBriefRequest { handoff_id: id })
+                .await
+                .unwrap()
+                .run_failure
+        }
+    };
+    let (h, _s, _r, _ws) = setup().await;
+    set_problems(&h, vec![prob("p1", "A_CODE"), prob("p2", "B_CODE")]);
+    iii_cloud::check::update_check(&h.ctx, "chk", |c| {
+        c.run = Some(failed_run("chk", "abc"));
+    })
+    .unwrap();
+    let made = create(&h.ctx, scoped_req(&["p1"])).await.unwrap();
+    let b = brief_of(&h, &made.id);
+    assert_eq!(b.problem_ids, vec!["p1".to_string()]);
+    assert_eq!(b.agent_problems.len(), 1);
+    assert_eq!(b.agent_problems[0].id, "p1");
+    assert!(
+        b.next_step.contains("leave every other problem as it is"),
+        "{}",
+        b.next_step
+    );
+    assert!(
+        run_failure(&h, &made.id).await.is_none(),
+        "the run is not in scope"
+    );
+    // Unscoped: everything, as before.
+    let (h2, _s2, _r2, _ws2) = setup().await;
+    set_problems(&h2, vec![prob("p1", "A_CODE"), prob("p2", "B_CODE")]);
+    iii_cloud::check::update_check(&h2.ctx, "chk", |c| c.run = Some(failed_run("chk", "abc")))
+        .unwrap();
+    let all = create(&h2.ctx, ready_req()).await.unwrap();
+    assert_eq!(brief_of(&h2, &all.id).agent_problems.len(), 2);
+    assert!(run_failure(&h2, &all.id).await.is_some());
+    // With local_run in scope the failure is there.
+    let (h3, _s3, _r3, _ws3) = setup().await;
+    set_problems(&h3, vec![prob("p1", "A_CODE")]);
+    iii_cloud::check::update_check(&h3.ctx, "chk", |c| c.run = Some(failed_run("chk", "abc")))
+        .unwrap();
+    let with_run = create(&h3.ctx, scoped_req(&["local_run"])).await.unwrap();
+    assert!(brief_of(&h3, &with_run.id).agent_problems.is_empty());
+    assert!(run_failure(&h3, &with_run.id).await.is_some());
+}
+
+#[tokio::test]
+async fn a_second_scoped_request_joins_the_scope_and_delivers_only_the_new_item() {
+    let (h, _s, _r, _ws) = setup().await;
+    accept_sends(&h);
+    let mut p2 = prob("p2", "B_CODE");
+    p2.title = "Second thing".into();
+    p2.file = Some("worker-compose.yaml".into());
+    p2.line = Some(7);
+    set_problems(&h, vec![prob("p1", "A_CODE"), p2]);
+    let w = world();
+    let first = create(&h.ctx, scoped_req(&["p1"])).await.unwrap();
+    install(&h.fake, &first.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    assert_eq!(scope_of(&h), vec!["p1".to_string()]);
+    let before = sent(&h).len();
+    let second = create(&h.ctx, scoped_req(&["p2", "p1"])).await.unwrap();
+    assert!(second.reused && second.delivered, "{second:?}");
+    assert_eq!(second.id, first.id);
+    assert_eq!(h.ctx.store.read(|s| s.handoffs.len()), 1, "no new chat");
+    assert_eq!(scope_of(&h), vec!["p1".to_string(), "p2".to_string()]);
+    let new: Vec<String> = sent(&h).into_iter().skip(before).collect();
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert!(
+        new[0].contains("Second thing (worker-compose.yaml:7)"),
+        "{}",
+        new[0]
+    );
+    assert!(
+        !new[0].contains("A_CODE") && !new[0].contains("p1"),
+        "{}",
+        new[0]
+    );
+    // Nothing new to add: nothing is delivered.
+    let again = create(&h.ctx, scoped_req(&["p1"])).await.unwrap();
+    assert!(again.reused && again.id == first.id);
+    assert_eq!(sent(&h).len(), before + 1);
+    // A request for all widens it.
+    let all = create(&h.ctx, ready_req()).await.unwrap();
+    assert_eq!(all.id, first.id);
+    assert!(scope_of(&h).is_empty());
+    assert_eq!(h.ctx.store.read(|s| s.handoffs.len()), 1);
+    // And an all hand-off takes a scoped request without delivering.
+    let before = sent(&h).len();
+    let one = create(&h.ctx, scoped_req(&["p2"])).await.unwrap();
+    assert!(one.reused && one.id == first.id);
+    assert!(scope_of(&h).is_empty());
+    assert_eq!(sent(&h).len(), before);
+}
+
+#[tokio::test]
+async fn a_scoped_hand_off_is_done_when_its_items_are_fixed_though_others_remain() {
+    // The repo has no healthcheck: a problem of the agent's that is not in this scope.
+    let (h, _s, _r, _ws) = setup().await;
+    accept_sends(&h);
+    let w = world();
+    let created = create(&h.ctx, scoped_req(&["already-fixed"]))
+        .await
+        .unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    *w.status.lock().unwrap() = "idle".into();
+    until(&h, "done", |a| a.state == AgentPhase::Done).await;
+    let others = h.ctx.store.read(|s| {
+        s.check.as_ref().map(|c| {
+            c.problems
+                .iter()
+                .filter(|p| p.owner == Owner::Agent)
+                .count()
+        })
+    });
+    assert!(
+        others.is_some_and(|n| n > 0),
+        "other problems remain: {others:?}"
+    );
+    assert!(continues(&h).is_empty(), "{:?}", continues(&h));
+}
+
+#[tokio::test]
+async fn a_gate_that_refuses_the_run_still_tells_a_waiting_agent_of_the_persons_check() {
+    let (h, _s, _r, ws) = setup().await;
+    create(&h.ctx, ready_req()).await.unwrap();
+    std::fs::write(
+        ws.join("worker-compose.yaml"),
+        "containers:\n  api:\n    worker: path://./workers/api\n    environment:\n      API_TOKEN: ${API_TOKEN}\n",
+    )
+    .unwrap();
+    git(&ws, &["add", "-A"]);
+    git(&ws, &["commit", "-q", "-m", "token"]);
+    let wsp = ws.to_string_lossy().into_owned();
+    h.ctx.store.update(|s| {
+        s.handoffs[0].workspace_path = wsp.clone();
+        s.handoffs[0].agent.state = AgentPhase::Waiting;
+    });
+    let refused = iii_cloud::check::check(
+        &h.ctx,
+        CheckRequest {
+            from_page: true,
+            run: Some(true),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(refused.unwrap_err().code, "RUN_WAITS_FOR_VALUES");
+    assert!(h.ctx.store.read(|s| s.handoffs[0].person_check.is_some()));
 }

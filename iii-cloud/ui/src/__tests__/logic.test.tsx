@@ -9,7 +9,7 @@ import { clock } from '../asked'
 import { fixedDeploy } from '../CheckStage'
 import { CloudPage } from '../CloudPage'
 import { cardRecords } from '../fixtures'
-import { base, ENV, following, problems, ready, secretRequests } from '../fixtures/base'
+import { agent, base, ENV, following, problems, ready, secretRequests } from '../fixtures/base'
 import { forgetHubMemory, hubOf, useActions } from '../hub'
 import {
   configDir,
@@ -21,9 +21,11 @@ import {
   liveOf,
   opensToPublic,
   plainMessage,
+  runWords,
   servingId,
   settingWords,
   shortDate,
+  whatWaits,
   whoLine,
   workerError,
 } from '../model'
@@ -112,6 +114,11 @@ describe('plain error messages', () => {
     await mount(
       { ...s, check: { ...s.check!, ready: false, run } },
       { panelContext: { id: 1, pageId: 'iii-cloud', context: { at: 'deploy', env: '' } } },
+    )
+    // The row in evidence says it in plain words; the run's own stage says it again, with the way on.
+    expect(text()).not.toContain('CLOUD_ERROR')
+    await click(
+      [...el.querySelectorAll('button.iii-cloud-cs-stagebtn')].find((b) => b.textContent?.includes('Local run')),
     )
     expect(text()).toContain('iii cloud had a problem')
     expect(text()).not.toContain('CLOUD_ERROR')
@@ -235,6 +242,23 @@ describe('final core fields', () => {
       expect(m.length).toBeGreaterThan(30)
     }
     expect(plainMessage({ code: 'NO_COMMITS', message: 'x' })).toContain('Commit something first')
+    // whatWaits: a real question waits on the person; a chat that never started does not.
+    const w = (q: string) =>
+      whatWaits({ ...base, secrets: [], deploys: [], agent: { ...agent('waiting_for_you'), question: q } })
+    expect(w('Keep path://?')).toContain('your agent has a question')
+    expect(w("The chat didn't start. Hand it off again from the page.")).toEqual([])
+    // A run error whose message is long is still worded; only the engine's own sentence is "needs the worker".
+    const long = `COMPOSE_FAILED: ${'x'.repeat(300)}`
+    expect(runWords({ code: 'COMPOSE_FAILED', message: long })).toMatch(/^x+…$/)
+    expect(plainMessage({ code: 'COMPOSE_FAILED', message: long })).toBe('Something went wrong. Try again in a moment.')
+    expect(plainMessage({ code: 'X', message: 'Function foo::bar not found in your plan' })).not.toContain('worker')
+    // A function no worker registers: the worker to add, never the function id.
+    const gone = plainMessage({
+      code: 'function_not_found',
+      message: 'Function harness::projects::list not found in namespace default',
+    })
+    expect(gone).toBe('This needs the harness worker. Add it to this project and reload.')
+    expect(gone).not.toContain('::')
     expect(plainMessage({ code: 'NOT_SAVED', message: 'x' })).toContain("this API key can't write variables")
     expect(plainMessage({ code: 'RUN_PANIC', message: 'x' })).toBe('The run stopped unexpectedly. Run it again.')
     expect(plainMessage({ code: 'PR_HEAD_CHANGED', message: 'x' })).toBe(

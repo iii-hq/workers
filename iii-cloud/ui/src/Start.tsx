@@ -13,6 +13,7 @@ import {
   barParts,
   barPartsOfCloud,
   barTotal,
+  chatDidntStart,
   dealtIn,
   deletionsUrl,
   deployOrigin,
@@ -712,7 +713,7 @@ function needsYou(
           onClick: () => go({ at: 'deploy', env: envId }),
         })
       }
-      if (s.agent?.state === 'waiting_for_you')
+      if (s.agent?.state === 'waiting_for_you' && !chatDidntStart(s))
         add(envId, {
           tone: 'warn',
           word: 'Needs you',

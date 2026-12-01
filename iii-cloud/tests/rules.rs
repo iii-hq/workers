@@ -767,7 +767,7 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
     assert_eq!(by("HEALTHCHECK_MISSING").owner, Owner::Agent);
     assert_eq!(
         by("LOCK_MISSING").detail.as_deref(),
-        Some("worker-compose.lock")
+        Some(iii_cloud::problems::lock_detail("worker-compose.lock").as_str())
     );
     let unset: Vec<_> = problems
         .iter()
@@ -985,7 +985,7 @@ fn a_real_plan_gives_readable_problems_with_a_fix_each() {
     assert_eq!(lock.title, "The lock file is missing");
     assert_eq!(
         lock.detail.as_deref(),
-        Some("api/worker-compose-prod.lock is not in the repository.")
+        Some(iii_cloud::problems::lock_detail("api/worker-compose-prod.lock").as_str())
     );
     assert!(
         lock.fix

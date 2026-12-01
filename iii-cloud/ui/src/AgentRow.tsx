@@ -2,11 +2,11 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog } from '@iii-dev/console-ui'
 import { type ReactNode, useState } from 'react'
 import { clearRefusal, useLaunch } from './asked'
-import { canOpenChat, openChatFor } from './handoff'
+import { canOpenChat, handOff, openChatFor } from './handoff'
 import { hubOf, useActions } from './hub'
-import { ACTIVE_AGENT } from './model'
+import { ACTIVE_AGENT, chatDidntStart, isFailedDeploy } from './model'
 import { Dot, ErrorPanel, Notice } from './parts'
-import type { AgentRun } from './types'
+import type { AgentRun, Status } from './types'
 
 export type BarMark = 'alert' | 'warn' | 'live' | 'ok' | 'ring' | 'dashed'
 
@@ -180,4 +180,43 @@ export function LaunchNote({ check }: { check?: string | null }) {
     )
   }
   return null
+}
+
+/**
+ * A hand-off whose chat never started, for every kind of hand-off (a deploy fix, an import, the check's): the agent got
+ * no message, so one notice says it and hands the same thing off again. A ready check needs none.
+ */
+export function ChatDidntStart({ host, status }: { host: Host; status: Status }) {
+  const launching = useLaunch()?.kind === 'launching'
+  if (!chatDidntStart(status)) return null
+  const brief = status.handoff_brief
+  const kind = status.agent?.kind ?? brief?.kind ?? 'ready'
+  if (kind === 'ready' && status.check?.ready) return null
+  const named = brief?.kind === 'deploy_fix' ? brief.deploy?.id : undefined
+  // The deployment the brief names, else the environment's newest failed one (an older worker's brief names none).
+  const envId = status.project?.environment?.id
+  const deploy =
+    kind === 'deploy_fix'
+      ? named
+        ? status.deploys.find((d) => d.id === named)
+        : status.deploys.find((d) => d.environment_id === envId && isFailedDeploy(d))
+      : undefined
+  return (
+    <div className="iii-cloud-body">
+      <Notice
+        variant="warn"
+        headline="The chat didn't start"
+        detail="Your agent never got the message. Hand it off again."
+        action={
+          <Button
+            variant="secondary"
+            disabled={!host.chat?.compose || launching}
+            onClick={() => void handOff(host, status, kind, deploy)}
+          >
+            Hand off again
+          </Button>
+        }
+      />
+    </div>
+  )
 }

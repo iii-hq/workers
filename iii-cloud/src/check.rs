@@ -1687,6 +1687,31 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             std::path::Path::new(&dir),
         ));
     }
+    // A dependency folder the repo does not ignore: one problem, whose fix is the `.gitignore` line.
+    let deps = crate::run::unignored_deps(ctx, &sel.workspace).await;
+    if !deps.is_empty() {
+        let list = deps
+            .iter()
+            .map(|d| format!("{d}/"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut p = crate::local::here(
+            "DEPENDENCY_FOLDER_NOT_IGNORED",
+            "A dependency folder is not ignored by git".into(),
+            Some(format!(
+                "The local run installed {list} and the repo does not ignore it, so git sees its files as new. Add {} to `.gitignore`, commit it, then check again. Never commit the folder.",
+                if deps.len() == 1 {
+                    "that line"
+                } else {
+                    "those lines"
+                }
+            )),
+            Owner::Agent,
+            None,
+        );
+        p.severity = Severity::Warn;
+        here_problems.push(p);
+    }
     // What a local run left is not counted. The run says which of them it created: those are
     // its own; the others were rewritten by it in a tracked path.
     if !set_aside.is_empty() {
@@ -1697,17 +1722,29 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
                 .unwrap_or_default()
         });
         let secrets = crate::handoff::env_values(ctx);
-        let mut aside: Vec<(bool, String)> = set_aside
-            .iter()
-            .map(|p| (created.contains(p), crate::run::redact(p, &secrets)))
-            .collect();
+        // A folder set aside whole is listed once, as the run's.
+        let whole = crate::run::whole_dirs(ctx, &sel.workspace);
+        let mut aside: Vec<(bool, String)> = vec![];
+        for p in &set_aside {
+            let top = whole.iter().find(|d| {
+                p.strip_prefix(d.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+            });
+            let entry = match top {
+                Some(d) => (true, crate::run::redact(&format!("{d}/"), &secrets)),
+                None => (created.contains(p), crate::run::redact(p, &secrets)),
+            };
+            if top.is_none() || !aside.contains(&entry) {
+                aside.push(entry);
+            }
+        }
         aside.sort_by_key(|(made, _)| !made);
         let made = aside.iter().filter(|(made, _)| *made).count();
         let mut info = crate::local::here(
             "RUN_LEFT_FILES",
             "The local run left files changed in the worktree".into(),
             Some(format!(
-                "The local run left {} {} changed in the agent's copy; they do not count as uncommitted: {}{}.{} Before a rebase, merge or checkout, restore the unmarked ones (`git checkout -- <file>`); never commit the run's files; commit the ones you wrote.",
+                "The local run left {} {} changed in the agent's copy; they do not count as uncommitted: {}{}.{}{} Never commit the run's files; commit the ones you wrote.",
                 set_aside.len(),
                 if set_aside.len() == 1 {
                     "file"
@@ -1724,9 +1761,14 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
                     })
                     .collect::<Vec<_>>()
                     .join(", "),
-                if set_aside.len() > 5 { " and more" } else { "" },
+                if aside.len() > 5 { " and more" } else { "" },
                 if made > 0 {
                     " A file marked \"created during the run\" did not exist when the run began: it is the run's, so delete it (unless you wrote it yourself while the run went)."
+                } else {
+                    ""
+                },
+                if aside.iter().any(|(made, _)| !made) {
+                    " Before a rebase, merge or checkout, restore the unmarked files (`git checkout -- <file>`)."
                 } else {
                     ""
                 },
@@ -1838,14 +1880,25 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         } else {
             // One deadline for the whole call (attach wait and the loop below), under
             // the harness's 300 s dispatch timeout. A dirty workspace never attaches.
-            let run = crate::run::start_with(
+            let started = crate::run::start_with(
                 ctx,
                 check.id.clone(),
                 sel.clone(),
                 key.clone().filter(|_| !dirty),
                 deadline,
             )
-            .await?;
+            .await;
+            let run = match started {
+                Ok(run) => run,
+                Err(e) => {
+                    // A gate's refusal (a value or the lock is missing) still ended the check:
+                    // an agent that waits on a wake hears of what it found.
+                    if request.from_page && request.handoff_id.is_none() {
+                        crate::handoff::person_check_ended(ctx, &check, &sel.workspace);
+                    }
+                    return Err(e);
+                }
+            };
             if let Some(key) = key {
                 ctx.store.update(|s| {
                     s.run_keys.insert(run.id.clone(), key);

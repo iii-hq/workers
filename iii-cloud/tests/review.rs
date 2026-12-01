@@ -85,6 +85,7 @@ fn ready_req() -> HandoffRequest {
         deployment_id: None,
         text: None,
         candidate: None,
+        problem_ids: None,
     }
 }
 
@@ -629,7 +630,7 @@ async fn a_file_the_agent_changed_before_the_run_still_counts() {
 }
 
 #[tokio::test]
-async fn more_than_five_hundred_files_from_a_run_are_not_set_aside() {
+async fn more_than_five_hundred_files_in_a_directory_the_run_made_never_block_a_check() {
     let (h, _s, _repo, ws) = setup().await;
     create(&h.ctx, ready_req()).await.unwrap();
     let before = iii_cloud::run::dirty_snapshot(&ws).await.unwrap();
@@ -637,23 +638,60 @@ async fn more_than_five_hundred_files_from_a_run_are_not_set_aside() {
     for i in 0..501 {
         std::fs::write(ws.join(format!("data/{i}.db")), "x").unwrap();
     }
-    iii_cloud::run::set_aside(&h.ctx, &ws, &before).await;
-    assert!(
-        h.ctx
-            .store
-            .read(|s| s.run_wrote.values().all(|w| w.files.is_empty()))
-    );
+    let note = iii_cloud::run::set_aside(&h.ctx, &ws, &before).await;
+    assert!(note.is_none(), "{note:?}");
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    assert!(!c.problems.iter().any(|p| p.code == "UNCOMMITTED_CHANGES"));
+    // A file the agent writes inside it later is still the run's by place; one beside it counts.
+    std::fs::write(ws.join("mine.txt"), "mine").unwrap();
     let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
     assert!(c.problems.iter().any(|p| p.code == "UNCOMMITTED_CHANGES"));
-    let d = c
+    // A second run over the same directory keeps it set aside.
+    std::fs::remove_file(ws.join("mine.txt")).unwrap();
+    let before = iii_cloud::run::dirty_snapshot(&ws).await.unwrap();
+    std::fs::write(ws.join("data/0.db"), "y").unwrap();
+    iii_cloud::run::set_aside(&h.ctx, &ws, &before).await;
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    assert!(!c.problems.iter().any(|p| p.code == "UNCOMMITTED_CHANGES"));
+}
+
+#[tokio::test]
+async fn a_dependency_folder_the_repo_does_not_ignore_is_one_problem_for_the_agent() {
+    let (h, _s, _repo, ws) = setup().await;
+    create(&h.ctx, ready_req()).await.unwrap();
+    let before = iii_cloud::run::dirty_snapshot(&ws).await.unwrap();
+    for i in 0..600 {
+        let d = ws.join(format!("node_modules/p{i}"));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("index.js"), "x").unwrap();
+    }
+    iii_cloud::run::set_aside(&h.ctx, &ws, &before).await;
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    assert!(!c.problems.iter().any(|p| p.code == "UNCOMMITTED_CHANGES"));
+    let found: Vec<_> = c
         .problems
         .iter()
-        .find(|p| p.code == "UNCOMMITTED_CHANGES")
-        .and_then(|p| p.detail.clone())
-        .unwrap();
+        .filter(|p| p.code == "DEPENDENCY_FOLDER_NOT_IGNORED")
+        .collect();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].owner, Owner::Agent);
     assert!(
-        d.contains("Some of these may be what the interrupted local run wrote"),
-        "{d}"
+        found[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("node_modules/")
+    );
+    assert!(found[0].fix.as_deref().unwrap().contains(".gitignore"));
+    // Ignored and committed: the problem goes.
+    std::fs::write(ws.join(".gitignore"), "node_modules/\n").unwrap();
+    git(&ws, &["add", ".gitignore"]);
+    git(&ws, &["commit", "-q", "-m", "ignore"]);
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    assert!(
+        !c.problems
+            .iter()
+            .any(|p| p.code == "DEPENDENCY_FOLDER_NOT_IGNORED")
     );
 }
 
@@ -814,18 +852,25 @@ async fn after_a_restart_mid_run_the_paths_are_not_called_the_agents_own() {
 }
 
 #[tokio::test]
-async fn a_run_over_five_hundred_files_says_so_and_a_big_file_is_compared_by_size_and_time() {
+async fn a_run_over_five_hundred_files_in_an_existing_folder_says_so_and_a_big_file_is_compared_by_size_and_time()
+ {
     let (h, _s, _repo, ws) = setup().await;
     create(&h.ctx, ready_req()).await.unwrap();
-    let before = iii_cloud::run::dirty_snapshot(&ws).await.unwrap();
+    // More than 500 files in a folder that was there: they cannot be told from the agent's own.
     std::fs::create_dir_all(ws.join("data")).unwrap();
+    std::fs::write(ws.join("data/keep.txt"), "k").unwrap();
+    git(&ws, &["add", "-A"]);
+    git(&ws, &["commit", "-q", "-m", "data"]);
+    let before = iii_cloud::run::dirty_snapshot(&ws).await.unwrap();
     for i in 0..501 {
         std::fs::write(ws.join(format!("data/{i}.db")), "x").unwrap();
     }
     let note = iii_cloud::run::set_aside(&h.ctx, &ws, &before).await;
     assert!(note.is_some_and(|n| n.contains("more than 500")));
     // A file over 4 MiB: set aside by size and time, and counted again once it is rewritten.
-    std::fs::remove_dir_all(ws.join("data")).unwrap();
+    for i in 0..501 {
+        std::fs::remove_file(ws.join(format!("data/{i}.db"))).unwrap();
+    }
     let before = iii_cloud::run::dirty_snapshot(&ws).await.unwrap();
     std::fs::write(ws.join("big.bin"), vec![1u8; 5 * 1024 * 1024]).unwrap();
     assert!(
@@ -1341,4 +1386,128 @@ async fn a_folder_the_agent_made_before_the_run_stays_when_the_run_writes_in_it(
     assert!(done.moved.is_empty());
     assert!(ws.join("data/queue/x.json").exists());
     assert!(ws.join("data/queue").is_dir());
+}
+
+#[tokio::test]
+async fn a_workers_own_dependency_folder_is_set_aside_whole_and_named_once() {
+    let (h, _s, _repo, ws) = setup().await;
+    create(&h.ctx, ready_req()).await.unwrap();
+    std::fs::create_dir_all(ws.join("web")).unwrap();
+    std::fs::write(ws.join("web/package-lock.json"), "{}").unwrap();
+    git(&ws, &["add", "-A"]);
+    git(&ws, &["commit", "-q", "-m", "web"]);
+    let before = iii_cloud::run::dirty_snapshot(&ws).await.unwrap();
+    for i in 0..600 {
+        let d = ws.join(format!("web/node_modules/p{i}"));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("index.js"), "x").unwrap();
+        std::fs::create_dir_all(ws.join("web/dist")).unwrap();
+        std::fs::write(ws.join(format!("web/dist/{i}.js")), "x").unwrap();
+    }
+    // The agent writes a new file in a new folder of its own while the run goes.
+    std::fs::create_dir_all(ws.join("migrations")).unwrap();
+    std::fs::write(ws.join("migrations/001.sql"), "select 1;").unwrap();
+    let note = iii_cloud::run::set_aside(&h.ctx, &ws, &before).await;
+    assert!(note.is_none(), "{note:?}");
+    // A file the agent writes beside them afterwards is not swallowed by the whole folders.
+    std::fs::write(ws.join("migrations/002.sql"), "select 2;").unwrap();
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    let uncommitted = c
+        .problems
+        .iter()
+        .find(|p| p.code == "UNCOMMITTED_CHANGES")
+        .expect("the agent's own file still counts");
+    assert!(
+        uncommitted
+            .detail
+            .as_deref()
+            .unwrap()
+            .starts_with("migrations/002.sql. "),
+        "{:?}",
+        uncommitted.detail
+    );
+    let deps: Vec<_> = c
+        .problems
+        .iter()
+        .filter(|p| p.code == "DEPENDENCY_FOLDER_NOT_IGNORED")
+        .collect();
+    assert_eq!(deps.len(), 1);
+    assert!(
+        deps[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("web/node_modules/")
+    );
+    let left = c
+        .problems
+        .iter()
+        .find(|p| p.code == "RUN_LEFT_FILES")
+        .and_then(|p| p.detail.clone())
+        .unwrap();
+    assert_eq!(
+        left.matches("web/node_modules/ (created during the run)")
+            .count(),
+        1,
+        "{left}"
+    );
+    assert!(
+        left.contains("web/dist/ (created during the run)"),
+        "{left}"
+    );
+    assert!(!left.contains("git checkout"), "{left}");
+}
+
+fn left_detail(c: &Check, code: &str) -> Option<String> {
+    c.problems
+        .iter()
+        .find(|p| p.code == code)
+        .and_then(|p| p.detail.clone())
+}
+
+#[tokio::test]
+async fn a_tracked_source_folder_named_target_is_not_a_dependency_folder_the_run_installed() {
+    let (h, _s, _repo, ws) = setup().await;
+    create(&h.ctx, ready_req()).await.unwrap();
+    std::fs::create_dir_all(ws.join("src/target")).unwrap();
+    std::fs::write(ws.join("src/target/mod.rs"), "x").unwrap();
+    git(&ws, &["add", "-A"]);
+    git(&ws, &["commit", "-q", "-m", "t"]);
+    std::fs::write(ws.join("src/target/new.rs"), "mine").unwrap();
+    let before = iii_cloud::run::dirty_snapshot(&ws).await.unwrap();
+    iii_cloud::run::set_aside(&h.ctx, &ws, &before).await;
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    assert_eq!(left_detail(&c, "DEPENDENCY_FOLDER_NOT_IGNORED"), None);
+    assert!(c.problems.iter().any(|p| p.code == "UNCOMMITTED_CHANGES"));
+}
+
+#[tokio::test]
+async fn a_big_build_folder_is_set_aside_alone_and_the_agents_file_beside_it_counts() {
+    let (h, _s, _repo, ws) = setup().await;
+    create(&h.ctx, ready_req()).await.unwrap();
+    let before = iii_cloud::run::dirty_snapshot(&ws).await.unwrap();
+    std::fs::create_dir_all(ws.join("services/api/src")).unwrap();
+    std::fs::write(ws.join("services/api/src/main.ts"), "mine").unwrap();
+    std::fs::create_dir_all(ws.join("services/api/dist")).unwrap();
+    for i in 0..501 {
+        std::fs::write(ws.join(format!("services/api/dist/{i}.js")), "x").unwrap();
+    }
+    let run_dir = tempfile::tempdir().unwrap();
+    iii_cloud::run::set_aside_run(&h.ctx, &ws, &before, Some(run_dir.path())).await;
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    // The file is listed by name, not hidden under a folder; only the build folder is one entry.
+    let listed = left_detail(&c, "RUN_LEFT_FILES").unwrap();
+    assert!(listed.contains("services/api/src/main.ts"), "{listed}");
+    assert!(listed.contains("services/api/dist"), "{listed}");
+    assert!(
+        !listed.contains("and more"),
+        "two entries listed, nothing more: {listed}"
+    );
+    // What the agent writes there afterwards counts; under a folder set aside whole nothing would.
+    std::fs::write(ws.join("services/api/src/main.ts"), "mine, edited").unwrap();
+    std::fs::write(ws.join("services/api/src/new.ts"), "later").unwrap();
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    let own = left_detail(&c, "UNCOMMITTED_CHANGES").expect("the agent's files count");
+    assert!(own.contains("services/api/src/"), "{own}");
+    assert!(!own.contains("dist"), "{own}");
 }
