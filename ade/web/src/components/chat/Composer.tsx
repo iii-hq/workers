@@ -185,7 +185,7 @@ export function composerControlNodes(
  * sheet) they are bare pills; in the Options popover's list each sits
  * beside its name.
  */
-const ComposerPickerListContext = createContext(false)
+export const ComposerPickerListContext = createContext(false)
 
 function ComposerPickerRow({
   label,
@@ -197,8 +197,9 @@ function ComposerPickerRow({
   const listed = useContext(ComposerPickerListContext)
   if (!listed) return <>{children}</>
   if (!label) {
+    // A control that renders null leaves its display:contents wrapper empty: no row.
     return (
-      <span className="col-span-2 flex min-h-9 min-w-0 items-center">
+      <span className="col-span-2 flex min-h-9 min-w-0 items-center has-[>[data-iii-ui]:empty]:hidden">
         {children}
       </span>
     )

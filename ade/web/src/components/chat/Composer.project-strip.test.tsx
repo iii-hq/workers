@@ -1,13 +1,18 @@
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
+import { ScopedExtension } from '@/lib/ui-loader'
 import {
   getExtComposerControls,
   type RegisteredComposerControl,
   registerExtComposerControl,
 } from '@/lib/ui-slots'
 import type { ComposerControlProps } from '@/types/injectable-ui'
-import { Composer, composerControlNodes } from './Composer'
+import {
+  Composer,
+  ComposerPickerListContext,
+  composerControlNodes,
+} from './Composer'
 
 function control(
   id: string,
@@ -84,5 +89,41 @@ describe('composer controls placement', () => {
 
     // No strip, no project controls.
     expect(renderComposer(controls, false)).not.toContain('ide-worktree')
+  })
+})
+
+describe('an unlabeled composer control', () => {
+  it('takes no row in the Options list when it renders nothing', () => {
+    const scoped = (body: ReactNode) => () => (
+      <ScopedExtension scope="iii-directory" path="iii-directory/page.js">
+        {body}
+      </ScopedExtension>
+    )
+    const controls = composerControlNodes(
+      [
+        { id: 'profile-options', render: scoped(null) },
+        {
+          id: 'judge-provider',
+          label: 'Judge',
+          render: scoped(<span data-control="judge" />),
+        },
+      ],
+      {
+        sessionId: 's1',
+        isStreaming: false,
+        metadata: {},
+        setMetadata: vi.fn(),
+      },
+    )
+    const html = renderToStaticMarkup(
+      <ComposerPickerListContext.Provider value>
+        {controls.footer}
+      </ComposerPickerListContext.Provider>,
+    ).replaceAll('&gt;', '>')
+    expect(html).toMatch(
+      /<span class="[^"]*\bcol-span-2\b[^"]*\bhas-\[>\[data-iii-ui\]:empty\]:hidden\b[^"]*"><div data-iii-ui="iii-directory" style="display:contents"><\/div><\/span>/,
+    )
+    expect(html).toContain('<span class="text-sm text-ink-faint">Judge</span>')
+    expect(html).toContain('data-control="judge"')
   })
 })

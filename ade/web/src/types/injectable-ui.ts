@@ -728,7 +728,8 @@ export interface ComposerControlRegistration {
   /**
    * The control's name when the composer folds its pickers into a list
    * (a row too narrow for every pill): "Judge" beside the judge's own pill.
-   * A control without one fills its row alone.
+   * A control without one fills its row alone, and takes no row when it
+   * renders `null`.
    */
   label?: string
 }
