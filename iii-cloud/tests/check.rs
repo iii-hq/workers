@@ -467,7 +467,10 @@ async fn a_cloud_that_plans_another_file_or_none_is_a_cloud_error() {
         // Without a plan the lock is looked for here, beside the asked file.
         assert!(
             c.problems.iter().any(|p| p.code == "LOCK_MISSING"
-                && p.file.as_deref() == Some("worker-compose-next.lock")),
+                && p.file.as_deref() == Some("worker-compose-next.lock")
+                && p.detail
+                    .as_deref()
+                    .is_some_and(|d| d.contains("pins the exact version"))),
             "{:?}",
             c.problems
         );
@@ -1306,7 +1309,8 @@ async fn waiting_runs_stopping_as(h: &Harness, ws: &std::path::Path, compose: &s
     });
     std::fs::write(
         ws.join("worker-compose.yaml"),
-        "startup_timeout: 300s\ncontainers:\n  alpha:\n    worker: package://foo\n",
+        // 30 s under the test tick: a run that outlives the slowest test (3 s ended it mid-test).
+        "startup_timeout: 3000s\ncontainers:\n  alpha:\n    worker: package://foo\n",
     )
     .unwrap();
     git(ws, &["commit", "-qam", "a worker"]);
@@ -1506,6 +1510,7 @@ async fn a_hand_offs_check_of_another_environment_still_records_its_compose_file
             deployment_id: None,
             text: None,
             candidate: None,
+            problem_ids: None,
         },
     )
     .await

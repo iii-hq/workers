@@ -11,6 +11,7 @@ description: Take any project to iii cloud from your harness — sign in, check 
 dependencies:
   configuration: "latest"
   secrets: "latest"
+  harness: "latest"
 config:
   cloud_url: https://cloud.iii.dev
   iii_bin: iii
@@ -19,4 +20,4 @@ config:
   postgres_image: pgvector/pgvector:pg17
   run_timeout_s: 900
   data_dir: data/iii-cloud
-  auto_fix: true
+  auto_fix: false

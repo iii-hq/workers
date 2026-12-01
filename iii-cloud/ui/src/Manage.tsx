@@ -39,7 +39,7 @@ import {
 } from './model'
 import { FailedActions, PromoteAction, useMissing, usePromote } from './NextActions'
 import { ProposedDialog } from './ProposedDialog'
-import { ErrorPanel, Fresh, NewTabHint, Notice, PathBar, StaleNotice, useSwitch } from './parts'
+import { ErrorPanel, Fresh, Guard, NewTabHint, Notice, PathBar, StaleNotice, useSwitch } from './parts'
 import { RetryDialog } from './RetryDialog'
 import { RollbackDialog } from './RollbackDialog'
 import { type AreaProps, envState, type Proposed, pathOf, type Route, type RouteAt } from './route'
@@ -266,60 +266,62 @@ function EnvHome({
   useEffect(() => () => setRestarting(envId, []), [envId])
   return (
     <>
-      {restarting ? (
-        <WatchWarn
-          host={host}
-          status={status}
-          envId={envId}
-          watch={watch}
-          target={target}
-          onRollback={setRollingBack}
-          go={go}
-        />
-      ) : (
-        <NextCard
-          host={host}
-          status={status}
-          envId={envId}
-          next={next}
-          go={go}
-          aside={
-            live && env && !narrow && !next.deployId && !next.promote
-              ? deploysFrom(status, env).aside.map((l) => (
-                  <span key={l} className="iii-cloud-line">
-                    {l}
-                  </span>
-                ))
-              : undefined
-          }
-          onAgain={next.state === 'blocked' ? plan.refetch : undefined}
-          buttons={
-            failed ? (
-              <FailedActions host={host} status={status} deploy={failed} go={go} onRetry={setRetrying} />
-            ) : next.promote ? (
-              <PromoteAction host={host} status={status} promote={next.promote} />
-            ) : undefined
-          }
-        >
-          {next.state === 'blocked' && plan.issues ? <PlanIssues issues={plan.issues} /> : null}
-          {failed && live && env && missing.read && missing.commits?.length !== 0 ? (
-            <CommitList
-              status={status}
-              heading={`In #${failed.number}, not live on ${env.name} yet${missing.commits ? `: ${plural(missing.commits.length, 'commit')} since #${live.number}` : ''}`}
-              commits={missing.commits}
-              compare={compareUrl(status, live.sha, failed.commit.sha)}
-            />
-          ) : null}
-          {next.promote ? (
-            <CommitList
-              status={status}
-              heading={`On ${next.promote.from.name}, not on ${next.promote.to.name}: ${plural(next.promote.commits.length, 'commit')}`}
-              commits={next.promote.commits}
-              compare={compareUrl(status, next.promote.target.sha, next.promote.serving.sha)}
-            />
-          ) : null}
-        </NextCard>
-      )}
+      <Guard what="The environment's status">
+        {restarting ? (
+          <WatchWarn
+            host={host}
+            status={status}
+            envId={envId}
+            watch={watch}
+            target={target}
+            onRollback={setRollingBack}
+            go={go}
+          />
+        ) : (
+          <NextCard
+            host={host}
+            status={status}
+            envId={envId}
+            next={next}
+            go={go}
+            aside={
+              live && env && !narrow && !next.deployId && !next.promote
+                ? deploysFrom(status, env).aside.map((l) => (
+                    <span key={l} className="iii-cloud-line">
+                      {l}
+                    </span>
+                  ))
+                : undefined
+            }
+            onAgain={next.state === 'blocked' ? plan.refetch : undefined}
+            buttons={
+              failed ? (
+                <FailedActions host={host} status={status} deploy={failed} go={go} onRetry={setRetrying} />
+              ) : next.promote ? (
+                <PromoteAction host={host} status={status} promote={next.promote} />
+              ) : undefined
+            }
+          >
+            {next.state === 'blocked' && plan.issues ? <PlanIssues issues={plan.issues} /> : null}
+            {failed && live && env && missing.read && missing.commits?.length !== 0 ? (
+              <CommitList
+                status={status}
+                heading={`In #${failed.number}, not live on ${env.name} yet${missing.commits ? `: ${plural(missing.commits.length, 'commit')} since #${live.number}` : ''}`}
+                commits={missing.commits}
+                compare={compareUrl(status, live.sha, failed.commit.sha)}
+              />
+            ) : null}
+            {next.promote ? (
+              <CommitList
+                status={status}
+                heading={`On ${next.promote.from.name}, not on ${next.promote.to.name}: ${plural(next.promote.commits.length, 'commit')}`}
+                commits={next.promote.commits}
+                compare={compareUrl(status, next.promote.target.sha, next.promote.serving.sha)}
+              />
+            ) : null}
+          </NextCard>
+        )}
+      </Guard>
       {/* Something else comes first (the check waits for you, a deploy goes): what blocks the branch still shows. */}
       {plan.issues && next.state !== 'blocked' && !restarting ? (
         <NextCard
@@ -338,11 +340,13 @@ function EnvHome({
           <PlanIssues issues={plan.issues} />
         </NextCard>
       ) : null}
-      {watch.open && !narrow ? (
-        <WatchPanel watch={watch} />
-      ) : (
-        <LiveNow host={host} status={status} envId={envId} feed={feed} narrow={narrow} reads={reads} go={go} />
-      )}
+      <Guard what="Live now">
+        {watch.open && !narrow ? (
+          <WatchPanel watch={watch} />
+        ) : (
+          <LiveNow host={host} status={status} envId={envId} feed={feed} narrow={narrow} reads={reads} go={go} />
+        )}
+      </Guard>
       <div className="iii-cloud-envcols">
         <Deployments
           host={host}
@@ -362,15 +366,27 @@ function EnvHome({
         />
         <div className="iii-cloud-envside">
           {live ? (
-            <WorkersPanel
-              health={health}
-              machines={machines}
-              restartUrl={env ? envPageUrl(status, '', env.name) : null}
-            />
+            <Guard what="The workers">
+              <WorkersPanel
+                health={health}
+                machines={machines}
+                restartUrl={env ? envPageUrl(status, '', env.name) : null}
+              />
+            </Guard>
           ) : null}
-          <DataPanel host={host} status={status} envId={envId} />
-          {live && env ? <AddressPanel host={host} status={status} envId={envId} envName={env.name} /> : null}
-          {live ? null : <ActivityPanel host={host} status={status} envId={envId} />}
+          <Guard what="Data">
+            <DataPanel host={host} status={status} envId={envId} />
+          </Guard>
+          {live && env ? (
+            <Guard what="The address">
+              <AddressPanel host={host} status={status} envId={envId} envName={env.name} />
+            </Guard>
+          ) : null}
+          {live ? null : (
+            <Guard what="Activity">
+              <ActivityPanel host={host} status={status} envId={envId} />
+            </Guard>
+          )}
         </div>
       </div>
       {propose ? (

@@ -54,6 +54,17 @@
       "kind": {
         "$ref": "#/definitions/HandoffKind"
       },
+      "problem_ids": {
+        "default": null,
+        "description": "The items to fix: `Problem.id`s, and `\"local_run\"` for the check's failed local run. Absent or empty: all of them.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "text": {
         "default": null,
         "description": "The plain chat text the page would post. With it, a follow-up goes into the agent's existing chat: the worker sends it itself.",

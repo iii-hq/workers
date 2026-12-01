@@ -426,6 +426,11 @@ export function useActions(host: Host) {
         return out
       } catch (err) {
         const refused = workerError(err, errorCode(err), errorMessage(err))
+        // Not a failure: the check is stored and the page already asks for the value; the run starts when it is saved.
+        if (/^RUN_WAITS_FOR_/.test(refused.code)) {
+          void hubOf(host).refresh(false)
+          return null
+        }
         if (alive.current) setError(refused)
         // The worker answered (it is not a timeout or a lost connection): it refused the `use`, nothing was replaced.
         if (marksMove && !isTransportError(refused)) hubOf(host).restoreMove(useEnv, before)

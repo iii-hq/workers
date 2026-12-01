@@ -86,9 +86,9 @@ describe('one screen, no step rail', () => {
     expect(text()).toContain("6 commits dev doesn't have, 2 by your agent")
     // The plan's line opens in place: what it runs.
     await click(
-      [...el.querySelectorAll('.iii-cloud-cs-cline')].find((l) => l.textContent?.includes("iii cloud's plan")),
+      [...el.querySelectorAll('button.iii-cloud-cs-stagebtn')].find((l) => l.textContent?.includes("iii cloud's plan")),
     )
-    expect(region("iii cloud's plan, open")?.textContent).toContain('11 workers in 3 groups')
+    expect(el.querySelector('#iii-cloud-cs-detail')?.textContent).toContain('11 workers in 3 groups')
     expect(el.querySelector('input[type=checkbox]')).toBeNull()
     await click(btn('Deploy to dev…'))
     // The confirmation says what the deploy does; confirming sends it.
@@ -135,6 +135,36 @@ describe('Change', () => {
     await click(btn('Cancel'))
     expect(region('What goes to dev')).toBeNull()
     expect(worker(h.calls)).toEqual([])
+  })
+
+  it('an environment on a test file: the fixture is marked and listed last, the real file is the one recommended', async () => {
+    const st = boards['deploy-what'].status
+    const p = st.project as NonNullable<Status['project']>
+    const fixture = 'apps/iii-api/test/race/worker-compose.yaml'
+    const real = 'apps/iii-api/worker-compose.yaml'
+    const file = (path: string) => ({ path, choosable: true, suggested_environment: null, issue: null, workers: 2 })
+    const h = await mount(
+      {
+        ...st,
+        project: { ...p, environment: { ...p.environment!, manifest: fixture } },
+        work_file: null,
+        compose_files: [file(fixture), file(real)],
+      },
+      ctx(route),
+    )
+    await click(btn('Change'))
+    const paths = [...el.querySelectorAll('[aria-label="Compose files in this folder"] [role=radio]')].map(
+      (r) => r.textContent,
+    )
+    expect(paths[0]).toContain(real)
+    expect(paths[0]).toContain('Recommended')
+    expect(paths[1]).toContain(fixture)
+    expect(paths[1]).toContain('Looks like a test file')
+    expect(region('What goes to dev')?.textContent).toContain('runs a file that looks like a test file')
+    expect(el.querySelector('.iii-cloud-cs-sub')?.textContent).toContain('looks like a test file')
+    await click(radio(real))
+    await click(btn('Check this instead'))
+    expect(worker(h.calls)[1].payload).toMatchObject({ manifest: real })
   })
 
   it('with the branches the worker lists, Code is a choice: the folder first, then the others', async () => {
@@ -597,6 +627,46 @@ describe('the deployment', () => {
     expect(handoff?.payload).toMatchObject({ kind: 'deploy_fix', deployment_id: 'dep-6' })
     expect(title()).toBe('The search worker ran out of memory while starting')
     expect(region('Problems')).toBeNull()
+  })
+
+  it('a deploy-fix hand-off whose chat never started says so once, and Hand off again sends the same deploy-fix', async () => {
+    const failed = boards['deploy-follow-failed'].status
+    const dead = {
+      ...failed,
+      agent: {
+        handoff_id: 'ho-5',
+        session_id: null,
+        state: 'stopped',
+        kind: 'deploy_fix',
+        started_at: new Date().toISOString(),
+        last_activity_at: new Date().toISOString(),
+        steps: 0,
+        current: null,
+        question: null,
+        note: "The chat didn't start. Hand it off again from the page.",
+      },
+    } as unknown as Status
+    const h = await mount(dead, ctx({ at: 'deploy', env: DEV.id, deploy: 'dep-6' }), {
+      'iii-cloud::handoff': { id: 'ho-6', marker: '[iii-cloud handoff ho-6]', delivered: false },
+    })
+    expect(text().split("The chat didn't start").length - 1).toBe(1)
+    await click(btn('Hand off again'))
+    await flush()
+    expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({
+      kind: 'deploy_fix',
+      deployment_id: 'dep-6',
+    })
+  })
+
+  it('a ready check has no "The chat didn\'t start" notice', async () => {
+    const stopped = boards['state-stopped'].status
+    const s = {
+      ...stopped,
+      check: { ...stopped.check!, ready: true, problems: [] },
+      agent: { ...stopped.agent!, state: 'stopped', note: "The chat didn't start. Hand it off again from the page." },
+    } as Status
+    await mount(s, ctx({ at: 'deploy', env: DEV.id }))
+    expect(text()).not.toContain("The chat didn't start")
   })
 
   it("an agent's proposal to cancel a deployment that has failed since says there is nothing to cancel", async () => {

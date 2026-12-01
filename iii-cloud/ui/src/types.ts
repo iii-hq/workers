@@ -32,10 +32,12 @@ export type Status = {
   refreshed_at: string | null
   agent?: AgentRun | null
   handoff_brief?: HandoffBrief | null
-  /** The worker's `auto_fix` setting; absent on an older worker (read as on). */
+  /** The worker's `auto_fix` setting; absent on an older worker (read as off: nothing starts by itself). */
   auto_fix?: boolean
   /** The worktree's compose files for the app file picker; `choosable` false says why in `issue`. */
   compose_files?: ComposeFile[]
+  /** The same for `candidate`'s folder (an add-project step), also when iii cloud already has the repository. */
+  candidate_compose_files?: ComposeFile[]
   /** Folders and cloud projects used before, newest first: never the current one, nor a folder that is gone. */
   recent_projects?: RecentProject[]
   /** A folder `project::resolve` read while another project is selected: Setup's add-project steps show it. `project::use` selects it and clears this. */
@@ -457,6 +459,8 @@ export type AgentRun = {
   note?: string | null
   /** What it waits for when `state` is `waiting` (a wake it armed): "the run here to end". */
   waiting_for?: string | null
+  /** The items this hand-off covers (`Problem.id`s, `local_run`); empty or absent: all of them. */
+  problem_ids?: string[]
 }
 
 export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import'
@@ -497,6 +501,8 @@ export type HandoffBrief = {
   commit: string | null
   agent_problems: BriefProblem[]
   person_problems: BriefProblem[]
+  /** The items this hand-off covers (`Problem.id`s, `local_run`); empty or absent: all of them. */
+  problem_ids?: string[]
   deploy: {
     id: string
     stage: string | null

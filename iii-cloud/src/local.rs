@@ -1269,7 +1269,7 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
             out.push(here(
                 "LOCK_MISSING",
                 "Lock missing".into(),
-                Some(lock.clone()),
+                Some(crate::problems::lock_detail(&lock)),
                 Owner::Agent,
                 Some(lock),
             ));

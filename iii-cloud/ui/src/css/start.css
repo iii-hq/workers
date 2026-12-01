@@ -19,6 +19,13 @@
   min-width: 0;
   font-size: 13px;
 }
+/* A long address ends in an ellipsis instead of being cut mid-word. */
+[data-iii-ui='iii-cloud'] .iii-cloud-start-account > .iii-cloud-grow {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-start-adds {
   display: flex;
   flex-direction: column;

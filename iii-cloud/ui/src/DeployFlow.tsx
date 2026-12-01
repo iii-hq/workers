@@ -42,6 +42,7 @@ import { Deleted } from './Manage'
 import {
   ago,
   appFile,
+  bestFile,
   COMPOSE_ISSUE,
   composeFile,
   deployableCheck,
@@ -54,6 +55,7 @@ import {
   lapse,
   lastWentLive,
   listMayHideServing,
+  looksLikeTest,
   minutesLabel,
   needsAction,
   planCodeWords,
@@ -352,8 +354,14 @@ function ChangePanel({
   const p = status.project
   const env = p?.environment
   if (!p || !env) return null
-  const files = status.compose_files ?? []
+  const files = [...(status.compose_files ?? [])].sort(
+    (a, b) => Number(looksLikeTest(a.path)) - Number(looksLikeTest(b.path)),
+  )
   const current = composeFile(env.manifest)
+  // A test file is never the way forward while a real one exists: say so, and point at the one to take.
+  const better = looksLikeTest(current)
+    ? bestFile(files.filter((f) => f.choosable && !looksLikeTest(f.path)))
+    : undefined
   const changed = uncommittedCount(p.checkout.changed_files)
   const secrets = secretsNote(p.checkout.changed_files)
   const sources = env.production ? null : sourcesOf(p, env.name)
@@ -454,12 +462,20 @@ function ChangePanel({
             </span>
             <fieldset className="iii-cloud-cs-fieldset">
               <legend className="iii-cloud-cs-sr">Compose file</legend>
+              {better ? (
+                <p className="iii-cloud-cs-sub">
+                  {env.name} runs a file that looks like a test file. To change that, pick <Mono>{better.path}</Mono>{' '}
+                  and press Check this instead.
+                </p>
+              ) : null}
               <List role="radiogroup" aria-label="Compose files in this folder" className="iii-cloud-cs-choices">
                 {(files.length ? files : [{ path: current, choosable: true, workers: null, issue: null }]).map((f) => {
                   const on = f.path === pick
                   const note = [
                     f.workers != null ? plural(f.workers, 'worker') : null,
                     f.path === current ? `what ${env.name} runs now` : `${env.name} switches to it with this deploy`,
+                    looksLikeTest(f.path) ? 'Looks like a test file' : null,
+                    f.path === better?.path ? 'Recommended' : null,
                     f.choosable ? null : (COMPOSE_ISSUE[f.issue ?? ''] ?? f.issue),
                   ]
                     .filter(Boolean)
@@ -607,7 +623,7 @@ function Watching({
   const trusted = !!health && !!workersStage && workersStage.state !== 'next'
   const groups = (machines.data?.groups ?? []).map((g) => {
     const workers = g.workers.map((name) => {
-      const w = trusted ? health?.workers.find((x) => x.group === g.name && x.worker === name) : undefined
+      const w = trusted ? health?.workers?.find((x) => x.group === g.name && x.worker === name) : undefined
       const restarts =
         w && !w.ready && workersStage?.state === 'run' && (w.crashloop || (w.restarts ?? 0) > 0)
           ? (w.restarts ?? 0)

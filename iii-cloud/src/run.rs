@@ -129,12 +129,15 @@ impl Drop for GroupKill {
 struct Fail {
     code: String,
     message: String,
+    /// The line of the tool's own output that says why (redacted): the stage row shows it.
+    cause: Option<String>,
 }
 
 fn fail(code: &str, message: impl Into<String>) -> Fail {
     Fail {
         code: code.into(),
         message: message.into(),
+        cause: None,
     }
 }
 
@@ -597,6 +600,42 @@ pub async fn start_with(
     key: Option<String>,
     until: Instant,
 ) -> Res<Run> {
+    // A value the run needs and does not have: the run would only fail on it. The page asks for it
+    // and checks again once it is saved.
+    let missing: Vec<String> = ctx.store.read(|s| {
+        s.find_check(&check_id)
+            .into_iter()
+            .flat_map(|c| c.problems.iter())
+            .filter(|p| p.code == "LOCAL_VARIABLE_UNSET" && !p.skipped)
+            .filter_map(|p| p.variable.clone())
+            .collect()
+    });
+    if !missing.is_empty() {
+        return Err(CloudError::new(
+            "RUN_WAITS_FOR_VALUES",
+            format!(
+                "The local run waits for a value: {}. The page asks for it; it runs again once the value is saved.",
+                missing.join(", ")
+            ),
+        ));
+    }
+    // Without its lock file compose stops at once, after the install, build and database stages
+    // were skipped: the agent creates it first.
+    let lock = ctx.store.read(|s| {
+        s.find_check(&check_id)
+            .into_iter()
+            .flat_map(|c| c.problems.iter())
+            .find(|p| p.code == "LOCK_MISSING" && !p.skipped)
+            .map(|p| p.file.clone().unwrap_or_else(|| "the lock file".into()))
+    });
+    if let Some(file) = lock {
+        return Err(CloudError::new(
+            "RUN_WAITS_FOR_LOCK",
+            format!(
+                "The local run waits for the lock file {file}. Your agent creates it; the run starts once it is committed."
+            ),
+        ));
+    }
     let slot = sel.workspace.to_string_lossy().into_owned();
     let (id, cancel_rx, guard, followers) = 'slot: loop {
         let step = {
@@ -752,6 +791,20 @@ pub async fn start_with(
         }
     });
     Ok(run)
+}
+
+/// The first line of a process's output that reads as an error (at most 300 characters).
+fn first_error_line(text: &str) -> Option<String> {
+    text.lines().map(str::trim).find_map(|l| {
+        if l.contains("COMPOSE_LOCK_REQUIRED") {
+            return Some("The compose file has no lock file yet. Your agent creates it with `iii compose build`.".to_string());
+        }
+        let low = l.to_lowercase();
+        ["error", "not set", "failed"]
+            .iter()
+            .any(|w| low.contains(w))
+            .then(|| l.chars().take(300).collect())
+    })
 }
 
 /// `HH:MM` on this machine's clock of an RFC 3339 time (the run's `started_at`).
@@ -1222,7 +1275,14 @@ impl Exec {
         }
         self.run.waiting_on = None;
         self.note(&format!("!! {:?} failed: {}: {}", stage, f.code, f.message));
-        self.set(stage, StageStatus::Failed, Some(cut(&f.message, 200)));
+        if let Some(cause) = &f.cause {
+            self.note(&format!("!! cause: {cause}"));
+        }
+        self.set(
+            stage,
+            StageStatus::Failed,
+            Some(cut(f.cause.as_deref().unwrap_or(&f.message), 200)),
+        );
         self.run.status = RunStatus::Failed;
         self.run.error = Some(RunError {
             stage,
@@ -1918,10 +1978,13 @@ impl Exec {
                 let gone = self.exited_in_compose_log();
                 if gone.is_empty() {
                     self.append_compose_log();
-                    return Err(fail(
+                    // The first line that says why, so nobody has to open the raw log.
+                    let mut f = fail(
                         "COMPOSE_FAILED",
                         format!("`iii compose` exited {code} before the workers connected."),
-                    ));
+                    );
+                    f.cause = self.compose_error_line().await;
+                    return Err(f);
                 }
                 return Err(self.workers_fail(
                     format!("{} exited before it connected.", gone.join(", ")),
@@ -2112,6 +2175,19 @@ impl Exec {
                 Some(rest.split_once('\'')?.0.to_string())
             })
             .collect()
+    }
+
+    /// The first line of compose's output that says why it stopped, redacted. Its output pump may
+    /// still be writing when the exit is seen: looked for for up to a second.
+    async fn compose_error_line(&self) -> Option<String> {
+        for _ in 0..20 {
+            let text = std::fs::read_to_string(self.dir.join("compose.log")).unwrap_or_default();
+            if let Some(l) = first_error_line(&text) {
+                return Some(self.redact(&l));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        None
     }
 
     fn append_compose_log(&self) {
@@ -2774,4 +2850,22 @@ pub fn missing_script(cmd: &str, dir: &Path) -> Option<String> {
         .and_then(Value::as_object)
         .is_some_and(|s| s.contains_key(script));
     (!has).then(|| script.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_error_line;
+
+    #[test]
+    fn the_first_error_line_of_compose_names_the_cause() {
+        let log = "starting\n  \nError: variable ${API_TOKEN} is not set\nother error\n";
+        assert_eq!(
+            first_error_line(log).as_deref(),
+            Some("Error: variable ${API_TOKEN} is not set")
+        );
+        assert_eq!(first_error_line("all fine\n"), None);
+        let lock =
+            "error[COMPOSE_LOCK_REQUIRED]: /x/worker-compose.iii-cloud-run.lock does not exist";
+        assert!(!first_error_line(lock).unwrap().contains("/x/"));
+    }
 }

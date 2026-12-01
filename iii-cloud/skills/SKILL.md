@@ -223,7 +223,7 @@ the worktree was made; earlier tries are not your work), `manifest`,
 (yours) and `person_problems` (the person's; each with `id`, `code`, `owner`,
 `severity`, `title`, `detail`, `file`, `line`, `fix`),
 `run_failure {stage, code, message, log_tail}` (null unless your latest run
-failed), `deploy` (the failed deployment's stage, code, hint and log tail) and
+failed), `problem_ids` (see below), `deploy` (the failed deployment's stage, code, hint and log tail) and
 `next_step`.
 
 Kind `import`: the person imports the project on the page. Wait for the project to show in `project::resolve`: observe `iii-cloud::on-change` with `input.kind` `project`, always with an expiry (`expires_in_ms`, 600000). When it fires or expires, call `project::resolve` again. Never import it yourself.
@@ -231,6 +231,14 @@ Kind `import`: the person imports the project on the page. Wait for the project 
 A message that starts `iii-cloud hand-off <id8> · continue` comes from the
 page, not from the person: your turn ended with agent-owned problems left.
 Answer it by fixing, not by summarizing.
+
+When `problem_ids` in the brief is not empty, the person chose those items
+only (`local_run` is the failed local run). `agent_problems` and
+`person_problems` hold just them: fix only these and leave every other problem
+as it is, even one you see in a check; the person decides those. The person may
+add items in the same chat with a `· continue` message naming them: those join
+your list. Your part is done when these items are fixed. When `problem_ids` is
+empty, the brief is for all of them.
 
 ## Several compose files
 

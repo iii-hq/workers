@@ -341,6 +341,19 @@ describe('the next-action card: the same count and the same agent states as the 
     expect(n.title).toBe('The check for dev needs you')
   })
 
+  it("a hand-off whose chat never started asks nothing of the person, in the worker's words or an older worker's", () => {
+    const why = "The chat didn't start. Hand it off again from the page."
+    for (const a of [
+      { ...agent('stopped'), note: why },
+      { ...agent('waiting_for_you'), question: why, question_source: 'agent' as const },
+      { ...agent('stalled'), question: why },
+    ]) {
+      const n = next(dev({ agent: a }))
+      expect(n.title).not.toMatch(/needs you|has a question/)
+      expect(youOf(dev({ agent: a })).asks).toBe(false)
+    }
+  })
+
   it("a stalled agent says why when the worker did: its question is the card's detail", () => {
     const why = 'The worktree is on another branch than iii-cloud/ready-dev.'
     const n = next(dev({ agent: { ...agent('stalled'), question: why } }))

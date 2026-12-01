@@ -82,6 +82,14 @@
               "null"
             ]
           },
+          "problem_ids": {
+            "default": [],
+            "description": "The items this hand-off covers (`Problem.id`s, `\"local_run\"`); empty: all of them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "question": {
             "description": "The open question's text, when the agent waits for an answer.",
             "type": [
@@ -1284,6 +1292,14 @@
             "description": "The ones the person decides: bring each with a recommendation.",
             "items": {
               "$ref": "#/definitions/BriefProblem"
+            },
+            "type": "array"
+          },
+          "problem_ids": {
+            "default": [],
+            "description": "The items this hand-off covers (`Problem.id`s, `\"local_run\"`); empty: all of them.",
+            "items": {
+              "type": "string"
             },
             "type": "array"
           },
@@ -2808,6 +2824,14 @@
         ],
         "default": null,
         "description": "A folder `project::resolve` read while another project is selected: Setup's add-project steps show it. `project::use` selects it and clears this."
+      },
+      "candidate_compose_files": {
+        "default": [],
+        "description": "The same for `candidate`'s folder (an add-project step): its files, even for a repository iii cloud already has.",
+        "items": {
+          "$ref": "#/definitions/ImportableManifest"
+        },
+        "type": "array"
       },
       "check": {
         "anyOf": [

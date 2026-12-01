@@ -362,6 +362,14 @@
         },
         "type": "array"
       },
+      "problem_ids": {
+        "default": [],
+        "description": "The items this hand-off covers (`Problem.id`s, `\"local_run\"`); empty: all of them.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "project": {
         "description": "`<project> · <environment>`.",
         "type": [

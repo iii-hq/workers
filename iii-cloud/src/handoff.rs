@@ -335,6 +335,126 @@ async fn variable_names(ctx: &Ctx, team: &str, env: &str) -> Vec<String> {
         .collect()
 }
 
+/// A `ready` request while a `ready` hand-off of the environment is active (not stopped, not
+/// retired, its chat and worktree there). Scoped hand-off + scoped request: the new items join
+/// its scope and go into its chat as one plain message. All-hand-off + scoped request: nothing to
+/// add. Scoped hand-off + unscoped request: it widens to all and the request goes on as a follow-up
+/// (None: the caller's usual path). None too when there is no such hand-off.
+async fn join_active(
+    ctx: &Arc<Ctx>,
+    env: &str,
+    request: &HandoffRequest,
+) -> Option<HandoffResponse> {
+    let active = ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .find(|h| {
+                h.environment_id == env
+                    && h.kind == HandoffKind::Ready
+                    && h.agent.state != AgentPhase::Stopped
+                    && !retired(ctx, h)
+            })
+            .cloned()
+    })?;
+    // A request for all of an all hand-off is the usual path.
+    if active.agent.problem_ids.is_empty() && request.problem_ids.as_ref().is_none_or(Vec::is_empty)
+    {
+        return None;
+    }
+    // Its chat and worktree must be there; one with no chat yet is still starting.
+    if active.agent.session_id.is_some() && !hand_off_alive(ctx, &active).await {
+        return None;
+    }
+    let mut ids = request.problem_ids.clone().unwrap_or_default();
+    ids.dedup();
+    let reply = |h: &Handoff, delivered: bool, sent: bool| HandoffResponse {
+        id: h.id.clone(),
+        marker: h.marker.clone(),
+        delivered,
+        session_id: h.agent.session_id.clone(),
+        reused: true,
+        sent: Some(sent),
+        asks: false,
+    };
+    let scope = &active.agent.problem_ids;
+    if ids.is_empty() {
+        // Widen to all: every open problem goes into the chat as the continue.
+        ctx.store.update(|s| {
+            if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == active.id) {
+                h.agent.problem_ids.clear();
+                h.person_check_sent = None;
+                h.person_check_told = None;
+            }
+        });
+        return None;
+    }
+    if scope.is_empty() {
+        return Some(reply(&active, active.agent.session_id.is_some(), false));
+    }
+    let new: Vec<String> = ids.into_iter().filter(|i| !scope.contains(i)).collect();
+    if new.is_empty() {
+        return Some(reply(&active, active.agent.session_id.is_some(), false));
+    }
+    let text = ctx.store.read(|s| {
+        let check = s
+            .check
+            .iter()
+            .chain(s.checks.iter())
+            .find(|c| c.environment_id == env);
+        let lines: Vec<String> = new
+            .iter()
+            .map(|id| match check.and_then(|c| c.problems.iter().find(|p| p.id == *id)) {
+                Some(p) => match (&p.file, p.line) {
+                    (Some(f), Some(l)) => format!("{} ({f}:{l})", p.title),
+                    (Some(f), None) => format!("{} ({f})", p.title),
+                    _ => p.title.clone(),
+                },
+                None if id == LOCAL_RUN => "the failed local run".to_string(),
+                None => "an item the check no longer lists".to_string(),
+            })
+            .collect();
+        format!(
+            "{} · continue\nThe person also wants you to fix:\n{}\nOnly these, and what you already have; leave every other problem as it is.",
+            active.marker,
+            lines.join("\n")
+        )
+    });
+    let text = crate::run::redact(&text, &env_values(ctx));
+    ctx.store.update(|s| {
+        if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == active.id) {
+            for id in &new {
+                if !h.agent.problem_ids.contains(id) {
+                    h.agent.problem_ids.push(id.clone());
+                }
+            }
+            // The new items are not "told" yet by a check that ended before.
+            h.person_check_sent = None;
+        }
+    });
+    let asks = active.agent.session_id.is_some()
+        && active.agent.state == AgentPhase::WaitingForYou
+        && active.agent.question_source == Some(QuestionSource::Agent);
+    let delivered = match &active.agent.session_id {
+        // A real ask of the agent's is open: the page's text would read as its answer.
+        Some(_) if asks => false,
+        Some(session) => deliver(ctx, session, &text, &new_id()).await,
+        None => {
+            ctx.store.update(|s| {
+                if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == active.id) {
+                    h.pending_text = Some(match h.pending_text.take() {
+                        Some(old) => format!("{old}\n\n{text}"),
+                        None => text.clone(),
+                    });
+                }
+            });
+            false
+        }
+    };
+    let mut out = reply(&active, delivered, delivered);
+    out.asks = asks;
+    Some(out)
+}
+
 pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffResponse> {
     let sel = selected(ctx)?;
     // `import` is for a project iii cloud does not have yet: no check to point at.
@@ -381,6 +501,13 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 f.diagnosis = Some(d);
             }
         });
+    }
+    // The person picks items one by one: an active ready hand-off of this environment takes them
+    // in (its scope grows, or becomes all) instead of a second agent starting.
+    if request.kind == HandoffKind::Ready
+        && let Some(done) = join_active(ctx, &sel.env.id, &request).await
+    {
+        return Ok(done);
     }
     // A double click: an equal hand-off for this environment is still starting or
     // working (or was made under 90 s ago with no chat yet). That one stands.
@@ -506,20 +633,9 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                     deliver(ctx, session, &format!("{}\n{text}", h.marker), &new_id()).await
                 }
                 (Some(_), None) => true,
-                (None, Some(text)) => {
-                    // No chat yet: the text waits and goes in once the chat is found.
-                    let text = text.to_string();
-                    ctx.store.update(|s| {
-                        if let Some(h2) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
-                            h2.pending_text = Some(match h2.pending_text.take() {
-                                Some(old) => format!("{old}\n\n{text}"),
-                                None => text,
-                            });
-                        }
-                    });
-                    false
-                }
-                (None, None) => false,
+                // No chat yet: nothing to deliver to. The page starts the chat with the marker
+                // and its text; keeping the text here would send it a second time.
+                (None, _) => false,
             }
         };
         return Ok(HandoffResponse {
@@ -578,6 +694,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             note: None,
             waiting_for: None,
             question_source: None,
+            problem_ids: request.problem_ids.clone().unwrap_or_default(),
         },
         checked: false,
         pending_text: None,
@@ -850,7 +967,9 @@ pub fn resume(ctx: &Arc<Ctx>) {
         s.handoffs
             .iter()
             // Done is provisional: a hand-off is followed while its chat exists.
-            .filter(|h| h.agent.state != AgentPhase::Stopped && !retired(ctx, h))
+            .filter(|h| {
+                (h.agent.state != AgentPhase::Stopped || awaiting_late_chat(h)) && !retired(ctx, h)
+            })
             .map(|h| h.id.clone())
             .collect()
     });
@@ -866,7 +985,6 @@ pub fn follow(ctx: &Arc<Ctx>, id: String) {
     }
     let ctx = ctx.clone();
     tokio::spawn(async move {
-        let started = std::time::Instant::now();
         let mut local = Local::default();
         loop {
             match poll(&ctx, &id, &mut local).await {
@@ -879,28 +997,6 @@ pub fn follow(ctx: &Arc<Ctx>, id: String) {
                 .read(|s| s.handoffs.iter().find(|h| h.id == id).cloned())
                 .is_some_and(|h| retired(&ctx, &h))
             {
-                break;
-            }
-            // Stop looking for a chat that never shows up; a known chat is followed on.
-            let has_session = ctx.store.read(|s| {
-                s.handoffs
-                    .iter()
-                    .find(|h| h.id == id)
-                    .is_some_and(|h| h.agent.session_id.is_some())
-            });
-            if !has_session && started.elapsed() > ctx.secs(GIVE_UP_SECONDS) {
-                // Not a silent stop: say the hand-off made no progress.
-                let agent = ctx.store.update(|s| {
-                    let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
-                    h.agent.state = AgentPhase::Stalled;
-                    h.agent.question = Some(NO_PROGRESS_TEXT.to_string());
-                    // The chat never started: the person acts in the chat.
-                    h.agent.question_source = Some(QuestionSource::Agent);
-                    Some(h.agent.clone())
-                });
-                if let Some(agent) = agent {
-                    emit(&ctx, &agent);
-                }
                 break;
             }
             tokio::time::sleep(ctx.secs(5)).await;
@@ -1025,7 +1121,27 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     };
     // Only a stop ends it. Done is provisional: new activity or a pending question moves it back.
     if handoff.agent.state == AgentPhase::Stopped {
-        return Poll::Finished;
+        if !awaiting_late_chat(&handoff) {
+            return Poll::Finished;
+        }
+        // The message may be sent after all (an unsent draft): the chat that shows up revives the hand-off.
+        let Some(session) = find_session(ctx, &handoff, local).await else {
+            return Poll::Continue;
+        };
+        let revived = ctx.store.update(|s| {
+            let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
+            if !awaiting_late_chat(h) {
+                return None;
+            }
+            h.agent.state = AgentPhase::Working;
+            h.agent.note = None;
+            h.agent.session_id = Some(session);
+            Some(h.agent.clone())
+        });
+        if let Some(agent) = revived {
+            emit(ctx, &agent);
+        }
+        return Poll::Continue;
     }
     let mut agent = handoff.agent.clone();
     if agent.session_id.is_none() {
@@ -1034,17 +1150,14 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             None => {
                 // Never `starting` forever: no chat after 90 s means the message did not land.
                 let waited = now_ms() - handoff.asked_at_ms;
-                if waited > ctx.secs(NO_SESSION_SECONDS).as_millis() as i64
-                    && handoff.agent.state != AgentPhase::WaitingForYou
-                {
-                    agent.state = AgentPhase::WaitingForYou;
-                    agent.question = Some(NO_CHAT_TEXT.to_string());
-                    agent.question_source = Some(QuestionSource::Agent);
+                if waited > ctx.secs(NO_SESSION_SECONDS).as_millis() as i64 {
+                    // Nobody is asked anything: the hand-off ends, the reason in `note`.
+                    agent.state = AgentPhase::Stopped;
+                    agent.note = Some(NO_CHAT_TEXT.to_string());
                     ctx.store.update(|s| {
                         if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
                             h.agent.state = agent.state;
-                            h.agent.question = agent.question.clone();
-                            h.agent.question_source = agent.question_source;
+                            h.agent.note = agent.note.clone();
                         }
                     });
                     emit(ctx, &agent);
@@ -1247,7 +1360,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             .clone()
             .filter(|c| handoff.person_check_told.as_deref() != Some(c.as_str()))
     {
-        let lines = person_check_lines(ctx, &check_id);
+        let lines = person_check_lines(ctx, &check_id, &handoff.agent.problem_ids);
         let refused_lately = continuing && handoff.continue_refused;
         let sent = match &lines {
             None => Continue::Refused,
@@ -1287,7 +1400,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             let lines = if woken {
                 Some(vec![])
             } else {
-                person_check_lines(ctx, &check_id)
+                person_check_lines(ctx, &check_id, &handoff.agent.problem_ids)
             };
             // The chat refused our last "continue": no other inside the grace (as the Done branch).
             let refused_lately = continuing && handoff.continue_refused;
@@ -1418,7 +1531,9 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             let mut waiting: Option<((String, String), String)> = None;
             // A setting of the person's (a group) does not keep the run from the agent: only what
             // fails the run too (`person_blocks`), the one rule of `run_ask`.
+            let run_scoped = in_scope(&handoff.agent.problem_ids, LOCAL_RUN);
             if forced.is_none()
+                && run_scoped
                 && mine.is_empty()
                 && !ctx
                     .store
@@ -1471,7 +1586,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                     &theirs,
                     &open_value_names(ctx, &handoff),
                 ));
-            } else if !passed_run_here(ctx, &handoff) {
+            } else if run_scoped && !passed_run_here(ctx, &handoff) {
                 // Done is a ready check and a run here that passed for its commit.
                 phase = AgentPhase::WaitingForYou;
                 question = Some(NO_RUN_TEXT.to_string());
@@ -1509,8 +1624,11 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             // this poll), minus the problems that left the newest check.
             if h.agent.state != AgentPhase::Stopped {
                 let (working_on, note) = (h.agent.working_on.clone(), h.agent.note.clone());
+                // A request that landed meanwhile may have widened or grown the scope.
+                let scope = std::mem::take(&mut h.agent.problem_ids);
                 let env = h.environment_id.clone();
                 h.agent = agent.clone();
+                h.agent.problem_ids = scope;
                 let ended = matches!(agent.state, AgentPhase::Done | AgentPhase::Stopped);
                 h.agent.working_on = match (&open, ended) {
                     (Some(check), false) if check.environment_id == env => working_on
@@ -1545,9 +1663,17 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
 }
 
 const NO_SESSION_SECONDS: u64 = 90;
-const NO_PROGRESS_TEXT: &str = "No progress for 30 min: the chat never started. Open the chat and send the message, or try again.";
-const NO_CHAT_TEXT: &str =
-    "The chat didn't start. Open the chat and send the message, or try again.";
+const NO_CHAT_TEXT: &str = "The chat didn't start. Hand it off again from the page.";
+/// How long a hand-off that ended with no chat keeps looking for one.
+const LATE_CHAT_SECONDS: i64 = 30 * 60;
+
+/// Ended for want of a chat, and still within the time a late chat is picked up.
+fn awaiting_late_chat(h: &Handoff) -> bool {
+    h.agent.state == AgentPhase::Stopped
+        && h.agent.session_id.is_none()
+        && h.agent.note.as_deref() == Some(NO_CHAT_TEXT)
+        && now_ms() - h.asked_at_ms < LATE_CHAT_SECONDS * 1000
+}
 const CONFIRM_TEXT: &str =
     "Confirm the worktree folder in the chat (Use for chat), then the agent continues.";
 const STOPPED_TEXT: &str = "Your agent stopped; open the chat to see what it needs.";
@@ -1691,8 +1817,16 @@ fn own_checks<'a>(
     })
 }
 
+/// The id a scope uses for the failed local run of a check.
+const LOCAL_RUN: &str = "local_run";
+
+/// The hand-off covers this item: an empty scope is all of them.
+fn in_scope(scope: &[String], id: &str) -> bool {
+    scope.is_empty() || scope.iter().any(|s| s == id)
+}
+
 /// `(code, title)` of the blocking problems of `owner` in the hand-off's newest
-/// check; none once it is ready. Warnings never keep a hand-off open.
+/// check, only the scoped ones; none once it is ready. Warnings never keep a hand-off open.
 fn open_problems(ctx: &Ctx, handoff: &Handoff, owner: Owner) -> Vec<(String, String)> {
     ctx.store.read(|s| {
         own_checks(s, handoff)
@@ -1702,6 +1836,7 @@ fn open_problems(ctx: &Ctx, handoff: &Handoff, owner: Owner) -> Vec<(String, Str
                 c.problems
                     .iter()
                     .filter(|p| p.owner == owner && p.severity == Severity::Block)
+                    .filter(|p| in_scope(&handoff.agent.problem_ids, &p.id))
                     .map(|p| (p.code.clone(), p.title.clone()))
                     .collect()
             })
@@ -1755,7 +1890,9 @@ async fn send_on(ctx: &Ctx, h: &Handoff) -> bool {
     if h.person_check_sent.as_deref() == Some(check_id.as_str()) {
         return true;
     }
-    let Some(lines) = person_check_lines(ctx, &check_id).filter(|l| !l.is_empty()) else {
+    let Some(lines) =
+        person_check_lines(ctx, &check_id, &h.agent.problem_ids).filter(|l| !l.is_empty())
+    else {
         return false;
     };
     let sent =
@@ -1804,7 +1941,11 @@ pub fn person_check_ended(ctx: &Ctx, check: &Check, workspace: &std::path::Path)
 /// that is its to fix (not while the person has something open that fails the run too:
 /// `person_blocks`, as in the Done branch). Nothing when the check is ready
 /// or only the person's things are open. None while its run still goes: not yet.
-fn person_check_lines(ctx: &Ctx, check_id: &str) -> Option<Vec<(String, String)>> {
+fn person_check_lines(
+    ctx: &Ctx,
+    check_id: &str,
+    scope: &[String],
+) -> Option<Vec<(String, String)>> {
     ctx.store.read(|s| {
         let Some(c) = s.find_check(check_id).filter(|c| !c.ready) else {
             return Some(vec![]);
@@ -1820,11 +1961,13 @@ fn person_check_lines(ctx: &Ctx, check_id: &str) -> Option<Vec<(String, String)>
             .problems
             .iter()
             .filter(|p| p.owner == Owner::Agent && p.severity == Severity::Block)
+            .filter(|p| in_scope(scope, &p.id))
             .map(|p| (p.code.clone(), p.title.clone()))
             .collect();
         if let Some(line) = c
             .run
             .as_ref()
+            .filter(|_| in_scope(scope, LOCAL_RUN))
             .and_then(|r| run_ask(r, persons))
             .and_then(|a| a.line)
         {
@@ -2188,7 +2331,16 @@ pub async fn poll_now(ctx: &Arc<Ctx>, id: &str) -> Option<AgentState> {
     })
 }
 
-/// Tracked `*compose*.y*ml` files of the worktree that declare `containers:`.
+/// A path under a test, fixture or example directory: never the recommended compose file.
+pub fn looks_like_test(path: &str) -> bool {
+    const DIRS: [&str; 6] = ["test", "tests", "__tests__", "fixtures", "examples", "e2e"];
+    let mut parts = path.split('/');
+    parts.next_back();
+    parts.any(|d| DIRS.contains(&d.to_lowercase().as_str()))
+}
+
+/// Tracked `*compose*.y*ml` files of the worktree that declare `containers:`:
+/// real ones first, then test files; each by depth, then name.
 pub fn compose_files(worktree: &std::path::Path) -> Vec<String> {
     // `-z`: names as they are, not quoted (a non-ASCII name would be).
     let Ok(out) = std::process::Command::new("git")
@@ -2198,7 +2350,7 @@ pub fn compose_files(worktree: &std::path::Path) -> Vec<String> {
     else {
         return vec![];
     };
-    String::from_utf8_lossy(&out.stdout)
+    let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout)
         .split('\0')
         .filter(|f| !f.is_empty())
         .filter(|f| {
@@ -2208,7 +2360,9 @@ pub fn compose_files(worktree: &std::path::Path) -> Vec<String> {
             })
         })
         .map(str::to_owned)
-        .collect()
+        .collect();
+    files.sort_by_cached_key(|f| (looks_like_test(f), f.matches('/').count(), f.clone()));
+    files
 }
 
 /// The compose files other than the one checked (at most 10).
@@ -2289,12 +2443,14 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
     };
     let check = h.check_id.as_deref().and_then(|id| s.find_check(id));
     let clean = |t: &str, max: usize| cut(&crate::run::redact(t, secrets), max);
+    let scope = &h.agent.problem_ids;
     let problems = |owner: Owner| -> Vec<BriefProblem> {
         check
             .map(|c| {
                 c.problems
                     .iter()
                     .filter(|p| p.owner == owner)
+                    .filter(|p| in_scope(scope, &p.id))
                     .map(|p| brief_problem(p, secrets))
                     .collect()
             })
@@ -2416,6 +2572,13 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             "{next_step} Only {manifest} is checked and deployed: your checks on this hand-off use it, and {env} switches from {env_manifest} to it when the person confirms the deploy. Never change the environment's compose file yourself."
         )
     };
+    let next_step = if scope.is_empty() {
+        next_step
+    } else {
+        format!(
+            "{next_step} This hand-off covers only the problems listed here: fix only these and leave every other problem as it is (the person chooses those). Where the steps above say to fix the problems that are yours, they mean these."
+        )
+    };
     let remote_branch_note = worktree
         .as_ref()
         .and_then(|w| earlier_try_note(Path::new(&w.path), &w.branch));
@@ -2454,7 +2617,9 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         person_problems: {
             let mut list = problems(Owner::Person);
             // A failed run that only the person can settle (Docker, a port) is theirs too.
-            if let Some(run) = own_run(s, h).filter(|r| r.status == RunStatus::Failed) {
+            if let Some(run) = own_run(s, h)
+                .filter(|r| r.status == RunStatus::Failed && in_scope(scope, LOCAL_RUN))
+            {
                 let (code, line) = run_failure_of(run);
                 if run_code_owner(&code) == RunOwner::Person {
                     list.push(BriefProblem {
@@ -2472,6 +2637,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             }
             list
         },
+        problem_ids: h.agent.problem_ids.clone(),
         deploy,
         next_step,
     }
@@ -2485,7 +2651,9 @@ pub async fn brief_for(ctx: &Arc<Ctx>, request: HandoffBriefRequest) -> Res<Hand
         .read(|s| {
             let h = s.handoffs.iter().find(|h| h.is(&request.handoff_id))?;
             // Only this hand-off's own run, on its newest commit.
-            let run = own_run(s, h).filter(|r| r.status == RunStatus::Failed);
+            let run = own_run(s, h).filter(|r| {
+                r.status == RunStatus::Failed && in_scope(&h.agent.problem_ids, LOCAL_RUN)
+            });
             let run_failure = run.and_then(|r| {
                 let e = r.error.as_ref()?;
                 let skip = r.log_tail.len().saturating_sub(RUN_LOG_LINES);

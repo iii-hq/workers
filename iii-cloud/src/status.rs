@@ -69,6 +69,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
     let connection = ctx.connection(&cfg);
     let secrets = crate::handoff::env_values(ctx);
     let compose_files = compose_choices(ctx);
+    let candidate_compose_files = candidate_choices(ctx);
     Ok(ctx.store.read(|s| {
         let env = s.environment_id().map(str::to_owned);
         let mut open: Vec<SecretRequest> = vec![];
@@ -205,6 +206,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                 .unwrap_or_default(),
             refreshed_at: s.refreshed_at.clone(),
             compose_files,
+            candidate_compose_files,
         }
     }))
 }
@@ -213,18 +215,31 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
 /// cloud's own picker, only a name iii cloud does not plan is not choosable.
 fn compose_choices(ctx: &Ctx) -> Vec<ImportableManifest> {
     let Some(ws) = ctx.store.read(|s| {
-        s.project
-            .as_ref()
-            .and_then(|p| p.workspace.as_ref())
-            .map(|w| w.path.clone())
+        // Before the agent's copy exists, the chosen folder's files.
+        s.project.as_ref().map(|p| {
+            p.workspace
+                .as_ref()
+                .map_or_else(|| p.path.clone(), |w| w.path.clone())
+        })
     }) else {
         return vec![];
     };
-    crate::handoff::compose_files(Path::new(&ws))
+    choices_in(&ws)
+}
+
+/// The folder an add-project step read (`candidate`): its files, whether or not iii cloud knows the repository.
+fn candidate_choices(ctx: &Ctx) -> Vec<ImportableManifest> {
+    ctx.store
+        .read(|s| s.candidate.as_ref().map(|p| p.path.clone()))
+        .map_or_else(Vec::new, |ws| choices_in(&ws))
+}
+
+fn choices_in(ws: &str) -> Vec<ImportableManifest> {
+    crate::handoff::compose_files(Path::new(ws))
         .into_iter()
         .map(|path| {
             let choosable = crate::local::manifest_path(&path);
-            let (workers, has_cloud_block) = crate::local::compose_facts(Path::new(&ws), &path);
+            let (workers, has_cloud_block) = crate::local::compose_facts(Path::new(ws), &path);
             ImportableManifest {
                 choosable,
                 issue: (!choosable).then(|| "NOT_WORKER_COMPOSE".to_string()),

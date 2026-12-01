@@ -379,6 +379,7 @@
   top: 42px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-watch-track > .iii-cloud-watch-low[data-now] {
+  top: 0;
   font-weight: 500;
   color: var(--color-ink);
 }

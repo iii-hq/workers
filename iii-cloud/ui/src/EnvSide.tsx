@@ -171,7 +171,7 @@ export function WorkersPanel({
   /** The environment in the console: a restart is made there, never from this page. */
   restartUrl?: string | null
 }) {
-  if (!health?.workers.length) return null
+  if (!health?.workers?.length) return null
   const groups = machines?.groups ?? []
   const restarting = health.workers.filter((w) => w.crashloop || (w.restarts ?? 0) > 0)
   const down = health.workers.filter((w) => !w.ready)
