@@ -160,16 +160,25 @@ rbac:
 the config; else the engine the worker was started against (`--url`, or the
 `III_URL` the engine gives every worker; an empty `III_URL` counts as unset);
 else `ws://127.0.0.1:49134`. A value from any of these must be a `ws://` or
-`wss://` URL (lowercase scheme) with a host and no fragment; a blank value
-counts as unset. A first boot does not store the default, so the upstream is
+`wss://` URL (lowercase scheme) with a host and no fragment; an absent or blank value
+counts as unset (`null` too, in a seed file). A first boot does not store the default, so the upstream is
 resolved again at every load, and a reload that removes `engine_url` falls back
 to the same default. At startup the worker logs which upstream it chose and
 from where (`config`, `III_URL`, `--url` or `default`). A URL can carry a
 credential in its userinfo, host, path or query, so the proxy's own log lines
 and `rbac-proxy::status` report only its scheme and port, a refused
-`engine_url` is reported without its value, and a failed dial logs the kind of
-error (`io`, `tls`, `http status`, ...), not its text. Lines logged by the iii
+`engine_url` is reported without its value, a stored configuration the engine
+refuses is logged as its error code only (the engine's message quotes the
+value), and a failed dial logs the kind of error (`io: <kind>`, `tls`,
+`http status`, ...), not its text. Lines logged by the iii
 SDK itself are outside the proxy's control.
+
+Upgrading: an entry first written by an rbac-proxy older than this version
+holds the `engine_url` of the instance that wrote it, and it still wins. If
+you never set `engine_url` yourself, remove the key with `configuration::set`
+so the upstream follows the start URL. The startup line `upstream engine from
+config` shows a stored value is in force, and a warning says when it differs
+from the start URL.
 
 Namespaces work as in the engine's RBAC: a rule answers in the namespace it
 names, `default` when it names none. The auth function may return scoped

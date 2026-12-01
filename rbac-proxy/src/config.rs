@@ -28,6 +28,10 @@ fn default_port() -> u16 {
     49200
 }
 
+/// The schema's `engine_url` pattern: a `ws(s)://` URL, or blank (an unset
+/// `${ENGINE_URL:-}` expands to it, and the engine validates after expansion).
+const ENGINE_URL_PATTERN: &str = r"^(wss?://|\s*$)";
+
 /// Whether a config value sets `engine_url`: absent, `null` and a blank string
 /// (an unset `${ENGINE_URL}`) all mean unset.
 pub fn engine_url_is_set(v: Option<&Value>) -> bool {
@@ -236,7 +240,7 @@ impl WorkerConfig {
             .and_then(Value::as_object_mut)
         {
             prop.remove("default");
-            prop.insert("pattern".into(), "^wss?://".into());
+            prop.insert("pattern".into(), ENGINE_URL_PATTERN.into());
         }
         schema
     }
@@ -537,7 +541,13 @@ mod tests {
         let schema = WorkerConfig::json_schema();
         let prop = &schema["properties"]["engine_url"];
         assert!(prop.get("default").is_none(), "{prop}");
-        assert_eq!(prop["pattern"], "^wss?://");
+        let re = regex::Regex::new(prop["pattern"].as_str().unwrap()).unwrap();
+        for ok in ["", "  ", "ws://h:1", "wss://h/p"] {
+            assert!(re.is_match(ok), "{ok:?}");
+        }
+        for bad in ["http://h", "h:1", "WS://h"] {
+            assert!(!re.is_match(bad), "{bad:?}");
+        }
         assert!(
             WorkerConfig::default()
                 .to_seed_json()

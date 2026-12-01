@@ -103,12 +103,18 @@ async fn main() -> Result<()> {
 
     configuration::register_config(&iii, seed)
         .await
-        .map_err(anyhow::Error::msg)
+        .map_err(|e| anyhow::anyhow!(configuration::config_error_summary(&e)))
         .context("registering rbac-proxy configuration schema")?;
     let (cfg, configured) = configuration::fetch_config_sourced(&iii, &cli.url)
         .await
-        .map_err(anyhow::Error::msg)
+        .map_err(|e| anyhow::anyhow!(configuration::config_error_summary(&e)))
         .context("loading rbac-proxy configuration")?;
+    if configured && !rbac_proxy::same_upstream(&cfg.engine_url, &cli.url) {
+        tracing::warn!(
+            "the stored engine_url differs from the URL this worker was started with and wins; \
+             remove engine_url from the configuration to follow the start URL"
+        );
+    }
 
     tracing::info!(
         "{}",

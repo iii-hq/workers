@@ -60,6 +60,19 @@ const FUNCTIONS_CHANGED_SOURCE: &str = "engine::on-functions-changed";
 const CONFIG_RETRIES: u32 = 3;
 const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
 
+/// A config load/refresh failure for logs and fatal errors: the schema
+/// validator quotes the offending value (`"<url>" does not match ...`) and the
+/// engine passes it back, so a remote failure is reduced to its code.
+pub fn config_error_summary(e: &str) -> String {
+    match e.split_once("remote error (").map(|(_, r)| r) {
+        Some(rest) => {
+            let code = rest.split(')').next().unwrap_or("unknown");
+            format!("the stored configuration was refused (code {code})")
+        }
+        None => e.to_string(),
+    }
+}
+
 /// Register the schema without replacing a stored value. When absent, use the
 /// optional seed or the defaults, neither with an `engine_url` unless the seed
 /// file set one: the upstream is resolved at every load.
@@ -291,7 +304,7 @@ async fn on_config_change(
     let _reload = server.reload.lock().await;
     let result = reload_authoritative_config(iii, cell, server, default_engine_url).await;
     if let Err(error) = &result {
-        tracing::error!(error, "config-change: retaining previous applied config");
+        tracing::error!(error = %config_error_summary(error), "config-change: retaining previous applied config");
     }
     let (bound_host, bound_port) = server.bound_address().await;
     OnConfigChangeResponse {
@@ -299,7 +312,7 @@ async fn on_config_change(
         applied_config: cell.read().await.as_ref().clone(),
         bound_host,
         bound_port,
-        error: result.err(),
+        error: result.err().map(|e| config_error_summary(&e)),
         registration_namespace: true,
     }
 }
@@ -398,7 +411,7 @@ async fn call_configuration_with_retry(
                     return Err(last_err);
                 }
                 if attempt < CONFIG_RETRIES {
-                    tracing::warn!(function_id, attempt, error = %last_err, "configuration RPC failed; retrying");
+                    tracing::warn!(function_id, attempt, error = %config_error_summary(&last_err), "configuration RPC failed; retrying");
                     tokio::time::sleep(Duration::from_millis(
                         CONFIG_RETRY_BACKOFF_MS * u64::from(attempt),
                     ))
@@ -555,6 +568,18 @@ mod tests {
         assert!(!stopped.ok, "reload reopened deliberately stopped server");
         assert_eq!(stopped.bound_port, 0);
         rpc.abort();
+    }
+
+    #[test]
+    fn a_refused_value_is_not_in_the_logged_summary() {
+        let e = "configuration::set failed after 3 attempts: remote error (SCHEMA_INVALID): \"ws://tok3n.host\" does not match \"^wss?://\"";
+        let s = config_error_summary(e);
+        assert_eq!(
+            s,
+            "the stored configuration was refused (code SCHEMA_INVALID)"
+        );
+        assert!(!s.contains("tok3n"));
+        assert_eq!(config_error_summary("json parse: bad"), "json parse: bad");
     }
 
     #[test]

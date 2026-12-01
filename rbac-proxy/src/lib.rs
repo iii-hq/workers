@@ -45,7 +45,7 @@ pub fn url_shape(s: &str) -> String {
 pub fn dial_error_kind(e: &tokio_tungstenite::tungstenite::Error) -> String {
     use tokio_tungstenite::tungstenite::Error;
     match e {
-        Error::Io(_) => "io".into(),
+        Error::Io(e) => format!("io: {:?}", e.kind()),
         Error::Tls(_) => "tls".into(),
         Error::Http(resp) => format!("http status {}", resp.status().as_u16()),
         Error::Url(_) => "url".into(),
@@ -65,6 +65,15 @@ pub fn start_url(raw: &str, from: &'static str) -> (String, &'static str) {
     }
 }
 
+/// Whether two engine URLs name the same upstream (parsed, so a trailing slash
+/// is no difference). For a warning that logs neither value.
+pub fn same_upstream(a: &str, b: &str) -> bool {
+    match (url::Url::parse(a), url::Url::parse(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
 /// The one startup line naming where the upstream engine came from.
 pub fn upstream_notice(engine_url: &str, source: &str) -> String {
     format!("upstream engine from {source} ({})", url_shape(engine_url))
@@ -72,7 +81,7 @@ pub fn upstream_notice(engine_url: &str, source: &str) -> String {
 
 #[cfg(test)]
 mod redact_tests {
-    use super::{dial_error_kind, start_url, upstream_notice, url_shape};
+    use super::{dial_error_kind, same_upstream, start_url, upstream_notice, url_shape};
 
     #[test]
     fn a_dial_error_logs_its_kind_not_its_text() {
@@ -80,7 +89,14 @@ mod redact_tests {
         let io = Error::Io(std::io::Error::other(
             "certificate not valid for name tok.eng.example",
         ));
-        assert_eq!(dial_error_kind(&io), "io");
+        assert_eq!(dial_error_kind(&io), "io: Other");
+    }
+
+    #[test]
+    fn a_trailing_slash_is_not_a_different_upstream() {
+        assert!(same_upstream("ws://h:1", "ws://h:1/"));
+        assert!(!same_upstream("ws://h:1", "ws://h:2"));
+        assert!(!same_upstream("ws://h:1/?a=1", "ws://h:1/"));
     }
 
     #[test]

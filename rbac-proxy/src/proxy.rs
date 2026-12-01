@@ -62,8 +62,8 @@ mod telemetry_tests {
     #[test]
     fn the_clients_query_is_not_forwarded_on_otel() {
         assert_eq!(
-            telemetry_target("ws://e:1/?namespace=pod-1", "/otel"),
-            "ws://e:1/otel?namespace=pod-1"
+            telemetry_target("ws://e:1/?ns=ns-1", "/otel"),
+            "ws://e:1/otel?ns=ns-1"
         );
     }
 }
