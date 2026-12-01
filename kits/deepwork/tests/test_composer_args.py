@@ -1,0 +1,97 @@
+from pathlib import Path
+import re
+import unittest
+
+
+KIT = Path(__file__).resolve().parents[1]
+OPTION_LINES = (
+    re.compile(r'  - key: (?P<key>\S+)'),
+    re.compile(r'    label: "(?P<label>[^"]*)"'),
+    re.compile(r'    choices:'),
+    re.compile(r'      - \{ value: "(?P<value>[^"]*)", label: "(?P<label>[^"]*)"(?:, help: "(?P<help>[^"]*)")? \}'),
+)
+OPTION_KEY = re.compile(r"[a-z][a-z0-9_]{0,31}")
+OPTION_VALUE = re.compile(r"[A-Za-z0-9_.,:/@+-]{0,64}")
+COMPOSER_OPTIONS = {"approve": ["on", "off"], "finish": ["pr"]}
+
+
+def frontmatter_options(profile):
+    """The frontmatter `options:` block as [{key, label, choices}]. A line in no known shape fails
+    the test instead of being skipped (an unquoted on/off would be a YAML 1.1 boolean)."""
+    head = profile.split("\n---\n", 1)[0]
+    if "\noptions:\n" not in head:
+        raise AssertionError("no `options:` block in the frontmatter")
+    block = re.split(r"\n(?=\S)", head.split("\noptions:\n", 1)[1], maxsplit=1)[0]
+    options = []
+    for line in block.splitlines():
+        match = next((m for m in (p.fullmatch(line) for p in OPTION_LINES) if m), None)
+        if match is None:
+            raise AssertionError(f"options line in no known shape: {line!r}")
+        fields = match.groupdict()
+        if "key" in fields:
+            options.append({"key": fields["key"], "choices": []})
+        elif "value" in fields:
+            options[-1]["choices"].append(fields)
+        elif "label" in fields:
+            options[-1]["label"] = fields["label"]
+    return options
+
+
+class ComposerArgsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.profile = (KIT / "agents/deepwork.md").read_text()
+
+    def assertHasAll(self, text, parts):
+        # Names only the missing parts: a plain assertIn would print the whole document.
+        self.assertEqual([part for part in parts if part not in text], [])
+
+    def test_composer_options_follow_the_contract(self):
+        options = frontmatter_options(self.profile)
+        self.assertIn(len(options), range(1, 9))
+        self.assertEqual(len({option["key"] for option in options}), len(options))
+        for option in options:
+            with self.subTest(key=option["key"]):
+                self.assertTrue(OPTION_KEY.fullmatch(option["key"]))
+                self.assertIn(len(option.get("label", "")), range(1, 41))
+                self.assertIn(len(option["choices"]), range(1, 9))
+                values = [choice["value"] for choice in option["choices"]]
+                self.assertEqual(len(values), len(set(values)))
+                for choice in option["choices"]:
+                    self.assertTrue(OPTION_VALUE.fullmatch(choice["value"]), choice["value"])
+                    self.assertIn(len(choice["label"]), range(1, 41))
+                    self.assertLessEqual(len(choice["help"] or ""), 200)
+
+    def test_composer_options_are_approve_and_finish_pr(self):
+        # The exact dict also keeps out pr-merge, resume, project and plan_only.
+        options = {option["key"]: [choice["value"] for choice in option["choices"]]
+                   for option in frontmatter_options(self.profile)}
+        self.assertEqual(options, COMPOSER_OPTIONS)
+        defaults = self.profile.split("Defaults:\n`", 1)[1].split("`", 1)[0].split()
+        self.assertHasAll([arg.split("=", 1)[0] for arg in defaults], list(options))
+
+    def test_composer_args_are_read_once_at_step_a(self):
+        paragraph = next((line for line in self.profile.splitlines()
+                          if line.startswith("**Composer args.**")), None)
+        self.assertIsNotNone(paragraph, "no **Composer args.** paragraph")
+        taken = paragraph.split("Take from it only ", 1)[1].split(";", 1)[0]
+        self.assertEqual(re.findall(r"`([a-z_]+=[^`]*)`", taken),
+                         [f"{key}={value}" for key, values in COMPOSER_OPTIONS.items() for value in values])
+        self.assertHasAll(paragraph, [
+            "Read it once, at Step A of the run your first message starts.",
+            "an arg typed in the message replaces a Composer arg, `key=` with no value included",
+            "R's `Args:` line records the merged args like typed ones",
+            "A resume (Step A-R) never reads the line",
+            "a new or changed one later is not a message: it changes nothing in the run"])
+        self.assertHasAll(self.profile, [
+            "(a person, typing them or picking `finish=pr` in the composer, or a board dispatch rule a person configured) has told this run to push its branch.",
+            "whose other args override single values of R's `Args:` line; the `Composer args:` line is not read.",
+            "`Args:` (your message's args override single values; the `Composer args:` line is not read)"])
+
+    def test_readme_explains_run_settings(self):
+        self.assertHasAll((KIT / "README.md").read_text(), [
+            "**Run settings.**", "a typed arg wins", "a resume keeps the run ticket's args"])
+
+
+if __name__ == "__main__":
+    unittest.main()
