@@ -1,11 +1,11 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
-  CircleQuestionMark,
+  ChevronRight,
   Download,
-  FolderPlus,
+  FolderKanban,
+  Plus,
   Search,
-  Settings,
   SquarePen,
 } from 'lucide-react'
 import {
@@ -24,21 +24,28 @@ import {
   rowsWithSpacers,
   windowedRowIndexes,
 } from '@/components/chat/transcript-window'
+import { UsageFooter } from '@/components/chat/UsageFooter'
+import { ProjectMenu } from '@/components/projects/ProjectMenu'
 import { Button } from '@/components/ui/Button'
 import { Hint } from '@/components/ui/Hint'
-import { hashForSettingsLanding } from '@/hooks/use-hash-route'
+import { navRowVariants } from '@/components/ui/nav-row'
+import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
+import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import {
+  type ConversationGrouping,
+  capProjectRoots,
   countConversations,
   groupConversationRoots,
   NO_PROJECT_GROUP_KEY,
   PINNED_GROUP_KEY,
+  PROJECT_ROOTS_SHOWN,
 } from '@/lib/conversation-groups'
 import {
   buildConversationTree,
   type ConvNode,
   flattenConversationTree,
-  isFinishedToggle,
+  isInactiveToggle,
 } from '@/lib/conversation-tree'
 import {
   type ConversationListView,
@@ -57,7 +64,6 @@ import {
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
-import { requestShortcutsDialog } from '@/lib/shortcuts-request'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
@@ -76,7 +82,7 @@ interface ConversationSidebarProps {
   narrow?: boolean
   /** Start a conversation — the New chat row at the top of the sidebar. */
   onCreate?: () => void
-  /** Browse for a folder to remember as a project — the Add project row. */
+  /** Browse for a folder to remember in the folder catalogue — the Add folder row. */
   onAddProject?: () => void
   /** Import conversations from a file — a quiet action beside the list title. */
   onImport?: () => void
@@ -85,11 +91,26 @@ interface ConversationSidebarProps {
   onSelect: (id: string) => void
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
+  /**
+   * The engine's chat projects (chat-projects §1.3.1); absent on an engine
+   * without them, where Project groups by folder as before.
+   */
+  chatProjects?: readonly ChatProject[]
+  /** Save "Conversation details" for a row. */
+  onSaveDetails?: (id: string, draft: ConversationDetailsDraft) => Promise<void>
+  /** "Move to project" in a row's menu. */
+  onMoveToProject?: (id: string, projectId: string) => Promise<void>
+  /** Show the details' "Let the agent keep it up to date" switch. */
+  agentSwitch?: boolean
+  /** "New project", next to New chat. */
+  onNewProject?: () => void
+  /** "Edit project…" from a project's menu. */
+  onEditProject?: (projectId: string) => void
 }
 
 const TREE_COLLAPSED_KEY = 'iii-chat-tree-collapsed'
-/** Parents whose finished sub-agents the reader chose to show. */
-const FINISHED_SHOWN_KEY = 'iii-chat-tree-finished-shown'
+/** Parents whose inactive sub-agents the reader chose to show. */
+const INACTIVE_SHOWN_KEY = 'iii-chat-tree-inactive-shown'
 const GROUPS_COLLAPSED_KEY = 'iii-chat-groups-collapsed'
 const LIST_VIEW_KEY = 'iii-chat-list-view'
 /** The drag payload of a pinned chat being rearranged. */
@@ -102,13 +123,36 @@ const LIST_GAP_PX = 1
 
 /** The grouping-only key this view record replaced; read as a fallback. */
 const LEGACY_GROUPING_KEY = 'iii-chat-grouping'
+/**
+ * Set once the reader picks a grouping on this device. Until then an engine
+ * with chat projects groups by Project (chat-projects §1.3.1).
+ */
+const GROUPING_CHOSEN_KEY = 'iii-chat-grouping-chosen'
+
+function loadGroupingChosen(): boolean {
+  try {
+    return window.localStorage.getItem(GROUPING_CHOSEN_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function saveGroupingChosen(): void {
+  try {
+    window.localStorage.setItem(GROUPING_CHOSEN_KEY, '1')
+  } catch {
+    // best-effort persistence
+  }
+}
 
 /**
  * A navigation row at the top of the sidebar (New chat, Search): an icon
- * and a label on a rounded-xl wash that only paints on hover or focus.
+ * and a label on a rounded-sm wash that only paints on hover or focus.
  */
-const NAV_ROW =
-  'group/row flex w-full min-w-0 items-center gap-2.5 rounded-xl px-2.5 text-left font-inter font-medium text-neutral-600 transition-colors duration-[var(--motion-duration-control)] ease-[var(--motion-ease-standard)] hover:bg-neutral-200/70 hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500 dark:text-neutral-400 dark:hover:bg-neutral-900 dark:hover:text-neutral-50 dark:focus-visible:ring-neutral-400'
+const NAV_ROW = cn(
+  navRowVariants(),
+  'h-auto gap-2.5 rounded-sm px-2.5 font-inter font-medium',
+)
 
 /**
  * A row's shortcut, spelled plainly (⌘K, ⌃N) and shown only while the row
@@ -123,7 +167,7 @@ function ShortcutHint({ id }: { id: KeybindingActionId }) {
   return (
     <span
       aria-hidden
-      className="ml-auto shrink-0 translate-x-1 pl-2 font-inter text-[11px] font-medium text-neutral-400 opacity-0 transition-[opacity,transform] duration-[var(--motion-duration-control)] ease-[var(--motion-ease-standard)] group-hover/row:translate-x-0 group-hover/row:opacity-100 group-focus-visible/row:translate-x-0 group-focus-visible/row:opacity-100 dark:text-neutral-500"
+      className="ml-auto shrink-0 translate-x-1 pl-2 font-inter text-meta font-medium text-ink-ghost opacity-0 transition-[opacity,transform] duration-[var(--motion-duration-control)] ease-[var(--motion-ease-standard)] group-hover/row:translate-x-0 group-hover/row:opacity-100 group-focus-visible/row:translate-x-0 group-focus-visible/row:opacity-100"
     >
       {platform === 'mac' ? caps.join('') : caps.join('+')}
     </span>
@@ -132,7 +176,7 @@ function ShortcutHint({ id }: { id: KeybindingActionId }) {
 
 /** The quiet icon buttons beside the list title and along the bottom row. */
 const QUIET_ACTION =
-  'inline-flex shrink-0 items-center justify-center rounded-xl text-neutral-500 transition-colors duration-[var(--motion-duration-control)] hover:bg-neutral-200/70 hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-50 dark:focus-visible:ring-neutral-400'
+  'inline-flex shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-[var(--motion-duration-control)] hover:bg-surface-hover/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
 
 function loadStringSet(storageKey: string): Set<string> {
   if (typeof window === 'undefined') return new Set()
@@ -181,9 +225,15 @@ export function ConversationSidebar({
   onSelect,
   onRename,
   onRemove,
+  chatProjects,
+  onSaveDetails,
+  onMoveToProject,
+  agentSwitch = false,
+  onNewProject,
+  onEditProject,
 }: ConversationSidebarProps) {
   /* Per-node tree collapse state, persisted so a folded sub-agent subtree
-     stays folded across reloads. Default expanded. */
+ stays folded across reloads. Default expanded. */
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(() =>
     loadStringSet(TREE_COLLAPSED_KEY),
   )
@@ -191,16 +241,16 @@ export function ConversationSidebar({
     persistStringSet(TREE_COLLAPSED_KEY, collapsedNodes)
   }, [collapsedNodes])
 
-  /* A parent lists only its live sub-agents; the finished ones fold behind
-     "Show N finished", remembered per parent once opened. */
-  const [finishedShown, setFinishedShown] = useState<Set<string>>(() =>
-    loadStringSet(FINISHED_SHOWN_KEY),
+  /* A parent lists only its live sub-agents; the inactive ones fold behind
+     "Show N inactive", remembered per parent once opened. */
+  const [inactiveShown, setInactiveShown] = useState<Set<string>>(() =>
+    loadStringSet(INACTIVE_SHOWN_KEY),
   )
   useEffect(() => {
-    persistStringSet(FINISHED_SHOWN_KEY, finishedShown)
-  }, [finishedShown])
-  const toggleFinished = useCallback((parentId: string) => {
-    setFinishedShown((prev) => {
+    persistStringSet(INACTIVE_SHOWN_KEY, inactiveShown)
+  }, [inactiveShown])
+  const toggleInactive = useCallback((parentId: string) => {
+    setInactiveShown((prev) => {
       const next = new Set(prev)
       if (next.has(parentId)) next.delete(parentId)
       else next.add(parentId)
@@ -209,7 +259,7 @@ export function ConversationSidebar({
   }, [])
 
   /* Section collapse state. Group keys carry their mode, so one set covers
-     both groupings without either overwriting the other. */
+ both groupings without either overwriting the other. */
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() =>
     loadStringSet(GROUPS_COLLAPSED_KEY),
   )
@@ -219,11 +269,49 @@ export function ConversationSidebar({
 
   /* Kinds shown, grouping and order — one record, one Clear filters. */
   const [view, setView] = useState<ConversationListView>(loadListView)
+  /* Project is the default grouping while the engine has projects and the
+     reader has not picked one on this device. */
+  const [groupingChosen, setGroupingChosen] = useState(loadGroupingChosen)
+  const projectsMode = chatProjects !== undefined
+  const defaultGrouping: ConversationGrouping =
+    projectsMode && (chatProjects?.length ?? 0) > 0
+      ? 'project'
+      : DEFAULT_CONVERSATION_LIST_VIEW.grouping
+  const grouping: ConversationGrouping = groupingChosen
+    ? view.grouping
+    : defaultGrouping
+  const effectiveView = useMemo(() => ({ ...view, grouping }), [view, grouping])
+  const viewDefaults = useMemo(
+    () => ({ ...DEFAULT_CONVERSATION_LIST_VIEW, grouping: defaultGrouping }),
+    [defaultGrouping],
+  )
+  const changeView = useCallback(
+    (next: ConversationListView) => {
+      if (next.grouping !== grouping) {
+        saveGroupingChosen()
+        setGroupingChosen(true)
+      }
+      setView(next)
+    },
+    [grouping],
+  )
+  /* Chat projects showing every root, past the first three. */
+  const [projectsExpanded, setProjectsExpanded] = useState<Set<string>>(
+    () => new Set(),
+  )
+  const toggleProjectExpanded = useCallback((key: string) => {
+    setProjectsExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }, [])
   const { pinned, togglePin, movePin } = usePinnedConversations()
 
   /* Pinned chats rearrange by drag: the dragged id, and the row edge it
-     would land on. A drag can end anywhere (outside the list, with Escape),
-     and the window hears every end, so neither outlives it. */
+ would land on. A drag can end anywhere (outside the list, with Escape),
+ and the window hears every end, so neither outlives it. */
   const [pinDrag, setPinDrag] = useState<string | null>(null)
   const [pinDrop, setPinDrop] = useState<{
     id: string
@@ -319,9 +407,9 @@ export function ConversationSidebar({
   }, [])
 
   /* A chat joins the list on its first send: an unsent "new chat" is a
-     local draft with nothing to show yet. The kind filter runs on the flat
-     list before the tree is built, judging each row by its root's kind, so
-     hiding a kind hides whole subtrees and search matches inside them alike. */
+ local draft with nothing to show yet. The kind filter runs on the flat
+ list before the tree is built, judging each row by its root's kind, so
+ hiding a kind hides whole subtrees and search matches inside them alike. */
   const started = useMemo(
     // A side chat (and what it spawned) lives in its conversation's side
     // panel until it is kept.
@@ -337,69 +425,98 @@ export function ConversationSidebar({
     [conversations],
   )
   /* A row wears its kind only when the list mixes kinds; with one kind on
-     show the tag would just repeat the filter. */
+ show the tag would just repeat the filter. */
   const tagKinds = view.kinds.length > 1
 
   /* Finding a chat by name is the palette's job (the Search row opens it);
-     the list itself always shows the whole tree. */
+ the list itself always shows the whole tree. */
   const roots = useMemo<ConvNode[]>(
     () => sortConversationRoots(buildConversationTree(visible), view.sort),
     [visible, view.sort],
   )
 
   /* `Date.now()` is read here rather than held in state: the bucket a chat
-     falls into is only ever read beside its own relative timestamp, which the
-     row computes the same way, and both refresh on the next conversation
-     update. */
+ falls into is only ever read beside its own relative timestamp, which the
+ row computes the same way, and both refresh on the next conversation
+ update. */
   const sections = useMemo(
     () =>
-      groupConversationRoots(roots, view.grouping, Date.now(), pinned).map(
-        (group) => ({
+      groupConversationRoots(
+        roots,
+        grouping,
+        Date.now(),
+        pinned,
+        projectsMode ? chatProjects : undefined,
+      ).map((group) => {
+        const folded = collapsedGroups.has(group.key)
+        // A chat project lists its 3 newest roots, then "N more".
+        const capped = group.chatProject
+          ? capProjectRoots(
+              group.roots,
+              projectsExpanded.has(group.key),
+              activeId,
+            )
+          : { shown: group.roots, hidden: 0 }
+        return {
           group,
-          count: countConversations(group.roots),
-          rows: collapsedGroups.has(group.key)
+          count: group.chatProject
+            ? group.roots.length
+            : countConversations(group.roots),
+          hidden: folded ? 0 : capped.hidden,
+          rows: folded
             ? []
             : flattenConversationTree(
-                group.roots,
+                capped.shown,
                 collapsedNodes,
-                finishedShown,
+                inactiveShown,
                 activeId,
               ),
-        }),
-      ),
+        }
+      }),
     [
       roots,
-      view.grouping,
+      grouping,
+      projectsMode,
+      chatProjects,
+      projectsExpanded,
       collapsedGroups,
       collapsedNodes,
-      finishedShown,
+      inactiveShown,
       activeId,
       pinned,
     ],
   )
   /* The flat list has one section and no header to collapse it by — unless
-     pins split it, when both halves need naming. */
-  const headers = view.grouping !== 'none' || pinned.size > 0
+ pins split it, when both halves need naming. */
+  const headers = grouping !== 'none' || pinned.size > 0
+  /* Under chat projects every root row has its second line; elsewhere only
+     a status line or a description earns one. */
+  const secondLine: 'full' | 'status' =
+    projectsMode && grouping === 'project' ? 'full' : 'status'
   /* Once any row carries a sub-agent caret at its end, every row keeps that
-     column so timestamps and actions line up down the list. */
+ column so timestamps and actions line up down the list. */
   const caretColumn = sections.some((section) =>
-    section.rows.some((row) => !isFinishedToggle(row) && row.hasChildren),
+    section.rows.some((row) => !isInactiveToggle(row) && row.hasChildren),
   )
 
   /* Windowed: only the rows around the viewport are mounted, in normal flow,
-     with a spacer for each run of the others. Sections are flattened for it, and
-     a row is its own child of the list. The active row stays, as does the last
-     one focused, which covers its menu and rename dialog: their focus reaches it
-     through the portal. A dragged row stays too, or its dragend never fires. No
-     ResizeObserver means no layout to window against (SSR, jsdom), so every row
-     renders. */
+ with a spacer for each run of the others. Sections are flattened for it, and
+ a row is its own child of the list. The active row stays, as does the last
+ one focused, which covers its menu and rename dialog: their focus reaches it
+ through the portal. A dragged row stays too, or its dragend never fires. No
+ ResizeObserver means no layout to window against (SSR, jsdom), so every row
+ renders. */
   const windowed = typeof ResizeObserver !== 'undefined'
   const items = useMemo(
     () =>
-      sections.flatMap(({ group, count, rows }) => {
+      sections.flatMap(({ group, count, rows, hidden }) => {
         // A project folder heads its own chats; date buckets stay labels.
         const project =
-          group.key.startsWith('project:') && group.key !== NO_PROJECT_GROUP_KEY
+          Boolean(group.chatProject) ||
+          (group.key.startsWith('project:') &&
+            group.key !== NO_PROJECT_GROUP_KEY)
+        const folded = collapsedGroups.has(group.key)
+        const expanded = projectsExpanded.has(group.key)
         return [
           ...(headers
             ? [
@@ -415,17 +532,43 @@ export function ConversationSidebar({
           ...rows.map((row, position) => ({
             kind: 'row' as const,
             // Not by section: a chat changing bucket keeps its menu or dialog.
-            key: isFinishedToggle(row)
-              ? `finished:${row.parentId}`
+            key: isInactiveToggle(row)
+              ? `inactive:${row.parentId}`
               : row.conversation.id,
             row,
             group,
             project,
             stacked: project && position > 0,
           })),
+          // An empty chat project still shows one row under its header.
+          ...(group.chatProject && !folded && group.roots.length === 0
+            ? [
+                {
+                  kind: 'empty' as const,
+                  key: `empty:${group.key}`,
+                  group,
+                  project,
+                },
+              ]
+            : []),
+          // "N more" past a project's first three roots; "Show less" after.
+          ...(group.chatProject &&
+          !folded &&
+          (hidden > 0 || (expanded && group.roots.length > PROJECT_ROOTS_SHOWN))
+            ? [
+                {
+                  kind: 'more' as const,
+                  key: `more:${group.key}`,
+                  group,
+                  project,
+                  hidden,
+                  expanded,
+                },
+              ]
+            : []),
         ]
       }),
-    [sections, headers],
+    [sections, headers, collapsedGroups, projectsExpanded],
   )
   const [focusedKey, setFocusedKey] = useState<string | null>(null)
   const heldIndexes = useMemo(() => {
@@ -437,7 +580,7 @@ export function ConversationSidebar({
         held.add(index)
         held.add(index + 1)
       }
-      if (item.kind !== 'row' || isFinishedToggle(item.row)) return
+      if (item.kind !== 'row' || isInactiveToggle(item.row)) return
       const { id } = item.row.conversation
       if (id === activeId || id === pinDrag) held.add(index)
     })
@@ -452,10 +595,21 @@ export function ConversationSidebar({
     (index: number) => {
       const item = items[index]
       if (item?.kind === 'header') return item.project ? 49 : 41
+      if (item?.kind === 'more' || item?.kind === 'empty')
+        return narrow ? 45 : 37
+      // A two-line row (chat projects) is 52px; measured once mounted.
+      const twoLine =
+        item?.kind === 'row' &&
+        !isInactiveToggle(item.row) &&
+        item.row.depth === 0 &&
+        (secondLine === 'full' || Boolean(item.row.conversation.description))
       // A stacked row sits 1px up (conversation-tree.css), and its slot counts it.
-      return (narrow ? 45 : 37) - (item?.stacked ? 1 : 0)
+      return (
+        (twoLine ? (narrow ? 57 : 53) : narrow ? 45 : 37) -
+        (item?.stacked ? 1 : 0)
+      )
     },
-    [items, narrow],
+    [items, narrow, secondLine],
   )
   // A changed list's range still comes from the old offset, so a section moving
   // up would unmount the rows in view. They stay for that commit, for the browser
@@ -525,13 +679,13 @@ export function ConversationSidebar({
     row,
     group,
   }: Extract<(typeof items)[number], { kind: 'row' }>) => {
-    if (isFinishedToggle(row)) {
+    if (isInactiveToggle(row)) {
       return (
-        <FinishedToggle
+        <InactiveToggle
           depth={row.depth}
-          finished={row.finished}
+          inactive={row.inactive}
           expanded={row.expanded}
-          onToggle={() => toggleFinished(row.parentId)}
+          onToggle={() => toggleInactive(row.parentId)}
         />
       )
     }
@@ -549,6 +703,19 @@ export function ConversationSidebar({
         onSelect={() => onSelect(c.id)}
         onRename={(title) => onRename(c.id, title)}
         onRemove={() => onRemove(c.id)}
+        onSaveDetails={
+          onSaveDetails ? (draft) => onSaveDetails(c.id, draft) : undefined
+        }
+        projects={projectsMode ? chatProjects : undefined}
+        onMoveToProject={
+          onMoveToProject && projectsMode
+            ? (projectId) => onMoveToProject(c.id, projectId)
+            : undefined
+        }
+        agentSwitch={agentSwitch}
+        conversations={conversations}
+        secondLine={secondLine}
+        folderTail={group.noProject === true}
         pinned={pinned.has(c.id)}
         onTogglePin={() => togglePin(c.id)}
         reorder={
@@ -575,7 +742,22 @@ export function ConversationSidebar({
       data-stacked={item.kind === 'row' && item.stacked ? '' : undefined}
       onFocusCapture={() => setFocusedKey(item.key)}
     >
-      {item.kind === 'header' ? (
+      {item.kind === 'empty' ? (
+        <div className={cn(uiClasses.treeItem, 'conversation-project-empty')}>
+          <span className={uiClasses.treeItemLabel}>No conversations yet</span>
+        </div>
+      ) : item.kind === 'more' ? (
+        <button
+          type="button"
+          className={cn(uiClasses.treeItem, 'conversation-project-more')}
+          aria-expanded={item.expanded}
+          onClick={() => toggleProjectExpanded(item.group.key)}
+        >
+          <span className={uiClasses.treeItemLabel}>
+            {item.expanded ? 'Show less' : `${item.hidden} more`}
+          </span>
+        </button>
+      ) : item.kind === 'header' ? (
         <ConversationGroupHeader
           label={item.group.label}
           title={item.group.title}
@@ -584,6 +766,27 @@ export function ConversationSidebar({
           onToggle={() => toggleGroup(item.group.key)}
           narrow={narrow}
           project={item.project}
+          chatProject={item.group.chatProject}
+          onCreateIn={onCreateInProject}
+          menu={
+            item.group.chatProject ? (
+              <ProjectMenu
+                project={item.group.chatProject}
+                // As the list counts a project: its conversations, not the
+                // subagents nested under them (spec §1.3.2, P11).
+                conversationCount={item.group.roots.length}
+                narrow={narrow}
+                onNewConversation={() => {
+                  const folder = item.group.chatProject?.folders[0]
+                  if (folder) onCreateInProject?.(folder)
+                }}
+                onEdit={() =>
+                  item.group.chatProject &&
+                  onEditProject?.(item.group.chatProject.id)
+                }
+              />
+            ) : undefined
+          }
           onCreate={
             item.project && item.group.title && onCreateInProject
               ? () => onCreateInProject(item.group.title as string)
@@ -597,7 +800,7 @@ export function ConversationSidebar({
   )
 
   /* The 8px gutter plus the nav row's own 10px inset puts every glyph, the
-     heading and the empty copy on one 18px column. */
+ heading and the empty copy on one 18px column. */
   return (
     <div
       className={cn('flex min-h-0 flex-1 flex-col font-inter', NEUTRAL_SURFACE)}
@@ -615,26 +818,36 @@ export function ConversationSidebar({
           >
             {/* A compose mark, not a plus: the header's plus already means
                 "new workspace", and the phone header spells new chat this
-                way too. */}
+ way too. */}
             <SquarePen className="size-4 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1 truncate">New chat</span>
             {narrow ? null : <ShortcutHint id="chat.new" />}
+          </button>
+        ) : null}
+        {onNewProject && projectsMode ? (
+          <button
+            type="button"
+            onClick={onNewProject}
+            className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-9 text-sm')}
+          >
+            <FolderKanban className="size-4 shrink-0" aria-hidden />
+            <span className="min-w-0 flex-1 truncate">New project</span>
           </button>
         ) : null}
         {onAddProject ? (
           <button
             type="button"
             onClick={onAddProject}
-            title={hoverTitle('Add project', 'project.add')}
+            title={hoverTitle('Add folder', 'project.add')}
             className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-9 text-sm')}
           >
-            <FolderPlus className="size-4 shrink-0" aria-hidden />
-            <span className="min-w-0 flex-1 truncate">Add project</span>
+            <Plus className="size-4 shrink-0" aria-hidden />
+            <span className="min-w-0 flex-1 truncate">Add folder</span>
             {narrow ? null : <ShortcutHint id="project.add" />}
           </button>
         ) : null}
         {/* Search is the console's one search: the ⌘K palette, which lists
-            every chat by name beside pages and commands. */}
+ every chat by name beside pages and commands. */}
         <button
           type="button"
           onClick={() => requestPaletteOpen()}
@@ -649,7 +862,7 @@ export function ConversationSidebar({
       </nav>
 
       <div className="flex items-center justify-between gap-2 px-2 pt-4 pb-1 pl-[18px]">
-        <h2 className="min-w-0 truncate font-inter text-base font-medium text-neutral-500 sm:text-sm dark:text-neutral-400">
+        <h2 className="min-w-0 truncate font-inter text-base font-medium text-muted-foreground sm:text-sm">
           Chats
         </h2>
         <div className="flex items-center gap-0.5">
@@ -666,9 +879,10 @@ export function ConversationSidebar({
             </Hint>
           ) : null}
           <ConversationFilterMenu
-            view={view}
-            onViewChange={setView}
+            view={effectiveView}
+            onViewChange={changeView}
             narrow={narrow}
+            defaults={viewDefaults}
           />
         </div>
       </div>
@@ -687,13 +901,13 @@ export function ConversationSidebar({
             ) : (
               <>
                 {/* Every chat is hidden by the kind filter, not missing:
-                    say so, and put the way back one click away. */}
+ say so, and put the way back one click away. */}
                 No chats match these filters.
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="-ml-3 h-7 px-3 text-[12px]"
-                  onClick={() => setView(DEFAULT_CONVERSATION_LIST_VIEW)}
+                  className="-ml-3 h-7 px-3 text-xs"
+                  onClick={() => changeView(viewDefaults)}
                 >
                   Clear filters
                 </Button>
@@ -728,78 +942,45 @@ export function ConversationSidebar({
           </div>
         )}
       </div>
-
-      {/* The bottom row: help on the left of settings, nothing else. Help
-          opens the shortcuts reference outright, not a palette search. */}
-      <div className="flex shrink-0 items-center justify-end gap-1 px-2 py-2">
-        <Hint
-          label="Keyboard shortcuts"
-          shortcut="app.shortcuts"
-          side="top"
-          disabled={narrow}
-        >
-          <button
-            type="button"
-            onClick={() => requestShortcutsDialog()}
-            aria-label="Help and keyboard shortcuts"
-            className={cn(QUIET_ACTION, narrow ? 'size-12' : 'size-8')}
-          >
-            <CircleQuestionMark className="size-4" aria-hidden />
-          </button>
-        </Hint>
-        <Hint
-          label="Settings"
-          shortcut="app.settings"
-          side="top"
-          disabled={narrow}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              window.location.hash = hashForSettingsLanding(narrow)
-            }}
-            aria-label="ADE settings"
-            // learn-iii-settings: tour anchor (workers/learn-iii). Do not remove.
-            className={cn(
-              'learn-iii-settings',
-              QUIET_ACTION,
-              narrow ? 'size-12' : 'size-8',
-            )}
-          >
-            <Settings className="size-4" aria-hidden />
-          </button>
-        </Hint>
-      </div>
+      {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the
+          list shows, on an engine with the whole feature. */}
+      <UsageFooter />
     </div>
   )
 }
 
 /**
- * The fold under a parent's live sub-agents: how many finished their job,
- * and the way to see them. Sits at the sub-agents' indent, quiet until
- * pointed at.
+ * The fold under a parent's live sub-agents: how many are inactive (done
+ * for now; an observation or the main agent can start them again), and the
+ * way to see them. Sits at the sub-agents' indent with a disclosure chevron,
+ * quiet until pointed at.
  */
-function FinishedToggle({
+function InactiveToggle({
   depth,
-  finished,
+  inactive,
   expanded,
   onToggle,
 }: {
   depth: number
-  finished: number
+  inactive: number
   expanded: boolean
   onToggle: () => void
 }) {
   return (
     <button
       type="button"
-      className={cn(uiClasses.treeItem, 'conversation-finished-toggle')}
+      className={cn(uiClasses.treeItem, 'conversation-inactive-toggle')}
       style={{ '--iii-ui-tree-depth': depth } as CSSProperties}
       aria-expanded={expanded}
       onClick={onToggle}
     >
+      {/* A disclosure chevron in the glyph column, like the parent's caret:
+ right while folded, down once the inactive rows show under it. */}
+      <span className={uiClasses.treeItemIcon}>
+        <ChevronRight aria-hidden />
+      </span>
       <span className={uiClasses.treeItemLabel}>
-        {expanded ? 'Hide finished' : `Show ${finished} finished`}
+        {expanded ? 'Hide inactive' : `Show ${inactive} inactive`}
       </span>
     </button>
   )

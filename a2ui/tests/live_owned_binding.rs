@@ -16,19 +16,19 @@ use std::time::Duration;
 use a2ui::composer::Composer;
 use a2ui::config::WorkerConfig;
 use a2ui::functions::{
-    delete_binding, get, refresh_binding, set_binding, BindingDeleteRequest, BindingRefreshRequest,
-    BindingSetRequest, Deps,
+    BindingDeleteRequest, BindingRefreshRequest, BindingSetRequest, Deps, delete_binding, get,
+    refresh_binding, set_binding,
 };
 use a2ui::protocol::{
-    apply_messages, ServerMessage, SessionState, CATALOG_ID, PROTOCOL_VERSION,
-    STREAM_BINDING_DEPRECATION,
+    CATALOG_ID, PROTOCOL_VERSION, STREAM_BINDING_DEPRECATION, ServerMessage, SessionState,
+    apply_messages,
 };
 use a2ui::store::Store;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{
-    register_worker, CallRequest, Deliver, Error, IIIClient, InitOptions, RegisterFunction, Source,
+    CallRequest, Capture, Error, IIIClient, InitOptions, RegisterFunction, Source, register_worker,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 const SESSION: &str = "live-session";
@@ -264,7 +264,7 @@ async fn owned_function_binding_end_to_end() {
                     .await
                     .map_err(Error::Handler)?;
                 let _ = tx.send(
-                    json!({"event": event, "value": refreshed.value, "changed": refreshed.changed}),
+                    json!({"event": event["output"], "value": refreshed.value, "changed": refreshed.changed}),
                 );
                 Ok::<Value, Error>(json!({}))
             }
@@ -274,7 +274,7 @@ async fn owned_function_binding_end_to_end() {
     let observer = iii.observe(
         Source::function("demo::on-counter-changed")
             .args(json!({"counter": "clicks"}))
-            .deliver(Deliver::Output),
+            .capture([Capture::Output]),
         "a2ui-live::on-counter",
     );
     tokio::time::timeout(Duration::from_secs(5), observer.ready())
@@ -319,9 +319,11 @@ async fn owned_function_binding_end_to_end() {
         .await
         .unwrap();
     assert_eq!(other["observers"], 0);
-    assert!(tokio::time::timeout(Duration::from_millis(500), rx.recv())
-        .await
-        .is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), rx.recv())
+            .await
+            .is_err()
+    );
 
     // 6. Unbind cleanup: the observer is disposed, no further delivery.
     observer.dispose().await.unwrap();
@@ -330,9 +332,11 @@ async fn owned_function_binding_end_to_end() {
         .await
         .unwrap();
     assert_eq!(after["observers"], 0);
-    assert!(tokio::time::timeout(Duration::from_millis(500), rx.recv())
-        .await
-        .is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), rx.recv())
+            .await
+            .is_err()
+    );
     let delete: BindingDeleteRequest = serde_json::from_value(
         json!({"session_id": SESSION, "surface_id": SURFACE, "binding_id": "clicks-count"}),
     )
@@ -407,16 +411,18 @@ async fn owned_function_binding_end_to_end() {
         surface.retired_bindings[0].function_id,
         "demo::on-counter-reset"
     );
-    assert!(surface.retired_bindings[0]
-        .reason
-        .contains("is not registered with the engine"));
+    assert!(
+        surface.retired_bindings[0]
+            .reason
+            .contains("is not registered with the engine")
+    );
 
     // The engine accepts the translated observer, and refuses the args the
     // stored config would otherwise have become.
     let translated = iii.observe(
         Source::function("a2ui-live::on-note-saved")
             .filters(json!({"input.note": {"$eq": "n1"}}))
-            .deliver(Deliver::Output),
+            .capture([Capture::Output]),
         "a2ui-live::on-counter",
     );
     tokio::time::timeout(Duration::from_secs(5), translated.ready())
@@ -427,7 +433,7 @@ async fn owned_function_binding_end_to_end() {
     let as_args = iii.observe(
         Source::function("a2ui-live::on-note-saved")
             .args(json!({"note": "n1"}))
-            .deliver(Deliver::Output),
+            .capture([Capture::Output]),
         "a2ui-live::on-counter",
     );
     let error = tokio::time::timeout(Duration::from_secs(5), as_args.ready())

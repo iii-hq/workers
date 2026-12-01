@@ -1,5 +1,6 @@
 //! The browser model: one shared browser process (a Chromium, or a
-//! `lightpanda serve` driven over CDP — see `config::BrowserEngine`) with
+//! `lightpanda serve` / `obscura serve` driven over CDP — see
+//! `config::BrowserEngine`) with
 //! one page per tab, the way a real browser works. A `Tab` is the durable
 //! record — url, title, history, back/forward stack — that survives the page
 //! being closed and, for regular tabs, the worker restarting (`tabs.json`
@@ -16,8 +17,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use chromiumoxide::Page;
 use chromiumoxide::browser::{Browser, BrowserConfig};
 use chromiumoxide::cdp::browser_protocol::browser as cdp_browser;
 use chromiumoxide::cdp::browser_protocol::dom;
@@ -29,14 +31,13 @@ use chromiumoxide::cdp::browser_protocol::page as cdp_page;
 use chromiumoxide::cdp::browser_protocol::target as cdp_target;
 use chromiumoxide::cdp::js_protocol::runtime;
 use chromiumoxide::error::CdpError;
-use chromiumoxide::Page;
 use futures::StreamExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    origin_label, origin_policy_config_key_for, origin_policy_for, BrowserEngine, SharedConfig,
-    WorkerConfig,
+    BrowserEngine, SharedConfig, WorkerConfig, origin_label, origin_policy_config_key_for,
+    origin_policy_for,
 };
 use crate::events::{
     Bounds, ConsoleEventPayload, DownloadChangedEvent, Emitter, EventKind, FrameEventPayload,
@@ -224,6 +225,32 @@ fn remove_oldest_upload_dir(upload_dirs: &mut Vec<PathBuf>) -> Result<(), String
     }
     upload_dirs.remove(0);
     Ok(())
+}
+
+/// A download the tab's main frame began: what `browser::navigate` reports
+/// when the url it was given turned out to be a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct BeganDownload {
+    /// The download's CDP guid, for `browser::download`.
+    pub guid: String,
+    pub file_name: String,
+    /// The origin policy refused it: nothing was saved.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
+}
+
+/// What `Session::navigate_like_a_browser` ended with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavigationOutcome {
+    /// The url that ended up loading (an `http://` fallback, say).
+    pub loaded: String,
+    /// Chromium's error text, when the tab shows its error page.
+    pub error: Option<String>,
+    /// The load did not finish inside the budget.
+    pub timed_out: bool,
+    /// The url was a file: Chromium downloaded it and the tab stayed on
+    /// the page it was on.
+    pub download: Option<BeganDownload>,
 }
 
 /// A download Chromium started, tracked by its CDP guid.
@@ -420,11 +447,11 @@ impl NavStack {
             self.pending = None;
             return;
         }
-        if let Some(target) = self.pending.take() {
-            if self.urls.get(target).is_some_and(|u| u == url) {
-                self.index = target;
-                return;
-            }
+        if let Some(target) = self.pending.take()
+            && self.urls.get(target).is_some_and(|u| u == url)
+        {
+            self.index = target;
+            return;
         }
         // A reload, or the page coming back after sleep: same entry.
         if self.urls.get(self.index).is_some_and(|u| u == url) {
@@ -721,10 +748,10 @@ impl Tab {
         for guid in guids {
             self.remove_download_file(&guid);
         }
-        if self.incognito {
-            if let Some(dir) = &self.downloads_dir {
-                let _ = std::fs::remove_dir_all(dir);
-            }
+        if self.incognito
+            && let Some(dir) = &self.downloads_dir
+        {
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
@@ -756,14 +783,14 @@ pub struct SharedBrowser {
     pub headless: bool,
     /// The `frame_density` this process was launched with
     /// (`--force-device-scale-factor`): the most device pixels per CSS
-    /// pixel its screencast frames can carry. 1 for Lightpanda.
+    /// pixel its screencast frames can carry. 1 for Lightpanda and Obscura.
     pub frame_density: f64,
     /// The browser's user agent with the `Headless` marker dropped, applied
     /// to every page: sites that refuse "HeadlessChrome" (x.com answers 400)
     /// then serve the page they serve any Chrome.
     user_agent: Mutex<String>,
     handler: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// The `lightpanda serve` process when the engine is Lightpanda:
+    /// The `lightpanda serve` / `obscura serve` process for those engines:
     /// chromiumoxide only *connected* to it, so closing the browser means
     /// ending this child ourselves (SIGTERM first, so it writes its cookie
     /// jar on the way out).
@@ -781,16 +808,16 @@ impl SharedBrowser {
     async fn close(&self) {
         let mut browser = self.browser.lock().await;
         if let Some(mut child) = self.child.lock().await.take() {
-            // A spawned `lightpanda serve` is ours to end: SIGTERM is its
+            // A spawned `serve` child is ours to end: SIGTERM is its
             // clean exit (the one that writes the cookie jar), and it does
             // not answer `Browser.close` — waiting on that would stall the
             // caller for chromiumoxide's whole request timeout.
             terminate_child(&mut child).await;
         } else {
-            if browser.close().await.is_err() {
-                if let Some(Err(e)) = browser.kill().await {
-                    tracing::warn!(error = %e, "browser kill failed");
-                }
+            if browser.close().await.is_err()
+                && let Some(Err(e)) = browser.kill().await
+            {
+                tracing::warn!(error = %e, "browser kill failed");
             }
             let _ = browser.wait().await;
         }
@@ -805,8 +832,8 @@ impl SharedBrowser {
     }
 }
 
-/// SIGTERM, a short grace period, then SIGKILL — the sequence that lets
-/// `lightpanda serve` write its cookie jar on the way out.
+/// SIGTERM, a short grace period, then SIGKILL — the sequence that lets a
+/// spawned `serve` child write its cookie jar on the way out.
 async fn terminate_child(child: &mut tokio::process::Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
@@ -943,6 +970,10 @@ pub struct Session {
     /// Held while chromiumoxide has a `Page.navigate` of this tab in hand;
     /// see `navigate_page`.
     page_navigation: Arc<tokio::sync::Mutex<()>>,
+    /// The latest download the main frame began (or the policy refused), so
+    /// a navigation that turned into a download ends instead of waiting for
+    /// a load that never comes; see `navigate_like_a_browser`.
+    download_began: tokio::sync::watch::Sender<Option<BeganDownload>>,
     /// Loud policy denial captured by the session navigation gate for the
     /// explicit navigation or execute call currently holding the lock.
     navigation_error: Mutex<Option<String>>,
@@ -1061,23 +1092,30 @@ impl Session {
     /// `budget` bounds the whole call, including the wait for a navigation
     /// the tab is still busy with: past it, or past chromiumoxide's own fixed
     /// 30 s wait for the load, the call reports it timed out, and a
-    /// navigation already handed to chromiumoxide goes on in the tab. Returns
-    /// the url that ended up loading, Chromium's error text, if any, and
-    /// whether the load timed out.
+    /// navigation already handed to chromiumoxide goes on in the tab.
+    ///
+    /// A url that is a file never loads: Chromium hands it to the download
+    /// manager and the tab stays on its page. The call ends as soon as the
+    /// download begins, with `download` set (see `release_after_download`).
     pub async fn navigate_like_a_browser(
         &self,
         url: &str,
         allow_http: bool,
         budget: std::time::Duration,
-    ) -> Result<(String, Option<String>, bool), String> {
+    ) -> Result<NavigationOutcome, String> {
+        // Subscribed before the navigation goes out, so a download that
+        // begins at once is still seen; the document generation tells a
+        // download the navigation became from one a newly loaded page began.
+        let mut began = self.download_began.subscribe();
+        let generation = self.generation();
         let navigation = async {
             let mut loaded = url.to_string();
             let mut error = self.navigate_page(url).await?;
-            if let (true, Some(err)) = (allow_http, error.as_deref()) {
-                if let Some(plain) = http_fallback_url(url, err) {
-                    error = self.navigate_page(&plain).await?;
-                    loaded = plain;
-                }
+            if let (true, Some(err)) = (allow_http, error.as_deref())
+                && let Some(plain) = http_fallback_url(url, err)
+            {
+                error = self.navigate_page(&plain).await?;
+                loaded = plain;
             }
             // An error page is committed already; only a real load waits.
             if error.is_none() {
@@ -1085,11 +1123,57 @@ impl Session {
             }
             Ok((loaded, error))
         };
-        match tokio::time::timeout(budget, navigation).await {
-            Ok(Ok((loaded, error))) => Ok((loaded, error, false)),
-            Err(_) | Ok(Err(CdpError::Timeout)) => Ok((url.to_string(), None, true)),
-            Ok(Err(e)) => Err(format!("navigation failed: {e}")),
+        let download = async {
+            loop {
+                if began.changed().await.is_err() {
+                    return std::future::pending::<BeganDownload>().await;
+                }
+                let latest = began.borrow_and_update().clone();
+                if let Some(download) = latest
+                    && self.generation() == generation
+                {
+                    return download;
+                }
+            }
+        };
+        tokio::select! {
+            result = tokio::time::timeout(budget, navigation) => match result {
+                Ok(Ok((loaded, error))) => Ok(NavigationOutcome {
+                    loaded,
+                    error,
+                    timed_out: false,
+                    download: None,
+                }),
+                Err(_) | Ok(Err(CdpError::Timeout)) => Ok(NavigationOutcome {
+                    loaded: url.to_string(),
+                    error: None,
+                    timed_out: true,
+                    download: None,
+                }),
+                Ok(Err(e)) => Err(format!("navigation failed: {e}")),
+            },
+            download = download => {
+                self.release_after_download().await;
+                Ok(NavigationOutcome {
+                    loaded: url.to_string(),
+                    error: download
+                        .refused
+                        .then(|| "downloads from this site are blocked by the origin policy".to_string()),
+                    timed_out: false,
+                    download: Some(download),
+                })
+            }
         }
+    }
+
+    /// chromiumoxide holds a tab's `Page.navigate` until the frame loads a new
+    /// document or its own 30 s deadline passes, and queues every later
+    /// navigation behind it. A navigation that became a download loads
+    /// nothing, so the next address typed would wait out those 30 s. Reloading
+    /// the page the tab stayed on gives the frame the new document the
+    /// navigation waits for, and the tab is free again at once.
+    async fn release_after_download(&self) {
+        let _ = self.page.execute(cdp_page::ReloadParams::default()).await;
     }
 
     pub fn create_upload_dir(&self) -> Result<PathBuf, String> {
@@ -1400,6 +1484,16 @@ impl Session {
         self.anon_viewers.load(Ordering::Relaxed) > 0 || !self.viewers.lock().await.is_empty()
     }
 
+    /// The engine of the browser this page lives in: the one the shared
+    /// process launched with (a later config change waits for the next
+    /// launch), or Chromium for an attached tab of the user's own browser.
+    pub fn engine(&self) -> BrowserEngine {
+        match &self.backing {
+            Backing::Shared(shared) => shared.engine,
+            Backing::Own(_) => BrowserEngine::Chromium,
+        }
+    }
+
     /// True while `browser::resize` keeps the page in phone emulation.
     pub fn is_mobile(&self) -> bool {
         self.mobile.load(Ordering::Relaxed)
@@ -1676,6 +1770,21 @@ pub struct StopOutcome {
     pub error: Option<String>,
 }
 
+fn stop_outcome(was_running: bool, close_result: Result<(), String>) -> StopOutcome {
+    match close_result {
+        Ok(()) => StopOutcome {
+            was_running,
+            ok: true,
+            error: None,
+        },
+        Err(error) => StopOutcome {
+            was_running,
+            ok: false,
+            error: Some(error),
+        },
+    }
+}
+
 /// What `Sessions::open` takes to make a tab.
 #[derive(Debug, Default, Clone)]
 pub struct OpenRequest {
@@ -1798,6 +1907,12 @@ impl Sessions {
     /// profile since the formats share nothing.
     fn lightpanda_dir(&self) -> PathBuf {
         self.data_dir.join("lightpanda")
+    }
+
+    /// Obscura's profile: its `--storage-dir` (it keeps `cookies.json`
+    /// there), apart from Chromium's and Lightpanda's.
+    fn obscura_dir(&self) -> PathBuf {
+        self.data_dir.join("obscura")
     }
 
     fn downloads_dir(&self) -> PathBuf {
@@ -2010,10 +2125,10 @@ impl Sessions {
                 return Err(policy_error);
             }
             match navigation {
-                Ok((loaded, error, load_timed_out)) => {
-                    open_error = error;
-                    timed_out = load_timed_out;
-                    tab.set_location(&loaded, None);
+                Ok(outcome) => {
+                    open_error = outcome.error;
+                    timed_out = outcome.timed_out;
+                    tab.set_location(&outcome.loaded, None);
                 }
                 Err(error) => {
                     self.stop(&id, "stopped").await;
@@ -2170,6 +2285,7 @@ impl Sessions {
             exec_state: Mutex::new(serde_json::Value::Object(serde_json::Map::new())),
             navigation_lock: tokio::sync::Mutex::new(()),
             page_navigation: Arc::default(),
+            download_began: tokio::sync::watch::Sender::new(None),
             navigation_error: Mutex::new(None),
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
@@ -2236,11 +2352,27 @@ impl Sessions {
 
     /// The shared browser, launched on first use. `headful` overrides the
     /// configured mode for a Chromium launch; a running browser keeps its
-    /// mode, and Lightpanda has no window to show.
+    /// mode, and Lightpanda and Obscura have no window to show.
     async fn ensure_browser(
         self: &Arc<Self>,
         headful: Option<bool>,
     ) -> Result<Arc<SharedBrowser>, String> {
+        // A running browser is reused whatever the config says now.
+        if let Some(shared) = self.browser.lock().await.as_ref() {
+            return Ok(shared.clone());
+        }
+        // Nothing configured or on PATH: an Obscura installs itself first
+        // (the ~70 MB download), outside the browser slot so nothing else
+        // waits on it.
+        let cfg = self.config.load_full();
+        if cfg.engine == BrowserEngine::Obscura
+            && cfg.executable.is_empty()
+            && doctor::detect_executable(&cfg).is_none()
+        {
+            crate::obscura::install(false)
+                .await
+                .map_err(|e| format!("installing Obscura failed: {e}"))?;
+        }
         let mut slot = self.browser.lock().await;
         if let Some(shared) = slot.as_ref() {
             return Ok(shared.clone());
@@ -2248,7 +2380,7 @@ impl Sessions {
         let cfg = self.config.load_full();
         let frame_density = match cfg.engine {
             BrowserEngine::Chromium => cfg.frame_density(),
-            BrowserEngine::Lightpanda => 1.0,
+            BrowserEngine::Lightpanda | BrowserEngine::Obscura => 1.0,
         };
         let (browser, mut handler, child, headless) = match cfg.engine {
             BrowserEngine::Chromium => {
@@ -2261,8 +2393,11 @@ impl Sessions {
                 (browser, handler, None, headless)
             }
             BrowserEngine::Lightpanda => {
-                let (browser, handler, child) =
-                    launch_lightpanda(&cfg, &self.lightpanda_dir()).await?;
+                let (browser, handler, child) = launch_server(&cfg, &self.lightpanda_dir()).await?;
+                (browser, handler, Some(child), true)
+            }
+            BrowserEngine::Obscura => {
+                let (browser, handler, child) = launch_server(&cfg, &self.obscura_dir()).await?;
                 (browser, handler, Some(child), true)
             }
         };
@@ -2571,6 +2706,7 @@ impl Sessions {
             exec_state: Mutex::new(serde_json::Value::Object(serde_json::Map::new())),
             navigation_lock: tokio::sync::Mutex::new(()),
             page_navigation: Arc::default(),
+            download_began: tokio::sync::watch::Sender::new(None),
             navigation_error: Mutex::new(None),
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
@@ -2592,19 +2728,20 @@ impl Sessions {
             .unwrap_or_else(|p| p.into_inner())
             .extend(pumps);
 
-        if origin_gate_enabled && owns_page {
-            if let Some(url) = url.as_deref() {
-                session.clear_navigation_error();
-                let navigation = session.navigate(url).await;
-                let policy_error = session.take_navigation_error();
-                if let Some(error) = policy_error {
-                    let _ = session.shutdown().await;
-                    return Err(error);
-                }
-                if let Err(error) = navigation {
-                    let _ = session.shutdown().await;
-                    return Err(format!("failed to open tab: {error}"));
-                }
+        if origin_gate_enabled
+            && owns_page
+            && let Some(url) = url.as_deref()
+        {
+            session.clear_navigation_error();
+            let navigation = session.navigate(url).await;
+            let policy_error = session.take_navigation_error();
+            if let Some(error) = policy_error {
+                let _ = session.shutdown().await;
+                return Err(error);
+            }
+            if let Err(error) = navigation {
+                let _ = session.shutdown().await;
+                return Err(format!("failed to open tab: {error}"));
             }
         }
 
@@ -2730,6 +2867,7 @@ impl Sessions {
             .unwrap_or_else(|p| p.into_inner())
             .remove(id);
         let tab = self.remove_tab(id);
+        let was_running = session.is_some() || tab.is_some();
         let close_result = if let Some(session) = &session {
             self.release_adopted_page(session);
             // Drop any handoff parked on this session so its call unblocks
@@ -2744,11 +2882,7 @@ impl Sessions {
             Ok(())
         };
         let Some(tab) = tab else {
-            return StopOutcome {
-                was_running: false,
-                ok: true,
-                error: None,
-            };
+            return stop_outcome(was_running, close_result);
         };
         tab.remove_download_files();
         if tab.persists() {
@@ -2758,18 +2892,7 @@ impl Sessions {
         if close_browser {
             self.shutdown_browser_if_idle().await;
         }
-        match close_result {
-            Ok(()) => StopOutcome {
-                was_running: true,
-                ok: true,
-                error: None,
-            },
-            Err(err) => StopOutcome {
-                was_running: true,
-                ok: false,
-                error: Some(err),
-            },
-        }
+        stop_outcome(was_running, close_result)
     }
 
     /// Register a paused handoff and return its id plus the receiver the
@@ -3282,9 +3405,9 @@ impl Sessions {
         if session.is_mobile() == mobile {
             return Ok(false);
         }
-        // Lightpanda takes no input or agent emulation; its resize stays
-        // the device-metrics override it always was.
-        if matches!(&session.backing, Backing::Shared(shared) if shared.engine == BrowserEngine::Lightpanda)
+        // Lightpanda and Obscura take no touch or agent emulation; their
+        // resize stays the device-metrics override it always was.
+        if matches!(&session.backing, Backing::Shared(shared) if shared.engine.is_spawned_server())
         {
             session.mobile.store(mobile, Ordering::Relaxed);
             return Ok(true);
@@ -3398,6 +3521,7 @@ impl Sessions {
             self.profile_dir(),
             self.downloads_dir(),
             self.lightpanda_dir(),
+            self.obscura_dir(),
         ] {
             match std::fs::remove_dir_all(&dir) {
                 Ok(()) => {}
@@ -3493,16 +3617,17 @@ async fn launch_chromium(
 /// Open a page target in the shared browser. chromiumoxide's `new_page`
 /// resolves only once the main frame reports `Page.lifecycleEvent(load)`,
 /// which Chromium replays the moment lifecycle events are enabled;
-/// Lightpanda emits it on a real navigation only, so a fresh `about:blank`
-/// target never counts as loaded and `new_page` would wait forever. There
-/// the target is created raw and the handler's `get_page` (which needs the
-/// session, not the load) is polled while it attaches and initializes.
+/// Lightpanda (and Obscura, treated alike) emits it on a real navigation
+/// only, so a fresh `about:blank` target never counts as loaded and
+/// `new_page` would wait forever. There the target is created raw and the
+/// handler's `get_page` (which needs the session, not the load) is polled
+/// while it attaches and initializes.
 async fn open_page(
     shared: &SharedBrowser,
     params: cdp_target::CreateTargetParams,
 ) -> Result<Page, chromiumoxide::error::CdpError> {
     let browser = shared.browser.lock().await;
-    if shared.engine != BrowserEngine::Lightpanda {
+    if !shared.engine.is_spawned_server() {
         return browser.new_page(params).await;
     }
     let target_id = browser.execute(params).await?.result.target_id;
@@ -3518,21 +3643,24 @@ async fn open_page(
     }
 }
 
-/// How long `lightpanda serve` gets to start listening before the launch
-/// is reported failed. The binary starts in well under a second.
-const LIGHTPANDA_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// How long a spawned `serve` gets to start listening before the launch is
+/// reported failed. Both binaries start in well under a second.
+const SERVER_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Spawn `lightpanda serve` on a free loopback port and connect to it over
-/// CDP. The child is returned to be owned (and ended) by the
-/// `SharedBrowser`. Cookies persist through `profile_dir/cookies.json`:
-/// loaded when the file exists, written by Lightpanda at exit. Loopback and
-/// private networks are reachable by default, so a dev server on localhost
-/// loads; the worker's own scheme allowlist and origin policies still gate
-/// every navigation.
-async fn launch_lightpanda(
+/// Spawn the engine's `serve` (`lightpanda serve` or `obscura serve`) on a
+/// free loopback port and connect to it over CDP. The child is returned to
+/// be owned (and ended) by the `SharedBrowser`. Cookies persist in
+/// `profile_dir`: Lightpanda loads and writes `cookies.json` there
+/// (`--cookie` / `--cookie-jar`), Obscura keeps its own `cookies.json` in
+/// its `--storage-dir`. Loopback and private networks are reachable
+/// (Obscura blocks them unless told otherwise), so a dev server on
+/// localhost loads; the worker's own scheme allowlist and origin policies
+/// still gate every navigation.
+async fn launch_server(
     cfg: &WorkerConfig,
     profile_dir: &std::path::Path,
 ) -> Result<(Browser, chromiumoxide::Handler, tokio::process::Child), String> {
+    let name = cfg.engine.as_str();
     let bin = doctor::detect_executable(cfg).ok_or_else(|| {
         let issue = doctor::missing_executable_issue(cfg);
         format!("{}; {}", issue.what, issue.enable_how)
@@ -3541,41 +3669,51 @@ async fn launch_lightpanda(
         .map_err(|e| format!("cannot create profile dir {}: {e}", profile_dir.display()))?;
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|l| l.local_addr())
-        .map_err(|e| format!("no free loopback port for lightpanda: {e}"))?
+        .map_err(|e| format!("no free loopback port for {name}: {e}"))?
         .port();
-    reap_orphan_lightpanda(profile_dir);
+    reap_orphan_server(name, profile_dir);
     let cookie_jar = profile_dir.join("cookies.json");
     let mut command = tokio::process::Command::new(&bin);
     command
         .arg("serve")
-        .args(["--host", "127.0.0.1", "--port", &port.to_string()])
-        .arg("--cookie-jar")
-        .arg(&cookie_jar)
+        .args(["--host", "127.0.0.1", "--port", &port.to_string()]);
+    match cfg.engine {
+        BrowserEngine::Obscura => {
+            command
+                .arg("--storage-dir")
+                .arg(profile_dir)
+                .args(["--allow-private-network", "--quiet"]);
+        }
+        _ => {
+            command.arg("--cookie-jar").arg(&cookie_jar);
+            if cookie_jar.is_file() {
+                command.arg("--cookie").arg(&cookie_jar);
+            }
+        }
+    }
+    command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         // Quiet unless it fails (its default log level is warn): a crash
         // message is what an operator needs in the worker's own log.
         .stderr(std::process::Stdio::inherit())
         .kill_on_drop(true);
-    if cookie_jar.is_file() {
-        command.arg("--cookie").arg(&cookie_jar);
-    }
     let mut child = command
         .spawn()
         .map_err(|e| format!("failed to spawn {}: {e}", bin.display()))?;
     if let Some(pid) = child.id() {
-        let _ = std::fs::write(profile_dir.join(LIGHTPANDA_PID_FILE), pid.to_string());
+        let _ = std::fs::write(profile_dir.join(SERVER_PID_FILE), pid.to_string());
     }
 
-    // Straight to the socket: Lightpanda serves CDP on `/`, and its
+    // Straight to the socket: both serve CDP on `/`, and Lightpanda's
     // `/json/version` lacks the `V8-Version`/`WebKit-Version` fields
     // chromiumoxide's discovery parser insists on (it would silently fall
     // back to dialing the http URL as a websocket).
     let endpoint = format!("ws://127.0.0.1:{port}/");
-    let deadline = tokio::time::Instant::now() + LIGHTPANDA_READY_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + SERVER_READY_TIMEOUT;
     loop {
         if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("lightpanda exited before serving CDP: {status}"));
+            return Err(format!("{name} exited before serving CDP: {status}"));
         }
         let handler_config = chromiumoxide::handler::HandlerConfig {
             viewport: Some(chromiumoxide::handler::viewport::Viewport {
@@ -3587,35 +3725,35 @@ async fn launch_lightpanda(
         };
         match Browser::connect_with_config(endpoint.clone(), handler_config).await {
             Ok((browser, handler)) => {
-                tracing::info!(port, profile = %profile_dir.display(), "lightpanda serve started");
+                tracing::info!(engine = name, port, profile = %profile_dir.display(), "engine serve started");
                 return Ok((browser, handler, child));
             }
             Err(e) if tokio::time::Instant::now() < deadline => {
-                tracing::debug!(error = %e, "lightpanda not accepting CDP yet");
+                tracing::debug!(engine = name, error = %e, "engine not accepting CDP yet");
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
             Err(e) => {
                 terminate_child(&mut child).await;
-                return Err(format!("lightpanda did not accept CDP on {endpoint}: {e}"));
+                return Err(format!("{name} did not accept CDP on {endpoint}: {e}"));
             }
         }
     }
 }
 
-/// Where `launch_lightpanda` notes its child's pid, for the next launch to
-/// reap it if this worker died without closing it.
-const LIGHTPANDA_PID_FILE: &str = "serve.pid";
+/// Where `launch_server` notes its child's pid, for the next launch to reap
+/// it if this worker died without closing it.
+const SERVER_PID_FILE: &str = "serve.pid";
 
-/// A worker killed without cleanup leaves its `lightpanda serve` running
+/// A worker killed without cleanup leaves its `serve` child running
 /// (nothing ties the child to the parent). When the pid noted at the last
-/// launch still runs a `lightpanda serve` on THIS profile's cookie jar,
-/// end it; nothing else is ever touched.
+/// launch still runs that engine's `serve` on THIS profile directory, end
+/// it; nothing else is ever touched.
 #[cfg(not(unix))]
-fn reap_orphan_lightpanda(_profile: &std::path::Path) {}
+fn reap_orphan_server(_name: &str, _profile: &std::path::Path) {}
 
 #[cfg(unix)]
-fn reap_orphan_lightpanda(profile: &std::path::Path) {
-    let pid_file = profile.join(LIGHTPANDA_PID_FILE);
+fn reap_orphan_server(name: &str, profile: &std::path::Path) {
+    let pid_file = profile.join(SERVER_PID_FILE);
     let Some(pid) = std::fs::read_to_string(&pid_file)
         .ok()
         .and_then(|raw| raw.trim().parse::<i32>().ok())
@@ -3630,14 +3768,15 @@ fn reap_orphan_lightpanda(profile: &std::path::Path) {
         return;
     };
     let command = String::from_utf8_lossy(&ps.stdout);
-    if !command.contains("lightpanda") || !command.contains(&*profile.to_string_lossy()) {
+    if !command.contains(name) || !command.contains(&*profile.to_string_lossy()) {
         return;
     }
     tracing::warn!(
         pid,
-        "reaping an orphaned lightpanda serve from a previous run"
+        engine = name,
+        "reaping an orphaned engine serve from a previous run"
     );
-    // SAFETY: plain libc call on a pid we just verified runs lightpanda on
+    // SAFETY: plain libc call on a pid we just verified runs this engine on
     // our own profile directory.
     unsafe {
         libc::kill(pid, libc::SIGKILL);
@@ -4120,20 +4259,20 @@ async fn spawn_event_pumps(
     // the tab strip hears it as `browser::on-session-updated` instead of
     // re-reading the list on a timer. Best-effort: an engine without
     // isolated worlds or bindings keeps the title read at each navigation.
-    if let Ok(mut events) = page.event_listener::<runtime::EventBindingCalled>().await {
-        if arm_title_watch(page).await {
-            let s = session.clone();
-            let sx = sessions.clone();
-            tasks.push(tokio::spawn(async move {
-                while let Some(event) = events.next().await {
-                    if event.name == TITLE_BINDING {
-                        note_title(&sx, &s, &event.payload).await;
-                    } else if event.name == ICON_BINDING {
-                        note_favicon(&sx, &s, &event.payload).await;
-                    }
+    if let Ok(mut events) = page.event_listener::<runtime::EventBindingCalled>().await
+        && arm_title_watch(page).await
+    {
+        let s = session.clone();
+        let sx = sessions.clone();
+        tasks.push(tokio::spawn(async move {
+            while let Some(event) = events.next().await {
+                if event.name == TITLE_BINDING {
+                    note_title(&sx, &s, &event.payload).await;
+                } else if event.name == ICON_BINDING {
+                    note_favicon(&sx, &s, &event.payload).await;
                 }
-            }));
-        }
+            }
+        }));
     }
 
     // console.* calls
@@ -4511,17 +4650,27 @@ async fn spawn_event_pumps(
                     if main_frame.as_ref().is_some_and(|id| *id != event.frame_id) {
                         continue;
                     }
-                    if !origin_policy_for(&sx.config.load(), &event.url).downloads {
+                    let refused = !origin_policy_for(&sx.config.load(), &event.url).downloads;
+                    if refused {
                         let _ = s
                             .page
                             .execute(cdp_browser::CancelDownloadParams::new(event.guid.clone()))
                             .await;
                         s.tab.remove_download_file(&event.guid);
-                        continue;
+                    } else {
+                        s.tab
+                            .download_begin(&event.guid, &event.suggested_filename, &event.url);
                     }
-                    s.tab
-                        .download_begin(&event.guid, &event.suggested_filename, &event.url);
-                    emit_download_changed(&sx, &s).await;
+                    // A navigation waiting on this frame ends here: the url
+                    // was a file, not a page.
+                    s.download_began.send_replace(Some(BeganDownload {
+                        guid: event.guid.clone(),
+                        file_name: event.suggested_filename.clone(),
+                        refused,
+                    }));
+                    if !refused {
+                        emit_download_changed(&sx, &s).await;
+                    }
                 }
             }));
         }
@@ -5107,6 +5256,18 @@ mod tests {
         assert_ne!(owned, adopted);
         assert_ne!(owned, launched);
         assert_ne!(adopted, launched);
+    }
+
+    #[test]
+    fn stop_outcome_preserves_close_failure_without_a_tab_record() {
+        assert_eq!(
+            stop_outcome(true, Err("close failed".to_string())),
+            StopOutcome {
+                was_running: true,
+                ok: false,
+                error: Some("close failed".to_string()),
+            }
+        );
     }
 }
 

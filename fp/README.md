@@ -37,7 +37,7 @@ harness registers the hook function. The worker also observes
 
 | function | lodash | request |
 |---|---|---|
-| `fp::pipe` | — | `{ through: [{function, payload?, into?}], preview_chars? }` |
+| `fp::pipe` | — | `{ through: [{function, payload?, into?, namespace?}], preview_chars? }` |
 | `fp::batch` | — | `{ calls: [{id?, function, payload?, namespace?, timeout_ms?}], concurrency?, stop_on_error?, timeout_ms?, max_entry_bytes?, max_calls? }` — independent calls, every answer in place (experimental) |
 | `fp::get` | `_.get` | `{ value, path }` — JSON pointer; a miss names the available keys |
 | `fp::pick` | `_.pick` | `{ value, paths }` — subset an object by top-level keys |
@@ -116,6 +116,7 @@ fp::pipe { through: [
   value_preview }` (`preview_chars` sizes the preview, default 400, capped at
   8000 — the receipt must never become the bulk channel it replaces).
 - A failing step stops the pipe; the error carries the completed-step trail.
+- A step may name the `namespace` of its function (default: this worker's); while the approval gate runs, a step in another namespace is refused, so call it directly with `namespace`.
 
 ## The batch (experimental)
 
@@ -138,7 +139,11 @@ fp::batch { calls: [
   of its JSON text with `truncated: true` and the full `chars`), 12 calls
   per request (`max_calls`; more still runs, with a warning that the
   response may be too large to deliver; hard ceiling 64).
+- A default `session::read-attachment` window is larger than 16 KB. Give each
+  one in a batch `max_chars: 4000` and read the rest of a long file with direct
+  calls from its `next_offset`.
 - Same refusals as pipe steps, plus no nested batch and no pipe as a call. A batch is not a pipe step, and a pipe is not a batch call.
+- While the approval gate runs, a call naming another namespace is refused; call it directly with `namespace`.
 - Every refusal lists all the problems of the request, not only the first; fix them all in one resend.
 - `completed` and `failed` count the outcomes; `ok` is true only when `failed` is 0.
   Same approval surface: the batch runs with this worker's authority.
@@ -161,15 +166,30 @@ fp::batch { calls: [
 - Statically refused as steps: `fp::batch` and `fp::pipe` (no nesting), `engine::observers::dispose` (observer
   control; agents observe through `harness::observe`), nested pipes, and every class the
   agent policy hard-denies — session writes and `session::store::*`,
-  `approval::*`, `configuration::*`/`oauth::*` (credentials),
-  `router::*`/`provider::*` (model spend), `harness::*`/`run::*` (turn
-  control), `stream::*` (the deprecated iii-stream surface) and bus internals, `*::on-config-change` — because
-  steps run with worker authority and must not ride past those denies.
+  `approval::*`, `configuration::*`/`oauth::*` and `secrets::*` except the
+  metadata reads `list`/`get`/`status`/`detect` (credentials),
+  `router::*`/`provider::*` (model spend; the catalog reads
+  `router::models::list`/`get`/`budget`/`supports` and `router::provider::list`
+  spend nothing and are allowed), `harness::*`/`run::*` (turn
+  control), `workflow::start` (the harness hook stamps the caller's session
+  and folder on a direct call; `workflow::status`/`stop` are allowed), `stream::*` (the deprecated iii-stream surface) and bus internals (with `engine::queue::enqueue`, which calls any function later), event hooks
+  (any id whose last segment starts `on-` or `on_`), terminals and console UI
+  plumbing, and every other call the root `iii-permissions.yaml` denies — because
+  steps run with worker authority and must not ride past those denies. A test
+  in `src/pipe.rs` reads the root file with the approval gate's matcher and
+  fails when fp accepts a call it denies. Rules an operator adds at runtime are
+  not seen.
   Session READS (`session::get`/`list`/`messages*`/`get-message`/
-  `get-attachment`/`list-attachments`) are allowed, like `database::query`:
-  the policy only gates them behind approval, and the pipe call is that
-  surface — pulling an attachment out of the session and threading it on is
-  exactly what a pipe is for. `state::*` is the deliberate exception on the
-  write side: persisting the threaded value is the pipe's purpose.
-  `state::claim-namespace` and `provider-openai-codex::state::*` remain
-  operator-only and cannot be pipe steps, even when the pipe itself is approved.
+  `get-attachment`/`list-attachments`/`read-attachment`) are allowed, like
+  `database::query`: the policy at most gates them behind approval, and the pipe
+  call is that surface — pulling an attachment out of the session and threading
+  it on is exactly what a pipe is for. Denied calls a step may still make are listed,
+  each with its reason, in `ALLOWED_ON_PURPOSE` (`src/pipe.rs`): `state::set`/
+  `update`/`delete` (persisting the threaded value is the pipe's purpose) and
+  the kanban planning writes (`kanban::ticket::restore`, `kanban::project::update`/
+  `archive`/`restore`, `kanban::release::create`/`update`/`ship`/`reopen`,
+  `kanban::label::convert`; kanban deletes stay refused). The 7 policy-denied
+  `database::*` ids are refused only while the approval gate runs.
+  `state::claim-namespace`, `provider-openai-codex::state::*` and
+  `mcp-client::*` remain operator-only and cannot be pipe steps, even when the
+  pipe itself is approved.

@@ -58,6 +58,46 @@ function budgetScale() {
 }
 const URL_SCHEMES = /^(https?|mailto):/i
 
+const pointCount = (series) => {
+  if (!Array.isArray(series)) return 0
+  return Array.isArray(series[0]) ? Math.max(...series.map((s) => (Array.isArray(s) ? s.length : 0))) : series.length
+}
+const lineCount = (text) => (typeof text === 'string' ? text.split('\n').length : 1)
+
+/**
+ * Whether a widget's form shows parameter `key` at `size` with these
+ * values (catalog.json widget.param): its `sizes`, when it has them,
+ * include the size, and every parameter its `when` names is shown and
+ * equals the value (a `many` contains it). `seen` stops a loop.
+ */
+function paramShown(decl, key, size, values, seen = new Set()) {
+  const p = decl.params.find((x) => x.key === key)
+  if (!p || seen.has(key)) return false
+  if (Array.isArray(p.sizes) && !p.sizes.includes(size)) return false
+  const next = new Set(seen).add(key)
+  return Object.entries(p.when ?? {}).every(([k, want]) => {
+    if (!paramShown(decl, k, size, values, next)) return false
+    const v = values[k]
+    return Array.isArray(v) ? v.includes(want) : v === want
+  })
+}
+
+/**
+ * The `select` of the catalogue 3 data types (nothing shown optimistically):
+ * why `value` is not one the host would send, or null. `prop(name)` reads
+ * the node's prop.
+ */
+const DATA_SELECT = {
+  Chart: (i, prop) => (Number.isInteger(i) && i >= 0 && i < pointCount(prop('series')) ? null : 'is not a point'),
+  Stat: (i, prop) => (Number.isInteger(i) && i >= 0 && i < pointCount(prop('series')) ? null : 'is not a point'),
+  Steps: (i, prop) => (Number.isInteger(i) && i >= 0 && i < (prop('items') ?? []).length ? null : 'is not a step'),
+  CodeView: (line, prop) => {
+    const start = prop('startLine') ?? 1
+    return Number.isInteger(line) && line >= start && line < start + lineCount(prop('text')) ? null : 'is not a line'
+  },
+  Waveform: (f) => (typeof f === 'number' && f >= 0 && f <= 1 ? null : 'is not a fraction 0..1'),
+}
+
 /** Creates a host, evaluates `bundle` and waits for its `ready`; `init` goes with the first action. */
 export async function createTestHost(options) {
   const QuickJS = await getQuickJS()
@@ -115,6 +155,8 @@ class TestHost {
     this.storage = new Map(Object.entries(o.storage ?? {}))
     /** The cards: `{ inst, name, params, reqId }` (reqId of the navPush that made it, or null). */
     this.deck = []
+    /** Widgets mounted outside the deck (widget.v1): inst → `{id, params, surface}`. */
+    this.widgetMounts = new Map()
     /** Requests nobody answered yet: reqId → { method, args }. */
     this.pending = new Map()
     this.ready = null
@@ -490,9 +532,17 @@ class TestHost {
       case 'navPopToRoot':
         while (this.deck.at(-1)?.reqId != null) this._popTop(null)
         return this._respond(reqId, true, null)
-      case 'toast':
-        this.toasts.push({ text: args.text, kind: catalog.enums.toastKind[args.kind ?? 0] })
-        return this._respond(reqId, true, null)
+      case 'toast': {
+        const toast = { text: args.text, kind: catalog.enums.toastKind[args.kind ?? 0] }
+        if (typeof args.action !== 'string') {
+          this.toasts.push(toast)
+          return this._respond(reqId, true, null)
+        }
+        this.toasts.push({ ...toast, action: args.action })
+        return this._answer(reqId, ui.toast ? () => ui.toast(args, this) : false, (tapped) => ({
+          action: tapped === true,
+        }))
+      }
       case 'actionMenu':
         this.menus.push(args)
         return this._answer(reqId, ui.actionMenu ? () => ui.actionMenu(args, this) : -1, (index) => ({ index }))
@@ -595,6 +645,62 @@ class TestHost {
 
   async unmount(inst) {
     this.deck = this.deck.filter((c) => c.inst !== inst)
+    this._unmountCard(inst)
+    await this.settle()
+  }
+
+  /**
+   * Mounts widget `id` (a declared widget, widget.v1) in a cell, outside the
+   * deck, as a Home grid does; resolves with its instance id. `surface` is
+   * the cell: its size and the body's box in dp.
+   */
+  async mountWidget(id, params = {}, surface = { size: 'M', w: 358, h: 120 }) {
+    const inst = this.nextInst++
+    this.widgetMounts.set(inst, { id, params, surface: { ...surface } })
+    this._enqueue([6, inst, id, params, { kind: 'widget', ...surface }])
+    await this.settle()
+    return inst
+  }
+
+  /** The cell of a mounted widget changed (edit mode, a rotation): `surface`, no remount. */
+  async resizeWidget(inst, surface) {
+    const w = this.widgetMounts.get(inst)
+    if (!w) throw new Error(`resizeWidget: ${inst} is not a mounted widget`)
+    w.surface = { ...surface }
+    this._enqueue([10, inst, w.surface])
+    await this.settle()
+  }
+
+  /** The form saved new parameters for a mounted widget: `params`, no remount. */
+  async setWidgetParams(inst, params) {
+    const w = this.widgetMounts.get(inst)
+    if (!w) throw new Error(`setWidgetParams: ${inst} is not a mounted widget`)
+    w.params = params
+    this._enqueue([11, inst, params])
+    await this.settle()
+  }
+
+  /**
+   * The keys of the parameters the host's form shows for widget `id` (a
+   * declared one) at `size`, one of its sizes, with these values (missing
+   * keys at their defaults), in declaration order: a parameter shows while
+   * its `sizes` include the size and its `when` holds, and a `when` naming
+   * a hidden parameter does not. The form keeps a hidden one's value.
+   */
+  widgetForm(id, size, params = {}) {
+    const decl = this.ready?.widgets?.find((w) => w.id === id)
+    if (!decl) throw new Error(`widgetForm: the bundle declares no widget "${id}"`)
+    if (!decl.sizes.includes(size)) {
+      throw new Error(`widgetForm: widget "${id}" has no size ${size} (its sizes: ${decl.sizes.join(' ')})`)
+    }
+    const values = {}
+    for (const p of decl.params) values[p.key] = params[p.key] !== undefined ? params[p.key] : p.default
+    return decl.params.filter((p) => paramShown(decl, p.key, size, values)).map((p) => p.key)
+  }
+
+  /** The widget's cell left the screen: `unmount`. */
+  async unmountWidget(inst) {
+    if (!this.widgetMounts.delete(inst)) throw new Error(`unmountWidget: ${inst} is not a mounted widget`)
     this._unmountCard(inst)
     await this.settle()
   }
@@ -789,11 +895,16 @@ class TestHost {
     await this.emit(node.id, 'submit', [node.props?.value ?? ''])
   }
 
-  /** The person flips a Switch: the host shows the new value at once, then sends `change`. */
+  /**
+   * The person flips a Switch or a Checkbox: the host shows the new value at
+   * once, then sends `change`. An indeterminate Checkbox turns checked.
+   */
   async toggle(target) {
-    const { id } = this.find(target)
+    const { id, type } = this.find(target)
+    if (type !== 'Switch' && type !== 'Checkbox') throw new Error(`toggle: node ${id} is a ${type}`)
     const n = this.model.nodes.get(id)
-    const checked = !(n.props.get(16) ?? false)
+    const indeterminate = type === 'Checkbox' && n.props.get(propByName(n.type, 'indeterminate').tag) === true
+    const checked = indeterminate || !(n.props.get(16) ?? false)
     this._subscribed(id, 'change')
     n.props.set(16, checked)
     this._enqueue([2, id, eventsByName.get('change').tag, [checked]])
@@ -807,6 +918,14 @@ class TestHost {
   async select(target, index) {
     const { id, type } = this.find(target)
     const n = this.model.nodes.get(id)
+    if (type in DATA_SELECT) {
+      const why = DATA_SELECT[type](index, (name) => n.props.get(propByName(n.type, name).tag) ?? null)
+      if (why) throw new Error(`select: ${index} ${why} of ${type} ${id}`)
+      this._subscribed(id, 'select')
+      this._enqueue([2, id, eventsByName.get('select').tag, [index]])
+      await this.settle()
+      return
+    }
     const selected = propByName(n.type, 'selected')
     if (type !== 'Segmented' && type !== 'Lanes') throw new Error(`select: node ${id} is a ${type}`)
     const count = (n.props.get(propByName(n.type, type === 'Lanes' ? 'titles' : 'options').tag) ?? []).length

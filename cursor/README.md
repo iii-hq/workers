@@ -54,7 +54,7 @@ The response includes the durable `session_id`, Cursor session ID, worker run ID
 
 The login-backed catalog comes from a fresh ACP session and includes only model IDs ACP accepts. The public `auto` ID maps to ACP's `default` model. Do not copy parameterized IDs from `cursor-agent --list-models`; that command exposes additional CLI-only IDs that ACP rejects. Use `cursor::models::list` for worker requests.
 
-`run::start_and_wait` is the standard alias for `cursor::run`:
+The acp worker drives `cursor::run` directly:
 
 ```bash
 iii-acp --brain-fn cursor::run --brain-stop-fn cursor::stop --model auto --provider cursor
@@ -76,13 +76,13 @@ only this worker calls them, and anyone may observe them.
 
 ```ts
 iii.observe(
-  { function_id: 'cursor::on-agent-event', args: { session_id }, deliver: 'output' },
+  { function_id: 'cursor::on-agent-event', args: { session_id }, capture: ['output'] },
   'my::on-cursor-event',
   { metadata: { team: 'a' } }, // optional: handed to your function as the metadata sidecar
 );
 ```
 
-With `deliver: 'output'` your function receives one call per frame (fire-and-forget):
+With `capture: ['output']` your function receives one call per frame (fire-and-forget): the `Observed` envelope, whose `output` is the frame:
 
 ```jsonc
 {

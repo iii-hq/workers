@@ -42,10 +42,19 @@ for small values).
 - Refused as steps: `shell::*`/`coder::*`, observer control
   (`engine::observers::dispose`; observe through `harness::observe`), nested pipes, `fp::batch` as a step (a batch is not a pipe step),
   and the agent-policy hard-denied classes (session writes/`approval::*`,
-  credentials via `configuration::*`/`oauth::*`, model spend via
-  `router::*`/`provider::*`, turn control via `harness::*`/`run::*`, bus
-  internals) — call those directly. Session reads (`session::get-attachment`,
-  `session::messages-tail`, …) and `state::*` stay allowed on purpose.
+  credentials via `configuration::*`/`oauth::*`/`secrets::*` (but
+  `secrets::list`/`get`/`status`/`detect`), model spend via
+  `router::*`/`provider::*` (but `router::models::list`/`get`/`budget`/`supports`
+  and `router::provider::list` are allowed), turn control via `harness::*`/`run::*`, bus
+  internals, event hooks (`*::on-*`, `*::on_*`), terminals and console UI, and every
+  other call the agent policy denies) — call those directly. So is `workflow::start`, which needs the
+  caller stamp a direct call gets; `workflow::status`/`stop` are allowed. Session reads (`session::get-attachment`,
+  `session::read-attachment`, `session::messages-tail`, …), `state::*` and the kanban planning writes
+  (not deletes) stay allowed on purpose. In a `fp::batch` give each `session::read-attachment` `max_chars: 4000`
+  (its default window is larger than the 16 KB an entry keeps) and read the rest of a long file with direct
+  calls from its `next_offset`.
+- While the approval gate runs, a step naming another namespace is refused;
+  call it directly with `namespace`.
 - The first pipe step receives no threaded value — start with a producer
   (a fetch, `state::get`) or seed a leading transform via `payload.value`.
 - 1–12 steps, 120 s per bus step; the whole pipe must fit the caller's
@@ -55,7 +64,7 @@ for small values).
 
 ## Functions
 
-- `fp::pipe` — `{ through: [{function, payload?, into?}], preview_chars? }`
+- `fp::pipe` — `{ through: [{function, payload?, into?, namespace?}], preview_chars? }`
   → `{ steps: [{function, chars}], value_preview }`.
 - `fp::get` / `fp::pick` / `fp::omit` — pointer extract / key
   subset / key drop.

@@ -14,7 +14,7 @@
 
 mod support;
 
-use browser::functions::{catalog, FunctionSpec};
+use browser::functions::{FunctionSpec, catalog};
 
 fn golden_file_name(function_id: &str) -> String {
     format!("schemas/{}.json", function_id.replace("::", "."))
@@ -48,6 +48,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "browser::doctor",
             "browser::chromium::status",
             "browser::chromium::install",
+            "browser::obscura::install",
             "browser::navigate",
             "browser::snapshot",
             "browser::elements",

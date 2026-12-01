@@ -63,6 +63,14 @@ impl From<String> for MessageInput {
 /// Per-send options frozen onto the turn record (harness.md § `harness::send`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct SendOptions {
+    /// Refuse a missing session and never ensure/create it. Durable ask
+    /// delivery uses this so an answer cannot resurrect a deleted session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_existing_session: bool,
+    /// Explicit continuation of a user entry on this session's active path.
+    /// Resolved and bounded by Harness; never inferred from message text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation_entry_id: Option<String>,
     /// Directory agent profile id (`directory::agents::*`) replacing the
     /// built-in identity; new sessions only, refused with a prompt field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -266,7 +274,25 @@ pub struct StartOutcome {
 }
 
 pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
-    handle_with_delivery_lock(deps, req, false).await
+    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false).await
+}
+
+/// Trusted in-process ask delivery. Reserved keys never cross the public
+/// `harness::send` boundary, so an agent cannot pre-empt a person's answer.
+pub(crate) async fn handle_ask(
+    deps: &Deps,
+    req: SendRequest,
+) -> Result<SendResponse, HarnessError> {
+    if !req
+        .idempotency_key
+        .as_deref()
+        .is_some_and(is_ask_idempotency_key)
+    {
+        return Err(HarnessError::InvalidRequest(
+            "internal ask delivery requires an ask: or ask-expiry: idempotency key".into(),
+        ));
+    }
+    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, true).await
 }
 
 /// Trusted in-process entry from the invocation chokepoint. Lock ownership is
@@ -282,18 +308,38 @@ pub(crate) async fn handle_from_invoke(
         req.session_id.as_deref(),
         caller_holds_session_lock,
     );
-    handle_with_delivery_lock(deps, req, caller_holds_target_session_lock).await
+    handle_with_delivery_lock(
+        deps,
+        req,
+        caller_holds_target_session_lock,
+        DeliveryChannel::InvokedAgent,
+        false,
+    )
+    .await
 }
 
 async fn handle_with_delivery_lock(
     deps: &Deps,
     req: SendRequest,
     caller_holds_target_session_lock: bool,
+    channel: DeliveryChannel,
+    allow_reserved_idempotency_key: bool,
 ) -> Result<SendResponse, HarnessError> {
+    if !allow_reserved_idempotency_key
+        && req
+            .idempotency_key
+            .as_deref()
+            .is_some_and(is_ask_idempotency_key)
+    {
+        return Err(HarnessError::InvalidRequest(
+            "ask: and ask-expiry: idempotency keys are reserved for harness ask delivery".into(),
+        ));
+    }
     if let Some(command) = compact_command(&req.message) {
         return start_compaction(deps, req, command).await;
     }
-    let out = start_with_delivery_lock(deps, req, caller_holds_target_session_lock).await?;
+    let out =
+        start_with_delivery_lock(deps, req, caller_holds_target_session_lock, channel).await?;
     Ok(SendResponse {
         session_id: out.session_id,
         turn_id: out.turn_id,
@@ -304,6 +350,10 @@ async fn handle_with_delivery_lock(
         reasoning: out.reasoning,
         compaction: None,
     })
+}
+
+fn is_ask_idempotency_key(key: &str) -> bool {
+    key.starts_with("ask:") || key.starts_with("ask-expiry:")
 }
 
 /// The `/compact` command, whatever client typed it.
@@ -329,21 +379,21 @@ async fn start_compaction(
     })?;
     let prev = super::compact::compactable_session(deps, &session_id).await?;
     let cfg = deps.cfg().await;
-    if let Some(key) = &req.idempotency_key {
-        if let Some(existing) =
+    if let Some(key) = &req.idempotency_key
+        && let Some(existing) =
             crate::state::get_idem(&deps.iii, key, cfg.session_timeout_ms).await?
-        {
-            return Ok(SendResponse {
-                session_id: existing.session_id,
-                turn_id: existing.turn_id,
-                accepted: true,
-                merged: None,
-                queued: None,
-                deduplicated: Some(true),
-                reasoning: None,
-                compaction: None,
-            });
-        }
+    {
+        validate_idempotency_session(&existing, req.session_id.as_deref())?;
+        return Ok(SendResponse {
+            session_id: existing.session_id,
+            turn_id: existing.turn_id,
+            accepted: true,
+            merged: None,
+            queued: None,
+            deduplicated: Some(true),
+            reasoning: None,
+            compaction: None,
+        });
     }
     let (model, provider) = resolve_model_route(
         None,
@@ -371,16 +421,16 @@ async fn start_compaction(
         let _ = crate::state::put_idem(&deps.iii, key, &record, cfg.session_timeout_ms).await;
     }
     let request = crate::compaction::Request {
-        session_id: session_id.clone(),
-        model,
-        provider,
         instructions: command.instructions,
         entry_id: Some(entry_id.clone()),
         mark_working: true,
+        ..crate::compaction::Request::command(session_id.clone(), model, provider)
     };
     let background = deps.clone();
     let id = compaction_id.clone();
     tokio::spawn(async move {
+        // The account is resolved in the background: tmux may take a while.
+        let request = request.on_conversation_account(&background).await;
         crate::compaction::run(&background, request, id).await;
     });
     Ok(SendResponse {
@@ -400,13 +450,14 @@ async fn start_compaction(
 
 /// Ensure the session, persist the message, and seed/merge the turn.
 pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, HarnessError> {
-    start_with_delivery_lock(deps, req, false).await
+    start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct).await
 }
 
 async fn start_with_delivery_lock(
     deps: &Deps,
     req: SendRequest,
     caller_holds_target_session_lock: bool,
+    channel: DeliveryChannel,
 ) -> Result<StartOutcome, HarnessError> {
     if let Some(id) = req.session_id.as_deref() {
         super::delete_session_tree::ensure_live(deps, id).await?;
@@ -428,6 +479,32 @@ async fn start_with_delivery_lock(
         Some(session_id) => writable_session_metadata(&session, session_id).await?,
         None => None,
     };
+    let require_existing = req
+        .options
+        .as_ref()
+        .is_some_and(|o| o.require_existing_session);
+    if require_existing && existing_metadata.is_none() {
+        return Err(HarnessError::InvalidRequest(
+            "require_existing_session needs an existing session_id".into(),
+        ));
+    }
+    // A side chat runs on its conversation's options (chat-projects D14):
+    // its lock is enforced, and written into what the send leaves out,
+    // before anything below reads the request.
+    let mut req = req;
+    let side_chat = match (req.session_id.clone(), existing_metadata.as_ref()) {
+        (Some(id), Some(metadata)) => {
+            crate::side_chat::prepare_send(
+                deps,
+                &id,
+                metadata,
+                &mut req,
+                caller_holds_target_session_lock,
+            )
+            .await?
+        }
+        _ => None,
+    };
     let idempotent = match &req.idempotency_key {
         Some(key) => crate::state::get_idem(&deps.iii, key, cfg.session_timeout_ms).await?,
         None => None,
@@ -443,6 +520,7 @@ async fn start_with_delivery_lock(
     };
     if let Some(outcome) = resolve_send_gate(
         idempotent,
+        req.session_id.as_deref(),
         prev.as_ref()
             .is_some_and(|record| !record.status.is_terminal()),
         req.options
@@ -463,12 +541,65 @@ async fn start_with_delivery_lock(
     // and a failed resolve must leave no session or budget ledger behind.
     // The one dispatch-policy rule for this send: persisted as
     // `options.functions` AND the policy its profile's contracts freeze under.
-    let functions = send_functions(
+    let mut functions = send_functions(
         &cfg,
         &req,
         prev.as_ref().and_then(|p| p.options.functions.as_ref()),
     )
     .cloned();
+    let is_side_chat = existing_metadata
+        .as_ref()
+        .or_else(|| {
+            req.session
+                .as_ref()
+                .and_then(|init| init.metadata.as_ref())
+                .and_then(Value::as_object)
+        })
+        .is_some_and(|metadata| metadata.contains_key("side_chat_question"));
+    if is_side_chat {
+        cap_side_chat_functions(&mut functions, &cfg.side_chat_functions);
+        let explicit_functions = req
+            .options
+            .as_ref()
+            .is_some_and(|options| options.functions.is_some());
+        if let Some(previous) = prev.as_ref().filter(|turn| !turn.status.is_terminal())
+            && (explicit_functions || previous.options.functions != functions)
+        {
+            // A queued send normally keeps the running policy. Tighten it
+            // under the turn's writer lock when the marker or ceiling changed.
+            with_delivery_guard(
+                &deps.locks,
+                &previous.session_id,
+                caller_holds_target_session_lock,
+                || async {
+                    if let Some(mut active) = crate::state::get_turn_unhydrated(
+                        &deps.iii,
+                        &previous.session_id,
+                        cfg.session_timeout_ms,
+                    )
+                    .await?
+                        && !active.status.is_terminal()
+                    {
+                        let mut narrowed = if explicit_functions {
+                            functions.clone()
+                        } else {
+                            active.options.functions.clone()
+                        };
+                        cap_side_chat_functions(&mut narrowed, &cfg.side_chat_functions);
+                        if active.options.functions != narrowed {
+                            active.options.functions = narrowed;
+                            active.functions_acknowledged = None;
+                            active.updated_at = AgentMessage::now_ms();
+                            crate::state::put_turn(&deps.iii, &active, cfg.session_timeout_ms)
+                                .await?;
+                        }
+                    }
+                    Ok::<(), HarnessError>(())
+                },
+            )
+            .await?;
+        }
+    }
     let agent = resolve_send_agent(deps, &cfg, &req, prev.as_ref(), functions.as_ref()).await?;
 
     // A profile-associated model is authoritative for that profile. Console
@@ -598,6 +729,7 @@ async fn start_with_delivery_lock(
         super::delete_session_tree::ensure_live(deps, id).await?;
     }
     let session_id = match &req.session_id {
+        Some(id) if require_existing => id.clone(),
         Some(id) => {
             let ensured = session
                 .ensure(id, title.as_deref(), metadata.as_ref(), kind.as_deref())
@@ -650,6 +782,41 @@ async fn start_with_delivery_lock(
     )?;
 
     drop(topology);
+    // Membership on send (D8): a conversation without `project_id` whose
+    // working folder belongs to a project joins it before its turn, through
+    // session::patch-meta. `"none"` (kept out on purpose) is never stamped.
+    let stamp_root = options
+        .filesystem_root()
+        .map(str::to_string)
+        .or_else(|| {
+            prev.as_ref()
+                .and_then(|record| record.options.filesystem_root())
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            existing_metadata
+                .as_ref()
+                .and_then(|m| m.get(crate::types::turn::FS_SCOPE_KEY))
+                .and_then(|scope| scope.get("root"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            prev.is_none()
+                .then(|| cfg.resolved_default_filesystem_root())
+                .flatten()
+        });
+    let known_metadata = existing_metadata
+        .as_ref()
+        .or(metadata.as_ref().and_then(Value::as_object));
+    super::projects::stamp_on_send(
+        deps,
+        &session,
+        &session_id,
+        known_metadata,
+        stamp_root.as_deref(),
+    )
+    .await;
     // Entry id: idempotent when a dedupe key is set.
     let entry_id = req
         .idempotency_key
@@ -667,6 +834,11 @@ async fn start_with_delivery_lock(
             &session_id,
             options,
             Delivery {
+                channel,
+                continuation_entry_id: req
+                    .options
+                    .as_ref()
+                    .and_then(|o| o.continuation_entry_id.as_deref()),
                 message: &message,
                 entry_id: entry_id.as_deref(),
                 origin: None,
@@ -690,6 +862,9 @@ async fn start_with_delivery_lock(
             ts: AgentMessage::now_ms(),
         };
         let _ = crate::state::put_idem(&deps.iii, key, &rec, cfg.session_timeout_ms).await;
+    }
+    if let Some(prepared) = side_chat {
+        crate::side_chat::after_send(deps, &session_id, prepared).await;
     }
 
     Ok(StartOutcome {
@@ -774,6 +949,8 @@ pub async fn inject(
         session_id,
         options,
         Delivery {
+            channel: DeliveryChannel::Notification,
+            continuation_entry_id: None,
             message: &message,
             entry_id,
             origin,
@@ -914,10 +1091,16 @@ pub async fn edit_queued(
     let cfg = deps.cfg().await;
     let rows =
         crate::state::list_queued(&deps.iii, &req.session_id, cfg.session_timeout_ms).await?;
-    let Some(mut row) = rows.into_iter().find(|r| r.entry_id == req.entry_id) else {
+    let Some(mut row) = rows
+        .into_iter()
+        .find(|r| r.session_id == req.session_id && r.entry_id == req.entry_id)
+    else {
         return Ok(EditQueuedResponse { updated: false });
     };
-    row.message = normalize_message(req.message)?;
+    let message = normalize_message(req.message)?;
+    crate::hooks::recall::edit_direct(deps, &req.session_id, &row.entry_id, &row.message, &message)
+        .await;
+    row.message = message;
     // Same `id` → same state key → overwrite in place (position preserved).
     crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
     deps.events
@@ -962,16 +1145,27 @@ async fn try_enqueue(
         .entry_id
         .map(str::to_string)
         .unwrap_or_else(|| ids::queued_entry_id(&id));
+    let d = Delivery {
+        entry_id: Some(&entry_id),
+        ..*d
+    };
+    record_recall_delivery(deps, session_id, &d).await?;
     let row = crate::state::QueuedMessage {
         id,
         session_id: session_id.to_string(),
         message: d.message.clone(),
         entry_id: entry_id.clone(),
         origin: d.origin.cloned(),
+        channel: Some(d.channel),
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
+    if !deps.session().await.exists(session_id).await? {
+        return Err(HarnessError::InvalidRequest(
+            "cannot queue a message into a deleted session".into(),
+        ));
+    }
     crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
     drop(topology);
     // Fire-and-forget: lets clients (e.g. the console's queued strip) refresh
@@ -984,7 +1178,7 @@ async fn try_enqueue(
     let outcome = match recheck {
         Some(r) if !r.status.is_terminal() => {
             if merge_refresh_needed(&r.options, options) {
-                seed_or_merge_queued(deps, cfg, session_id, options, d).await?
+                seed_or_merge_queued(deps, cfg, session_id, options, &d).await?
             } else {
                 StartOutcome {
                     session_id: session_id.to_string(),
@@ -996,7 +1190,7 @@ async fn try_enqueue(
                 }
             }
         }
-        _ => seed_or_merge_queued(deps, cfg, session_id, options, d).await?,
+        _ => seed_or_merge_queued(deps, cfg, session_id, options, &d).await?,
     };
     Ok(Some((outcome, entry_id)))
 }
@@ -1023,15 +1217,7 @@ async fn seed_or_merge_queued(
 ) -> Result<StartOutcome, HarnessError> {
     let mut outcome =
         with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
-            seed_or_merge(
-                deps,
-                cfg,
-                session_id,
-                options.clone(),
-                message_preview(d.message),
-                d.lineage,
-                d.skills_explicit,
-            )
+            seed_or_merge(deps, cfg, session_id, options.clone(), d)
         })
         .await?;
     outcome.queued = true;
@@ -1069,10 +1255,9 @@ impl TurnLineage {
             && self.parent.is_none()
             && self.display_parent_session_id.is_none()
             && self.dispatch_only_functions.is_empty()
+            && let Some(prior) = prior
         {
-            if let Some(prior) = prior {
-                return Self::continuing(prior);
-            }
+            return Self::continuing(prior);
         }
         self.clone()
     }
@@ -1092,10 +1277,23 @@ impl TurnLineage {
     }
 }
 
+/// How a message reached a session: `direct` from a person (or a client
+/// acting as one), `notification` from an observer or the system,
+/// `invoked-agent` as a sub-agent's opening task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeliveryChannel {
+    Direct,
+    InvokedAgent,
+    Notification,
+}
+
 /// One message on its way into a session: what to append, how to mark it, and
 /// the lineage the seeded turn inherits. Bundled so every seeding path takes
 /// the same shape.
 pub(crate) struct Delivery<'a> {
+    pub channel: DeliveryChannel,
+    pub continuation_entry_id: Option<&'a str>,
     pub message: &'a AgentMessage,
     pub entry_id: Option<&'a str>,
     pub origin: Option<&'a Value>,
@@ -1130,6 +1328,27 @@ where
     operation().await
 }
 
+// Record the route's final transcript identity before append or durable parking.
+// Forwarded origin and metadata never participate in channel classification.
+async fn record_recall_delivery(
+    deps: &Deps,
+    session_id: &str,
+    d: &Delivery<'_>,
+) -> Result<(), HarnessError> {
+    if let Err(error) = crate::hooks::recall::record_delivery(deps, session_id, d).await {
+        if d.continuation_entry_id.is_some() {
+            return Err(error);
+        }
+        // Provenance storage unavailable, or an entry id re-delivered with new
+        // text (a re-fired notice, a keyed retry): deliver normally and leave
+        // the receipt as is. An append that keeps the stored entry still
+        // matches it; otherwise the source resolves as unknown (rules only).
+        // Memory enrichment must never block an ordinary send.
+        tracing::warn!(session_id, %error, "recall receipt unavailable; delivering without recall authority");
+    }
+    Ok(())
+}
+
 /// The shared delivery tail of every turn-seeding path: park the message when a
 /// step is streaming, else append it and CAS-seed the turn (or merge into the
 /// running one). `start`, `inject` and the sub-agent spawn all end here, so
@@ -1153,7 +1372,18 @@ pub(crate) async fn deliver(
     if let Some((outcome, row_entry)) = try_enqueue(deps, cfg, session_id, &options, &d).await? {
         return Ok((outcome, row_entry));
     }
-    let preview = message_preview(d.message);
+    // Only the queue path mints e_q_ IDs. A direct append uses the session
+    // manager's e_ format; caller-supplied IDs (including e_idem_) stay exact.
+    // Freeze that identity before recording provenance or appending anything.
+    let entry_id = d
+        .entry_id
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
+    let d = Delivery {
+        entry_id: Some(&entry_id),
+        ..d
+    };
+    record_recall_delivery(deps, session_id, &d).await?;
     if d.skills_explicit {
         return with_delivery_guard(
             &deps.locks,
@@ -1171,8 +1401,7 @@ pub(crate) async fn deliver(
                         session.append(session_id, d.message, d.entry_id, None, d.origin)
                     })
                     .await?;
-                let outcome =
-                    seed_or_merge(deps, cfg, session_id, options, preview, d.lineage, true).await?;
+                let outcome = seed_or_merge(deps, cfg, session_id, options, &d).await?;
                 Ok((outcome, appended))
             },
         )
@@ -1190,15 +1419,7 @@ pub(crate) async fn deliver(
     // An in-turn spawn targeting its own session already holds that
     // non-reentrant lock; every other target acquires it here.
     let outcome = with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
-        seed_or_merge(
-            deps,
-            cfg,
-            session_id,
-            options,
-            preview,
-            d.lineage,
-            d.skills_explicit,
-        )
+        seed_or_merge(deps, cfg, session_id, options, &d)
     })
     .await?;
     Ok((outcome, appended))
@@ -1249,8 +1470,18 @@ fn resolve_model_route(
     provider_default_model: Option<String>,
 ) -> Result<(String, Option<String>), HarnessError> {
     Ok(match (agent_route, req.model.clone(), prev) {
-        (Some((model, profile_provider)), _, _) => {
-            (model, profile_provider.or_else(|| req.provider.clone()))
+        // A profile that names a plain router id leaves routing to the
+        // router. The request's provider rides along only when the request
+        // names that same model (a coherent pair, as in `spawn`): a provider
+        // sent with another model, or guessed by a client, would pin the
+        // profile's model to a provider that may not serve it.
+        (Some((model, profile_provider)), req_model, _) => {
+            let provider = profile_provider.or_else(|| {
+                req.provider
+                    .clone()
+                    .filter(|_| req_model.as_deref() == Some(model.as_str()))
+            });
+            (model, provider)
         }
         (None, Some(model), _) => (model, req.provider.clone()),
         (None, None, Some(prev)) => (
@@ -1267,14 +1498,14 @@ fn resolve_model_route(
                  turn, but this session has none — name a `model` (or a `provider` \
                  that declares a default model)"
                     .into(),
-            ))
+            ));
         }
         (None, None, None) => {
             return Err(HarnessError::InvalidRequest(
                 "harness::send creating a NEW session requires `model`, or a `provider` \
                  that declares a default model (steering an existing session may omit both)"
                     .into(),
-            ))
+            ));
         }
     })
 }
@@ -1313,7 +1544,15 @@ fn build_options(
     let opts = req.options.clone().unwrap_or_default();
     let mut thinking_level = opts.thinking_level;
     // `{}` is the explicit reset; it reaches the router as no options at all.
-    let mut provider_options = opts.provider_options.filter(|map| !map.is_empty());
+    // The Claude Code account is the harness's to resolve when the turn
+    // starts (chat-projects D139): a client's is dropped.
+    let mut provider_options = opts
+        .provider_options
+        .map(|mut map| {
+            crate::accounts::strip_account_option(&mut map);
+            map
+        })
+        .filter(|map| !map.is_empty());
     if let Some(agent) = agent {
         agent.apply_reasoning(
             provider.as_deref(),
@@ -1358,6 +1597,45 @@ fn build_options(
         // Resolved in `start` once the message is normalised.
         response_language: None,
     }
+}
+
+/// The options a send that names nothing would start the session's next
+/// turn on, after `prev`: its model, provider, reasoning, prompt, agent
+/// identity, skills, policy, budget and language, with the configured
+/// per-turn limits and none of the last send's own metadata (`seed_new`
+/// keeps its working folder). `harness::retry` runs a failed turn again on
+/// them (chat-projects §4.2.4), with the failed turn's output contract, the
+/// part of the exchange it re-runs. The Claude Code account is left for the
+/// turn's first step to resolve.
+pub(crate) async fn next_turn_options(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    prev: &TurnRecord,
+) -> Result<TurnOptions, HarnessError> {
+    let req = SendRequest {
+        session_id: Some(prev.session_id.clone()),
+        message: MessageInput::Text(String::new()),
+        model: None,
+        provider: None,
+        idempotency_key: None,
+        session: None,
+        options: None,
+    };
+    let functions = send_functions(cfg, &req, prev.options.functions.as_ref()).cloned();
+    let (model, provider) = resolve_model_route(None, &req, Some(&prev.options), None)?;
+    // The prompt is inherited below: no identity is resolved for it.
+    let mut options = build_options(cfg, &req, model, provider, None, "");
+    options.functions = functions;
+    inherit_prior_system_prompt(&mut options, &prev.options);
+    inherit_prior_reasoning(&mut options, &prev.options);
+    prepare_skill_context(deps, &mut options, Some(&prev.options), None, true).await?;
+    options.response_language = prev.options.response_language.clone();
+    options.output = prev.options.output.clone();
+    crate::budget::prepare_root(deps, &prev.session_id, &mut options, Some(prev)).await?;
+    if let Some(provider_options) = options.provider_options.as_mut() {
+        crate::accounts::strip_account_option(provider_options);
+    }
+    Ok(options)
 }
 
 /// Merge the frozen agent display/configuration snapshot into session
@@ -1435,10 +1713,21 @@ fn send_functions<'a>(
         })
 }
 
+fn cap_side_chat_functions(functions: &mut Option<FunctionPolicy>, ceiling: &[String]) -> bool {
+    let Some(functions) = functions else {
+        return false;
+    };
+    let allow = policy::CompiledPolicy::from(Some(functions)).restrict_allow(ceiling);
+    if functions.allow == allow {
+        return false;
+    }
+    functions.allow = allow;
+    true
+}
+
 /// Refusal for a `skills` change on a session that has no skill context: a
 /// legacy session, or one started as a profile with `skills_index: false`.
-const NO_SKILL_CONTEXT: &str =
-    "cannot change `skills` on a legacy session or one whose agent profile \
+const NO_SKILL_CONTEXT: &str = "cannot change `skills` on a legacy session or one whose agent profile \
      sets `skills_index: false`; start a new session to use the names-only skill index";
 
 fn select_skill_context(
@@ -1475,10 +1764,12 @@ pub(crate) fn validate_active_skill_request(
 
 fn resolve_send_gate(
     idempotent: Option<IdemRecord>,
+    requested_session_id: Option<&str>,
     active: bool,
     skills_explicit: bool,
 ) -> Result<Option<StartOutcome>, HarnessError> {
     if let Some(existing) = idempotent {
+        validate_idempotency_session(&existing, requested_session_id)?;
         return Ok(Some(StartOutcome {
             session_id: existing.session_id,
             turn_id: existing.turn_id,
@@ -1490,6 +1781,18 @@ fn resolve_send_gate(
     }
     validate_active_skill_request(active, skills_explicit)?;
     Ok(None)
+}
+
+fn validate_idempotency_session(
+    existing: &IdemRecord,
+    requested_session_id: Option<&str>,
+) -> Result<(), HarnessError> {
+    if requested_session_id.is_some_and(|requested| requested != existing.session_id) {
+        return Err(HarnessError::InvalidRequest(
+            "idempotency key belongs to another session".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn merge_explicit_skill_filter(
@@ -1666,10 +1969,9 @@ async fn seed_or_merge(
     cfg: &WorkerConfig,
     session_id: &str,
     mut options: TurnOptions,
-    message_preview: Option<String>,
-    lineage: &TurnLineage,
-    skills_explicit: bool,
+    d: &Delivery<'_>,
 ) -> Result<StartOutcome, HarnessError> {
+    let skills_explicit = d.skills_explicit;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     let existing = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     apply_default_filesystem_root(
@@ -1686,9 +1988,16 @@ async fn seed_or_merge(
                 crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
             match recheck {
                 Some(mut r) if !r.status.is_terminal() => {
+                    // The merged turn takes a wake's fire: it reads the entry
+                    // at its next step, and predates the claim.
                     let changed = r.options.refresh_filesystem_root_from(&options)
                         | r.options.adopt_response_language_from(&options)
-                        | merge_explicit_skill_filter(&mut r.options, &options, skills_explicit)?;
+                        | merge_explicit_skill_filter(&mut r.options, &options, skills_explicit)?
+                        | crate::bindings::note_took_wake(
+                            &mut r,
+                            d.entry_id.unwrap_or_default(),
+                            d.origin,
+                        );
                     if changed {
                         r.updated_at = AgentMessage::now_ms();
                         crate::state::put_turn(&deps.iii, &r, cfg.session_timeout_ms).await?;
@@ -1713,8 +2022,8 @@ async fn seed_or_merge(
                         session_id,
                         options,
                         Some(previous),
-                        message_preview,
-                        lineage,
+                        message_preview(d.message),
+                        d.lineage,
                     )
                     .await
                 }
@@ -1730,8 +2039,8 @@ async fn seed_or_merge(
                 session_id,
                 options,
                 previous.as_ref(),
-                message_preview,
-                lineage,
+                message_preview(d.message),
+                d.lineage,
             )
             .await
         }
@@ -1846,6 +2155,8 @@ pub(crate) async fn seed_new(
     let record = TurnRecord {
         turn_id: turn_id.clone(),
         session_id: session_id.to_string(),
+        recall_context: None,
+        recall_sent: false,
         status: TurnStatus::Running,
         step: 0,
         turn_count: 0,
@@ -1853,6 +2164,9 @@ pub(crate) async fn seed_new(
         message_preview,
         abort: false,
         exchange_finished: false,
+        continues: false,
+        owes_completion: false,
+        took_wakes: Vec::new(),
         watermark_entry_id: None,
         stream_request_id: None,
         options,
@@ -1872,11 +2186,19 @@ pub(crate) async fn seed_new(
         result: None,
         result_error: None,
         stop_reason: None,
+        failure: None,
+        account: None,
+        // Resolved at the first step.
+        autocompact: None,
+        compacting: None,
+        compaction_stopped: false,
         dispatch_only_functions: lineage.dispatch_only_functions.clone(),
+        native_names: Default::default(),
         validation_retries: 0,
         transient_resumes: 0,
         ask_step: None,
         ask_seen_step: None,
+        kept_reply: None,
         created_at: now,
         updated_at: now,
     };
@@ -1908,6 +2230,10 @@ pub(crate) async fn seed_new(
         reasoning: None,
     })
 }
+
+#[cfg(test)]
+#[path = "send_delivery_tests.rs"]
+mod tests_delivery;
 
 #[cfg(test)]
 mod tests {
@@ -1992,10 +2318,10 @@ mod tests {
         assert_eq!(options.reasoning, Some(ReasoningPreset::Lowest));
         assert!(reasoning_fields_omitted(Some(&options)));
     }
+    use iii_helpers::observability::opentelemetry::Context;
     use iii_helpers::observability::opentelemetry::trace::{
         TraceContextExt, Tracer, TracerProvider,
     };
-    use iii_helpers::observability::opentelemetry::Context;
     use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SimpleSpanProcessor};
     use std::sync::Arc;
 
@@ -2284,13 +2610,15 @@ mod tests {
         let _held = locks.guard("s_caller").await;
         let owns_target = caller_holds_target_session_lock("s_caller", Some("s_caller"), true);
         assert!(owns_target);
-        assert!(tokio::time::timeout(
-            std::time::Duration::from_millis(50),
-            delivery_guard(&locks, "s_caller", owns_target),
-        )
-        .await
-        .expect("same-session delivery must not deadlock")
-        .is_none());
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                delivery_guard(&locks, "s_caller", owns_target),
+            )
+            .await
+            .expect("same-session delivery must not deadlock")
+            .is_none()
+        );
     }
 
     #[tokio::test]
@@ -2299,9 +2627,11 @@ mod tests {
         let _held = locks.guard("s_caller").await;
         let owns_target = caller_holds_target_session_lock("s_caller", Some("s_other"), true);
         assert!(!owns_target);
-        assert!(delivery_guard(&locks, "s_other", owns_target)
-            .await
-            .is_some());
+        assert!(
+            delivery_guard(&locks, "s_other", owns_target)
+                .await
+                .is_some()
+        );
         assert!(!caller_holds_target_session_lock(
             "s_caller",
             Some("s_caller"),
@@ -2448,6 +2778,7 @@ mod tests {
                 message: AgentMessage::user_text("hi"),
                 entry_id: entry.into(),
                 origin: None,
+                channel: None,
                 queued_at: 0,
             }
         }
@@ -2468,6 +2799,7 @@ mod tests {
             message: AgentMessage::user_text("old text"),
             entry_id: "e_idem_msg-1".into(),
             origin: Some(serde_json::json!({ "reaction": true })),
+            channel: Some(DeliveryChannel::Direct),
             queued_at: 4242,
         };
         let before = (
@@ -2567,6 +2899,8 @@ mod tests {
         TurnRecord {
             turn_id: "t_1".into(),
             session_id: "s_1".into(),
+            recall_context: None,
+            recall_sent: false,
             status: TurnStatus::Completed,
             step: 1,
             turn_count: 1,
@@ -2574,6 +2908,9 @@ mod tests {
             message_preview: None,
             abort: false,
             exchange_finished: false,
+            continues: false,
+            owes_completion: false,
+            took_wakes: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
             options: options_with(None),
@@ -2594,11 +2931,18 @@ mod tests {
             result: None,
             result_error: None,
             stop_reason: None,
+            failure: None,
+            account: None,
+            autocompact: None,
+            compacting: None,
+            compaction_stopped: false,
             dispatch_only_functions: Vec::new(),
+            native_names: Default::default(),
             validation_retries: 0,
             transient_resumes: 0,
             ask_step: None,
             ask_seen_step: None,
+            kept_reply: None,
             created_at: 1,
             updated_at: 1,
         }
@@ -2925,6 +3269,27 @@ mod tests {
     }
 
     #[test]
+    fn side_chat_ceiling_keeps_namespace_qualifiers_denies_and_fail_closed_policies() {
+        let ceiling = WorkerConfig::default().side_chat_functions;
+        let mut functions = Some(FunctionPolicy {
+            allow: vec!["laptop/session::*".into()],
+            deny: vec!["session::messages-tail".into()],
+            expose: Default::default(),
+        });
+        assert!(cap_side_chat_functions(&mut functions, &ceiling));
+        let policy = policy::CompiledPolicy::from(functions.as_ref());
+        assert!(policy.allows_in("laptop", "session::get"));
+        assert!(!policy.allows_in("other", "session::get"));
+        assert!(!policy.allows_in("laptop", "session::messages-tail"));
+        assert!(!cap_side_chat_functions(&mut functions, &ceiling));
+
+        functions.as_mut().unwrap().allow = vec!["[".into(), "*".into()];
+        cap_side_chat_functions(&mut functions, &ceiling);
+        assert!(functions.unwrap().allow.is_empty());
+        assert!(!cap_side_chat_functions(&mut None, &ceiling));
+    }
+
+    #[test]
     fn send_without_prompt_fields_inherits_prior_resolved_prompt() {
         // Omitting both prompt fields is the inherit condition…
         assert!(prompt_fields_omitted(None));
@@ -3130,7 +3495,7 @@ mod tests {
             ts: 1,
         };
 
-        let outcome = resolve_send_gate(Some(existing), true, true)
+        let outcome = resolve_send_gate(Some(existing), Some("s_original"), true, true)
             .unwrap()
             .expect("idempotency mapping resolves before active validation");
 
@@ -3192,6 +3557,51 @@ mod tests {
         assert!(compiled.allows("state::set"));
         assert!(compiled.allows("harness::spawn"));
         assert!(compiled.allows("shell::run"));
+    }
+
+    #[test]
+    fn build_options_drops_a_clients_claude_code_account() {
+        let cfg = WorkerConfig::default();
+        let request = |provider_options: serde_json::Value| SendRequest {
+            session_id: None,
+            message: MessageInput::Text("hi".into()),
+            model: Some("claude-code/claude-opus-4-8".into()),
+            provider: Some("claude-code".into()),
+            idempotency_key: None,
+            session: None,
+            options: Some(SendOptions {
+                provider_options: Some(serde_json::from_value(provider_options).unwrap()),
+                ..Default::default()
+            }),
+        };
+        let build = |req: &SendRequest| {
+            build_options(
+                &cfg,
+                req,
+                "claude-code/claude-opus-4-8".into(),
+                Some("claude-code".into()),
+                None,
+                crate::prompt::DEFAULT,
+            )
+        };
+        let opts = build(&request(serde_json::json!({
+            "claude-code": { "account": "personal", "effort": "high" },
+            "acme": { "account": "kept" }
+        })));
+        let provider_options = opts.provider_options.unwrap();
+        assert_eq!(
+            provider_options["claude-code"],
+            serde_json::json!({ "effort": "high" })
+        );
+        assert_eq!(
+            provider_options["acme"],
+            serde_json::json!({ "account": "kept" })
+        );
+        // Naming only an account names no options: the turn inherits as usual.
+        let opts = build(&request(serde_json::json!({
+            "claude-code": { "account": "personal" }
+        })));
+        assert_eq!(opts.provider_options, None);
     }
 
     #[test]
@@ -3515,6 +3925,31 @@ mod tests {
             ("codex/gpt-6.1-sol".into(), Some("openai-codex".into())),
             "a profile's provider wins over the request's"
         );
+    }
+
+    #[test]
+    fn a_plain_profile_model_takes_the_request_provider_only_with_its_own_model() {
+        let profile = || Some(("claude-code/claude-haiku-5-5".to_string(), None));
+        // The client names the profile's model with its catalog provider.
+        let mut req = provider_only_request(None);
+        req.provider = Some("claude-code".into());
+        req.model = Some("claude-code/claude-haiku-5-5".into());
+        let route = resolve_model_route(profile(), &req, None, None).unwrap();
+        assert_eq!(route.1.as_deref(), Some("claude-code"));
+        // A provider sent with another model (a stale pick) would pin the
+        // profile's model to a provider that may not serve it: the router
+        // routes it instead.
+        req.model = Some("claude-sonnet-5-5".into());
+        req.provider = Some("anthropic".into());
+        let route = resolve_model_route(profile(), &req, None, None).unwrap();
+        assert_eq!(
+            route,
+            ("claude-code/claude-haiku-5-5".into(), None),
+            "a provider never rides with a model it was not sent for"
+        );
+        req.model = None;
+        let route = resolve_model_route(profile(), &req, None, None).unwrap();
+        assert_eq!(route.1, None);
     }
 
     #[test]

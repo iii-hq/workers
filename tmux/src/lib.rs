@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod activity;
 pub mod agents;
 pub mod binary;
@@ -7,6 +8,7 @@ pub mod config;
 pub mod configuration;
 pub mod events;
 pub mod functions;
+pub mod install;
 pub mod manifest;
 pub mod model;
 pub mod procs;

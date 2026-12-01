@@ -5,7 +5,7 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 export interface Env {
   windowClass: 'compact' | 'wide'
   posture: 'flat' | 'tabletop' | 'book'
-  platform: 'android' | 'ios' | 'ipados' | 'macos'
+  platform: 'android' | 'ios' | 'ipados' | 'macos' | 'web'
   visible: boolean
   theme: 'dark' | 'light'
   locale: string
@@ -43,6 +43,8 @@ export interface ReadyInfo {
   catalog: number
   features: string[]
   pages: { name: string; modal: boolean; fullScreen: boolean }[]
+  /** Catalogue 4: the widget declarations (absent when the app has none). */
+  widgets?: Record<string, unknown>[]
 }
 
 export interface Card {
@@ -79,8 +81,10 @@ export interface TestHostOptions {
    * later answer is dropped. `tick()` moves the clock.
    */
   calls?: Record<string, Json | ((payload: Json, host: TestHost) => unknown)>
-  /** Answers of the dialogs; without one: actionMenu -1, confirm false, prompt null, openUrl true. */
+  /** Answers of the dialogs; without one: actionMenu -1, confirm false, prompt null, openUrl true, toast (with an action) false. */
   ui?: {
+    /** A toast with an action: true when the person taps it. */
+    toast?: (args: Json, host: TestHost) => boolean | Promise<boolean>
     actionMenu?: (args: Json, host: TestHost) => number | Promise<number>
     confirm?: (args: Json, host: TestHost) => boolean | Promise<boolean>
     prompt?: (args: Json, host: TestHost) => string | null | Promise<string | null>
@@ -126,7 +130,7 @@ export interface TestHost {
   readonly errors: { message: string; stack?: string; fatal?: boolean }[]
   readonly exceptions: { where: string; message: string; stack?: string }[]
   readonly violations: string[]
-  readonly toasts: { text: string; kind: string }[]
+  readonly toasts: { text: string; kind: string; action?: string }[]
   readonly clipboard: string[]
   readonly menus: Json[]
   readonly dialogs: Json[]
@@ -152,6 +156,24 @@ export interface TestHost {
   mount(name?: string, params?: Json): Promise<number>
   unmount(inst: number): Promise<void>
   back(): Promise<void>
+  /** Mounts a declared widget in a cell outside the deck (widget.v1); resolves with its instance id. */
+  mountWidget(
+    id: string,
+    params?: Json,
+    surface?: { size: 'S' | 'M' | 'L' | 'XL'; w: number; h: number },
+  ): Promise<number>
+  /** The widget's cell changed: sends `surface` (no remount). */
+  resizeWidget(inst: number, surface: { size: 'S' | 'M' | 'L' | 'XL'; w: number; h: number }): Promise<void>
+  /** The form saved: sends `params` (no remount). */
+  setWidgetParams(inst: number, params: Json): Promise<void>
+  /** The widget left the screen: sends `unmount`. */
+  unmountWidget(inst: number): Promise<void>
+  /**
+   * The keys of the parameters the host's form shows for declared widget `id` at `size` (one of its sizes) with
+   * these values (missing keys at their defaults), in declaration order: each one's `sizes` include the size and its
+   * `when` holds (a `when` naming a hidden parameter does not). Hidden parameters keep their values.
+   */
+  widgetForm(id: string, size: 'S' | 'M' | 'L' | 'XL', params?: Json): string[]
   tick(ms?: number): Promise<void>
   deliver(entries: unknown[][]): Promise<void>
   respond(reqId: number, value: Json): Promise<void>
@@ -169,8 +191,14 @@ export interface TestHost {
   type(target: Target, texts: string | string[]): Promise<void>
   typeWhileBusy(target: Target, text: string): void
   submit(target: Target): Promise<void>
+  /** A Switch or a Checkbox flipped (an indeterminate Checkbox turns checked): shown at once, then `change [checked]`. */
   toggle(target: Target): Promise<void>
-  /** A Segmented's option, or a Lanes' lane (one per page): shown at once, then `select [index]`. */
+  /**
+   * A Segmented's option, or a Lanes' lane (one per page): shown at once,
+   * then `select [index]`. A Chart's or a Stat's point, a Steps' step, a
+   * CodeView's line (numbered from startLine) or a Waveform's fraction
+   * (0..1): `select [value]`.
+   */
   select(target: Target, index: number): Promise<void>
   /** A tap on a link of a Markdown: `link [href]` (`href` must be in its text, before limits.maxMarkdownChars). */
   link(target: Target, href: string): Promise<void>

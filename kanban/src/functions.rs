@@ -35,7 +35,7 @@ use crate::store::{
     Activity, Board, BoardStore, Comment, ConfigCell, Pill, Ticket, config_snapshot,
 };
 
-pub const FUNCTION_IDS: [&str; 28] = [
+pub const FUNCTION_IDS: [&str; 32] = [
     "kanban::config::info",
     "kanban::board::get",
     "kanban::ticket::create",
@@ -49,6 +49,10 @@ pub const FUNCTION_IDS: [&str; 28] = [
     "kanban::comment::create",
     "kanban::comment::list",
     "kanban::activity::list",
+    "kanban::question::answer",
+    "kanban::question::list",
+    "kanban::question::record",
+    "kanban::sessions::links",
     "kanban::agent::list",
     "kanban::project::list",
     "kanban::project::create",
@@ -70,6 +74,8 @@ pub struct Ctx {
     pub iii: Arc<IIIClient>,
     pub store: BoardStore,
     pub config: ConfigCell,
+    /// Board dispatch ([`crate::dispatch`]): poked after every write.
+    pub dispatch: crate::dispatch::Dispatcher,
 }
 
 /* ── requests ─────────────────────────────────────────────────────────── */
@@ -94,7 +100,7 @@ pub struct BoardGetInput {
     /// Skip this many tickets of each column before `limit`: the next page of a long column starts at the rows you have. Each column's `total` says how many there are.
     #[serde(default)]
     pub offset: Option<u64>,
-    /// Return the compact row (id, key, title, status, priority, assignee, comment_count) instead of the full summary.
+    /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full summary.
     #[serde(default)]
     pub compact: bool,
     /// Only the subtasks of this ticket (uuid or key); empty string = tickets that are not subtasks.
@@ -139,7 +145,7 @@ pub struct TicketCreateInput {
     /// Who is making the change. Defaults to `user`.
     #[serde(default)]
     pub actor: Option<String>,
-    /// Return the compact row (id, key, title, status, priority, assignee, comment_count) instead of the full ticket.
+    /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full ticket.
     #[serde(default)]
     pub compact: bool,
 }
@@ -175,7 +181,7 @@ pub struct TicketListInput {
     /// Skip this many tickets before `limit`: the next page starts at the rows you have. `total` says how many there are.
     #[serde(default)]
     pub offset: Option<u64>,
-    /// Return the compact row (id, key, title, status, priority, assignee, comment_count) instead of the full summary.
+    /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full summary.
     #[serde(default)]
     pub compact: bool,
     /// Only the subtasks of this ticket (uuid or key); empty string = tickets that are not subtasks.
@@ -189,8 +195,10 @@ pub struct TicketListInput {
     pub release_id: Option<String>,
 }
 
-fn double_option<'de, D: Deserializer<'de>>(de: D) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(de).map(Some)
+fn double_option<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    de: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(de).map(Some)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -231,7 +239,7 @@ pub struct TicketUpdateInput {
     pub release: Option<Option<String>>,
     #[serde(default)]
     pub actor: Option<String>,
-    /// Return the compact row (id, key, title, status, priority, assignee, comment_count) instead of the full ticket.
+    /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full ticket.
     #[serde(default)]
     pub compact: bool,
 }
@@ -247,7 +255,7 @@ pub struct TicketMoveInput {
     pub index: Option<u64>,
     #[serde(default)]
     pub actor: Option<String>,
-    /// Return the compact row (id, key, title, status, priority, assignee, comment_count) instead of the full ticket.
+    /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full ticket.
     #[serde(default)]
     pub compact: bool,
 }
@@ -272,7 +280,7 @@ pub struct CommentCreateInput {
     /// Agent profile id, or `user`. Defaults to `user`.
     #[serde(default)]
     pub author: Option<String>,
-    /// Return the ticket as its compact row (id, key, title, status, priority, assignee, comment_count) instead of the full ticket.
+    /// Return the ticket as its compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full ticket.
     #[serde(default)]
     pub compact: bool,
 }
@@ -302,14 +310,28 @@ pub struct CommentListInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ActivityListInput {
-    /// Ticket uuid or human-readable key (KAN-1, case-insensitive).
-    pub ticket_id: String,
+    /// Ticket uuid or key. Omit for board-wide activity, newest first.
+    #[serde(default)]
+    pub ticket_id: Option<String>,
     #[serde(default)]
     pub types: Option<Vec<String>>,
     #[serde(default)]
     pub since: Option<String>,
     #[serde(default)]
     pub limit: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct SessionLinksInput {
+    /// One project's tickets (id or name); an empty string: the tickets in no project.
+    #[serde(default)]
+    pub project_id: Option<String>,
+    /// One ticket, by uuid or human-readable key (KAN-1, case-insensitive).
+    #[serde(default)]
+    pub ticket_id: Option<String>,
+    /// One agent session's tickets.
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -331,6 +353,9 @@ pub struct ProjectCreateInput {
     /// blue | purple | teal | green | amber | rose.
     #[serde(default)]
     pub color: Option<String>,
+    /// GitHub repositories as owner/name; null clears on update.
+    #[serde(default)]
+    pub repos: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -347,6 +372,9 @@ pub struct ProjectUpdateInput {
     /// blue | purple | teal | green | amber | rose, or null to clear.
     #[serde(default, deserialize_with = "double_option")]
     pub color: Option<Option<String>>,
+    /// GitHub repositories as owner/name; null clears on update.
+    #[serde(default, deserialize_with = "double_option")]
+    pub repos: Option<Option<Vec<String>>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -578,6 +606,12 @@ pub struct ActivityList {
     pub count: u64,
 }
 
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SessionLinks {
+    pub links: Vec<crate::session_links::SessionLink>,
+    pub count: u64,
+}
+
 /* ── plumbing ─────────────────────────────────────────────────────────── */
 
 /// The `updated_at` of the newest ticket write on `board` (compared as instants, like `next_at`; a value that
@@ -658,7 +692,7 @@ pub fn change_events(
 /// The events are built only for a function that is observed: the change
 /// events (and the releases they select observers by) under the lock, after
 /// one `is_observed` load; the comment event after the write.
-async fn apply<T>(
+pub(crate) async fn apply<T>(
     ctx: &Ctx,
     event: &str,
     run: impl FnOnce(&mut Board, &BoardContext, &str) -> Result<Outcome<T>, String>,
@@ -688,6 +722,12 @@ async fn apply<T>(
     }
     if let Some(event) = comment_event(&ctx.iii, &outcome, at) {
         emit_comment(&ctx.iii, &event).await;
+    }
+    if crate::dispatch::relevant(
+        &config_snapshot(&ctx.config).dispatch,
+        outcome.tickets.iter().map(|view| &view.ticket),
+    ) {
+        ctx.dispatch.poke();
     }
     Ok(outcome)
 }
@@ -1125,7 +1165,10 @@ async fn ticket_restore(ctx: Arc<Ctx>, input: TicketRefInput) -> Result<TicketVi
     outcome.result.ok_or_else(|| not_found(&input.id))
 }
 
-async fn comment_create(ctx: Arc<Ctx>, input: CommentCreateInput) -> Result<CommentCreated, Error> {
+pub(crate) async fn comment_create(
+    ctx: Arc<Ctx>,
+    input: CommentCreateInput,
+) -> Result<CommentCreated, Error> {
     let compact = input.compact;
     let create = CreateCommentInput {
         ticket_id: input.ticket_id.clone(),
@@ -1197,6 +1240,38 @@ async fn activity_list(ctx: Arc<Ctx>, input: ActivityListInput) -> Result<Activi
     })
 }
 
+async fn sessions_links(ctx: Arc<Ctx>, input: SessionLinksInput) -> Result<SessionLinks, Error> {
+    let board = read(&ctx).await?;
+    // A ticket or project that names nothing on the board matches nothing, rather than everything.
+    let ticket_id = input
+        .ticket_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| board::resolve_id(&board, id).unwrap_or_default());
+    let project_id = match input.project_id.as_deref().map(str::trim) {
+        Some("") => Some(String::new()),
+        Some(reference) => Some(
+            board::find_project(&board, reference)
+                .map(|project| project.id.clone())
+                .unwrap_or_else(|| "\u{0}unknown".to_string()),
+        ),
+        None => None,
+    };
+    let links = crate::session_links::links(
+        &board,
+        &crate::session_links::LinksFilter {
+            project_id,
+            ticket_id,
+            session_id: input.session_id.filter(|id| !id.trim().is_empty()),
+        },
+    );
+    Ok(SessionLinks {
+        count: links.len() as u64,
+        links,
+    })
+}
+
 async fn agent_list(ctx: Arc<Ctx>, _: Empty) -> Result<AgentList, Error> {
     let dir = config_snapshot(&ctx.config).agents_path_resolved();
     Ok(agents::list_agents(&ctx.iii, &dir).await)
@@ -1216,6 +1291,7 @@ async fn project_create(ctx: Arc<Ctx>, input: ProjectCreateInput) -> Result<Proj
         description: input.description,
         lead: input.lead.map(Some),
         color: input.color.map(Some),
+        repos: input.repos.map(Some),
     };
     let outcome = apply(&ctx, "ticket.updated", |board, context, at| {
         Ok(Outcome::silent(plan::create_project(
@@ -1232,6 +1308,7 @@ async fn project_update(ctx: Arc<Ctx>, input: ProjectUpdateInput) -> Result<Proj
         description: input.description,
         lead: input.lead,
         color: input.color,
+        repos: input.repos,
     };
     let outcome = apply(&ctx, "ticket.updated", |board, context, at| {
         Ok(Outcome::silent(plan::update_project(
@@ -1466,7 +1543,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::ticket::create",
-        "Create a ticket on the board and return it; pass compact to get back only its compact row (id, key, title, status, priority, assignee, comment_count). Optionally make it a subtask (parent), or file it under a project or release (id or name).",
+        "Create a ticket on the board and return it; pass compact to get back only its compact row (id, key, title, status, priority, assignee, comment_count, open_questions). Optionally make it a subtask (parent), or file it under a project or release (id or name).",
         ticket_create,
     );
     register(
@@ -1478,7 +1555,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::ticket::list",
-        "List tickets in board order, optionally narrowed to a column, an assignee, an updated_since timestamp, a parent (its subtasks), a project or a release (empty string = none); offset and limit page the result and total counts every match; compact rows carry only id, key, title, status, priority, assignee and comment_count.",
+        "List tickets in board order, optionally narrowed to a column, an assignee, an updated_since timestamp, a parent (its subtasks), a project or a release (empty string = none); offset and limit page the result and total counts every match; compact rows carry only id, key, title, status, priority, assignee, comment_count and open_questions.",
         ticket_list,
     );
     register(
@@ -1526,8 +1603,32 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::activity::list",
-        "Read a ticket's activity timeline: field changes, lane moves, deletion and comment events, oldest first.",
+        "Read activity narrowed by types, since and limit: one ticket oldest first, or omit ticket_id for the whole board newest first.",
         activity_list,
+    );
+    register(
+        ctx,
+        "kanban::question::answer",
+        "Answer or dismiss a harness question from its ticket; forwards to the harness with by.channel kanban, or records not_delivered when the harness entry is gone. People only.",
+        crate::questions::answer,
+    );
+    register(
+        ctx,
+        "kanban::question::list",
+        "List mirrored questions and recorded choices with their derived state and answer reply, newest first; filter by state, project or release and page with cursor. Merge client-side with harness::ask::list for authoritative transient state.",
+        crate::questions::list_questions,
+    );
+    register(
+        ctx,
+        "kanban::question::record",
+        "Record a material choice made by an agent without asking: append a question and its answer atomically, tagged recorded_by with the profile. Does not answer a harness ask.",
+        crate::questions::record_question,
+    );
+    register(
+        ctx,
+        "kanban::sessions::links",
+        "Which agent sessions changed which tickets: one row per ticket and session (first and latest change, how many, the latest kind and turn), recorded from the session of the agent turn that made each change. Filter by project (id or name; an empty string = no project), by ticket (uuid or key) or by session. Changes made outside an agent turn (a person in the console) carry no session.",
+        sessions_links,
     );
     register(
         ctx,
@@ -1538,7 +1639,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::project::list",
-        "List projects with their live ticket counts (total, done, per column). Archived projects only with include_archived.",
+        "List projects with their repositories, open_questions and live ticket counts (total, done, per column). Archived projects only with include_archived.",
         project_list,
     );
     register(
@@ -1550,7 +1651,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::project::update",
-        "Rename a project or change its description, lead or color (null clears lead and color). The id accepts the project id or its name.",
+        "Rename a project or change its description, lead, color or repos (owner/name; null clears lead, color or repos). The id accepts the project id or its name.",
         project_update,
     );
     register(
@@ -1568,7 +1669,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::release::list",
-        "List releases by target date then name, each with its derived status (planned, active, released), live ticket counts, how many tickets were reopened after shipping, and a per-project breakdown.",
+        "List releases by target date then name, each with open_questions and its derived status (planned, active, released), live ticket counts, how many tickets were reopened after shipping, and a per-project breakdown.",
         release_list,
     );
     register(

@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 use tokio::sync::RwLock;
 use tracing_subscriber::EnvFilter;
 
@@ -47,6 +47,13 @@ struct Cli {
     /// Print the registry manifest and exit.
     #[arg(long)]
     manifest: bool,
+
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    ))]
+    #[arg(long, hide = true)]
+    sherpa_accelerator_worker: bool,
 }
 
 /// Wait for either interrupt or terminate: a managed worker is stopped with
@@ -54,7 +61,7 @@ struct Cli {
 /// `shutdown_async`.
 #[cfg(unix)]
 async fn wait_for_shutdown() -> anyhow::Result<()> {
-    use tokio::signal::unix::{signal, SignalKind};
+    use tokio::signal::unix::{SignalKind, signal};
     let mut terminate = signal(SignalKind::terminate())?;
     tokio::select! {
         result = tokio::signal::ctrl_c() => result?,
@@ -69,15 +76,25 @@ async fn wait_for_shutdown() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    ))]
+    if cli.sherpa_accelerator_worker {
+        return voice::sherpa_accel::serve();
+    }
+    run(cli)
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run(cli: Cli) -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
-
-    let cli = Cli::parse();
 
     if cli.manifest {
         println!(
@@ -132,7 +149,16 @@ async fn main() -> anyhow::Result<()> {
 
     events::register(&iii);
     let emitter = Arc::new(Emitter::new(Arc::new(IiiDeliverer::new(iii.clone()))));
-    let engine = Arc::new(Engine::new());
+    let engine = Engine::new();
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    ))]
+    let engine = match std::env::current_exe() {
+        Ok(exe) => engine.with_accelerator_helper(exe),
+        Err(_) => engine,
+    };
+    let engine = Arc::new(engine);
     let sessions = Arc::new(Sessions::new(
         iii.clone(),
         engine.clone(),
@@ -179,13 +205,13 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(move |cfg| {
             let engine = reload_engine.clone();
             tokio::spawn(async move {
-                if let Some(loaded) = engine.current().await {
-                    if loaded.key != LoadKey::from_config(&cfg) {
-                        tracing::info!(
-                            "speech model settings changed; the recognizer reloads on next use"
-                        );
-                        engine.invalidate().await;
-                    }
+                if let Some(loaded) = engine.current().await
+                    && loaded.key != LoadKey::from_config(&cfg)
+                {
+                    tracing::info!(
+                        "speech model settings changed; the recognizer reloads on next use"
+                    );
+                    engine.invalidate().await;
                 }
             });
         }),

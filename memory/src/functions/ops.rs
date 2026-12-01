@@ -7,13 +7,14 @@
 use iii_sdk::protocol::CallRequest;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::deps::Deps;
 use crate::error::MemoryError;
-use crate::extract::{PassHealth, CURSOR_SCOPE};
+use crate::extract::{CURSOR_SCOPE, ModelReason, PassHealth};
+use crate::hooks::EXTRACTION_QUEUE;
 use crate::store::Store;
-use crate::types::{fingerprint, now_ms, Confidence, Memory};
+use crate::types::{Confidence, Memory, fingerprint, now_ms};
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct DoctorRequest {}
@@ -31,6 +32,9 @@ pub struct DoctorResponse {
     /// rest are reported but advisory).
     pub ok: bool,
     pub checks: Vec<DoctorCheck>,
+    /// Extraction passes since boot: how they went, what the model calls
+    /// cost and what they wrote.
+    pub extraction: PassHealth,
 }
 
 pub async fn doctor(deps: &Deps, _req: DoctorRequest) -> Result<DoctorResponse, MemoryError> {
@@ -80,35 +84,63 @@ pub async fn doctor(deps: &Deps, _req: DoctorRequest) -> Result<DoctorResponse, 
     );
 
     // 5. Advisory: an embed provider answers (semantic recall needs it).
-    checks.push(embeddings_check(deps, cfg.embeddings_enabled).await);
+    let embedded = if cfg.embeddings_enabled {
+        Some(
+            crate::embed_client::query_vector(deps, "doctor probe")
+                .await
+                .map(|q| q.model),
+        )
+    } else {
+        None
+    };
+    checks.push(embeddings_check(embedded));
 
     // 6. Advisory: extraction passes succeed (a failing one only logs).
-    checks.push(extraction_check(
-        cfg.extraction_enabled,
-        &crate::extract::pass_health(),
-    ));
+    let health = crate::extract::pass_health();
+    checks.push(extraction_check(cfg.extraction_enabled, &health));
+
+    // 7. Advisory: the model extraction calls, and why that one.
+    let model = if cfg.extraction_enabled {
+        Some(crate::extract::resolve_model(&deps.iii, &cfg.extraction_model, 3_000).await)
+    } else {
+        None
+    };
+    checks.push(model_check(model));
+
+    // 8. Advisory: jobs the queue gave up on after its retries.
+    let stats = crate::hooks::queue_call(
+        &deps.iii,
+        "engine::queue::topic_stats",
+        json!({ "topic": EXTRACTION_QUEUE }),
+        3_000,
+    )
+    .await
+    .ok();
+    checks.push(queue_check(stats.as_ref(), deps.iii.namespace().as_deref()));
 
     Ok(DoctorResponse {
         ok: roundtrip_ok,
         checks,
+        extraction: health,
     })
 }
 
-async fn embeddings_check(deps: &Deps, enabled: bool) -> DoctorCheck {
-    let (ok, detail) = if !enabled {
-        (
+/// `None` when embeddings are off by config; otherwise the model the probe
+/// was embedded with, or why it was not.
+fn embeddings_check(embedded: Option<Result<String, String>>) -> DoctorCheck {
+    let (ok, detail) = match embedded {
+        None => (
             true,
-            "embeddings disabled by config; recall is lexical-only".into(),
-        )
-    } else {
-        match crate::embed_client::query_vector(deps, "doctor probe").await {
-            Some(q) => (true, format!("router::embed answered (model {})", q.model)),
-            None => (
-                false,
-                "router::embed returned no vector; recall runs lexical-only (BM25 + entities)"
-                    .into(),
+            "embeddings disabled by config; recall is lexical-only".to_string(),
+        ),
+        Some(Ok(model)) => (true, format!("router::embed answered (model {model})")),
+        Some(Err(why)) => (
+            false,
+            format!(
+                "router::embed returned no vector ({why}); recall runs lexical-only (BM25 + \
+                 entities)"
             ),
-        }
+        ),
     };
     DoctorCheck {
         name: "embeddings-available".into(),
@@ -129,13 +161,71 @@ fn extraction_check(enabled: bool, health: &PassHealth) -> DoctorCheck {
             ),
         ),
         None if health.passes == 0 => (true, "no extraction pass since boot".into()),
-        None => (
-            true,
-            format!("{} passes since boot, the latest succeeded", health.passes),
-        ),
+        None => {
+            let mut detail = format!("{} passes since boot, the latest succeeded", health.passes);
+            if health.pending > 0 {
+                detail += &format!("; {} left a backlog for the queue to drain", health.pending);
+            }
+            (true, detail)
+        }
     };
     DoctorCheck {
         name: "extraction-passes".into(),
+        ok,
+        detail,
+    }
+}
+
+/// `None` when extraction is off: no model is called, so none is resolved.
+fn model_check(resolved: Option<Result<(String, ModelReason), String>>) -> DoctorCheck {
+    let (ok, detail) = match resolved {
+        None => (true, "extraction disabled by config".to_string()),
+        Some(Ok((model, ModelReason::Pinned))) => (true, format!("pinned: {model}")),
+        Some(Ok((model, reason))) => (
+            true,
+            format!("automatic: {model} ({})", reason.as_str().replace('_', " ")),
+        ),
+        Some(Err(e)) => (false, e),
+    };
+    DoctorCheck {
+        name: "extraction-model".into(),
+        ok,
+        detail,
+    }
+}
+
+/// `None` when the queue's stats could not be read: advisory, never a
+/// failure. `namespace` is this worker's, where the queue runs.
+fn queue_check(stats: Option<&Value>, namespace: Option<&str>) -> DoctorCheck {
+    // An `engine::queue::*` call that names no namespace resolves in `default`.
+    let place = namespace
+        .filter(|ns| *ns != "default")
+        .map_or(String::new(), |ns| format!(", namespace {ns}"));
+    let (ok, detail) = match stats.map(|s| s["dlq_depth"].as_u64()) {
+        None | Some(None) => (true, "queue stats unavailable".to_string()),
+        Some(Some(0)) => (true, "no dead-lettered jobs reported".to_string()),
+        Some(Some(n)) => {
+            let (jobs, wait) = if n == 1 {
+                ("job", "waits")
+            } else {
+                ("jobs", "wait")
+            };
+            (
+                false,
+                format!(
+                    "{n} extraction {jobs} failed every retry and {wait} in the dead-letter \
+                     queue. List the queue with engine::queue::dlq_messages, then retry with \
+                     iii::queue::redrive or drop one entry with iii::queue::discard_message \
+                     (topic {EXTRACTION_QUEUE}{place}). A dead-lettered entry holds the job only. \
+                     Each failure is in the `extraction pass failed` WARN, with the model \
+                     when the pass reached the model call; the extraction-passes check \
+                     keeps only the latest error."
+                ),
+            )
+        }
+    };
+    DoctorCheck {
+        name: "extraction-queue".into(),
         ok,
         detail,
     }
@@ -246,6 +336,7 @@ pub struct ReloadResponse {
 }
 
 pub async fn reload(deps: &Deps, _req: ReloadRequest) -> Result<ReloadResponse, MemoryError> {
+    crate::scope::human_only(super::RELOAD_ID)?;
     let store = deps.store().await;
     let banks = store.reload().await?;
     Ok(ReloadResponse { ok: true, banks })
@@ -292,6 +383,7 @@ mod tests {
             passes: 4,
             failed_in_a_row: 3,
             last_error: Some("router::complete: no provider".into()),
+            ..PassHealth::default()
         };
         let check = extraction_check(true, &failing);
         assert!(!check.ok);
@@ -308,5 +400,114 @@ mod tests {
             ..PassHealth::default()
         };
         assert!(extraction_check(true, &recovered).ok);
+
+        let draining = PassHealth {
+            passes: 5,
+            pending: 2,
+            ..PassHealth::default()
+        };
+        let check = extraction_check(true, &draining);
+        assert!(check.ok, "a backlog is not a failure");
+        assert!(
+            check.detail.contains("2 left a backlog"),
+            "{}",
+            check.detail
+        );
+    }
+
+    #[test]
+    fn dead_lettered_jobs_fail_the_queue_check() {
+        let check = queue_check(Some(&json!({ "depth": 0, "dlq_depth": 2 })), None);
+        assert!(!check.ok);
+        assert_eq!(check.name, "extraction-queue");
+        assert!(
+            check
+                .detail
+                .starts_with("2 extraction jobs failed every retry and wait"),
+            "{}",
+            check.detail
+        );
+        for function in [
+            "engine::queue::dlq_messages",
+            "iii::queue::redrive",
+            "iii::queue::discard_message",
+            "memory-extraction",
+            "extraction-passes",
+        ] {
+            assert!(check.detail.contains(function), "{}", check.detail);
+        }
+        assert!(!check.detail.contains("namespace"), "{}", check.detail);
+        let one = queue_check(Some(&json!({ "dlq_depth": 1 })), Some("default")).detail;
+        assert!(
+            one.starts_with("1 extraction job failed every retry and waits"),
+            "{one}"
+        );
+        assert!(!one.contains("namespace"), "{one}");
+        // Outside `default`, the hint names where the queue functions run.
+        let namespaced = queue_check(Some(&json!({ "dlq_depth": 1 })), Some("ops")).detail;
+        assert!(
+            namespaced.contains("(topic memory-extraction, namespace ops)"),
+            "{namespaced}"
+        );
+        let empty = queue_check(Some(&json!({ "depth": 3, "dlq_depth": 0 })), None);
+        assert!(empty.ok);
+        assert_eq!(empty.detail, "no dead-lettered jobs reported");
+    }
+
+    #[test]
+    fn unreadable_queue_stats_do_not_fail_doctor() {
+        for stats in [None, Some(json!({})), Some(json!({ "dlq_depth": "two" }))] {
+            let check = queue_check(stats.as_ref(), None);
+            assert!(check.ok, "{stats:?}");
+            assert_eq!(check.detail, "queue stats unavailable");
+        }
+    }
+
+    #[test]
+    fn a_disabled_extraction_passes_the_model_check() {
+        let check = model_check(None);
+        assert!(check.ok);
+        assert_eq!(check.name, "extraction-model");
+        assert_eq!(check.detail, "extraction disabled by config");
+
+        let pinned = model_check(Some(Ok(("a::m".into(), ModelReason::Pinned))));
+        assert_eq!((pinned.ok, pinned.detail.as_str()), (true, "pinned: a::m"));
+        let automatic = model_check(Some(Ok(("a::m".into(), ModelReason::ProviderDefault))));
+        assert_eq!(automatic.detail, "automatic: a::m (provider default)");
+        let listed = model_check(Some(Ok(("a::m".into(), ModelReason::FirstListedModel))));
+        assert_eq!(listed.detail, "automatic: a::m (first listed model)");
+        let none = model_check(Some(Err("no usable model: x; set extraction_model".into())));
+        assert!(!none.ok);
+        assert!(
+            none.detail.ends_with("set extraction_model"),
+            "{}",
+            none.detail
+        );
+    }
+
+    #[test]
+    fn a_failed_embed_says_why_recall_is_lexical_only() {
+        let why = "remote error (provider/not_configured): MiniLM is not downloaded yet";
+        let down = embeddings_check(Some(Err(why.into())));
+        assert_eq!(down.name, "embeddings-available");
+        assert!(!down.ok);
+        assert_eq!(
+            down.detail,
+            format!(
+                "router::embed returned no vector ({why}); recall runs lexical-only (BM25 + entities)"
+            )
+        );
+
+        let up = embeddings_check(Some(Ok("all-MiniLM-L6-v2".into())));
+        assert!(up.ok);
+        assert_eq!(up.detail, "router::embed answered (model all-MiniLM-L6-v2)");
+        assert!(!up.detail.contains("lexical-only"), "{}", up.detail);
+
+        let off = embeddings_check(None);
+        assert!(off.ok);
+        assert_eq!(
+            off.detail,
+            "embeddings disabled by config; recall is lexical-only"
+        );
     }
 }

@@ -6,8 +6,10 @@
 //! record, candidates from the RAW lexical and semantic arms INTERLEAVED (a
 //! fused rank buries the twin); one LLM call per batch whose every action
 //! carries a reason; targets only from the record's own candidates; parse
-//! failures bisect the batch down to one record, and a record that still
-//! fails is skipped so it cannot wedge the tier. Inputs and candidates are
+//! failures bisect the batch down to one record. A record that still fails
+//! alone is skipped once another reply parses (a poison input); while none
+//! has, the cursor stays before it, and a second batch where no reply parses
+//! stops the tier (the judge itself is failing). Inputs and candidates are
 //! the same kind of record, so an update with new evidence becomes a merge
 //! (retire one, the survivor absorbs it) and a state change becomes a
 //! supersede (old -> new).
@@ -19,12 +21,11 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
-use iii_sdk::IIIClient;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::consolidate::{call, BankReport, MemoryRow};
+use crate::consolidate::{BankReport, ConsolidationTransport, MemoryRow, call};
 
 /// Static system prompt (identical for every bank and batch, so providers
 /// can cache it).
@@ -74,7 +75,7 @@ pub struct Cursor {
 }
 
 impl Cursor {
-    fn of(row: &MemoryRow) -> Self {
+    pub(crate) fn of(row: &MemoryRow) -> Self {
         Cursor {
             updated_at: row.updated_at,
             id: row.id.clone(),
@@ -84,6 +85,32 @@ impl Cursor {
     fn is_before(&self, row: &MemoryRow) -> bool {
         (self.updated_at, self.id.as_str()) < (row.updated_at, row.id.as_str())
     }
+}
+
+/// What `semantic_cursor:<bank>` holds: the cursor, plus when the tier
+/// first deferred for vectors still landing. Without a wait it is a plain
+/// `Cursor`, so an older consolidate still reads it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Progress {
+    #[serde(flatten)]
+    cursor: Cursor,
+    /// When the tier first deferred for vectors still landing (ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    waiting_since: Option<u64>,
+}
+
+/// How long the tier waits for vectors before it judges with what exists.
+const VECTOR_WAIT_MS: u64 = 30 * 60 * 1000;
+
+pub const NOTE_NO_COVERAGE: &str = "memory worker did not report vector coverage; \
+semantic tier judged without knowing it; upgrade memory";
+
+/// `(covered, live)` from a semantic recall reply: live memories with a
+/// vector the query can be compared with, of all live memories in the bank.
+/// `None` is an older memory worker that does not report it.
+pub fn coverage(reply: &Value) -> Option<(u64, u64)> {
+    let c = reply.get("vector_coverage")?;
+    Some((c.get("covered")?.as_u64()?, c.get("live")?.as_u64()?))
 }
 
 /// Records written after the cursor, oldest first, capped.
@@ -106,10 +133,11 @@ pub fn interleave<'a>(
     let mut seen: HashSet<&str> = HashSet::from([self_id]);
     for i in 0..lexical.len().max(semantic.len()) {
         for arm in [lexical, semantic] {
-            if let Some(r) = arm.get(i) {
-                if out.len() < cap && seen.insert(r.id.as_str()) {
-                    out.push(r);
-                }
+            if let Some(r) = arm.get(i)
+                && out.len() < cap
+                && seen.insert(r.id.as_str())
+            {
+                out.push(r);
             }
         }
     }
@@ -270,16 +298,19 @@ pub fn parse_actions(text: &str) -> Result<Vec<RawAction>, String> {
     struct Reply {
         actions: Vec<RawAction>,
     }
-    let trimmed = text.trim();
-    let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}')) else {
-        return Err("judge reply has no JSON object".into());
-    };
-    if end < start {
-        return Err("judge reply has no JSON object".into());
-    }
-    serde_json::from_str::<Reply>(&trimmed[start..=end])
+    serde_json::from_str::<Reply>(json_object(text)?)
         .map(|r| r.actions)
         .map_err(|e| format!("unparseable judge reply: {e}"))
+}
+
+/// The reply from its first `{` to its last `}` (models wrap JSON in prose
+/// or fences).
+pub(crate) fn json_object(text: &str) -> Result<&str, String> {
+    let trimmed = text.trim();
+    match (trimmed.find('{'), trimmed.rfind('}')) {
+        (Some(start), Some(end)) if start <= end => Ok(&trimmed[start..=end]),
+        _ => Err("judge reply has no JSON object".into()),
+    }
 }
 
 /// How one `router::complete` attempt ended.
@@ -374,6 +405,18 @@ fn number_tokens(text: &str) -> HashSet<String> {
         .collect()
 }
 
+/// Operators and signs (`<`, `!=`, `C++`, a leading `-5`), sorted: a merge
+/// between texts that differ in them would flip a fact, not restate it.
+fn operator_tokens(text: &str) -> Vec<char> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut ops: Vec<char> = (0..chars.len())
+        .filter(|&i| crate::consolidate::is_operator(&chars, i))
+        .map(|i| chars[i])
+        .collect();
+    ops.sort_unstable();
+    ops
+}
+
 /// Every check a judge action must pass before anything is written.
 /// `retired` = ids retired earlier this run; `budget` = supersedes left.
 pub fn validate(
@@ -402,7 +445,7 @@ pub fn validate(
             verdict.rejected.push((label, "missing alias"));
             continue;
         };
-        let (Some(keep), Some(retire)) = (
+        let (Some(mut keep), Some(mut retire)) = (
             batch.records.get(keep_alias),
             batch.records.get(retire_alias),
         ) else {
@@ -429,6 +472,19 @@ pub fn validate(
                 .push((label, "not one of that new memory's candidates"));
             continue;
         }
+        // The user's line survives an agent's note: a merge is swapped (the
+        // checks below then hold the note to it); a supersede is refused, as
+        // a swap would reverse which fact is newer.
+        if keep.is_agent_note() && !keep.pinned && !retire.is_agent_note() {
+            if kind == ActionKind::Supersede {
+                verdict.rejected.push((
+                    label,
+                    "an agent's note never retires a memory from the user",
+                ));
+                continue;
+            }
+            std::mem::swap(&mut keep, &mut retire);
+        }
         if retire.pinned {
             verdict
                 .rejected
@@ -446,6 +502,12 @@ pub fn validate(
             continue;
         }
         let seen = |r: &MemoryRow| stated.get(&r.id).copied().unwrap_or_else(|| last_stated(r));
+        if kind == ActionKind::Supersede && seen(retire) == seen(keep) {
+            verdict
+                .rejected
+                .push((label, "replacement needs a strictly later statement"));
+            continue;
+        }
         if kind == ActionKind::Supersede && seen(retire) > seen(keep) {
             verdict
                 .rejected
@@ -462,6 +524,13 @@ pub fn validate(
                 .push((label, "the survivor would lose a number"));
             continue;
         }
+        if kind == ActionKind::Merge && operator_tokens(&retire.text) != operator_tokens(&keep.text)
+        {
+            verdict
+                .rejected
+                .push((label, "the texts differ in an operator or sign"));
+            continue;
+        }
         let reason: String = a.reason.trim().chars().take(MAX_REASON_CHARS).collect();
         if reason.is_empty() {
             verdict.rejected.push((label, "no reason"));
@@ -472,7 +541,7 @@ pub fn validate(
             continue;
         }
         gone.insert(retire.id.clone());
-        if kind == ActionKind::Merge && !keep.pinned {
+        if kind == ActionKind::Merge && !keep.pinned && retire.reinforces() {
             let latest = seen(keep).max(seen(retire));
             stated.insert(keep.id.clone(), latest);
         }
@@ -486,7 +555,9 @@ pub fn validate(
     verdict
 }
 
-/// One semantic-tier decision as reported (and kept in `last_report`).
+/// One applied semantic-tier decision as reported (and kept in the pass
+/// reports). Actions dropped by the pre-write freshness check are not
+/// listed; they count in `semantic_rejected` with a note.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SemanticAction {
     pub kind: ActionKind,
@@ -497,9 +568,6 @@ pub struct SemanticAction {
     pub retire_id: String,
     pub retire_text: String,
     pub reason: String,
-    /// False on dry runs. Actions dropped by the pre-write freshness check
-    /// are not listed here; they count in `semantic_rejected` with a note.
-    pub applied: bool,
 }
 
 // ---- async glue ----------------------------------------------------------
@@ -509,33 +577,40 @@ pub struct SemanticOptions {
     pub batch: usize,
     pub candidates: usize,
     pub max_per_run: usize,
+    /// Model calls this bank may still make: the run's cap less what
+    /// earlier banks used.
+    pub max_llm_calls: usize,
 }
 
 fn cursor_key(bank: &str) -> String {
     format!("semantic_cursor:{bank}")
 }
 
-async fn recall_arm(
-    iii: &IIIClient,
+async fn recall_arm<T: ConsolidationTransport + ?Sized>(
+    iii: &T,
     bank: &str,
     text: &str,
     mode: &str,
     k: usize,
-) -> Result<Vec<MemoryRow>, String> {
+) -> Result<(Vec<MemoryRow>, Option<(u64, u64)>), String> {
     let reply = call(
         iii,
         "memory::recall",
         json!({ "bank": bank, "query": text, "limit": k + 1, "mode": mode }),
     )
     .await?;
-    read_arm(&reply, mode)
+    read_arm(&reply, mode).map(|rows| (rows, coverage(&reply)))
 }
 
 /// Re-read a record right before writing: the judge decided on the text it
 /// saw, so a record edited, retired, or gone meanwhile drops the action
 /// (`Ok(false)`). Any other failure is transport (`Err`), which stops the
 /// tier with the cursor held, never a silent drop.
-async fn still_as_seen(iii: &IIIClient, bank: &str, seen: &MemoryRow) -> Result<bool, String> {
+async fn still_as_seen<T: ConsolidationTransport + ?Sized>(
+    iii: &T,
+    bank: &str,
+    seen: &MemoryRow,
+) -> Result<bool, String> {
     match call(iii, "memory::get", json!({ "bank": bank, "id": seen.id })).await {
         Ok(v) => {
             let m = v.get("memory").cloned().unwrap_or(Value::Null);
@@ -548,21 +623,26 @@ async fn still_as_seen(iii: &IIIClient, bank: &str, seen: &MemoryRow) -> Result<
 }
 
 enum Step {
-    /// Batch fully judged and applied (or a lone poison record skipped).
-    Done,
+    /// The reply parsed and its actions were applied.
+    Parsed,
+    /// Nothing to judge: no model call.
+    Empty,
+    /// A lone record's reply did not parse.
+    Unparsed,
     /// Stop the tier for this bank; the cursor stays before this batch.
     Stop,
     /// Input-shaped failure on a multi-record batch: judge halves instead.
     Split,
+    /// Vectors are still landing: no model call, the cursor stays put.
+    Wait,
 }
 
 /// The tier for one bank. Runs LAST (after the deterministic and reorder
 /// tiers) on a fresh fetch, so it never sees records those tiers retired.
-pub async fn run_semantic_tier(
-    iii: &IIIClient,
+pub async fn run_semantic_tier<T: ConsolidationTransport + ?Sized>(
+    iii: &T,
     bank: &str,
     opts: &SemanticOptions,
-    dry_run: bool,
     budget: &mut usize,
     report: &mut BankReport,
 ) {
@@ -575,10 +655,11 @@ pub async fn run_semantic_tier(
     };
     // A failed read must never pass for "no cursor": that would rescan the
     // bank from its oldest record and overwrite real progress.
-    let mut cursor: Cursor = match crate::functions::state_try_get(iii, &cursor_key(bank)).await {
-        Ok(None) => Cursor::default(),
+    let mut progress: Progress = match crate::functions::state_try_get(iii, &cursor_key(bank)).await
+    {
+        Ok(None) => Progress::default(),
         Ok(Some(v)) => match serde_json::from_value(v) {
-            Ok(c) => c,
+            Ok(p) => p,
             Err(e) => {
                 report
                     .notes
@@ -593,72 +674,129 @@ pub async fn run_semantic_tier(
             return;
         }
     };
-    let todo: Vec<MemoryRow> = pending(&rows, &cursor, opts.max_per_run)
+    let todo: Vec<MemoryRow> = pending(&rows, &progress.cursor, opts.max_per_run)
         .into_iter()
         .cloned()
         .collect();
-    let mut queue: VecDeque<Vec<MemoryRow>> = todo
-        .chunks(opts.batch.max(1))
-        .map(<[MemoryRow]>::to_vec)
-        .collect();
+    // The wait as stored, so only a change is written after the loop.
+    let mut saved_wait = progress.waiting_since;
+    let now = crate::functions::now_ms();
+    // shortcut: a bank with a permanently rejected text runs the tier every
+    // other pass; remember the residue count if that matters.
+    let overdue = progress
+        .waiting_since
+        .is_some_and(|since| now.saturating_sub(since) >= VECTOR_WAIT_MS);
+    if todo.is_empty() {
+        progress.waiting_since = None;
+    }
     let mut retired: HashSet<String> = HashSet::new();
+    // A reinforced survivor changes: later actions, in this batch or a later
+    // one (a pending record can be an earlier batch's candidate), expect the
+    // snapshot memory returned, not the one read before.
+    let mut written: BTreeMap<String, Value> = BTreeMap::new();
 
-    while let Some(group) = queue.pop_front() {
-        if *budget == 0 {
-            report
-                .notes
-                .push("semantic tier deferred: per-run supersede cap reached".into());
-            break;
-        }
-        match judge_group(
-            iii,
-            bank,
-            opts,
-            dry_run,
-            budget,
-            report,
-            &group,
-            &mut retired,
-        )
-        .await
-        {
-            Step::Done => {
-                if !dry_run {
-                    if let Some(last) = group.last() {
-                        cursor = Cursor::of(last);
-                        if let Err(e) = crate::functions::state_set(
-                            iii,
-                            &cursor_key(bank),
-                            serde_json::to_value(&cursor).unwrap_or(Value::Null),
-                        )
-                        .await
-                        {
-                            report.notes.push(format!("semantic cursor not saved: {e}"));
-                            break;
-                        }
-                    }
+    // Lone records whose reply never parsed. Once a reply parses the judge
+    // works, so they are poison: listed and passed. Until then the cursor
+    // stays before the first of them, and a second batch with failed replies
+    // and none parsed stops the tier: the judge itself is failing.
+    let mut unparsed: Vec<String> = Vec::new();
+    let mut parsed = false;
+    'tier: for batch in todo.chunks(opts.batch.max(1)) {
+        let held = unparsed.len();
+        let mut queue = VecDeque::from([batch.to_vec()]);
+        while let Some(group) = queue.pop_front() {
+            if *budget == 0 {
+                report
+                    .notes
+                    .push("semantic tier deferred: per-run supersede cap reached".into());
+                break 'tier;
+            }
+            if report.llm_calls >= opts.max_llm_calls {
+                report
+                    .notes
+                    .push("semantic tier deferred: per-run LLM call cap reached".into());
+                break 'tier;
+            }
+            match judge_group(
+                iii,
+                bank,
+                opts,
+                budget,
+                report,
+                &group,
+                &mut retired,
+                &mut written,
+                overdue,
+            )
+            .await
+            {
+                Step::Parsed => parsed = true,
+                Step::Empty => {}
+                Step::Unparsed => unparsed.push(group[0].id.clone()),
+                Step::Stop => break 'tier,
+                Step::Wait => {
+                    progress.waiting_since.get_or_insert(now);
+                    break 'tier;
+                }
+                Step::Split => {
+                    let (a, b) = group.split_at(group.len() / 2);
+                    queue.push_front(b.to_vec());
+                    queue.push_front(a.to_vec());
+                    continue;
                 }
             }
-            Step::Stop => break,
-            Step::Split => {
-                let (a, b) = group.split_at(group.len() / 2);
-                queue.push_front(b.to_vec());
-                queue.push_front(a.to_vec());
+            if !parsed && !unparsed.is_empty() {
+                continue;
+            }
+            report.semantic_failed.append(&mut unparsed);
+            if let Some(last) = group.last() {
+                // The tier judged, so any wait for vectors is over.
+                progress.cursor = Cursor::of(last);
+                progress.waiting_since = None;
+                if let Err(e) = save(iii, bank, &progress).await {
+                    // `unparsed` is empty here, so no other note is lost.
+                    report.notes.push(format!("semantic cursor not saved: {e}"));
+                    return;
+                }
+                saved_wait = None;
             }
         }
+        if held > 0 && unparsed.len() > held {
+            break;
+        }
+    }
+    if let Some(first) = unparsed.first() {
+        report.notes.push(format!(
+            "semantic tier stopped: no judge reply parsed; cursor held before `{first}`"
+        ));
+    }
+    if progress.waiting_since != saved_wait
+        && let Err(e) = save(iii, bank, &progress).await
+    {
+        report.notes.push(format!("semantic cursor not saved: {e}"));
     }
 }
 
+async fn save<T: ConsolidationTransport + ?Sized>(
+    iii: &T,
+    bank: &str,
+    progress: &Progress,
+) -> Result<(), String> {
+    let value = serde_json::to_value(progress).unwrap_or(Value::Null);
+    crate::functions::state_set(iii, &cursor_key(bank), value).await
+}
+
 #[allow(clippy::too_many_arguments)]
-async fn judge_group(
-    iii: &IIIClient,
+async fn judge_group<T: ConsolidationTransport + ?Sized>(
+    iii: &T,
     bank: &str,
     opts: &SemanticOptions,
-    dry_run: bool,
     budget: &mut usize,
     report: &mut BankReport,
     group: &[MemoryRow],
     retired: &mut HashSet<String>,
+    written: &mut BTreeMap<String, Value>,
+    overdue: bool,
 ) -> Step {
     // Candidates are recalled per batch, after earlier batches wrote: a
     // record retired since then is no longer live and drops out.
@@ -666,13 +804,34 @@ async fn judge_group(
     for row in group.iter().filter(|r| !retired.contains(&r.id)) {
         let lexical = recall_arm(iii, bank, &row.text, "lexical", opts.candidates).await;
         let semantic = recall_arm(iii, bank, &row.text, "semantic", opts.candidates).await;
-        let (lexical, semantic) = match (lexical, semantic) {
-            (Ok(l), Ok(s)) => (l, s),
+        let (lexical, (semantic, coverage)) = match (lexical, semantic) {
+            (Ok((l, _)), Ok(s)) => (l, s),
             (Err(e), _) | (_, Err(e)) => {
                 report.notes.push(format!("semantic tier stopped: {e}"));
                 return Step::Stop;
             }
         };
+        // A memory without a vector in the query's space is missing from the
+        // semantic arm: its twin would be judged "no action" and passed.
+        match coverage {
+            None => note_once(report, NOTE_NO_COVERAGE, NOTE_NO_COVERAGE.into()),
+            Some((covered, live)) if covered < live && overdue && covered > 0 => note_once(
+                report,
+                "semantic tier judged without",
+                format!(
+                    "semantic tier judged without {} of {live} memories whose vectors have not landed",
+                    live - covered
+                ),
+            ),
+            Some((covered, live)) if covered < live => {
+                report.notes.push(format!(
+                    "semantic tier deferred: {} of {live} memories have no vector for the current embedding model yet; cursor held",
+                    live - covered
+                ));
+                return Step::Wait;
+            }
+            Some(_) => {}
+        }
         let candidates: Vec<MemoryRow> =
             interleave(&lexical, &semantic, &row.id, 2 * opts.candidates)
                 .into_iter()
@@ -682,18 +841,22 @@ async fn judge_group(
         items.push((row.clone(), candidates));
     }
     if items.iter().all(|(_, c)| c.is_empty()) {
-        return Step::Done;
+        return Step::Empty;
     }
 
     let batch = build_batch(&items);
-    let result = crate::llm::complete(
-        iii,
-        &opts.model,
-        SEMANTIC_SYSTEM,
-        batch.prompt.clone(),
-        MAX_OUTPUT_TOKENS,
-    )
-    .await;
+    report.llm_calls += 1;
+    let result = iii
+        .complete(
+            &opts.model,
+            SEMANTIC_SYSTEM,
+            batch.prompt.clone(),
+            MAX_OUTPUT_TOKENS,
+        )
+        .await;
+    if let Ok(reply) = &result {
+        crate::consolidate::tally_usage(report, &reply["usage"]);
+    }
     let parsed = match classify(&result) {
         Outcome::Reply(text) => parse_actions(&text).map_err(Outcome::InputShaped),
         other => Err(other),
@@ -705,10 +868,7 @@ async fn judge_group(
             return Step::Stop;
         }
         Err(_) if group.len() > 1 => return Step::Split,
-        Err(_) => {
-            report.semantic_failed.push(group[0].id.clone());
-            return Step::Done;
-        }
+        Err(_) => return Step::Unparsed,
     };
 
     let verdict = validate(&actions, &batch, retired, *budget);
@@ -717,51 +877,54 @@ async fn judge_group(
         tracing::debug!(bank, why, action = %what, "semantic action rejected");
     }
     for action in verdict.accepted {
-        let mut applied = false;
-        if !dry_run {
-            let fresh = match (
-                still_as_seen(iii, bank, &action.keep).await,
-                still_as_seen(iii, bank, &action.retire).await,
-            ) {
-                (Ok(a), Ok(b)) => a && b,
-                (Err(e), _) | (_, Err(e)) => {
-                    report.notes.push(format!("semantic tier stopped: {e}"));
-                    return Step::Stop;
-                }
-            };
-            if !fresh {
-                report.semantic_rejected += 1;
-                report.notes.push(format!(
-                    "semantic action dropped: `{}` or `{}` changed since the judge read it",
-                    action.keep.id, action.retire.id
-                ));
-                continue;
+        let fresh = match (
+            still_as_seen(iii, bank, &action.keep).await,
+            still_as_seen(iii, bank, &action.retire).await,
+        ) {
+            (Ok(a), Ok(b)) => a && b,
+            (Err(e), _) | (_, Err(e)) => {
+                report.notes.push(format!("semantic tier stopped: {e}"));
+                return Step::Stop;
             }
-            let reply = call(
-                iii,
-                "memory::supersede",
-                json!({
-                    "bank": bank,
-                    "id": action.retire.id,
-                    "superseded_by": action.keep.id,
-                    "reinforce": action.kind == ActionKind::Merge,
-                    "reason": action.reason,
-                }),
-            )
-            .await;
-            match reply {
-                Ok(reply) => {
-                    applied = true;
-                    *budget = budget.saturating_sub(1);
-                    report.superseded += 1;
-                    if action.kind == ActionKind::Merge {
-                        crate::consolidate::tally_reinforcement(report, &reply);
-                    }
+        };
+        if !fresh {
+            report.semantic_rejected += 1;
+            report.notes.push(format!(
+                "semantic action dropped: `{}` or `{}` changed since the judge read it",
+                action.keep.id, action.retire.id
+            ));
+            continue;
+        }
+        let expected = |row: &MemoryRow| guard_snapshot(row, written.get(&row.id));
+        let reinforce = action.kind == ActionKind::Merge && action.retire.reinforces();
+        let reply = call(
+            iii,
+            "memory::supersede",
+            json!({
+                "bank": bank,
+                "id": action.retire.id,
+                "superseded_by": action.keep.id,
+                "expected_memory": expected(&action.retire),
+                "expected_superseded_by": expected(&action.keep),
+                "reinforce": reinforce,
+                "reason": action.reason,
+            }),
+        )
+        .await;
+        match reply {
+            Ok(reply) => {
+                *budget = budget.saturating_sub(1);
+                report.superseded += 1;
+                if reinforce {
+                    crate::consolidate::tally_reinforcement(report, &reply);
                 }
-                Err(e) => {
-                    report.errors.push(e);
-                    return Step::Stop;
+                if let Some(survivor) = reply.get("survivor").filter(|v| !v.is_null()) {
+                    written.insert(action.keep.id.clone(), survivor.clone());
                 }
+            }
+            Err(e) => {
+                report.errors.push(e);
+                return Step::Stop;
             }
         }
         retired.insert(action.retire.id.clone());
@@ -772,7 +935,6 @@ async fn judge_group(
             retire_id: action.retire.id,
             retire_text: action.retire.text,
             reason: action.reason,
-            applied,
         });
     }
     if verdict.capped > 0 {
@@ -782,12 +944,45 @@ async fn judge_group(
             .push("semantic tier deferred: per-run supersede cap reached".into());
         return Step::Stop;
     }
-    Step::Done
+    Step::Parsed
+}
+
+/// Push a note once per bank and pass; `key` is its fixed prefix.
+fn note_once(report: &mut BankReport, key: &str, note: String) {
+    if !report.notes.iter().any(|n| n.starts_with(key)) {
+        report.notes.push(note);
+    }
+}
+
+/// The snapshot a supersede is guarded with: what this batch read, unless an
+/// earlier write in this run returned a newer one for the same record.
+fn guard_snapshot(row: &MemoryRow, written: Option<&Value>) -> Value {
+    let read = row.expected_snapshot();
+    let revision = |v: &Value| v["revision"].as_u64().unwrap_or(0);
+    match written {
+        Some(w) if revision(w) > revision(&read) => w.clone(),
+        _ => read,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_guard_takes_the_newer_of_the_read_and_the_written_snapshot() {
+        let at = |revision: u64| {
+            let mut r = row("x", "User drinks green tea.", 1, 1);
+            r.snapshot.insert("revision".into(), json!(revision));
+            r
+        };
+        let written = json!({"id": "x", "revision": 1});
+        // A row read before an earlier batch reinforced it: the write is newer.
+        assert_eq!(guard_snapshot(&at(0), Some(&written))["revision"], 1);
+        // A row recalled after another writer moved it on: the read is newer.
+        assert_eq!(guard_snapshot(&at(2), Some(&written))["revision"], 2);
+        assert_eq!(guard_snapshot(&at(2), None)["revision"], 2);
+    }
 
     fn row(id: &str, text: &str, created_at: u64, updated_at: u64) -> MemoryRow {
         MemoryRow {
@@ -798,6 +993,7 @@ mod tests {
             created_at,
             updated_at,
             stated_at: None,
+            snapshot: Default::default(),
         }
     }
 
@@ -884,17 +1080,51 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ok[0].id, "x");
-        assert!(read_arm(
-            &json!({"retrieval": "semantic-unavailable", "memories": []}),
-            "semantic"
-        )
-        .is_err());
+        assert!(
+            read_arm(
+                &json!({"retrieval": "semantic-unavailable", "memories": []}),
+                "semantic"
+            )
+            .is_err()
+        );
         // An older memory worker ignores `mode` and answers hybrid.
-        assert!(read_arm(
-            &json!({"retrieval": "bm25-entity", "memories": []}),
-            "lexical"
-        )
-        .is_err());
+        assert!(
+            read_arm(
+                &json!({"retrieval": "bm25-entity", "memories": []}),
+                "lexical"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn coverage_is_read_only_when_reported() {
+        let reply = json!({"retrieval": "semantic", "vector_coverage": {"covered": 3, "live": 5}});
+        assert_eq!(coverage(&reply), Some((3, 5)));
+        assert_eq!(coverage(&json!({"retrieval": "semantic"})), None);
+    }
+
+    #[test]
+    fn a_cursor_with_a_wait_still_reads_as_a_plain_cursor() {
+        let stored = json!({"updated_at": 2, "id": "b", "waiting_since": 7});
+        let old: Cursor = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(
+            old,
+            Cursor {
+                updated_at: 2,
+                id: "b".into()
+            }
+        );
+        let progress: Progress = serde_json::from_value(stored).unwrap();
+        assert_eq!(progress.waiting_since, Some(7));
+        let no_wait = Progress {
+            cursor: old,
+            waiting_since: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&no_wait).unwrap(),
+            json!({"updated_at": 2, "id": "b"})
+        );
     }
 
     #[test]
@@ -1113,6 +1343,48 @@ mod tests {
     }
 
     #[test]
+    fn a_merged_agents_note_carries_no_later_statement() {
+        // The same shape, but n2 is an agent's note: memory does not move
+        // c1's statement for it, so the move still supersedes c1.
+        let n1 = row("n1", "Dentist moved to Thursdays.", 200, 200);
+        let mut n2 = row("n2", "Dentist is on Tuesdays.", 300, 300);
+        n2.snapshot.insert("confidence".into(), json!("stated"));
+        n2.snapshot
+            .insert("source".into(), json!({"turn_id": "t-1"}));
+        let c1 = row("c1", "User's dentist is on Tuesdays.", 100, 100);
+        let batch = build_batch(&[(n1, vec![c1.clone()]), (n2, vec![c1])]);
+        let raw = vec![
+            action("merge", "c1", "n2", "same weekday restated"),
+            action("supersede", "n1", "c1", "moved"),
+        ];
+        let v = validate(&raw, &batch, &HashSet::new(), 10);
+        assert_eq!(v.accepted.len(), 2, "{:?}", v.rejected);
+    }
+
+    #[test]
+    fn a_merge_kept_by_an_agents_note_is_swapped_and_still_checked() {
+        let note = |text: &str| {
+            let mut n = row("note", text, 200, 200);
+            n.snapshot.insert("confidence".into(), json!("stated"));
+            n.snapshot
+                .insert("source".into(), json!({"turn_id": "t-1"}));
+            n
+        };
+        let user = row("user", "User's dentist is on Tuesdays.", 100, 100);
+        let merge = [action("merge", "n1", "c1", "same weekday restated")];
+        let batch = build_batch(&[(note("Dentist is on Tuesdays."), vec![user.clone()])]);
+        let v = validate(&merge, &batch, &HashSet::new(), 10);
+        assert_eq!(v.accepted.len(), 1, "{:?}", v.rejected);
+        assert_eq!(v.accepted[0].keep.id, "user");
+        assert_eq!(v.accepted[0].retire.id, "note");
+        // Swapped, the note would take a number the user's line lacks.
+        let batch = build_batch(&[(note("Dentist is on Tuesdays at 9."), vec![user])]);
+        let v = validate(&merge, &batch, &HashSet::new(), 10);
+        assert!(v.accepted.is_empty());
+        assert_eq!(v.rejected[0].1, "the survivor would lose a number");
+    }
+
+    #[test]
     fn pin_and_tag_edits_do_not_count_as_a_restatement() {
         // A was stated first and only TAG-edited later (updated_at 300,
         // stated_at 10): the move B (stated 200) still supersedes it.
@@ -1165,6 +1437,30 @@ mod tests {
             10,
         );
         assert_eq!(v.accepted.len(), 1, "{:?}", v.rejected);
+    }
+
+    #[test]
+    fn a_merge_never_flips_an_operator_or_a_sign() {
+        assert_eq!(
+            operator_tokens("from 2026-10-15 to 10:00"),
+            Vec::<char>::new()
+        );
+        for (survivor, dup) in [
+            ("limit > 5", "limit < 5"),
+            ("delta is -5", "delta is 5"),
+            ("uses C++", "uses C#"),
+            ("a != b", "a = b"),
+        ] {
+            let batch = build_batch(&[(row("d", dup, 2, 2), vec![row("s", survivor, 1, 1)])]);
+            let v = validate(
+                &[action("merge", "c1", "n1", "same fact")],
+                &batch,
+                &HashSet::new(),
+                10,
+            );
+            assert!(v.accepted.is_empty(), "{survivor:?} vs {dup:?}");
+            assert_eq!(v.rejected[0].1, "the texts differ in an operator or sign");
+        }
     }
 
     #[test]

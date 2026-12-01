@@ -17,7 +17,7 @@
 //! completion from a second call of the function once it is accepted. That
 //! call carries metadata `{ "for_observer": <observer id> }`, which the
 //! match hook gives to that observer alone, and iii delivers it as it
-//! delivers the first: with the observer's `deliver`, filters and `on`. The
+//! delivers the first: with the observer's `capture`, filters and firing. The
 //! match hook claims a completion for an observer of its job under one
 //! lock, whichever call comes first, so the observer receives it once each
 //! time iii adds it.
@@ -39,7 +39,7 @@ use iii_sdk::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::jobs::{JobRecord, JobStatus};
 
@@ -580,8 +580,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_named_sandbox_job_runs_once_and_announces_once() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let _test_guard = TEST_GUARD.lock().await;
         let _gauge_guard = crate::jobs::GAUGE_TEST_GUARD.lock().await;
         struct Engine(AtomicUsize);

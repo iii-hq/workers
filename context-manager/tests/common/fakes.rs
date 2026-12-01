@@ -6,8 +6,8 @@
 //! anchored on the previous summary instead of starting over.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use async_trait::async_trait;
 
@@ -16,7 +16,7 @@ use context_manager::ports::{
     Clock, LeaseRecord, LeaseStore, ModelBudget, ModelResolver, SummarizeError, SummarizeRequest,
     Summarizer, TurnKnobs,
 };
-use context_manager::types::{AgentFunction, AgentMessage, Model, ThinkingLevel};
+use context_manager::types::{AgentFunction, AgentMessage, Failure, Model, ThinkingLevel};
 
 // ---------------------------------------------------------------------------
 // Clock
@@ -67,6 +67,8 @@ pub struct FakeModelResolver {
     pub counts: AtomicI64,
     /// The turn knobs each count carried, in order.
     pub knobs: Mutex<Vec<(Option<ThinkingLevel>, Option<serde_json::Value>)>>,
+    /// The system prompt each count carried, in order.
+    pub system_prompts: Mutex<Vec<String>>,
 }
 
 impl FakeModelResolver {
@@ -78,6 +80,7 @@ impl FakeModelResolver {
             billed_per_estimate: Mutex::new(None),
             counts: AtomicI64::new(0),
             knobs: Mutex::new(Vec::new()),
+            system_prompts: Mutex::new(Vec::new()),
         }
     }
 
@@ -140,6 +143,10 @@ impl ModelResolver for FakeModelResolver {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .push((knobs.thinking_level, knobs.response_format.cloned()));
+        self.system_prompts
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(system_prompt.to_string());
         let ratio = (*self
             .billed_per_estimate
             .lock()
@@ -162,6 +169,12 @@ pub enum SummarizerScript {
     Return(String),
     Unavailable,
     Fail(String),
+    /// A failure with a named cause (a usage limit, a timeout, …).
+    #[allow(dead_code)] // used by compaction_budget, not every test crate
+    FailWith(Failure),
+    /// The provider refused the request as larger than the window.
+    #[allow(dead_code)] // used by compaction_budget, not every test crate
+    ContextOverflow,
     Empty,
 }
 
@@ -215,7 +228,11 @@ impl Summarizer for FakeSummarizer {
             SummarizerScript::Unavailable => Err(SummarizeError::Unavailable(
                 "router::chat is not routable".to_string(),
             )),
-            SummarizerScript::Fail(reason) => Err(SummarizeError::Failed(reason)),
+            SummarizerScript::Fail(reason) => Err(SummarizeError::Failed(reason.into())),
+            SummarizerScript::FailWith(failure) => Err(SummarizeError::Failed(failure)),
+            SummarizerScript::ContextOverflow => Err(SummarizeError::ContextOverflow(
+                "router/context_overflow: prompt is too long".to_string(),
+            )),
             SummarizerScript::Empty => Err(SummarizeError::Empty),
         }
     }

@@ -7,10 +7,10 @@ use serde_json::Value;
 /// Map an Anthropic HTTP status + error body to the shared taxonomy.
 /// `None` status = the request never got a response (connect/read failure).
 pub fn classify(status: Option<u16>, message: &str) -> ErrorKind {
-    if let Ok(v) = serde_json::from_str::<Value>(message) {
-        if let Some(kind) = classify_anthropic_value(&v, status) {
-            return kind;
-        }
+    if let Ok(v) = serde_json::from_str::<Value>(message)
+        && let Some(kind) = classify_anthropic_value(&v, status)
+    {
+        return kind;
     }
     match status {
         Some(401) | Some(403) => ErrorKind::AuthExpired,
@@ -79,6 +79,10 @@ pub const SIGN_IN_REJECTED: &str =
 /// again does not change that.
 pub const REQUEST_REFUSED: &str =
     "Anthropic refused this request for the current Claude Code sign-in.";
+
+/// Anthropic answered 429 with the account's usage limit reached
+/// (`limits::is_usage_limit`): waiting a moment does not help.
+pub const USAGE_LIMIT_REACHED: &str = "This Claude Code account has reached its usage limit.";
 
 /// A sign-in that cannot be used, as `provider/auth_expired`: the setup wizard
 /// reads that code as "sign in again" instead of waiting for models.

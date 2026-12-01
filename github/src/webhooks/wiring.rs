@@ -1,5 +1,5 @@
 use iii_sdk::{
-    Call, CallRequest, Deliver, Match, ObserveRejection, Observer, ObserverOptions,
+    Call, CallRequest, Capture, Match, ObserveRejection, Observed, Observer, ObserverOptions,
     RegisterFunction, Source,
 };
 
@@ -191,7 +191,7 @@ async fn deliver_notification(
 
 /// Registration has no external prerequisite. Disabled defaults never open the
 /// database, probe gh, acquire a tunnel, register HTTP or publish to a queue.
-pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell, engine_url: &str) {
+pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
     let config = cell.read().await.webhooks.clone();
     let (store, storage_error) = if config.enabled {
         let storage_config = config.clone();
@@ -214,7 +214,6 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell, engine_url: &str)
         iii: iii.clone(),
         cell: cell.clone(),
         config,
-        engine_url: engine_url.into(),
         store,
         storage_error,
         operations: Mutex::new(()),
@@ -285,18 +284,18 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell, engine_url: &str)
                 .map_err(iii_sdk::Error::from)
             }
         })
-        .description("Watch a PR via authenticated webhooks until merged/closed; expires_at must be in the future within webhooks.max_watch_days (default 30, the quick-tunnel lease cap). Refuses with the fix list when a webhook prerequisite is missing (see github::setup::webhooks-status)."),
+        .description("Watch a PR via authenticated webhooks until merged/closed; expires_at must be in the future within webhooks.max_watch_days (default 30, the tunnel lease cap). Refuses with the fix list when a webhook prerequisite is missing (see github::setup::webhooks-status)."),
     );
     function!(
         "github::setup::webhooks-status",
-        "Checklist of PR webhook prerequisites (quick-tunnel worker, cloudflared binary, http webhook listener), whether webhooks are enabled/active, and how to fix each missing item. Read-only; never installs anything.",
+        "Checklist of PR webhook prerequisites (tunnel worker, cloudflared binary, http webhook listener), whether webhooks are enabled/active, and how to fix each missing item. Read-only; never installs anything.",
         setup::SetupStatusRequest,
         setup::SetupStatus,
         setup_status
     );
     function!(
         "github::setup::enable-http-listener",
-        "Turn on the http worker's restricted webhook listener (127.0.0.1, default port 3112) that quick-tunnel forwards GitHub deliveries to. Returns the updated checklist.",
+        "Turn on the http worker's restricted webhook listener (127.0.0.1, default port 3112) that tunnel forwards GitHub deliveries to. Returns the updated checklist.",
         setup::EnableListenerRequest,
         setup::SetupStatus,
         enable_http_listener
@@ -360,9 +359,16 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell, engine_url: &str)
     let s = service.clone();
     iii.register_function(
         "github::webhooks::tunnel-changed",
-        RegisterFunction::new_async(move |req: TunnelSnapshot| {
+        RegisterFunction::new_async(move |event: Observed<Value, TunnelSnapshot>| {
             let s = s.clone();
             async move {
+                // capture [output]: the snapshot is the envelope's output.
+                let req = event.output.ok_or_else(|| {
+                    iii_sdk::Error::Handler(format!(
+                        "observed call of {} carried no tunnel snapshot",
+                        event.function_id
+                    ))
+                })?;
                 let task_service = s.clone();
                 let response =
                     storage_task(async move { task_service.tunnel_changed(req).await }).await?;
@@ -492,16 +498,16 @@ pub(super) fn observed_sources(
             ObserverOptions::default().id(queue_observer),
         ),
         (
-            Source::function("quick-tunnel::on-changed")
+            Source::function("tunnel::on-changed")
                 .filters(json!({ "input.tunnel_id": { "$eq": config.tunnel_id } }))
-                .deliver(Deliver::Output),
+                .capture([Capture::Output]),
             "github::webhooks::tunnel-changed",
             ObserverOptions::default(),
         ),
         (
             Source::function("cron::on-tick")
                 .args(json!({ "expression": "*/10 * * * * *" }))
-                .deliver(Deliver::Output),
+                .capture([Capture::Output]),
             "github::webhooks::maintain",
             ObserverOptions::default(),
         ),
@@ -622,6 +628,36 @@ async fn record_activation_error(
 #[cfg(test)]
 mod metadata_tests {
     use super::*;
+    use iii_sdk::Capture;
+
+    /// The tunnel and maintenance targets read the event from the Observed
+    /// envelope, so their observers capture `[output]`.
+    #[test]
+    fn tunnel_and_maintain_observers_capture_the_output() {
+        let config = WebhookConfig::default();
+        let sources = observed_sources(&config, "fixed".into());
+        let source = |id: &str| {
+            sources
+                .iter()
+                .find(|(source, _, _)| source.function_id() == id)
+                .unwrap()
+                .0
+                .clone()
+        };
+        let tunnel_filters = serde_json::json!({ "input.tunnel_id": { "$eq": config.tunnel_id } });
+        assert_eq!(
+            source("tunnel::on-changed"),
+            Source::function("tunnel::on-changed")
+                .filters(tunnel_filters)
+                .capture([Capture::Output])
+        );
+        assert_eq!(
+            source("cron::on-tick"),
+            Source::function("cron::on-tick")
+                .args(json!({ "expression": "*/10 * * * * *" }))
+                .capture([Capture::Output])
+        );
+    }
 
     #[test]
     fn the_queue_observer_id_is_the_worker_and_its_queue() {
@@ -640,10 +676,12 @@ mod metadata_tests {
             .find(|(source, _, _)| source.function_id() == "queue::on-message")
             .unwrap();
         assert_eq!(queue.2, ObserverOptions::default().id("fixed"));
-        assert!(sources
-            .iter()
-            .filter(|(source, _, _)| source.function_id() != "queue::on-message")
-            .all(|(_, _, options)| *options == ObserverOptions::default()));
+        assert!(
+            sources
+                .iter()
+                .filter(|(source, _, _)| source.function_id() != "queue::on-message")
+                .all(|(_, _, options)| *options == ObserverOptions::default())
+        );
     }
 
     #[test]

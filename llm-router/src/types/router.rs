@@ -4,10 +4,10 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 use crate::types::credential::Credential;
-use crate::types::events::{ErrorKind, StopReason, Usage};
+use crate::types::events::{ErrorDetails, ErrorKind, StopReason, Usage};
 use crate::types::messages::{AgentMessage, AssistantMessage};
 use crate::types::model::{AgentFunction, ModalityFilter, Model, ThinkingLevel};
-use iii_sdk::channel::StreamChannelRef;
+use iii_sdk::protocol::StreamChannelRef;
 
 // ── consumer surface ────────────────────────────────────────────────────────
 
@@ -90,6 +90,14 @@ pub struct ErrorShape {
     /// `message` remains the stable, user-facing explanation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// The provider's structured facts about the error, passed through from
+    /// the terminal frame's `error_details`, such as an account's usage limit.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::events::lenient_error_details"
+    )]
+    pub error_details: Option<ErrorDetails>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -710,7 +718,8 @@ pub struct FunctionsChangedEvent {
     pub event: Option<String>,
 }
 
-/// Advisory `secrets::on-changed` event delivered to `router::on_secret_changed`.
+/// Advisory `secrets::on-changed` event: the `output` of the Observed envelope
+/// `router::on_secret_changed` receives.
 /// It never carries a value; the handler re-reads the reference through
 /// `secrets::resolve`. Other payload fields (`fingerprint`, `updated_at`) are
 /// ignored.
@@ -728,6 +737,16 @@ pub struct SecretChangedEvent {
     pub action: Option<String>,
 }
 
+/// What `router::on_secret_changed` receives: the `Observed` envelope of a
+/// `secrets::on-changed` call, captured as output only. Other envelope fields
+/// are ignored.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SecretChangedObserved {
+    /// The `secrets::on-changed` event (the observed call's output).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<SecretChangedEvent>,
+}
+
 /// Generic acknowledgement returned by observer targets whose result is not
 /// consumed by callers (kept typed so the response schema is concrete).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -737,7 +756,7 @@ pub struct RouterAck {
 
 #[cfg(test)]
 mod icon_svg_tests {
-    use super::{accepted_icon_svg, PROVIDER_ICON_SVG_MAX_BYTES};
+    use super::{PROVIDER_ICON_SVG_MAX_BYTES, accepted_icon_svg};
 
     #[test]
     fn keeps_a_plain_svg_document() {

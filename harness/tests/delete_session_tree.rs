@@ -13,9 +13,9 @@ use harness::functions::delete_session_tree::{
 use harness::functions::on_session_deleted::{self, SessionDeletedEvent};
 use harness::functions::teardown::{self, TeardownRequestV1};
 use harness::types::turn::TurnRecord;
-use iii_sdk::{register_worker, InitOptions, Source};
-use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot, Notify, RwLock};
+use iii_sdk::{InitOptions, Source, register_worker};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, RwLock, mpsc, oneshot};
 
 mod support;
 use support::host;
@@ -27,6 +27,8 @@ struct Store {
     messages: BTreeMap<String, Vec<Value>>,
     calls: Vec<(String, Value)>,
     fail: BTreeSet<String>,
+    /// Fail every state call on these scopes.
+    fail_scope: BTreeSet<String>,
     fail_delete: Option<String>,
     delete_reply: Option<Value>,
     fail_after_queue_once: bool,
@@ -40,6 +42,14 @@ struct Store {
     topology_held_on_delete: Vec<bool>,
     /// The targets of the observers the mock engine added, by observer id.
     observers: BTreeMap<String, String>,
+    /// The approval-gate on this stack, by the request its
+    /// `approval::on-session-deleted` reads: `Some("observe-v2")` is
+    /// approval-gate 1.1.7 (an observer target of `session::on-deleted`
+    /// reading `iii_sdk::Observed<Value, {session_id}>`), `Some("bare")` a
+    /// gate from before Observe v2 (`{session_id}`), `None` any payload.
+    approval_gate: Option<&'static str>,
+    /// The sessions the gate purged, in order.
+    approval_purged: Vec<String>,
 }
 impl Store {
     fn state(&self, scope: &str, key: &str) -> Value {
@@ -53,7 +63,12 @@ impl Store {
     }
     fn respond(&mut self, function: &str, data: &Value, action: &Value) -> Result<Value, String> {
         self.calls.push((function.into(), data.clone()));
-        if self.fail.contains(function) || self.codes.contains_key(function) {
+        if self.fail.contains(function)
+            || self.codes.contains_key(function)
+            || data["scope"]
+                .as_str()
+                .is_some_and(|scope| self.fail_scope.contains(scope))
+        {
             return Err(format!("injected failure: {function}"));
         }
         if action["type"] == "enqueue" {
@@ -109,10 +124,14 @@ impl Store {
                 .map(|meta| json!({"meta":meta}))
                 .unwrap_or(Value::Null)),
             "session::list" => {
-                let parent = &data["metadata"]["parent_session_id"];
-                Ok(
-                    json!({"sessions":self.sessions.values().filter(|m| &m["metadata"]["parent_session_id"] == parent).cloned().collect::<Vec<_>>()}),
-                )
+                // session-manager's metadata filter: every key named, equal.
+                let filter = data["metadata"].as_object().cloned().unwrap_or_default();
+                Ok(json!({"sessions": self
+                    .sessions
+                    .values()
+                    .filter(|m| filter.iter().all(|(k, v)| m["metadata"].get(k) == Some(v)))
+                    .cloned()
+                    .collect::<Vec<_>>()}))
             }
             "session::messages" => {
                 Ok(json!({"messages":self.messages.get(sid).cloned().unwrap_or_default()}))
@@ -154,7 +173,29 @@ impl Store {
                 self.messages.remove(sid);
                 Ok(json!({"deleted":existed}))
             }
-            "session::set-status" | "approval::on-session-deleted" => Ok(json!({"ok":true})),
+            "session::set-status" => Ok(json!({"ok":true})),
+            "approval::on-session-deleted" => {
+                #[derive(serde::Deserialize)]
+                struct SessionDeleted {
+                    session_id: String,
+                }
+                let purged = match self.approval_gate {
+                    Some("observe-v2") => serde_json::from_value::<
+                        iii_sdk::Observed<Value, SessionDeleted>,
+                    >(data.clone())
+                    .map_err(|e| e.to_string())?
+                    .output
+                    .map(|event| event.session_id),
+                    Some(_) => Some(
+                        serde_json::from_value::<SessionDeleted>(data.clone())
+                            .map_err(|e| e.to_string())?
+                            .session_id,
+                    ),
+                    None => None,
+                };
+                self.approval_purged.extend(purged);
+                Ok(json!({"ok":true}))
+            }
             "approval::list-pending" => Ok(json!({"pending":[]})),
             "approval::get-settings" => Ok(json!({"source":"defaults"})),
             "router::abort" => Ok(json!({"aborted":true})),
@@ -255,10 +296,14 @@ impl Stack {
                         .get(function)
                         .cloned()
                         .unwrap_or_else(|| "test_error".into());
-                    (
-                        store.respond(function, &message["data"], &message["action"]),
-                        code,
-                    )
+                    let result = store.respond(function, &message["data"], &message["action"]);
+                    if function == "shell::kill-session-jobs" {
+                        store.calls.push((
+                            "namespace of shell::kill-session-jobs".into(),
+                            message["namespace"].clone(),
+                        ));
+                    }
+                    (result, code)
                 };
                 notice.notify_waiters();
                 if message["invocation_id"].is_null() {
@@ -340,6 +385,18 @@ impl Stack {
         );
         store.put("harness_turn",id,json!({"session_id":id,"turn_id":format!("t_{id}"),"status":status,
             "step":0,"turn_count":0,"depth":0,"options":{"model":"fake","max_turns":16},"created_at":1,"updated_at":1}));
+    }
+    /// A side chat of `of` (chat-projects phase 2): linked by
+    /// `side_chat_of`, not `parent_session_id`, with its lock in state.
+    fn side_chat(&self, id: &str, of: &str, status: &str) {
+        self.session(id, None, status);
+        let mut store = self.store.lock().unwrap();
+        store.sessions.get_mut(id).unwrap()["metadata"] = json!({"side_chat_of": of});
+        store.put(
+            "harness_side_chat",
+            id,
+            json!({"session_id": id, "parent_session_id": of}),
+        );
     }
     fn set_status(&self, id: &str, status: &str) {
         let mut store = self.store.lock().unwrap();
@@ -455,14 +512,18 @@ async fn deletion_accepts_engine_caller_metadata_through_command_runner_and_stat
             .unwrap(),
         Some(done)
     );
-    assert!(serde_json::from_value::<DeleteRequest>(json!({
-        "_caller_worker_id": "test-console-worker"
-    }))
-    .is_err());
-    assert!(serde_json::from_value::<StatusRequest>(json!({
-        "_caller_worker_id": "test-console-worker"
-    }))
-    .is_err());
+    assert!(
+        serde_json::from_value::<DeleteRequest>(json!({
+            "_caller_worker_id": "test-console-worker"
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<StatusRequest>(json!({
+            "_caller_worker_id": "test-console-worker"
+        }))
+        .is_err()
+    );
     let store = stack.store.lock().unwrap();
     assert!(store.sessions.contains_key("parent"));
     assert!(store.sessions.contains_key("child1"));
@@ -515,6 +576,195 @@ async fn subtree_deletion_preserves_parent_sibling_and_is_idempotent() {
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].1["session_id"], "parent");
     assert!(queued[0].1["message"].to_string().contains("Do not await"));
+}
+
+/// chat-projects §2.2: deleting a session deletes the side chats of every
+/// session it deletes, with their own subtrees, before them; another
+/// session's side chats stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deletion_takes_the_side_chats_of_every_deleted_session_and_their_trees() {
+    let stack = Stack::new("running").await;
+    stack.side_chat("side_of_child2", "child2", "completed");
+    stack.session("side_child", Some("side_of_child2"), "completed");
+    stack.side_chat("side_of_grandchild", "grandchild1", "completed");
+    stack.side_chat("side_of_parent", "parent", "completed");
+    // The control plane's copy of a pending decision of child2: it ends
+    // with its decision, not with the conversation.
+    stack.side_chat("decision_of_child2", "child2", "completed");
+    stack
+        .store
+        .lock()
+        .unwrap()
+        .sessions
+        .get_mut("decision_of_child2")
+        .unwrap()["metadata"]["side_chat_question"] = json!("child2/q1");
+    let accepted = stack.request("child2").await;
+    let done = stack.run(&accepted.operation_id).await;
+    assert_eq!(done.status, DeletionStatus::Completed, "{done:?}");
+    assert_eq!(
+        done.deleted_session_ids,
+        vec![
+            "side_of_grandchild",
+            "side_child",
+            "side_of_child2",
+            "grandchild1",
+            "child2"
+        ],
+        "side chats and their trees first, the selected tree after"
+    );
+    let store = stack.store.lock().unwrap();
+    assert_eq!(
+        store.sessions.keys().cloned().collect::<Vec<_>>(),
+        vec!["child1", "decision_of_child2", "parent", "side_of_parent"]
+    );
+    for id in ["side_of_child2", "side_of_grandchild"] {
+        assert!(
+            store.state("harness_side_chat", id).is_null(),
+            "{id}'s lock went"
+        );
+        assert!(store.state("harness_turn", id).is_null());
+    }
+    assert!(!store.state("harness_side_chat", "side_of_parent").is_null());
+    // Tombstoned like every member: a late send cannot recreate them.
+    assert!(
+        store
+            .state("harness_deletion_guard", "side_child")
+            .is_string()
+    );
+}
+
+/// P29: a side chat closed (`harness::side-chat::close`, which deletes it
+/// through delete-session-tree) and then its conversation deleted, back to
+/// back. The conversation's run that comes while the side chat's deletion
+/// still owns the side chat is a real overlap and is refused; once the side
+/// chat's deletion completed, the conversation's retry is accepted and
+/// completes. The refused attempt's candidate members (the side chat among
+/// them) must not outlive it as an overlap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_deleted_right_after_closing_its_side_chat_is_not_held_by_it() {
+    let stack = Stack::new("running").await;
+    stack.side_chat("side", "child2", "completed");
+    stack
+        .store
+        .lock()
+        .unwrap()
+        .sessions
+        .get_mut("side")
+        .unwrap()["metadata"]["side_chat_fork_point"] =
+        json!({"entry_id": "e_1", "message_count": 0});
+    let closed = harness::side_chat::close(
+        &stack.deps,
+        harness::side_chat::SideChatRequest {
+            session_id: "side".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(closed.deleted);
+    let side = closed.operation_id.unwrap();
+    let conversation = stack.request("child2").await;
+    assert_eq!(conversation.status, DeletionStatus::Deleting);
+
+    // The side chat's deletion still owns it: overlapping, refused, nothing
+    // erased.
+    let refused = stack.run(&conversation.operation_id).await;
+    assert_eq!(refused.status, DeletionStatus::Failed, "{refused:?}");
+    assert!(
+        refused
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("overlapping deletion of side")),
+        "{refused:?}"
+    );
+    assert!(refused.deleted_session_ids.is_empty());
+    {
+        let mut store = stack.store.lock().unwrap();
+        assert!(store.sessions.contains_key("child2"));
+        // The refused attempt planned nothing and owns no members.
+        let stored = store.state("harness_deletion", &conversation.operation_id);
+        assert_eq!(stored["planned"], json!(false));
+        assert_eq!(stored["members"], json!([]), "{stored}");
+        // An operation a harness from before this fix refused still holds
+        // its candidates: they must not count on its retry either.
+        let mut legacy = stored;
+        legacy["members"] = json!(["child2", "grandchild1", "side"]);
+        store.put("harness_deletion", &conversation.operation_id, legacy);
+    }
+
+    let side = stack.run(&side).await;
+    assert_eq!(side.status, DeletionStatus::Completed, "{side:?}");
+    assert_eq!(side.deleted_session_ids, vec!["side"]);
+
+    // After it completed, the retry is accepted and completes.
+    let retried = stack.request("child2").await;
+    assert_eq!(retried.status, DeletionStatus::Deleting, "{retried:?}");
+    assert_eq!(retried.attempt, 2);
+    let done = stack.run(&retried.operation_id).await;
+    assert_eq!(done.status, DeletionStatus::Completed, "{done:?}");
+    assert_eq!(done.deleted_session_ids, vec!["grandchild1", "child2"]);
+    let store = stack.store.lock().unwrap();
+    assert_eq!(
+        store.sessions.keys().cloned().collect::<Vec<_>>(),
+        vec!["child1", "parent"]
+    );
+}
+
+/// P29, the order that always worked: the side chat's deletion reported
+/// completed, then the conversation's, at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_deleted_after_its_side_chats_deletion_completed_goes_through() {
+    let stack = Stack::new("running").await;
+    stack.side_chat("side", "child2", "completed");
+    let side = stack.request("side").await;
+    assert_eq!(
+        stack.run(&side.operation_id).await.status,
+        DeletionStatus::Completed
+    );
+    let conversation = stack.request("child2").await;
+    assert_eq!(conversation.status, DeletionStatus::Deleting);
+    let done = stack.run(&conversation.operation_id).await;
+    assert_eq!(done.status, DeletionStatus::Completed, "{done:?}");
+    assert_eq!(done.deleted_session_ids, vec!["grandchild1", "child2"]);
+}
+
+/// P14 (KAN-74): with approval-gate on the stack, deleting a tree finishes.
+/// approval-gate 1.1.7 reads `approval::on-session-deleted`'s request as the
+/// `Observed` envelope of `session::on-deleted`, and a gate from before
+/// Observe v2 reads the bare event; the harness's call satisfies both, and
+/// each gate purges every deleted session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deletion_finishes_with_approval_gate_present_either_generation() {
+    for gate in ["observe-v2", "bare"] {
+        let stack = Stack::new("running").await;
+        stack.store.lock().unwrap().approval_gate = Some(gate);
+        let accepted = stack.request("child2").await;
+        let done = stack.run(&accepted.operation_id).await;
+        assert_eq!(done.status, DeletionStatus::Completed, "{gate}: {done:?}");
+        assert_eq!(done.error, None, "{gate}");
+        assert_eq!(done.deleted_session_ids, vec!["grandchild1", "child2"]);
+        assert_eq!(
+            stack.store.lock().unwrap().approval_purged,
+            vec!["grandchild1", "child2"],
+            "{gate}: the gate purged each deleted session"
+        );
+    }
+}
+
+/// The mock gate is as strict as approval-gate 1.1.7: the bare event the
+/// harness used to send fails it with the error P14 saw.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mock_gate_refuses_the_bare_event_like_approval_gate_1_1_7() {
+    let stack = Stack::new("running").await;
+    let mut store = stack.store.lock().unwrap();
+    store.approval_gate = Some("observe-v2");
+    let error = store
+        .respond(
+            "approval::on-session-deleted",
+            &json!({"session_id": "child2"}),
+            &Value::Null,
+        )
+        .unwrap_err();
+    assert!(error.contains("missing field `observer_id`"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -592,10 +842,12 @@ async fn absent_or_deleting_parent_is_not_recreated_or_notified() {
             DeletionStatus::Completed
         );
         let store = stack.store.lock().unwrap();
-        assert!(!store
-            .state
-            .keys()
-            .any(|(scope, _)| scope == "harness_queue"));
+        assert!(
+            !store
+                .state
+                .keys()
+                .any(|(scope, _)| scope == "harness_queue")
+        );
         assert_eq!(store.sessions.contains_key("parent"), !absent);
     }
 }
@@ -644,13 +896,17 @@ async fn expired_deadline_preserves_data_and_guards_send_spawn_and_queue_recover
         DeletionStatus::Failed
     );
     let send = serde_json::from_value(json!({"session_id":"grandchild1","message":"no"})).unwrap();
-    assert!(harness::functions::send::handle(&stack.deps, send)
-        .await
-        .is_err());
+    assert!(
+        harness::functions::send::handle(&stack.deps, send)
+            .await
+            .is_err()
+    );
     let spawn=serde_json::from_value(json!({"session_id":"new-child","parent_session_id":"grandchild1","task":"no","model":"fake"})).unwrap();
-    assert!(harness::subagent::spawn_child(&stack.deps, &spawn, None)
-        .await
-        .is_err());
+    assert!(
+        harness::subagent::spawn_child(&stack.deps, &spawn, None)
+            .await
+            .is_err()
+    );
     let store = stack.store.lock().unwrap();
     assert_eq!(store.sessions.len(), 4);
     assert!(!store.calls.iter().any(|(id, _)| id == "session::delete"
@@ -713,13 +969,15 @@ async fn in_flight_tool_lock_must_exit_before_deletion_and_late_descendants_are_
         .wait_for(|s| s.state(deletion::GUARDS, "late-child").is_string())
         .await;
     assert!(!job.is_finished());
-    assert!(!stack
-        .store
-        .lock()
-        .unwrap()
-        .calls
-        .iter()
-        .any(|(f, _)| f == "session::delete"));
+    assert!(
+        !stack
+            .store
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|(f, _)| f == "session::delete")
+    );
     drop(held);
     let done = tokio::time::timeout(Duration::from_secs(3), job)
         .await
@@ -806,13 +1064,15 @@ async fn recovery_reenqueues_persisted_operation_after_lost_enqueue_ack() {
     let accepted = stack.request("child2").await;
     stack.store.lock().unwrap().calls.clear();
     deletion::recover(&stack.deps).await.unwrap();
-    assert!(stack
-        .store
-        .lock()
-        .unwrap()
-        .calls
-        .iter()
-        .any(|(f, p)| f == deletion::RUN_ID && p["operation_id"] == accepted.operation_id));
+    assert!(
+        stack
+            .store
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|(f, p)| f == deletion::RUN_ID && p["operation_id"] == accepted.operation_id)
+    );
     assert_eq!(
         stack.run(&accepted.operation_id).await.status,
         DeletionStatus::Completed
@@ -893,6 +1153,7 @@ async fn arm_wake(stack: &Stack, id: &str, session_id: &str) {
         capability: None,
         dedup_key: None,
         fires: 0,
+        claimed_at: None,
         created_at: 0,
     };
     stack.deps.bindings().await.reserve(&binding).await.unwrap();
@@ -1099,12 +1360,14 @@ async fn child_first_rejects_ancestor_before_tombstone_and_keeps_parent_notifiab
     assert_eq!(parent.status, DeletionStatus::Failed);
     assert!(parent.error.as_deref().unwrap().contains("overlapping"));
     for id in ["parent", "child1"] {
-        assert!(stack
-            .store
-            .lock()
-            .unwrap()
-            .state(deletion::GUARDS, id)
-            .is_null());
+        assert!(
+            stack
+                .store
+                .lock()
+                .unwrap()
+                .state(deletion::GUARDS, id)
+                .is_null()
+        );
         let work = harness::functions::send::inject(
             &stack.deps,
             id,
@@ -1179,11 +1442,13 @@ async fn recovery_repairs_legacy_unplanned_ancestor_guard_without_losing_child_n
     );
     let store = stack.store.lock().unwrap();
     assert!(store.state(deletion::GUARDS, "parent").is_null());
-    assert!(store
-        .state
-        .iter()
-        .any(|((scope, _), row)| scope == "harness_queue"
-            && row["origin"]["deletion_operation_id"] == child.operation_id));
+    assert!(
+        store
+            .state
+            .iter()
+            .any(|((scope, _), row)| scope == "harness_queue"
+                && row["origin"]["deletion_operation_id"] == child.operation_id)
+    );
     assert_eq!(
         store.state(deletion::OPERATIONS, &parent.operation_id)["snapshot"]["status"],
         "failed"
@@ -1206,12 +1471,14 @@ async fn partial_guard_recovery_rejects_conflict_without_overwriting_foreign_own
         stack.run(&parent.operation_id).await.status,
         DeletionStatus::Failed
     );
-    assert!(stack
-        .store
-        .lock()
-        .unwrap()
-        .state(deletion::GUARDS, "parent")
-        .is_null());
+    assert!(
+        stack
+            .store
+            .lock()
+            .unwrap()
+            .state(deletion::GUARDS, "parent")
+            .is_null()
+    );
     assert_eq!(
         stack
             .store
@@ -1277,9 +1544,11 @@ async fn concurrent_retry_increments_once_and_late_terminal_event_keeps_old_atte
         .filter(|(f, _)| f == "test::deletion-event")
         .map(|(_, p)| p.clone())
         .collect::<Vec<_>>();
-    assert!(emitted
-        .iter()
-        .all(|p| p["attempt"] == 1 && p["status"] == "failed"));
+    assert!(
+        emitted
+            .iter()
+            .all(|p| p["attempt"] == 1 && p["status"] == "failed")
+    );
     assert_eq!(stack.run(&a.operation_id).await.attempt, 2);
     assert_eq!(stack.request("child2").await.attempt, 2);
 }
@@ -1297,9 +1566,11 @@ async fn retry_waits_for_old_runner_before_writing_new_attempt() {
     }
     let retry = stack.request("child2");
     tokio::pin!(retry);
-    assert!(tokio::time::timeout(Duration::from_millis(20), &mut retry)
-        .await
-        .is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut retry)
+            .await
+            .is_err()
+    );
     assert_eq!(
         stack
             .store
@@ -1326,18 +1597,22 @@ async fn invalid_or_contradictory_delete_ack_does_not_report_deleted() {
         let failed = stack.run(&op.operation_id).await;
         assert_eq!(failed.status, DeletionStatus::Failed);
         assert!(failed.deleted_session_ids.is_empty());
-        assert!(stack
-            .store
-            .lock()
-            .unwrap()
-            .sessions
-            .contains_key("grandchild1"));
-        assert!(!stack
-            .store
-            .lock()
-            .unwrap()
-            .state("harness_turn", "grandchild1")
-            .is_null());
+        assert!(
+            stack
+                .store
+                .lock()
+                .unwrap()
+                .sessions
+                .contains_key("grandchild1")
+        );
+        assert!(
+            !stack
+                .store
+                .lock()
+                .unwrap()
+                .state("harness_turn", "grandchild1")
+                .is_null()
+        );
     }
 }
 
@@ -1443,10 +1718,12 @@ async fn corrupted_zero_attempt_status_and_run_fail_closed_without_side_effects(
         before
     );
     assert_eq!(store.sessions.len(), 4);
-    assert!(!store
-        .calls
-        .iter()
-        .any(|(function, _)| function == "session::delete"));
+    assert!(
+        !store
+            .calls
+            .iter()
+            .any(|(function, _)| function == "session::delete")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1465,14 +1742,16 @@ async fn zero_attempt_command_does_not_normalize_or_retry_and_max_attempt_overfl
         .lock()
         .unwrap()
         .put(deletion::OPERATIONS, &accepted.operation_id, corrupt);
-    assert!(deletion::handle(
-        &stack.deps,
-        DeleteRequest {
-            session_id: "child2".into()
-        }
-    )
-    .await
-    .is_err());
+    assert!(
+        deletion::handle(
+            &stack.deps,
+            DeleteRequest {
+                session_id: "child2".into()
+            }
+        )
+        .await
+        .is_err()
+    );
     assert_eq!(
         stack
             .store
@@ -1493,14 +1772,16 @@ async fn zero_attempt_command_does_not_normalize_or_retry_and_max_attempt_overfl
         .lock()
         .unwrap()
         .put(deletion::OPERATIONS, &accepted.operation_id, exhausted);
-    assert!(deletion::handle(
-        &stack.deps,
-        DeleteRequest {
-            session_id: "child2".into()
-        }
-    )
-    .await
-    .is_err());
+    assert!(
+        deletion::handle(
+            &stack.deps,
+            DeleteRequest {
+                session_id: "child2".into()
+            }
+        )
+        .await
+        .is_err()
+    );
     assert_eq!(
         stack
             .store
@@ -1533,13 +1814,15 @@ async fn recovery_resumes_checkpointed_partial_plan_and_preserves_parent_and_sib
     }
     stack.reset_runtime();
     deletion::recover(&stack.deps).await.unwrap();
-    assert!(stack
-        .store
-        .lock()
-        .unwrap()
-        .calls
-        .iter()
-        .any(|(f, p)| f == deletion::RUN_ID && p["operation_id"] == accepted.operation_id));
+    assert!(
+        stack
+            .store
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|(f, p)| f == deletion::RUN_ID && p["operation_id"] == accepted.operation_id)
+    );
     let done = stack.run(&accepted.operation_id).await;
     assert_eq!(done.status, DeletionStatus::Completed);
     assert_eq!(done.attempt, accepted.attempt);
@@ -1632,10 +1915,12 @@ async fn persisted_parent_notification_retries_once_after_ack_loss() {
             .count(),
         1
     );
-    assert!(!store
-        .state
-        .iter()
-        .any(|((scope, _), row)| scope == "harness_queue" && row["entry_id"] == queue_id));
+    assert!(
+        !store
+            .state
+            .iter()
+            .any(|((scope, _), row)| scope == "harness_queue" && row["entry_id"] == queue_id)
+    );
     let context = store
         .calls
         .iter()
@@ -1710,14 +1995,18 @@ async fn late_external_result_while_tombstoned_lets_the_retry_delete_the_subtree
     {
         let store = stack.store.lock().unwrap();
         // Consumed without a model-visible result or a resumed step.
-        assert!(!store
-            .messages
-            .get("grandchild1")
-            .is_some_and(|m| m.iter().any(|e| e.to_string().contains("late result"))));
-        assert!(!store
-            .calls
-            .iter()
-            .any(|(f, p)| f == "harness::turn" && p["session_id"] == "grandchild1"));
+        assert!(
+            !store
+                .messages
+                .get("grandchild1")
+                .is_some_and(|m| m.iter().any(|e| e.to_string().contains("late result")))
+        );
+        assert!(
+            !store
+                .calls
+                .iter()
+                .any(|(f, p)| f == "harness::turn" && p["session_id"] == "grandchild1")
+        );
     }
 
     let retry = stack.request("child2").await;
@@ -1855,6 +2144,36 @@ async fn ordinary_stop_kills_the_stopped_subtree_background_jobs() {
     ordinary_stop(&stack, "child1").await;
 }
 
+/// A background job started in another namespace runs under that namespace's
+/// shell, so a stop also sweeps every other namespace that lists
+/// `shell::exec_bg`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_stop_sweeps_background_jobs_in_another_namespace() {
+    let stack = Stack::new("running").await;
+    let own = harness::clients::engine::resolve_namespace("shell::exec_bg", None);
+    // Never equal to `own`, whatever III_NAMESPACE the run inherits.
+    let other = format!("{own}-other");
+    let exec_bg = |namespace: &str| harness::clients::engine::FunctionDescriptor {
+        function_id: "shell::exec_bg".into(),
+        namespace: namespace.into(),
+        description: None,
+        parameters: None,
+    };
+    harness::discovery::apply(&stack.deps.functions, vec![exec_bg(&own), exec_bg(&other)]).await;
+    ordinary_stop(&stack, "child2").await;
+    let calls = stack.store.lock().unwrap().calls.clone();
+    let sweeps = calls
+        .iter()
+        .filter(|(id, _)| id == "shell::kill-session-jobs")
+        .count();
+    assert_eq!(sweeps, 2, "own namespace and {other}: {calls:?}");
+    let to_other = calls
+        .iter()
+        .filter(|(id, ns)| id == "namespace of shell::kill-session-jobs" && *ns == other)
+        .count();
+    assert_eq!(to_other, 1, "{calls:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ordinary_stop_of_unconfirmed_external_call_reports_stopping_with_abort() {
     let stack = Stack::new("running").await;
@@ -1942,6 +2261,7 @@ async fn agent_exec_bg_is_stamped_with_the_calling_session() {
         &engine,
         &policy,
         "shell::exec_bg",
+        None,
         &json!({"command": "sleep", "args": ["300"], "session_id": "parent"}),
         "child1",
         false,
@@ -1977,6 +2297,7 @@ async fn agent_dispatch_witness_follows_the_structured_outcome_not_error_text() 
             &engine,
             &policy,
             function,
+            None,
             &json!({}),
             "child1",
             false,
@@ -2047,6 +2368,7 @@ async fn agent_dispatch_takes_no_process_wide_lock_and_reuses_a_live_answer() {
                 &engine,
                 &policy,
                 "ext::probe",
+                None,
                 &json!({}),
                 "child1",
                 false,
@@ -2093,6 +2415,7 @@ async fn a_tombstone_after_a_live_answer_refuses_dispatch_and_withdraws_its_witn
             &engine,
             &policy,
             function,
+            None,
             &args,
             "child1",
             false,
@@ -2260,6 +2583,103 @@ async fn session_deleted_removes_the_turn_record() {
         && data["key"] == "child2"));
     assert!(store.state("harness_turn", "child2").is_null());
     assert!(!store.state("harness_turn", "grandchild1").is_null());
+}
+
+/// The recall ledger holds digests only: a store that cannot clear it must
+/// not fail the deletion or skip the purges after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_recall_ledger_purge_does_not_fail_deletion() {
+    let stack = Stack::new("completed").await;
+    stack
+        .store
+        .lock()
+        .unwrap()
+        .fail_scope
+        .insert("harness_recall_delivery".into());
+    let accepted = stack.request("child2").await;
+    let done = stack.run(&accepted.operation_id).await;
+    assert_eq!(done.status, DeletionStatus::Completed, "{done:?}");
+    assert_eq!(done.deleted_session_ids, vec!["grandchild1", "child2"]);
+    let store = stack.store.lock().unwrap();
+    for id in ["grandchild1", "child2"] {
+        for scope in [
+            "harness_filesystem_grants",
+            "harness_budget",
+            "harness_context",
+        ] {
+            assert!(
+                store.calls.iter().any(|(f, data)| f == "state::delete"
+                    && data["scope"] == scope
+                    && data["key"] == id),
+                "{scope} not purged for {id}"
+            );
+        }
+        assert!(
+            store
+                .calls
+                .iter()
+                .any(|(f, data)| f == "approval::on-session-deleted" && data["session_id"] == id)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_recall_ledger_purge_still_acknowledges_session_deleted() {
+    let stack = Stack::new("completed").await;
+    stack
+        .store
+        .lock()
+        .unwrap()
+        .fail_scope
+        .insert("harness_recall_delivery".into());
+    let ack = on_session_deleted::handle(
+        &stack.deps,
+        SessionDeletedEvent {
+            session_id: "child2".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(ack.ok);
+    assert!(
+        stack
+            .store
+            .lock()
+            .unwrap()
+            .state("harness_turn", "child2")
+            .is_null()
+    );
+}
+
+/// The autocompact back-off and log are best-effort too: a store that cannot
+/// clear them must not fail the deletion or skip the purges after them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_autocompact_purge_still_acknowledges_session_deleted() {
+    let stack = Stack::new("completed").await;
+    stack
+        .store
+        .lock()
+        .unwrap()
+        .fail_scope
+        .insert(harness::autocompact::BACKOFF_SCOPE.into());
+    let ack = on_session_deleted::handle(
+        &stack.deps,
+        SessionDeletedEvent {
+            session_id: "child2".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(ack.ok);
+    let store = stack.store.lock().unwrap();
+    assert!(store.calls.iter().any(|(f, data)| f == "state::delete"
+        && data["scope"] == harness::autocompact::BACKOFF_SCOPE
+        && data["key"] == "child2"));
+    // The purges after it ran: the side-chat lock and the turn record.
+    assert!(store.calls.iter().any(|(f, data)| f == "state::delete"
+        && data["scope"] == harness::side_chat::LOCK_SCOPE
+        && data["key"] == "child2"));
+    assert!(store.state("harness_turn", "child2").is_null());
 }
 
 /// A step holds its record in memory and writes it back when it ends. The

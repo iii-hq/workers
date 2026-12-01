@@ -1,5 +1,5 @@
 import type { JsonObject } from './config'
-import { setPath } from './config'
+import { getPath, setPath } from './config'
 import { formatBytes } from '@iii-dev/console-ui/format'
 import type { ModelInfo } from './types'
 
@@ -28,8 +28,25 @@ export function splitModelsByPurpose(models: readonly ModelInfo[]) {
 
 export function modelUseLabel(model: ModelInfo): string {
   if (model.kind === 'piper_onnx') return 'Use for read aloud'
-  if (model.kind === 'whisper_ggml' || model.kind === 'offline_nemo_transducer') return 'Use for transcription'
+  if (isTranscriptionModel(model)) return 'Use for transcription'
   return 'Use for live dictation'
+}
+
+export function isTranscriptionModel(model: ModelInfo): boolean {
+  return model.kind === 'whisper_ggml' || model.kind === 'offline_nemo_transducer'
+}
+
+export function supportsLanguage(model: ModelInfo, language: string): boolean {
+  return model.languages.some((code) => code === 'multilingual' || code.split('-')[0].toLowerCase() === language)
+}
+
+export function savedCustomModelPaths(current: JsonObject): string[] {
+  const paths = getPath(current, ['stt', 'whisper_cpp', 'custom_models'])
+  return Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string') : []
+}
+
+export function useWhisperModelConfig(current: JsonObject, model: string): JsonObject {
+  return setPath(setPath(current, ['stt', 'backend'], 'whisper_cpp'), ['stt', 'whisper_cpp', 'model'], model)
 }
 
 /** A catalog choice only changes the backend when that model requires it. */
@@ -38,7 +55,7 @@ export function useModelConfig(current: JsonObject, model: ModelInfo): JsonObjec
     return setPath(setPath(current, ['tts', 'backend'], 'piper'), ['tts', 'piper', 'model'], model.id)
   }
   if (model.kind === 'whisper_ggml') {
-    return setPath(setPath(current, ['stt', 'backend'], 'whisper_cpp'), ['stt', 'whisper_cpp', 'model'], model.id)
+    return useWhisperModelConfig(current, model.id)
   }
   if (model.kind === 'offline_nemo_transducer') {
     return setPath(setPath(current, ['stt', 'backend'], 'local'), ['stt', 'final_model'], model.id)

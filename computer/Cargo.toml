@@ -5,8 +5,8 @@ exclude = ["vendor/xa11y-linux", "vendor/xa11y-macos"]
 
 [package]
 name = "computer"
-version = "0.2.1"
-edition = "2021"
+version = "0.2.6"
+edition = "2024"
 publish = false
 
 [[bin]]
@@ -20,7 +20,7 @@ path = "src/lib.rs"
 [dependencies]
 # Screenshot downscale + JPEG re-encode (native capture, remote guest frames).
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-iii-sdk = "=0.26.0-rc.5"
+iii-sdk = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
 # Typed judge::evaluate messages for computer::run; the judge worker itself is
 # optional at runtime.
@@ -30,11 +30,11 @@ judge-contract = { path = "../crates/judge-contract" }
 opentelemetry = { version = "0.32", default-features = false }
 arc-swap = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
-tokio-tungstenite = "0.24"
+tokio-tungstenite = "0.28"
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = "0.9"
+serde_yaml_ng = "0.10"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
@@ -81,3 +81,11 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 [dev-dependencies]
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

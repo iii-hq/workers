@@ -7,7 +7,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{purge, Deps};
+use super::{Deps, purge};
 use crate::filesystem_access_state;
 use crate::settings;
 use crate::types::EventAck;
@@ -16,6 +16,18 @@ use crate::types::EventAck;
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct SessionDeletedEvent {
     pub session_id: String,
+}
+
+/// The observer target: the event the observer delivered. A delivery
+/// without one is acknowledged and changes nothing.
+pub async fn handle_delivered(
+    deps: &Deps,
+    delivered: crate::observed::Delivered<SessionDeletedEvent>,
+) -> Result<EventAck, crate::error::ApprovalError> {
+    match crate::observed::delivered_event(delivered) {
+        Some(event) => handle(deps, event).await,
+        None => Ok(EventAck { ok: true }),
+    }
 }
 
 pub async fn handle(
@@ -52,7 +64,7 @@ mod tests {
     use crate::pending::PENDING_SCOPE;
     use crate::settings::SETTINGS_SCOPE;
     use crate::testkit::{
-        log_snapshot, settle, state_get, state_set, wait_for, with_stack, BootOpts,
+        BootOpts, log_snapshot, settle, state_get, state_set, wait_for, with_stack,
     };
 
     async fn seed_pending(iii: &iii_sdk::IIIClient, sid: &str, cid: &str) {
@@ -90,15 +102,21 @@ mod tests {
             .unwrap();
 
             assert!(state_get(&stack.iii, SETTINGS_SCOPE, "s_1").await.is_null());
-            assert!(state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
-                .await
-                .is_null());
-            assert!(state_get(&stack.iii, PENDING_SCOPE, "s_1/c_2")
-                .await
-                .is_null());
-            assert!(!state_get(&stack.iii, PENDING_SCOPE, "s_2/c_3")
-                .await
-                .is_null());
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_2")
+                    .await
+                    .is_null()
+            );
+            assert!(
+                !state_get(&stack.iii, PENDING_SCOPE, "s_2/c_3")
+                    .await
+                    .is_null()
+            );
 
             // Delivery to observers does not wait for them.
             assert!(
@@ -158,5 +176,24 @@ mod tests {
                 .is_null());
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod envelope_tests {
+    use super::*;
+    use crate::observed::{Delivered, delivered_event, envelope};
+
+    /// The target is called with the `Observed` envelope: the event is its
+    /// output.
+    #[test]
+    fn the_event_is_read_from_the_envelope() {
+        let delivered: Delivered<SessionDeletedEvent> = serde_json::from_value(envelope(
+            "session::on-deleted",
+            serde_json::json!({ "session_id": "s-1" }),
+        ))
+        .expect("the envelope parses");
+        let event = delivered_event(delivered).expect("the envelope carries the event");
+        assert_eq!(event.session_id, "s-1");
     }
 }

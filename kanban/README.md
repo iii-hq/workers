@@ -16,6 +16,8 @@ tickets on this board.
 - [Quickstart](#quickstart)
 - [Configuration](#configuration)
 - [Subtasks, releases and projects](#subtasks-releases-and-projects)
+- [Questions and decisions](#questions-and-decisions)
+- [Board dispatch](#board-dispatch)
 - [Event functions](#event-functions)
 - [Console pages](#console-pages)
 - [Native app](#native-app)
@@ -119,6 +121,27 @@ iii call kanban::ticket::move --json '{"id":"KAN-1","status":"in_review","actor"
 tickets that mention it, found by key (`KAN-12`) in titles, descriptions and
 comments.
 
+`kanban::activity::list` takes optional `ticket_id`, `types`, `since` and
+`limit`. With a ticket it returns that ticket's history oldest first. Without
+`ticket_id` it returns activity across the whole board newest first, which is
+the catch-up feed for the control plane.
+
+Every change also records **which agent session made it**. The harness runs
+each agent turn with `iii.session.id` (and the turn id, `iii.message.id`) in
+the call's baggage; the activity entry a write appends carries them as
+`session_id` and `turn_id`. A change made outside an agent turn — a person on
+the console board, cron, a workflow — carries neither.
+`kanban::sessions::links` turns that into one row per ticket and session
+(first and latest change, how many, the latest kind, actor and turn),
+filtered by `project_id` (id or name; `""` = no project), `ticket_id` or
+`session_id`. The console's Tree view uses it to put every session that worked
+a ticket under that ticket, whatever the session is called:
+
+```bash
+iii call kanban::sessions::links project_id="Usage-based billing"
+iii call kanban::sessions::links ticket_id=KAN-45
+```
+
  Pass `actor` on writes and `author` on comments: the timeline
 reads honestly, and the comment filters key on exactly that string. Deleting
 a ticket (`kanban::ticket::delete`) is a soft delete — the row stays in the
@@ -183,10 +206,10 @@ on it (`[{ "icon": "calendar", "text": "Fri 17:00" }]`, `icon` a lucide icon
 name), set whole on `ticket::create` and `ticket::update` and drawn on the card
 and the ticket page.
 
-`board.json` is now version 2. The first write that upgrades a version 1 file
-keeps the original as `board.v1.json` next to it; going back to an older
-kanban drops projects, releases and subtask links on its next write, so restore
-that copy if you must downgrade.
+`board.json` is now version 3. The first write that upgrades an older file
+keeps the original beside it as `board.v<N>.json`; upgrading version 2 creates
+`board.v2.json`. A version 2 worker refuses a version 3 file, so it cannot
+silently drop question, answer or repository fields.
 
 ## Subtasks, releases and projects
 
@@ -220,10 +243,12 @@ the parent's project or release; the console prefills them when you add a
 subtask from the parent, and you can change them.
 
 **Projects.** A project has a name, description, optional lead (an agent
-profile or `user`) and color. It is `active` or `archived`; an archived
+profile or `user`), color and `repos: ["owner/name"]`. Repositories are
+optional and `kanban::project::update` accepts `null` to clear them. The project is
+`active` or `archived`; an archived
 project refuses new references but keeps its tickets, and `restore` brings it
-back. `kanban::project::list` returns each project with `total`, `done` and a
-count per column.
+back. `kanban::project::list` returns each project with `total`, `done`,
+`open_questions` and a count per column.
 
 **Releases.** A release has a name, description and one optional target date
 (`YYYY-MM-DD`). Its status is derived, never set: `released` once `released_at`
@@ -231,7 +256,8 @@ is set, `active` when some live ticket in it is outside the first column,
 `planned` otherwise. The board sorts releases by target date (undated last),
 then by name with numbers in order (Phase 2 before Phase 10). A release does
 not belong to a project; `kanban::release::list` breaks each one down by
-project instead. Shipping closes the release: when tickets are not done,
+project instead. The release and each project breakdown include
+`open_questions`. Shipping closes the release: when tickets are not done,
 `kanban::release::ship` fails with "N tickets are not done; choose where they go
 (move_open_to)" until you pass `move_open_to`, either another release (which
 must exist, differ from this one and not be released) or `null` to take them out
@@ -265,19 +291,144 @@ iii call kanban::label::convert --json '{"label":"phase-2","into":"release","nam
 
 | Function | What it does | Agents |
 |---|---|---|
-| `kanban::project::list` | Projects with status, totals and column counts; `include_archived` adds archived ones. | allowed |
-| `kanban::release::list` | Releases with derived status, totals, `reopened` and the per-project breakdown. | allowed |
-| `kanban::project::create` | Create a project. | denied, except a create whose `lead` is `deepwork` (the deepwork kit files each run under its own project) |
+| `kanban::project::list` | Projects with status, totals, `open_questions`, repositories and column counts; `include_archived` adds archived ones. | allowed |
+| `kanban::release::list` | Releases with derived status, totals, `open_questions`, `reopened` and the per-project breakdown. | allowed |
+| `kanban::project::create` | Create a project. | denied, except a create whose `lead` is `deepwork` or `workflow` (the deepwork and workflow kits file each run under its own project) |
 | `kanban::project::update` / `archive` / `restore` | Manage a project. | denied |
 | `kanban::release::create` / `update` / `ship` / `reopen` / `delete` | Manage a release. | denied |
 | `kanban::label::convert` | Put the tickets with a label into a project or release. | denied |
+| `kanban::question::list` | Read mirrored questions and recorded choices. | allowed |
+| `kanban::question::record` | Record a material choice the calling agent made alone. | allowed |
+| `kanban::question::answer` | Forward a person's answer to the harness. | denied |
 
 `kanban::ticket::list` and `kanban::board::get` also filter by `parent_id`,
 `project_id` and `release_id` (an empty string means none), and the board
 returns `projects` and `releases` next to its columns. Agents read projects and
 releases and can set `parent`, `project` and `release` on tickets; planning
 them is a human's call in the console, which `iii-permissions.yaml` enforces
-(the one exception: a deepwork run creates its own project).
+(the one exception: a deepwork or workflow run creates its own project).
+
+## Questions and decisions
+
+The harness owns live question state. Kanban observes `harness::on-ask` and
+`harness::on-ask-settled` and mirrors a linked ask into append-only comments.
+The root comment carries `question: { session_id, question_id, questions,
+about, asked_at }`, with `asked_at` as Unix epoch milliseconds. Its answer
+reply carries `answer: { answer_text, by, outcome }`. A withdrawal has no human
+answer in the harness: its text says "Withdrawn by the asker." and `by` is
+`null` when attribution is absent. Outcomes are `answered`,
+`dismissed`, `withdrawn`, `expired_default` and `not_delivered`. The question
+body begins with `⛔ Needs you` and includes its options as plain text for
+agents and older clients. The mirror writes no question pill; ticket, project
+and release views derive `open_questions` from questions without an answer
+reply.
+
+`kanban::question::answer { ticket_id, comment_id, answers | dismissed,
+user }` validates that the comment is the ticket's mirrored question, then
+forwards it to `harness::ask::answer` with
+`by: { channel: "kanban", user }`. `answers` is the harness's structured list:
+each item has `header` and the appropriate `choice`, `choices`, `other` or
+`skipped` field. This is a person-only action; harness delivery and settlement
+remain authoritative.
+
+`kanban::question::list { state?, project?, release?, limit?, cursor? }`
+returns `{ questions: [{ comment, state, answer }], count, cursor }`, newest
+first. Stored states are `open`, the five outcome names above, and `recorded`.
+The UI merges this decision log with `harness::ask::list`; transient harness
+states such as `answering` and `expired` win while the ask is live.
+
+Ask from a root session with `harness::ask`, including `about.ticket`,
+`about.why` and the recommended option when the work is on a card. A sub-agent
+reports its question as blocked to its parent, which asks the person. Keep
+working where the answer is not needed, and withdraw an obsolete question with
+`harness::ask::withdraw`. A run-health problem that prevents progress calls for
+a `run_health` question with an expiry default instead of ending blocked.
+
+An agent records a material choice it made without asking with
+`kanban::question::record { ticket_id, questions, answer_text, recorded_by,
+session_id?, about? }`. It appends the question and answer together and marks
+the row `recorded`; it does not answer a harness ask. Use your profile id as
+`recorded_by`. A pull request for a card names the card key in its title or
+branch so the control plane can link it.
+
+Question mirror and record writes emit the existing `kanban::on-comment` and
+`kanban::on-change` events in comment order. There are no separate public kanban
+question events; the two internal observer sinks are
+`kanban::question::on-ask` and `kanban::question::on-ask-settled`.
+Observers stay pending while the harness is absent. After configuration loads,
+boot reconciliation pages through `harness::ask::list`, retrying every five
+seconds until the full replay succeeds. Question and answer comment timestamps
+retain `asked_at` and `settled_at`; ticket/activity timestamps mark the mirror
+write.
+
+## Board dispatch
+
+Off by default. With `dispatch` rules in the configuration, moving a card to
+To do starts the agent it is assigned to, with no chat: the kanban worker calls
+`harness::send` itself. Only a person edits the configuration (agents are
+denied `configuration::set`), so the rules decide which projects run agents,
+in which repository, on which model and how many at once.
+
+```yaml
+dispatch:
+  - assignee: deepwork               # cards assigned to this profile id start a session
+    agent: deepwork                  # the session's agent profile (default: the assignee)
+    model: claude-code/claude-sonnet-5-5   # required: the deepwork profile pins none
+    args: finish=pr                  # extra args for the first message (optional)
+    actors: [user]                   # whose move, assignment or create starts a card (default [user])
+    max_total_tokens: 3000000        # hard token budget of the whole session tree (optional)
+    projects:
+      - project: Assistente DevOps   # project id or name
+        root: /home/me/src/iii-cloud # absolute repository root the session works in
+        max_running: 1               # cards of this rule In progress at once (default 1)
+```
+
+A card starts when it is top-level (not a subtask), in `todo`, assigned to the
+rule's `assignee` (or its `agent`: deepwork rewrites its run ticket's assignee), in one of its projects, and its newest create, move to To do
+or assignment was written by one of its `actors`. The dispatcher claims it
+(moves it to In progress with the `starting` pill, as actor `kanban-dispatch`)
+and sends its first message: the card key, then
+`args: project=<its project> <args>` (`resume=<KEY>` first when the
+card carries `dw:run` or `wf:run`, so dragging a finished or stopped deepwork
+or workflow run back to To do resumes it, and the card gets `▶ Resumed …`). The session is an `automation` session titled
+`<KEY> · <title>`, rooted at the project's `root`, with every function allowed
+as in a console session; the card gets `▶ Started deepwork — session …`.
+
+- **Queue.** A card past `max_running` stays in To do with the `queued` pill
+  and starts, in board order, when a running card of the same root leaves In
+  progress.
+- **A session that stops.** When a dispatched session's final turn ends
+  (`harness::on-turn-completed` with `terminal: true`) and its card is still In
+  progress under the same claim (failed, cancelled, out of budget, or ended
+  without moving it), the card stays In progress if `open_asks > 0`: questions
+  use `harness::ask` and the board derives its `needs you` mark from
+  `open_questions`. Otherwise the card moves to Backlog with the `unfinished`
+  label and pill and a comment naming the session and the cause. Nothing
+  restarts on its own: move the card to To do to resume it. A claim ends when
+  anyone moves the card afterwards, and a run ticket whose
+  `Orchestrator session:` names another session (a resume from the chat) is
+  that session's, so neither is parked.
+- **A send that fails.** The dispatcher asks `harness::status` about the session
+  first: a send that timed out may have started it anyway, and then the card
+  keeps running. A refusal parks the card with a `blocked` label and pill.
+- **Restarts and missed events.** Session ids are `dispatch-<key>-<claim seq>`
+  and double as the send's idempotency key. At boot and every five minutes the
+  worker asks `harness::status` about every card it still claims: a claim whose
+  session the harness never saw is sent again without starting a second
+  session, a session that ended with no open asks parks its card, and a running
+  or question-waiting one loses the `starting` pill. A harness that does not
+  answer is asked again at the next pass.
+- **Trust.** `actors` compares the activity `actor`, which callers set
+  themselves: it keeps agents' writes from starting runs by accident, not an
+  agent that pretends to be `user`. Map only projects whose cards you would run.
+
+A rule may name `workflow` as its `assignee` (and `agent`) instead. A
+workflow run ticket (`wf:run`) dragged back to To do resumes like a deepwork
+one, with `resume=<KEY>`. The workflow kit writes the same plain
+`Orchestrator session:` line on its run ticket.
+
+A rule takes effect from the next board write. Rules that cannot run (no
+assignee or model, no project with an absolute root) are dropped on load.
 
 ## Event functions
 
@@ -310,8 +461,8 @@ The args choose which calls reach an observer:
 Both functions deliver themselves: for each call the worker picks the
 observers whose args keep it, applies their filters (on the event as
 `input`), and calls each target through its observer, fire-and-forget, with
-the event or its summary. The target receives the event itself, so `deliver`
-and `capture` do not apply. Observer metadata reaches the target as its
+the event or its summary. The target receives the event itself, so `capture`
+does not apply. Observer metadata reaches the target as its
 metadata sidecar. An unknown arg is refused by the engine (`INVALID_ARGS`).
 
 A worker observes them with `iii.observe`:

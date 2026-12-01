@@ -10,21 +10,21 @@ use std::cell::RefCell;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
 use deno_core::error::JsError;
-use deno_core::{v8, JsRuntime, OpState, PollEventLoopOptions, RuntimeOptions};
+use deno_core::{JsRuntime, OpState, PollEventLoopOptions, RuntimeOptions, v8};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::engine::Engine;
 use crate::error::NodeEngineError;
-use crate::ops::{node_engine_ext, with_ops_state, OpsState};
-use crate::protocol::{wrap_eval, wrap_invoke, Envelope};
+use crate::ops::{OpsState, node_engine_ext, with_ops_state};
+use crate::protocol::{Envelope, wrap_eval, wrap_invoke};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 pub struct LogLine {
@@ -257,11 +257,13 @@ unsafe extern "C" fn near_heap_limit(
     current_limit: usize,
     _initial_limit: usize,
 ) -> usize {
-    let guard = &*(data as *const HeapGuard);
-    guard.oom.store(true, Ordering::SeqCst);
-    guard.isolate.terminate_execution();
-    // Hand V8 headroom so it can unwind instead of aborting the process.
-    current_limit * 2
+    unsafe {
+        let guard = &*(data as *const HeapGuard);
+        guard.oom.store(true, Ordering::SeqCst);
+        guard.isolate.terminate_execution();
+        // Hand V8 headroom so it can unwind instead of aborting the process.
+        current_limit * 2
+    }
 }
 
 enum Reply {
@@ -2720,7 +2722,7 @@ mod tests {
             &rt,
             "const h = await iii.observe(
                  { function_id: 'state::on-changed',
-                   filters: { 'input.key': { $eq: 'k' } }, deliver: 'output' },
+                   filters: { 'input.key': { $eq: 'k' } }, capture: ['output'] },
                  'test::react',
                  { metadata: { owner: 'test' }, max_in_flight: 1 },
              );
@@ -2739,7 +2741,7 @@ mod tests {
                 "source": {
                     "function_id": "state::on-changed",
                     "filters": { "input.key": { "$eq": "k" } },
-                    "deliver": "output",
+                    "capture": ["output"],
                 },
                 "target": "test::react",
                 "options": { "metadata": { "owner": "test" }, "max_in_flight": 1, "id": id },
@@ -2893,6 +2895,10 @@ mod tests {
             ),
             (
                 "await iii.observe({ function_id: 'a::b', deliver: 'everything' }, 'test::r')",
+                "invalid observe request",
+            ),
+            (
+                "await iii.observe({ function_id: 'a::b', capture: ['everything'] }, 'test::r')",
                 "invalid observe request",
             ),
             (

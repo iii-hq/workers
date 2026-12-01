@@ -28,6 +28,8 @@ const memorySchema = z.object({
   invalid_at: z.number().nullish(),
   superseded_by: z.string().nullish(),
   revision: z.number().default(0),
+  /** When the fact was last stated (ms); older records have none. */
+  stated_at: z.number().nullish(),
 })
 export type MemoryItem = z.infer<typeof memorySchema>
 
@@ -163,15 +165,6 @@ export async function listRules(bank: string): Promise<MemoryRule[]> {
     .map((r) => ruleSchema.safeParse(r))
     .filter((p): p is { success: true; data: MemoryRule } => p.success)
     .map((p) => p.data)
-}
-
-export async function setRule(
-  bank: string,
-  name: string,
-  content: string,
-): Promise<void> {
-  const client = await getIiiClient()
-  await client.call('memory::rule::set', { bank, name, content })
 }
 
 const tagsSchema = z.object({

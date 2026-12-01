@@ -8,14 +8,14 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::call::ResultData;
 use crate::clients::SessionClient;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::send::{self as send, normalize_message, TurnLineage};
+use crate::functions::send::{self as send, TurnLineage, normalize_message};
 use crate::functions::spawn::{SpawnRequest, SubagentDisplay};
 use crate::ids;
 use crate::policy;
@@ -24,7 +24,7 @@ use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::turn::{
-    fs_scope_metadata, ExposeMode, FunctionPolicy, ParentLink, TurnOptions, TurnRecord,
+    ExposeMode, FunctionPolicy, ParentLink, TurnOptions, TurnRecord, fs_scope_metadata,
 };
 
 /// The ids of a freshly-seeded child turn.
@@ -201,11 +201,9 @@ fn child_functions(
         Some(p) => policy::subset_policy(p.options.functions.as_ref(), requested),
         None => requested.cloned().or_else(|| cfg.default_functions.clone()),
     };
-    if !orchestrator {
-        if let Some(p) = functions.as_mut() {
-            p.deny
-                .extend(policy::CONTROL_PLANE_DENY.iter().map(|s| s.to_string()));
-        }
+    if !orchestrator && let Some(p) = functions.as_mut() {
+        p.deny
+            .extend(policy::CONTROL_PLANE_DENY.iter().map(|s| s.to_string()));
     }
     let mut dispatch_only = Vec::new();
     if let Some(p) = functions.as_mut() {
@@ -314,8 +312,10 @@ fn task_function_ids(task: &str) -> Vec<String> {
 /// Only ids the public registry lists, or the intercepted session controls,
 /// are resolved — an internal-only id (a config-change handler, a console
 /// watch), a Rust path, a harness-native id or a typo is dropped without a
-/// lookup, never seeded as "pre-verified". Best effort: nothing resolvable
-/// seeds nothing.
+/// lookup, never seeded as "pre-verified". An id listed in another namespace
+/// too is dropped as well: the seeded block names no namespace, so it must be
+/// the only copy, the one a bare call reaches. Best effort: nothing
+/// resolvable seeds nothing.
 async fn seed_contracts(
     deps: &Deps,
     ids: Vec<String>,
@@ -328,9 +328,16 @@ async fn seed_contracts(
     let listed: Vec<String> = ids
         .into_iter()
         .filter(|id| {
+            let implicit = crate::clients::engine::resolve_namespace(id, None);
+            let holders: Vec<&str> = snapshot
+                .functions
+                .iter()
+                .filter(|d| d.function_id == *id)
+                .map(|d| d.namespace.as_str())
+                .collect();
             policy.allows(id)
                 && (crate::functions::observe::control_contract(id).is_some()
-                    || snapshot.functions.iter().any(|d| d.function_id == *id))
+                    || holders == [implicit.as_str()])
         })
         .collect();
     if listed.is_empty() {
@@ -586,6 +593,7 @@ async fn seed_child(
         }
         _ => None,
     };
+    let child_scope = child_filesystem_scope(explicit_root, parent_record, confine_to.as_deref())?;
     let mut options = TurnOptions {
         model,
         provider,
@@ -623,7 +631,7 @@ async fn seed_child(
             .and_then(|o| o.output.clone())
             .unwrap_or_default(),
         functions,
-        metadata: child_filesystem_scope(explicit_root, parent_record, confine_to.as_deref())?,
+        metadata: child_scope.clone(),
         // The child's own resolved identity: the profile the spawn named, or
         // the parent's when it named none.
         agent: agent.as_ref().map(|a| a.identity.clone()),
@@ -650,15 +658,31 @@ async fn seed_child(
     // nests the child (no policy inheritance, no parent-call resolution).
     // `spawned_by` is always "agent": every spawn is a direct call — an
     // observer delivery never creates an agent.
-    let linkage = send::session_metadata_with_agent(
-        child_session_metadata(
-            parent,
-            req.parent_session_id.as_deref(),
-            depth,
-            display.as_ref(),
-            crate::judge::current_provider().as_deref(),
+    // A sub-agent belongs to its parent's project (chat-projects D8): the
+    // parent's `project_id` (or `"none"`) is copied into the child's metadata.
+    let parent_project = match parent
+        .map(|p| p.session_id.as_str())
+        .or(req.parent_session_id.as_deref())
+    {
+        Some(parent_id) => crate::functions::projects::session_project(&session, parent_id).await,
+        None => None,
+    };
+    // The child's folder is mirrored into the session metadata too: the turn
+    // record alone runs the child in it, but clients (the ADE composer's
+    // project chip) read the session's `fs_scope.root`.
+    let linkage = session_metadata_with_scope(
+        send::session_metadata_with_agent(
+            child_session_metadata(
+                parent,
+                req.parent_session_id.as_deref(),
+                depth,
+                display.as_ref(),
+                crate::judge::current_provider().as_deref(),
+                parent_project.as_deref(),
+            ),
+            agent.as_ref(),
         ),
-        agent.as_ref(),
+        child_scope.as_ref(),
     );
     let topology = deps.topology.lock().await;
     if let Some(parent_id) = parent
@@ -742,6 +766,11 @@ async fn seed_child(
     } else {
         None
     };
+    // A re-tasked child keeps its own working directory (it may have moved
+    // into a worktree it created): `send` inherits it from the child's turn.
+    if keeps_own_root(explicit_root, previous_child.as_ref()) {
+        options.metadata = None;
+    }
     // A sub-agent of a live turn keeps the folders its parent was granted, or
     // it could not reach them under a `workspace` boundary.
     if let Some(from) = grants_source(parent, previous_child.as_ref()) {
@@ -799,6 +828,8 @@ async fn seed_child(
         &child_session_id,
         options,
         send::Delivery {
+            channel: send::DeliveryChannel::InvokedAgent,
+            continuation_entry_id: None,
             message: &task,
             entry_id: entry_id.as_deref(),
             origin: origin.as_ref(),
@@ -811,6 +842,37 @@ async fn seed_child(
         },
     )
     .await?;
+
+    // A reused session's project follows the root only once a turn really
+    // runs there: after every fallible step above, and only for a freshly
+    // seeded turn (a merge, queue or duplicate leaves the running turn in its
+    // old root). Re-read under the topology lock, like `send`'s mirrors, so
+    // a concurrent metadata write is not lost. The turn record already holds
+    // the root; a failed display write is logged and the spawn stands.
+    if reused && !outcome.merged && !outcome.queued && !outcome.deduplicated {
+        let _topology = deps.topology.lock().await;
+        let stored = match session.metadata_of(&child_session_id).await {
+            Ok(stored) => stored,
+            Err(error) => {
+                tracing::warn!(
+                    child_session_id = %child_session_id,
+                    error = %error,
+                    "could not read the reused session's metadata to store the spawn's filesystem root"
+                );
+                None
+            }
+        };
+        if let Some(merged) =
+            stored.and_then(|stored| rescoped_session_metadata(stored, child_scope.as_ref()))
+            && let Err(error) = session.set_metadata(&child_session_id, merged).await
+        {
+            tracing::warn!(
+                child_session_id = %child_session_id,
+                error = %error,
+                "could not store the spawn's filesystem root in the reused session's metadata"
+            );
+        }
+    }
 
     Ok(ChildIds {
         session_id: outcome.session_id,
@@ -880,6 +942,38 @@ fn normalize_display(
     }))
 }
 
+/// Merge the child's `fs_scope` into its session metadata (see the linkage
+/// in `seed_child`). No scope leaves the metadata as it is.
+fn session_metadata_with_scope(metadata: Option<Value>, scope: Option<&Value>) -> Option<Value> {
+    let Some(scope) = scope.and_then(Value::as_object) else {
+        return metadata;
+    };
+    let mut object = metadata
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    object.extend(scope.clone());
+    Some(Value::Object(object))
+}
+
+/// A reused child session's metadata with its `fs_scope` moved to the root
+/// this spawn runs it in, or `None` when it already matches (or the spawn has
+/// no root): `session::ensure` never rewrites a reused session's metadata.
+fn rescoped_session_metadata(
+    stored: serde_json::Map<String, Value>,
+    scope: Option<&Value>,
+) -> Option<serde_json::Map<String, Value>> {
+    let scope = scope?.as_object()?;
+    if scope
+        .iter()
+        .all(|(key, value)| stored.get(key) == Some(value))
+    {
+        return None;
+    }
+    let mut merged = stored;
+    merged.extend(scope.clone());
+    Some(merged)
+}
+
 /// `judge_provider` is the spawning turn's (its baggage): a sub-agent keeps
 /// its parent's judge from then on, like it keeps the parent's model.
 fn child_session_metadata(
@@ -888,8 +982,15 @@ fn child_session_metadata(
     depth: u32,
     display: Option<&SubagentDisplay>,
     judge_provider: Option<&str>,
+    project_id: Option<&str>,
 ) -> Option<Value> {
     let mut metadata = serde_json::Map::new();
+    if let Some(project_id) = project_id.filter(|id| !id.is_empty()) {
+        metadata.insert(
+            crate::projects::METADATA_KEY.into(),
+            Value::String(project_id.into()),
+        );
+    }
     if let Some(provider) = judge_provider {
         metadata.insert("judge_provider".into(), Value::String(provider.into()));
     }
@@ -1003,7 +1104,8 @@ fn child_filesystem_scope(
             return Err(HarnessError::InvalidRequest(format!(
                 "spawn filesystem_root {root:?} is outside this session's folder and grants \
                  ({}); under the `workspace` filesystem boundary a child is rooted inside them — \
-                 pick a folder there, or omit filesystem_root to inherit the parent's root",
+                 pick a folder there, or omit filesystem_root (a new child inherits the \
+                 parent's root, a reused child keeps its own)",
                 allowed.join(", ")
             )));
         }
@@ -1043,6 +1145,14 @@ fn grants_source<'a>(
     parent
         .filter(|_| previous_child.is_none())
         .map(|p| p.session_id.as_str())
+}
+
+/// Whether a spawn leaves the child's root to the child: it named none, and
+/// the child already ran a scoped turn. The child's metadata holds only
+/// `fs_scope`, so dropping it is what keeps the root.
+fn keeps_own_root(explicit_root: Option<&str>, previous_child: Option<&TurnRecord>) -> bool {
+    explicit_root.is_none()
+        && previous_child.is_some_and(|child| child.options.filesystem_root().is_some())
 }
 
 /// Reuse guard for an in-turn spawn that named an EXISTING session. Reuse is
@@ -1092,6 +1202,8 @@ mod tests {
         TurnRecord {
             turn_id: "t_parent".into(),
             session_id: "s_parent".into(),
+            recall_context: None,
+            recall_sent: false,
             status: TurnStatus::AwaitingFunctions,
             step: 1,
             turn_count: 1,
@@ -1099,6 +1211,9 @@ mod tests {
             message_preview: None,
             abort: false,
             exchange_finished: false,
+            continues: false,
+            owes_completion: false,
+            took_wakes: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
             options: TurnOptions {
@@ -1138,11 +1253,18 @@ mod tests {
             result: None,
             result_error: None,
             stop_reason: None,
+            failure: None,
+            account: None,
+            autocompact: None,
+            compacting: None,
+            compaction_stopped: false,
             dispatch_only_functions: Vec::new(),
+            native_names: Default::default(),
             validation_retries: 0,
             transient_resumes: 0,
             ask_step: None,
             ask_seen_step: None,
+            kept_reply: None,
             created_at: 1,
             updated_at: 1,
         }
@@ -1344,7 +1466,14 @@ mod tests {
             function_call_id: "call_spawn".into(),
         };
         assert_eq!(
-            child_session_metadata(Some(&parent), None, 1, Some(&display("Frontend")), None),
+            child_session_metadata(
+                Some(&parent),
+                None,
+                1,
+                Some(&display("Frontend")),
+                None,
+                None
+            ),
             Some(json!({
                 "parent_session_id": "s_parent",
                 "parent_turn_id": "t_parent",
@@ -1360,10 +1489,30 @@ mod tests {
         );
     }
 
+    /// A sub-agent joins its parent's project, or stays out with it
+    /// (chat-projects D8: the child metadata copies `project_id`).
+    #[test]
+    fn a_subagent_copies_its_parents_project() {
+        let parent = ParentLink {
+            session_id: "s_parent".into(),
+            turn_id: "t_parent".into(),
+            function_call_id: "call_spawn".into(),
+        };
+        let metadata =
+            child_session_metadata(Some(&parent), None, 1, None, None, Some("prj_01ABC")).unwrap();
+        assert_eq!(metadata["project_id"], "prj_01ABC");
+        assert_eq!(metadata["parent_session_id"], "s_parent");
+        let kept_out =
+            child_session_metadata(Some(&parent), None, 1, None, None, Some("none")).unwrap();
+        assert_eq!(kept_out["project_id"], "none");
+        let no_project = child_session_metadata(Some(&parent), None, 1, None, None, None).unwrap();
+        assert!(no_project.get("project_id").is_none());
+    }
+
     #[test]
     fn parentless_display_still_creates_session_metadata() {
         assert_eq!(
-            child_session_metadata(None, None, 0, Some(&display("Explorer")), None),
+            child_session_metadata(None, None, 0, Some(&display("Explorer")), None, None),
             Some(json!({
                 "subagent_display": {
                     "name": "Explorer",
@@ -1372,9 +1521,12 @@ mod tests {
                 }
             }))
         );
-        assert_eq!(child_session_metadata(None, None, 0, None, None), None);
         assert_eq!(
-            child_session_metadata(None, None, 0, None, Some("semif")),
+            child_session_metadata(None, None, 0, None, None, None),
+            None
+        );
+        assert_eq!(
+            child_session_metadata(None, None, 0, None, Some("semif"), None),
             Some(json!({ "judge_provider": "semif" }))
         );
     }
@@ -1449,6 +1601,55 @@ mod tests {
         assert_eq!(
             inherit_filesystem_scope(Some(&parent)),
             Some(json!({ "fs_scope": { "root": "/work/project" } }))
+        );
+    }
+
+    #[test]
+    fn child_session_metadata_carries_the_child_project() {
+        // The ADE reads a session's project from its own metadata, not from
+        // the turn record: without this every sub-agent showed "Choose project".
+        let scope = fs_scope_metadata("/work/project");
+        let linkage = json!({ "parent_session_id": "s_parent", "depth": 1 });
+        assert_eq!(
+            session_metadata_with_scope(Some(linkage), Some(&scope)),
+            Some(json!({
+                "parent_session_id": "s_parent",
+                "depth": 1,
+                "fs_scope": { "root": "/work/project" },
+            }))
+        );
+        assert_eq!(
+            session_metadata_with_scope(None, Some(&scope)),
+            Some(json!({ "fs_scope": { "root": "/work/project" } }))
+        );
+        assert_eq!(session_metadata_with_scope(None, None), None);
+    }
+
+    #[test]
+    fn reused_child_session_follows_the_spawn_root() {
+        let stored = |root: &str| {
+            json!({ "parent_session_id": "s_parent", "fs_scope": { "root": root } })
+                .as_object()
+                .cloned()
+                .unwrap()
+        };
+        let scope = fs_scope_metadata("/work/wt_2");
+        assert_eq!(
+            rescoped_session_metadata(stored("/work/wt_1"), Some(&scope)),
+            Some(stored("/work/wt_2"))
+        );
+        assert_eq!(
+            rescoped_session_metadata(stored("/work/wt_2"), Some(&scope)),
+            None
+        );
+        assert_eq!(rescoped_session_metadata(stored("/work/wt_1"), None), None);
+        let unscoped = json!({ "parent_session_id": "s_parent" })
+            .as_object()
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            rescoped_session_metadata(unscoped, Some(&scope)),
+            Some(stored("/work/wt_2"))
         );
     }
 
@@ -1579,6 +1780,16 @@ mod tests {
         let ran = parent_record(None);
         assert_eq!(grants_source(Some(&parent), Some(&ran)), None);
         assert_eq!(grants_source(None, None), None);
+    }
+
+    #[test]
+    fn a_retasked_child_keeps_its_own_root_unless_the_spawn_names_one() {
+        let moved = parent_record(Some(json!({ "fs_scope": { "root": "/repo.feat" } })));
+        assert!(keeps_own_root(None, Some(&moved)));
+        assert!(!keeps_own_root(Some("/elsewhere"), Some(&moved)));
+        // A first spawn, or a child that never ran scoped, takes the parent's.
+        assert!(!keeps_own_root(None, None));
+        assert!(!keeps_own_root(None, Some(&parent_record(None))));
     }
 
     fn broad_policy() -> FunctionPolicy {
@@ -2016,9 +2227,11 @@ mod tests {
         let error = enforce_fanout(8, 8, false).unwrap_err();
         assert!(error.is_error);
         assert_eq!(error.details["error"], "harness/spawn_fanout_exceeded");
-        assert!(error.details["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("8 child sessions created this turn")));
+        assert!(
+            error.details["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("8 child sessions created this turn"))
+        );
     }
 
     fn resolved_agent(name: &str, icon: Option<SubagentIcon>) -> crate::agents::ResolvedAgent {
@@ -2112,9 +2325,11 @@ mod tests {
             assert_eq!(seed.contains("### `harness::unobserve`"), orchestrator);
             assert_eq!(digests.contains_key("harness::unobserve"), orchestrator);
             assert!(policy.allows("engine::functions::info"));
-            assert!(child
-                .dispatch_only
-                .contains(&"engine::functions::info".into()));
+            assert!(
+                child
+                    .dispatch_only
+                    .contains(&"engine::functions::info".into())
+            );
         }
         let denied = crate::policy::CompiledPolicy::from(None);
         assert_eq!(
@@ -2141,5 +2356,45 @@ mod tests {
         .await
         .expect("an internal-only id is dropped without a lookup");
         assert_eq!(seeded, (None, BTreeMap::new()));
+    }
+
+    fn d(ns: &str, id: &str) -> crate::clients::FunctionDescriptor {
+        crate::clients::FunctionDescriptor {
+            function_id: id.into(),
+            namespace: ns.into(),
+            description: Some("d".into()),
+            parameters: Some(json!({ "type": "object" })),
+        }
+    }
+
+    #[tokio::test]
+    async fn seeding_skips_ids_held_in_several_namespaces() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let own = crate::clients::engine::own_namespace();
+        crate::discovery::apply(
+            &deps.functions,
+            vec![
+                d(&own, "shell::exec"),
+                d("zz-a", "shell::exec"),
+                d(&own, "state::get"),
+                d("zz-a", "fs::read"),
+            ],
+        )
+        .await;
+        let all = crate::policy::CompiledPolicy::from(Some(&FunctionPolicy {
+            allow: vec!["*".into()],
+            ..Default::default()
+        }));
+        let ids = vec!["shell::exec".into(), "state::get".into(), "fs::read".into()];
+        let (seed, digests) = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            seed_contracts(&deps, ids, &all),
+        )
+        .await
+        .expect("no engine lookup");
+        let seed = seed.unwrap();
+        assert!(seed.contains("### `state::get`"));
+        assert!(!seed.contains("### `shell::exec`") && !seed.contains("### `fs::read`"));
+        assert_eq!(digests.keys().collect::<Vec<_>>(), vec!["state::get"]);
     }
 }

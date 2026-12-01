@@ -13,7 +13,7 @@
 
 mod support;
 
-use session_manager::surface::{catalog, FunctionSpec};
+use session_manager::surface::{FunctionSpec, catalog};
 
 fn golden_file_name(function_id: &str) -> String {
     format!("schemas/{}.json", function_id.replace("::", "."))
@@ -70,6 +70,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::get",
             "session::list",
             "session::set-meta",
+            "session::patch-meta",
             "session::set-draft",
             "session::set-status",
             "session::delete",
@@ -86,8 +87,12 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::get-attachment",
             "session::list-attachments",
             "session::delete-attachment",
+            "session::read-attachment",
+            "session::search",
             "session::mention::search",
             "session::mention::get",
+            "session::attachments::mention::search",
+            "session::attachments::mention::get",
             "session::on-config-change",
             "session::config-status",
         ]

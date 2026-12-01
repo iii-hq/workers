@@ -2,7 +2,7 @@
 #[path = "../../judge-typesafe/tests/support/fake_engine.rs"]
 mod fake_engine;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     io::{BufRead, BufReader},
@@ -205,7 +205,8 @@ async fn check_boot(shutdown_signal: Option<&str>) {
                             "input.event_type": { "$eq": "configuration:updated" }
                         })
                     );
-                    assert_eq!(value["source"]["deliver"], "output");
+                    assert_eq!(value["source"]["capture"], json!(["output"]));
+                    assert!(value["source"].get("deliver").is_none());
                     reload = true;
                 }
                 "observe" if value["source"]["function_id"] == "harness::hook::on-pre-generate" => {
@@ -269,11 +270,13 @@ async fn check_boot(shutdown_signal: Option<&str>) {
         })
         .await
         .expect("worker reports readiness");
-        assert!(Command::new("kill")
-            .args([signal, &worker.0.id().to_string()])
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            Command::new("kill")
+                .args([signal, &worker.0.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
         // Exit status alone does not prove the SDK's background thread finished.
         // This record comes from its final telemetry shutdown, after flushing.
         let flushed = timeout(Duration::from_secs(20), async {

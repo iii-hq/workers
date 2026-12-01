@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::types::turn::TurnStatus;
+use crate::types::turn::{TurnFailure, TurnStatus};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct StatusRequest {
@@ -40,8 +40,14 @@ pub struct StatusReport {
     pub partial_result_available: Option<bool>,
     pub depth: Option<u32>,
     pub pending_function_calls: Option<Vec<String>>,
+    /// The Claude Code account the turn runs on and why (`claude-code`
+    /// turns, chat-projects phase 4). Verbose only.
+    #[serde(default)]
+    pub account: Option<crate::accounts::AccountRef>,
     pub children: Vec<ChildRef>,
-    /// The session owns an armed wake (a one-shot notify subscription): a
+    /// The session owns an armed wake (a one-shot notify subscription, claimed
+    /// or not, until its delivery has seeded the woken turn), or its finished
+    /// turn drained a queued message and is about to be reseeded: a
     /// completed turn here is NOT the run's outcome — a later turn in this
     /// session carries it. Mirrors the `terminal` flag on
     /// `harness::on-turn-completed` (`expects_wake == !terminal`). Pollers
@@ -49,6 +55,8 @@ pub struct StatusReport {
     /// still running.
     #[serde(default)]
     pub expects_wake: bool,
+    #[serde(default)]
+    pub open_asks: usize,
     /// WHAT the session is parked on, when `expects_wake`: each armed wake's
     /// watch and deadline, so "parked 12m on state operation_meta/status —
     /// never written" is readable from the outside instead of the session
@@ -65,6 +73,12 @@ pub struct StatusReport {
     /// budget from a finished task.
     #[serde(default)]
     pub stop_reason: Option<String>,
+    /// Why a `failed` turn failed: `code`, and `retryable` when the failure is
+    /// temporary, so a later send into this session may succeed. Present in the
+    /// lean report too, only on a failed turn; its `details` (a usage limit's
+    /// window, reset and account) are verbose only.
+    #[serde(default)]
+    pub failure: Option<TurnFailure>,
     /// The last generate step's context accounting (budget, categories,
     /// provider-exact usage once it lands) — what a UI meter should show
     /// instead of re-estimating the transcript. Verbose only; absent before
@@ -121,10 +135,12 @@ impl Serialize for StatusReport {
                 "pending_function_calls",
                 &self.pending_function_calls,
             )?;
+            serialize_optional(&mut report, "account", &self.account)?;
         }
 
         report.serialize_entry("children", &self.children)?;
         report.serialize_entry("expects_wake", &self.expects_wake)?;
+        report.serialize_entry("open_asks", &self.open_asks)?;
 
         if verbose {
             serialize_non_empty(&mut report, "armed_wakes", &self.armed_wakes)?;
@@ -147,6 +163,16 @@ impl Serialize for StatusReport {
             report.serialize_entry("result_error", &self.result_error)?;
         }
         serialize_optional(&mut report, "stop_reason", &self.stop_reason)?;
+        if verbose {
+            serialize_optional(&mut report, "failure", &self.failure)?;
+        } else {
+            // The lean report is the model's, and stays as it was.
+            let lean = self.failure.as_ref().map(|failure| TurnFailure {
+                details: None,
+                ..failure.clone()
+            });
+            serialize_optional(&mut report, "failure", &lean)?;
+        }
 
         report.end()
     }
@@ -242,8 +268,11 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         .collect();
     // One store read answers both: the flag (fail-closed on an unreadable
     // store, same as `session_expects_wake`) and the detail rows behind it.
-    let armed = crate::bindings::armed_wakes(deps, &req.session_id).await;
-    let expects_wake = armed.as_ref().is_none_or(|wakes| !wakes.is_empty());
+    let armed = crate::bindings::armed_wakes(deps, &record).await;
+    // A finished turn that drained a queued wake is replaced by its reseeded
+    // turn moments later; until then it is not the run's outcome either.
+    let expects_wake = armed.as_ref().is_none_or(|wakes| !wakes.is_empty())
+        || (record.status.is_terminal() && record.continues);
     let armed_wakes = req
         .verbose
         .then(|| armed.unwrap_or_default())
@@ -263,12 +292,23 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         partial_result_available: req.verbose.then_some(record.result.is_some()),
         depth: req.verbose.then_some(record.depth),
         pending_function_calls: req.verbose.then(|| record.pending_call_ids()),
+        account: req
+            .verbose
+            .then(|| {
+                record
+                    .account
+                    .as_ref()
+                    .map(crate::accounts::TurnAccount::public)
+            })
+            .flatten(),
         children,
         queued,
         result: record.result.clone(),
         result_error: record.result_error.clone(),
         stop_reason: record.stop_reason.clone(),
+        failure: record.failure.clone(),
         expects_wake,
+        open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
         armed_wakes,
         context,
     }))
@@ -292,6 +332,7 @@ mod tests {
             "step": 4,
             "turn_count": 3,
             "expects_wake": false,
+            "open_asks": 0,
             "result_error": null,
             "children": [{
                 "function_call_id": "call_child",
@@ -333,6 +374,7 @@ mod tests {
             BTreeSet::from([
                 "children",
                 "expects_wake",
+                "open_asks",
                 "result_error",
                 "session_id",
                 "status",
@@ -362,6 +404,50 @@ mod tests {
         assert_eq!(serialized["status"], "completed");
         assert!(serialized["result_error"].is_null());
         assert_eq!(serialized["stop_reason"], "max_turns");
+    }
+
+    #[test]
+    fn a_usage_limit_and_the_account_show_in_the_verbose_report_only() {
+        let failure = json!({
+            "code": "llm.usage_limit",
+            "retryable": false,
+            "details": {
+                "usage_limit": true,
+                "window": "five_hour",
+                "resets_at_ms": 1_700_000_000_000u64,
+                "account": "work"
+            }
+        });
+        let account = json!({ "id": "work", "source": "project" });
+        let mut report = lean_report(None);
+        report.status = TurnStatus::Failed;
+        report.failure = Some(serde_json::from_value(failure.clone()).unwrap());
+        report.account = Some(serde_json::from_value(account.clone()).unwrap());
+
+        let lean = serde_json::to_value(&report).unwrap();
+        assert_eq!(
+            lean["failure"],
+            json!({ "code": "llm.usage_limit", "retryable": false })
+        );
+        assert!(lean.get("account").is_none());
+
+        report.pending_function_calls = Some(Vec::new());
+        let verbose = serde_json::to_value(&report).unwrap();
+        assert_eq!(verbose["failure"], failure);
+        assert_eq!(verbose["account"], account);
+    }
+
+    #[test]
+    fn a_failed_turn_reports_its_failure_lean_and_verbose() {
+        let failure = json!({"code": "router/provider_transient", "retryable": true});
+        let mut report = lean_report(None);
+        report.status = TurnStatus::Failed;
+        report.result_error = Some("The provider temporarily failed.".into());
+        report.failure = Some(serde_json::from_value(failure.clone()).unwrap());
+        assert_eq!(serde_json::to_value(&report).unwrap()["failure"], failure);
+
+        report.pending_function_calls = Some(Vec::new());
+        assert_eq!(serde_json::to_value(&report).unwrap()["failure"], failure);
     }
 
     #[test]
@@ -422,6 +508,7 @@ mod tests {
                 "turn_id": "t_child"
             }],
             "expects_wake": true,
+            "open_asks": 0,
             "armed_wakes": [{
                 "observer_id": "sub_1",
                 "function_id": "state::on-changed",
@@ -468,6 +555,7 @@ mod tests {
             "pending_function_calls": [],
             "children": [],
             "expects_wake": false,
+            "open_asks": 0,
             "armed_wakes": [],
             "queued": []
         });

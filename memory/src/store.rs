@@ -14,8 +14,10 @@
 //! BEFORE touching RAM, replay is last-wins by memory id, and the search
 //! index lives only in RAM (rebuilt from the file at boot) — there is no
 //! index persistence to diverge and no shutdown flush to get wrong.
-//! [`Store::commit`] is the single choke point through which every memory
-//! mutation flows: file, map, and index update together or not at all.
+//! Every mutation appends to the log under the bank write lock, then updates
+//! map and index: file, map, and index update together or not at all. An
+//! extraction effect appends its records and its source receipt line (never a
+//! memory) in one write, so a redelivered job adds no second revision.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Seek, Write};
@@ -26,7 +28,7 @@ use tokio::sync::RwLock;
 
 use crate::error::MemoryError;
 use crate::index::Bm25Index;
-use crate::types::{now_ms, Memory, Rule};
+use crate::types::{Memory, Rule, now_ms};
 
 const MEMORIES_FILE: &str = "memories.jsonl";
 const VECTORS_FILE: &str = "vectors.jsonl";
@@ -74,6 +76,15 @@ pub struct Evidence {
     /// question of pronouns only ("who am I"), or of `MEMORY_VERBS` asked
     /// of "me" ("what do you remember about me").
     pub matched: Vec<String>,
+    /// The `matched` terms the question uses outside its requested slot
+    /// ("live" in "In which city do I live?"): read only when
+    /// `requested_slot` is known.
+    pub relation_matched: Vec<String>,
+    /// How many content terms the question uses outside its requested slot.
+    pub relation_terms: usize,
+    /// The query's requested slot ("in which city"), as a token span of
+    /// `index::tokenize(query)`; `None` when the query was not read.
+    pub requested_slot: Option<std::ops::Range<usize>>,
     /// How many content terms the question has.
     pub terms: usize,
     /// The question asks what memory holds of the user ("what do you
@@ -94,6 +105,28 @@ pub struct Evidence {
     pub vector: bool,
 }
 
+impl Evidence {
+    /// The question words matched outside its requested slot: `matched`
+    /// when the query was not read.
+    pub(crate) fn relation_words(&self) -> &[String] {
+        if self.requested_slot.is_some() {
+            &self.relation_matched
+        } else {
+            &self.matched
+        }
+    }
+
+    /// How many words the question has outside its requested slot: `terms`
+    /// when the query was not read.
+    pub(crate) fn relation_term_count(&self) -> usize {
+        if self.requested_slot.is_some() {
+            self.relation_terms
+        } else {
+            self.terms
+        }
+    }
+}
+
 pub struct Store {
     root: PathBuf,
     banks: RwLock<HashMap<String, Arc<Bank>>>,
@@ -103,17 +136,103 @@ pub struct Bank {
     pub name: String,
     dir: PathBuf,
     pub description: String,
-    inner: RwLock<BankInner>,
+    /// Shared with the handle a reload replaced: both read and write one state.
+    inner: Arc<RwLock<BankInner>>,
 }
 
 struct BankInner {
     memories: HashMap<String, Memory>,
     index: Bm25Index,
+    /// Superseded records, searched on behalf of the live memory that
+    /// replaced them.
+    retired: Bm25Index,
     /// Memory id -> (embedding model, embedding), loaded from the
     /// `vectors.jsonl` sidecar. Like the BM25 index this is a derived
     /// cache: rebuildable, never authoritative, and absent vectors just
     /// mean no semantic signal for that record yet.
     vectors: HashMap<String, (String, Vec<f32>)>,
+    /// Extraction receipts this bank's log holds, replayed at open.
+    receipts: HashSet<String>,
+}
+
+impl BankInner {
+    /// The live record at the end of `id`'s `superseded_by` chain, if any.
+    fn live_successor(&self, id: &str) -> Option<&Memory> {
+        let mut next = self.memories.get(id)?.superseded_by.as_deref();
+        // shortcut: 8 hops stop a cycle and also end a chain of more than 8
+        // changes of one fact, whose oldest lines then reach nothing; walk
+        // with a visited set if such chains show up.
+        for _ in 0..8 {
+            let m = self.memories.get(next?)?;
+            if m.is_live() {
+                return Some(m);
+            }
+            next = m.superseded_by.as_deref();
+        }
+        None
+    }
+
+    /// Put `memory` in the map and in the caches its state belongs to: a
+    /// live one in the index, a superseded one in `retired`, neither with a
+    /// vector unless live.
+    fn publish(&mut self, memory: Memory) {
+        if memory.is_live() {
+            self.index.add(&memory);
+            self.retired.remove(&memory.id);
+        } else {
+            self.index.remove(&memory.id);
+            self.vectors.remove(&memory.id);
+            if memory.superseded_by.is_some() {
+                self.retired.add(&memory);
+            } else {
+                self.retired.remove(&memory.id);
+            }
+        }
+        self.memories.insert(memory.id.clone(), memory);
+    }
+
+    /// Live BM25 scores, plus, per live memory, the superseded records whose
+    /// chain ends at it that the query matched (`via`), with their scores:
+    /// only where `keep` accepts both, so a line the reader may not read
+    /// routes nothing.
+    fn bm25(
+        &self,
+        tokens: &[String],
+        keep: impl Fn(&Memory) -> bool,
+    ) -> (HashMap<String, f32>, Via<'_>) {
+        let mut via: Via = HashMap::new();
+        // shortcut: retired lines are reached by words only, no vector is
+        // kept; keep retired vectors if a linked-update eval shows misses.
+        for (id, s) in self.index.score_of(&self.retired, tokens) {
+            let Some(retired) = self.memories.get(&id).filter(|m| keep(m)) else {
+                continue;
+            };
+            if let Some(live) = self.live_successor(&id).filter(|m| keep(m)) {
+                via.entry(live.id.clone()).or_default().push((retired, s));
+            }
+        }
+        (self.index.score(tokens), via)
+    }
+}
+
+/// Live memory id -> the superseded records a query reached it through,
+/// with their raw BM25 ([`BankInner::bm25`]).
+type Via<'a> = HashMap<String, Vec<(&'a Memory, f32)>>;
+
+/// A source receipt line in `memories.jsonl`: one extraction effect was
+/// published, or skipped because its expected snapshot conflicted.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReceiptLine {
+    extraction_receipt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    disposition: Option<Disposition>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Disposition {
+    ExpectedConflict,
 }
 
 /// One sidecar line: a memory's embedding (last-wins by id on replay).
@@ -137,9 +256,9 @@ struct VectorLine<'a> {
 }
 
 /// Serializes every vector sidecar replay+compaction with every append.
-/// During `memory::reload` (or a `data_dir` swap) the OLD store's banks can
-/// still append while the NEW store's bank compacts the same file: an
-/// append landing on the inode the rename replaces would be lost.
+/// During a `data_dir` swap the OLD store's banks can still append while the
+/// NEW store's bank compacts the same file: an append landing on the inode
+/// the rename replaces would be lost.
 static SIDECAR: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn sidecar_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -172,6 +291,71 @@ fn compact_vectors(
     rewrite().inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
+}
+
+/// Append whole lines to a bank log in one write, then fsync. A last line
+/// without its newline (a hand edit, a torn write) would fuse with the first
+/// appended record: both unparseable on replay, and a lost tombstone brings
+/// its memory back. So it is closed first, in the same write.
+fn append_log(path: &Path, lines: &[u8]) -> Result<(), MemoryError> {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)?;
+    let mut buf = Vec::with_capacity(lines.len() + 1);
+    if file.metadata()?.len() > 0 {
+        let mut last = [0u8];
+        file.seek(std::io::SeekFrom::End(-1))?;
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            buf.push(b'\n');
+        }
+    }
+    buf.extend_from_slice(lines);
+    file.write_all(&buf)?;
+    file.sync_data()?;
+    Ok(())
+}
+
+/// One JSON line for [`append_log`].
+fn push_line(buf: &mut Vec<u8>, value: &impl serde::Serialize) -> Result<(), MemoryError> {
+    serde_json::to_writer(&mut *buf, value).map_err(|e| MemoryError::Storage(e.to_string()))?;
+    buf.push(b'\n');
+    Ok(())
+}
+
+/// Whether `record` still matches a caller's expected snapshot: a full
+/// record or a revision-bound projection. Unknown fields are rejected
+/// rather than silently ignored; a malformed snapshot is an error.
+pub(crate) fn snapshot_matches(
+    record: &Memory,
+    snapshot: &serde_json::Value,
+) -> Result<bool, MemoryError> {
+    let fields = snapshot
+        .as_object()
+        .filter(|fields| !fields.is_empty())
+        .ok_or_else(|| {
+            MemoryError::InvalidInput("expected snapshot must be a nonempty object".into())
+        })?;
+    if fields
+        .get("revision")
+        .and_then(serde_json::Value::as_u64)
+        .is_none()
+    {
+        return Err(MemoryError::InvalidInput(
+            "expected snapshot requires an unsigned revision".into(),
+        ));
+    }
+    let current = serde_json::to_value(record).map_err(|e| MemoryError::Storage(e.to_string()))?;
+    Ok(fields.iter().all(|(key, value)| {
+        current.get(key).unwrap_or(&serde_json::Value::Null) == value
+            && (current.get(key).is_some()
+                || matches!(
+                    key.as_str(),
+                    "source" | "stated_at" | "invalid_at" | "superseded_by"
+                ))
+    }))
 }
 
 /// Replace a small file whole: hidden temp file beside it, fsync, rename
@@ -284,7 +468,7 @@ fn rank_desc(scored: &mut Vec<(Memory, f32)>, limit: usize) {
 /// Run blocking filesystem work without stalling the async worker thread:
 /// `block_in_place` on the multi-thread runtime, inline on current-thread
 /// runtimes (tests), which cannot yield this way.
-fn run_blocking<T>(
+pub(crate) fn run_blocking<T>(
     f: impl FnOnce() -> Result<T, MemoryError>,
 ) -> impl std::future::Future<Output = Result<T, MemoryError>> {
     let out = match tokio::runtime::Handle::current().runtime_flavor() {
@@ -322,7 +506,793 @@ pub fn validate_name(name: &str) -> Result<(), MemoryError> {
     }
 }
 
+/// Captured source is retained independently of the queue's retry lifetime.
+/// It holds what the model reads of each entry (redacted; a user text whole
+/// to 80,000 bytes and any other to 2,000, a longer one cut to its head and
+/// tail) and a digest over the full text.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingExtraction {
+    pub version: u32,
+    pub source_digest: Option<String>,
+    pub entries: Vec<(String, String, String, u64)>,
+    pub bank: String,
+    pub derived: bool,
+    pub agent: Option<String>,
+    pub turn_id: Option<String>,
+    pub attempts: u32,
+}
+
+impl PendingExtraction {
+    /// Conservative escaped JSON budget without creating a Value or digest.
+    fn checked_bytes(&self) -> Result<usize, MemoryError> {
+        for id in std::iter::once(self.bank.as_str())
+            .chain(self.agent.as_deref())
+            .chain(self.turn_id.as_deref())
+            .chain(self.source_digest.as_deref())
+        {
+            extraction_identifier(id)?;
+        }
+        Self::entries_bytes(&self.entries)?;
+        let mut size = 1024;
+        let cap = crate::extraction_proof::HISTORY_BYTES;
+        let strings = std::iter::once(self.bank.as_str())
+            .chain(self.agent.as_deref())
+            .chain(self.turn_id.as_deref())
+            .chain(self.source_digest.as_deref())
+            .chain(
+                self.entries
+                    .iter()
+                    .flat_map(|e| [e.0.as_str(), e.1.as_str(), e.2.as_str()]),
+            );
+        for s in strings {
+            let bytes = s
+                .len()
+                .checked_mul(6)
+                .and_then(|n| n.checked_add(64))
+                .ok_or_else(|| MemoryError::InvalidInput("extraction byte overflow".into()))?;
+            crate::extraction_proof::charge(&mut size, bytes, cap)
+                .map_err(MemoryError::InvalidInput)?;
+        }
+        Ok(size)
+    }
+
+    fn borrowed_identifiers(value: &serde_json::Value) -> Result<(), MemoryError> {
+        for field in ["bank", "agent", "turn_id", "source_digest"] {
+            if let Some(id) = value.get(field).and_then(serde_json::Value::as_str) {
+                extraction_identifier(id)?;
+            }
+        }
+        if let Some(entries) = value.get("entries").and_then(serde_json::Value::as_array) {
+            if entries.len() > 65536 {
+                return Err(MemoryError::InvalidInput("extraction entry bound".into()));
+            }
+            for entry in entries {
+                for index in [0, 1] {
+                    if let Some(id) = entry.get(index).and_then(serde_json::Value::as_str) {
+                        extraction_identifier(id)?;
+                    }
+                }
+                if entry
+                    .get(2)
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|text| text.len() > crate::extraction_proof::TEXT_BYTES)
+                {
+                    return Err(MemoryError::InvalidInput(
+                        "extraction text byte bound".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn entries_bytes(
+        entries: &[(String, String, String, u64)],
+    ) -> Result<(), MemoryError> {
+        let mut size = 1024;
+        for (id, role, text, _) in entries {
+            extraction_identifier(id)?;
+            extraction_identifier(role)?;
+            if text.len() > crate::extraction_proof::TEXT_BYTES {
+                return Err(MemoryError::InvalidInput(
+                    "extraction text byte bound".into(),
+                ));
+            }
+            for s in [id.as_str(), role.as_str(), text.as_str()] {
+                let bytes = s
+                    .len()
+                    .checked_mul(6)
+                    .and_then(|n| n.checked_add(64))
+                    .ok_or_else(|| MemoryError::InvalidInput("extraction byte overflow".into()))?;
+                crate::extraction_proof::charge(
+                    &mut size,
+                    bytes,
+                    crate::extraction_proof::HISTORY_BYTES,
+                )
+                .map_err(MemoryError::InvalidInput)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn parse(value: serde_json::Value) -> Result<Self, MemoryError> {
+        Self::borrowed_identifiers(&value)?;
+        crate::extraction_proof::value_bytes(&value, crate::extraction_proof::HISTORY_BYTES)
+            .map_err(MemoryError::Storage)?;
+        let pending: Self = serde_json::from_value(value)
+            .map_err(|e| MemoryError::Storage(format!("invalid pending extraction: {e}")))?;
+        pending.checked_bytes()?;
+        validate_name(&pending.bank)?;
+        if !matches!(
+            (pending.version, pending.source_digest.as_deref()),
+            (1, Some(_))
+        ) || pending.source_digest.as_ref().is_some_and(|digest| {
+            digest.len() != 32 || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+        }) {
+            return Err(MemoryError::Storage(
+                "unsupported pending extraction schema or digest".into(),
+            ));
+        }
+        let mut ids = HashSet::new();
+        if pending.entries.is_empty()
+            || pending.entries.iter().any(|(id, role, _, _)| {
+                id.is_empty()
+                    || !ids.insert(id)
+                    || !matches!(role.as_str(), "user" | "assistant" | "notice")
+            })
+        {
+            return Err(MemoryError::Storage(
+                "invalid pending extraction range".into(),
+            ));
+        }
+        Ok(pending)
+    }
+
+    /// Non-cryptographic change detector over the full unredacted ordered
+    /// source. Never authority: exact captured source AND trusted policy must
+    /// also match.
+    pub(crate) fn digest(entries: &[(String, String, String, u64)]) -> String {
+        let bytes = serde_json::to_vec(entries).expect("source tuples serialize");
+        let hash = bytes
+            .iter()
+            .fold(0x6c62272e07bb014262b821756295c58d_u128, |h, b| {
+                (h ^ u128::from(*b)).wrapping_mul(0x0000000001000000000000000000013b)
+            });
+        format!("{hash:032x}")
+    }
+
+    pub fn same_source(&self, other: &Self) -> bool {
+        self.entries == other.entries
+            && self.version == other.version
+            && self.source_digest == other.source_digest
+            && self.bank == other.bank
+            && self.derived == other.derived
+            && self.agent == other.agent
+            && self.turn_id == other.turn_id
+    }
+
+    /// The plan-store key of this run: session, scope, turn and ordered
+    /// entry ids, so a retry of the exact run finds its model decision.
+    pub(crate) fn source_key(&self, session: &str) -> String {
+        serde_json::json!([
+            session,
+            self.bank,
+            self.derived,
+            self.agent,
+            self.turn_id,
+            self.entries.iter().map(|e| &e.0).collect::<Vec<_>>()
+        ])
+        .to_string()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractionRange {
+    pub pending: PendingExtraction,
+    pub completed: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExtractionRanges {
+    version: u32,
+    ranges: Vec<ExtractionRange>,
+}
+
+/// Serializes `.extraction` reads and writes. Process-wide: a Store from
+/// before a reload shares the directory with the current one.
+static EXTRACTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn extraction_lock() -> std::sync::MutexGuard<'static, ()> {
+    EXTRACTION.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Serializes every rule write with the extraction's rule compare-and-write.
+/// Process-wide, like [`EXTRACTION`]; never held across an await.
+static RULE_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn rule_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    RULE_WRITES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn remove_if_exists(path: &Path) -> Result<(), MemoryError> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// The most ranges one session's ledger keeps.
+const MAX_RANGES: usize = 128;
+
+/// A plan key's length ([`PendingExtraction::source_key`]); session-level
+/// records (`pending`, `ranges`, history) have two-element keys.
+const PLAN_KEY_LEN: usize = 6;
+
+fn ranges_key(session: &str) -> String {
+    serde_json::json!(["ranges", session]).to_string()
+}
+
+fn history_key(session: &str) -> String {
+    serde_json::json!(["authenticated-history-v1", session]).to_string()
+}
+
+fn dismissed_key(session: &str) -> String {
+    serde_json::json!(["dismissed-history-v1", session]).to_string()
+}
+
+/// The whole job is the key: a job differing in any field is not held.
+fn job_key(job: &crate::hooks::ExtractJobInput) -> Result<String, MemoryError> {
+    extraction_identifier(&job.session_id)?;
+    Ok(serde_json::json!(["queued-job", job.session_id, job]).to_string())
+}
+
+fn extraction_identifier(id: &str) -> Result<(), MemoryError> {
+    if !crate::extraction_proof::bounded(id) {
+        return Err(MemoryError::InvalidInput(
+            "extraction identifier byte bound".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Store {
+    fn extraction_plan_path(&self, source: &str) -> PathBuf {
+        // Hash is only a locator: the exact source is verified on every read.
+        let hash = source.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        self.root
+            .join(".extraction")
+            .join(format!("{hash:016x}.json"))
+    }
+
+    /// Durable model decision and original prompt snapshots, before any effect.
+    /// Internal data, not a public memory or schema surface.
+    pub fn extraction_plan(&self, source: &str) -> Result<Option<serde_json::Value>, MemoryError> {
+        let _lock = extraction_lock();
+        self.extraction_plan_unlocked(source)
+    }
+
+    fn extraction_plan_unlocked(
+        &self,
+        source: &str,
+    ) -> Result<Option<serde_json::Value>, MemoryError> {
+        Ok(self
+            .extraction_record(source)?
+            .and_then(|mut record| record.remove("plan")))
+    }
+
+    /// One `.extraction` record: `source`, `plan`, and on a plan the banks
+    /// whose learned-rule merge the run already settled (`rules`).
+    fn extraction_record(
+        &self,
+        source: &str,
+    ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, MemoryError> {
+        if source.len() > crate::extraction_proof::SOURCE_BYTES / 6 {
+            return Err(MemoryError::InvalidInput(
+                "extraction source byte bound".into(),
+            ));
+        }
+        // Cap the actual read (including a concurrent file growth) BEFORE
+        // deserialization. This applies to every extraction-plan public reader.
+        let file = match std::fs::File::open(self.extraction_plan_path(source)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let cap = crate::extraction_proof::RECORD_BYTES;
+        if file.metadata()?.len() > cap as u64 {
+            return Err(MemoryError::Storage("extraction record byte bound".into()));
+        }
+        let mut bytes = Vec::new();
+        file.take(cap as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > cap {
+            return Err(MemoryError::Storage("extraction record byte bound".into()));
+        }
+        let record: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|e| MemoryError::Storage(e.to_string()))?;
+        crate::extraction_proof::value_bytes(&record, cap).map_err(MemoryError::Storage)?;
+        let serde_json::Value::Object(record) = record else {
+            return Err(MemoryError::Storage(
+                "invalid extraction plan envelope".into(),
+            ));
+        };
+        if !record.contains_key("plan")
+            || record
+                .keys()
+                .any(|key| !matches!(key.as_str(), "source" | "plan" | "rules"))
+            || record.get("rules").is_some_and(|rules| {
+                !rules
+                    .as_array()
+                    .is_some_and(|banks| banks.iter().all(serde_json::Value::is_string))
+            })
+        {
+            return Err(MemoryError::Storage(
+                "invalid extraction plan envelope".into(),
+            ));
+        }
+        if record.get("source").and_then(serde_json::Value::as_str) != Some(source) {
+            return Err(MemoryError::Storage(
+                "extraction source identity mismatch".into(),
+            ));
+        }
+        Ok(Some(record))
+    }
+
+    fn write_extraction_record(
+        &self,
+        source: &str,
+        record: serde_json::Value,
+    ) -> Result<(), MemoryError> {
+        let path = self.extraction_plan_path(source);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let bytes = serde_json::to_vec(&record).map_err(|e| MemoryError::Storage(e.to_string()))?;
+        write_atomic(&path, &bytes)?;
+        Ok(())
+    }
+
+    /// Only the authenticated receiver writes these rows; queue payloads never do.
+    pub(crate) fn authenticated_history(
+        &self,
+        session: &str,
+    ) -> Result<Vec<crate::extraction_proof::Row>, MemoryError> {
+        extraction_identifier(session)?;
+        Self::decode_authenticated_history(self.extraction_plan(&history_key(session))?)
+    }
+
+    fn decode_authenticated_history(
+        value: Option<serde_json::Value>,
+    ) -> Result<Vec<crate::extraction_proof::Row>, MemoryError> {
+        let Some(value) = value else {
+            return Ok(Vec::new());
+        };
+        crate::extraction_proof::value_bytes(&value, crate::extraction_proof::HISTORY_BYTES)
+            .map_err(MemoryError::Storage)?;
+        let array = value
+            .as_array()
+            .filter(|a| a.len() <= 1024)
+            .ok_or_else(|| MemoryError::Storage("invalid history rows".into()))?;
+        for row in array {
+            crate::extraction_proof::value_bytes(row, crate::extraction_proof::ROW_BYTES)
+                .map_err(MemoryError::Storage)?;
+        }
+        let rows: Vec<crate::extraction_proof::Row> = serde_json::from_value(value)
+            .map_err(|e| MemoryError::Storage(format!("invalid authenticated history: {e}")))?;
+        crate::extraction_proof::rows_bytes(&rows).map_err(MemoryError::Storage)?;
+        Ok(rows)
+    }
+
+    /// Bounded, immutable, Memory-owned evidence, persisted before acknowledgement.
+    pub(crate) fn save_authenticated_history(
+        &self,
+        session: &str,
+        incoming: &[crate::extraction_proof::Row],
+    ) -> Result<(), MemoryError> {
+        extraction_identifier(session)?;
+        let key = history_key(session);
+        let _lock = extraction_lock();
+        crate::extraction_proof::rows_bytes(incoming).map_err(MemoryError::InvalidInput)?;
+        let mut rows = Self::decode_authenticated_history(self.extraction_plan_unlocked(&key)?)?;
+        // Check the union using borrowed rows before cloning any new strings.
+        let mut additions = Vec::new();
+        for row in incoming {
+            if let Some(old) = rows
+                .iter()
+                .find(|old| old.attestation.turn_id == row.attestation.turn_id)
+            {
+                if old != row {
+                    return Err(MemoryError::InvalidInput("history proof changed".into()));
+                }
+            } else {
+                additions.push(row);
+            }
+        }
+        if additions.is_empty() {
+            return Ok(());
+        }
+        crate::extraction_proof::rows_bytes_iter(rows.iter().chain(additions.iter().copied()))
+            .map_err(MemoryError::InvalidInput)?;
+        rows.extend(additions.into_iter().cloned());
+        self.write_extraction_record(&key, serde_json::json!({"source":key,"plan":rows}))
+    }
+
+    /// The delivered rows the last import dropped because the cursor had
+    /// passed them: delivered again, they need no new import.
+    pub(crate) fn dismissed_history(
+        &self,
+        session: &str,
+    ) -> Result<Vec<crate::extraction_proof::Row>, MemoryError> {
+        extraction_identifier(session)?;
+        Self::decode_authenticated_history(self.extraction_plan(&dismissed_key(session))?)
+    }
+
+    /// Replaces, never adds to, the rows an earlier import dismissed: it holds
+    /// one delivery at most, and a row the harness stops sending goes with it.
+    pub(crate) fn save_dismissed_history(
+        &self,
+        session: &str,
+        rows: &[crate::extraction_proof::Row],
+    ) -> Result<(), MemoryError> {
+        extraction_identifier(session)?;
+        crate::extraction_proof::rows_bytes(rows).map_err(MemoryError::InvalidInput)?;
+        let key = dismissed_key(session);
+        let _lock = extraction_lock();
+        if rows.is_empty() {
+            remove_if_exists(&self.extraction_plan_path(&key))
+        } else {
+            self.write_extraction_record(&key, serde_json::json!({"source":key,"plan":rows}))
+        }
+    }
+
+    /// Drop the history rows of entries the confirmed cursor already passed:
+    /// extraction never reads them again.
+    pub(crate) fn prune_authenticated_history(
+        &self,
+        session: &str,
+        confirmed: &HashSet<&str>,
+    ) -> Result<(), MemoryError> {
+        extraction_identifier(session)?;
+        let _lock = extraction_lock();
+        self.prune_history_unlocked(session, |id| confirmed.contains(id))
+    }
+
+    fn prune_history_unlocked(
+        &self,
+        session: &str,
+        confirmed: impl Fn(&str) -> bool,
+    ) -> Result<(), MemoryError> {
+        let key = history_key(session);
+        let mut rows = Self::decode_authenticated_history(self.extraction_plan_unlocked(&key)?)?;
+        let before = rows.len();
+        rows.retain(|row| !confirmed(&row.attestation.entry_id));
+        if rows.len() == before {
+            Ok(())
+        } else if rows.is_empty() {
+            remove_if_exists(&self.extraction_plan_path(&key))
+        } else {
+            self.write_extraction_record(&key, serde_json::json!({"source":key,"plan":rows}))
+        }
+    }
+
+    pub fn save_extraction_plan(
+        &self,
+        source: &str,
+        plan: &serde_json::Value,
+    ) -> Result<(), MemoryError> {
+        if source.len() > crate::extraction_proof::SOURCE_BYTES / 6 {
+            return Err(MemoryError::InvalidInput(
+                "extraction source byte bound".into(),
+            ));
+        }
+        crate::extraction_proof::value_bytes(plan, crate::extraction_proof::RECORD_BYTES / 2)
+            .map_err(MemoryError::InvalidInput)?;
+        let _lock = extraction_lock();
+        if let Some(existing) = self.extraction_plan_unlocked(source)? {
+            if existing != *plan {
+                return Err(MemoryError::InvalidInput(
+                    "extraction decision already recorded".into(),
+                ));
+            }
+            return Ok(());
+        }
+        self.write_extraction_record(source, serde_json::json!({"source":source,"plan":plan}))
+    }
+
+    /// Drop a finished run's plan, and with it its rule receipts: the cursor
+    /// or its completed range already keeps the run from executing again.
+    pub fn delete_extraction_plan(&self, source: &str) -> Result<(), MemoryError> {
+        let _lock = extraction_lock();
+        remove_if_exists(&self.extraction_plan_path(source))
+    }
+
+    /// Hold a job this worker puts on the extraction queue: the queue runs
+    /// whatever job a caller enqueues, so only a held job may run. Released
+    /// when it succeeds, it outlives its session like its queue message (a
+    /// redriven dead letter still runs).
+    pub fn hold_extraction_job(
+        &self,
+        job: &crate::hooks::ExtractJobInput,
+    ) -> Result<(), MemoryError> {
+        let key = job_key(job)?;
+        let _lock = extraction_lock();
+        self.write_extraction_record(&key, serde_json::json!({"source":key,"plan":true}))
+    }
+
+    pub fn holds_extraction_job(
+        &self,
+        job: &crate::hooks::ExtractJobInput,
+    ) -> Result<bool, MemoryError> {
+        Ok(self.extraction_plan(&job_key(job)?)?.is_some())
+    }
+
+    pub fn release_extraction_job(
+        &self,
+        job: &crate::hooks::ExtractJobInput,
+    ) -> Result<(), MemoryError> {
+        let key = job_key(job)?;
+        let _lock = extraction_lock();
+        remove_if_exists(&self.extraction_plan_path(&key))
+    }
+
+    /// Banks whose learned-rule merge this run already settled.
+    pub fn rule_receipts(&self, source: &str) -> Result<Vec<String>, MemoryError> {
+        let _lock = extraction_lock();
+        Ok(self
+            .extraction_record(source)?
+            .and_then(|mut record| serde_json::from_value(record.remove("rules")?).ok())
+            .unwrap_or_default())
+    }
+
+    /// Record a settled learned-rule merge in the run's plan record, so the
+    /// receipt goes when the plan does.
+    pub fn save_rule_receipt(&self, source: &str, bank: &str) -> Result<(), MemoryError> {
+        let _lock = extraction_lock();
+        let mut record = self
+            .extraction_record(source)?
+            .ok_or_else(|| MemoryError::Storage("rule receipt without its plan".into()))?;
+        let rules = record
+            .entry("rules")
+            .or_insert_with(|| serde_json::json!([]));
+        if rules
+            .as_array()
+            .is_some_and(|banks| banks.iter().any(|b| b == bank))
+        {
+            return Ok(());
+        }
+        if let Some(banks) = rules.as_array_mut() {
+            banks.push(bank.into());
+        }
+        self.write_extraction_record(source, serde_json::Value::Object(record))
+    }
+
+    /// One in-flight source interval per session; persisted before its model or
+    /// effects, replayed before any newer job can widen the delta.
+    pub fn pending_extraction(
+        &self,
+        session: &str,
+    ) -> Result<Option<serde_json::Value>, MemoryError> {
+        extraction_identifier(session)?;
+        let key = serde_json::json!(["pending", session]).to_string();
+        self.extraction_plan(&key)
+            .map(|value| value.filter(|v| !v.is_null()))
+    }
+
+    pub fn set_pending_extraction(
+        &self,
+        session: &str,
+        value: serde_json::Value,
+    ) -> Result<(), MemoryError> {
+        extraction_identifier(session)?;
+        PendingExtraction::borrowed_identifiers(&value)?;
+        crate::extraction_proof::value_bytes(&value, crate::extraction_proof::RECORD_BYTES / 2)
+            .map_err(MemoryError::InvalidInput)?;
+        if session.len() > 256 {
+            return Err(MemoryError::InvalidInput(
+                "extraction session byte bound".into(),
+            ));
+        }
+        let key = serde_json::json!(["pending", session]).to_string();
+        let _lock = extraction_lock();
+        self.write_extraction_record(&key, serde_json::json!({"source":key,"plan":value}))
+    }
+
+    fn extraction_ranges_unlocked(
+        &self,
+        session: &str,
+    ) -> Result<Vec<ExtractionRange>, MemoryError> {
+        extraction_identifier(session)?;
+        let Some(value) = self.extraction_plan_unlocked(&ranges_key(session))? else {
+            return Ok(Vec::new());
+        };
+        crate::extraction_proof::value_bytes(&value, crate::extraction_proof::HISTORY_BYTES)
+            .map_err(MemoryError::Storage)?;
+        if let Some(ranges) = value["ranges"].as_array() {
+            for range in ranges {
+                PendingExtraction::borrowed_identifiers(&range["pending"])?;
+            }
+        }
+        let ledger: ExtractionRanges = serde_json::from_value(value)
+            .map_err(|e| MemoryError::Storage(format!("invalid extraction ranges: {e}")))?;
+        if ledger.version != 1 || ledger.ranges.len() > MAX_RANGES {
+            return Err(MemoryError::Storage(
+                "unsupported extraction ranges version or bound".into(),
+            ));
+        }
+        let mut ids = HashSet::new();
+        for range in &ledger.ranges {
+            range.pending.checked_bytes()?;
+            PendingExtraction::parse(
+                serde_json::to_value(&range.pending)
+                    .map_err(|e| MemoryError::Storage(e.to_string()))?,
+            )?;
+            if range
+                .pending
+                .entries
+                .iter()
+                .any(|e| !ids.insert(e.0.clone()))
+            {
+                return Err(MemoryError::Storage("overlapping extraction ranges".into()));
+            }
+        }
+        Ok(ledger.ranges)
+    }
+
+    fn write_ranges(&self, session: &str, ranges: Vec<ExtractionRange>) -> Result<(), MemoryError> {
+        let key = ranges_key(session);
+        let record =
+            serde_json::json!({"source":key,"plan":ExtractionRanges { version: 1, ranges }});
+        self.write_extraction_record(&key, record)
+    }
+
+    /// Internal per-session retention receipts, never permission to publish.
+    pub fn extraction_ranges(&self, session: &str) -> Result<Vec<ExtractionRange>, MemoryError> {
+        let _lock = extraction_lock();
+        self.extraction_ranges_unlocked(session)
+    }
+
+    /// Preserve every entry before releasing the single pending slot. Completed
+    /// ranges are receipts, not a cursor: an unresolved prefix still pins it.
+    /// A completed run never executes again, so its plan goes now.
+    pub fn retain_extraction_range(
+        &self,
+        session: &str,
+        pending: PendingExtraction,
+        completed: bool,
+    ) -> Result<(), MemoryError> {
+        extraction_identifier(session)?;
+        pending.checked_bytes()?;
+        PendingExtraction::parse(
+            serde_json::to_value(&pending).map_err(|e| MemoryError::Storage(e.to_string()))?,
+        )?;
+        let plan = pending.source_key(session);
+        let _lock = extraction_lock();
+        let mut ranges = self.extraction_ranges_unlocked(session)?;
+        if let Some(existing) = ranges.iter_mut().find(|r| r.pending.same_source(&pending)) {
+            existing.completed |= completed;
+            existing.pending.attempts = existing.pending.attempts.max(pending.attempts);
+        } else {
+            if ranges.iter().any(|r| {
+                r.pending
+                    .entries
+                    .iter()
+                    .any(|e| pending.entries.iter().any(|p| e.0 == p.0))
+            }) {
+                return Err(MemoryError::Storage("extraction retention overlap".into()));
+            }
+            ranges.push(ExtractionRange { pending, completed });
+        }
+        // Source still waiting for extraction is never evicted.
+        let mut budget = 1024;
+        for range in &ranges {
+            crate::extraction_proof::charge(
+                &mut budget,
+                range.pending.checked_bytes()?,
+                crate::extraction_proof::HISTORY_BYTES,
+            )
+            .map_err(MemoryError::Storage)?;
+        }
+        if ranges.len() > MAX_RANGES {
+            return Err(MemoryError::Storage("extraction retention bound".into()));
+        }
+        self.write_ranges(session, ranges)?;
+        if completed {
+            remove_if_exists(&self.extraction_plan_path(&plan))?;
+        }
+        Ok(())
+    }
+
+    /// Remove only a completed range after the caller confirmed its cursor,
+    /// with the history rows of its entries: the cursor passed them.
+    /// Uncompleted source is never evicted here.
+    pub fn acknowledge_extraction_range(
+        &self,
+        session: &str,
+        pending: &PendingExtraction,
+    ) -> Result<(), MemoryError> {
+        extraction_identifier(session)?;
+        pending.checked_bytes()?;
+        let _lock = extraction_lock();
+        let mut ranges = self.extraction_ranges_unlocked(session)?;
+        ranges.retain(|range| !(range.completed && range.pending.same_source(pending)));
+        self.write_ranges(session, ranges)?;
+        self.prune_history_unlocked(session, |id| pending.entries.iter().any(|e| e.0 == id))?;
+        remove_if_exists(&self.extraction_plan_path(&pending.source_key(session)))
+    }
+
+    /// Drop a range that can never run as recorded (its source left the
+    /// path or changed), with its plan.
+    pub fn forget_extraction_range(
+        &self,
+        session: &str,
+        pending: &PendingExtraction,
+    ) -> Result<(), MemoryError> {
+        extraction_identifier(session)?;
+        let _lock = extraction_lock();
+        let mut ranges = self.extraction_ranges_unlocked(session)?;
+        let before = ranges.len();
+        ranges.retain(|range| !range.pending.same_source(pending));
+        if ranges.len() != before {
+            self.write_ranges(session, ranges)?;
+        }
+        remove_if_exists(&self.extraction_plan_path(&pending.source_key(session)))
+    }
+
+    /// Delete every `.extraction` record `stale` selects by its parsed key.
+    /// A rare path (session delete, bank trash): it scans.
+    fn purge_extraction(
+        &self,
+        stale: impl Fn(&[serde_json::Value]) -> bool,
+    ) -> Result<(), MemoryError> {
+        let _lock = extraction_lock();
+        let entries = match std::fs::read_dir(self.root.join(".extraction")) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(record) = std::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| {
+                    serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| e.to_string())
+                })
+            else {
+                continue;
+            };
+            let key: Vec<serde_json::Value> = record["source"]
+                .as_str()
+                .and_then(|key| serde_json::from_str(key).ok())
+                .unwrap_or_default();
+            if stale(&key) {
+                remove_if_exists(&path)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A deleted session's pending slot, ranges, history ledger, dismissed
+    /// history rows and plans.
+    pub fn purge_session_extraction(&self, session: &str) -> Result<(), MemoryError> {
+        self.purge_extraction(|key| match key {
+            [owner, ..] if key.len() == PLAN_KEY_LEN => owner == session,
+            [_, owner] => owner == session,
+            _ => false,
+        })
+    }
+
+    /// Plans of runs into a trashed bank. A run that only reads or teaches
+    /// it keeps its plan: replaying that plan is what keeps its receipts
+    /// matching its effects, and the plan goes when the run completes.
+    fn purge_bank_plans(&self, bank: &str) -> Result<(), MemoryError> {
+        self.purge_extraction(|key| key.len() == PLAN_KEY_LEN && key[1] == bank)
+    }
+
     /// Open the root, verify it is writable (a probe file — an unwritable
     /// data dir is boot-fatal; memory must never silently run in RAM), and
     /// load every bank.
@@ -381,11 +1351,31 @@ impl Store {
         name: &str,
         description: Option<&str>,
     ) -> Result<(Arc<Bank>, bool), MemoryError> {
+        self.ensure_bank_inner(name, description, false).await
+    }
+
+    /// Automatic extraction cannot undo a concurrent explicit deletion,
+    /// except of `default`, which materializes on use like everywhere else.
+    /// The policy check shares the bank-map lock with `trash_bank`.
+    pub(crate) async fn ensure_extraction_bank(
+        &self,
+        name: &str,
+        default: &str,
+    ) -> Result<(Arc<Bank>, bool), MemoryError> {
+        self.ensure_bank_inner(name, None, name != default).await
+    }
+
+    async fn ensure_bank_inner(
+        &self,
+        name: &str,
+        description: Option<&str>,
+        reject_deleted: bool,
+    ) -> Result<(Arc<Bank>, bool), MemoryError> {
         validate_name(name)?;
-        if let Some(existing) = self.banks.read().await.get(name) {
-            return Ok((existing.clone(), false));
-        }
         let mut banks = self.banks.write().await;
+        if reject_deleted && self.is_deleted(name) {
+            return Err(MemoryError::BankNotFound(name.to_string()));
+        }
         if let Some(existing) = banks.get(name) {
             return Ok((existing.clone(), false));
         }
@@ -398,7 +1388,7 @@ impl Store {
                 &dir.join(BANK_META),
                 format!(
                     "description: {}\n",
-                    serde_yaml::to_string(&desc).unwrap_or_default().trim()
+                    serde_yaml_ng::to_string(&desc).unwrap_or_default().trim()
                 )
                 .as_bytes(),
             )?;
@@ -412,7 +1402,7 @@ impl Store {
 
     /// Move the bank folder into `.trash/<name>-<ms>` — recoverable by
     /// hand, never destroyed.
-    pub async fn trash_bank(&self, name: &str) -> Result<String, MemoryError> {
+    pub async fn trash_bank(&self, name: &str, default_bank: &str) -> Result<String, MemoryError> {
         validate_name(name)?;
         let mut banks = self.banks.write().await;
         if !banks.contains_key(name) {
@@ -425,6 +1415,13 @@ impl Store {
         // not stranded on disk with no RAM entry until a reload.
         std::fs::rename(self.root.join(name), &dest)?;
         banks.remove(name);
+        // The default bank's runs go on (it materializes on use): its plans
+        // stay. The bank is already gone: a failed purge is logged, not reported.
+        if name != default_bank
+            && let Err(e) = run_blocking(|| self.purge_bank_plans(name)).await
+        {
+            tracing::warn!(bank = name, error = %e, "extraction plan purge failed");
+        }
         Ok(dest.display().to_string())
     }
 
@@ -464,13 +1461,35 @@ impl Store {
 
     /// Drop all in-RAM state and reload from disk (the recovery hatch after
     /// hand-editing files). The full-disk replay runs off the async worker
-    /// thread on the multi-thread runtime.
+    /// thread on the multi-thread runtime, with the map and every bank locked:
+    /// no write or bank creation lands between a file's replay and its
+    /// publication, and a handle taken before the reload sees the new state.
+    /// A bank still on disk that does not load keeps its last good state.
+    // shortcut: every memory call waits for the whole replay, 1.2 s at 50,000
+    // memories with vectors; lock one bank at a time past that.
     pub async fn reload(&self) -> Result<usize, MemoryError> {
+        let mut banks = self.banks.write().await;
+        let mut held = Vec::with_capacity(banks.len());
+        for bank in banks.values() {
+            held.push((bank, bank.inner.write().await));
+        }
         let root = self.root.clone();
-        let fresh = run_blocking(move || Store::open(root)).await?;
-        let loaded = fresh.banks.into_inner();
-        let count = loaded.values().len();
-        *self.banks.write().await = loaded;
+        let mut loaded = run_blocking(move || Store::open(root))
+            .await?
+            .banks
+            .into_inner();
+        let count = loaded.len();
+        for (bank, mut inner) in held {
+            if let Some(fresh) = loaded.get_mut(&bank.name).and_then(Arc::get_mut)
+                && let Some(replayed) = Arc::get_mut(&mut fresh.inner)
+            {
+                std::mem::swap(&mut *inner, replayed.get_mut());
+                fresh.inner = bank.inner.clone();
+            } else if bank.dir.is_dir() {
+                loaded.insert(bank.name.clone(), bank.clone());
+            }
+        }
+        *banks = loaded;
         Ok(count)
     }
 }
@@ -479,7 +1498,7 @@ impl Bank {
     fn load(name: &str, dir: PathBuf) -> Result<Self, MemoryError> {
         let description = std::fs::read_to_string(dir.join(BANK_META))
             .ok()
-            .and_then(|raw| serde_yaml::from_str::<serde_yaml::Value>(&raw).ok())
+            .and_then(|raw| serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&raw).ok())
             .and_then(|v| {
                 v.get("description")
                     .and_then(|d| d.as_str().map(String::from))
@@ -487,6 +1506,7 @@ impl Bank {
             .unwrap_or_default();
 
         let mut memories: HashMap<String, Memory> = HashMap::new();
+        let mut receipts = HashSet::new();
         let memories_path = dir.join(MEMORIES_FILE);
         if memories_path.exists() {
             let file = std::fs::File::open(&memories_path)?;
@@ -507,16 +1527,25 @@ impl Bank {
                             memories.insert(memory.id.clone(), memory);
                         }
                     }
-                    Err(e) => {
-                        tracing::warn!(bank = name, line = lineno + 1, error = %e, "skipping corrupt memory line");
-                    }
+                    Err(e) => match serde_json::from_str::<ReceiptLine>(&line) {
+                        Ok(receipt) => {
+                            receipts.insert(receipt.extraction_receipt);
+                        }
+                        Err(_) => {
+                            tracing::warn!(bank = name, line = lineno + 1, error = %e, "skipping corrupt memory line");
+                        }
+                    },
                 }
             }
         }
 
-        let mut index = Bm25Index::default();
-        for memory in memories.values().filter(|f| f.is_live()) {
-            index.add(memory);
+        let (mut index, mut retired) = (Bm25Index::default(), Bm25Index::default());
+        for memory in memories.values() {
+            if memory.is_live() {
+                index.add(memory);
+            } else if memory.superseded_by.is_some() {
+                retired.add(memory);
+            }
         }
 
         // Vector sidecar: last-wins by id; entries of retired or unknown
@@ -551,10 +1580,10 @@ impl Bank {
         // otherwise; ~19 KB each for a 1536-dim vector.
         // ponytail: compacts at open only; a long uptime grows until the
         // next boot or memory::reload.
-        if lines > 2 * vectors.len() {
-            if let Err(e) = compact_vectors(&vectors_path, &vectors, &memories) {
-                tracing::warn!(bank = name, error = %e, "vector sidecar compaction failed");
-            }
+        if lines > 2 * vectors.len()
+            && let Err(e) = compact_vectors(&vectors_path, &vectors, &memories)
+        {
+            tracing::warn!(bank = name, error = %e, "vector sidecar compaction failed");
         }
         drop(sidecar);
 
@@ -562,11 +1591,13 @@ impl Bank {
             name: name.to_string(),
             dir,
             description,
-            inner: RwLock::new(BankInner {
+            inner: Arc::new(RwLock::new(BankInner {
                 memories,
                 index,
+                retired,
                 vectors,
-            }),
+                receipts,
+            })),
         })
     }
 
@@ -637,13 +1668,82 @@ impl Bank {
         self.inner.read().await.vectors.len()
     }
 
+    /// `(covered, live)`: live memories with a vector a query embedded by
+    /// `model` can be compared with (the semantic arm's own rule: empty
+    /// `model` accepts any), of all live memories. Exact because `vectors`
+    /// only holds live records embedded from their current text.
+    pub async fn vector_coverage(&self, model: &str) -> (usize, usize) {
+        let inner = self.inner.read().await;
+        let covered = inner
+            .vectors
+            .values()
+            .filter(|(m, _)| model.is_empty() || m == model)
+            .count();
+        let live = inner.memories.values().filter(|f| f.is_live()).count();
+        (covered, live)
+    }
+
     /// THE single mutation choke point: append the full record (fsync),
     /// then update the map and the index together. Every save / update /
     /// pin / supersede / tombstone flows through here.
-    pub async fn commit(&self, mut memory: Memory) -> Result<CommitKind, MemoryError> {
-        // The backstop for every write path: no known secret shape reaches
-        // memories.jsonl, whoever built the record (the entry points redact
-        // first, so dedup fingerprints the redacted text).
+    pub async fn commit(&self, memory: Memory) -> Result<CommitKind, MemoryError> {
+        Ok(self
+            .commit_inner(memory, None)
+            .await?
+            .expect("an unguarded commit has no snapshot to conflict with"))
+    }
+
+    /// Guard read/modify/write callers against a consolidation or edit that
+    /// committed after their read. `expected` None means the id must still
+    /// be absent. `Ok(None)`: the record changed, nothing was written.
+    pub async fn commit_expected(
+        &self,
+        memory: Memory,
+        expected: Option<&Memory>,
+    ) -> Result<Option<CommitKind>, MemoryError> {
+        self.commit_inner(memory, Some(expected)).await
+    }
+
+    async fn commit_inner(
+        &self,
+        mut memory: Memory,
+        expected: Option<Option<&Memory>>,
+    ) -> Result<Option<CommitKind>, MemoryError> {
+        self.redact_record(&mut memory);
+        let mut inner = self.inner.write().await;
+        if expected.is_some_and(|expected| inner.memories.get(&memory.id) != expected) {
+            return Ok(None);
+        }
+        let mut line = Vec::new();
+        push_line(&mut line, &memory)?;
+        // The write lock must span the fsync (append order = replay
+        // order), but a slow disk must not stall this Tokio worker thread.
+        let path = self.dir.join(MEMORIES_FILE);
+        run_blocking(move || append_log(&path, &line)).await?;
+
+        let kind = if inner.memories.contains_key(&memory.id) {
+            CommitKind::Updated
+        } else {
+            CommitKind::Created
+        };
+        // The text changed under this id: any stored vector embeds the old
+        // text. Drop it so unembedded() re-lists the record for backfill.
+        if inner
+            .memories
+            .get(&memory.id)
+            .is_some_and(|prev| prev.text != memory.text)
+        {
+            inner.vectors.remove(&memory.id);
+        }
+        inner.publish(memory);
+        Ok(Some(kind))
+    }
+
+    /// The backstop for every write path: no known secret shape reaches
+    /// memories.jsonl, whoever built the record (the entry points redact
+    /// first, so dedup fingerprints the redacted text), a record stored
+    /// before a pattern existed included.
+    fn redact_record(&self, memory: &mut Memory) {
         let mut redacted = crate::redact::redact(&memory.text);
         redacted
             .labels
@@ -656,68 +1756,155 @@ impl Bank {
                 "redacted secrets from a memory at commit");
             memory.text = redacted.text;
         }
-        let mut inner = self.inner.write().await;
-        let line = serde_json::to_string(&memory)
-            .map_err(|e| MemoryError::Storage(format!("serialize memory: {e}")))?;
-        // The write lock must span the fsync (append order = replay
-        // order), but a slow disk must not stall this Tokio worker thread:
-        // on the multi-thread runtime, block_in_place keeps the ordering
-        // while letting other tasks run (current-thread runtimes — tests —
-        // cannot yield this way and just run inline).
-        let path = self.dir.join(MEMORIES_FILE);
-        run_blocking(move || -> Result<(), MemoryError> {
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .read(true)
-                .append(true)
-                .open(path)?;
-            // A last line without its newline (a hand edit, a torn write)
-            // would fuse with this record: both unparseable on replay, and
-            // a lost tombstone brings its memory back. One buffer, one
-            // write: no kill between record and newline.
-            let mut buf = Vec::with_capacity(line.len() + 2);
-            if file.metadata()?.len() > 0 {
-                let mut last = [0u8];
-                file.seek(std::io::SeekFrom::End(-1))?;
-                file.read_exact(&mut last)?;
-                if last[0] != b'\n' {
-                    buf.push(b'\n');
-                }
-            }
-            buf.extend_from_slice(line.as_bytes());
-            buf.push(b'\n');
-            file.write_all(&buf)?;
-            file.sync_data()?;
-            Ok(())
-        })
-        .await?;
+    }
 
-        let kind = if inner.memories.contains_key(&memory.id) {
-            CommitKind::Updated
-        } else {
-            CommitKind::Created
-        };
-        if memory.is_live() {
-            inner.index.add(&memory);
-        } else {
-            inner.index.remove(&memory.id);
+    /// Publish one extraction effect and its source receipt in one append.
+    /// `old`, when given, is retired by `replacement` in the same write.
+    /// `Ok(None)`: the receipt was already recorded, or a snapshot changed
+    /// since the extraction read it; a conflict appends a terminal skipped
+    /// receipt and publishes neither record. A stored record never fails
+    /// the effect: one carrying a secret is written redacted, and one the
+    /// injection screen flags (only a stored twin can be) skips it.
+    pub async fn extraction_expected(
+        &self,
+        receipt: &str,
+        mut replacement: Memory,
+        expected: Option<&Memory>,
+        old: Option<&Memory>,
+    ) -> Result<Option<Option<Memory>>, MemoryError> {
+        if old.is_some_and(|old| old.id == replacement.id || old.pinned || !old.is_live())
+            || !replacement.is_live()
+            || expected.is_some_and(|m| !m.is_live() || (m.pinned && m != &replacement))
+        {
+            return Err(MemoryError::InvalidInput(
+                "invalid extraction boundary".into(),
+            ));
         }
-        // The text changed under this id: any stored vector embeds the old
-        // text. Drop it so unembedded() re-lists the record for backfill.
-        let stale_vector = !memory.is_live()
-            || inner
-                .memories
-                .get(&memory.id)
-                .is_some_and(|prev| prev.text != memory.text);
-        if stale_vector {
-            inner.vectors.remove(&memory.id);
+        let flagged = crate::redact::reject_injection("extraction", &replacement.text).is_err();
+        self.redact_record(&mut replacement);
+        let mut inner = self.inner.write().await;
+        if inner.receipts.contains(receipt) {
+            return Ok(None);
         }
-        inner.memories.insert(memory.id.clone(), memory);
-        Ok(kind)
+        let conflict = flagged
+            || inner.memories.get(&replacement.id) != expected
+            || old.is_some_and(|old| inner.memories.get(&old.id) != Some(old));
+        let retired = old.filter(|_| !conflict).map(|old| {
+            let mut retired = crate::functions::items::supersede_transition(
+                old.clone(),
+                replacement.clone(),
+                false,
+                now_ms(),
+            )
+            .0;
+            self.redact_record(&mut retired);
+            retired
+        });
+        let mut lines = Vec::new();
+        if !conflict {
+            push_line(&mut lines, &replacement)?;
+            if let Some(record) = &retired {
+                push_line(&mut lines, record)?;
+            }
+        }
+        push_line(
+            &mut lines,
+            &ReceiptLine {
+                extraction_receipt: receipt.to_string(),
+                disposition: conflict.then_some(Disposition::ExpectedConflict),
+            },
+        )?;
+        let path = self.dir.join(MEMORIES_FILE);
+        run_blocking(move || append_log(&path, &lines)).await?;
+        inner.receipts.insert(receipt.to_string());
+        if conflict {
+            return Ok(None);
+        }
+        if inner
+            .memories
+            .get(&replacement.id)
+            .is_some_and(|m| m.text != replacement.text)
+        {
+            inner.vectors.remove(&replacement.id);
+        }
+        inner.publish(replacement);
+        if let Some(retired) = &retired {
+            inner.publish(retired.clone());
+        }
+        Ok(Some(retired))
+    }
+
+    /// Whether this bank's log already holds an extraction receipt.
+    pub async fn extraction_seen(&self, receipt: &str) -> bool {
+        self.inner.read().await.receipts.contains(receipt)
+    }
+
+    /// Joint compare-and-write for consolidation. The bank write lock covers
+    /// BOTH preconditions, the transition, the append and index publication.
+    pub async fn supersede(
+        &self,
+        id: &str,
+        winner_id: &str,
+        reinforce: bool,
+        expected: (Option<&serde_json::Value>, Option<&serde_json::Value>),
+    ) -> Result<(Memory, Option<Memory>), MemoryError> {
+        if id == winner_id {
+            return Err(MemoryError::InvalidInput(
+                "a memory cannot supersede itself".into(),
+            ));
+        }
+        let mut inner = self.inner.write().await;
+        let loser = inner
+            .memories
+            .get(id)
+            .cloned()
+            .ok_or_else(|| MemoryError::MemoryNotFound(id.into()))?;
+        let winner = inner
+            .memories
+            .get(winner_id)
+            .cloned()
+            .ok_or_else(|| MemoryError::MemoryNotFound(winner_id.into()))?;
+        for (record, snapshot) in [(&loser, expected.0), (&winner, expected.1)] {
+            if let Some(snapshot) = snapshot
+                && !snapshot_matches(record, snapshot)?
+            {
+                return Err(MemoryError::InvalidInput(format!(
+                    "memory `{}` changed since expected snapshot",
+                    record.id
+                )));
+            }
+        }
+        if loser.pinned || !loser.is_live() || !winner.is_live() {
+            return Err(MemoryError::InvalidInput(
+                "supersede requires a live unpinned loser and a live winner".into(),
+            ));
+        }
+        let (mut retired, mut survivor) =
+            crate::functions::items::supersede_transition(loser, winner, reinforce, now_ms());
+        // A loaded record can predate commit-time redaction: it is written
+        // back redacted, never with its secret again.
+        for memory in std::iter::once(&mut retired).chain(survivor.iter_mut()) {
+            self.redact_record(memory);
+        }
+        let mut lines = Vec::new();
+        for memory in std::iter::once(&retired).chain(survivor.iter()) {
+            push_line(&mut lines, memory)?;
+        }
+        let path = self.dir.join(MEMORIES_FILE);
+        run_blocking(move || append_log(&path, &lines)).await?;
+        for memory in std::iter::once(&retired).chain(survivor.iter()) {
+            inner.publish(memory.clone());
+        }
+        Ok((retired, survivor))
     }
 
     pub async fn get(&self, id: &str) -> Option<Memory> {
         self.inner.read().await.memories.get(id).cloned()
+    }
+
+    /// The live record at the end of `id`'s `superseded_by` chain, if any.
+    pub async fn live_successor(&self, id: &str) -> Option<Memory> {
+        self.inner.read().await.live_successor(id).cloned()
     }
 
     /// Newest-first page. `include_superseded` also returns tombstoned /
@@ -743,6 +1930,19 @@ impl Bank {
         (page, total)
     }
 
+    /// Live pinned memories, most recently updated first, as [`Self::list`] orders them.
+    pub async fn pinned(&self) -> Vec<Memory> {
+        let inner = self.inner.read().await;
+        let mut pinned: Vec<Memory> = inner
+            .memories
+            .values()
+            .filter(|m| m.is_live() && m.pinned)
+            .cloned()
+            .collect();
+        pinned.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+        pinned
+    }
+
     /// Distinct tags across live memories with usage counts, most used
     /// first (the console's filter source).
     pub async fn tags(&self) -> Vec<(String, usize)> {
@@ -751,6 +1951,21 @@ impl Bank {
         for m in inner.memories.values().filter(|f| f.is_live()) {
             for tag in &m.tags {
                 *counts.entry(tag.clone()).or_default() += 1;
+            }
+        }
+        let mut out: Vec<(String, usize)> = counts.into_iter().collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        out
+    }
+
+    /// Distinct entities across the live memories `keep` accepts, with usage
+    /// counts, most used first, ties by name (the handles extraction lists).
+    pub async fn entities(&self, keep: impl Fn(&Memory) -> bool) -> Vec<(String, usize)> {
+        let inner = self.inner.read().await;
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for m in inner.memories.values().filter(|m| m.is_live() && keep(m)) {
+            for entity in &m.entities {
+                *counts.entry(entity.clone()).or_default() += 1;
             }
         }
         let mut out: Vec<(String, usize)> = counts.into_iter().collect();
@@ -772,6 +1987,21 @@ impl Bank {
             .collect()
     }
 
+    /// Memories saved or brought back from `turn_id` (`source.turn_id`),
+    /// retired ones included.
+    pub async fn saved_in_turn(&self, turn_id: &str) -> usize {
+        let inner = self.inner.read().await;
+        inner
+            .memories
+            .values()
+            .filter(|m| {
+                m.source
+                    .as_ref()
+                    .is_some_and(|s| s.turn_id.as_deref() == Some(turn_id))
+            })
+            .count()
+    }
+
     pub async fn counts(&self) -> (usize, usize) {
         let inner = self.inner.read().await;
         let live = inner.memories.values().filter(|f| f.is_live()).count();
@@ -791,7 +2021,9 @@ impl Bank {
     /// to the `user` entity handle so identity questions reach the memories
     /// phrased third-person about the user; the injection hook counts that
     /// `user` as a match only in a question of pronouns alone ("who am I"),
-    /// or with `MEMORY_VERBS` ("what do you know about me").
+    /// or with `MEMORY_VERBS` ("what do you know about me"). A query matching
+    /// a superseded memory's words reaches the live memory that replaced it;
+    /// the retired one ranks only in the history view.
     ///
     /// `embedding_model` is the model the provider REPORTED for `query_vec`;
     /// vectors are tagged the same way, so ones from any other model (an
@@ -823,13 +2055,12 @@ impl Bank {
     /// (only what the caller can rank sets the scale): what a caller
     /// merging several banks into one ranking passes to
     /// [`Bank::recall_scaled`] (the maximum over all of them), so every bank's
-    /// lexical arm divides by the same number.
+    /// lexical arm divides by the same number. A retired line that reaches
+    /// a live memory counts, as it did while live.
     pub async fn bm25_max(&self, query: &str, keep: impl Fn(&Memory) -> bool) -> f32 {
         let inner = self.inner.read().await;
-        inner
-            .index
-            .score(&query_tokens(query).0)
-            .into_iter()
+        let (live, via) = inner.bm25(&query_tokens(query).0, &keep);
+        live.into_iter()
             .filter(|(id, _)| {
                 inner
                     .memories
@@ -837,6 +2068,7 @@ impl Bank {
                     .is_some_and(|m| m.is_live() && keep(m))
             })
             .map(|(_, s)| s)
+            .chain(via.values().flatten().map(|(_, s)| *s))
             .fold(0.0, f32::max)
     }
 
@@ -862,14 +2094,17 @@ impl Bank {
             half_life_days,
             include_superseded,
             bm25_max,
+            |_| true,
         )
         .await
         .0
     }
 
-    /// [`Bank::recall_scaled`] plus, for every candidate it ranked (also
-    /// those `limit` cut), the [`Evidence`] of why it matched. The ranking
-    /// is the same arithmetic; the evidence only reads it.
+    /// [`Bank::recall_scaled`] over the memories `keep` accepts, reached
+    /// through superseded records it accepts (what a layer is read for),
+    /// plus, for every candidate it ranked (also those `limit` cut), the
+    /// [`Evidence`] of why it matched. The ranking is the same arithmetic;
+    /// the evidence only reads it.
     #[allow(clippy::too_many_arguments)]
     pub async fn recall_evidence(
         &self,
@@ -880,6 +2115,7 @@ impl Bank {
         half_life_days: u64,
         include_superseded: bool,
         bm25_max: f32,
+        keep: impl Fn(&Memory) -> bool,
     ) -> (Vec<(Memory, f32)>, HashMap<String, Evidence>) {
         let (query_tokens, expanded) = query_tokens(query);
         if query_tokens.is_empty() && query_vec.is_none() {
@@ -906,8 +2142,34 @@ impl Bank {
             // A question of pronouns alone, or of what memory holds of them, is about the user.
             content = vec!["user"];
         }
+        // The content words used outside the requested slot ("in which city"):
+        // a word inside it names the answer's kind, which the answer need not repeat.
+        let slot = crate::query_projection::requested_slot(query, &words);
+        let relation: Vec<&str> = match &slot {
+            Some(slot) => content
+                .iter()
+                .copied()
+                .filter(|t| {
+                    words
+                        .iter()
+                        .enumerate()
+                        .any(|(i, w)| w == *t && !slot.contains(&i))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
         let inner = self.inner.read().await;
-        let mut bm25 = inner.index.score(&query_tokens);
+        let (mut bm25, via) = inner.bm25(&query_tokens, &keep);
+        for id in via.keys() {
+            bm25.entry(id.clone()).or_insert(0.0);
+        }
+        // Its own indexed text, or a predecessor's the query matched.
+        let holds = |t: &str, id: &str| {
+            inner.index.has(t, id)
+                || via
+                    .get(id)
+                    .is_some_and(|rs| rs.iter().any(|(r, _)| inner.retired.has(t, &r.id)))
+        };
         // The BM25 index only holds LIVE records, so a history query must
         // seed non-live candidates itself (score 0.0: entity, pin,
         // corroboration, and recency fusion still rank them).
@@ -943,7 +2205,8 @@ impl Bank {
             .into_iter()
             .filter_map(|(id, s)| {
                 let f = inner.memories.get(&id)?;
-                (include_superseded || f.is_live()).then(|| (f.clone(), s, sem.get(&id).copied()))
+                ((include_superseded || f.is_live()) && keep(f))
+                    .then(|| (f.clone(), s, sem.get(&id).copied()))
             })
             .collect();
         // BM25 over the caller's shared maximum (computed over what it can
@@ -952,7 +2215,11 @@ impl Bank {
         let max_bm25 = if bm25_max > 0.0 {
             bm25_max
         } else {
-            candidates.iter().map(|c| c.1).fold(f32::EPSILON, f32::max)
+            candidates
+                .iter()
+                .map(|c| c.1)
+                .chain(via.values().flatten().map(|(_, s)| *s))
+                .fold(f32::EPSILON, f32::max)
         };
         // Population mean and sd of the query's cosine over the pool; a
         // z-score needs a pool big enough to mean anything and some spread.
@@ -967,20 +2234,38 @@ impl Bank {
             // Semantic joins lexical BEFORE fusion so recency decays
             // both alike.
             let sem = ((cos.unwrap_or(0.0) - anchor) / (1.0 - anchor)).max(0.0);
-            let relevance = s / max_bm25 + weight * sem;
-            let fused =
+            let mut lexical = s / max_bm25;
+            let mut relevance = lexical + weight * sem;
+            let mut fused =
                 crate::index::fused_score(relevance, &f, &query_tokens, now, half_life_days);
+            // Reached through a predecessor's words, it ranks as that line
+            // stood (its age and boosts), never higher: the successor's
+            // freshness would lift a stray word of an old line.
+            for &(r, rs) in via.get(&f.id).into_iter().flatten() {
+                let lex = rs / max_bm25;
+                let as_r = crate::index::fused_score(lex, r, &query_tokens, now, half_life_days);
+                fused = fused.max(as_r);
+                lexical = lexical.max(lex);
+                relevance = relevance.max(lex);
+            }
             evidence.insert(
                 f.id.clone(),
                 Evidence {
                     matched: content
                         .iter()
-                        .filter(|t| inner.index.has(t, &f.id))
+                        .filter(|t| holds(t, &f.id))
                         .map(|t| t.to_string())
                         .collect(),
+                    relation_matched: relation
+                        .iter()
+                        .filter(|t| holds(t, &f.id))
+                        .map(|t| t.to_string())
+                        .collect(),
+                    relation_terms: relation.len(),
+                    requested_slot: slot.clone(),
                     terms: content.len(),
                     of_me: expanded && of_me,
-                    lexical: s / max_bm25,
+                    lexical,
                     relevance,
                     cosine: cos,
                     z: cos.and_then(z_of),
@@ -1058,6 +2343,36 @@ impl Bank {
         self.dir.join(RULES_DIR)
     }
 
+    /// Publish a learned-rule merge unless the rule changed since `expected`
+    /// was read. Both sides are compared redacted: `expected` is the redacted
+    /// text the merge started from. `Ok(None)`: it changed, nothing written;
+    /// `Ok(Some(changed))`: published, `changed` when the file was rewritten.
+    /// `memory::rule::set` with `expected` publishes through it too.
+    pub fn extraction_rule_expected(
+        &self,
+        name: &str,
+        expected: &str,
+        content: &str,
+    ) -> Result<Option<bool>, MemoryError> {
+        validate_name(name)?;
+        // A rule written between the compare and the write would be lost.
+        let _lock = rule_write_lock();
+        let path = self.rules_dir().join(format!("{name}.md"));
+        let current = match std::fs::read_to_string(&path) {
+            Ok(current) => current,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e.into()),
+        };
+        if crate::redact::redact(&current).text != expected {
+            return Ok(None);
+        }
+        if content == expected {
+            return Ok(Some(false));
+        }
+        self.write_rule(name, content)?;
+        Ok(Some(true))
+    }
+
     pub fn list_rules(&self) -> Result<Vec<Rule>, MemoryError> {
         let dir = self.rules_dir();
         if !dir.exists() {
@@ -1100,6 +2415,12 @@ impl Bank {
 
     /// Atomic write ([`write_atomic`]); empty content removes the rule.
     pub fn set_rule(&self, name: &str, content: &str) -> Result<(), MemoryError> {
+        let _lock = rule_write_lock();
+        self.write_rule(name, content)
+    }
+
+    /// [`Bank::set_rule`] for a caller holding [`rule_write_lock`].
+    fn write_rule(&self, name: &str, content: &str) -> Result<(), MemoryError> {
         validate_name(name)?;
         // Rules are injected into every turn: no known secret shape is kept.
         let redacted = crate::redact::redact(content);
@@ -1109,7 +2430,12 @@ impl Bank {
         }
         let content = redacted.text.as_str();
         let dir = self.rules_dir();
-        std::fs::create_dir_all(&dir)?;
+        // Never the bank folder too: one trashed under a held handle (a
+        // running extraction) stays deleted.
+        match std::fs::create_dir(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
+            _ => {}
+        }
         let path = dir.join(format!("{name}.md"));
         if content.trim().is_empty() {
             if path.exists() {
@@ -1129,7 +2455,342 @@ impl Bank {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{fingerprint, Confidence};
+    use crate::types::{Confidence, fingerprint};
+
+    #[test]
+    fn authenticated_history_bytes_are_atomic_across_reopen_and_retry() {
+        use crate::extraction_proof::{Attestation, Row, Terminal};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().into()).unwrap();
+        let row = Row {
+            source_kind: "direct".into(),
+            attestation: Attestation {
+                version: 1,
+                session_id: "synthetic".into(),
+                turn_id: "original".into(),
+                entry_id: "entry".into(),
+                text_sha256: "a".repeat(64),
+                policy: "on".into(),
+                bank: Some("private".into()),
+                layer: None,
+                agent: None,
+                derived: false,
+                terminal: Terminal {
+                    status: "failed".into(),
+                    exchange_finished: true,
+                },
+            },
+        };
+        store
+            .save_authenticated_history("synthetic", std::slice::from_ref(&row))
+            .unwrap();
+        let key = serde_json::json!(["authenticated-history-v1", "synthetic"]).to_string();
+        let path = store.extraction_plan_path(&key);
+        let bytes = std::fs::read(&path).unwrap();
+        let pending = serde_json::json!({"saved":"original pending"});
+        store
+            .set_pending_extraction("synthetic", pending.clone())
+            .unwrap();
+        let mut huge = row.clone();
+        huge.attestation.turn_id = "retry".into();
+        huge.attestation.bank = Some("b".repeat(17000));
+        assert!(
+            store
+                .save_authenticated_history("synthetic", &[huge])
+                .is_err()
+        );
+        assert!(
+            store
+                .save_authenticated_history("synthetic", &[row.clone(), row.clone()])
+                .is_err()
+        );
+        let aggregate: Vec<_> = (0..1024)
+            .map(|n| {
+                let mut r = row.clone();
+                r.attestation.turn_id = format!("{n:04}{}", "t".repeat(252));
+                r.attestation.session_id = "s".repeat(256);
+                r.attestation.entry_id = "e".repeat(256);
+                r.attestation.bank = Some("b".repeat(256));
+                r.attestation.layer = Some("l".repeat(256));
+                r.attestation.agent = Some("a".repeat(256));
+                r
+            })
+            .collect();
+        assert!(
+            store
+                .save_authenticated_history("synthetic", &aggregate)
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        // Individually bounded deliveries cannot overflow a persisted union.
+        let union_dir = tempfile::tempdir().unwrap();
+        let union = Store::open(union_dir.path().into()).unwrap();
+        union
+            .save_authenticated_history("synthetic", &aggregate[..350])
+            .unwrap();
+        let union_path = union.extraction_plan_path(&key);
+        let union_before = std::fs::read(&union_path).unwrap();
+        assert!(
+            union
+                .save_authenticated_history("synthetic", &aggregate[350..700])
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&union_path).unwrap(), union_before);
+        union
+            .save_authenticated_history("synthetic", std::slice::from_ref(&row))
+            .unwrap();
+        assert_eq!(union.authenticated_history("synthetic").unwrap().len(), 351);
+        let reopened = Store::open(dir.path().into()).unwrap();
+        assert_eq!(
+            reopened.authenticated_history("synthetic").unwrap(),
+            vec![row.clone()]
+        );
+        assert_eq!(
+            reopened.pending_extraction("synthetic").unwrap(),
+            Some(pending.clone())
+        );
+        // The exact raw-file limit remains readable: whitespace counts, but
+        // does not change the authenticated complete JSON record.
+        let mut exact = bytes.clone();
+        exact.resize(crate::extraction_proof::RECORD_BYTES, b' ');
+        std::fs::write(&path, &exact).unwrap();
+        assert_eq!(
+            Store::open(dir.path().into())
+                .unwrap()
+                .authenticated_history("synthetic")
+                .unwrap(),
+            vec![row.clone()]
+        );
+        // A small enough file can still have a forbidden per-row allocation.
+        let mut malformed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        malformed["plan"][0]["attestation"]["bank"] = serde_json::json!("x".repeat(17000));
+        let malformed = serde_json::to_vec(&malformed).unwrap();
+        std::fs::write(&path, &malformed).unwrap();
+        let stale = Store::open(dir.path().into()).unwrap();
+        assert!(stale.authenticated_history("synthetic").is_err());
+        assert!(
+            stale
+                .save_authenticated_history("synthetic", std::slice::from_ref(&row))
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), malformed);
+        // On-disk oversized record must be refused before JSON decoding, even
+        // when trailing whitespace could otherwise deserialize successfully.
+        let mut oversized = bytes.clone();
+        oversized.resize(crate::extraction_proof::RECORD_BYTES + 1, b' ');
+        std::fs::write(&path, &oversized).unwrap();
+        let reopened = Store::open(dir.path().into()).unwrap();
+        assert!(reopened.authenticated_history("synthetic").is_err());
+        assert!(
+            reopened
+                .save_authenticated_history("synthetic", std::slice::from_ref(&row))
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), oversized);
+        assert_eq!(
+            reopened.pending_extraction("synthetic").unwrap(),
+            Some(pending)
+        );
+        std::fs::write(&path, bytes).unwrap();
+        let mut retry = row;
+        retry.attestation.turn_id = "valid-retry".into();
+        // A maximum permitted identifier is a real persisted boundary control.
+        retry.attestation.entry_id = "e".repeat(256);
+        reopened
+            .save_authenticated_history("synthetic", std::slice::from_ref(&retry))
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        reopened
+            .save_authenticated_history("synthetic", &[retry])
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(
+            Store::open(dir.path().into())
+                .unwrap()
+                .authenticated_history("synthetic")
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn an_acknowledged_range_takes_its_plan_and_history_rows_with_it() {
+        use crate::extraction_proof::{Attestation, Row, Terminal};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().into()).unwrap();
+        let row = |entry: &str| Row {
+            source_kind: "direct".into(),
+            attestation: Attestation {
+                version: 1,
+                session_id: "s".into(),
+                turn_id: format!("turn-{entry}"),
+                entry_id: entry.into(),
+                text_sha256: "a".repeat(64),
+                policy: "on".into(),
+                bank: Some("private".into()),
+                layer: None,
+                agent: None,
+                derived: false,
+                terminal: Terminal {
+                    status: "failed".into(),
+                    exchange_finished: true,
+                },
+            },
+        };
+        store
+            .save_authenticated_history("s", &[row("e1"), row("e2")])
+            .unwrap();
+        let entries = vec![("e1".into(), "user".into(), "source".into(), 1)];
+        let range = PendingExtraction {
+            version: 1,
+            source_digest: Some(PendingExtraction::digest(&entries)),
+            entries,
+            bank: "private".into(),
+            derived: false,
+            agent: None,
+            turn_id: Some("turn-e1".into()),
+            attempts: 0,
+        };
+        let plan = range.source_key("s");
+        store
+            .save_extraction_plan(&plan, &serde_json::json!({"items":[]}))
+            .unwrap();
+        store
+            .retain_extraction_range("s", range.clone(), false)
+            .unwrap();
+        assert!(store.extraction_plan(&plan).unwrap().is_some());
+        store
+            .retain_extraction_range("s", range.clone(), true)
+            .unwrap();
+        // Completed: never executed again, so its plan is gone already.
+        assert_eq!(store.extraction_plan(&plan).unwrap(), None);
+        store.acknowledge_extraction_range("s", &range).unwrap();
+        assert!(store.extraction_ranges("s").unwrap().is_empty());
+        let rows = store.authenticated_history("s").unwrap();
+        assert_eq!(rows, [row("e2")], "rows at or before the cursor go");
+        // Pruning the last row removes the ledger file.
+        store
+            .prune_authenticated_history("s", &HashSet::from(["e2"]))
+            .unwrap();
+        assert!(store.authenticated_history("s").unwrap().is_empty());
+        assert!(!store.extraction_plan_path(&history_key("s")).exists());
+    }
+
+    #[test]
+    fn extraction_public_identifiers_reject_atomically_before_keys_and_retry() {
+        use serde_json::Value;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().into()).unwrap();
+        let entries = vec![("entry".into(), "user".into(), "source".into(), 1)];
+        let pending = PendingExtraction {
+            version: 1,
+            source_digest: Some(PendingExtraction::digest(&entries)),
+            entries,
+            bank: "private".into(),
+            derived: false,
+            agent: None,
+            turn_id: None,
+            attempts: 0,
+        };
+        let session = "s".repeat(256);
+        store
+            .set_pending_extraction(&session, serde_json::to_value(&pending).unwrap())
+            .unwrap();
+        store
+            .retain_extraction_range(&session, pending.clone(), false)
+            .unwrap();
+        let snapshot = || {
+            let mut files = std::fs::read_dir(dir.path().join(".extraction"))
+                .unwrap()
+                .map(|entry| {
+                    let path = entry.unwrap().path();
+                    (path.clone(), std::fs::read(path).unwrap())
+                })
+                .collect::<Vec<_>>();
+            files.sort();
+            files
+        };
+        let before = snapshot();
+        for invalid in ["s".repeat(257), String::new()] {
+            assert!(store.pending_extraction(&invalid).is_err());
+            assert!(store.extraction_ranges(&invalid).is_err());
+            assert!(store.set_pending_extraction(&invalid, Value::Null).is_err());
+            assert!(
+                store
+                    .retain_extraction_range(&invalid, pending.clone(), true)
+                    .is_err()
+            );
+            assert!(
+                store
+                    .acknowledge_extraction_range(&invalid, &pending)
+                    .is_err()
+            );
+            assert!(store.authenticated_history(&invalid).is_err());
+            assert!(store.save_authenticated_history(&invalid, &[]).is_err());
+            assert!(store.dismissed_history(&invalid).is_err());
+            assert!(store.save_dismissed_history(&invalid, &[]).is_err());
+            assert_eq!(snapshot(), before);
+        }
+        let oversized_source = "x".repeat(crate::extraction_proof::SOURCE_BYTES / 6 + 1);
+        assert!(store.extraction_plan(&oversized_source).is_err());
+        assert!(
+            store
+                .save_extraction_plan(&oversized_source, &Value::Null)
+                .is_err()
+        );
+        let mut bad = pending.clone();
+        bad.entries[0].0 = "i".repeat(257);
+        assert!(
+            store
+                .retain_extraction_range(&session, bad.clone(), true)
+                .is_err()
+        );
+        assert!(store.acknowledge_extraction_range(&session, &bad).is_err());
+        assert!(
+            store
+                .set_pending_extraction(&session, serde_json::to_value(&bad).unwrap())
+                .is_err()
+        );
+        bad.entries[0].0 = "entry".into();
+        bad.entries[0].2 = "x".repeat(crate::extraction_proof::TEXT_BYTES + 1);
+        assert!(store.retain_extraction_range(&session, bad, true).is_err());
+        assert_eq!(snapshot(), before);
+        let mut aggregate = pending.clone();
+        aggregate.entries = (0..9)
+            .map(|n| {
+                (
+                    format!("entry-{n}"),
+                    "user".into(),
+                    "x".repeat(80 * 1024),
+                    1,
+                )
+            })
+            .collect();
+        assert!(
+            store
+                .retain_extraction_range(&session, aggregate.clone(), true)
+                .is_err()
+        );
+        assert!(
+            store
+                .set_pending_extraction(&session, serde_json::to_value(aggregate).unwrap())
+                .is_err()
+        );
+        assert_eq!(snapshot(), before);
+        let reopened = Store::open(dir.path().into()).unwrap();
+        assert_eq!(
+            reopened.pending_extraction(&session).unwrap(),
+            Some(serde_json::to_value(&pending).unwrap())
+        );
+        reopened
+            .retain_extraction_range(&session, pending.clone(), true)
+            .unwrap();
+        reopened
+            .acknowledge_extraction_range(&session, &pending)
+            .unwrap();
+        assert!(reopened.extraction_ranges(&session).unwrap().is_empty());
+    }
 
     fn memory(text: &str) -> Memory {
         Memory {
@@ -1277,10 +2938,12 @@ mod tests {
         assert_eq!(bank2.vector_count().await, 0, "and on reopen");
 
         // A vector landing after the retirement is refused.
-        assert!(!bank
-            .set_vector(&m.id, "m", &m.text, vec![0.5])
-            .await
-            .unwrap());
+        assert!(
+            !bank
+                .set_vector(&m.id, "m", &m.text, vec![0.5])
+                .await
+                .unwrap()
+        );
         // Revived, the record is backfill work again.
         let mut back = gone;
         back.invalid_at = None;
@@ -1301,6 +2964,10 @@ mod tests {
         assert!(expanded);
         let (tokens, expanded) = query_tokens("does the user live in the US");
         assert_eq!(tokens, ["user", "live", "us"]);
+        assert!(!expanded);
+        // Only English pronouns are the user: "EU" is a region, kept as a word.
+        let (tokens, expanded) = query_tokens("Which EU region do we deploy to?");
+        assert_eq!(tokens, ["eu", "region", "deploy"]);
         assert!(!expanded);
         // An all-stopword query keeps its tokens rather than matching nothing.
         assert_eq!(query_tokens("what is it").0, ["what", "is", "it"]);
@@ -1363,19 +3030,22 @@ mod tests {
         f.invalid_at = Some(now_ms());
         f.revision = 2;
         bank.commit(f.clone()).await.unwrap();
-        assert!(bank
-            .recall("api port", None, "", 5, 30, false)
-            .await
-            .is_empty());
+        assert!(
+            bank.recall("api port", None, "", 5, 30, false)
+                .await
+                .is_empty()
+        );
         assert!(bank.get(&f.id).await.unwrap().invalid_at.is_some());
 
         // And the same is true after a reopen.
         let store2 = Store::open(dir.path().to_path_buf()).unwrap();
         let bank2 = store2.bank("main").await.unwrap();
-        assert!(bank2
-            .recall("api port", None, "", 5, 30, false)
-            .await
-            .is_empty());
+        assert!(
+            bank2
+                .recall("api port", None, "", 5, 30, false)
+                .await
+                .is_empty()
+        );
         let (memories, total) = bank2.list(10, 0, true, None).await;
         assert_eq!(total, 1);
         assert!(memories[0].invalid_at.is_some());
@@ -1446,7 +3116,7 @@ mod tests {
         let store = Store::open(dir.path().to_path_buf()).unwrap();
         store.ensure_bank("blog", None).await.unwrap();
         store.ensure_bank("blog-old", None).await.unwrap();
-        store.trash_bank("blog-old").await.unwrap();
+        store.trash_bank("blog-old", "main").await.unwrap();
         assert!(store.is_deleted("blog-old"));
         assert!(
             !store.is_deleted("blog"),
@@ -1456,7 +3126,7 @@ mod tests {
             !store.is_deleted("never"),
             "a bank that never existed is not deleted"
         );
-        store.trash_bank("blog").await.unwrap();
+        store.trash_bank("blog", "main").await.unwrap();
         assert!(store.is_deleted("blog"));
         store.ensure_bank("blog", None).await.unwrap();
         assert!(
@@ -1471,9 +3141,53 @@ mod tests {
         let store = Store::open(dir.path().to_path_buf()).unwrap();
         let (bank, _) = store.ensure_bank("scratch", None).await.unwrap();
         bank.commit(memory("keep me recoverable")).await.unwrap();
-        let dest = store.trash_bank("scratch").await.unwrap();
+        let dest = store.trash_bank("scratch", "main").await.unwrap();
         assert!(std::path::Path::new(&dest).join(MEMORIES_FILE).exists());
         assert!(store.bank("scratch").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_rule_write_never_brings_a_trashed_bank_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("scratch", None).await.unwrap();
+        store.trash_bank("scratch", "main").await.unwrap();
+        // A handle taken before the trash, as a running extraction holds.
+        assert!(
+            bank.extraction_rule_expected("learned", "", "- Learned line.\n")
+                .is_err()
+        );
+        assert!(bank.set_rule("style", "- Hand-written.\n").is_err());
+        assert!(!dir.path().join("scratch").exists());
+        assert!(store.is_deleted("scratch"));
+    }
+
+    #[test]
+    fn a_rule_written_during_an_extraction_compare_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let bank = Bank::load("race", dir.path().to_path_buf()).unwrap();
+        // A long rule keeps the extraction's redacted compare busy while
+        // the human write lands.
+        let before = "- Keep calibration notes for every instrument.\n".repeat(20_000);
+        let learned = format!("{before}- Learned line.\n");
+        let human = "- Human-authored instruction.\n";
+        for _ in 0..5 {
+            bank.set_rule("learned", &before).unwrap();
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    bank.extraction_rule_expected("learned", &before, &learned)
+                        .unwrap();
+                });
+                start.wait();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                bank.set_rule("learned", human).unwrap();
+            });
+            // Whichever lands first, the human write is never overwritten.
+            let rule = std::fs::read_to_string(dir.path().join("rules/learned.md")).unwrap();
+            assert_eq!(rule, human);
+        }
     }
 
     #[tokio::test]
@@ -1563,6 +3277,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn vector_coverage_counts_live_vectors_in_the_query_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        let (a, b, c) = (memory("alpha"), memory("beta"), memory("gamma"));
+        for m in [&a, &b, &c] {
+            bank.commit(m.clone()).await.unwrap();
+        }
+        bank.set_vector(&a.id, "new", &a.text, vec![0.5])
+            .await
+            .unwrap();
+        bank.set_vector(&b.id, "old", &b.text, vec![0.5])
+            .await
+            .unwrap();
+        assert_eq!(bank.vector_coverage("new").await, (1, 3));
+        // Empty model = provider default: any vector is comparable.
+        assert_eq!(bank.vector_coverage("").await, (2, 3));
+
+        bank.set_vector(&b.id, "new", &b.text, vec![0.5])
+            .await
+            .unwrap();
+        assert_eq!(bank.vector_coverage("new").await, (2, 3));
+
+        let mut gone = a.clone();
+        gone.invalid_at = Some(now_ms());
+        gone.revision += 1;
+        bank.commit(gone).await.unwrap();
+        assert_eq!(bank.vector_coverage("new").await, (1, 2));
+    }
+
+    #[tokio::test]
     async fn semantic_relevance_decays_with_recency_like_lexical() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().to_path_buf()).unwrap();
@@ -1640,8 +3385,34 @@ mod tests {
         bank: &Bank,
         query: &str,
     ) -> (Vec<(Memory, f32)>, HashMap<String, Evidence>) {
-        bank.recall_evidence(query, None, "", 10, 30, false, 0.0)
+        bank.recall_evidence(query, None, "", 10, 30, false, 0.0, |_| true)
             .await
+    }
+
+    #[tokio::test]
+    async fn a_read_slot_splits_the_question_words_it_holds_from_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        let m = user_memory("The user would anchor the sailboat near the old harbor");
+        bank.commit(m.clone()).await.unwrap();
+
+        let (_, evidence) = evidence_for(&bank, "In which harbor do I anchor the sailboat?").await;
+        let e = &evidence[&m.id];
+        assert_eq!(e.requested_slot, Some(0..3), "in which harbor");
+        assert_eq!(e.matched, ["harbor", "anchor", "sailboat"]);
+        assert_eq!(
+            (e.relation_words(), e.relation_term_count()),
+            (&["anchor".to_string(), "sailboat".to_string()][..], 2)
+        );
+        // Unread, the relation is the whole question.
+        let (_, evidence) = evidence_for(&bank, "Which harbor do I anchor the sailboat in?").await;
+        let e = &evidence[&m.id];
+        assert_eq!(e.requested_slot, None);
+        assert_eq!(
+            (e.relation_words(), e.relation_term_count()),
+            (&e.matched[..], 3)
+        );
     }
 
     #[tokio::test]
@@ -1822,7 +3593,7 @@ mod tests {
         let q = [1.0, 0.0];
 
         let (_, ev) = bank
-            .recall_evidence("kiwi", Some(&q), "m", 50, 30, false, 0.0)
+            .recall_evidence("kiwi", Some(&q), "m", 50, 30, false, 0.0, |_| true)
             .await;
         assert!((ev[&near.id].cosine.unwrap() - 1.0).abs() < 1e-6);
         assert!(ev[&near.id].vector);
@@ -1844,7 +3615,7 @@ mod tests {
             .await
             .unwrap();
         let (_, ev) = bank
-            .recall_evidence("kiwi", Some(&q), "m", 50, 30, false, 0.0)
+            .recall_evidence("kiwi", Some(&q), "m", 50, 30, false, 0.0, |_| true)
             .await;
         // mean 0.055, population sd 0.2179 over [1.0, 0.1, 0 x 18].
         let z = ev[&near.id].z.expect("20 vectors make a pool");
@@ -1891,10 +3662,20 @@ mod tests {
                 q[target] = 0.8;
                 q[texts.len()] = 0.6;
                 let (hits, ev) = bank
-                    .recall_evidence(question, Some(&q), model, usize::MAX, 30, false, 0.0)
+                    .recall_evidence(
+                        question,
+                        Some(&q),
+                        model,
+                        usize::MAX,
+                        30,
+                        false,
+                        0.0,
+                        |_| true,
+                    )
                     .await;
                 assert_eq!(ev[&texts[target].id].z, None, "{question}");
-                let picked = crate::hooks::select(hits, &ev, &std::collections::HashSet::new(), 6);
+                let picked =
+                    crate::hooks::select(hits, &ev, &Default::default(), &Default::default(), 6);
                 let picked: Vec<&str> = picked.iter().map(|(m, _)| m.text.as_str()).collect();
                 assert!(
                     picked.contains(&texts[target].text.as_str()),
@@ -2058,10 +3839,11 @@ mod tests {
         m.revision += 1;
         bank.commit(m.clone()).await.unwrap();
 
-        assert!(bank
-            .recall("retired convention", None, "", 5, 30, false)
-            .await
-            .is_empty());
+        assert!(
+            bank.recall("retired convention", None, "", 5, 30, false)
+                .await
+                .is_empty()
+        );
         let hits = bank
             .recall("retired convention", None, "", 5, 30, true)
             .await;
@@ -2071,6 +3853,231 @@ mod tests {
             "history mode must reach non-live records with no query vector"
         );
         assert_eq!(hits[0].0.id, m.id);
+    }
+
+    fn ids(hits: &[(Memory, f32)]) -> Vec<&str> {
+        hits.iter().map(|(m, _)| m.id.as_str()).collect()
+    }
+
+    /// `memory` retired with `superseded_by`, written by a plain commit.
+    fn retired_to(text: &str, successor: &str) -> Memory {
+        Memory {
+            invalid_at: Some(now_ms()),
+            superseded_by: Some(successor.into()),
+            ..memory(text)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_query_matching_only_a_retired_line_recalls_its_live_successor() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        let old = memory("dana is the on-call engineer for payments-api");
+        let new = memory("dana left the company");
+        for m in [&old, &new, &memory("the nightly backup runs at two")] {
+            bank.commit(m.clone()).await.unwrap();
+        }
+        bank.supersede(&old.id, &new.id, false, (None, None))
+            .await
+            .unwrap();
+        let q = "on-call payments-api";
+        let (hits, evidence) = bank
+            .recall_evidence(q, None, "", 5, 30, false, 0.0, |_| true)
+            .await;
+        assert_eq!(ids(&hits), [new.id.as_str()]);
+        assert!(
+            evidence[&new.id].matched.contains(&"payments".to_string()),
+            "{:?}",
+            evidence[&new.id]
+        );
+        // The history view still lists the retired line, below the live one.
+        let history = bank.recall(q, None, "", 5, 30, true).await;
+        assert_eq!(ids(&history), [new.id.as_str(), old.id.as_str()]);
+
+        let reopened = Store::open(dir.path().to_path_buf()).unwrap();
+        let bank = reopened.bank("main").await.unwrap();
+        let (hits, evidence) = bank
+            .recall_evidence(q, None, "", 5, 30, false, 0.0, |_| true)
+            .await;
+        assert_eq!(ids(&hits), [new.id.as_str()], "rebuilt at open");
+        assert!(evidence[&new.id].matched.contains(&"payments".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_successor_that_matches_too_is_recalled_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        let (twin, _) = store.ensure_bank("twin", None).await.unwrap();
+        let (old, new) = (memory("kiwi mango smoothie"), memory("kiwi tart"));
+        let filler = memory("quarterly budget review meeting notes");
+        for m in [&old, &new, &filler] {
+            bank.commit(m.clone()).await.unwrap();
+        }
+        bank.supersede(&old.id, &new.id, false, (None, None))
+            .await
+            .unwrap();
+        for m in [&new, &filler] {
+            twin.commit(m.clone()).await.unwrap();
+        }
+        let q = "kiwi mango";
+        let (hits, evidence) = bank
+            .recall_evidence(q, None, "", 5, 30, false, 100.0, |_| true)
+            .await;
+        assert_eq!(ids(&hits), [new.id.as_str()]);
+        let matched = &evidence[&new.id].matched;
+        assert!(matched.contains(&"kiwi".to_string()) && matched.contains(&"mango".to_string()));
+        // The better of its own words and its predecessor's.
+        let (_, alone) = twin
+            .recall_evidence(q, None, "", 5, 30, false, 100.0, |_| true)
+            .await;
+        assert!(
+            evidence[&new.id].lexical > alone[&new.id].lexical,
+            "{} vs {}",
+            evidence[&new.id].lexical,
+            alone[&new.id].lexical
+        );
+    }
+
+    #[tokio::test]
+    async fn a_successor_ranks_no_higher_than_its_predecessor_stood() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        let aged = |text: &str, days: u64| {
+            let at = now_ms() - days * 86_400_000;
+            Memory {
+                created_at: at,
+                updated_at: at,
+                stated_at: Some(at),
+                ..memory(text)
+            }
+        };
+        // One BM25 for both: only their age tells them apart.
+        let (old, rival) = (aged("kiwi tart one", 400), aged("kiwi tart two", 100));
+        let new = memory("ana moved to the berlin office");
+        for m in [&old, &rival, &new] {
+            bank.commit(m.clone()).await.unwrap();
+        }
+        bank.supersede(&old.id, &new.id, false, (None, None))
+            .await
+            .unwrap();
+        let hits = bank.recall("kiwi", None, "", 5, 30, false).await;
+        assert_eq!(ids(&hits), [rival.id.as_str(), new.id.as_str()]);
+    }
+
+    #[tokio::test]
+    async fn a_chain_ends_at_its_live_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        let a = memory("dana is on call for payments-api");
+        let b = memory("marco covers the pager this week");
+        let c = memory("priya owns incident response now");
+        for m in [&a, &b, &c] {
+            bank.commit(m.clone()).await.unwrap();
+        }
+        bank.supersede(&a.id, &b.id, false, (None, None))
+            .await
+            .unwrap();
+        bank.supersede(&b.id, &c.id, false, (None, None))
+            .await
+            .unwrap();
+        for q in ["payments-api", "marco pager"] {
+            let hits = bank.recall(q, None, "", 5, 30, false).await;
+            assert_eq!(ids(&hits), [c.id.as_str()], "{q}");
+        }
+        assert_eq!(bank.live_successor(&a.id).await.map(|m| m.id), Some(c.id));
+    }
+
+    #[tokio::test]
+    async fn a_chain_ending_deleted_or_in_a_loop_recalls_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        // A live record, so the retired lines are searched at all.
+        bank.commit(memory("quarterly budget review meeting notes"))
+            .await
+            .unwrap();
+        let (a, mut b) = (
+            memory("dana is on call for payments-api"),
+            memory("dana left"),
+        );
+        for m in [&a, &b] {
+            bank.commit(m.clone()).await.unwrap();
+        }
+        bank.supersede(&a.id, &b.id, false, (None, None))
+            .await
+            .unwrap();
+        b.invalid_at = Some(now_ms());
+        b.revision += 1;
+        bank.commit(b).await.unwrap();
+        assert!(
+            bank.recall("payments-api", None, "", 5, 30, false)
+                .await
+                .is_empty()
+        );
+        assert!(bank.live_successor(&a.id).await.is_none());
+
+        let x = retired_to("zanzibar ferry schedule", "fp-y");
+        let y = Memory {
+            id: "fp-y".into(),
+            ..retired_to("zanzibar ferry tickets", &x.id)
+        };
+        for m in [&x, &y] {
+            bank.commit(m.clone()).await.unwrap();
+        }
+        assert!(bank.live_successor(&x.id).await.is_none());
+        assert!(bank.live_successor(&y.id).await.is_none());
+        assert!(
+            bank.recall("zanzibar ferry", None, "", 5, 30, false)
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_shared_scale_counts_a_retired_lines_score_for_its_successor() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        let (old, new) = (
+            memory("dana is on call for payments-api"),
+            memory("dana left"),
+        );
+        for m in [&old, &new, &memory("quarterly budget review meeting notes")] {
+            bank.commit(m.clone()).await.unwrap();
+        }
+        bank.supersede(&old.id, &new.id, false, (None, None))
+            .await
+            .unwrap();
+        let q = "payments-api";
+        let max = bank.bm25_max(q, |_| true).await;
+        assert!(max > 0.0);
+        assert_eq!(bank.bm25_max(q, |m| m.id != new.id).await, 0.0);
+        let (_, evidence) = bank
+            .recall_evidence(q, None, "", 5, 30, false, max, |_| true)
+            .await;
+        assert!(evidence[&new.id].lexical <= 1.0);
+    }
+
+    #[tokio::test]
+    async fn the_raw_arms_do_not_follow_a_retired_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        let (old, new) = (
+            memory("dana is on call for payments-api"),
+            memory("dana left"),
+        );
+        for m in [&old, &new] {
+            bank.commit(m.clone()).await.unwrap();
+        }
+        bank.supersede(&old.id, &new.id, false, (None, None))
+            .await
+            .unwrap();
+        assert!(bank.lexical("payments-api", 5, false).await.is_empty());
     }
 
     #[tokio::test]
@@ -2104,6 +4111,112 @@ mod tests {
         let names: Vec<&str> = rules.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["added", "style"]);
         assert_eq!(rules[1].content, "# Edited by hand");
+    }
+
+    #[tokio::test]
+    async fn a_handle_from_before_a_reload_writes_where_the_store_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (old, _) = store.ensure_bank("main", None).await.unwrap();
+        let (other, _) = store.ensure_bank("other", None).await.unwrap();
+        store.ensure_bank("gone", None).await.unwrap();
+        let first = memory("the release branch is cut on Monday");
+        old.commit(first.clone()).await.unwrap();
+        let by_hand = memory("an operator added this line to the log");
+        let mut line = Vec::new();
+        push_line(&mut line, &by_hand).unwrap();
+        append_log(&dir.path().join("main").join(MEMORIES_FILE), &line).unwrap();
+        std::fs::write(dir.path().join("main/bank.yaml"), "description: edited\n").unwrap();
+        std::fs::remove_dir_all(dir.path().join("gone")).unwrap();
+        assert_eq!(store.reload().await.unwrap(), 2);
+
+        assert!(store.bank("gone").await.is_err());
+        let found = old.lexical("operator", 1, false).await;
+        assert_eq!(found[0].0, by_hand);
+        for (handle, name) in [(&old, "main"), (&other, "other")] {
+            let late = memory(&format!("written to {name} through the old handle"));
+            handle.commit(late.clone()).await.unwrap();
+            let bank = store.bank(name).await.unwrap();
+            assert_eq!(bank.get(&late.id).await, Some(late));
+        }
+
+        // An edit through the store's handle is the one the old handle's
+        // guarded write compares with: it conflicts and reverts nothing.
+        let bank = store.bank("main").await.unwrap();
+        assert_eq!(bank.description, "edited");
+        let mut edited = first.clone();
+        edited.pinned = true;
+        edited.revision += 1;
+        bank.commit(edited.clone()).await.unwrap();
+        let stale = old.commit_expected(first.clone(), Some(&first)).await;
+        assert_eq!(stale.unwrap(), None);
+        assert_eq!(bank.get(&first.id).await, Some(edited));
+    }
+
+    #[tokio::test]
+    async fn a_bank_a_reload_cannot_read_keeps_its_last_good_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (old, _) = store.ensure_bank("main", Some("notes")).await.unwrap();
+        let kept = memory("the release branch is cut on Monday");
+        old.commit(kept.clone()).await.unwrap();
+        let log = dir.path().join("main").join(MEMORIES_FILE);
+        append_log(&log, b"\xff\n").unwrap();
+        assert_eq!(store.reload().await.unwrap(), 0);
+
+        // Not created again: that would empty the description on disk and
+        // give the bank a second state.
+        let (bank, created) = store.ensure_bank("main", None).await.unwrap();
+        assert!(!created);
+        assert_eq!(bank.get(&kept.id).await, Some(kept));
+        let late = memory("the staging database is restored every night");
+        old.commit(late.clone()).await.unwrap();
+        assert_eq!(bank.get(&late.id).await, Some(late.clone()));
+
+        // Once the file is repaired, a reload reads it into that same state.
+        let mut bytes = std::fs::read(&log).unwrap();
+        bytes.retain(|b| *b != 0xff);
+        std::fs::write(&log, bytes).unwrap();
+        assert_eq!(store.reload().await.unwrap(), 1);
+        let bank = store.bank("main").await.unwrap();
+        assert_eq!(bank.description, "notes");
+        assert_eq!(bank.get(&late.id).await, Some(late));
+        let last = memory("the old handle still writes to the same bank");
+        old.commit(last.clone()).await.unwrap();
+        assert_eq!(bank.get(&last.id).await, Some(last));
+    }
+
+    #[tokio::test]
+    async fn a_reload_loses_neither_the_write_ahead_of_it_nor_the_one_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        let ahead = memory("the write queued before the reload");
+        let behind = memory("the write queued after the reload");
+        // `join!` polls in order: each call queues behind the held lock.
+        let held = bank.inner.write().await;
+        let (first, reloaded, second, created, ()) = tokio::join!(
+            biased;
+            bank.commit(ahead.clone()),
+            store.reload(),
+            bank.commit(behind.clone()),
+            store.ensure_bank("new", None),
+            async { drop(held) },
+        );
+        first.unwrap();
+        second.unwrap();
+        assert_eq!(reloaded.unwrap(), 1);
+
+        let main = store.bank("main").await.unwrap();
+        assert_eq!(main.get(&ahead.id).await, Some(ahead));
+        assert_eq!(main.get(&behind.id).await, Some(behind));
+
+        // The bank created meanwhile is the one the store reads.
+        let (created, _) = created.unwrap();
+        let line = memory("a line in the bank created during the reload");
+        created.commit(line.clone()).await.unwrap();
+        let new = store.bank("new").await.unwrap();
+        assert_eq!(new.get(&line.id).await, Some(line));
     }
 
     #[tokio::test]
@@ -2150,6 +4263,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn entities_count_live_memories_most_used_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        let tagged = |text: &str, entities: &[&str]| {
+            let mut m = memory(text);
+            m.entities = entities.iter().map(|e| e.to_string()).collect();
+            m
+        };
+        for m in [
+            tagged("the user sees a dentist in porto", &["user", "dentist"]),
+            tagged("the dentist opens at nine", &["dentist"]),
+            tagged("payments-api runs on kotlin", &["payments-api"]),
+            tagged("the old tool is retired", &["old-tool"]),
+            tagged("the new tool replaced it", &["new-tool"]),
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let old = fingerprint("the old tool is retired");
+        let new = fingerprint("the new tool replaced it");
+        bank.supersede(&old, &new, false, (None, None))
+            .await
+            .unwrap();
+        assert_eq!(
+            bank.entities(|_| true).await,
+            [
+                ("dentist".to_string(), 2),
+                ("new-tool".to_string(), 1),
+                ("payments-api".to_string(), 1),
+                ("user".to_string(), 1),
+            ],
+            "a superseded memory's handle is not counted"
+        );
+        assert_eq!(
+            bank.entities(crate::scope::in_layer).await,
+            [("dentist".to_string(), 1), ("user".to_string(), 1)]
+        );
+    }
+
+    #[tokio::test]
     async fn tags_survive_reopen_and_old_records_load_untagged() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().to_path_buf()).unwrap();
@@ -2174,9 +4327,10 @@ mod tests {
         assert_eq!(tagged.len(), 1);
         let (all, _) = bank2.list(10, 0, false, None).await;
         assert_eq!(all.len(), 2);
-        assert!(all
-            .iter()
-            .any(|m| m.id == "fplegacy0000000000" && m.tags.is_empty()));
+        assert!(
+            all.iter()
+                .any(|m| m.id == "fplegacy0000000000" && m.tags.is_empty())
+        );
     }
 
     #[test]

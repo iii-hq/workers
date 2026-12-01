@@ -1,10 +1,12 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as decisionHost from '@/components/chat/decision/host'
 import { PageHeader } from '@/components/ui/PageChrome'
 import { TooltipProvider } from '@/components/ui/Tooltip'
 import type {
   ConfigFormProps,
   ConsoleApi,
+  DecisionChatHandle,
   SetupFn,
   UiAssetsEvent,
 } from '../types/injectable-ui'
@@ -27,6 +29,7 @@ import {
 } from './ui-loader'
 import {
   getExtConfigForm,
+  getExtMessageBlockRenderers,
   getExtObserverActivityRenderers,
   getExtPage,
   getExtProviderConfigForm,
@@ -90,6 +93,7 @@ function setupConfiguredPage(): UiModule {
 function createHarness({
   conversationAdapter = {
     selectConversation: vi.fn(),
+    openConversation: vi.fn(),
     openDraft: vi.fn(),
     composerModel: vi.fn(() => null),
     startChat: vi.fn(async () => 'chat-1'),
@@ -440,6 +444,144 @@ describe('host.panels.openScreen', () => {
   })
 })
 
+describe('host.chat decision chats', () => {
+  const request = {
+    key: 'source/question',
+    sessionId: 'source',
+    kind: 'question' as const,
+    title: 'Side chat · Source',
+    createdAt: '2026-11-22T12:00:00Z',
+    questionId: 'question',
+    questions: [
+      {
+        header: 'Scope',
+        question: 'Which scope?',
+        options: [{ label: 'Current release' }],
+      },
+    ],
+    onUseAnswer: vi.fn(),
+  }
+
+  async function loadHost() {
+    let captured: Parameters<SetupFn>[0] | undefined
+    const harness = createHarness({
+      importModule: vi.fn(async () => ({
+        default(host: Parameters<SetupFn>[0]) {
+          captured = host
+        },
+      })),
+    })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'control-plane/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() => expect(captured).toBeDefined())
+    return { host: captured as Parameters<SetupFn>[0], harness }
+  }
+
+  it('delegates open and rebind and detaches both handles on script unload', async () => {
+    const openedDetach = vi.fn()
+    const reboundDetach = vi.fn()
+    const opened = {
+      update: vi.fn(),
+      detach: openedDetach,
+      close: vi.fn(),
+    }
+    const rebound = {
+      update: vi.fn(),
+      detach: reboundDetach,
+      close: vi.fn(),
+    }
+    const openDecisionChat = vi.fn(async () => opened)
+    const rebindDecisionChat = vi.fn(async () => rebound)
+    vi.spyOn(decisionHost, 'decisionChatCapabilities').mockReturnValue({
+      openDecisionChat,
+      rebindDecisionChat,
+    })
+    const { host, harness } = await loadHost()
+
+    await expect(host.chat.openDecisionChat?.(request)).resolves.toBe(opened)
+    await expect(host.chat.rebindDecisionChat?.(request)).resolves.toBe(rebound)
+    expect(openDecisionChat).toHaveBeenCalledWith(request)
+    expect(rebindDecisionChat).toHaveBeenCalledWith(request)
+
+    harness.stop()
+    expect(openedDetach).toHaveBeenCalledOnce()
+    expect(reboundDetach).toHaveBeenCalledOnce()
+  })
+
+  it('detaches a pending rebind that resolves after its script was disposed', async () => {
+    const pending = deferred<DecisionChatHandle>()
+    vi.spyOn(decisionHost, 'decisionChatCapabilities').mockReturnValue({
+      openDecisionChat: vi.fn(),
+      rebindDecisionChat: vi.fn(() => pending.promise),
+    })
+    const { host, harness } = await loadHost()
+    const rebound = host.chat.rebindDecisionChat?.(request)
+    harness.stop()
+
+    const handle = {
+      update: vi.fn(),
+      detach: vi.fn(),
+      close: vi.fn(),
+    }
+    pending.resolve(handle)
+    await expect(rebound).resolves.toBe(handle)
+    expect(handle.detach).toHaveBeenCalledOnce()
+  })
+})
+
+describe('host.chat.registerMessageBlockRenderer', () => {
+  it('validates the tag, scopes the render and disposes with the script', async () => {
+    let host: Parameters<SetupFn>[0] | undefined
+    const harness = createHarness({
+      importModule: vi.fn(async () => ({
+        default(next: Parameters<SetupFn>[0]) {
+          host = next
+        },
+      })),
+    })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'workflow/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() => expect(host).toBeDefined())
+    const chat = (host as Parameters<SetupFn>[0]).chat
+    const Block = ({ body }: { body: string }) => <pre>{body}</pre>
+
+    for (const tag of ['Workflow', '1x', 'a b', '', 7]) {
+      expect(() =>
+        chat.registerMessageBlockRenderer({
+          tag: tag as string,
+          render: Block,
+        }),
+      ).toThrow(/registerMessageBlockRenderer/)
+    }
+    expect(() =>
+      chat.registerMessageBlockRenderer({
+        tag: 'workflow_input',
+      } as unknown as Parameters<typeof chat.registerMessageBlockRenderer>[0]),
+    ).toThrow(/render/)
+    expect(getExtMessageBlockRenderers().size).toBe(0)
+
+    chat.registerMessageBlockRenderer({ tag: 'workflow_input', render: Block })
+    const registered = getExtMessageBlockRenderers().get('workflow_input')
+    expect(registered).toMatchObject({
+      scope: 'workflow',
+      path: 'workflow/page.js',
+    })
+    const Render = registered?.render ?? (() => null)
+    expect(
+      renderToStaticMarkup(
+        <Render tag="workflow_input" attributes={{}} body="42" />,
+      ),
+    ).toMatch(/data-iii-ui="workflow".*<pre>42<\/pre>/)
+
+    harness.stop()
+    expect(getExtMessageBlockRenderers().size).toBe(0)
+  })
+})
+
 describe('host.chat.compose', () => {
   async function loadHost(hash: string) {
     vi.stubGlobal('window', { location: { hash }, open: vi.fn() })
@@ -511,6 +653,50 @@ describe('host.chat.compose', () => {
     markComposerUsed('b')
     expect(host.chat.compose({ text: 'pick' })).toBe('composed')
     expect(seen).toEqual(['b:pick'])
+
+    offInsertA()
+    offInsertB()
+    offA()
+    offB()
+    harness.stop()
+    vi.unstubAllGlobals()
+  })
+
+  it('sends a card answer into its own chat, not the one used last', async () => {
+    const { host, harness } = await loadHost('#/')
+    const offA = registerComposer('a', 'session-a')
+    const offB = registerComposer('b', 'session-b')
+    const seen: string[] = []
+    const offInsertA = onComposerInsert(
+      (insert) => seen.push(`a:${insert.text}:${insert.submit}`),
+      'a',
+    )
+    const offInsertB = onComposerInsert(
+      (insert) => seen.push(`b:${insert.text}:${insert.submit}`),
+      'b',
+    )
+
+    // The person last typed in chat B; the card in chat A answers.
+    markComposerUsed('b')
+    expect(
+      host.chat.compose({
+        text: 'Q: yes',
+        submit: true,
+        sessionId: 'session-a',
+      }),
+    ).toBe('composed')
+    expect(seen).toEqual(['a:Q: yes:true'])
+
+    // A chat whose composer is not mounted takes nothing, and no other
+    // chat does either.
+    expect(
+      host.chat.compose({
+        text: 'Q: no',
+        submit: true,
+        sessionId: 'session-c',
+      }),
+    ).toBe('unavailable')
+    expect(seen).toEqual(['a:Q: yes:true'])
 
     offInsertA()
     offInsertB()
@@ -779,6 +965,7 @@ describe('injectable UI conversation adapters', () => {
       conversationAdapter: {
         openDraft,
         selectConversation,
+        openConversation: vi.fn(),
         composerModel: () => null,
         startChat: vi.fn(async () => 'chat-1'),
       },
@@ -809,6 +996,35 @@ describe('injectable UI conversation adapters', () => {
     harness.stop()
   })
 
+  it('opens a session in a new pane, apart from selecting it', async () => {
+    const selectConversation = vi.fn()
+    const openConversation = vi.fn()
+    const harness = createHarness({
+      conversationAdapter: {
+        selectConversation,
+        openConversation,
+        openDraft: vi.fn(),
+        composerModel: () => null,
+        startChat: vi.fn(async () => 'chat-1'),
+      },
+      importModule: async () => ({
+        default(host) {
+          host.chat.openConversation?.('node-session')
+        },
+      }),
+    })
+
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'workflow/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() =>
+      expect(openConversation).toHaveBeenCalledWith('node-session'),
+    )
+    expect(selectConversation).not.toHaveBeenCalled()
+    harness.stop()
+  })
+
   it('keeps concurrent loader hosts isolated through teardown and reload', async () => {
     const selectA = vi.fn()
     const selectB = vi.fn()
@@ -824,6 +1040,7 @@ describe('injectable UI conversation adapters', () => {
     const first = createHarness({
       conversationAdapter: {
         selectConversation: selectA,
+        openConversation: vi.fn(),
         openDraft: vi.fn(),
         composerModel: modelA,
         startChat: vi.fn(async () => 'chat-a'),
@@ -833,6 +1050,7 @@ describe('injectable UI conversation adapters', () => {
     const second = createHarness({
       conversationAdapter: {
         selectConversation: selectB,
+        openConversation: vi.fn(),
         openDraft: vi.fn(),
         composerModel: modelB,
         startChat: vi.fn(async () => 'chat-b'),

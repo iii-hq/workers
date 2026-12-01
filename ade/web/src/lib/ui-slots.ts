@@ -15,6 +15,7 @@ import type {
   ContextSectionRegistration,
   FunctionCallRenderer,
   MentionRendererRegistration,
+  MessageBlockRendererRegistration,
   ObserverActivityRenderer,
   OverlayRegistration,
   PageRegistration,
@@ -81,15 +82,22 @@ export interface RegisteredContextSection extends ContextSectionRegistration {
 }
 
 /** The Context panel's own sections, in their default order. */
+/**
+ * The Context panel's own sections in their default order (chat-projects
+ * D11): the common ones every surface shows first — Subagents, Pull
+ * requests, Links, Attachments, Images — then the ADE's own.
+ */
 export const CONTEXT_PANEL_GROUPS = [
+  'sidechats',
+  'subagents',
+  'prs',
+  'links',
+  'attachments',
+  'images',
+  'tracking',
   'project',
   'tickets',
-  'prs',
-  'assets',
-  'subagents',
   'observers',
-  'links',
-  'tracking',
 ] as const
 
 export interface RegisteredComposerAction extends ComposerActionRegistration {
@@ -103,6 +111,13 @@ export interface RegisteredComposerControl extends ComposerControlRegistration {
 }
 
 export interface RegisteredOverlay extends OverlayRegistration {
+  scope: string
+  path: string
+}
+
+/** `render` comes pre-wrapped by the loader (scope element + ErrorBoundary). */
+export interface RegisteredMessageBlockRenderer
+  extends MessageBlockRendererRegistration {
   scope: string
   path: string
 }
@@ -189,6 +204,7 @@ const composerActionsStore = createStore<RegisteredComposerAction>()
 const composerControlsStore = createStore<RegisteredComposerControl>()
 const overlaysStore = createStore<RegisteredOverlay>()
 const mentionRenderersStore = createStore<RegisteredMentionRenderer>()
+const messageBlockRenderersStore = createStore<RegisteredMessageBlockRenderer>()
 const uiAssetsStatusStore = createValueStore<UiAssetsStatus>('unavailable')
 
 /**
@@ -337,6 +353,22 @@ export function registerExtMentionRenderer(
   return mentionRenderersStore.add(entry)
 }
 
+/** Duplicate tag: last registration wins in `useExtMessageBlockRenderers`. */
+export function registerExtMessageBlockRenderer(
+  entry: RegisteredMessageBlockRenderer,
+): () => void {
+  const duplicate = messageBlockRenderersStore
+    .get()
+    .find((renderer) => renderer.tag === entry.tag)
+  if (duplicate && duplicate.path !== entry.path) {
+    console.warn(
+      `[iii-ui] duplicate message block renderer for '<${entry.tag}>' - ` +
+        `'${entry.path}' overrides '${duplicate.path}'`,
+    )
+  }
+  return messageBlockRenderersStore.add(entry)
+}
+
 export function getExtPages(): readonly RegisteredPage[] {
   return pagesStore.get()
 }
@@ -454,6 +486,37 @@ export function useExtMentionRenderer(
     }
     return undefined
   }, [renderers, provider])
+}
+
+function messageBlockRenderersByTag(
+  renderers: readonly RegisteredMessageBlockRenderer[],
+): ReadonlyMap<string, RegisteredMessageBlockRenderer> {
+  return new Map(renderers.map((renderer) => [renderer.tag, renderer]))
+}
+
+/** Message-block renderers by tag; last registration wins. */
+export function getExtMessageBlockRenderers(): ReadonlyMap<
+  string,
+  RegisteredMessageBlockRenderer
+> {
+  return messageBlockRenderersByTag(messageBlockRenderersStore.get())
+}
+
+/**
+ * Message-block renderers by tag, the last registration winning. Memoized on
+ * the store snapshot, so the lookup holds while the transcript re-renders per
+ * streamed token.
+ */
+export function useExtMessageBlockRenderers(): ReadonlyMap<
+  string,
+  RegisteredMessageBlockRenderer
+> {
+  const renderers = useSyncExternalStore(
+    messageBlockRenderersStore.subscribe,
+    messageBlockRenderersStore.get,
+    () => EMPTY,
+  )
+  return useMemo(() => messageBlockRenderersByTag(renderers), [renderers])
 }
 
 export function useExtPages(): readonly RegisteredPage[] {

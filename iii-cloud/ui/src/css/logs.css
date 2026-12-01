@@ -1,0 +1,507 @@
+/* Logs: the filters, the histogram, the lines, a trace's workers, and the phone's follow bar. Every rule starts with [data-iii-ui='iii-cloud']. */
+
+[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='logs'] > * {
+  max-width: none;
+}
+
+/* ---- filters ---- */
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-search {
+  position: relative;
+  display: flex;
+  flex: 1 1 200px;
+  min-width: 160px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-search > svg {
+  position: absolute;
+  top: 50%;
+  left: 10px;
+  width: 15px;
+  height: 15px;
+  transform: translateY(-50%);
+  color: var(--color-ink-ghost);
+  pointer-events: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-search input {
+  width: 100%;
+  padding-left: 32px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 4px 0 10px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-field);
+  background: var(--color-panel-raised);
+  font-size: 13px;
+  white-space: nowrap;
+}
+/* A removable filter (trace, window, worker): a chip with its own x. */
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-drop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 4px 0 10px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-selected);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-drop button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: none;
+  color: var(--color-ink-faint);
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-drop button:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-drop svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* ---- the histogram ---- */
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-body {
+  padding: 26px 14px 4px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-bars {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 64px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-bar {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-bar:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-fill {
+  display: flex;
+  flex-direction: column;
+  background: var(--color-ink-ghost);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-bar[data-on] .iii-cloud-hist-fill {
+  background: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-err {
+  display: block;
+  flex-shrink: 0;
+  background: var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-zero {
+  display: block;
+  height: 1px;
+  background: var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-mark {
+  position: absolute;
+  top: -16px;
+  bottom: 0;
+  border-left: 1px dashed var(--color-ink-faint);
+  pointer-events: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-mark > span {
+  position: absolute;
+  top: -2px;
+  left: 5px;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-mark[data-flip] > span {
+  right: 5px;
+  left: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-tip {
+  position: absolute;
+  top: 4px;
+  padding: 7px 10px;
+  border-radius: var(--radius-field);
+  background: var(--color-ink);
+  color: var(--color-panel);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: nowrap;
+  pointer-events: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-tipnote {
+  opacity: 0.75;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-axis {
+  position: relative;
+  height: 20px;
+  font-size: 11px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-axis > span {
+  position: absolute;
+  top: 6px;
+  white-space: nowrap;
+}
+
+/* ---- the lines ---- */
+[data-iii-ui='iii-cloud'] .iii-cloud-lrows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-note {
+  padding: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow {
+  display: grid;
+  grid-template-columns: 122px 58px 84px minmax(0, 1fr) 40px;
+  gap: 0 12px;
+  align-items: center;
+  min-height: 33px;
+  padding: 0 14px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow[data-trace] {
+  grid-template-columns: 92px 58px 84px minmax(0, 1fr) 56px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow[data-open] {
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-time,
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-dep {
+  color: var(--color-ink-faint);
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-dep {
+  text-align: right;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-lvl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-worker {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-msg {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-btn:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-trace {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-full);
+  background: none;
+  color: var(--color-ink);
+  font: 500 11px var(--font-mono);
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-trace:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ldetail {
+  display: flex;
+  grid-column: 4 / -1;
+  flex-direction: column;
+  gap: 9px;
+  padding: 6px 0 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ldetail-text {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ldetail-kv {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ldetail-kv b {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ldetail-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-day {
+  padding: 6px 14px;
+  border-top: 1px solid var(--color-edge);
+  background: var(--color-surface);
+  font-size: 12px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-gap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-gap::before,
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-gap::after {
+  content: '';
+  flex: 1;
+  border-top: 1px dashed var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-head {
+  gap: 12px;
+  justify-content: flex-start;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-head .iii-cloud-desc {
+  font-weight: 400;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-foot {
+  flex-wrap: wrap;
+}
+
+/* ---- a trace's workers ---- */
+[data-iii-ui='iii-cloud'] .iii-cloud-lanes {
+  padding: 8px 0 4px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane {
+  display: grid;
+  grid-template-columns: 76px 70px minmax(0, 1fr) 120px;
+  gap: 12px;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 14px;
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane-track {
+  position: relative;
+  height: 10px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane-track > span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--color-ink-ghost);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane-range {
+  text-align: right;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane-axis {
+  min-height: 20px;
+  font-size: 11px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane-ticks {
+  position: relative;
+  height: 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane-ticks > span {
+  position: absolute;
+  top: 4px;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-lane-note {
+  padding: 6px 14px 12px;
+}
+
+/* ---- a phone ---- */
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-scroll {
+  display: flex;
+  flex: 0 0 100%;
+  gap: 8px;
+  margin-right: -12px;
+  overflow-x: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-search input {
+  height: 44px;
+  font-size: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-search {
+  flex-basis: 100%;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-field,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-drop {
+  height: 36px;
+  padding: 0 4px 0 12px;
+  border-radius: var(--radius-full);
+}
+/* The trace pill and a chip's x stay small to the eye; their hit area is 44px. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] button.iii-cloud-lrow-trace,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-drop button {
+  position: relative;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] button.iii-cloud-lrow-trace::after,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-drop button::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-field[data-on] {
+  border-color: var(--color-surface-selected);
+  background: var(--color-surface-selected);
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow {
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    'lvl worker . trace time'
+    'msg msg msg msg msg';
+  gap: 4px 8px;
+  padding: 9px 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-lvl {
+  grid-area: lvl;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-worker {
+  grid-area: worker;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-time {
+  grid-area: time;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-dep {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-msg {
+  display: contents;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-trace {
+  grid-area: trace;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-btn {
+  display: -webkit-box;
+  grid-area: msg;
+  line-height: 1.45;
+  white-space: normal;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow[data-open] .iii-cloud-lrow-btn {
+  display: block;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-ldetail {
+  grid-column: 1 / -1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-ldetail-acts button,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-foot button {
+  min-height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lane {
+  grid-template-columns: 64px 52px minmax(0, 1fr);
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lane-range {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-hist-bars {
+  height: 34px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-hist-body {
+  padding: 10px 12px 4px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-body > .iii-cloud-logs-bar {
+  position: sticky;
+  bottom: -12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: auto;
+  min-height: 76px;
+  margin: auto -12px -12px;
+  padding: 12px 16px 16px;
+  border-top: 1px solid var(--color-edge);
+  background: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-bartext {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-barhead {
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-barbtn {
+  height: 44px;
+  padding: 0 18px;
+}
+/* A phone's buttons are 44 px; these sit inside a row or a bar that is itself the target. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] button.iii-cloud-lrow-btn.iii-cloud-lrow-btn,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] button.iii-cloud-lrow-trace.iii-cloud-lrow-trace,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] button.iii-cloud-hist-bar.iii-cloud-hist-bar,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-drop button {
+  min-height: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow {
+  min-height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-field {
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-hist .iii-cloud-panel-head {
+  min-height: 32px;
+  padding-top: 8px;
+  background: none;
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-logs-field :where(button, span, div) {
+  font-size: inherit;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-lrow-worker {
+  overflow: visible;
+}

@@ -46,6 +46,23 @@ pub struct WorkerConfig {
     #[serde(default = "default_true")]
     pub inject_memories: bool,
 
+    /// Recall memories for sessions of kind `automation` too (workflow nodes,
+    /// kanban dispatches, sentinel investigations and the like, and their
+    /// sub-agents).
+    /// Off, their turns get the rules and the pinned memories only, and each
+    /// opening step is annotated `memory_recall: skipped` with
+    /// `memory_recall_skip_reason: automation`.
+    #[serde(default)]
+    pub recall_in_automation: bool,
+
+    /// Days after which an expired work-item line (no turn is told it any
+    /// more, see `Memory::expired`) is retired: tombstoned as `memory::delete`
+    /// does, out of recall and list, still on disk and readable with
+    /// `include_superseded`. Never one tagged `transient` or holding a change
+    /// word (see `crate::retire`). `0` keeps them forever.
+    #[serde(default = "default_retire_expired_after_days")]
+    pub retire_expired_after_days: u64,
+
     /// Memories injected per turn on rank alone. A list question goes past
     /// it only for "what do you remember about me?" (every user fact) or for
     /// siblings: lines on the same two or more question words, each leading
@@ -61,25 +78,44 @@ pub struct WorkerConfig {
     #[serde(default = "default_recall_budget_tokens")]
     pub recall_budget_tokens: u64,
 
-    /// Extract new memories after each completed turn (up to 4
-    /// `router::complete` calls, one per 24,000 chars of new messages, off
-    /// the hot path). Disable to run memory as a purely manual store: turns
-    /// that finish while it is off are stepped past, never read once it is
-    /// back on. Off, each finished turn still steps the extraction cursor
-    /// past itself (no model call; it pages the session's messages as a pass
-    /// does), so turning it back on never reads what was said meanwhile.
+    /// Pinned memories shown on each turn's first step, a turn with no
+    /// message to recall for included: first in the memory message, outside
+    /// `recall_limit`, read under the same banks recall reads. Past it the
+    /// most recently updated go in, and the rest are reported skipped
+    /// (`memory_pinned_skipped`).
+    #[serde(default = "default_pinned_limit")]
+    pub pinned_limit: usize,
+
+    /// Characters the pinned lines may take, each counted as rendered
+    /// (`- text (date)`), outside `recall_budget_tokens`. A line too long for
+    /// what is left is skipped; an older, shorter one still fits.
+    #[serde(default = "default_pinned_max_chars")]
+    pub pinned_max_chars: usize,
+
+    /// Extract new memories after each completed turn (a pass reads up to 4
+    /// runs of 24,000 bytes of new messages, off the hot path; a longer user
+    /// message is read in up to 4 pieces of its own, and a call whose memories
+    /// reach `max_memories_per_turn` is followed by up to 2 more). Disable to
+    /// run memory as a purely manual store: turns that finish while it is off
+    /// are stepped past, never read once it is back on. Off, each finished
+    /// turn still steps the extraction cursor past itself (no model call; it
+    /// pages the session's messages as a pass does), so turning it back on
+    /// never reads what was said meanwhile.
     #[serde(default = "default_true")]
     pub extraction_enabled: bool,
 
-    /// Model for the extraction call. Empty picks the first model in the
-    /// router catalog (logged); pin this in production.
+    /// Model for the extraction call, as `provider::id`. Empty is automatic:
+    /// the default model of the first usable provider by id, else the first
+    /// listed chat model of a usable provider. A usable provider is
+    /// available and signed in, or owns its sign-in. The pick is logged when
+    /// it changes; `memory::doctor` names it.
     #[serde(default)]
     pub extraction_model: String,
 
     /// How many recent non-empty user/assistant messages a session's first
     /// extraction pass reads (no cursor yet), plus the turn's user message
     /// when they leave it out. Later passes read every message after the
-    /// cursor, unless a backlog takes more than 4 calls: then this window.
+    /// cursor.
     #[serde(default = "default_extraction_window")]
     pub extraction_window: usize,
 
@@ -88,7 +124,9 @@ pub struct WorkerConfig {
     pub extraction_timeout_ms: u64,
 
     /// Cap on memories accepted from a single extraction call (a long span
-    /// is read in several).
+    /// is read in several, and a call that reaches the cap is followed by up
+    /// to 2 more for what it left out, so one piece may write up to three
+    /// times the cap), and on the new notes one turn may save.
     #[serde(default = "default_max_memories_per_turn")]
     pub max_memories_per_turn: usize,
 
@@ -106,6 +144,16 @@ pub struct WorkerConfig {
     /// visible marker.
     #[serde(default = "default_max_rule_chars")]
     pub max_rule_chars: usize,
+
+    /// Size the bank's `learned` rule may reach, in characters as injected.
+    /// A write that takes it past this moves its oldest lines back to memories
+    /// tagged `demoted-rule` (saved before the rule is rewritten), so one
+    /// bank's `learned` rule cannot grow without bound. A turn on a repository
+    /// bank also reads `default_bank`'s, and an agent's bank's if any, so
+    /// their learned rules together can still fill `max_rule_chars`. `0`
+    /// turns the cap off.
+    #[serde(default = "default_learned_max_chars")]
+    pub learned_max_chars: usize,
 
     /// Recency half-life in days for recall ranking: the age at which a
     /// memory's recency is neutral. Recency is a mild factor — a fresh memory
@@ -138,11 +186,20 @@ fn default_bank() -> String {
 fn default_true() -> bool {
     true
 }
+fn default_retire_expired_after_days() -> u64 {
+    30
+}
 fn default_recall_limit() -> usize {
     6
 }
 fn default_recall_budget_tokens() -> u64 {
     1_200
+}
+fn default_pinned_limit() -> usize {
+    5
+}
+fn default_pinned_max_chars() -> usize {
+    1_000
 }
 fn default_extraction_window() -> usize {
     12
@@ -155,6 +212,9 @@ fn default_max_memories_per_turn() -> usize {
 }
 fn default_max_rule_chars() -> usize {
     6_000
+}
+fn default_learned_max_chars() -> usize {
+    3_000
 }
 fn default_decay_half_life_days() -> u64 {
     60
@@ -184,7 +244,7 @@ impl WorkerConfig {
     /// env-expanded by the configuration worker), then deserializing.
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
         let expanded = expand_env(yaml);
-        serde_yaml::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))
+        serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))
     }
 
     /// Read and parse a YAML seed file (env-expanded — see [`Self::from_yaml`]).
@@ -302,7 +362,28 @@ mod tests {
 
     #[test]
     fn env_expansion_applies_to_seed_yaml_only() {
-        std::env::set_var("MEMORY_TEST_DIR", "/tmp/mem-test");
+        const CHILD: &str = "III_EDITION_2024_ENV_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let test_name = format!("{module}::env_expansion_applies_to_seed_yaml_only");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test_name, "--nocapture"])
+                .env(CHILD, "1")
+                .env("MEMORY_TEST_DIR", "/tmp/mem-test")
+                .output()
+                .expect("start isolated environment test");
+            assert!(
+                output.status.success(),
+                "isolated environment test failed: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "isolated test did not execute"
+            );
+            return;
+        }
         let cfg = WorkerConfig::from_yaml("data_dir: ${MEMORY_TEST_DIR}").unwrap();
         assert_eq!(cfg.data_dir, "/tmp/mem-test");
     }

@@ -24,13 +24,15 @@ functions (`<ns>::…`).
 | The crate: defaults, overrides, what `register` does | `crates/native-ui/README.md`, `crates/native-ui/src/lib.rs` |
 | A small complete app | `packages/native-ui/examples/hello` |
 | Catalogue 2 (Markdown, Lanes, drag and drop, `listFill`, hues), one page each | `packages/native-ui/examples/catalog2` |
+| Home widgets (catalogue 4): the design, sizes, parameters, the protocol | `tech-specs/2026-11-worker-widgets/README.md`; the SDK in `packages/native-ui/README.md` (Home widgets) |
+| Three widgets with every parameter kind | `packages/native-ui/examples/widgets` |
 
 ## Reference workers
 
 | Piece | Path |
 |---|---|
 | The app project (four pages, a `List` with templates, a `ListDetail`, a `RemoteScreen`) | `browser/native-ui/` |
-| `build.rs` with both frontends (`ui/` and `native-ui/`) | `browser/build.rs` (the `FRONTENDS` table) |
+| `build.rs` with both frontends (`ui/` and `native-ui/`) | `browser/build.rs` |
 | Registering with the crate, and its three tests | `browser/src/native_ui.rs` |
 | The boot line | `browser/src/main.rs` (`browser::native_ui::register(&iii)`, after the console UI) |
 | App tests: one build for the suite, a fake worker | `browser/native-ui/test/global-setup.ts`, `browser/native-ui/test/fake.ts` |
@@ -185,24 +187,37 @@ is not written. The app refuses bundles above 1 MiB.
 
 The Rust worker embeds the bundle with `include_str!`, so its `build.rs`
 must guarantee `native-ui/dist/native.js` exists and is current, exactly as
-it does for `ui/dist`. Copy `browser/build.rs`: one `Frontend` entry per
-embedded project (its directory, its outputs, the files and directories
-that make them stale), the same loop for both.
+it does for `ui/dist`. Copy `browser/build.rs`: next to the console UI call,
+one call to the shared helper (`crates/console-ui/src/ui_build.rs`) for the
+app:
 
-- `rerun-if-changed` for `native-ui/src`, `native-ui/build.mjs`,
-  `native-ui/package.json`, `native-ui/tsconfig.json`, the root lockfile
-  (`native-ui/../../pnpm-lock.yaml`) **and the SDK the bundle includes**
-  (`native-ui/../../packages/native-ui/src`,
-  `native-ui/../../packages/native-ui/catalog.json`: unlike the console
-  UI's import map, the SDK is bundled in); plus anything else the app
-  imports from outside (`browser` imports `ui/src/lib/address.ts`); never
-  `native-ui/dist`;
-- return early when the bundle is at least as new as every source;
-- otherwise `pnpm install` then `pnpm build` inside `native-ui/`, and panic
-  if `dist/native.js` is still missing;
-- honour `SKIP_UI_BUILD` (any value: use the existing `dist/` as-is, and
-  panic if it is missing) and `PNPM=<path>`, the same switches as the
-  console UI.
+```rust
+ui_build::ensure_built(&ui_build::Frontend {
+    dir: "native-ui",
+    assets: &["dist/native.js"],
+    // The SDK is bundled in, unlike the console UI's import map.
+    packages: &["packages/native-ui"],
+    // Anything else the app imports from outside its project.
+    extra: &["ui/src/lib/address.ts"],
+    skip_env: "SKIP_UI_BUILD",
+});
+```
+
+- inputs are the top-level files of `native-ui/` and its `src/` tree, the
+  same for each `packages` entry, the root lockfile and workspace manifest
+  and each `extra` path (a directory is walked), each with
+  `rerun-if-changed`, as is `dist/native.js`; `node_modules`, `dist` and dot
+  directories are never entered;
+- return early when the bundle exists and the `native-ui/.ui-build` marker
+  of the last successful build lists the current inputs and is newer than
+  them (without a marker, when the bundle is newer than every input);
+- otherwise mark the build as running, `pnpm install` then `pnpm build`
+  inside `native-ui/`, and write the marker; a failed build keeps
+  `dist/native.js` with the marker saying "building", so it is rebuilt next
+  time, and a missing one after success panics;
+- honour `SKIP_UI_BUILD` (any non-empty value: use the last written `dist/`
+  as-is, and panic if it is missing) and `PNPM=<path>`, the same switches
+  as the console UI.
 
 The CI finds `native-ui/` like `web/` and `ui/`: the `rust` job and the
 binary build set up pnpm and Node and pre-build it, also for the projects of
@@ -341,6 +356,49 @@ character outside `[A-Z0-9]` as `_` (`III_IOS_SIMULATOR_NATIVE_UI_WATCH`).
   hub once the worker runs; a bundle with a fatal error shows the app's
   failure screen with Restart and the message in "Copy details".
 
+## 7. Home widgets
+
+An app can also put widgets on the iii app's Home (catalogue 4,
+`defineApp({ widgets })`; the SDK's README says how to write them). Three
+things change for the worker:
+
+- **`build.rs`** lists the declarations file as an asset, so a missing one
+  rebuilds: `assets: &["dist/native.js", "dist/native.widgets.json"]`.
+- **The descriptor** carries them:
+  ```rust
+  const WIDGETS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/native-ui/dist/native.widgets.json"));
+
+  NativeUi::new("<ns>")
+      .app(…)
+      .bundle(BUNDLE_PATH, BUNDLE)
+      .widgets(WIDGETS)
+  ```
+  The builder panics on a list that is not widget declarations, so the
+  worker's `builder_accepts_the_app` test covers it. `.catalog(n)` stays
+  the pages' catalogue: each widget carries its own.
+- **`param.from` functions** (the options of a parameter the worker knows:
+  its hosts, its projects) are plain functions of the worker's namespace
+  answering `{ options: [{ value, label, detail? }] }`. The app calls them
+  when the person opens the widget's form, not the VM.
+- **A parameter's `sizes`** (`sizes: ['L', 'XL']`) shows it in the form
+  only at those of the widget's sizes, and `when: { key: value }` only
+  while that other parameter is shown and has that value. A hidden
+  parameter keeps its value, so the view decides what it means at each
+  size. The build refuses sizes the widget lacks, an empty list, a wrong
+  order or a repeat, and a `when` that loops (`.widgets(…)` checks the
+  sizes again); the harness's `h.widgetForm(id, size, params)` lists what
+  the form shows.
+- **Charts in a cell**: a Stat with `chart="backdrop"` draws its series
+  behind the text, filling the height its Row gives it (a `weight`, with
+  `align="stretch"` on the Row), so a widget's Stats use the whole cell
+  instead of a sparkline under each value. Widgets need nothing more for
+  it: their views run at catalogue 4. On a page, `Stat.chart` and
+  `Chart.curve` need `catalog: 4`.
+
+Keep a widget cheap: it is mounted whenever its cell is on screen, and
+several can be on Home at once. Observe what it shows rather than polling,
+and send at most one update a second.
+
 ## Checklist
 
 - `<worker>/native-ui/` builds clean (`pnpm build`: types, size, smoke run),
@@ -350,9 +408,11 @@ character outside `[A-Z0-9]` as `_` (`III_IOS_SIMULATOR_NATIVE_UI_WATCH`).
 - `defineApp({ catalog })` and the builder's `.catalog(n)` say the same
   version (both 1 unless the app uses catalogue 2).
 - `Cargo.toml` links `iii-native-ui` by path; `build.rs` builds
-  `native-ui/`, reruns on the SDK's sources too, and honours
-  `SKIP_UI_BUILD`.
+  `native-ui/` with `ui_build::ensure_built`, `packages/native-ui` among
+  its packages.
 - `src/native_ui.rs` embeds `native-ui/dist/native.js`; boot calls
   `native_ui::register` after the functions; its tests pass.
 - With `III_<NS>_NATIVE_UI_WATCH=1`, a rebuild reaches an open page of the
   app within a few seconds.
+- With widgets: `build.rs` lists `dist/native.widgets.json`, the builder
+  calls `.widgets(…)`, and each `param.from` function answers `{ options }`.

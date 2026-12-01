@@ -27,13 +27,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{CallRequest, Deliver, IIIClient, RegisterFunction, Source};
-use serde_json::{json, Value};
+use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
+use serde_json::{Value, json};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::config::WorkerConfig;
 use crate::events::EventKind;
-use crate::runtime::{build_runtime, SessionBuildContext, SessionRuntime};
+use crate::runtime::{SessionBuildContext, SessionRuntime, build_runtime};
 
 /// Hot-swappable config snapshot shared with `SessionService`. The
 /// `Arc<RwLock<Arc<WorkerConfig>>>` shape lets a handler take a
@@ -432,7 +432,7 @@ pub fn register_config_observer(iii: &IIIClient, state: AppState) {
                 "input.id": { "$eq": config_id() },
                 "input.event_type": { "$eq": "configuration:updated" },
             }))
-            .deliver(Deliver::Output),
+            .capture([Capture::Output]),
         CONFIG_FN_ID,
     );
 }

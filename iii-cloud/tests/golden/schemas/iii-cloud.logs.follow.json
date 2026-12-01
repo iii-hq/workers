@@ -1,0 +1,49 @@
+{
+  "description": "The page's own: open the environment's live log tail (iii cloud's logs/tail, as the person). Returns {follow_id}; every line, gap and the end reach iii-cloud::on-log with that follow_id. worker: only that worker's lines. It ends by itself when the stream ends and after 30 minutes. Agents never call it.",
+  "function_id": "iii-cloud::logs::follow",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::logs::follow` input.",
+    "properties": {
+      "environment_id": {
+        "type": "string"
+      },
+      "follow_id": {
+        "default": null,
+        "description": "The page's own id for the follow (letters, digits, `-`, `_`; at most 64), so it can listen before the first event. Default: the worker makes one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "worker": {
+        "default": null,
+        "description": "Only this worker's lines.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "environment_id"
+    ],
+    "title": "LogsFollowRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`iii-cloud::logs::follow` and `iii-cloud::stream::follow` output.",
+    "properties": {
+      "follow_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "follow_id"
+    ],
+    "title": "FollowStarted",
+    "type": "object"
+  }
+}

@@ -7,7 +7,7 @@ use dashmap::{DashMap, DashSet};
 use iii_sdk::errors::Error as IiiError;
 use iii_sdk::runtime::FunctionRef;
 use iii_sdk::{
-    CallRequest, Deliver, IIIClient, ObserverHandle, ObserverState, RegisterFunction, Source,
+    CallRequest, Capture, IIIClient, ObserverHandle, ObserverState, RegisterFunction, Source,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -33,10 +33,6 @@ use crate::types::{
     SessionResumeParams, SessionSetConfigOptionParams, SessionSetModeParams, parse,
 };
 
-// Canonical iii brain function. Any worker exposing this id with the
-// turn-orchestrator wire shape (session_id, messages, model, ...) can
-// drive iii-acp without an adapter.
-pub const DEFAULT_BRAIN_FN: &str = "run::start_and_wait";
 const BRAIN_TIMEOUT_MS: u64 = 600_000;
 const BRAIN_CANCEL_GRACE_MS: u64 = 60_000;
 const PROMPT_RECOVERY_AFTER_MS: i64 = (BRAIN_TIMEOUT_MS + BRAIN_CANCEL_GRACE_MS) as i64;
@@ -229,7 +225,7 @@ impl AcpHandler {
         self.iii.observe(
             Source::function(function_id)
                 .args(observer_args(session_id))
-                .deliver(Deliver::Output),
+                .capture([Capture::Output]),
             self.event_function_id.as_str(),
         )
     }
@@ -686,14 +682,13 @@ impl AcpHandler {
         if let Err(e) = remove_session_from_index(&self.iii, &p.session_id).await {
             errs.push(format!("index: {}", e));
         }
-        if errs.is_empty() {
-            if let Err(error) =
+        if errs.is_empty()
+            && let Err(error) =
                 state_delete(&self.iii, &scope, &session_history_key(&p.session_id)).await
-            {
-                match state_get(&self.iii, &scope, &session_history_key(&p.session_id)).await {
-                    Ok(None) => {}
-                    _ => errs.push(format!("history tombstone: {}", error)),
-                }
+        {
+            match state_get(&self.iii, &scope, &session_history_key(&p.session_id)).await {
+                Ok(None) => {}
+                _ => errs.push(format!("history tombstone: {}", error)),
             }
         }
 
@@ -1225,8 +1220,8 @@ impl AcpHandler {
         prompt: &[Value],
         cancel: &CancelHandle,
     ) -> BrainOutcome {
-        // Canonical iii brain shape: feed run::start_and_wait (or any
-        // function with the same input contract) a User message built
+        // Agent brain shape: feed the brain function (claude::run, pi::run,
+        // or any function with the same input contract) a User message built
         // from ACP prompt content blocks. The brain's worker emits
         // AgentEvent frames on its `<namespace>::on-agent-event`
         // function; the per-session observer (AcpHandler::own_session) feeds
@@ -1583,8 +1578,8 @@ async fn write_notification(outbound: &Outbound, seq: &AtomicU64, method: &str, 
 // Register the handler every `<namespace>::on-agent-event` observer of this
 // connection targets. Observers themselves are added per owned session
 // (`AcpHandler::own_session`) with args `{ session_id }` and
-// `deliver: output`, so the producer delivers only this connection's
-// sessions and the handler receives each frame as its input.
+// `capture: [output]`, so the producer delivers only this connection's
+// sessions and the handler receives each frame as the envelope's `output`.
 fn register_event_function(iii: &IIIClient, fn_id: &str, sink: &Arc<EventSink>) -> FunctionRef {
     let sink = Arc::clone(sink);
     iii.register_function(
@@ -1977,7 +1972,7 @@ fn stop_reports_terminal(result: &Value) -> bool {
         && result.get("reason").and_then(Value::as_str) == Some("no cancellable run id")
 }
 
-// Read run::start_and_wait return shape and pick a stop reason for ACP.
+// Read the brain's return shape and pick a stop reason for ACP.
 // Result envelope: { session_id, messages, turn_count }. The final
 // assistant message in `messages` carries iii's `stop_reason`; map to
 // ACP's vocabulary.
@@ -2206,7 +2201,7 @@ mod tests {
             "source": "cursor",
             "event": { "type": "message_update" }
         });
-        let event = parse_feed_payload(&payload).unwrap();
+        let event = parse_feed_payload(&json!({ "output": payload })).unwrap();
         assert_eq!(event.session_id, "session-one");
         assert_eq!(event.event_id, "cursor-stable-item");
         assert_eq!(event.event["type"], "message_update");

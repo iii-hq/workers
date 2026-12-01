@@ -72,8 +72,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "iii-helpers", specifier = ">=0.26.0rc5" },
-    { name = "iii-sdk", specifier = ">=0.26.0rc5" },
+    { name = "iii-helpers", specifier = ">=0.27.0" },
+    { name = "iii-sdk", specifier = ">=0.27.0" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-sdk" },
     { name = "pytest", marker = "extra == 'dev'" },
@@ -122,7 +122,7 @@ wheels = [
 
 [[package]]
 name = "iii-helpers"
-version = "0.26.0rc5"
+version = "0.27.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
@@ -131,14 +131,14 @@ dependencies = [
     { name = "pydantic" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e1/78/bd5827ce061148253d2b802d293810c93a6fbbf56f4e468e0d93d1460a63/iii_helpers-0.26.0rc5.tar.gz", hash = "sha256:9c16a120c37b7386bdca72f1aafd3d197eb522f22755b14ced0a902dba3d959b", size = 101464, upload-time = "2026-11-03T18:45:47.049Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/53/06/1dc28def3cc1fb6264a62442e50af9ea1fb5f4ce78528779517c27223072/iii_helpers-0.27.0.tar.gz", hash = "sha256:d11eef191e067e958f561ab406e1a0a23dc367bcb7251733dc3ddb20c67a9888", size = 101890, upload-time = "2026-11-25T11:45:25.876Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/11/d8/b91641354f98d537bf3a8a283ece26c5df4e1b3e9c173dd5ea57bc22fd61/iii_helpers-0.26.0rc5-py3-none-any.whl", hash = "sha256:ef6f52e64804d150ee2eca9b080cbb1034f5dfae7469430c152ccdcb4ec1fd69", size = 29295, upload-time = "2026-11-03T18:45:45.809Z" },
+    { url = "https://files.pythonhosted.org/packages/91/87/9f090f17bc908623d1db28677f8cce2dd30b611bee4e727b9c3d3462bec8/iii_helpers-0.27.0-py3-none-any.whl", hash = "sha256:d64853b00f5fd5c1fa1cb6f991c995f49c76c8b359e073f47c12093411143e43", size = 29408, upload-time = "2026-11-25T11:45:24.854Z" },
 ]
 
 [[package]]
 name = "iii-sdk"
-version = "0.26.0rc5"
+version = "0.27.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "iii-helpers" },
@@ -146,9 +146,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/37/4c/d5d0bb177b26f6b71c62afc6af92353365fbcd2d480083edf372c1e8b94b/iii_sdk-0.26.0rc5.tar.gz", hash = "sha256:8e46a468e87368e7f1a675eb15518dfe5d790b9683d21b6a1341f66cde95b8fc", size = 395085, upload-time = "2026-11-03T18:47:05.711Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8f/ad/bd964169d06e8851d5dd4768182a224c0474a109170a8d47c5cd2a0d560a/iii_sdk-0.27.0.tar.gz", hash = "sha256:cde0588b03f11e97ff990c42816a5ab56bb0fd2d7f8df3661e4cf6361a7bc048", size = 477785, upload-time = "2026-11-25T11:46:24.593Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d0/59/c66d6475787a3f69924eb91c4adb75e343613dc13b1fc007ea1459220ea6/iii_sdk-0.26.0rc5-py3-none-any.whl", hash = "sha256:bb93a56e9ee85f0b180b198ffd33650af16dbf4c801c0ae77ebbba634b650040", size = 124271, upload-time = "2026-11-03T18:47:04.46Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/b2/83a214db453f683625167232efb92e78ecbfb038b5f3e93066b7e1df6e40/iii_sdk-0.27.0-py3-none-any.whl", hash = "sha256:41326a4c8c93cdd1aa80aeb2f5bc595cfa5770dd630d4eff06cdaada0289427b", size = 153620, upload-time = "2026-11-25T11:46:23.513Z" },
 ]
 
 [[package]]

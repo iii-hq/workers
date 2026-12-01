@@ -1,4 +1,3 @@
-import * as DropdownMenuPrimitive from '@radix-ui/react-dropdown-menu'
 import {
   ArrowLeft,
   Check,
@@ -10,11 +9,17 @@ import {
 import {
   type KeyboardEvent,
   type RefObject,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@/components/shadcn/dropdown-menu'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Hint } from '@/components/ui/Hint'
 import { useMediaQuery } from '@/hooks/use-media-query'
@@ -25,11 +30,13 @@ import {
 } from '@/lib/models-catalog'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import {
+  type PinnedModel,
   resolvePinnedModels,
   savePinnedModels,
   usePinnedModels,
   withPinnedEffort,
 } from '@/lib/pinned-models'
+import { saveLastModel, saveLastThinkingLevel } from '@/lib/storage'
 import { playUiSound } from '@/lib/ui-sounds'
 import { cn } from '@/lib/utils'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
@@ -45,8 +52,11 @@ import { AddProviderPanel } from './AddProviderPanel'
 import { ModelLibraryDialog } from './ModelLibraryDialog'
 import { ModelMark } from './ModelMark'
 import {
+  AUTOMATIC_ROW,
+  automaticMatches,
   buildProviderGroups,
   filterWordsOf,
+  type ModelPickerAutomatic,
   modellessCandidates,
   providerGroupState,
   useModellessProviders,
@@ -95,6 +105,12 @@ export interface ModelPickerProps {
   showReasoningEffort?: boolean
   /** Providers declared to the router; defaults to the chat context's list. */
   providers?: ProviderListEntry[]
+  /**
+   * A choice that stores no model (a worker resolves one itself). It leads
+   * the list, is selected while `value` is null, and its label is the
+   * trigger whenever `value` is null, loading and empty catalogs included.
+   */
+  automatic?: ModelPickerAutomatic
   className?: string
   /** Styling hook for compact placements such as the chat composer. */
   triggerClassName?: string
@@ -110,6 +126,8 @@ interface PickerSubpageHeaderProps {
   description: string
   onBack?: () => void
   backButtonRef?: RefObject<HTMLButtonElement | null>
+  /** Held while the page waits on something (an add opening its settings). */
+  backDisabled?: boolean
 }
 
 function PickerSubpageHeader({
@@ -117,6 +135,7 @@ function PickerSubpageHeader({
   description,
   onBack,
   backButtonRef,
+  backDisabled,
 }: PickerSubpageHeaderProps) {
   return (
     <div className="flex shrink-0 items-start gap-2 px-4 py-3 pr-12">
@@ -125,8 +144,9 @@ function PickerSubpageHeader({
           ref={backButtonRef}
           type="button"
           aria-label="back to models"
+          disabled={backDisabled}
           onClick={onBack}
-          className="relative flex size-8 shrink-0 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus"
+          className="relative flex size-8 shrink-0 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
         >
           <span
             className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
@@ -145,8 +165,40 @@ function PickerSubpageHeader({
   )
 }
 
+/**
+ * Room the desktop picker needs above its trigger: the search, a few rows,
+ * the effort slider and the footer. With less above and more below, it
+ * opens below instead.
+ */
+const MENU_MIN_ROOM_ABOVE = 360
+
+export function pickMenuSide(trigger: HTMLElement | null): 'top' | 'bottom' {
+  if (!trigger) return 'top'
+  const rect = trigger.getBoundingClientRect()
+  const below = window.innerHeight - rect.bottom
+  return rect.top >= MENU_MIN_ROOM_ABOVE || rect.top >= below ? 'top' : 'bottom'
+}
+
 function stopMenuTabPropagation(event: KeyboardEvent<HTMLElement>) {
   if (event.key === 'Tab') event.stopPropagation()
+}
+
+/**
+ * The dropdown's typeahead claims every printable key that reaches its
+ * popup (Base UI calls preventDefault to jump to a matching item) and its
+ * list navigation claims the arrows, so a text field inside the picker (the
+ * model search, a provider's settings) could not be typed in. Keys pressed
+ * in a field stop at the pages; Escape still reaches the menu to close it.
+ */
+function keepKeysInTextFields(event: KeyboardEvent<HTMLElement>) {
+  if (event.key === 'Escape') return
+  const target = event.target
+  if (
+    target instanceof HTMLElement &&
+    (target.isContentEditable || target.matches('input, textarea, select'))
+  ) {
+    event.stopPropagation()
+  }
 }
 
 /**
@@ -245,6 +297,7 @@ export function ModelPicker({
   showProviderConfiguration = true,
   showReasoningEffort = true,
   providers,
+  automatic,
   className,
   triggerClassName,
   triggerAppearance = 'default',
@@ -263,6 +316,10 @@ export function ModelPicker({
   const [addProviderOpen, setAddProviderOpen] = useState(false)
   // The library dialog behind Manage models: every model, the five slots.
   const [libraryOpen, setLibraryOpen] = useState(false)
+  const [menuSide, setMenuSide] = useState<'top' | 'bottom'>('top')
+  // An add on the Add a provider page waiting to open the new provider's
+  // settings holds the page's back button meanwhile.
+  const [addProviderBusy, setAddProviderBusy] = useState(false)
   const configurationGuard = useUnsavedGuard()
   // The favorites: up to five, remembered per model with the effort they
   // were last used at; pinned and arranged in the library dialog.
@@ -289,6 +346,19 @@ export function ModelPicker({
     () => resolvePinnedModels(storedPinned, options, safeValue ?? null),
     [storedPinned, options, safeValue],
   )
+  /* New chats follow the last chat's model; putting a different model in
+     the Default slot is the person choosing it, so the next chat starts there. */
+  const savePinned = useCallback(
+    (list: PinnedModel[] | null) => {
+      savePinnedModels(list)
+      const first = list?.[0]
+      if (first && first.id !== pinned[0]?.id) {
+        saveLastModel(first.id)
+        saveLastThinkingLevel(first.effort)
+      }
+    },
+    [pinned],
+  )
   const pickerDisabled = disabled || loading
   const subtle = triggerAppearance === 'subtle'
   const showEffort = selectedEfforts.length > 1 && thinkingLevel !== 'default'
@@ -296,13 +366,16 @@ export function ModelPicker({
   // Who serves it: the worker's own name and mark, so an Anthropic API key
   // and a Claude Code subscription read differently on the same model.
   const provider = providerPresentationFor(safeValue, presentProviders)
+  const automaticShown = automatic !== undefined && value == null
   const triggerLabel = selected
     ? formatModelLabel(selected.label)
-    : loading
-      ? 'Loading…'
-      : options.length > 0
-        ? placeholder
-        : 'No models'
+    : automaticShown
+      ? automatic.label
+      : loading
+        ? 'Loading…'
+        : options.length > 0
+          ? placeholder
+          : 'No models'
 
   useEffect(() => {
     if (
@@ -383,6 +456,7 @@ export function ModelPicker({
   function handleOpenChange(nextOpen: boolean) {
     if (nextOpen) {
       playUiSound('tick')
+      setMenuSide(pickMenuSide(triggerRef.current))
       setOpen(true)
       return
     }
@@ -419,7 +493,9 @@ export function ModelPicker({
           ? 'model (loading catalog)'
           : selected
             ? `model: ${selected.label}${provider.label ? ` via ${provider.label}` : ''}, reasoning effort: ${thinkingLevel}`
-            : 'model'
+            : automaticShown
+              ? `model: ${automatic.label}`
+              : 'model'
       }
       aria-busy={loading || undefined}
       aria-haspopup={mobileSheet ? 'dialog' : 'menu'}
@@ -427,13 +503,15 @@ export function ModelPicker({
       data-state={open ? 'open' : 'closed'}
       disabled={pickerDisabled}
       onClick={mobileSheet ? () => handleOpenChange(!open) : undefined}
-      title={selected ? selected.label : undefined}
+      title={
+        selected ? selected.label : automaticShown ? automatic.label : undefined
+      }
       className={cn(
         subtle
           ? // Quiet text that reads as part of the composer surface; the
             // hover/open chip is background only, with a disclosure chevron.
-            'flex h-10 min-w-0 items-center gap-x-1.5 rounded-lg px-2 font-inter text-sm text-ink hover:bg-surface-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus data-[state=open]:bg-surface-hover sm:h-8'
-          : 'flex h-12 min-w-0 flex-1 items-center justify-between gap-x-2 rounded-lg px-3 font-inter text-base text-ink hover:bg-surface-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus data-[state=open]:bg-surface sm:h-9 sm:text-sm',
+            'flex h-10 min-w-0 items-center gap-x-1.5 rounded-lg px-2 font-inter text-sm text-ink hover:bg-surface-hover focus:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:bg-surface-hover sm:h-8'
+          : 'flex h-12 min-w-0 flex-1 items-center justify-between gap-x-2 rounded-lg px-3 font-inter text-base text-ink hover:bg-surface-hover focus:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:bg-surface sm:h-9 sm:text-sm',
         pickerDisabled && 'pointer-events-none opacity-40',
         triggerClassName,
       )}
@@ -452,7 +530,7 @@ export function ModelPicker({
         <span
           className={cn(
             'min-w-0 truncate',
-            !selected && 'text-ink-faint',
+            !selected && !automaticShown && 'text-ink-faint',
             selected && subtle && 'font-medium',
           )}
         >
@@ -491,6 +569,17 @@ export function ModelPicker({
       }
       onAddProvider={showProviderConfiguration ? openAddProvider : undefined}
       showReasoningEffort={showReasoningEffort}
+      automatic={
+        automatic && {
+          label: automatic.label,
+          onSelect: () => {
+            playUiSound('switch')
+            automatic.onSelect()
+            // No effort to adjust after this choice, so the sheet is done.
+            setOpen(false)
+          },
+        }
+      }
       disabled={disabled}
       loading={loading}
       autoFocusFilter={false}
@@ -498,6 +587,7 @@ export function ModelPicker({
   ) : (
     <PinnedModelMenu
       value={safeValue ?? null}
+      automaticSelected={value == null}
       options={options}
       providers={presentProviders}
       pinned={pinned}
@@ -530,7 +620,17 @@ export function ModelPicker({
           }
         }
       }}
-      onPinnedChange={savePinnedModels}
+      onPinnedChange={savePinned}
+      automatic={
+        automatic && {
+          label: automatic.label,
+          onSelect: () => {
+            playUiSound('switch')
+            automatic.onSelect()
+            setOpen(false)
+          },
+        }
+      }
       onConfigureProvider={
         showProviderConfiguration ? openProviderConfiguration : undefined
       }
@@ -548,7 +648,11 @@ export function ModelPicker({
   // desktop popover to its rows; the subpages mount only when open, so
   // they add no height until then.
   const pickerPages = (
-    <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden">
+    // biome-ignore lint/a11y/noStaticElementInteractions: only shields its text fields' keys from the menu
+    <div
+      onKeyDown={mobileSheet ? undefined : keepKeysInTextFields}
+      className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden"
+    >
       <div
         data-active={activePage === 'models'}
         aria-hidden={activePage !== 'models'}
@@ -573,9 +677,11 @@ export function ModelPicker({
               description="Provider workers from the workers registry."
               backButtonRef={addProviderBackRef}
               onBack={closeAddProvider}
+              backDisabled={addProviderBusy}
             />
             <AddProviderPanel
               disabled={disabled}
+              onBusyChange={setAddProviderBusy}
               onConfigureProvider={
                 showProviderConfiguration
                   ? openProviderConfiguration
@@ -636,32 +742,42 @@ export function ModelPicker({
           </BottomSheet>
         </>
       ) : (
-        <DropdownMenuPrimitive.Root open={open} onOpenChange={handleOpenChange}>
-          <DropdownMenuPrimitive.Trigger asChild disabled={pickerDisabled}>
-            {pickerTrigger}
-          </DropdownMenuPrimitive.Trigger>
+        <DropdownMenu open={open} onOpenChange={handleOpenChange}>
+          <DropdownMenuTrigger
+            disabled={pickerDisabled}
+            render={pickerTrigger}
+          />
 
-          <DropdownMenuPrimitive.Portal>
-            <DropdownMenuPrimitive.Content
-              sideOffset={6}
-              align="start"
-              collisionPadding={12}
-              className={cn(
-                NEUTRAL_SURFACE,
-                'iii-ui-motion-dropdown z-50 flex w-[min(360px,calc(100vw-24px))] flex-col overflow-hidden rounded-xl bg-popover font-inter text-ink shadow-md ring-1 ring-popover-edge',
-                // Sized to its rows around the favorites (an open All
-                // models fills it and scrolls inside); the provider pages
-                // take the full height so their lists scroll inside. Never
-                // taller than the room Radix measured beside the trigger.
-                activePage !== 'models'
-                  ? 'h-[min(70vh,560px,var(--radix-dropdown-menu-content-available-height))]'
-                  : 'max-h-[min(70vh,560px,var(--radix-dropdown-menu-content-available-height))]',
-              )}
-            >
-              {pickerPages}
-            </DropdownMenuPrimitive.Content>
-          </DropdownMenuPrimitive.Portal>
-        </DropdownMenuPrimitive.Root>
+          <DropdownMenuContent
+            // The side is chosen once, when the picker opens (above the
+            // trigger unless there is too little room there, as for a
+            // quick-edit card near the top of the editor), and held while it
+            // is open: the list changes height as you type, and a popup free
+            // to flip jumped between above and below with each keystroke.
+            side={menuSide}
+            collisionAvoidance={{
+              side: 'none',
+              align: 'shift',
+              fallbackAxisSide: 'none',
+            }}
+            sideOffset={6}
+            align="start"
+            collisionPadding={12}
+            className={cn(
+              NEUTRAL_SURFACE,
+              'flex w-[min(360px,calc(100vw-24px))] flex-col overflow-hidden rounded-xl p-0',
+              // Sized to its rows around the favorites (an open All
+              // models fills it and scrolls inside); the provider pages
+              // take the full height so their lists scroll inside. Never
+              // taller than the room beside the trigger.
+              activePage !== 'models'
+                ? 'h-[min(70vh,560px,var(--available-height))]'
+                : 'max-h-[min(70vh,560px,var(--available-height))]',
+            )}
+          >
+            {pickerPages}
+          </DropdownMenuContent>
+        </DropdownMenu>
       )}
 
       <ModelLibraryDialog
@@ -672,7 +788,7 @@ export function ModelPicker({
         providers={presentProviders}
         pinned={pinned}
         thinkingLevel={thinkingLevel}
-        onPinnedChange={savePinnedModels}
+        onPinnedChange={savePinned}
         disabled={disabled}
       />
 
@@ -714,12 +830,14 @@ interface ModelPickerPanelProps {
   showReasoningEffort?: boolean
   /** Providers declared to the router; defaults to the chat context. */
   providers?: ProviderListEntry[]
+  /** The row that stores no model; see `ModelPickerProps.automatic`. */
+  automatic?: ModelPickerAutomatic
   disabled?: boolean
   loading?: boolean
   className?: string
   contentClassName?: string
   /** Put the caret in the filter on mount: the dropdown does, a sheet page
-      that opens under a finger does not. */
+ that opens under a finger does not. */
   autoFocusFilter?: boolean
 }
 
@@ -738,6 +856,7 @@ export function ModelPickerPanel({
   onAddProvider,
   showReasoningEffort = true,
   providers,
+  automatic,
   disabled,
   loading,
   className,
@@ -776,9 +895,15 @@ export function ModelPickerPanel({
     modelless,
     words: filterWords,
   })
-  const visibleIds = groups.flatMap((group) =>
-    group.options.map((option) => option.id),
-  )
+  const automaticRow =
+    automatic && !loading && automaticMatches(automatic, filterWords)
+      ? automatic
+      : undefined
+  const automaticSelected = automaticRow !== undefined && value == null
+  const visibleIds = [
+    ...(automaticRow ? [AUTOMATIC_ROW] : []),
+    ...groups.flatMap((group) => group.options.map((option) => option.id)),
+  ]
   const resolvedActiveIndex =
     activeIndex ?? Math.max(0, safeValue ? visibleIds.indexOf(safeValue) : 0)
   const activeId =
@@ -815,7 +940,8 @@ export function ModelPickerPanel({
     event.preventDefault()
     event.stopPropagation()
     if (event.key === 'Enter') {
-      if (activeId) selectModel(activeId)
+      if (activeId === AUTOMATIC_ROW) selectAutomatic()
+      else if (activeId) selectModel(activeId)
       return
     }
     if (event.key === 'Home' || event.key === 'End') {
@@ -830,6 +956,10 @@ export function ModelPickerPanel({
         visibleIds.length) %
         visibleIds.length,
     )
+  }
+
+  function selectAutomatic() {
+    if (!disabled && !loading) automaticRow?.onSelect()
   }
 
   function selectModel(next: ModelId) {
@@ -876,7 +1006,7 @@ export function ModelPickerPanel({
           autoCorrect="off"
           autoComplete="off"
           spellCheck={false}
-          className="h-9 w-full rounded-lg bg-surface px-3 font-inter text-sm text-ink outline-none placeholder:text-ink-faint focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rule-focus"
+          className="h-9 w-full rounded-lg bg-surface px-3 font-inter text-sm text-ink outline-none placeholder:text-ink-faint focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
         />
       </div>
       <div
@@ -887,18 +1017,45 @@ export function ModelPickerPanel({
           contentClassName,
         )}
       >
+        {automaticRow ? (
+          <button
+            id={`model-option-${AUTOMATIC_ROW}`}
+            data-model-option={AUTOMATIC_ROW}
+            type="button"
+            disabled={disabled}
+            onClick={selectAutomatic}
+            onMouseEnter={() => setActiveIndex(0)}
+            aria-pressed={automaticSelected}
+            className={cn(
+              'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left font-inter text-base text-ink hover:bg-surface-hover active:bg-surface-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 sm:min-h-8 sm:text-sm',
+              automaticSelected
+                ? 'bg-surface-selected hover:bg-surface-selected'
+                : activeId === AUTOMATIC_ROW && 'bg-surface-hover',
+              groups.length > 0 && 'mb-2',
+            )}
+          >
+            <span className="min-w-0 flex-1 truncate">
+              {automaticRow.label}
+            </span>
+            {automaticSelected ? (
+              <Check className="size-4 shrink-0 text-ink" aria-hidden />
+            ) : null}
+          </button>
+        ) : null}
         {loading ? (
           <div className="px-2 py-3 font-inter text-sm text-ink-faint">
             Loading model catalog…
           </div>
         ) : groups.length === 0 ? (
-          <div className="px-2 py-3 font-inter text-sm text-ink-faint">
-            {filterWords.length > 0
-              ? `No model matches "${filter.trim()}".`
-              : onAddProvider
-                ? 'No providers yet. Add one from the registry to get models.'
-                : 'No models are configured.'}
-          </div>
+          automaticRow && filterWords.length > 0 ? null : (
+            <div className="px-2 py-3 font-inter text-sm text-ink-faint">
+              {filterWords.length > 0
+                ? `No model matches "${filter.trim()}".`
+                : onAddProvider
+                  ? 'No providers yet. Add one from the registry to get models.'
+                  : 'No models are configured.'}
+            </div>
+          )
         ) : (
           groups.map((group) => {
             const provider = providerById.get(group.label)
@@ -913,7 +1070,7 @@ export function ModelPickerPanel({
               >
                 {/* The group label: the provider's mark and its own name
                     (`Anthropic`, `Claude Code (subscription)`), so the same
-                    model family under two credentials reads as two. */}
+ model family under two credentials reads as two. */}
                 <div className="flex h-8 items-center justify-between gap-3 px-2">
                   <h3 className="flex min-w-0 items-center gap-2 font-inter text-xs font-medium text-ink-faint">
                     <ProviderIcon
@@ -928,7 +1085,7 @@ export function ModelPickerPanel({
                     <button
                       type="button"
                       onClick={() => onConfigureProvider(group.label)}
-                      className="shrink-0 rounded-sm font-inter text-xs font-medium text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus"
+                      className="shrink-0 rounded-sm font-inter text-xs font-medium text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                     >
                       Configure
                     </button>
@@ -946,7 +1103,7 @@ export function ModelPickerPanel({
                     type="button"
                     disabled={disabled}
                     onClick={() => onConfigureProvider(group.label)}
-                    className="flex min-h-14 w-full min-w-0 items-center gap-3 rounded-md px-2 py-2 text-left font-inter text-base text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rule-focus disabled:pointer-events-none disabled:opacity-40 sm:min-h-12 sm:text-sm"
+                    className="flex min-h-14 w-full min-w-0 items-center gap-3 rounded-md px-2 py-2 text-left font-inter text-base text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 sm:min-h-12 sm:text-sm"
                   >
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="font-medium">Configure provider</span>
@@ -979,7 +1136,7 @@ export function ModelPickerPanel({
                           // Hover and keyboard focus share the lighter wash;
                           // the selected row keeps the stronger one, so the
                           // choice stays legible while the pointer roams.
-                          'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left font-inter text-base text-ink hover:bg-surface-hover active:bg-surface-active focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 sm:min-h-8 sm:text-sm',
+                          'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left font-inter text-base text-ink hover:bg-surface-hover active:bg-surface-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 sm:min-h-8 sm:text-sm',
                           selectedOption
                             ? 'bg-surface-selected hover:bg-surface-selected'
                             : highlighted && 'bg-surface-hover',
@@ -1018,7 +1175,7 @@ export function ModelPickerPanel({
             disabled={disabled}
             onClick={onAddProvider}
             className={cn(
-              'flex min-h-11 w-full items-center gap-3 rounded-md px-2 py-1.5 text-left font-inter text-base text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rule-focus disabled:pointer-events-none disabled:opacity-40 sm:min-h-8 sm:text-sm',
+              'flex min-h-11 w-full items-center gap-3 rounded-md px-2 py-1.5 text-left font-inter text-base text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 sm:min-h-8 sm:text-sm',
               groups.length > 0 && 'mt-2',
             )}
           >

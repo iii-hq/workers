@@ -2,8 +2,8 @@ use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Default)]
-struct MemoryStore {
-    value: Mutex<Option<SessionRecord>>,
+pub(crate) struct MemoryStore {
+    pub(crate) value: Mutex<Option<SessionRecord>>,
     fail: AtomicBool,
     fail_write: AtomicBool,
     conflict_next_write: AtomicBool,
@@ -44,8 +44,8 @@ impl SessionStore for MemoryStore {
 }
 
 #[derive(Default)]
-struct FakeOAuth {
-    refreshes: AtomicUsize,
+pub(crate) struct FakeOAuth {
+    pub(crate) refreshes: AtomicUsize,
     polled: AtomicUsize,
     deny_refresh: AtomicBool,
     refresh_started: tokio::sync::Notify,
@@ -57,7 +57,7 @@ struct FakeOAuth {
     malformed_refresh: AtomicBool,
 }
 
-fn credential(account: &str, ttl: i64) -> Credential {
+pub(crate) fn credential(account: &str, ttl: i64) -> Credential {
     Credential {
         access_token: format!("secret-{account}"),
         refresh_token: Some("refresh-secret".into()),
@@ -134,8 +134,8 @@ impl OAuthTransport for FakeOAuth {
 }
 
 #[derive(Default)]
-struct FakeLegacy {
-    reads: AtomicUsize,
+pub(crate) struct FakeLegacy {
+    pub(crate) reads: AtomicUsize,
     /// `codex login` ran again: the CLI file holds another token.
     signed_in_again: AtomicBool,
 }
@@ -155,7 +155,7 @@ impl LegacySource for FakeLegacy {
     }
 }
 
-fn setup() -> (
+pub(crate) fn setup() -> (
     Arc<AuthManager>,
     Arc<MemoryStore>,
     Arc<FakeOAuth>,
@@ -593,9 +593,11 @@ async fn unauthorized_before_streaming_rotates_and_retries_once() {
             .count(),
         1
     );
-    assert!(!events
-        .iter()
-        .any(|e| matches!(e, AssistantMessageEvent::Error { .. })));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AssistantMessageEvent::Error { .. }))
+    );
 }
 
 #[tokio::test]
@@ -617,7 +619,7 @@ async fn repeated_unauthorized_is_terminal_after_one_retry() {
 async fn streaming_auth_error_is_not_replayed_after_content() {
     let (manager, store, oauth, _) = setup();
     *store.value.lock().await = Some(SessionRecord::connected(credential("account", 3600)));
-    let reply="HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"invalid_api_key\",\"message\":\"expired\"}}}\n\n";
+    let reply = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"invalid_api_key\",\"message\":\"expired\"}}}\n\n";
     let (_, requests) = stream_requests(manager, vec![reply]).await;
     assert_eq!(requests.len(), 1);
     assert_eq!(oauth.refreshes.load(Ordering::SeqCst), 0);

@@ -1,15 +1,15 @@
 //! `tmux::terminal::*` against a scripted engine: every Console terminal
 //! function registers with `observable: false`, since `open` returns the
-//! terminal's access key, every other call carries it, and `write` carries
-//! the keystrokes.
+//! terminal's access key, every other call carries it, `write` carries the
+//! keystrokes and `upload` the file being pasted.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use iii_sdk::{register_worker, InitOptions};
-use serde_json::{json, Value};
+use iii_sdk::{InitOptions, register_worker};
+use serde_json::{Value, json};
 use tmux::collector::{Collector, ConsoleClients};
 use tmux::config::WorkerConfig;
 use tmux::terminal::{self, TerminalManager};
@@ -62,7 +62,9 @@ async fn console_terminal_functions_cannot_be_observed() {
     let iii = register_worker(&address, InitOptions::default());
     let config = WorkerConfig::default().into_shared();
     let console = ConsoleClients::default();
-    let collector = Arc::new(Collector::new(config, console.clone()));
+    let collector = Arc::new(Collector::sandboxed(config, console.clone()));
+    // No test reads this computer's Claude Code sign-in or reaches the network.
+    assert!(!collector.accounts().can_fetch());
     let manager = TerminalManager::new(
         Arc::new(iii.clone()),
         collector,
@@ -73,6 +75,9 @@ async fn console_terminal_functions_cannot_be_observed() {
     terminal::register(&iii, manager);
 
     let expected: Vec<&str> = terminal::FUNCTIONS.iter().map(|(id, _)| *id).collect();
+    // It carries the image the person pastes, like write carries keystrokes.
+    assert!(expected.contains(&"tmux::terminal::upload"));
+    assert!(!expected.contains(&"tmux::terminal::upload-image"));
     let mut registrations = BTreeMap::new();
     tokio::time::timeout(Duration::from_secs(10), async {
         while registrations.len() < expected.len() {

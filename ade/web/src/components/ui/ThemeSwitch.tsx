@@ -1,5 +1,5 @@
 import { type LucideIcon, Monitor, Moon, Sun } from 'lucide-react'
-import { type KeyboardEvent, useState } from 'react'
+import { type CSSProperties, type KeyboardEvent, useState } from 'react'
 import { Hint } from '@/components/ui/Hint'
 import type { ThemePreference } from '@/hooks/use-theme'
 import { cn } from '@/lib/utils'
@@ -81,16 +81,16 @@ export function ThemeSwitch({ value, onChange, className }: ThemeSwitchProps) {
       aria-label="Theme"
       onKeyDown={onKeyDown}
       className={cn(
-        'relative inline-flex h-8 shrink-0 items-center rounded-full bg-neutral-300/60 p-0.5 dark:bg-neutral-800',
+        'relative inline-flex h-8 shrink-0 items-center rounded-sm border border-muted bg-secondary px-1 py-0.5 dark:border-border dark:bg-card',
         className,
       )}
     >
       {/* The disc: one element that slides, so the change reads as a move
-          rather than two segments swapping. */}
+ rather than two segments swapping. */}
       <span
         aria-hidden
-        className="absolute top-0.5 left-0.5 size-7 rounded-full bg-white shadow-sm transition-transform duration-[var(--motion-duration-control)] ease-[var(--motion-ease-standard)] dark:bg-neutral-600"
-        style={{ transform: `translateX(${index * SEGMENT}px)` }}
+        className="absolute top-0.75 left-1.5 size-6 translate-x-(--thumb-x) rounded-full bg-card shadow-sm transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard) dark:bg-surface-hover"
+        style={{ '--thumb-x': `${index * SEGMENT}px` } as CSSProperties}
       />
       {OPTIONS.map(({ value: option, label, Icon, motion }) => {
         const checked = option === value
@@ -107,10 +107,10 @@ export function ThemeSwitch({ value, onChange, className }: ThemeSwitchProps) {
               tabIndex={checked ? 0 : -1}
               onClick={() => choose(option)}
               className={cn(
-                'icon-host relative z-10 flex size-7 items-center justify-center rounded-full transition-colors duration-[var(--motion-duration-control)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-500 dark:focus-visible:ring-neutral-400',
+                'icon-host relative z-10 flex size-7 items-center justify-center rounded-full transition-colors duration-(--motion-duration-control) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
                 checked
-                  ? 'text-neutral-900 dark:text-neutral-50'
-                  : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200',
+                  ? 'text-foreground '
+                  : 'text-muted-foreground hover:text-foreground  ',
               )}
             >
               <Icon

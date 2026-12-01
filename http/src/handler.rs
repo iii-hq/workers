@@ -8,14 +8,14 @@
 //! matches the route, applies the observer's filters, runs the middleware,
 //! and answers the call itself or calls the route's target.
 //!
-//! Before it calls a target, the hook opens two SDK channels via
-//! [`iii_sdk::helpers::create_channel`]:
+//! Before it calls a target, the hook opens two engine pipes via
+//! [`iii_sdk::IIIClient::pipe`]:
 //!
-//! - **request-body channel**: the hook WRITES the request's bytes; the target
+//! - **request-body pipe**: the hook WRITES the request's bytes; the target
 //!   READS them from [`crate::types::HttpRequest::request_body`].
-//! - **response channel**: the target WRITES the response; the server READS
-//!   it. The hook hands the reader to the server and passes the writer ref to
-//!   the target as [`crate::types::HttpRequest::response`].
+//! - **response pipe**: the target WRITES the response; the server READS
+//!   it. The hook hands the read end to the server and passes the write end
+//!   to the target as [`crate::types::HttpRequest::response`].
 //!
 //! This mirrors the engine's `take_sender`/`take_receiver` semantics (engine
 //! `views.rs:391-466`).
@@ -32,21 +32,22 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::{
+    Extension,
     body::Body,
     extract::Query,
     http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
-    Extension,
 };
 use colored::Colorize;
-use iii_helpers::observability::opentelemetry::metrics::Counter;
+use futures::StreamExt;
 use iii_helpers::observability::opentelemetry::KeyValue;
-use iii_sdk::channel::ChannelReader;
+use iii_helpers::observability::opentelemetry::metrics::Counter;
 use iii_sdk::errors::Error;
-use iii_sdk::{CallRequest, IIIClient};
-use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot, RwLock};
-use tokio::task::JoinHandle;
+use iii_sdk::protocol::ChannelItem;
+use iii_sdk::{CallRequest, IIIClient, InputStream};
+use serde_json::{Value, json};
+use tokio::sync::{RwLock, mpsc, oneshot};
+use tokio::task::{AbortHandle, JoinHandle};
 use tracing::Instrument;
 
 use crate::configuration::ConfigCell;
@@ -78,17 +79,38 @@ const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Buffer of the frames forwarded off the response channel.
 const FRAME_BUFFER: usize = 64;
 
+/// A task of a request, stopped when the request goes away before it ends:
+/// the client left, the request timed out, or its response body was dropped.
+/// A dropped `JoinHandle` only detaches its task, which then keeps the call,
+/// its channel connections and their memory until it ends by itself.
+struct RequestTask(Option<AbortHandle>);
+
+impl RequestTask {
+    fn new<T>(task: &JoinHandle<T>) -> Self {
+        Self(Some(task.abort_handle()))
+    }
+
+    /// Lets the task finish by itself: the response is complete.
+    fn release(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for RequestTask {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+}
+
 /// Map an HTTP response status code to an OTel span status string.
 ///
 /// Only responses with status >= 400 are treated as errors; 1xx/2xx/3xx are
 /// not (a 3xx redirect is a normal outcome, not a failure). Mirrors the
 /// engine's `otel_status_for` (`views.rs`).
 fn otel_status_for(status_code: u16) -> &'static str {
-    if status_code < 400 {
-        "OK"
-    } else {
-        "ERROR"
-    }
+    if status_code < 400 { "OK" } else { "ERROR" }
 }
 
 /// Per-request OTEL request counter (`iii.http.requests`), created once from the
@@ -295,8 +317,8 @@ pub async fn dynamic_handler(
     // emit a `traceparent.propagated` event carrying the parent trace id, so the
     // link is visible in the OTel export (field names identical to the engine).
     if traceparent.is_some() || baggage.is_some() {
-        use iii_helpers::observability::opentelemetry::trace::TraceContextExt;
         use iii_helpers::observability::opentelemetry::KeyValue;
+        use iii_helpers::observability::opentelemetry::trace::TraceContextExt;
         use tracing_opentelemetry::OpenTelemetrySpanExt;
 
         let parent_cx =
@@ -387,7 +409,7 @@ async fn respond(
     state: &AppState,
     request: InboundRequest,
     request_id: &str,
-    opened: oneshot::Receiver<ChannelReader>,
+    opened: oneshot::Receiver<InputStream>,
     default_timeout: u64,
 ) -> Response {
     let path = request.path.clone();
@@ -427,6 +449,10 @@ async fn respond(
         let otel_cx = tracing::Span::current().context();
         tokio::spawn(async move { iii.call(request).await }.with_context(otel_cx))
     };
+    // With the call dispatched in-process (the engine confirms it for this
+    // worker's own function), stopping it stops the deliver hook too: its
+    // middleware and its call of the target.
+    let call_task = RequestTask::new(&call);
 
     // The hook either answers the call itself (no route, filters, middleware)
     // or hands over the response channel's reader just before it calls the
@@ -442,42 +468,47 @@ async fn respond(
     };
 
     // Accumulated response control state. Text control messages on the response
-    // channel are dispatched (in order, ahead of the next Binary frame) to the
-    // `on_message` callback, which updates this shared state. A malformed
-    // control message is logged and skipped -- it never kills the stream
-    // (carry-forward: the current status/headers stay in effect).
+    // stream are applied (in order, ahead of the next Binary frame) to this
+    // shared state. A malformed control message is logged and skipped -- it
+    // never kills the stream (carry-forward: the current status/headers stay
+    // in effect).
     let control = Arc::new(StdMutex::new((200u16, HashMap::<String, String>::new())));
-    {
+
+    // Forward Binary frames off the response stream into an mpsc channel. This
+    // keeps the stream off the `select!`, so racing it against the invocation
+    // cannot lose a frame. Text frames are applied to `control` here, before
+    // the Binary frame that follows them is forwarded. The task ends (dropping
+    // the stream, closing its socket) when the function closes the response
+    // stream.
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(FRAME_BUFFER);
+    let forward = {
         let control = control.clone();
-        res_reader
-            .on_message(move |text| match ControlMessage::parse(&text) {
-                Some(msg) => {
-                    if let Ok(mut guard) = control.lock() {
-                        let (status, headers) = &mut *guard;
-                        apply_control(msg, status, headers);
+        tokio::spawn(async move {
+            let mut frames = res_reader.frames();
+            while let Some(Ok(frame)) = frames.next().await {
+                match frame {
+                    ChannelItem::Text(text) => match ControlMessage::parse(&text) {
+                        Some(msg) => {
+                            if let Ok(mut guard) = control.lock() {
+                                let (status, headers) = &mut *guard;
+                                apply_control(msg, status, headers);
+                            }
+                        }
+                        None => {
+                            tracing::warn!(msg = %text, "Response stream: skipping malformed control message");
+                        }
+                    },
+                    ChannelItem::Binary(data) => {
+                        if tx.send(data).await.is_err() {
+                            break;
+                        }
                     }
                 }
-                None => {
-                    tracing::warn!(msg = %text, "Response channel: skipping malformed control message");
-                }
-            })
-            .await;
-    }
-
-    // Forward Binary frames off the response reader into an mpsc channel. This
-    // keeps the reader off the `select!` (its `next_binary` future is not
-    // cancellation-safe), so racing the channel against the invocation cannot
-    // corrupt the reader. Text frames are consumed internally by `next_binary`
-    // and applied via the callback above. The task ends (dropping the reader,
-    // closing its socket) when the function closes the response channel.
-    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(FRAME_BUFFER);
-    let forward = tokio::spawn(async move {
-        while let Ok(Some(data)) = res_reader.next_binary().await {
-            if tx.send(data).await.is_err() {
-                break;
             }
-        }
-    });
+        })
+    };
+    // Stopping the reader closes the stream's connection to the engine.
+    let forward_task = RequestTask::new(&forward);
 
     // Overall bound for the streaming drain. The engine bounds an open response
     // channel via `channel_mgr.remove_channel` (drops the origin sender, forcing
@@ -513,12 +544,9 @@ async fn respond(
         result = &mut call => {
             match result {
                 Ok(Ok(value)) if value.is_null() => Race::Streamed,
-                other => {
-                    // Buffered response or a failed call: abort the (idle)
-                    // reader task.
-                    forward.abort();
-                    return buffered(other, &path);
-                }
+                // Buffered response or a failed call: returning stops the
+                // (idle) reader task.
+                other => return buffered(other, &path),
             }
         }
     };
@@ -546,32 +574,35 @@ async fn respond(
         },
     };
 
-    // Streaming response. The invocation handle is left to complete on its own
-    // (the function's return value is irrelevant once it streams); the forward
-    // task keeps feeding `rx` until the function closes the channel. Snapshot
-    // status/headers now -- all control preceding `first_chunk` is applied.
+    // Streaming response. The body owns the call and the forward task: the
+    // forward task keeps feeding `rx` until the function closes the channel,
+    // and the call is left to complete on its own then (the function's return
+    // value is irrelevant once it streams). A body dropped before (the client
+    // left, or an idle timeout) stops both. Snapshot status/headers now -- all
+    // control preceding `first_chunk` is applied.
     let (status_code, response_headers) = {
         let guard = control.lock().expect("control mutex poisoned");
         (guard.0, guard.1.clone())
     };
 
-    // Abort handle so the unfold can stop the forward task on idle timeout (the
-    // forward task may be parked in `next_binary` and would not observe `rx`
-    // being dropped). Dropping the `forward` JoinHandle itself does not abort it.
-    let forward_abort = forward.abort_handle();
     let stream = futures::stream::unfold(
-        (first_chunk, rx, forward_abort),
-        move |(pending, mut rx, abort)| async move {
+        (first_chunk, rx, forward_task, call_task),
+        move |(pending, mut rx, forward_task, call_task)| async move {
             if let Some(chunk) = pending {
-                return Some((Ok::<Vec<u8>, Infallible>(chunk), (None, rx, abort)));
+                return Some((
+                    Ok::<Vec<u8>, Infallible>(chunk),
+                    (None, rx, forward_task, call_task),
+                ));
             }
             // Idle-bound each subsequent frame wait.
             match tokio::time::timeout(stream_timeout, rx.recv()).await {
-                Ok(Some(data)) => Some((Ok(data), (None, rx, abort))),
-                Ok(None) => None,
+                Ok(Some(data)) => Some((Ok(data), (None, rx, forward_task, call_task))),
+                Ok(None) => {
+                    call_task.release();
+                    None
+                }
                 Err(_) => {
                     tracing::warn!("Streaming drain idle timeout; ending stream");
-                    abort.abort();
                     None
                 }
             }

@@ -231,17 +231,28 @@ iii call --function-id=directory::skills::download \
 
 The response is
 `{ namespace, skills_written, system_prompts_written, agents_written, agents_skipped?, source }`.
-The three `*_written` fields list the files materialised in this run.
+The three `*_written` fields list the files materialised in this run, the ones
+already identical on disk included.
 Registry entries shaped exactly as `agents/<id>.md` land in
 `<agents_folder>/<id>.md`; repo downloads do not install agent profiles.
-A registry entry whose profile id an installed kit owns (`kits.lock`) is not
-written — kit profiles take precedence — and is reported in
-`agents_skipped: [{ id, owned_by }]`.
+A registry entry is not written when the profile on disk belongs to an
+installed kit (`kits.lock`) or to another worker, or was made or edited in the
+project. It is reported in `agents_skipped: [{ id, owned_by }]`, where
+`owned_by` is the kit, `worker <name>` or `project`.
 
 A registry download (explicit or automatic) writes
 `<skills_folder>/<worker>/.iii-skill-complete` with the worker, the resolved
-`version` and, per agent profile it wrote, `agents: { <id>: <sha256> }`. That
-is how `directory::agents::list` attributes a profile to a worker.
+`version`, per agent profile it wrote `agents: { <id>: <sha256> }`, and per
+other file `files: { <path>: <sha256> }`. `agents` is how
+`directory::agents::list` attributes a profile to a worker. `files` is how the
+next download tells a skill or system prompt that was edited: it keeps that
+one's content next to it as `<file>.<sha>.bak` before replacing it. A file the
+marker does not record counts as edited.
+
+The automatic download writes a worker's bundle again when Compose runs another
+version than the marker records, or the marker records none. The engine's own
+`iii` skill is compared with the registry's `latest` at each boot. A bundle
+whose version is already on disk is not written again.
 
 After every successful download the worker calls
 `directory::skills::on-change`, `directory::system-prompts::on-change`,
@@ -407,7 +418,9 @@ The download function namespaces by source:
 
 Re-pulling the same source overwrites files **file-by-file** —
 existing siblings outside the response set are preserved (so
-hand-edited additions survive a re-pull).
+hand-edited additions survive a re-pull). A registry download keeps a `.bak`
+copy of a file edited since the last one, and leaves a profile made or edited
+in the project alone (see [Quickstart](#quickstart-download-some-skills)).
 
 ---
 
@@ -759,10 +772,15 @@ memory worker's semantic recall is one caller.
   384 dimensions, L2-normalized, in input order.
 - **Loading.** The model loads on first use, in every `function_search_mode`.
   The boot-time bundle download still runs only in `hybrid` and `judge` mode.
+- **Downloading.** A failed boot-time download retries until it succeeds:
+  30 seconds after the first failure, doubling to at most 10 minutes, and
+  keeping the files that already verify. Until then the surface answers
+  `provider/internal: the MiniLM bundle at <path> is still downloading`. The
+  router returns that error instead of moving on, and callers retry later.
 - **Not configured.** The surface answers `provider/not_configured` when:
   - the build has no MiniLM;
   - `function_search_model_path` is `null`;
-  - the bundle is not provisioned;
+  - the bundle is not provisioned and no download is running;
   - the caller names another model.
 
   The router then moves on.
@@ -796,7 +814,7 @@ catalog with `engine::functions::list`.
 
 | Function | Kind | What it does |
 |---|---|---|
-| `directory::search_functions` | public | `{ capabilities }` → `{ guidance, workers[], installable[]?, skills[]?, observers[]?, search_mode, latency_ms }`: rank with the configured mode over the live engine catalog in batches of six capabilities (12 candidates per batch across at most max(6, 2 × capabilities) workers, up to 3 batches) plus matching NOT-installed registry workers under `installable`. `capabilities` is a required list of non-empty unmet external capability searches (one to six is the norm); entries past the 18th are not searched and are named in `guidance`. Requests to summarize provided text/content are ignored. |
+| `directory::search_functions` | public | `{ capabilities, namespace? }` → `{ guidance, workers[], installable[]?, skills[]?, observers[]?, search_mode, latency_ms }`: rank with the configured mode over the live engine catalog in batches of six capabilities (12 candidates per batch across at most max(6, 2 × capabilities) workers, up to 3 batches) plus matching NOT-installed registry workers under `installable`. `capabilities` is a required list of non-empty unmet external capability searches (one to six is the norm); entries past the 18th are not searched and are named in `guidance`. `namespace` (keep only functions present in that engine namespace), each candidate's `namespaces`, `observers[].namespace` / `target_namespace` and the namespace sentence in `guidance` apply only when the call carries the `iii.own_namespace` OpenTelemetry baggage, which the harness sets around a turn step; any other caller (`iii trigger`, the console, a workflow, a call released from a hold) gets none of them and `namespace` is ignored without an error. When copies of an id differ between namespaces, a search ranks and describes one copy: that of the `namespace` it filters by, else the directory's own namespace's, then `default`'s; a search with `namespace` does not skip candidates already delivered, and the next search without it sends the ids it showed again. Requests to summarize provided text/content are ignored. |
 | `directory::pre-generate` | internal hook | Injects the conditional search hint into a harness generation (at most once per turn). |
 | `directory::on-functions-change` | internal | Refreshes the search catalog; observes `engine::on-functions-changed`. |
 | `directory::hint-preview` | internal | The exact hint text per exposure mode, for the configuration UI. |
@@ -1058,11 +1076,12 @@ filters on the event's fields.
 | `directory::agents::on-change` | After a `directory::skills::download` that wrote at least one agent profile, a `directory::agents::update`, `create`, `delete`, a kit apply that wrote profiles or downloaded the bundles of the workers it added or updated, or external file change | `input.op`, `input.name` | download: `{ "op": "download", "namespace": "<ns>", "source": "repo" \| "registry" }` from `directory::skills::download`, `{ "op": "download", "source": "registry" }` from a kit apply's worker bundles; update/create/delete: `{ "op": "<operation>", "name": "<id>" }`; kit: `{ "op": "kit", "kit", "plan_id" }`; external: `{ "op": "external" }` |
 | `directory::kits::on-change` | A kit plan is created or discarded, an apply makes progress or lands, or an update check changes the set of available updates | `input.op`, `input.plan_id`, `input.kit` | `{ "op": "plan", "kit", "plan_id", "kind" }`, `{ "op": "discard", "kit", "plan_id" }`, `{ "op": "progress", "plan_id", "kit", "steps": [{ id, label, state, detail? }], "error"? }`, `{ "op": "apply", "kit", "plan_id", "kind" }`, `{ "op": "updates", "kit"? }` |
 
-Observe one with your own function as the target:
+Observe one with your own function as the target; it receives the `Observed`
+envelope, whose `output` is the event:
 
 ```ts
 iii.observe(
-  { function_id: 'directory::skills::on-change', deliver: 'output' },
+  { function_id: 'directory::skills::on-change', capture: ['output'] },
   'mcp::__on_skills_changed',
 )
 
@@ -1071,7 +1090,7 @@ iii.observe(
   {
     function_id: 'directory::kits::on-change',
     filters: { 'input.op': { $eq: 'progress' }, 'input.plan_id': { $eq: planId } },
-    deliver: 'output',
+    capture: ['output'],
   },
   'my-worker::on-kit-progress',
 )

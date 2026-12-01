@@ -94,6 +94,36 @@ When the configuration entry omits `rules`, the gate denies only this
 worker's own `approval::*` surface; every other call **holds**. On startup the
 worker seeds/backfills the stored entry so `rules` are editable in the console.
 
+Rule patterns may name an engine namespace: prefix `<namespace>/` to match
+one namespace (`laptop/shell::*`); a bare pattern matches every namespace.
+The qualifier must be a plain, non-empty namespace: `*/shell::exec` or
+`/shell::exec` is a compile error, as is a doubled slash (`laptop//shell::exec`), and the whole rule list is then dropped
+(an empty policy): every deny becomes a hold a person can approve, and nothing
+becomes an automatic allow.
+For a call that names no namespace (an older harness), a qualified `deny`
+still matches and a qualified `allow` does not, so it fails closed.
+A pattern whose id starts with `hub::` or `peer::` uses a mesh id prefix that
+no longer exists. A mesh function keeps its id and lives in the namespace of
+its machine: write `<namespace>/<function id>`. `peer::laptop::shell::exec`
+becomes `laptop/shell::exec`, `hub::shell::exec` becomes `hub/shell::exec`,
+and `peer::*` becomes one rule per machine, such as `laptop/*`. One such rule
+stops the whole list from loading, and the gate then asks for every call.
+A bare `deny` written for a mesh id's old spelling (`!laptop::shell::exec`,
+`!*::shell::pty::*`) still denies the call in another namespace, ahead of
+every allow, for now: a call to `shell::exec` in namespace `laptop` is also
+checked as `laptop::shell::exec`. An `allow` in that spelling matches nothing,
+so the call asks. Write `<namespace>/<pattern>` instead; a later release drops
+the old spelling.
+"Approve always" grants take no `<namespace>/` qualifier: the namespace is a
+separate field and is compared exactly, so a grant never covers another
+namespace. The grant's `function_id` is compared exactly too: an approval
+prompt stores the held call's own id, and a `*` in it is a plain character (a
+grant for `shell::*` allows a call to `shell::*`, never `shell::exec`). A glob
+belongs in an `allow` rule or an auto-mode `add-always-allow` entry, both
+written by an operator. A grant stored before namespaces existed
+covers only the namespace a call without `namespace` runs in. Modes are
+unchanged.
+
 ## Event functions
 
 Both are private functions: only this worker calls them, anyone may observe
@@ -110,15 +140,15 @@ are counted per function and reason) and unordered. Reconcile with one
 | `approval::on-pending-resolved` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a pending call left the inbox (exactly once per record) | `PendingResolvedEvent { session_id, turn_id, function_call_id, function_id, outcome: "allow" \| "deny" \| "aborted", reason?, session_metadata?, resolved_at }` — `reason` is the operator's, on deny |
 
 A multi-tenant notification worker observes only its own sessions by
-filtering on the record's denormalized `session_metadata`, and takes the
-event itself with `deliver: 'output'`:
+filtering on the record's denormalized `session_metadata`, and reads the
+event from the envelope's output with `capture: ['output']`:
 
 ```ts
 iii.observe(
   {
     function_id: 'approval::on-pending-created',
     filters: { 'input.session_metadata.owner': { $eq: 'u_1' } },
-    deliver: 'output',
+    capture: ['output'],   // the target reads the event as payload.output
   },
   'notify::approval-requested',
 )
@@ -128,7 +158,7 @@ iii.observe(
 iii.observe(
     Source::function("approval::on-pending-resolved")
         .filters(json!({ "input.session_id": { "$eq": session_id } }))
-        .deliver(Deliver::Output),
+        .capture([Capture::Output]),
     "notify::approval-cleared",
 );
 ```
@@ -154,7 +184,9 @@ prompt) whenever:
   or under it — that is a harness stamp hole, not something a grant fixes;
 - the harness already reports a durable grant covering the dir
   (`harness::filesystem::grants`) — shell rejecting anyway is a store/stamp
-  skew, not something a re-ask resolves;
+  skew, not something a re-ask resolves. This holds only for a call in its
+  implicit namespace: the harness stamps a stored grant on those calls only,
+  so a call in another namespace is asked for the folder again;
 - the user already **denied** this dir earlier in the session
   (`approval_filesystem_access_denied/<session_id>`);
 - the call has already been re-asked `grant_reask_limit` times (default `3`,
@@ -171,6 +203,8 @@ Resolving a `filesystem_access` record's `allow` decision takes an additional
 | `once` | The release carries `extra_roots: [dir]` — trusted for just this one call. |
 | `session` | `harness::filesystem::grant` first (durable for the rest of the session), THEN release with no `extra_roots` — the harness stamps the grant on every subsequent call itself. Falls back to `once`-style `extra_roots` if the grant call fails, so the user's click still works. |
 | `always` | Same as `session`, PLUS a best-effort append of `dir` to the `shell` deployment configuration's `fs.host_roots` (`configuration::get`/`configuration::set {id: "shell"}`). A persist failure is logged and never blocks the release. |
+
+For a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots.
 
 `deny` records the dir in `approval_filesystem_access_denied/<session_id>` (so the same
 session won't be re-asked about it again) before delivering a denial whose

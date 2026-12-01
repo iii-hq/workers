@@ -22,8 +22,7 @@ use crate::target::Target;
 /// mistake. Surfaced both from `deserialize_command` (typed-request path)
 /// and from any remaining `Value` parsing sites so the LLM gets the same
 /// recovery hint regardless of how the request was deserialized.
-const COMMAND_ARRAY_HINT: &str =
-    "'command' must be a string (got array). Pass the program name in \
+const COMMAND_ARRAY_HINT: &str = "'command' must be a string (got array). Pass the program name in \
      'command' and arguments in 'args', e.g. \
      {\"command\": \"sh\", \"args\": [\"-lc\", \"ls -la\"]}";
 
@@ -122,6 +121,12 @@ pub struct ExecRequest {
     /// sandbox); omit to leave stdin at /dev/null.
     #[serde(default)]
     pub stdin: Option<String>,
+    /// Whether the session moves into a git worktree this call adds (default
+    /// true). Pass `false` to keep the session in its folder.
+    // The turn hook reads it from the raw call (`worktree_follow`).
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub follow_worktree: Option<bool>,
     /// Where to run the command. Defaults to the host worker; pass
     /// `{ kind: "sandbox", sandbox_id }` to forward the call to a microVM.
     #[serde(default)]

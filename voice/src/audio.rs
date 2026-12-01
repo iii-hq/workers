@@ -5,8 +5,8 @@
 
 use std::io::Cursor;
 
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use sherpa_onnx::LinearResampler;
 
 /// The recognizer's native sample rate.
@@ -59,10 +59,16 @@ pub fn decode_wav(bytes: &[u8]) -> Result<DecodedAudio, String> {
         return Err("WAV file declares zero channels".to_string());
     }
     let interleaved: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => reader
-            .samples::<f32>()
-            .collect::<Result<_, _>>()
-            .map_err(|e| format!("WAV float samples: {e}"))?,
+        hound::SampleFormat::Float => {
+            let samples: Vec<f32> = reader
+                .samples::<f32>()
+                .collect::<Result<_, _>>()
+                .map_err(|e| format!("WAV float samples: {e}"))?;
+            if samples.iter().any(|sample| !sample.is_finite()) {
+                return Err("WAV float samples must be finite".to_string());
+            }
+            samples
+        }
         hound::SampleFormat::Int => {
             let scale = (1u64 << (spec.bits_per_sample.saturating_sub(1))) as f32;
             reader
@@ -153,9 +159,11 @@ mod tests {
     #[test]
     fn oversized_and_odd_chunks_are_rejected() {
         let encoded = BASE64_STANDARD.encode([0u8; 10]);
-        assert!(decode_pcm16_base64(&encoded, 4)
-            .unwrap_err()
-            .contains("cap"));
+        assert!(
+            decode_pcm16_base64(&encoded, 4)
+                .unwrap_err()
+                .contains("cap")
+        );
         let odd = BASE64_STANDARD.encode([0u8; 3]);
         assert!(decode_pcm16_base64(&odd, 64).unwrap_err().contains("odd"));
     }
@@ -196,6 +204,26 @@ mod tests {
         let decoded = decode_wav(&bytes).expect("decodes");
         assert_eq!(decoded.samples.len(), 1600);
         assert!((decoded.samples[10] - samples[10]).abs() < 1e-3);
+    }
+
+    #[test]
+    fn float_wav_rejects_non_finite_samples() {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: TARGET_SAMPLE_RATE,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut cursor = Cursor::new(Vec::new());
+            let mut writer = hound::WavWriter::new(&mut cursor, spec).unwrap();
+            writer.write_sample(value).unwrap();
+            writer.finalize().unwrap();
+            assert_eq!(
+                decode_wav(&cursor.into_inner()).unwrap_err(),
+                "WAV float samples must be finite"
+            );
+        }
     }
 
     #[test]

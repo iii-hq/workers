@@ -12,8 +12,8 @@ use crate::contract::{
 };
 use crate::events::{CompletedEventV1, ON_COMPLETED_FN};
 use crate::functions::{
-    ANALYZE_SESSION_ID, ATTACH_VALIDATION_ID, CANCEL_ID, CONFIGURE_ID, CONFIG_ID, DELETE_ID,
-    LIST_ID, RECURRENCE_ID, REPRODUCE_ID, RESULT_ID, REVIEWS_ID, REVIEW_ID, START_VALIDATION_ID,
+    ANALYZE_SESSION_ID, ATTACH_VALIDATION_ID, CANCEL_ID, CONFIG_ID, CONFIGURE_ID, DELETE_ID,
+    LIST_ID, RECURRENCE_ID, REPRODUCE_ID, RESULT_ID, REVIEW_ID, REVIEWS_ID, START_VALIDATION_ID,
     STATUS_ID, STEP_ID, SWEEP_ID, WAKE_ID,
 };
 
@@ -54,7 +54,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<RecurrenceRequestV1, RecurrenceResponseV1>(RECURRENCE_ID),
         spec::<ReproduceRequestV1, ReproduceResponseV1>(REPRODUCE_ID),
         spec::<StepRequestV1, StepResponseV1>(STEP_ID),
-        spec::<WakeEventV1, WakeResponseV1>(WAKE_ID),
+        spec::<crate::observed::Delivered<WakeEventV1>, WakeResponseV1>(WAKE_ID),
         spec::<SweepEventV1, SweepResponseV1>(SWEEP_ID),
         spec::<CompletedEventV1, CompletedEventV1>(ON_COMPLETED_FN),
     ]

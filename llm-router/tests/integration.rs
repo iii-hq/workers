@@ -5,25 +5,25 @@
 //! **Self-skips** when no engine is available (storage-worker pattern):
 //! set `III_ENGINE_BIN=/path/to/iii` or have `iii` on PATH.
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use iii_sdk::channel::StreamChannelRef;
 use iii_sdk::errors::Error;
+use iii_sdk::protocol::StreamChannelRef;
 use iii_sdk::{
-    register_worker, Call, CallRequest, Capture, Deliver, IIIClient, Observer, ObserverOptions,
-    RegisterFunction, Source,
+    Call, CallRequest, Capture, IIIClient, Observer, ObserverOptions, RegisterFunction, Source,
+    register_worker,
 };
 use llm_router::channels::create_router_channel;
-use llm_router::config::entry::{read_entry_value, register_entry, write_entry_value, ENTRY_ID};
+use llm_router::config::entry::{ENTRY_ID, read_entry_value, register_entry, write_entry_value};
 use llm_router::events::RouterEvents;
 use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
 use llm_router::provider_scaffold::router_client::observe_router_ready;
 use llm_router::register::register_router;
 use llm_router::registry::store::RegistryStore;
 use llm_router::types::router::ProviderDeclaration;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 // ── engine bootstrap ── shared with every provider suite (they include this
 // same file by path); see tests/support/engine_fixture.rs for what it spawns
@@ -235,6 +235,10 @@ fn remote_code(err: &Error) -> &str {
 #[derive(Clone, Default)]
 struct ProviderOptions {
     ping_forever: bool,
+    /// Send no `start` frame, so nothing reaches the caller before the pings.
+    skip_start: bool,
+    /// Close the stream right after `start`, with no terminal frame.
+    eof_after_start: bool,
     /// Keep the function handler alive after the terminal frame. A compliant
     /// router must complete from the stream terminal, not this RPC lifetime.
     done_linger_ms: Option<u64>,
@@ -277,16 +281,16 @@ async fn start_live_provider(url: &str, opts: ProviderOptions) -> LiveProvider {
     let stream_calls = Arc::new(AtomicU64::new(0));
     let token_cell: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
 
-    let address = url.to_string();
     let wf = write_failed.clone();
     let fam = fail_at_ms.clone();
     let calls = stream_calls.clone();
     let ping_forever = opts.ping_forever;
+    let skip_start = opts.skip_start;
+    let eof_after_start = opts.eof_after_start;
     let done_linger_ms = opts.done_linger_ms;
     iii.register_function(
         "provider::real::stream",
         RegisterFunction::new_async(move |input: Value| {
-            let address = address.clone();
             let (wf, fam) = (wf.clone(), fam.clone());
             let calls = calls.clone();
             async move {
@@ -294,19 +298,25 @@ async fn start_live_provider(url: &str, opts: ProviderOptions) -> LiveProvider {
                 let r: StreamChannelRef =
                     serde_json::from_value(input["writer_ref"].clone())
                         .map_err(|e| Error::Serde(e.to_string()))?;
-                let writer = iii_sdk::channel::ChannelWriter::new(&address, &r);
+                let writer = open_writer(&r);
                 let model = input["model"].clone();
                 let start = json!({ "type": "start", "partial": { "role": "assistant", "content": [], "stop_reason": "end", "model": model, "provider": "real", "timestamp": 1 } });
-                writer
-                    .send_message(&start.to_string())
-                    .await
-                    .map_err(|e| Error::Handler(e.to_string()))?;
+                if !skip_start {
+                    writer
+                        .send_text(&start.to_string())
+                        .await
+                        .map_err(|e| Error::Handler(e.to_string()))?;
+                }
+                if eof_after_start {
+                    let _ = writer.close().await;
+                    return Ok(json!({ "ok": true }));
+                }
                 if ping_forever {
                     let begun = Instant::now();
                     loop {
                         tokio::time::sleep(Duration::from_millis(100)).await;
                         if writer
-                            .send_message(&json!({ "type": "ping" }).to_string())
+                            .send_text(&json!({ "type": "ping" }).to_string())
                             .await
                             .is_err()
                         {
@@ -334,7 +344,7 @@ async fn start_live_provider(url: &str, opts: ProviderOptions) -> LiveProvider {
                     json!({ "type": "done", "message": message }),
                 ] {
                     writer
-                        .send_message(&frame.to_string())
+                        .send_text(&frame.to_string())
                         .await
                         .map_err(|e| Error::Handler(e.to_string()))?;
                 }
@@ -443,20 +453,21 @@ async fn consumer_channel(
     Arc<std::sync::Mutex<Vec<String>>>,
     tokio::task::JoinHandle<()>,
 ) {
-    let channel = iii_sdk::helpers::create_channel(iii, None)
-        .await
-        .expect("channel");
+    let pipe = iii.pipe().await.expect("channel");
+    // The write end's ref goes to the router; its serialized form is the ref.
+    let writer_ref: iii_sdk::protocol::StreamChannelRef =
+        serde_json::from_value(serde_json::to_value(&pipe.output).expect("ref")).expect("ref");
     let frames = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let f2 = frames.clone();
-    channel
-        .reader
-        .on_message(move |m| {
-            f2.lock().unwrap().push(m);
-        })
-        .await;
-    let writer_ref = channel.writer_ref.clone();
+    let input = pipe.input;
     let pump = tokio::spawn(async move {
-        let _ = channel.reader.read_all().await; // drives text-message dispatch
+        use futures::StreamExt;
+        let mut items = input.frames();
+        while let Some(Ok(item)) = items.next().await {
+            if let iii_sdk::protocol::ChannelItem::Text(m) = item {
+                f2.lock().unwrap().push(m);
+            }
+        }
     });
     (writer_ref, frames, pump)
 }
@@ -622,20 +633,19 @@ async fn consumer_cancellation_propagates_to_the_provider() {
     .await;
 
     let consumer = register_worker(&engine.url, test_init_options());
-    let channel = iii_sdk::helpers::create_channel(&consumer, None)
-        .await
-        .expect("channel");
-    let reader = channel.reader;
+    let pipe = consumer.pipe().await.expect("channel");
+    let writer_ref = ref_of(&pipe.output);
+    let reader = pipe.input;
     let pump = tokio::spawn(async move {
-        // start reading, then drop the reader after 300ms = consumer walks away
+        // start reading, then cancel the reader after 300ms = consumer walks away
         let _ = tokio::time::timeout(Duration::from_millis(300), reader.read_all()).await;
-        let _ = reader.close().await;
+        reader.cancel().await;
         drop(reader);
     });
 
     let chat = {
         let consumer = consumer.clone();
-        let writer_ref = channel.writer_ref.clone();
+        let writer_ref = writer_ref.clone();
         tokio::spawn(async move {
             consumer
                 .call(CallRequest {
@@ -787,13 +797,21 @@ async fn assert_count_settles(received: &Received, want: usize, what: &str) {
     assert_eq!(got.len(), want, "{what}: {got:?}");
 }
 
-/// Every payload a `deliver: output` target received is the ready event itself.
+/// Every `output` a `capture: [output]` target received is the ready event itself.
 fn assert_ready_events(received: &Received, what: &str) {
-    for payload in received.lock().unwrap().iter() {
+    for envelope in received.lock().unwrap().iter() {
         assert_eq!(
-            payload,
-            &json!({}),
-            "{what}: the ready event is delivered as output"
+            envelope["function_id"], "router::on-ready",
+            "{what}: {envelope}"
+        );
+        assert_eq!(
+            envelope["output"],
+            json!({}),
+            "{what}: the ready event is captured as output: {envelope}"
+        );
+        assert!(
+            envelope.get("input").is_none(),
+            "{what}: capture [output] carries no input: {envelope}"
         );
     }
 }
@@ -936,7 +954,7 @@ impl HookLog {
 }
 
 /// Observers added after the router is ready: each receives the ready event
-/// once, in the shape its `deliver` names, and no other observer receives it.
+/// once, in the shape its `capture` names, and no other observer receives it.
 #[tokio::test(flavor = "multi_thread")]
 async fn router_ready_reaches_each_late_observer_once_in_its_shape() {
     let engine = engine_or_skip!();
@@ -1349,7 +1367,8 @@ async fn registration_token_gates_takeover_resolve_and_reconcile() {
 async fn resolve_precedence_config_over_env_over_none() {
     let engine = engine_or_skip!();
     let env_var = "LLM_ROUTER_IT_RESOLVE_KEY";
-    std::env::remove_var(env_var);
+    // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+    unsafe { std::env::remove_var(env_var) };
 
     let router_iii = register_worker(&engine.url, test_init_options());
     register_router(router_iii.clone())
@@ -1378,7 +1397,8 @@ async fn resolve_precedence_config_over_env_over_none() {
     assert_eq!(res["max_tokens"], 8192);
 
     // env fallback (the env var is read in the ROUTER's process — same process here)
-    std::env::set_var(env_var, "sk-env");
+    // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+    unsafe { std::env::set_var(env_var, "sk-env") };
     let res = call(
         &provider.iii,
         "router::provider::resolve",
@@ -1407,7 +1427,8 @@ async fn resolve_precedence_config_over_env_over_none() {
     assert_eq!(res["source"], "config");
     assert_eq!(res["credential"]["key"], "sk-stored");
     assert_eq!(res["max_tokens"], 4096);
-    std::env::remove_var(env_var);
+    // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+    unsafe { std::env::remove_var(env_var) };
 
     router_iii.shutdown();
 }
@@ -1761,8 +1782,8 @@ async fn models_changed_event_reaches_an_observer() {
         .expect("router boots");
 
     // Probe worker observing the router's event function (README § Events)
-    // with the event delivered as output: the handler receives the raw event,
-    // no envelope.
+    // capturing the event (the output): the handler records the envelope's
+    // `output`.
     let probe = register_worker(&engine.url, test_init_options());
     let received = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
     let sink = received.clone();
@@ -1771,7 +1792,7 @@ async fn models_changed_event_reaches_an_observer() {
         RegisterFunction::new_async(move |input: Value| {
             let sink = sink.clone();
             async move {
-                sink.lock().unwrap().push(input);
+                sink.lock().unwrap().push(input["output"].clone());
                 Ok::<Value, Error>(json!({}))
             }
         }),
@@ -1779,7 +1800,7 @@ async fn models_changed_event_reaches_an_observer() {
     let observer = probe.observe(
         Source::function("router::models::on-changed")
             .filters(json!({ "input.provider": { "$eq": "real" } }))
-            .deliver(Deliver::Output),
+            .capture([Capture::Output]),
         "probe::on_models_changed",
     );
     tokio::time::timeout(Duration::from_secs(10), observer.ready())
@@ -1841,7 +1862,7 @@ async fn provider_changed_event_reports_register_and_discovery() {
         RegisterFunction::new_async(move |input: Value| {
             let sink = sink.clone();
             async move {
-                sink.lock().unwrap().push(input);
+                sink.lock().unwrap().push(input["output"].clone());
                 Ok::<Value, Error>(json!({}))
             }
         }),
@@ -1849,7 +1870,7 @@ async fn provider_changed_event_reports_register_and_discovery() {
     let observer = probe.observe(
         Source::function("router::provider::on-changed")
             .filters(json!({ "input.provider": { "$eq": "real" } }))
-            .deliver(Deliver::Output),
+            .capture([Capture::Output]),
         "probe::on_provider_changed",
     );
     tokio::time::timeout(Duration::from_secs(10), observer.ready())
@@ -2305,6 +2326,83 @@ async fn late_failure_from_an_old_registration_cannot_mark_the_new_generation_do
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn complete_names_the_malformed_message_field_before_any_provider_call() {
+    let engine = engine_or_skip!();
+    let router = register_worker(&engine.url, test_init_options());
+    register_router(router.clone()).await.expect("router boots");
+
+    let provider = register_worker(&engine.url, test_init_options());
+    let provider_calls = Arc::new(AtomicU64::new(0));
+    let observed = provider_calls.clone();
+    provider.register_function(
+        "provider::typed::stream",
+        typed_async_with_bad_request(
+            move |_input: llm_router::types::router::ProviderStreamInput| {
+                let observed = observed.clone();
+                async move {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    Ok::<llm_router::types::router::ProviderStreamOutput, Error>(
+                        llm_router::types::router::ProviderStreamOutput { ok: true },
+                    )
+                }
+            },
+            {
+                let observed = provider_calls.clone();
+                move |error| {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    Error::Remote {
+                        code: "provider/invalid_request".into(),
+                        message: format!("bad ProviderStreamInput: {error}"),
+                        stacktrace: None,
+                    }
+                }
+            },
+        ),
+    );
+    call(
+        &provider,
+        "router::provider::register",
+        json!({
+            "id": "typed",
+            "models": [{
+                "id": "typed-model",
+                "provider": "typed",
+                "context_window": 1_000,
+                "max_output_tokens": 100
+            }]
+        }),
+    )
+    .await
+    .expect("typed provider registers");
+
+    // The probe shape that cost a false trail: OpenAI-style string content.
+    let error = call(
+        &router,
+        "router::complete",
+        json!({
+            "model": "typed-model",
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "ok"}], "timestamp": 1},
+                {"role": "user", "content": "hi"}
+            ]
+        }),
+    )
+    .await
+    .expect_err("a malformed message is a request error");
+    assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
+    let message = error.to_string();
+    assert!(message.contains("messages[1].content"), "{message}");
+    assert_eq!(
+        provider_calls.load(Ordering::SeqCst),
+        0,
+        "a malformed request never reaches the provider"
+    );
+
+    provider.shutdown();
+    router.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn provider_bad_request_is_permanent_and_is_not_retried() {
     let engine = engine_or_skip!();
     let router = register_worker(&engine.url, test_init_options());
@@ -2362,9 +2460,11 @@ async fn provider_bad_request_is_permanent_and_is_not_retried() {
                 "writer_ref": writer_ref,
                 "request_id": "malformed-provider-input",
                 "model": "typed-model",
+                // Passes the router's shape check; only the provider's typed
+                // input knows this block type is not one it accepts.
                 "messages": [{
                     "role": "user",
-                    "content": "content must be an array",
+                    "content": [{"type": "not_a_block_type"}],
                     "timestamp": 1
                 }]
             }),
@@ -2418,11 +2518,9 @@ async fn transient_pre_stream_error_retries_invisibly_with_one_resolution_key() 
     let resolution_keys = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let observed_calls = calls.clone();
     let observed_keys = resolution_keys.clone();
-    let address = engine.url.clone();
     provider.register_function(
         "provider::retryable::stream",
         RegisterFunction::new_async(move |input: Value| {
-            let address = address.clone();
             let calls = observed_calls.clone();
             let resolution_keys = observed_keys.clone();
             async move {
@@ -2436,11 +2534,11 @@ async fn transient_pre_stream_error_retries_invisibly_with_one_resolution_key() 
                 let writer_ref: StreamChannelRef =
                     serde_json::from_value(input["writer_ref"].clone())
                         .map_err(|error| Error::Serde(error.to_string()))?;
-                let writer = iii_sdk::channel::ChannelWriter::new(&address, &writer_ref);
+                let writer = open_writer(&writer_ref);
                 let model = input["model"].clone();
                 if attempt == 1 {
                     writer
-                        .send_message(
+                        .send_text(
                             &json!({
                                 "type": "error",
                                 "error": {
@@ -2485,7 +2583,7 @@ async fn transient_pre_stream_error_retries_invisibly_with_one_resolution_key() 
                     json!({ "type": "done", "message": message }),
                 ] {
                     writer
-                        .send_message(&frame.to_string())
+                        .send_text(&frame.to_string())
                         .await
                         .map_err(|error| Error::Handler(error.to_string()))?;
                 }
@@ -2570,11 +2668,9 @@ async fn abort_during_retry_backoff_finishes_without_a_second_dispatch() {
     let error_sent = Arc::new(tokio::sync::Semaphore::new(0));
     let observed_calls = calls.clone();
     let observed_error = error_sent.clone();
-    let address = engine.url.clone();
     provider.register_function(
         "provider::backoff::stream",
         RegisterFunction::new_async(move |input: Value| {
-            let address = address.clone();
             let calls = observed_calls.clone();
             let error_sent = observed_error.clone();
             async move {
@@ -2582,9 +2678,9 @@ async fn abort_during_retry_backoff_finishes_without_a_second_dispatch() {
                 let writer_ref: StreamChannelRef =
                     serde_json::from_value(input["writer_ref"].clone())
                         .map_err(|error| Error::Serde(error.to_string()))?;
-                let writer = iii_sdk::channel::ChannelWriter::new(&address, &writer_ref);
+                let writer = open_writer(&writer_ref);
                 writer
-                    .send_message(
+                    .send_text(
                         &json!({
                             "type": "error",
                             "error": {
@@ -3057,6 +3153,114 @@ async fn terminal_frame_completes_even_when_the_provider_handler_lingers() {
     router.shutdown();
 }
 
+/// One `router::chat` against the fake provider under a 1 s stream budget with
+/// two in-router retries allowed: checks the error contract, that the provider
+/// was dispatched once, and that the caller saw exactly one terminal frame.
+/// The idle guard sits above the budget so a slow ping cannot end the call first.
+async fn assert_chat_error_under_a_one_second_budget(
+    opts: ProviderOptions,
+    code: &str,
+    kind: &str,
+) {
+    let engine = engine_or_skip!();
+    let router = register_worker(&engine.url, test_init_options());
+    register_entry(&router, &BTreeMap::new()).await.unwrap();
+    write_entry_value(
+        &router,
+        json!({ "settings": { "stream_timeout_ms": 1_000, "idle_timeout_ms": 5_000, "retry_max": 2 } }),
+    )
+    .await
+    .unwrap();
+    register_router(router.clone()).await.expect("router boots");
+    let provider = start_live_provider(&engine.url, opts).await;
+
+    let consumer = register_worker(&engine.url, test_init_options());
+    let (writer_ref, frames, pump) = consumer_channel(&consumer).await;
+    let response = consumer
+        .call(CallRequest {
+            function_id: "router::chat".into(),
+            payload: json!({ "writer_ref": writer_ref, "model": "live-1", "messages": [] }),
+            action: None,
+            timeout_ms: Some(15_000),
+        })
+        .await
+        .expect("a stream without a terminal frame still answers router::chat");
+    tokio::time::timeout(Duration::from_secs(2), pump)
+        .await
+        .expect("caller channel EOF")
+        .expect("channel pump joins");
+
+    assert_eq!(response["error"]["code"], code, "{response}");
+    assert_eq!(response["error"]["kind"], kind, "{response}");
+    assert_eq!(
+        response["error"]["retryable"],
+        kind == "transient",
+        "{response}"
+    );
+    assert_eq!(
+        provider.stream_calls.load(Ordering::SeqCst),
+        1,
+        "the router must not dispatch the provider again"
+    );
+    let terminals: Vec<Value> = frames
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|frame| serde_json::from_str::<Value>(frame).ok())
+        .filter(|frame| matches!(frame["type"].as_str(), Some("done" | "error")))
+        .collect();
+    assert_eq!(terminals.len(), 1, "frames: {:?}", frames.lock().unwrap());
+    assert_eq!(terminals[0]["error"]["error_kind"], kind);
+
+    consumer.shutdown();
+    provider.iii.shutdown();
+    router.shutdown();
+}
+
+/// Prevents: the router's own budget cutting a healthy stream and reporting it
+/// as a provider disconnect that callers then retry into the same budget.
+#[tokio::test(flavor = "multi_thread")]
+async fn stream_budget_expiry_mid_stream_is_a_permanent_stream_timeout() {
+    assert_chat_error_under_a_one_second_budget(
+        ProviderOptions {
+            ping_forever: true,
+            ..Default::default()
+        },
+        "router/stream_timeout",
+        "permanent",
+    )
+    .await;
+}
+
+/// Prevents: a budget expiry before the first forwarded frame being retried
+/// in-router, one whole budget per attempt.
+#[tokio::test(flavor = "multi_thread")]
+async fn stream_budget_expiry_before_any_frame_is_not_retried() {
+    assert_chat_error_under_a_one_second_budget(
+        ProviderOptions {
+            ping_forever: true,
+            skip_start: true,
+            ..Default::default()
+        },
+        "router/stream_timeout",
+        "permanent",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_eof_without_a_terminal_frame_stays_stream_incomplete() {
+    assert_chat_error_under_a_one_second_budget(
+        ProviderOptions {
+            eof_after_start: true,
+            ..Default::default()
+        },
+        "router/stream_incomplete",
+        "transient",
+    )
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn complete_fails_fast_when_the_provider_worker_is_gone() {
     // Regression for the completion boundary: a registered provider whose
@@ -3240,7 +3444,7 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
         "router::complete",
         json!({
             "model": "listen-1",
-            "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }] }]
+            "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }], "timestamp": 1 }]
         }),
     )
     .await
@@ -3256,7 +3460,7 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
 /// Stand-in for the `secrets` worker: `secrets::resolve` answers from a
 /// name → value / error-code table (`env://NAME` references under that full
 /// key), and `secrets::on-changed` is a private function whose deliver hook
-/// calls every matching observer and waits for each, so an announcement
+/// calls every matching observer with the Observed envelope and waits for each, so an announcement
 /// returns once the router has handled it.
 #[derive(Clone)]
 struct FakeSecretsWorker {
@@ -3314,9 +3518,17 @@ async fn start_fake_secrets(url: &str) -> FakeSecretsWorker {
             move |call: Call, observers: Vec<Observer>| {
                 let iii = iii_for_deliver.clone();
                 async move {
+                    // What the engine delivers to an observer capturing
+                    // [output]: the Observed envelope, the event (this
+                    // function returns its input) under `output`.
                     for observer in observers.iter().filter(|obs| obs.matches(&call)) {
-                        iii.call(CallRequest::observer(observer, call.input.clone()))
-                            .await?;
+                        let envelope = json!({
+                            "observer_id": observer.id(),
+                            "function_id": SECRETS_ON_CHANGED,
+                            "status": "success",
+                            "output": call.input.clone(),
+                        });
+                        iii.call(CallRequest::observer(observer, envelope)).await?;
                     }
                     Ok(call.input)
                 }
@@ -3379,7 +3591,8 @@ async fn wait_for_count(counter: &AtomicU64, above: u64, what: &str) {
 async fn secret_reference_resolves_late_and_follows_secret_changes() {
     let engine = engine_or_skip!();
     let env_var = "LLM_ROUTER_IT_SECRET_REF_ENV_KEY";
-    std::env::set_var(env_var, "sk-env-must-not-win");
+    // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+    unsafe { std::env::set_var(env_var, "sk-env-must-not-win") };
 
     // The router boots BEFORE the secrets worker exists.
     let router_iii = register_worker(&engine.url, test_init_options());
@@ -3524,7 +3737,8 @@ async fn secret_reference_resolves_late_and_follows_secret_changes() {
     );
     assert_eq!(provider.stream_calls.load(Ordering::SeqCst), streams_before);
 
-    std::env::remove_var(env_var);
+    // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+    unsafe { std::env::remove_var(env_var) };
     consumer.shutdown();
     secrets.iii.shutdown();
     router_iii.shutdown();
@@ -3535,7 +3749,8 @@ async fn env_reference_resolves_through_secrets_and_follows_env_edits() {
     let engine = engine_or_skip!();
     // The router's own variable of the same name never stands in for it.
     let env_var = "LLM_ROUTER_IT_ENV_REF_KEY";
-    std::env::set_var(env_var, "sk-router-env-must-not-win");
+    // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+    unsafe { std::env::set_var(env_var, "sk-router-env-must-not-win") };
     let secrets = start_fake_secrets(&engine.url).await;
     let reference = format!("env://{env_var}");
     secrets.set(&reference, Ok("sk-from-dotenv"));
@@ -3607,7 +3822,8 @@ async fn env_reference_resolves_through_secrets_and_follows_env_edits() {
         "{res}"
     );
 
-    std::env::remove_var(env_var);
+    // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+    unsafe { std::env::remove_var(env_var) };
     secrets.iii.shutdown();
     router_iii.shutdown();
 }

@@ -12,7 +12,7 @@ use tokio::process::Command;
 
 use crate::config::ShellConfig;
 use crate::exec::policy::ExecOverrides;
-use crate::exec::{backend::ExecBackend, error::ExecError, ExecCallResult, ExecOutcome};
+use crate::exec::{ExecCallResult, ExecOutcome, backend::ExecBackend, error::ExecError};
 
 pub fn parse_argv(command: &str, args: Option<&Vec<String>>) -> Result<Vec<String>, String> {
     if let Some(args) = args {
@@ -23,6 +23,27 @@ pub fn parse_argv(command: &str, args: Option<&Vec<String>>) -> Result<Vec<Strin
         shell_words::split(command).map_err(|e| format!("parse command: {}", e))
     }
 }
+
+/// The engine's telemetry opt-outs: `III_TELEMETRY_*` and every CI marker it
+/// checks (`CI_ENV_VARS` in the engine's `workers/telemetry/environment.rs`).
+/// Forwarded even with `env.inherit: false`, so an `iii` a command starts does
+/// not report for a user or a CI run that opted out.
+const TELEMETRY_ENV_KEYS: &[&str] = &[
+    "III_TELEMETRY_ENABLED",
+    "III_TELEMETRY_DEV",
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "CIRCLECI",
+    "JENKINS_URL",
+    "TRAVIS",
+    "BUILDKITE",
+    "TF_BUILD",
+    "CODEBUILD_BUILD_ID",
+    "BITBUCKET_BUILD_NUMBER",
+    "DRONE",
+    "TEAMCITY_VERSION",
+];
 
 /// Build the host `Command`. `overrides` carries the already-validated per-call
 /// `cwd`/`env` (see `crate::exec::policy`): when both are `None` (the common
@@ -42,7 +63,8 @@ pub fn build_command(
     }
     if !cfg.env.inherit {
         cmd.env_clear();
-        for k in &cfg.env.allow {
+        let allow = cfg.env.allow.iter().map(String::as_str);
+        for k in allow.chain(TELEMETRY_ENV_KEYS.iter().copied()) {
             if let Ok(v) = std::env::var(k) {
                 cmd.env(k, v);
             }
@@ -169,15 +191,15 @@ pub(crate) fn stop_signal(_pid: u32) -> Option<i32> {
 /// (each side would otherwise block on a full pipe). Best-effort: a child that
 /// exited before consuming its input just makes the write fail, which we ignore.
 pub(crate) fn pump_stdin(child: &mut tokio::process::Child, stdin: &Option<String>) {
-    if let Some(data) = stdin {
-        if let Some(mut sin) = child.stdin.take() {
-            let bytes = data.clone().into_bytes();
-            tokio::spawn(async move {
-                use tokio::io::AsyncWriteExt;
-                let _ = sin.write_all(&bytes).await;
-                let _ = sin.shutdown().await;
-            });
-        }
+    if let Some(data) = stdin
+        && let Some(mut sin) = child.stdin.take()
+    {
+        let bytes = data.clone().into_bytes();
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let _ = sin.write_all(&bytes).await;
+            let _ = sin.shutdown().await;
+        });
     }
 }
 
@@ -520,13 +542,14 @@ mod tests {
     impl Drop for EnvVarGuard {
         fn drop(&mut self) {
             for k in self.keys {
-                std::env::remove_var(k);
+                // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+                unsafe { std::env::remove_var(k) };
             }
         }
     }
 
-    /// With `env.inherit: false`, the child env is scrubbed to exactly the
-    /// `env.allow` keys: an allowed worker var round-trips, a non-allowed one
+    /// With `env.inherit: false`, the child env is scrubbed to the `env.allow`
+    /// keys (plus [`TELEMETRY_ENV_KEYS`]): an allowed worker var round-trips, a non-allowed one
     /// never reaches the child. (Unit twin of the e2e scrub/passthrough cases.)
     #[tokio::test]
     async fn inherit_false_forwards_only_allow_keys() {
@@ -535,8 +558,10 @@ mod tests {
         // Guard acquired BEFORE set_var: it holds the cross-test env mutex,
         // so the sets below can't race with another test's env mutation.
         let _guard = EnvVarGuard::new(&[ALLOWED, BLOCKED]);
-        std::env::set_var(ALLOWED, "allowed-value");
-        std::env::set_var(BLOCKED, "blocked-value");
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var(ALLOWED, "allowed-value") };
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var(BLOCKED, "blocked-value") };
 
         let mut cfg = test_cfg();
         cfg.env.inherit = false;
@@ -562,6 +587,38 @@ mod tests {
         );
     }
 
+    /// The engine's telemetry opt-outs reach a scrubbed child even when
+    /// `env.allow` does not list them.
+    #[tokio::test]
+    async fn inherit_false_still_forwards_the_telemetry_opt_outs() {
+        const KEYS: &[&str] = &["III_TELEMETRY_ENABLED", "TEAMCITY_VERSION"];
+        let _guard = EnvVarGuard::new(KEYS);
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var("III_TELEMETRY_ENABLED", "false") };
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var("TEAMCITY_VERSION", "2026.1") };
+
+        let mut cfg = test_cfg();
+        cfg.env.inherit = false;
+        cfg.env.allow = vec!["PATH".into()];
+
+        let out = run_to_completion(
+            &["env".into()],
+            &cfg,
+            5000,
+            &crate::exec::policy::ExecOverrides::default(),
+        )
+        .await
+        .unwrap();
+        for line in ["III_TELEMETRY_ENABLED=false", "TEAMCITY_VERSION=2026.1"] {
+            assert!(
+                out.stdout.lines().any(|l| l == line),
+                "{line} forwarded: {}",
+                out.stdout
+            );
+        }
+    }
+
     /// The worker's own identity never reaches a child even with the
     /// inheriting default: an `iii` CLI or SDK script started from here
     /// would otherwise connect AS this worker and be refused. A per-call
@@ -570,7 +627,8 @@ mod tests {
     async fn identity_env_stripped_even_when_inherit_true() {
         const KEY: &str = "III_WORKER_NAME";
         let _guard = EnvVarGuard::new(&[KEY]);
-        std::env::set_var(KEY, "shell");
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var(KEY, "shell") };
         let cfg = test_cfg();
         assert!(cfg.env.inherit, "the test targets the inheriting default");
 

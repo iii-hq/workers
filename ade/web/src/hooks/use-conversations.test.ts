@@ -47,6 +47,7 @@ import {
   shouldReplayQueuedCompletion,
   startingModel,
   unsentDraft,
+  withServerUpdatedAt,
 } from './use-conversations'
 
 function conversation(overrides: Partial<Conversation>): Conversation {
@@ -145,6 +146,43 @@ describe('applyCatalogModelFallback', () => {
     expect(applyCatalogModelFallback(sessions, valid, preferred, null)).toBe(
       sessions,
     )
+  })
+
+  it('returns an untouched draft to the last model once its provider is offered again', () => {
+    const anthropic = 'anthropic::claude-opus'
+    const claudeCode = 'claude-code::opus'
+    const sessions = [
+      // Seated on the provider default while the last model was still loading.
+      conversation({ id: 'fresh-draft', model: anthropic, draft: true }),
+      conversation({
+        id: 'typed-draft',
+        model: anthropic,
+        draft: true,
+        messages: [{ id: 'm1', role: 'user', content: 'hi' } as never],
+      }),
+      conversation({ id: 'session', model: anthropic, draft: false }),
+    ]
+    const valid = new Set([anthropic, claudeCode])
+
+    const next = applyCatalogModelFallback(
+      sessions,
+      valid,
+      anthropic,
+      null,
+      claudeCode,
+    )
+
+    expect(next.map((c) => c.model)).toEqual([claudeCode, anthropic, anthropic])
+    // Still missing from the catalog: the draft stays where it is.
+    expect(
+      applyCatalogModelFallback(
+        sessions,
+        new Set([anthropic]),
+        anthropic,
+        null,
+        claudeCode,
+      ),
+    ).toBe(sessions)
   })
 
   it('never invents a model for a discovered session (sub-agents)', () => {
@@ -560,7 +598,28 @@ describe('unordered directory events', () => {
 
     expect(completed.status).toBe('done')
     expect(completed.subagentAppearance?.name).toBe('Reviewer')
-    expect(completed.updatedAt).toBe(5_000)
+    // The status change touched updated_at; the metadata event says nothing
+    // about it (touch: false keeps it).
+    expect(completed.updatedAt).toBe(4_000)
+  })
+
+  it("keeps the conversation's time on a metadata event (D50)", () => {
+    const before = conversation({ serverMetadataUpdatedAt: 2_000 })
+    const moved = applyConversationMetadataEvent(
+      before,
+      metadataEvent(9_000, 'Explorer'),
+    )
+    expect(moved.subagentAppearance?.name).toBe('Explorer')
+    expect(moved.updatedAt).toBe(before.updatedAt)
+  })
+
+  it("moves the time only forward, to the session's updated_at", () => {
+    const before = conversation({ updatedAt: 3_000 })
+    expect(withServerUpdatedAt(before, { updated_at: 3_000 })).toBe(before)
+    expect(withServerUpdatedAt(before, { updated_at: 2_000 })).toBe(before)
+    expect(withServerUpdatedAt(before, { updated_at: 7_000 }).updatedAt).toBe(
+      7_000,
+    )
   })
 
   it('keeps pending skill edits while applying newer sub-agent metadata', () => {
@@ -604,6 +663,101 @@ describe('unordered directory events', () => {
       color: 'purple',
     })
     expect(next.serverMetadataUpdatedAt).toBe(3_000)
+  })
+})
+
+describe('working directory moved by the harness', () => {
+  const open = conversation({
+    workingDir: '/repo',
+    hydrated: true,
+    started: true,
+    serverMetadataUpdatedAt: 1_000,
+  })
+  const movedEvent = (
+    fsScope: Record<string, unknown>,
+    timestamp = 2_000,
+  ): MetaUpdatedEvent => ({
+    session_id: 'console-1',
+    title: 'old session',
+    description: '',
+    metadata: { fs_scope: fsScope },
+    timestamp,
+  })
+
+  it('re-roots the chat and leaves one moved row', () => {
+    const next = applyConversationMetadataEvent(
+      open,
+      movedEvent({ root: '/repo.feat', moved_from: '/repo' }),
+    )
+
+    expect(next.workingDir).toBe('/repo.feat')
+    expect(next.messages).toHaveLength(1)
+    expect(next.messages[0]).toMatchObject({
+      role: 'system',
+      kind: 'working-dir',
+      scope: { path: '/repo.feat', previousPath: '/repo', cause: 'moved' },
+    })
+
+    const redelivered = applyConversationMetadataEvent(
+      next,
+      movedEvent({ root: '/repo.feat', moved_from: '/repo' }, 3_000),
+    )
+    expect(redelivered.workingDir).toBe('/repo.feat')
+    expect(redelivered.messages).toHaveLength(1)
+  })
+
+  it('ignores an echo without the marker and a move from another folder', () => {
+    for (const fsScope of [
+      { root: '/elsewhere' },
+      { root: '/elsewhere', moved_from: '/other' },
+      { root: '', moved_from: '/repo' },
+    ]) {
+      const next = applyConversationMetadataEvent(open, movedEvent(fsScope))
+      expect(next.workingDir).toBe('/repo')
+      expect(next.messages).toHaveLength(0)
+    }
+  })
+
+  it('re-roots a chat that is not open without a row', () => {
+    const next = applyConversationMetadataEvent(
+      conversation({ workingDir: '/repo', hydrated: false, started: true }),
+      movedEvent({ root: '/repo.feat', moved_from: '/repo' }),
+    )
+
+    expect(next.workingDir).toBe('/repo.feat')
+    expect(next.messages).toHaveLength(0)
+  })
+
+  it('does not write moved_from back', () => {
+    const next = applyConversationMetadataEvent(
+      open,
+      movedEvent({ root: '/repo.feat', moved_from: '/repo' }),
+    )
+
+    expect(metadataForWrite(next).fs_scope).toEqual({ root: '/repo.feat' })
+  })
+
+  it('follows a late earlier move only when the newer move continues it', () => {
+    const late = movedEvent({ root: '/repo.one', moved_from: '/repo' }, 2_000)
+    const reversed = applyConversationMetadataEvent(
+      applyConversationMetadataEvent(open, {
+        ...movedEvent({ root: '/repo.two', moved_from: '/repo.one' }, 3_000),
+        title: 'new',
+      }),
+      late,
+    )
+    expect(reversed.workingDir).toBe('/repo.two')
+    expect(reversed.title).toBe('new')
+
+    // A console echo (no moved_from) newer than the move keeps the chat put.
+    const afterEcho = applyConversationMetadataEvent(
+      applyConversationMetadataEvent(
+        open,
+        movedEvent({ root: '/repo' }, 3_000),
+      ),
+      late,
+    )
+    expect(afterEcho.workingDir).toBe('/repo')
   })
 })
 
@@ -1278,6 +1432,33 @@ describe('appendMessageToConversation', () => {
     expect(next.title).toBe(
       conversation({ status: 'idle', messages: [] }).title,
     )
+  })
+
+  it('the first ask after a command row still names the chat', () => {
+    // `/compact` first, then a real question: the question is the first
+    // ask, so it seeds the title (and the heading request keyed on it).
+    const afterCommand = appendMessageToConversation(
+      conversation({ status: 'idle', messages: [] }),
+      {
+        id: 'm1',
+        role: 'user',
+        content: '/compact',
+        command: true,
+        createdAt: 3_000,
+      },
+      3_500,
+    )
+    const next = appendMessageToConversation(
+      afterCommand,
+      {
+        id: 'm2',
+        role: 'user',
+        content: 'Fix the login redirect loop',
+        createdAt: 4_000,
+      },
+      4_500,
+    )
+    expect(next.title).toBe('Fix the login redirect loop')
   })
 
   it('upserts a durable lifecycle notice over its live fallback', () => {

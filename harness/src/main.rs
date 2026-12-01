@@ -30,7 +30,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 use tokio::sync::RwLock;
 
 use harness::configuration::{self, ConfigCell, LifecycleObservers};
@@ -93,6 +93,10 @@ async fn main() -> Result<()> {
             ..InitOptions::default()
         },
     ));
+    debug_assert_eq!(
+        iii.namespace().unwrap_or_else(|| "default".into()),
+        harness::clients::engine::own_namespace()
+    );
 
     // A `--config` file only SEEDS the first registration; a failed parse
     // WARNS and falls through to None (the authoritative value comes from the
@@ -119,6 +123,11 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading harness configuration")?;
+
+    // The saved-folder catalogue moved from `harness::projects` to
+    // `harness::folders` (chat-projects D25): its file moves once, before any
+    // function can read either store.
+    harness::folders::migrate_at_start(&cfg).await;
 
     // The harness's own observable functions first: each sets its observer
     // hooks by id before it registers.
@@ -183,6 +192,9 @@ async fn main() -> Result<()> {
     harness::functions::delete_session_tree::recover(&deps)
         .await
         .context("recovering durable session deletions")?;
+    harness::ask_store::recover(&deps)
+        .await
+        .context("recovering durable asks")?;
     deps.events.emit_ready().await;
     tracing::info!(
         "harness ready: harness::* functions + observers + turn events + hook points + reactive function-registry cache"

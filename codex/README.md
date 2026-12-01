@@ -89,7 +89,7 @@ Two ids come back from every run. `session_id` is the iii session id: the key fo
 | `codex::on-raw-event` | Event feed: raw Codex thread events of one session (args `{ session_id }`) |
 | `codex::on-config-change` | Internal: observes `configuration::on-updated` and reloads the configuration |
 
-`codex::run` accepts either a bare `prompt` string or a `messages` array (`[{ role: 'user', content: [{ type: 'text', text }] }]`) — the same input contract as the claude-code worker and `run::start_and_wait`, so the acp worker drives Codex with `--brain-fn codex::run` — plus `model`, `cwd`, `sandbox_mode`, `approval_policy`, `reasoning_effort`, `skip_git_repo_check`, `output_schema`, `images` (local image paths), `additional_directories` (extra writable roots), and `codex_config`.
+`codex::run` accepts either a bare `prompt` string or a `messages` array (`[{ role: 'user', content: [{ type: 'text', text }] }]`) — the same input contract as `claude::run`, so the acp worker drives Codex with `--brain-fn codex::run` — plus `model`, `cwd`, `sandbox_mode`, `approval_policy`, `reasoning_effort`, `skip_git_repo_check`, `output_schema`, `images` (local image paths), `additional_directories` (extra writable roots), and `codex_config`.
 
 ### Raw API pass-through
 
@@ -120,12 +120,12 @@ The worker provides two functions that carry one session's frames. Observe one w
 | `codex::on-raw-event` | `{ session_id }` | every Codex thread event, verbatim |
 
 ```ts
-iii.registerFunction('my-app::on-codex-frame', async (frame) => {
+iii.registerFunction('my-app::on-codex-frame', async ({ output: frame }) => {
   // frame: { session_id, event_id, seq, epoch, source, event }
 })
 
 iii.observe(
-  { function_id: 'codex::on-agent-event', args: { session_id: 'sess-1' }, deliver: 'output' },
+  { function_id: 'codex::on-agent-event', args: { session_id: 'sess-1' }, capture: ['output'] },
   'my-app::on-codex-frame',
   { metadata: { conn: 'c1' } }, // optional: reaches your function as its metadata
 )
@@ -133,7 +133,7 @@ iii.observe(
 
 `session_id` is required (non-empty, at most 512 characters) and is the only arg; the engine rejects any other with `INVALID_ARGS`. Each function accepts at most 256 observers, and one more is rejected with `OBSERVER_LIMIT`. Both functions are private: only this worker calls them, and any worker may observe them.
 
-Each frame is one fire-and-forget call of the function, and the event it returns is what its session's observers observe (with `deliver: 'output'`, your function receives it as its input):
+Each frame is one fire-and-forget call of the function, and the event it returns is what its session's observers observe (with `capture: ['output']`, your function receives the `Observed` envelope with it at `output`):
 
 ```json
 {

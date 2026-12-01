@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::canonical::{canonical_json, sha256_of_bytes};
-use crate::types::trace::{strip_engine_fields, TraceEvidenceV1, TraceSpanV1, TraceSummaryV1};
+use crate::types::trace::{TraceEvidenceV1, TraceSpanV1, TraceSummaryV1, strip_engine_fields};
 
 /// Everything a scenario's `verify` function may inspect.
 #[derive(Debug, Clone)]
@@ -37,6 +37,9 @@ pub struct RunEvidence {
     pub tree_statuses: Vec<Value>,
     /// Raw scripted-router calls and abort acknowledgements.
     pub router_evidence: Value,
+    /// Every `session::on-meta-updated` event of the run's session, in
+    /// arrival order (the probe observes it).
+    pub meta_updates: Vec<Value>,
 }
 
 /// Compact form published in `playground-result.json`.
@@ -500,6 +503,7 @@ mod tests {
             tree_sessions: Vec::new(),
             tree_statuses: Vec::new(),
             router_evidence: Value::Null,
+            meta_updates: Vec::new(),
         }
     }
 

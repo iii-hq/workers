@@ -1,6 +1,6 @@
 //! HTTP server: routes `/`, the installable-PWA resources, `/assets/*`,
-//! `/ws` (WebSocket proxy), and — when injectable UI is enabled — `/ui`,
-//! `/ui/*`, and `/vendor/*`.
+//! `/ws` (WebSocket proxy), `/ws/ws/channels/{id}` (SDK stream sockets), and
+//! — when injectable UI is enabled — `/ui`, `/ui/*`, and `/vendor/*`.
 //!
 //! Binds `<http_host>:<http_port>` — `127.0.0.1` by default. Set `http_host`
 //! in the seed config or `--http-host` to select an interface. Front it
@@ -12,12 +12,12 @@ use std::time::Duration;
 
 use anyhow::Context;
 use axum::extract::{FromRef, Path, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{Mutex, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -94,7 +94,7 @@ impl AppState {
     }
 }
 
-/// Connection settings extracted by the `/ws` proxy.
+/// Connection settings extracted by the `/ws` and stream socket proxies.
 impl FromRef<AppState> for proxy::ProxyConfig {
     fn from_ref(state: &AppState) -> Self {
         Self {
@@ -111,10 +111,13 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(assets::index_handler))
         .route("/manifest.webmanifest", get(assets::manifest_handler))
         .route("/sw.js", get(assets::service_worker_handler))
-        .route("/icons/*path", get(assets::icon_handler))
-        .route("/assets/*path", get(assets::asset_handler))
+        .route("/icons/{*path}", get(assets::icon_handler))
+        .route("/assets/{*path}", get(assets::asset_handler))
         .route("/runtime", get(runtime_handler))
-        .route("/ws", get(proxy::ws_proxy));
+        .route("/ws", get(proxy::ws_proxy))
+        // The doubled `/ws`: the browser SDK appends `/ws/channels/<id>` to
+        // its socket address, which is `<origin>/ws`.
+        .route("/ws/ws/channels/{channel_id}", get(proxy::channel_proxy));
 
     // `/probe` runs the observers page's test request server-side so the panel
     // can read a redirect's real status (302 etc.) — a browser `fetch` cannot.
@@ -126,14 +129,14 @@ pub fn router(state: AppState) -> Router {
             // Documents and assets a worker serves for its own iframes (the
             // stories worker's built story pages), pulled through
             // `<worker>::ui-file { path }` and framed by the console only.
-            .route("/ui-files/:worker/*path", get(ui_files::ui_file_handler));
+            .route("/ui-files/{worker}/{*path}", get(ui_files::ui_file_handler));
     }
 
     if state.ui.is_some() {
         router = router
             .route("/ui", get(ui_manifest_handler))
-            .route("/ui/*path", get(ui_asset_handler))
-            .route("/vendor/*path", get(assets::vendor_handler));
+            .route("/ui/{*path}", get(ui_asset_handler))
+            .route("/vendor/{*path}", get(assets::vendor_handler));
     }
 
     router
@@ -167,11 +170,13 @@ async fn not_found() -> (StatusCode, &'static str) {
 
 /// `GET /runtime` — connection settings that cannot be baked into the SPA.
 /// A browser has no process environment, so it needs the ADE worker to
-/// tell it which namespace its proxied engine connection must join, and
-/// whether telemetry may run (see [`crate::telemetry`]).
+/// tell it which namespace its proxied engine connection must join, which
+/// engine `/ws` forwards to (credentials stripped, so the header can name
+/// it), and whether telemetry may run (see [`crate::telemetry`]).
 async fn runtime_handler(State(state): State<AppState>) -> Response {
     let mut response = Json(serde_json::json!({
         "namespace": state.namespace,
+        "engine_url": crate::config::redact_url(&state.engine_url),
         "telemetry": crate::telemetry::runtime(state.iii.as_deref()).await,
     }))
     .into_response();
@@ -387,13 +392,15 @@ mod tests {
             response.headers().get(header::ETAG).unwrap(),
             &format!("\"{hash}\"")
         );
-        assert!(response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with("text/javascript"));
+        assert!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("text/javascript")
+        );
 
         let etag = format!("\"{hash}\"");
         let response = get_response(
@@ -444,13 +451,15 @@ mod tests {
 
         let service_worker = get_response(router(state.clone()), "/sw.js", &[]).await;
         assert_eq!(service_worker.status(), StatusCode::OK);
-        assert!(service_worker
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with("text/javascript"));
+        assert!(
+            service_worker
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("text/javascript")
+        );
         assert_eq!(
             service_worker.headers().get(header::CACHE_CONTROL).unwrap(),
             "no-cache, must-revalidate"
@@ -469,13 +478,14 @@ mod tests {
             icon.headers().get(header::CONTENT_TYPE).unwrap(),
             "image/png"
         );
-        assert!(icon
-            .headers()
-            .get(header::CACHE_CONTROL)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("immutable"));
+        assert!(
+            icon.headers()
+                .get(header::CACHE_CONTROL)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("immutable")
+        );
     }
 
     #[tokio::test]
@@ -492,6 +502,7 @@ mod tests {
             .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["namespace"], "project-a");
+        assert_eq!(value["engine_url"], "ws://127.0.0.1:1");
         assert!(value["telemetry"]["enabled"].is_boolean());
     }
 

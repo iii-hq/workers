@@ -15,7 +15,8 @@ working directory, and returns the final result, token usage, and cost. Every
 event Pi emits is published untouched on `pi::on-raw-event`; a translated
 AgentEvent view is published on `pi::on-agent-event`, which is what the iii
 console and the acp worker render. Observe either with args `{ session_id }`
-(`iii.observe({ function_id: 'pi::on-agent-event', args: { session_id }, deliver: 'output' }, target)`);
+(`iii.observe({ function_id: 'pi::on-agent-event', args: { session_id }, capture: ['output'] }, target)`;
+the target receives each frame at `payload.output`);
 frames are live only (not stored or replayed), ordered by `(epoch, seq)`.
 
 Pi runs the loop in-process (no CLI subprocess), so it needs model credentials
@@ -80,8 +81,6 @@ shape a headless one does. `claude-code` is the same shape for Claude Code.
 - `pi::status` — point-in-time session view: live flag, status, turns, usage,
   cost.
 - `pi::sessions::list` — every session this worker has run.
-- `run::start_and_wait` — alias for `pi::run` under the entrypoint the console
-  and acp worker drive, so both run Pi with no changes.
 - `pi::on-agent-event`, `pi::on-raw-event` — the event feeds: private functions
   you observe with args `{ session_id }` (at most 256 observers each); never
   call them.

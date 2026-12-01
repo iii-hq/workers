@@ -9,6 +9,7 @@ import { JsonHighlight } from '@/lib/syntax'
 import { ObserverRow } from './ObserversListView'
 import {
   type ObserverInfo,
+  observerFiresOn,
   observerIdRequestSchema,
   safeParseRequest,
 } from './parsers'
@@ -35,7 +36,7 @@ export function ObserverInfoView({
 
   if (running || !observer) {
     return (
-      <div className="border-t border-rule-2 bg-bg">
+      <div className="border-t border-border bg-bg">
         <MetaRow>
           <StatusPill label="loading…" variant="default" />
           {req ? (
@@ -52,9 +53,55 @@ export function ObserverInfoView({
     )
   }
 
-  const policy = {
-    ...(observer.on ? { on: observer.on } : {}),
-    ...(observer.deliver ? { deliver: observer.deliver } : {}),
+  const policy = observerPolicy(observer)
+
+  return (
+    <div className="border-t border-border bg-bg">
+      <MetaRow>
+        <StatusPill
+          label={observer.state}
+          variant={observer.state === 'active' ? 'accent' : 'warn'}
+        />
+        {observer.namespace ? (
+          <Chip>
+            <span className="iii-ui-eyebrow">namespace</span>
+            <span className="ml-1 text-ink">{observer.namespace}</span>
+          </Chip>
+        ) : null}
+      </MetaRow>
+      <ActionLine icon={<Radio />} tone="accent">
+        <span className="font-mono text-body text-accent break-all">
+          {observer.function_id}
+        </span>
+      </ActionLine>
+      <ul>
+        <ObserverRow observer={observer} />
+      </ul>
+      {Object.keys(policy).length > 0 ? (
+        <div className="border-t border-border">
+          <div className="border-b border-border bg-paper-2 px-3 py-1.5 iii-ui-eyebrow">
+            delivery and policy
+          </div>
+          <JsonHighlight code={JSON.stringify(policy, null, 2)} wrap />
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * The "delivery and policy" block: the outcomes that fire the target
+ * (`fires_on`), a legacy raw `deliver` only when an older engine reports
+ * one, what is captured and the lifecycle policy.
+ */
+export function observerPolicy(
+  observer: ObserverInfo,
+): Record<string, unknown> {
+  return {
+    fires_on: observerFiresOn(observer),
+    ...(observer.deliver && observer.deliver !== 'envelope'
+      ? { deliver: observer.deliver }
+      : {}),
     ...(observer.capture ? { capture: observer.capture } : {}),
     ...(observer.max_fires !== undefined
       ? { max_fires: observer.max_fires }
@@ -73,37 +120,4 @@ export function ObserverInfoView({
       ? { activation_failures: observer.activation_failures }
       : {}),
   }
-
-  return (
-    <div className="border-t border-rule-2 bg-bg">
-      <MetaRow>
-        <StatusPill
-          label={observer.state}
-          variant={observer.state === 'active' ? 'accent' : 'warn'}
-        />
-        {observer.namespace ? (
-          <Chip>
-            <span className="iii-ui-eyebrow">namespace</span>
-            <span className="ml-1 text-ink">{observer.namespace}</span>
-          </Chip>
-        ) : null}
-      </MetaRow>
-      <ActionLine icon={<Radio />} tone="accent">
-        <span className="font-mono text-[13px] text-accent break-all">
-          {observer.function_id}
-        </span>
-      </ActionLine>
-      <ul>
-        <ObserverRow observer={observer} />
-      </ul>
-      {Object.keys(policy).length > 0 ? (
-        <div className="border-t border-rule-2">
-          <div className="border-b border-rule-2 bg-paper-2 px-3 py-1.5 iii-ui-eyebrow">
-            delivery and policy
-          </div>
-          <JsonHighlight code={JSON.stringify(policy, null, 2)} wrap />
-        </div>
-      ) : null}
-    </div>
-  )
 }

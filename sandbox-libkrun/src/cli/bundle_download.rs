@@ -13,7 +13,7 @@ pub use crate::core::error::WorkerOpError;
 
 /// Maximum size of the `iii.worker.yaml` manifest (64 KiB).
 ///
-/// The manifest is parsed in-process by `serde_yaml`, which (as of 0.9.x,
+/// The manifest is parsed in-process by `serde_yaml_ng`, which (as of 0.10.x,
 /// libyaml-based) does not gate exponential anchor/alias expansion. A small
 /// YAML file with chained aliases can balloon to gigabytes of in-memory
 /// `Value`. A 64 KiB cap means even a worst-case expansion stays under a few
@@ -23,7 +23,8 @@ pub const MAX_BUNDLE_MANIFEST_BYTES: u64 = 64 * 1024;
 /// Environment variable that disables the bundle worker install/start
 /// pipeline entirely. Operators who don't trust the registry CDN can
 /// set `III_BUNDLE_WORKERS_DISABLED=1` to refuse every bundle worker
-/// install and start attempt.
+/// install and start attempt. Bundle sources only: a binary package, which
+/// Compose otherwise runs as a host process, is not refused.
 pub const ENV_BUNDLE_WORKERS_DISABLED: &str = "III_BUNDLE_WORKERS_DISABLED";
 
 /// Returns true when the operator has disabled bundle workers via the
@@ -37,15 +38,17 @@ pub fn bundle_workers_disabled() -> bool {
 /// [`MAX_BUNDLE_MANIFEST_BYTES`] of it.
 ///
 /// The cap keeps a publisher-controlled billion-laughs YAML (chained
-/// `&anchor` / `*alias` expansion) from reaching serde_yaml::from_str:
-/// serde_yaml 0.9.x is libyaml-based and does not gate exponential alias
+/// `&anchor` / `*alias` expansion) from reaching serde_yaml_ng::from_str:
+/// serde_yaml_ng 0.10.x is libyaml-based and does not gate exponential alias
 /// expansion in-tree. 64 KiB is plenty for a real manifest and bounds
 /// worst-case expansion to a few MiB. The install dir is the guest's
 /// read-write /workspace, so the manifest may also be a planted symlink to
 /// a host file or to a device such as /dev/zero: it is opened without
 /// following links, must be a regular file, and the read itself stops past
 /// the cap rather than trusting a size checked beforehand.
-fn read_bundle_manifest(manifest_dir: &std::path::Path) -> Result<String, WorkerOpError> {
+pub(crate) fn read_bundle_manifest(
+    manifest_dir: &std::path::Path,
+) -> Result<String, WorkerOpError> {
     use std::io::Read;
 
     let name = std::path::Path::new("iii.worker.yaml");
@@ -82,6 +85,23 @@ fn read_bundle_manifest(manifest_dir: &std::path::Path) -> Result<String, Worker
         .map_err(|e| io_error(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
 }
 
+/// Why a package manifest's `runtime.base_image` is refused.
+pub(crate) const IMPLAUSIBLE_BASE_IMAGE: &str = "runtime.base_image must be a plausible OCI \
+     image reference (alphanumerics and `._-/:@+`), e.g. \"oven/bun:1\"";
+
+/// Whether a package manifest's `runtime.base_image`, when it names one, is a
+/// plausible OCI image reference: a gate of a bundle's manifest and of a
+/// binary package's.
+pub(crate) fn manifest_base_image_plausible(doc: &serde_yaml_ng::Value) -> bool {
+    doc.get("runtime")
+        .and_then(|r| r.get("base_image"))
+        .is_none_or(|img| {
+            img.as_str()
+                .map(str::trim)
+                .is_some_and(super::project::is_plausible_image_ref)
+        })
+}
+
 pub fn validate_bundle_manifest(
     manifest_dir: &std::path::Path,
     expected_name: &str,
@@ -89,8 +109,8 @@ pub fn validate_bundle_manifest(
     let manifest_path = manifest_dir.join("iii.worker.yaml");
     let content = read_bundle_manifest(manifest_dir)?;
 
-    let doc: serde_yaml::Value =
-        serde_yaml::from_str(&content).map_err(|e| WorkerOpError::ConfigParse {
+    let doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&content).map_err(|e| WorkerOpError::ConfigParse {
             path: manifest_path.clone(),
             message: format!("invalid YAML: {e}"),
         })?;
@@ -124,20 +144,11 @@ pub fn validate_bundle_manifest(
     // already execute). First-gate the characters here so a bad ref
     // fails here instead of silently falling back to the kind default
     // (see project.rs::load_from_manifest).
-    if let Some(img) = doc.get("runtime").and_then(|r| r.get("base_image")) {
-        let plausible = img
-            .as_str()
-            .map(str::trim)
-            .is_some_and(super::project::is_plausible_image_ref);
-        if !plausible {
-            return Err(WorkerOpError::BundleManifestRejected {
-                field: "runtime.base_image".into(),
-                reason: "runtime.base_image must be a plausible OCI image \
-                         reference (alphanumerics and `._-/:@+`), e.g. \
-                         \"oven/bun:1\""
-                    .into(),
-            });
-        }
+    if !manifest_base_image_plausible(&doc) {
+        return Err(WorkerOpError::BundleManifestRejected {
+            field: "runtime.base_image".into(),
+            reason: IMPLAUSIBLE_BASE_IMAGE.into(),
+        });
     }
 
     // Reject scripts.setup (OS provisioning belongs in the preset image).
@@ -238,13 +249,13 @@ pub fn parse_bundle_resources(
 ) -> Result<ResolvedBundleResources, WorkerOpError> {
     let manifest_path = manifest_dir.join("iii.worker.yaml");
     let content = read_bundle_manifest(manifest_dir)?;
-    let doc: serde_yaml::Value =
-        serde_yaml::from_str(&content).map_err(|e| WorkerOpError::ConfigParse {
+    let doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&content).map_err(|e| WorkerOpError::ConfigParse {
             path: manifest_path,
             message: format!("invalid YAML in resources block: {e}"),
         })?;
 
-    fn read_u32(doc: &serde_yaml::Value, key: &str, default: u32) -> u32 {
+    fn read_u32(doc: &serde_yaml_ng::Value, key: &str, default: u32) -> u32 {
         match doc
             .get("resources")
             .and_then(|r| r.get(key))

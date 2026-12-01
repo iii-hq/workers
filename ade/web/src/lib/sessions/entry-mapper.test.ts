@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest'
-import type { Attachment, FunctionCallMessage, Message } from '@/types/chat'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type {
+  Attachment,
+  FunctionCallMessage,
+  Message,
+  ThoughtMessage,
+} from '@/types/chat'
 import {
   applyEntryUpsert,
   applyFcallPatch,
@@ -8,7 +13,9 @@ import {
   isCallSettled,
   observerFiredSummary,
   prependTranscript,
+  queuedRowText,
   splitReactionTask,
+  timeThought,
   transcriptToMessages,
 } from './entry-mapper'
 import type { AgentMessage, TranscriptItem } from './types'
@@ -760,6 +767,19 @@ describe('entrySegments', () => {
     })
   })
 
+  it('skips a thinking block with empty text', () => {
+    const segments = entrySegments(
+      assistantItem('e-a', [
+        { type: 'thinking', text: '' },
+        { type: 'text', text: 'the answer' },
+      ]),
+      'sess-1',
+    )
+    expect(segments.map((s) => [s.id, s.role])).toEqual([
+      ['e-a:1', 'assistant'],
+    ])
+  })
+
   it('unwraps an agent_trigger call recorded before 0.26', () => {
     const [call] = entrySegments(
       assistantItem('e-a', [
@@ -866,6 +886,80 @@ describe('entrySegments', () => {
       summaryText: 'older turns',
       tokensBefore: 1200,
     })
+  })
+
+  // chat-projects §3.3.5 (contract C): the record says what fired it.
+  it.each([
+    [
+      'auto',
+      {
+        trigger: 'auto',
+        threshold_tokens: 160_000,
+        rule: { scope: 'project', project_id: 'p', project_name: 'acme-web' },
+        context_before: 161_000,
+        context_after: 34_000,
+      },
+      'Auto-compacted at 160k · 161k → 34k tokens · acme-web rule',
+    ],
+    [
+      'inline',
+      {
+        trigger: 'inline',
+        threshold_tokens: 160_000,
+        rule: { scope: 'global' },
+        context_before: 183_000,
+        context_after: 31_000,
+      },
+      'Auto-compacted during the turn at 160k · 183k → 31k tokens · global rule',
+    ],
+    [
+      'limit',
+      { trigger: 'limit', context_before: 116_000, context_after: 30_000 },
+      "Compacted at the model's limit · 116k → 30k tokens",
+    ],
+  ])('writes the %s marker from the record', (trigger, fields, text) => {
+    const [marker] = entrySegments({
+      entry_id: `e-${trigger}`,
+      custom: {
+        custom_type: 'compaction',
+        data: {
+          summary: 'older turns',
+          tokens_before: 161_000,
+          source: 'auto',
+          timestamp: 9,
+          ...fields,
+        },
+      },
+    })
+    expect(marker).toMatchObject({
+      role: 'system',
+      kind: 'compaction',
+      content: text,
+      summaryText: 'older turns',
+      compaction: { trigger },
+    })
+  })
+
+  it('keeps /compact and an older record as they read today', () => {
+    for (const data of [
+      {
+        summary: 's',
+        tokens_before: 1200,
+        trigger: 'command',
+        source: 'command',
+      },
+      { summary: 's', tokens_before: 1200 },
+    ]) {
+      const [marker] = entrySegments({
+        entry_id: 'e-c',
+        custom: { custom_type: 'compaction', data },
+      })
+      expect(marker).toMatchObject({
+        kind: 'compaction',
+        content: 'compacted 1,200 tokens',
+      })
+      expect(marker).not.toHaveProperty('compaction')
+    }
   })
 
   it('maps a called reaction outcome as info, never the failed fallback', () => {
@@ -1008,6 +1102,31 @@ describe('entrySegments', () => {
       kind: 'model-note',
       content: 'Note to the model — memory',
       note: { label: 'memory' },
+    })
+    // Not a recall the worker writes: the row keeps the raw text only.
+    expect(memory).not.toHaveProperty(['note', 'memory'])
+  })
+
+  it('reads a memory recall into its memories', () => {
+    const [recall] = entrySegments({
+      entry_id: 'e-r',
+      custom: {
+        custom_type: 'model_notice',
+        data: {
+          kind: 'hook',
+          text: '<memory bank="m">\nRelevant remembered memories ("the user" is the person you are talking to; recalled 2026-11-23 Monday; each dated when last stated; verify anything surprising):\n- likes tea (2026-11-20)\n</memory>',
+        },
+      },
+    })
+    expect(recall).toMatchObject({
+      note: {
+        label: 'memory',
+        memory: {
+          bank: 'm',
+          recalled: '2026-11-23 Monday',
+          memories: [{ text: 'likes tea', date: '2026-11-20' }],
+        },
+      },
     })
   })
 
@@ -1619,6 +1738,38 @@ describe('applyEntryUpsert', () => {
         requestedRoot: '/abs/existing/dir',
         errorCode: 'S215',
       },
+    })
+  })
+
+  it('keeps the approval namespace when the transcript entry replaces the pending row', () => {
+    const local: Message = {
+      id: 'local-1',
+      role: 'function-call',
+      functionId: 'shell::exec',
+      input: {},
+      running: false,
+      pendingApproval: true,
+      functionCallId: 'fc-1',
+      sessionId: 'sess-a',
+      namespace: 'laptop',
+      createdAt: 0,
+    }
+    const next = applyEntryUpsert(
+      [local],
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: 'shell::exec',
+          arguments: {},
+        },
+      ]),
+    )
+    expect(next).toHaveLength(1)
+    expect(next[0]).toMatchObject({
+      id: 'e-a:0',
+      pendingApproval: true,
+      namespace: 'laptop',
     })
   })
 
@@ -2261,5 +2412,208 @@ describe('prependTranscript', () => {
     const tail = transcriptToMessages([userItem('e_u1', 'one')])
     expect(prependTranscript(tail, [])).toBe(tail)
     expect(prependTranscript(tail, [userItem('e_u1', 'one')])).toBe(tail)
+  })
+})
+
+describe('queuedRowText', () => {
+  it('shows a queued notification by its label, not its raw event', () => {
+    expect(
+      queuedRowText({
+        id: 'e_fire_sub_1_1',
+        text: '[notification] workflow r_1: {"run_id":"r_1","status":"completed"}',
+      }),
+    ).toBe('Notification · workflow r_1')
+    expect(
+      queuedRowText({
+        id: 'e_expire_sub_1',
+        text: '[notification] wake expired unfired: workflow::on-run-completed (binding sub_1)',
+      }),
+    ).toBe(
+      'Notification · Stopped observing workflow::on-run-completed · expired before it fired',
+    )
+    // Unlabeled: a colon inside the JSON is not a label.
+    expect(
+      queuedRowText({
+        id: 'e_fire_sub_1_2',
+        text: '[notification] {"a": "b: c"}',
+      }),
+    ).toBe('Notification')
+    // A notification id outside the prefix list is known by its origin.
+    expect(
+      queuedRowText({
+        id: 'e_untranslated_sub_1',
+        text: '[notification] binding sub_1 (was watching x::y) was RETIRED: gone',
+        origin: { notification: true, binding: 'sub_1' },
+      }),
+    ).toBe('Notification · Stopped observing x::y')
+  })
+
+  it('leaves a queued user message unchanged', () => {
+    const text = '[notification] typed: by hand'
+    expect(queuedRowText({ id: 'e_idem_k1', text })).toBe(text)
+  })
+})
+
+/* The record keeps no thinking timing, so the window times a thought it
+   watches stream. An assistant entry's timestamp is when the model call
+   began, which is when a thought that opens the reply began too. */
+describe('thought timing', () => {
+  afterEach(() => vi.useRealTimers())
+
+  const thinking = { type: 'thinking' as const, text: 'pondering' }
+  const text = { type: 'text' as const, text: 'first, a word' }
+  const call = {
+    type: 'function_call' as const,
+    id: 'fc-1',
+    function_id: 'shell::run',
+    arguments: { command: 'ls' },
+  }
+  const live = { streaming: true, working: true }
+  // The model call behind entry `e-a` began at 9s.
+  const reply = (
+    content: Extract<AgentMessage, { role: 'assistant' }>['content'],
+    calledAt = 9_000,
+  ): TranscriptItem => {
+    const item = assistantItem('e-a', content, 'function_call')
+    return {
+      ...item,
+      message: { ...item.message, timestamp: calledAt } as AgentMessage,
+    }
+  }
+  const thoughtOf = (messages: Message[]) =>
+    messages.find((m): m is ThoughtMessage => m.role === 'thought')
+
+  it('times a thought that opens the reply from the model call to the frame that settles it', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000)
+    let messages = applyEntryUpsert([], reply([thinking]), live)
+    expect(thoughtOf(messages)).toMatchObject({
+      streaming: true,
+      startedAt: 9_000,
+      durationMs: 0,
+    })
+    vi.setSystemTime(12_000)
+    messages = applyEntryUpsert(
+      messages,
+      reply([{ ...thinking, text: 'pondering more' }]),
+      live,
+    )
+    expect(thoughtOf(messages)?.startedAt).toBe(9_000)
+    vi.setSystemTime(14_500)
+    messages = applyEntryUpsert(messages, reply([thinking, call]), live)
+    const settled = thoughtOf(messages)
+    expect(settled?.durationMs).toBe(5_500)
+    expect(settled?.streaming).toBeFalsy()
+    expect(settled && 'startedAt' in settled).toBe(false)
+
+    // A later re-read of the same entry keeps the measured duration.
+    vi.setSystemTime(20_000)
+    messages = applyEntryUpsert(messages, reply([thinking, call]))
+    expect(thoughtOf(messages)?.durationMs).toBe(5_500)
+  })
+
+  it('times a thought later in the reply from when it was first seen', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000)
+    let messages = applyEntryUpsert([], reply([text, thinking]), live)
+    expect(thoughtOf(messages)?.startedAt).toBe(10_000)
+    vi.setSystemTime(11_000)
+    messages = applyEntryUpsert(messages, reply([text, thinking, call]), live)
+    expect(thoughtOf(messages)?.durationMs).toBe(1_000)
+  })
+
+  it('does not trust a call time from a clock that disagrees with this one', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000)
+    const ahead = applyEntryUpsert([], reply([thinking], 60_000), live)
+    expect(thoughtOf(ahead)?.startedAt).toBe(10_000)
+    const stale = applyEntryUpsert([], reply([thinking], -3_600_000), live)
+    expect(thoughtOf(stale)?.startedAt).toBe(10_000)
+  })
+
+  it('leaves a thought it never saw stream without a duration', () => {
+    const messages = transcriptToMessages([reply([thinking, call])])
+    expect(thoughtOf(messages)?.durationMs).toBe(0)
+  })
+
+  it('settles a thought still streaming when the turn ends', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000)
+    const messages = applyEntryUpsert([], reply([thinking]), live)
+    vi.setSystemTime(12_000)
+    const settled = thoughtOf(clearTransientFlags(messages))
+    expect(settled).toMatchObject({ streaming: false, durationMs: 3_000 })
+    expect(settled && 'startedAt' in settled).toBe(false)
+  })
+
+  it('keeps a known duration over an unknown one', () => {
+    const prior: ThoughtMessage = {
+      id: 't',
+      role: 'thought',
+      content: 'x',
+      durationMs: 900,
+      createdAt: 0,
+    }
+    expect(timeThought({ ...prior, durationMs: 0 }, prior).durationMs).toBe(900)
+  })
+})
+
+describe('Claude Code account failures (chat-projects D147)', () => {
+  const failureOf = (data: Record<string, unknown>) => {
+    const [notice] = entrySegments({
+      entry_id: 'e-limit-error',
+      custom: { custom_type: 'error', data: { status: 'error', ...data } },
+    })
+    if (notice.role !== 'system') throw new Error('expected a system notice')
+    return notice.failure
+  }
+
+  it('reads the usage limit out of the details', () => {
+    expect(
+      failureOf({
+        code: 'llm.usage_limit',
+        class: 'llm.usage_limit',
+        summary: 'Claude Code usage limit reached.',
+        details: {
+          usage_limit: true,
+          window: 'five_hour',
+          resets_at_ms: 1_764_000_000_000,
+          account: 'personal',
+        },
+      })?.usageLimit,
+    ).toEqual({
+      window: 'five_hour',
+      resetsAtMs: 1_764_000_000_000,
+      account: 'personal',
+    })
+  })
+
+  it("reads the router's error_details and a class without its window", () => {
+    expect(
+      failureOf({
+        code: 'router/provider_rejected',
+        class: 'llm.usage_limit',
+        error_details: { usage_limit: true, window: 'month', account: 'work' },
+      })?.usageLimit,
+    ).toEqual({ window: null, resetsAtMs: null, account: 'work' })
+  })
+
+  it('names the removed account of harness.unknown_account', () => {
+    const failure = failureOf({
+      code: 'harness.unknown_account',
+      details: { account: 'old-team' },
+    })
+    expect(failure?.unknownAccount).toBe('old-team')
+    expect(failure?.usageLimit).toBeUndefined()
+  })
+
+  it('leaves other failures alone', () => {
+    const failure = failureOf({
+      code: 'llm.permanent',
+      class: 'llm.permanent',
+      detail: 'usage limit',
+    })
+    expect(failure?.usageLimit).toBeUndefined()
+    expect(failure?.unknownAccount).toBeUndefined()
   })
 })

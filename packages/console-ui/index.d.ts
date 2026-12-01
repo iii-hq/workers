@@ -31,7 +31,7 @@ export interface ExtensionIii {
   call<T = unknown>(
     functionId: string,
     payload?: Record<string, unknown>,
-    options?: { timeoutMs?: number },
+    options?: { timeoutMs?: number; namespace?: string },
   ): Promise<T>
   /** @deprecated the same function as `call` */
   trigger: ExtensionIii['call']
@@ -43,8 +43,10 @@ export interface ExtensionIii {
   on<P = unknown>(functionId: string, handler: (payload: P) => void | Promise<void>): () => void
   /**
    * Observes `source` with `target` (a function registered with `on`, by its
-   * full id `<functionId>::<browserId>`). `deliver` defaults to `'output'`,
-   * so the handler receives the event the observed function returned.
+   * full id `<functionId>::<browserId>`). Without `capture` the handler
+   * receives the event the observed function returned (the host captures
+   * `output` and unwraps the envelope); with `capture` it receives the
+   * `Observed` envelope. `deliver` is deprecated and never reaches the engine.
    * Returns its disposer.
    */
   observe(source: string | ObserveSource, target: string, options?: ObserverOptions): () => void
@@ -113,12 +115,62 @@ export interface ScreenOpenRequest {
   /** Widths of the tab the screen is placed in, one positive number per
    *  column; ignored when the screen is reused or the count does not match. */
   sizes?: number[]
+  /** A screen this one takes the place of, where the tab on screen shows it:
+   *  the caller's own earlier screen (a side chat swapping one conversation
+   *  for the next, so columns never pile up). Absent there, or ignored by an
+   *  older console, the screen is placed as usual. */
+  replaces?: string
+  /** The column directly on `direction`'s side of `relativeTo` takes the
+   *  screen when it shows a session chat (`chat:<id>`): a page's side chat
+   *  found from the shared layout, whichever browser opened it. The
+   *  workspace's own chat column is never taken. */
+  reuseBeside?: boolean
+  /** `screen` is an unsent chat draft (`chat:<id>` from `chat.openDraft`):
+   *  its title and text are kept with the layout, so a reload or another
+   *  browser opens the same draft instead of a missing chat. */
+  draft?: { title?: string; text: string }
 }
 
 /** What `host.chat.compose` did: handed the draft to a composer (or held it
     for the chat being opened), or, with `ifUnambiguous`, left it alone
-    because several chats are open. */
-export type ComposeResult = 'composed' | 'ambiguous'
+    because several chats are open, or, with `sessionId`, left it alone
+    because that chat's composer is not mounted. */
+export type ComposeResult = 'composed' | 'ambiguous' | 'unavailable'
+
+export interface DecisionChatRequest {
+  key: string
+  sessionId: string
+  kind: 'question' | 'held'
+  title: string
+  agent?: string
+  card?: { key: string; title: string }
+  board?: { ticket: string; createdAt: string }
+  sourceTitle?: string
+  createdAt: string
+  why?: string
+  questionId?: string
+  questions?: {
+    header: string
+    question: string
+    options: {
+      label: string
+      description?: string
+      recommended?: boolean
+    }[]
+  }[]
+  held?: {
+    functionCallId: string
+    functionId: string
+    arguments: unknown
+  }
+  onUseAnswer(questionIndex: number, proposal: { option?: string; text?: string }): void
+}
+
+export interface DecisionChatHandle {
+  update(state: { editable: boolean; closed: boolean }): void
+  detach(): void
+  close(): void
+}
 
 /** Props the host passes to every registered page render component. */
 export interface PageRenderProps {
@@ -464,6 +516,8 @@ export interface ContextSectionSummary {
   tone?: 'accent' | 'alert' | 'warn' | 'ok'
   /** Nothing to show: the section is left out until this turns false. */
   empty?: boolean
+  /** Work under way (`2 running`), with a pulsing dot, folded or not. */
+  live?: string
 }
 
 /** Props a worker's section in the chat's Context panel receives. */
@@ -473,6 +527,8 @@ export interface ContextSectionProps {
   workingDir?: string
   /** The panel is open: read only while it is. */
   active: boolean
+  /** The section is unfolded; absent (older consoles) means it is. */
+  open?: boolean
   /** A turn is running; read again when it ends. */
   isStreaming: boolean
   /** The header's count and brief; `empty` leaves the section out. */
@@ -481,10 +537,10 @@ export interface ContextSectionProps {
 
 /**
  * A section of the chat's Context side panel. The console draws its header
- * (title, worker, count, brief, fold and drag handle) and keeps where the
- * user put it, folded or hidden; the render draws the body, and stays
- * mounted while folded so its summary keeps up. Duplicate `id`: last
- * registration wins.
+ * (title, worker unless it reads the same, count, brief, live mark, fold and
+ * drag handle) and keeps where the user put it, folded or hidden; the
+ * render draws the body, and stays mounted while folded so its summary
+ * keeps up. Duplicate `id`: last registration wins.
  */
 export interface ContextSectionRegistration {
   /** kebab-case; convention `<worker>-<name>`. */
@@ -492,11 +548,37 @@ export interface ContextSectionRegistration {
   title: string
   /**
    * Its first place among the panel's sections, whose own run from 100
-   * (Project) to 700 (Links) in steps of 100; 1000 when left out. The
+   * (Project) to 800 (Tracking) in steps of 100; 1000 when left out. The
    * order the user drags wins.
    */
   order?: number
   render: React.ComponentType<ContextSectionProps>
+}
+
+/** One `<tag …>` block the console cut out of a user message for its renderer. */
+export interface MessageBlockProps {
+  /** The block's tag, as registered. */
+  tag: string
+  /** The opening tag's `name="value"` attributes, values as written. */
+  attributes: Readonly<Record<string, string>>
+  /** The text between the tags, without the newlines that frame it. */
+  body: string
+  /** The chat session the message belongs to, when the console knows it. */
+  sessionId?: string
+}
+
+/**
+ * A worker's renderer for a block it writes into a user message: a
+ * `<tag attr="…">`, its body and `</tag>`, each on its own line, standing as
+ * its own paragraph (a workflow node's `<workflow_input>`). The console cuts
+ * every block of a registered tag out of the bubble and renders it below,
+ * in order; the bubble keeps the rest of the text. A tag nobody registered,
+ * or one inside code, stays text. Duplicate `tag`: last registration wins.
+ */
+export interface MessageBlockRendererRegistration {
+  /** The tag name the worker writes; matches `^[a-z][a-z0-9_-]*$`. */
+  tag: string
+  render: React.ComponentType<MessageBlockProps>
 }
 
 /** Props a composer toolbar action receives. */
@@ -579,6 +661,12 @@ export interface ComposerControlRegistration {
    * control in the footer.
    */
   placement?: 'footer' | 'project'
+  /**
+   * The control's name when the composer folds its pickers into a list
+   * (a row too narrow for every pill): "Judge" beside the judge's own pill.
+   * A control without one fills its row alone.
+   */
+  label?: string
 }
 
 /** Props for a worker-owned annotation detail rendered in the transcript. */
@@ -769,8 +857,14 @@ export interface Host {
    * declared optional so worker scripts degrade without casts.
    */
   chat?: {
-    /** Open a new, editable human chat draft without sending or creating a session. */
-    openDraft?(draft: { text: string; title?: string }): void
+    /**
+     * Open a new, editable human chat draft without sending or creating a
+     * session. Returns the draft's conversation id (older consoles return
+     * nothing). With `show: false` it is not brought up in the main chat:
+     * the caller shows it itself (e.g. `panels.openScreen({ screen:
+     * 'chat:<id>' })` beside its page).
+     */
+    openDraft?(draft: { text: string; title?: string }, options?: { show?: boolean }): string | void
     /**
      * Hand text and files to a chat's composer, the way a drop or a paste
      * would, and put the caret there: the only chat open, else the one used
@@ -802,12 +896,22 @@ export interface Host {
        * the text.
        */
       ifUnambiguous?: boolean
+      /**
+       * The chat session the draft belongs to (a card inside that chat
+       * answering for it). Only that chat's composer takes it; when it is
+       * not mounted nothing lands and `'unavailable'` comes back. Wins over
+       * `beside` and `ifUnambiguous`. Older consoles ignore it and hand the
+       * draft to the chat used last.
+       */
+      sessionId?: string
     }): ComposeResult | void
     registerSessionChip(chip: SessionChipRegistration): () => void
     /** Optional on consoles that predate the footer turn-summary slot. */
     registerTurnSummary?(summary: SessionTurnSummaryRegistration): () => void
     /** Optional on consoles that predate the chat's Context panel sections. */
     registerContextSection?(section: ContextSectionRegistration): () => void
+    /** Optional on consoles that predate message blocks in the chat. */
+    registerMessageBlockRenderer?(renderer: MessageBlockRendererRegistration): () => void
     /** Optional on consoles that predate the composer toolbar slot. */
     registerComposerAction?(action: ComposerActionRegistration): () => void
     /** Optional on consoles that predate the composer footer control slot. */
@@ -815,6 +919,23 @@ export interface Host {
     registerTranscriptRenderer?(renderer: TranscriptRendererRegistration): () => void
     /** Optional on consoles that predate worker-driven conversation switching. */
     selectConversation?(sessionId: string): void
+    /**
+     * Open or reuse a pane pinned to this session, the way a sub-agent row
+     * does: a workspace tab already showing it is activated, otherwise a pane
+     * opens beside the chat. A host without workspace panes selects the
+     * session instead. Feature-detect on older consoles.
+     */
+    openConversation?(sessionId: string): void
+    /**
+     * Create or reuse the isolated side chat for a pending decision and open
+     * it beside the calling page. Absent on older consoles; feature-detect.
+     */
+    openDecisionChat?(request: DecisionChatRequest): Promise<DecisionChatHandle>
+    /**
+     * Bind a pending decision to an existing side chat without creating
+     * a copy or adding a workspace column. Returns `null` when no copy exists.
+     */
+    rebindDecisionChat?(request: DecisionChatRequest): Promise<DecisionChatHandle | null>
     /**
      * Ask the mounted conversation to adopt a validated working directory.
      * Call this only from an explicit user action, such as the user picking
@@ -845,7 +966,11 @@ export interface Host {
       agent?: string
       models?: { provider: string; model: string; effort?: string }[]
     }): Promise<string>
-    /** Live composer model for a conversation, including unsaved drafts. */
+    /**
+     * The model the chat would send with: the conversation's (or, with no id,
+     * the open chat's) live composer pick, including unsaved drafts, else the
+     * model a new chat starts on. `null` only when no model is known at all.
+     */
     composerModel?(conversationId?: string | null): string | null
   }
 }
@@ -1219,8 +1344,16 @@ export interface DialogTriggerProps extends React.ButtonHTMLAttributes<HTMLButto
 }
 export declare const DialogTrigger: React.ComponentType<DialogTriggerProps>
 export declare const DialogClose: React.ComponentType<DialogTriggerProps>
+export interface DialogContentProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'className'> {
+  className?: string
+  /** The corner ✕ (default true). */
+  showCloseButton?: boolean
+  /** The element to focus as the dialog opens (Base UI); default: the first tabbable. */
+  initialFocus?: boolean | React.RefObject<HTMLElement | null> | (() => HTMLElement | null | undefined | boolean)
+  finalFocus?: boolean | React.RefObject<HTMLElement | null>
+}
 /** Portalled, centered, with overlay and close affordance built in. */
-export declare const DialogContent: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+export declare const DialogContent: React.ComponentType<DialogContentProps>
 export declare const DialogTitle: React.ComponentType<React.HTMLAttributes<HTMLHeadingElement>>
 export declare const DialogDescription: React.ComponentType<React.HTMLAttributes<HTMLParagraphElement>>
 
@@ -1248,21 +1381,31 @@ export interface DropdownMenuContentProps extends React.HTMLAttributes<HTMLDivEl
   onCloseAutoFocus?(event: Event): void
 }
 export declare const DropdownMenuContent: React.ComponentType<DropdownMenuContentProps>
-export interface DropdownMenuItemProps extends React.HTMLAttributes<HTMLDivElement> {
+export interface DropdownMenuItemProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'onClick' | 'onSelect'> {
   disabled?: boolean
-  onSelect?(event: Event): void
+  /** The row's activation (Base UI's `onClick`, kept under the first API's name). */
+  onSelect?(event: React.SyntheticEvent<HTMLDivElement>): void
+  onClick?: React.MouseEventHandler<HTMLElement>
+  /** `false` keeps the menu open after the row is activated (a multi-select toggle). */
+  closeOnClick?: boolean
 }
 export declare const DropdownMenuItem: React.ComponentType<DropdownMenuItemProps>
+/**
+ * A group heading. It must sit inside `DropdownMenuGroup` (or a radio group):
+ * outside one, Base UI throws "MenuGroupContext is missing" when the menu
+ * opens and the page crashes.
+ */
 export declare const DropdownMenuLabel: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
 export declare const DropdownMenuSeparator: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
 export declare const DropdownMenuGroup: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
 export interface DropdownMenuCheckboxItemProps extends DropdownMenuItemProps {
-  checked?: boolean | 'indeterminate'
+  checked?: boolean
+  indeterminate?: boolean
   onCheckedChange?(checked: boolean): void
   /** Checked-state icon (a Lucide element); defaults to a checkmark. */
   indicator?: React.ReactNode
 }
-/** A toggle row, check in the left gutter. `onSelect={(e) => e.preventDefault()}` keeps the menu open across toggles. */
+/** A toggle row, the mark at the end of the row. `closeOnClick={false}` keeps the menu open across toggles. */
 export declare const DropdownMenuCheckboxItem: React.ComponentType<DropdownMenuCheckboxItemProps>
 export interface DropdownMenuRadioGroupProps extends React.HTMLAttributes<HTMLDivElement> {
   value?: string
@@ -1734,7 +1877,7 @@ export declare const SettingsField: React.ComponentType<
 export declare const Skeleton: React.ComponentType<React.HTMLAttributes<HTMLSpanElement>>
 
 export interface StatusDotProps extends React.HTMLAttributes<HTMLSpanElement> {
-  tone?: 'accent' | 'alert' | 'warn' | 'ink' | 'ok'
+  tone?: 'accent' | 'alert' | 'warn' | 'ink' | 'ok' | 'ghost'
   pulse?: boolean
 }
 export declare const StatusDot: React.ComponentType<StatusDotProps>
@@ -2022,6 +2165,11 @@ export declare const ShadcnDropdownMenuGroup: React.ComponentType<React.HTMLAttr
 export interface ShadcnDropdownMenuLabelProps extends React.HTMLAttributes<HTMLDivElement> {
   inset?: boolean
 }
+/**
+ * A group heading. It must sit inside `ShadcnDropdownMenuGroup` (or a radio group):
+ * outside one, Base UI throws "MenuGroupContext is missing" when the menu
+ * opens and the page crashes.
+ */
 export declare const ShadcnDropdownMenuLabel: React.ComponentType<ShadcnDropdownMenuLabelProps>
 export interface ShadcnDropdownMenuItemProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'onClick'> {
   inset?: boolean
@@ -2397,6 +2545,12 @@ export interface ModelPickerProps {
   placeholder?: string
   showProviderConfiguration?: boolean
   showReasoningEffort?: boolean
+  /**
+   * A choice that stores no model (the worker resolves one itself). It leads
+   * the list, is selected while `value` is null, and its label is the trigger
+   * whenever `value` is null, loading and empty catalogs included.
+   */
+  automatic?: { label: string; onSelect: () => void }
   className?: string
 }
 /** The Console's responsive searchable model catalog picker. */

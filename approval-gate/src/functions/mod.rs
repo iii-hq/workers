@@ -26,8 +26,8 @@ use std::sync::Arc;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
@@ -106,8 +106,49 @@ impl Deps {
     }
 }
 
-/// Register one typed handler under `id`, mapping `ApprovalError` into
-/// the wire error shape (`code: message`).
+/// Metadata on `approval::gate`: tells the harness this gate judges a call
+/// by its namespace. A harness that sees an older gate refuses calls in
+/// another namespace.
+pub fn gate_metadata() -> serde_json::Value {
+    serde_json::json!({ "call_namespace": true })
+}
+
+/// Grant writes: an empty namespace is an error, never `None` (that would
+/// widen the grant to the implicit namespace).
+pub(crate) fn validate_namespace(
+    namespace: Option<&str>,
+) -> Result<(), crate::error::ApprovalError> {
+    match namespace {
+        Some(ns) if ns.trim().is_empty() => Err(crate::error::ApprovalError::InvalidPayload(
+            "namespace must be a non-empty string".to_string(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Wrap one typed handler, mapping `ApprovalError` into the wire error
+/// shape (`code: message`).
+fn registration<Req, Resp, F, Fut>(
+    deps: &Arc<Deps>,
+    description: &str,
+    handler: F,
+) -> RegisterFunction
+where
+    Req: DeserializeOwned + JsonSchema + Send + 'static,
+    Resp: Serialize + JsonSchema + Send + 'static,
+    F: Fn(Arc<Deps>, Req) -> Fut + Send + Sync + Clone + 'static,
+    Fut: Future<Output = Result<Resp, ApprovalError>> + Send + 'static,
+{
+    let deps = deps.clone();
+    RegisterFunction::new_async(move |req: Req| {
+        let deps = deps.clone();
+        let handler = handler.clone();
+        async move { handler(deps, req).await.map_err(Error::from) }
+    })
+    .description(description)
+}
+
+/// Register one typed handler under `id`.
 fn register<Req, Resp, F, Fut>(
     iii: &Arc<IIIClient>,
     deps: &Arc<Deps>,
@@ -120,22 +161,19 @@ fn register<Req, Resp, F, Fut>(
     F: Fn(Arc<Deps>, Req) -> Fut + Send + Sync + Clone + 'static,
     Fut: Future<Output = Result<Resp, ApprovalError>> + Send + 'static,
 {
-    let deps = deps.clone();
-    iii.register_function(
-        id,
-        RegisterFunction::new_async(move |req: Req| {
-            let deps = deps.clone();
-            let handler = handler.clone();
-            async move { handler(deps, req).await.map_err(Error::from) }
-        })
-        .description(description),
-    );
+    iii.register_function(id, registration(deps, description, handler));
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
-    register(iii, deps, GATE_ID, GATE_DESC, |d, r| async move {
-        gate::handle(&d, r).await
-    });
+    iii.register_function(
+        GATE_ID,
+        registration(
+            deps,
+            GATE_DESC,
+            |d, r| async move { gate::handle(&d, r).await },
+        )
+        .metadata(gate_metadata()),
+    );
     register(
         iii,
         deps,
@@ -206,14 +244,14 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         ON_SESSION_DELETED_ID,
         ON_SESSION_DELETED_DESC,
-        |d, r| async move { on_session_deleted::handle(&d, r).await },
+        |d, r| async move { on_session_deleted::handle_delivered(&d, r).await },
     );
     register(
         iii,
         deps,
         ON_TURN_COMPLETED_ID,
         ON_TURN_COMPLETED_DESC,
-        |d, r| async move { on_turn_completed::handle(&d, r).await },
+        |d, r| async move { on_turn_completed::handle_delivered(&d, r).await },
     );
 
     tracing::info!("all approval::* functions registered");
@@ -288,8 +326,14 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ApproveAlwaysRequest, SettingsResponse>(APPROVE_ALWAYS_ID, APPROVE_ALWAYS_DESC),
         spec::<GetSettingsRequest, GetSettingsResponse>(GET_SETTINGS_ID, GET_SETTINGS_DESC),
         spec::<ClearSettingsRequest, ClearSettingsResponse>(CLEAR_SETTINGS_ID, CLEAR_SETTINGS_DESC),
-        spec::<SessionDeletedEvent, EventAck>(ON_SESSION_DELETED_ID, ON_SESSION_DELETED_DESC),
-        spec::<TurnCompletedEvent, EventAck>(ON_TURN_COMPLETED_ID, ON_TURN_COMPLETED_DESC),
+        spec::<crate::observed::Delivered<SessionDeletedEvent>, EventAck>(
+            ON_SESSION_DELETED_ID,
+            ON_SESSION_DELETED_DESC,
+        ),
+        spec::<crate::observed::Delivered<TurnCompletedEvent>, EventAck>(
+            ON_TURN_COMPLETED_ID,
+            ON_TURN_COMPLETED_DESC,
+        ),
     ]
 }
 
@@ -318,4 +362,17 @@ pub fn event_catalog() -> Vec<FunctionSpec> {
             ON_PENDING_RESOLVED_DESC,
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_namespace;
+
+    #[test]
+    fn a_blank_namespace_is_rejected() {
+        assert!(validate_namespace(Some("")).is_err());
+        assert!(validate_namespace(Some("  ")).is_err());
+        assert!(validate_namespace(Some("laptop")).is_ok());
+        assert!(validate_namespace(None).is_ok());
+    }
 }

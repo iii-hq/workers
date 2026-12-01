@@ -7,15 +7,15 @@ use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use iii_sdk::protocol::CallRequest;
-use iii_sdk::{Deliver, IIIClient, RegisterFunction, Source};
-use serde_json::{json, Value};
+use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
+use serde_json::{Value, json};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::code::path::PathResolver;
 use crate::code::state::CodeCells;
 use crate::config::ShellConfig;
-use crate::fs::host::{HostFsBackend, HostFsConfig, IiiChannelMaker};
 use crate::fs::FsBackend;
+use crate::fs::host::{HostFsBackend, HostFsConfig, IiiChannelMaker};
 
 pub const DEFAULT_CONFIG_ID: &str = "ide";
 
@@ -462,7 +462,7 @@ pub fn observe_config_changes(iii: &IIIClient, state: AppState) {
                 "input.id": { "$eq": config_id() },
                 "input.event_type": { "$eq": "configuration:updated" },
             }))
-            .deliver(Deliver::Output),
+            .capture([Capture::Output]),
         CONFIG_FN_ID,
     );
 }

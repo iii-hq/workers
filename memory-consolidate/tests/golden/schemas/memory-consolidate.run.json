@@ -1,5 +1,5 @@
 {
-  "description": "Run one consolidation pass now (all configured banks, or one bank). Deterministic near-duplicate dedup, plus the optional LLM tiers when enabled (reorder judge; semantic merge/supersede of new memories, each with a reason), applied strictly through memory::supersede; pinned memories are untouchable. dry_run plans without writing.",
+  "description": "Run one consolidation pass now (all configured banks, or one bank). Deterministic near-duplicate dedup, entity-handle alias merge (a spelling variant retagged through memory::update, a near spelling only once a judge confirms it), plus the optional LLM tiers when enabled (reorder judge; semantic merge/supersede of new memories, each with a reason; verify of notes against their source transcript, replacing a contradicted one), applied strictly through memory::supersede, memory::update and memory::correct; pinned memories are untouchable. dry_run plans without writing.",
   "function_id": "memory-consolidate::run",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -34,13 +34,78 @@
         ],
         "type": "string"
       },
+      "AliasAction": {
+        "description": "One alias pair as reported.",
+        "properties": {
+          "applied": {
+            "description": "Memories were retagged this pass (never on a dry run).",
+            "type": "boolean"
+          },
+          "from": {
+            "description": "The handle retagged away.",
+            "type": "string"
+          },
+          "ids": {
+            "description": "Memories retagged; on a dry run, the ones that would be.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "description": "The rule, the judge's reason, or what the pair waits for.",
+            "type": "string"
+          },
+          "similarity": {
+            "description": "pg_trgm similarity of the two handles.",
+            "format": "double",
+            "type": "number"
+          },
+          "skipped_pinned": {
+            "description": "Memories left alone because they are pinned.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tier": {
+            "$ref": "#/definitions/Tier"
+          },
+          "to": {
+            "description": "The canonical handle: on more live memories, then the older, then the smaller string.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "applied",
+          "from",
+          "reason",
+          "similarity",
+          "tier",
+          "to"
+        ],
+        "type": "object"
+      },
       "BankReport": {
         "properties": {
+          "aliases": {
+            "description": "Entity-handle alias pairs: merged (memories retagged through `memory::update`, each spending the per-run supersede cap), judged distinct, waiting for the judge, or ambiguous. A dry run lists what it would merge, `applied: false`.",
+            "items": {
+              "$ref": "#/definitions/AliasAction"
+            },
+            "type": "array"
+          },
           "bank": {
             "type": "string"
           },
           "capped": {
             "description": "Work left behind by the per-run cap; the next pass picks it up.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "corrected": {
+            "description": "Notes the verify tier replaced through `memory::correct` (each one also spends the per-run supersede cap; not counted in `superseded`).",
             "format": "uint",
             "minimum": 0.0,
             "type": "integer"
@@ -58,8 +123,34 @@
             },
             "type": "array"
           },
+          "llm_calls": {
+            "description": "Model call attempts by the judge, alias, semantic and verify tiers, failed ones included.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "llm_cost_usd": {
+            "description": "The router's cost in USD, summed over the calls the router priced; absent when none.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "llm_input_tokens": {
+            "description": "Prompt tokens the router reported, cached ones included.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "llm_merged": {
             "description": "Reorder groups merged after the LLM judge confirmed equivalence.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "llm_output_tokens": {
+            "description": "Output tokens the router reported.",
             "format": "uint",
             "minimum": 0.0,
             "type": "integer"
@@ -90,14 +181,14 @@
             "type": "integer"
           },
           "semantic": {
-            "description": "Semantic-tier decisions (applied, or planned on dry runs), each with the judge's reason.",
+            "description": "Applied semantic-tier decisions, each with the judge's reason (the tier never runs on dry runs).",
             "items": {
               "$ref": "#/definitions/SemanticAction"
             },
             "type": "array"
           },
           "semantic_failed": {
-            "description": "New memories the judge could not decide even alone (a poison input); skipped past the cursor so they cannot wedge the tier.",
+            "description": "New memories the judge could not decide even alone while another reply of the pass parsed (a poison input); skipped past the cursor.",
             "items": {
               "type": "string"
             },
@@ -111,6 +202,24 @@
           },
           "superseded": {
             "description": "Supersedes actually applied (0 on dry runs).",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "verified": {
+            "description": "Notes the verify tier found supported by their source transcript.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "verify_rejected": {
+            "description": "Verify-tier judge replies refused: a correction that failed a guard (quote, numbers, length), or a reply cut short or never parsed.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "verify_skipped": {
+            "description": "Notes the verify tier passed without a verdict or a write (no span, reinforced, session gone, record changed, ...); a note lists why.",
             "format": "uint",
             "minimum": 0.0,
             "type": "integer"
@@ -168,12 +277,8 @@
         "type": "object"
       },
       "SemanticAction": {
-        "description": "One semantic-tier decision as reported (and kept in `last_report`).",
+        "description": "One applied semantic-tier decision as reported (and kept in the pass reports). Actions dropped by the pre-write freshness check are not listed; they count in `semantic_rejected` with a note.",
         "properties": {
-          "applied": {
-            "description": "False on dry runs. Actions dropped by the pre-write freshness check are not listed here; they count in `semantic_rejected` with a note.",
-            "type": "boolean"
-          },
           "keep_id": {
             "description": "Merge survivor / supersede replacement.",
             "type": "string"
@@ -196,7 +301,6 @@
           }
         },
         "required": [
-          "applied",
           "keep_id",
           "keep_text",
           "kind",
@@ -205,6 +309,24 @@
           "retire_text"
         ],
         "type": "object"
+      },
+      "Tier": {
+        "oneOf": [
+          {
+            "description": "The same characters, case, whitespace, `-` and `_` aside: merged with no model call.",
+            "enum": [
+              "spelling"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A near spelling: merged only after the judge confirms it.",
+            "enum": [
+              "near"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "properties": {

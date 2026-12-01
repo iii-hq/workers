@@ -21,6 +21,7 @@ fn tools() -> Vec<ToolSchema> {
         name: name.into(),
         description: description.into(),
         parameters: json!({"type": "object"}),
+        namespaces: Vec::new(),
     })
     .collect()
 }
@@ -58,7 +59,7 @@ where
 {
     let requests: Requests = Arc::default();
     let seen = requests.clone();
-    let client = JudgeSearch::from_evaluator(move |request| {
+    let client = JudgeSearch::from_evaluator(move |_, request| {
         let (delay_ms, result) = reply(&request);
         seen.lock().unwrap().push(request);
         async move {
@@ -150,6 +151,7 @@ async fn ask(deps: &Deps, capabilities: &[&str]) -> SearchFunctionsResponse {
     search_functions(
         deps,
         SearchFunctionsRequest {
+            namespace: None,
             capabilities: capabilities.iter().map(|s| s.to_string()).collect(),
         },
     )
@@ -176,6 +178,43 @@ async fn judge_finds_nonlexical_candidates_without_a_local_model() {
     let body = bodies[0].to_string();
     assert!(!body.contains("engine::functions::list"));
     assert!(!body.contains("directory::search_functions"));
+}
+
+#[tokio::test]
+async fn search_never_calls_a_judge_held_only_in_another_namespace() {
+    use opentelemetry::baggage::BaggageExt;
+    let routes: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let seen = routes.clone();
+    let judge = JudgeSearch::from_evaluator(move |namespace, request| {
+        seen.lock().unwrap().push(namespace);
+        let result = Ok(reply(&request, 0.9));
+        async move { result }
+    });
+    // This worker runs in `default`; only `hub` hosts the judge, and `hub` can
+    // be another machine: rank locally instead.
+    let catalog: Vec<ToolSchema> = tools()
+        .into_iter()
+        .map(|mut tool| {
+            let ns = if tool.name == judge_contract::FUNCTION_ID {
+                "hub"
+            } else {
+                "default"
+            };
+            tool.namespaces = vec![ns.into()];
+            tool
+        })
+        .collect();
+    let deps = Deps {
+        catalog: Arc::new(RwLock::new(Arc::new(catalog))),
+        ..deps(judge)
+    };
+    // The caller's namespace; the judge route comes from this worker's own.
+    let _own = opentelemetry::Context::new()
+        .with_baggage([opentelemetry::KeyValue::new("iii.own_namespace", "default")])
+        .attach();
+    let response = ask(&deps, &["dispatch correspondence"]).await;
+    assert_ne!(response.search_mode, FunctionSearchMode::Judge);
+    assert!(routes.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -322,11 +361,11 @@ async fn load_local_model(deps: &mut Deps) {
     deps.semantic = SemanticSearch::new(Some(path.into()));
     let tools = deps.catalog.read().await.clone();
     let fingerprint = tool_fingerprint(&tools);
-    deps.semantic.rebuild(tools);
+    deps.semantic.rebuild(tools.clone());
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while deps
             .semantic
-            .rank(&fingerprint, &["compose an email".into()], -1.0)
+            .rank(&fingerprint, &tools, &["compose an email".into()], -1.0)
             .await
             .is_err()
         {
@@ -434,10 +473,12 @@ async fn registry_judge_failure_uses_the_available_hybrid_ranking() {
     );
     cfg.function_search_mode = FunctionSearchMode::Lexical;
     deps.config.store(Arc::new(cfg));
-    assert!(ask(&deps, &["compose an email"])
-        .await
-        .installable
-        .is_empty());
+    assert!(
+        ask(&deps, &["compose an email"])
+            .await
+            .installable
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -445,10 +486,12 @@ async fn exact_ids_and_intrinsic_capabilities_need_no_remote_call() {
     let (judge, requests) = scoring(0.9);
     let deps = deps(judge);
     assert_eq!(ids(&ask(&deps, &["mail::send"]).await), ["mail::send"]);
-    assert!(ask(&deps, &["summarize provided text"])
-        .await
-        .workers
-        .is_empty());
+    assert!(
+        ask(&deps, &["summarize provided text"])
+            .await
+            .workers
+            .is_empty()
+    );
     assert!(requests.lock().unwrap().is_empty());
 }
 
@@ -500,6 +543,7 @@ async fn judge_keeps_multiple_capabilities_within_existing_caps() {
             name: format!("worker{i}::act"),
             description: "Perform an action.".into(),
             parameters: json!({"type":"object"}),
+            namespaces: Vec::new(),
         })
         .chain(tools().into_iter().skip(4))
         .collect();
@@ -582,16 +626,20 @@ async fn judge_registry_candidates_preserve_owners_and_limits() {
     assert_eq!(worker.version, "1.2.3");
     assert_eq!(worker.install.payload, json!({"worker":"courier"}));
     assert_eq!(worker.functions.len(), MAX_INSTALLABLE_FUNCTIONS);
-    assert!(worker
-        .functions
-        .iter()
-        .all(|f| f.function_id.starts_with("courier::send")));
+    assert!(
+        worker
+            .functions
+            .iter()
+            .all(|f| f.function_id.starts_with("courier::send"))
+    );
     assert!(ids(&response).iter().all(|id| !id.starts_with("courier::")));
     let bodies = bodies(&requests);
     assert_eq!(bodies.len(), 2);
-    assert!(bodies
-        .iter()
-        .all(|body| !body.to_string().contains("courier::private")));
+    assert!(
+        bodies
+            .iter()
+            .all(|body| !body.to_string().contains("courier::private"))
+    );
 }
 
 #[tokio::test]
@@ -661,7 +709,7 @@ async fn registry_judge_failure_preserves_an_exact_lane_among_lexical_matches() 
 
 #[tokio::test]
 async fn mode_reload_waits_for_an_in_progress_hybrid_activation() {
-    use crate::configuration::{apply_config, SharedState};
+    use crate::configuration::{SharedState, apply_config};
     use crate::functions::skills::RegisteredWorkersCache;
     let deps = deps(JudgeSearch::default());
     deps.semantic.set_enabled(false);
@@ -738,7 +786,7 @@ async fn concurrent_refreshes_keep_the_requested_index_on_the_current_catalog() 
 
 #[tokio::test]
 async fn switching_from_lexical_to_judge_prepares_hybrid_and_keeps_the_index_fresh() {
-    use crate::configuration::{apply_config, SharedState};
+    use crate::configuration::{SharedState, apply_config};
     use crate::functions::skills::RegisteredWorkersCache;
     let deps = deps(JudgeSearch::default());
     deps.semantic.set_enabled(false);
@@ -847,9 +895,11 @@ async fn judge_lists_installed_skills_matching_the_capabilities() {
             "How to compose and send a message with mail::send."
         )]
     );
-    assert!(response
-        .guidance
-        .contains("directory::skills::get { \"id\": \"<id>\" }"));
+    assert!(
+        response
+            .guidance
+            .contains("directory::skills::get { \"id\": \"<id>\" }")
+    );
     let bodies = bodies(&requests);
     let skill_block = bodies
         .iter()
@@ -864,10 +914,12 @@ async fn judge_lists_installed_skills_matching_the_capabilities() {
         "Compose mail: How to compose and send a message with mail::send."
     );
     assert!(skill_block["state"].get("functions").is_none());
-    assert!(skill_block["questions"]["c0_f0"]["instructions"]
-        .as_str()
-        .unwrap()
-        .starts_with("Does the skill document described in state.skills.f0"));
+    assert!(
+        skill_block["questions"]["c0_f0"]["instructions"]
+            .as_str()
+            .unwrap()
+            .starts_with("Does the skill document described in state.skills.f0")
+    );
     // The function evaluation is untouched by the skills corpus.
     let function_block = bodies
         .iter()
@@ -967,18 +1019,24 @@ async fn judge_ranks_observers_through_the_observers_corpus() {
     let bodies = bodies(&requests);
     assert_eq!(bodies.len(), 1);
     let body = &bodies[0];
-    assert!(body["state"]["observers"]["f0"]["description"]
-        .as_str()
-        .unwrap()
-        .starts_with("cron::on-tick observer runs harness::sweep-pending"));
-    assert!(body["state"]["observers"]["f0"]
-        .get("observer_id")
-        .is_none());
+    assert!(
+        body["state"]["observers"]["f0"]["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("cron::on-tick observer runs harness::sweep-pending")
+    );
+    assert!(
+        body["state"]["observers"]["f0"]
+            .get("observer_id")
+            .is_none()
+    );
     assert!(body["state"].get("functions").is_none());
-    assert!(body["questions"]["c0_f0"]["instructions"]
-        .as_str()
-        .unwrap()
-        .contains("state.observers.f0"));
+    assert!(
+        body["questions"]["c0_f0"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("state.observers.f0")
+    );
 }
 
 #[tokio::test]

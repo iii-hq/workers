@@ -65,6 +65,7 @@ async fn cycle() {
         source: source.clone(),
         env: Default::default(),
         engine_url: "ws://127.0.0.1:49134".into(),
+        build: None,
     };
     let status = |vm_id: &str, instance| {
         vms.status(WorkerStatusRequest {
@@ -116,6 +117,7 @@ async fn cycle() {
         .destroy(WorkerDestroyRequest {
             auth: "t".into(),
             state_key: "e2e".into(),
+            prune: true,
         })
         .unwrap();
     assert!(destroyed.destroyed);
@@ -143,6 +145,7 @@ async fn scoped_boot(vms: &WorkerVms, source: &WorkerSource, lease_grace: Durati
             source: source.clone(),
             env: Default::default(),
             engine_url: "ws://127.0.0.1:49134".into(),
+            build: None,
         })
         .await
         .unwrap();
@@ -176,6 +179,7 @@ async fn scoped_boot(vms: &WorkerVms, source: &WorkerSource, lease_grace: Durati
         .destroy(WorkerDestroyRequest {
             auth: token,
             state_key: state_key.into(),
+            prune: true,
         })
         .unwrap();
     assert!(destroyed.destroyed);

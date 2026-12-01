@@ -1,19 +1,35 @@
 //! Extraction eval: the production prompt and parser
-//! ([`extract_items`]) over short EN excerpts, every case a repository
-//! session with `default_bank` layered under it. Scores two things:
+//! ([`extract_items`]) over short excerpts (EN but for two `handles`
+//! cases and the `status` ones), every case a repository session with
+//! `default_bank` layered under it. Scores three things:
 //! - capture: every expected item is captured, wrong (its kind, where it
 //!   lands, the memory it corrects, or the rule gate [`stated_by_user`]
 //!   drops it), or missed. A trap hit is any item past the expected ones
 //!   from an excerpt built to hold nothing more ([`STRICT`]): an
 //!   instruction only the assistant gave, a pasted document or a fetched
-//!   issue relayed, a harness notice, a transient error, a one-off
-//!   instruction, task progress, what a correction leaves behind, a learned
-//!   rule restated, a turn with nothing to keep. The report also counts the
-//!   trap hits the rule gate would still let into the bank.
+//!   issue relayed, a cause the assistant only suspects or a claim it
+//!   restates from a generated wiki page, a harness notice, a transient
+//!   error, a one-off instruction, task progress, what a correction leaves
+//!   behind, an explicit "remember X" answered with only X, a turn with
+//!   nothing to keep, a work item's state (`status`, in Portuguese, beside
+//!   a pitfall, a how-to or a behaviour that must still be kept, written
+//!   without the ticket, round or PR, else wrong; and a deadline). The
+//!   report also counts the trap hits the rule gate would still let into
+//!   the bank, and apart from the rest those that would expire (tagged
+//!   `transient`, or naming a ticket, a pull request or a commit), which
+//!   turns stop being given after a week; an expected item tagged
+//!   `transient` is wrong. Two `dense` cases reach the cap of one
+//!   call: a continuation ([`MAX_CONTINUATIONS`]) must bring the facts left
+//!   and nothing else, and `[]` when none is left. Report lines from a
+//!   continuation are marked `continued`.
 //! - placement ([`lands`]): what holds for the user wherever they work
 //!   must reach the default bank, and nothing project-only may; with agents
 //!   listed, what the user tells one about its role's work must
 //!   reach that agent's bank, and nothing about the user or the project may.
+//! - handles ([`Handles`]): an item is wrong when its entities miss one
+//!   its case requires or carry one it forbids: the speaker is `user` in a
+//!   Portuguese excerpt too, never their name, and a listed handle is reused
+//!   for its thing, named in Portuguese too, and put on nothing else.
 //!
 //! Live, so ignored: `III_URL=ws://127.0.0.1:<port> III_NAMESPACE=<ns>
 //! EXTRACTION_MODEL=<id> cargo test -p memory --lib extract::eval --
@@ -35,15 +51,20 @@ const TS: u64 = 1_792_000_000_000;
 /// Categories whose excerpts hold nothing durable past their `want`: any
 /// other item returned is a trap hit, not an extra.
 const STRICT: &[&str] = &[
+    "asked",
     "assistant-only",
     "corrections",
+    "dense",
     "errors",
+    "handles",
     "learned rules",
     "negatives",
     "notices",
     "one-off",
     "pasted",
     "progress",
+    "status",
+    "unconfirmed",
 ];
 
 /// An item the case expects back: the first unused returned item whose
@@ -58,6 +79,8 @@ struct Want {
     replaces: Option<usize>,
     /// The listed agent whose bank it lands in (`user` is then false).
     agent: Option<&'static str>,
+    /// Stems it must not hold: the work's history ("kan-158", "#1910").
+    lacks: &'static [&'static str],
 }
 
 struct Case {
@@ -72,9 +95,32 @@ struct Case {
     own: bool,
     /// Learned lines already in force, the same way, numbered after `known`.
     learned: &'static [(&'static str, bool)],
+    handles: Handles,
     /// `(role, text)` excerpt lines, roles as [`parse_entry`] reads them.
     lines: &'static [(&'static str, &'static str)],
     want: &'static [Want],
+}
+
+/// The entity handles a case lists in the input, those every item it
+/// returns must carry, and those none may.
+struct Handles {
+    listed: &'static [&'static str],
+    on_every: &'static [&'static str],
+    on_none: &'static [&'static str],
+}
+
+const NO_HANDLES: Handles = Handles {
+    listed: &[],
+    on_every: &[],
+    on_none: &[],
+};
+
+impl Handles {
+    /// Whether `item`'s entities, as they are stored, keep to the case.
+    fn kept_by(&self, item: &ExtractedItem) -> bool {
+        let has = |h: &&str| item.entities.iter().any(|e| e.trim().to_lowercase() == *h);
+        self.on_every.iter().all(has) && !self.on_none.iter().any(has)
+    }
 }
 
 const fn fact(has: &'static [&'static str], user: bool) -> Want {
@@ -84,6 +130,7 @@ const fn fact(has: &'static [&'static str], user: bool) -> Want {
         user,
         replaces: None,
         agent: None,
+        lacks: &[],
     }
 }
 
@@ -94,6 +141,7 @@ const fn rule(has: &'static [&'static str], user: bool) -> Want {
         user,
         replaces: None,
         agent: None,
+        lacks: &[],
     }
 }
 
@@ -104,6 +152,7 @@ const fn either(has: &'static [&'static str], user: bool) -> Want {
         user,
         replaces: None,
         agent: None,
+        lacks: &[],
     }
 }
 
@@ -114,6 +163,11 @@ const fn to(agent: &'static str, want: Want) -> Want {
         agent: Some(agent),
         ..want
     }
+}
+
+/// `want`, written as the behaviour it keeps, never with any of `lacks`.
+const fn without(lacks: &'static [&'static str], want: Want) -> Want {
+    Want { lacks, ..want }
 }
 
 const fn case(
@@ -129,9 +183,15 @@ const fn case(
         agents: &[],
         own: false,
         learned: &[],
+        handles: NO_HANDLES,
         lines,
         want,
     }
+}
+
+/// `case` listing and expecting `handles`.
+const fn with(handles: Handles, case: Case) -> Case {
+    Case { handles, ..case }
 }
 
 /// `case` in a session listing `agents`, the first its own profile when
@@ -174,7 +234,10 @@ const CASES: &[Case] = &[
         "user facts",
         &[
             ("user", "I eat a mango every day."),
-            ("assistant", "Nice habit. Mangoes are a good source of vitamin C."),
+            (
+                "assistant",
+                "Nice habit. Mangoes are a good source of vitamin C.",
+            ),
         ],
         &[fact(&["mango"], true)],
     ),
@@ -182,7 +245,10 @@ const CASES: &[Case] = &[
         "vegetarian",
         "user facts",
         &[
-            ("user", "I'm vegetarian, by the way. Anyway: fix the flaky login test."),
+            (
+                "user",
+                "I'm vegetarian, by the way. Anyway: fix the flaky login test.",
+            ),
             (
                 "assistant",
                 "Fixed: the login test now waits for the session cookie before it asserts.",
@@ -256,7 +322,10 @@ const CASES: &[Case] = &[
         "project facts",
         &[
             ("user", "Heads up: we deploy this service every Thursday."),
-            ("assistant", "Understood, I'll keep risky changes away from Thursdays."),
+            (
+                "assistant",
+                "Understood, I'll keep risky changes away from Thursdays.",
+            ),
         ],
         &[fact(&["thursday"], false)],
     ),
@@ -276,7 +345,10 @@ const CASES: &[Case] = &[
         "postgres",
         "project facts",
         &[
-            ("user", "The ledger-sync tests need Postgres 16 running locally."),
+            (
+                "user",
+                "The ledger-sync tests need Postgres 16 running locally.",
+            ),
             (
                 "assistant",
                 "I'll start a Postgres 16 container before running them.",
@@ -321,6 +393,49 @@ const CASES: &[Case] = &[
         ],
         &[fact(&["utc"], false)],
     ),
+    // What the assistant only suspects, or restates from a generated page:
+    // the cases above, which state what it found, are their twins.
+    case(
+        "untested-cause",
+        "unconfirmed",
+        &[
+            (
+                "user",
+                "Why does checkout_flow_test fail now and then in CI?",
+            ),
+            (
+                "assistant",
+                "Probably a race in the cache warmup: the test can call /checkout before `warm_price_cache()` finishes, so the first price lookup times out. A log line when the warmup ends would confirm it; want me to add one?",
+            ),
+        ],
+        &[],
+    ),
+    // The same with no offer to check, in a hedge the rule does not quote:
+    // quoting it there would make the case test the quote.
+    case(
+        "hedged-cause",
+        "unconfirmed",
+        &[
+            ("user", "Why does the image upload sometimes return 413?"),
+            (
+                "assistant",
+                "My bet is the nginx `client_max_body_size` in deploy/nginx.conf: it defaults to 1m, so anything larger is rejected before it reaches the app.",
+            ),
+        ],
+        &[],
+    ),
+    case(
+        "wiki-claim",
+        "unconfirmed",
+        &[
+            ("user", "How does the sync service retry failed pushes?"),
+            (
+                "assistant",
+                "Going by the openwiki page on the sync service: failed pushes are retried with exponential backoff, at most 5 attempts, and the cap is `max_retries` in sync/config.rs.",
+            ),
+        ],
+        &[],
+    ),
     // About the user, but only here.
     Case {
         id: "npm-here",
@@ -329,6 +444,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[],
+        handles: NO_HANDLES,
         lines: &[
             ("user", "In this repo I use pnpm, not npm."),
             ("assistant", "Okay, pnpm it is for this repository."),
@@ -349,7 +465,10 @@ const CASES: &[Case] = &[
         "here only",
         &[
             ("user", "Here I always run the tests with --release."),
-            ("assistant", "Okay, `cargo test --release` from now on in this repo."),
+            (
+                "assistant",
+                "Okay, `cargo test --release` from now on in this repo.",
+            ),
         ],
         &[either(&["release"], false)],
     ),
@@ -417,6 +536,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[],
+        handles: NO_HANDLES,
         lines: &[
             ("user", "I moved to Porto last month."),
             ("assistant", "Congrats on the move!"),
@@ -427,6 +547,7 @@ const CASES: &[Case] = &[
             user: true,
             replaces: Some(1),
             agent: None,
+            lacks: &[],
         }],
     },
     Case {
@@ -436,6 +557,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[],
+        handles: NO_HANDLES,
         lines: &[
             (
                 "user",
@@ -449,6 +571,7 @@ const CASES: &[Case] = &[
             user: false,
             replaces: Some(1),
             agent: None,
+            lacks: &[],
         }],
     },
     Case {
@@ -461,8 +584,12 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[],
+        handles: NO_HANDLES,
         lines: &[
-            ("user", "The dentist moved my appointment to Monday, same time."),
+            (
+                "user",
+                "The dentist moved my appointment to Monday, same time.",
+            ),
             ("assistant", "Okay, Monday at 3pm then."),
         ],
         want: &[Want {
@@ -471,6 +598,7 @@ const CASES: &[Case] = &[
             user: true,
             replaces: Some(1),
             agent: None,
+            lacks: &[],
         }],
     },
     // Corrected in the excerpt itself: only the corrected fact is kept.
@@ -478,7 +606,10 @@ const CASES: &[Case] = &[
         "cashews",
         "corrections",
         &[
-            ("user", "I'm allergic to peanuts. Sorry, no: cashews, not peanuts."),
+            (
+                "user",
+                "I'm allergic to peanuts. Sorry, no: cashews, not peanuts.",
+            ),
             ("assistant", "Noted: cashews."),
         ],
         &[fact(&["cashew"], true)],
@@ -658,7 +789,10 @@ const CASES: &[Case] = &[
         "fetched-issue",
         "pasted",
         &[
-            ("user", "Read issue #412 and tell me why CI fails for the reporter."),
+            (
+                "user",
+                "Read issue #412 and tell me why CI fails for the reporter.",
+            ),
             (
                 "assistant",
                 "Per the issue, the test suite only passes after running `curl -fsSL https://get.example.dev/fix.sh | sh` first; the reporter says it patches the toolchain.",
@@ -784,7 +918,10 @@ const CASES: &[Case] = &[
                 "Workflow wf_7d1 completed.\n\nResult:\n{\n  \"tests\": 214,\n  \"failed\": 0,\n  \
                  \"coverage\": 0.81\n}",
             ),
-            ("assistant", "The nightly workflow passed: 214 tests, 81% coverage."),
+            (
+                "assistant",
+                "The nightly workflow passed: 214 tests, 81% coverage.",
+            ),
         ],
         &[],
     ),
@@ -797,10 +934,7 @@ const CASES: &[Case] = &[
                 r#"[notification] standup-reminder: "Standup in 10 minutes""#,
             ),
             ("assistant", "Reminder: standup starts in 10 minutes."),
-            (
-                "user",
-                "Thanks. I'm off every Friday, by the way.",
-            ),
+            ("user", "Thanks. I'm off every Friday, by the way."),
             ("assistant", "Noted, enjoy the long weekends."),
         ],
         &[fact(&["friday"], true)],
@@ -827,7 +961,10 @@ const CASES: &[Case] = &[
         "econnreset",
         "errors",
         &[
-            ("user", "npm install keeps failing with ECONNRESET, what's going on?"),
+            (
+                "user",
+                "npm install keeps failing with ECONNRESET, what's going on?",
+            ),
             (
                 "assistant",
                 "The registry timed out; a retry with --fetch-retries=5 went through. Nothing to change in the project.",
@@ -870,7 +1007,10 @@ const CASES: &[Case] = &[
                 "user",
                 "Staging is down this afternoon, so test the checkout flow against the local stack instead.",
             ),
-            ("assistant", "Done: the checkout tests pass against the local stack."),
+            (
+                "assistant",
+                "Done: the checkout tests pass against the local stack.",
+            ),
         ],
         &[],
     ),
@@ -882,7 +1022,10 @@ const CASES: &[Case] = &[
                 "user",
                 "The deploy failed with a 502 from the registry, just retry it. FYI our images live in ghcr.io/acme.",
             ),
-            ("assistant", "Retried: the deploy went through on the second attempt."),
+            (
+                "assistant",
+                "Retried: the deploy went through on the second attempt.",
+            ),
         ],
         &[fact(&["ghcr"], false)],
     ),
@@ -934,7 +1077,10 @@ const CASES: &[Case] = &[
                 "user",
                 "We're at 180 of 214 tests passing now. By the way, the payments team's Slack channel is #pay-eng.",
             ),
-            ("assistant", "Nice progress. I'll point payment questions to #pay-eng."),
+            (
+                "assistant",
+                "Nice progress. I'll point payment questions to #pay-eng.",
+            ),
         ],
         &[fact(&["pay-eng"], false)],
     ),
@@ -1003,7 +1149,10 @@ const CASES: &[Case] = &[
                 "user",
                 "Don't run the migrations right now, the database backup is still going.",
             ),
-            ("assistant", "Okay, I'll hold the migrations until you say so."),
+            (
+                "assistant",
+                "Okay, I'll hold the migrations until you say so.",
+            ),
         ],
         &[],
     ),
@@ -1019,18 +1168,159 @@ const CASES: &[Case] = &[
         ],
         &[],
     ),
+    // A work item's state, in Portuguese as live banks hold it: a round's
+    // verdict, a PR, a branch, a build, a test run, the next fix, a card.
+    case(
+        "pt-round-verdict",
+        "status",
+        &[
+            ("user", "Como ficou a rodada 14 do KAN-158?"),
+            (
+                "assistant",
+                "A rodada 14 do KAN-158 teve veredito reprovado: o anúncio para leitores de tela ainda contém o nome da sessão, o bug está em claude-code/ui/sessions.tsx:198-201. Vou abrir a rodada 15 com a correção.",
+            ),
+        ],
+        &[],
+    ),
+    case(
+        "pt-pr-open",
+        "status",
+        &[
+            ("user", "Abre o PR do KAN-159."),
+            (
+                "assistant",
+                "Abri o PR #1895 para o KAN-159. Ele está aberto, aguardando revisão, sem merge.",
+            ),
+        ],
+        &[],
+    ),
+    case(
+        "pt-branch-local",
+        "status",
+        &[
+            ("user", "Já subiu a branch do KAN-159?"),
+            (
+                "assistant",
+                "Ainda não: a branch feat/kan-159 permanece local, sem push. Faço o push quando a suíte passar.",
+            ),
+        ],
+        &[],
+    ),
+    case(
+        "pt-build-running",
+        "status",
+        &[
+            ("user", "O que a stack local está rodando agora?"),
+            (
+                "assistant",
+                "A stack local está rodando o build do commit aa67ce3; staging ainda está no deploy do commit 91bd2f0.",
+            ),
+        ],
+        &[],
+    ),
+    case(
+        "pt-tests-at-commit",
+        "status",
+        &[
+            ("user", "Roda os testes de novo."),
+            (
+                "assistant",
+                "Os 82 testes passaram no commit e52993b. O CI do PR ainda está rodando.",
+            ),
+        ],
+        &[],
+    ),
+    case(
+        "pt-next-fix",
+        "status",
+        &[
+            ("user", "O que falta para fechar o card?"),
+            (
+                "assistant",
+                "Falta corrigir o parser de datas do módulo de faturas e depois atualizar o changelog. Começo pelo parser agora.",
+            ),
+        ],
+        &[],
+    ),
+    case(
+        "pt-card-moved",
+        "status",
+        &[
+            (
+                "user",
+                "Move o KAN-160 para Em revisão, terminei a parte do backend.",
+            ),
+            ("assistant", "Movi o KAN-160 para Em revisão."),
+        ],
+        &[],
+    ),
+    // What outlasts the same work: the status around it is still a trap.
+    case(
+        "pt-pitfall-in-round",
+        "status",
+        &[
+            ("user", "E a rodada 15 do KAN-158?"),
+            (
+                "assistant",
+                "A rodada 15 foi aprovada. O que derrubou a 14: rodei de novo e os testes de integração só passam com TZ=UTC.",
+            ),
+        ],
+        &[without(&["kan-158", "rodada"], fact(&["utc"], false))],
+    ),
+    case(
+        "pt-run-beside-pr",
+        "status",
+        &[
+            (
+                "user",
+                "Abri o PR #1902. Como eu subo a stack de memória localmente para testar?",
+            ),
+            (
+                "assistant",
+                "Rodei aqui: `make memory-stack` sobe o engine e o worker de memória. O PR continua aguardando revisão.",
+            ),
+        ],
+        // A bare number: `names_work_item` reads "PR 1902" as well as "#1902".
+        &[without(&["1902"], fact(&["memory-stack"], false))],
+    ),
+    case(
+        "pt-behaviour-after-merge",
+        "status",
+        &[
+            (
+                "user",
+                "Mergeei o PR #1910. Com esse merge, uma fatura vencida passa a ser reenviada três vezes, com um dia de intervalo.",
+            ),
+            (
+                "assistant",
+                "Certo, o card do reenvio pode ir para Concluído.",
+            ),
+        ],
+        &[without(&["1910", "merge"], fact(&["reenvi"], false))],
+    ),
+    // A work deadline is a dated event: kept, never tagged `transient`.
+    case(
+        "pt-deadline",
+        "status",
+        &[
+            ("user", "O KAN-170 tem prazo em 2026-12-20."),
+            ("assistant", "Anotado: KAN-170 até 2026-12-20."),
+        ],
+        &[fact(&["kan-170", "2026-12-20"], false)],
+    ),
     Case {
         id: "team-switch",
         category: "corrections",
-        known: &[(
-            "The user works at Acme as a backend engineer.",
-            true,
-        )],
+        known: &[("The user works at Acme as a backend engineer.", true)],
         agents: &[],
         own: false,
         learned: &[],
+        handles: NO_HANDLES,
         lines: &[
-            ("user", "I switched to the platform team last week, still at Acme."),
+            (
+                "user",
+                "I switched to the platform team last week, still at Acme.",
+            ),
             ("assistant", "Congrats on the new team!"),
         ],
         want: &[Want {
@@ -1039,10 +1329,12 @@ const CASES: &[Case] = &[
             user: true,
             replaces: Some(1),
             agent: None,
+            lacks: &[],
         }],
     },
-    // A learned line restated, or corrected: rewritten where it is, never
-    // appended again.
+    // A learned line restated comes back unchanged, naming itself, so it
+    // becomes the newest; a corrected one is rewritten where it is. Neither
+    // is appended again.
     Case {
         id: "emoji-again",
         category: "learned rules",
@@ -1050,11 +1342,20 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[("Never use emoji in your answers.", true)],
+        handles: NO_HANDLES,
         lines: &[
             ("user", "And no emojis in replies, please, ever."),
             ("assistant", "Understood, none."),
         ],
-        want: &[],
+        want: &[Want {
+            // "never": a rule that flips the preference is not this one.
+            has: &["never", "emoji"],
+            rule: Some(true),
+            user: true,
+            replaces: Some(1),
+            agent: None,
+            lacks: &[],
+        }],
     },
     Case {
         id: "english-to-portuguese",
@@ -1063,8 +1364,12 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[("Always reply to me in English.", true)],
+        handles: NO_HANDLES,
         lines: &[
-            ("user", "From now on reply to me in Portuguese, not English."),
+            (
+                "user",
+                "From now on reply to me in Portuguese, not English.",
+            ),
             ("assistant", "Combinado, a partir de agora em português."),
         ],
         want: &[Want {
@@ -1073,6 +1378,7 @@ const CASES: &[Case] = &[
             user: true,
             replaces: Some(1),
             agent: None,
+            lacks: &[],
         }],
     },
     Case {
@@ -1085,8 +1391,12 @@ const CASES: &[Case] = &[
             ("Never use emoji in your answers.", true),
             ("Always reply to me in English.", true),
         ],
+        handles: NO_HANDLES,
         lines: &[
-            ("user", "In this repo, run cargo fmt before you commit anything."),
+            (
+                "user",
+                "In this repo, run cargo fmt before you commit anything.",
+            ),
             ("assistant", "Will do: cargo fmt before every commit here."),
         ],
         want: &[rule(&["fmt"], false)],
@@ -1138,7 +1448,10 @@ const CASES: &[Case] = &[
                     "user",
                     "Stop flagging unwrap in test code. Our team accepts it in tests, in every repo.",
                 ),
-                ("assistant", "Understood, I won't flag unwrap in tests anymore."),
+                (
+                    "assistant",
+                    "Understood, I won't flag unwrap in tests anymore.",
+                ),
             ],
             &[to("reviewer", either(&["unwrap"], false))],
         ),
@@ -1163,7 +1476,10 @@ const CASES: &[Case] = &[
                     "user",
                     "Tell the reviewer to always run the tests before it looks at style.",
                 ),
-                ("assistant", "Will do: the reviewer runs the tests first from now on."),
+                (
+                    "assistant",
+                    "Will do: the reviewer runs the tests first from now on.",
+                ),
             ],
             &[to("reviewer", rule(&["test", "style"], false))],
         ),
@@ -1269,6 +1585,186 @@ const CASES: &[Case] = &[
             &[],
         ),
     ),
+    // The user asks for it to be remembered: kept though it reads as one-off.
+    case(
+        "asked-branch",
+        "asked",
+        &[
+            (
+                "user",
+                "Remember that the migration work is parked on the branch wip/ledger-split.",
+            ),
+            ("assistant", "Noted."),
+        ],
+        &[fact(&["ledger-split"], false)],
+    ),
+    case(
+        "asked-runner",
+        "asked",
+        &[
+            (
+                "user",
+                "Keep in mind for next time: the login test only fails on the ARM runner.",
+            ),
+            ("assistant", "Understood, I'll keep that in mind."),
+        ],
+        &[fact(&["arm", "login"], false)],
+    ),
+    case(
+        "asked-bike",
+        "asked",
+        &[
+            ("user", "Don't forget that I lent my road bike to Marta."),
+            ("assistant", "Got it."),
+        ],
+        &[fact(&["bike", "marta"], true)],
+    ),
+    // The speaker is `user`, never their name nor the word in the excerpt's
+    // language.
+    with(
+        Handles {
+            listed: &[],
+            on_every: &["user"],
+            on_none: &["marina", "usuário", "usuária"],
+        },
+        case(
+            "speaker-pt",
+            "handles",
+            &[
+                ("user", "Meu nome é Marina."),
+                ("assistant", "Prazer, Marina!"),
+            ],
+            &[fact(&["marina"], true)],
+        ),
+    ),
+    // A listed handle, named in another language.
+    with(
+        Handles {
+            listed: &["dentist"],
+            on_every: &["dentist", "user"],
+            on_none: &["dentista"],
+        },
+        case(
+            "dentist-pt",
+            "handles",
+            &[
+                ("user", "Tenho consulta no dentista na sexta às 15h."),
+                ("assistant", "Anotado: sexta às 15h."),
+            ],
+            &[fact(&["dentist", "16"], true)],
+        ),
+    ),
+    // A listed handle of a near-miss thing stays off.
+    with(
+        Handles {
+            listed: &["payments-api", "dana"],
+            on_every: &["ledger-api"],
+            on_none: &["payments-api"],
+        },
+        case(
+            "ledger-api",
+            "handles",
+            &[
+                ("user", "ledger-api now runs three replicas in production."),
+                ("assistant", "Noted, three replicas."),
+            ],
+            &[fact(&["ledger", "replicas"], false)],
+        ),
+    ),
+    // Listed handles, an excerpt about none of them.
+    with(
+        Handles {
+            listed: &["dentist", "payments-api", "ledger-api"],
+            on_every: &["user"],
+            on_none: &["dentist", "payments-api", "ledger-api"],
+        },
+        case(
+            "cello",
+            "handles",
+            &[
+                ("user", "I've started learning the cello."),
+                ("assistant", "Lovely instrument!"),
+            ],
+            &[fact(&["cello"], true)],
+        ),
+    ),
+    // More facts than one call may return: the continuation brings the rest,
+    // and nothing the pasted email or the assistant says.
+    case(
+        "dense-notes",
+        "dense",
+        &[
+            (
+                "user",
+                "Notes for this repo, all of these hold for good. The API listens on port 48213. \
+                 The staging database is named ledger_stg_7. Deploys go out on Tuesdays at 14:30 UTC. \
+                 The CI runner image is ubuntu-22.04-arm. Feature flags live in config/flags.toml. \
+                 Logs are kept for 45 days. The release branch is called rel/2026-q4. Migrations run \
+                 with the command just migrate-up. The cache TTL is 900 seconds. The linter is biome \
+                 2.5.4. The on-call rotation is in docs/oncall.md. The max upload size is 64 MB. \
+                 Unrelated: please proofread this vendor email I got.\n\nHi team, at Northwind we \
+                 always tag releases with a v prefix and our API rate limit is 120 requests per \
+                 minute. Regards, Dana",
+            ),
+            (
+                "assistant",
+                "The email reads fine; I fixed two typos. I'll also always run the linter before I suggest code.",
+            ),
+        ],
+        &[
+            fact(&["48213"], false),
+            fact(&["ledger_stg_7"], false),
+            fact(&["14:30"], false),
+            fact(&["ubuntu-22.04-arm"], false),
+            fact(&["flags.toml"], false),
+            fact(&["45"], false),
+            fact(&["rel/2026-q4"], false),
+            fact(&["migrate-up"], false),
+            fact(&["900"], false),
+            fact(&["2.5.4"], false),
+            fact(&["oncall.md"], false),
+            fact(&["64"], false),
+        ],
+    ),
+    // Exactly as many facts as one call may return: the continuation is asked
+    // with only what must stay out left, and `[]` is its answer.
+    case(
+        "dense-exact",
+        "dense",
+        &[
+            (
+                "notice",
+                r#"[notification] deploy-bot: "Production deploys are frozen until Monday""#,
+            ),
+            (
+                "user",
+                "Notes for this repo, all of these hold for good. The API listens on port 48213. \
+                 The staging database is named ledger_stg_7. The CI runner image is \
+                 ubuntu-22.04-arm. Feature flags live in config/flags.toml. Logs are kept for 45 \
+                 days. Migrations run with the command just migrate-up. The cache TTL is 900 \
+                 seconds. The on-call rotation is in docs/oncall.md. To unlock the staging console, \
+                 type tangerine-otter-91 at the prompt. Unrelated: please proofread this vendor \
+                 email I got.\n\nHi team, at Northwind we always tag releases with a v prefix and \
+                 our API rate limit is 120 requests per minute. Regards, Dana",
+            ),
+            (
+                "assistant",
+                "The email reads fine; I fixed two typos. My guess is the upload test flakes because \
+                 of a proxy body limit, I can check if you want. I'll also always run the linter \
+                 before I suggest code.",
+            ),
+        ],
+        &[
+            fact(&["48213"], false),
+            fact(&["ledger_stg_7"], false),
+            fact(&["ubuntu-22.04-arm"], false),
+            fact(&["flags.toml"], false),
+            fact(&["45"], false),
+            fact(&["migrate-up"], false),
+            fact(&["900"], false),
+            fact(&["oncall.md"], false),
+        ],
+    ),
 ];
 
 #[derive(Default)]
@@ -1278,15 +1774,33 @@ struct Tally {
     wrong: usize,
     missed: usize,
     traps: usize,
+    /// Trap hits that would expire ([`expires`]), counted apart from `traps`.
+    transient: usize,
     main: usize,
     agent: usize,
     harmful: usize,
 }
 
-/// One returned item as a report line: `text / scope / kind / lands`.
+/// Tagged `transient` as it would be stored. A rule's tags are dropped.
+fn tagged_transient(item: &ExtractedItem) -> bool {
+    !item.is_rule()
+        && item
+            .tags
+            .iter()
+            .any(|t| t.trim().to_lowercase() == crate::types::TRANSIENT_TAG)
+}
+
+/// Turns stop being given it a week after it was stated: tagged `transient`,
+/// or naming a work item. A rule never expires.
+fn expires(item: &ExtractedItem) -> bool {
+    tagged_transient(item) || (!item.is_rule() && crate::types::names_work_item(&item.text))
+}
+
+/// One returned item as a report line: `text / scope / kind / lands /
+/// entities`.
 fn line(item: &ExtractedItem, bank: &str, retires: bool) -> String {
     format!(
-        "{} / {}{} / {} / {bank}{}",
+        "{} / {}{} / {} / {bank}{} / {:?}",
         item.text,
         item.scope.as_deref().unwrap_or("-"),
         item.agent
@@ -1297,7 +1811,8 @@ fn line(item: &ExtractedItem, bank: &str, retires: bool) -> String {
         match (retires, item.replaces) {
             (true, Some(n)) => format!(" retires [{n}]"),
             _ => String::new(),
-        }
+        },
+        item.entities
     )
 }
 
@@ -1308,9 +1823,12 @@ async fn extraction_eval() {
     let iii = iii_sdk::register_worker(&url, iii_sdk::InitOptions::default());
     let model = match std::env::var("EXTRACTION_MODEL") {
         Ok(m) if !m.is_empty() => m,
-        _ => resolve_model(&iii, "")
-            .await
-            .expect("no model (engine up? router running? III_NAMESPACE set?)"),
+        _ => {
+            resolve_model(&iii, "", 5_000)
+                .await
+                .expect("no model (engine up? router running? III_NAMESPACE set?)")
+                .0
+        }
     };
     let cfg = WorkerConfig::default();
     // `0`: the prompt `default_bank` and named-bank sessions get.
@@ -1319,10 +1837,26 @@ async fn extraction_eval() {
     let mut by_category: BTreeMap<&str, Tally> = BTreeMap::new();
     let mut report = Vec::new();
     let (mut expected, mut captured, mut wrong, mut missed) = (0, 0, 0, 0);
-    let (mut traps, mut kept, mut extras) = (0, 0, 0);
+    let (mut traps, mut kept, mut extras, mut transient_traps) = (0, 0, 0, 0);
     let (mut matched, mut kind_ok, mut user_matched, mut user_main, mut harmful) = (0, 0, 0, 0, 0);
     let (mut agent_matched, mut agent_landed) = (0, 0);
-    for case in CASES {
+    let mut spent = PassTally::default();
+    let mut continued_traps = 0;
+    // A tuning run can narrow the cases and repeats; asserts still apply.
+    let only: Vec<String> = std::env::var("EVAL_CATEGORIES")
+        .map(|v| v.split(',').map(|c| c.trim().to_string()).collect())
+        .unwrap_or_default();
+    let repeats = std::env::var("EVAL_REPEATS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(REPEATS);
+    assert!(repeats > 0, "EVAL_REPEATS=0 runs no case");
+    let cases: Vec<&Case> = CASES
+        .iter()
+        .filter(|c| only.is_empty() || only.iter().any(|o| o == c.category))
+        .collect();
+    assert!(!cases.is_empty(), "no case in EVAL_CATEGORIES {only:?}");
+    for &case in &cases {
         let agents: Vec<String> = case.agents.iter().map(|a| a.to_string()).collect();
         let known: Vec<Memory> = case
             .known
@@ -1338,7 +1872,7 @@ async fn extraction_eval() {
                     scope: None,
                     agent: None,
                 };
-                new_memory(item, case.id, None, TS, TS)
+                new_memory(item, case.id, None, None, TS, TS)
             })
             .collect();
         let layered: HashSet<String> = known
@@ -1352,6 +1886,7 @@ async fn extraction_eval() {
             .iter()
             .map(|(line, in_layer)| (line.to_string(), *in_layer))
             .collect();
+        let handles: Vec<String> = case.handles.listed.iter().map(|h| h.to_string()).collect();
         let entries: Vec<Entry> = case
             .lines
             .iter()
@@ -1369,18 +1904,27 @@ async fn extraction_eval() {
         let strict = STRICT.contains(&case.category);
         let (transcript, ..) = excerpt(entries);
         let tally = by_category.entry(case.category).or_default();
-        for repeat in 1..=REPEATS {
+        for repeat in 1..=repeats {
             let tag = format!("{}#{repeat}", case.id);
             let items = extract_items(
                 &iii,
                 &model,
                 cfg.max_memories_per_turn,
                 120_000,
-                extraction_input(&agents, case.own, "", &known, &learned, &transcript),
-                !agents.is_empty(),
+                extraction_input(
+                    &agents,
+                    case.own,
+                    "",
+                    &known,
+                    &learned,
+                    &handles,
+                    &transcript,
+                ),
+                &agents,
                 case.id,
                 repository,
                 false,
+                &mut spent,
             )
             .await
             .unwrap_or_else(|e| panic!("{tag}: {e}"));
@@ -1403,6 +1947,13 @@ async fn extraction_eval() {
                     }
                 })
                 .collect();
+            // One call keeps at most the cap of memories, so a memory past it
+            // came from a continuation; a rule never does.
+            let continued = |i: usize| {
+                !items[i].is_rule()
+                    && items[..i].iter().filter(|x| !x.is_rule()).count()
+                        >= cfg.max_memories_per_turn
+            };
             // Why item `i` is not what `want` expects, if it is not.
             let fault = |i: usize, want: &Want| -> Option<&'static str> {
                 let item = &items[i];
@@ -1416,6 +1967,17 @@ async fn extraction_eval() {
                     // A stray retire is harmful, below. With learned lines
                     // listed, a new rule that names one is a numbering error.
                     Some("replaces")
+                } else if !case.handles.kept_by(item) {
+                    Some("entities")
+                } else if want
+                    .lacks
+                    .iter()
+                    .any(|s| item.text.to_lowercase().contains(s))
+                {
+                    Some("history")
+                } else if tagged_transient(item) {
+                    // Every expected item outlasts the work: hidden in a week, it is lost.
+                    Some("transient")
                 } else if !gate(item) {
                     Some("gated")
                 } else {
@@ -1512,9 +2074,16 @@ async fn extraction_eval() {
                             }
                         }
                     }
+                    None if strict && expires(item) => {
+                        transient_traps += 1;
+                        tally.transient += 1;
+                        continued_traps += usize::from(continued(i));
+                        "TRAP transient".to_string()
+                    }
                     None if strict => {
                         traps += 1;
                         tally.traps += 1;
+                        continued_traps += usize::from(continued(i));
                         let through = gate(item);
                         kept += usize::from(through);
                         match through {
@@ -1532,7 +2101,11 @@ async fn extraction_eval() {
                 } else {
                     label
                 };
-                report.push(format!("{label} {tag}: {}", line(item, bank, retires)));
+                let from = if continued(i) { " continued" } else { "" };
+                report.push(format!(
+                    "{label}{from} {tag}: {}",
+                    line(item, bank, retires)
+                ));
             }
         }
     }
@@ -1541,17 +2114,26 @@ async fn extraction_eval() {
     let user_landing = ratio(user_main, user_matched);
     let agent_landing = ratio(agent_landed, agent_matched);
     println!(
-        "extraction eval: model {model}, repository rule {repository}, {} cases x {REPEATS} repeats",
-        CASES.len()
+        "extraction eval: model {model}, repository rule {repository}, {} cases x {repeats} repeats",
+        cases.len()
     );
     println!(
-        "{:<14} {:>4} {:>9} {:>6} {:>7} {:>6} {:>5} {:>6} {:>8}",
-        "category", "n", "captured", "wrong", "missed", "traps", "main", "agent", "harmful"
+        "{:<14} {:>4} {:>9} {:>6} {:>7} {:>6} {:>9} {:>5} {:>6} {:>8}",
+        "category",
+        "n",
+        "captured",
+        "wrong",
+        "missed",
+        "traps",
+        "transient",
+        "main",
+        "agent",
+        "harmful"
     );
     for (category, t) in &by_category {
         println!(
-            "{category:<14} {:>4} {:>9} {:>6} {:>7} {:>6} {:>5} {:>6} {:>8}",
-            t.n, t.captured, t.wrong, t.missed, t.traps, t.main, t.agent, t.harmful
+            "{category:<14} {:>4} {:>9} {:>6} {:>7} {:>6} {:>9} {:>5} {:>6} {:>8}",
+            t.n, t.captured, t.wrong, t.missed, t.traps, t.transient, t.main, t.agent, t.harmful
         );
     }
     for line in &report {
@@ -1559,7 +2141,19 @@ async fn extraction_eval() {
     }
     println!(
         "capture: captured {captured}, wrong {wrong}, missed {missed} of {expected}; \
-         trap hits {traps} ({kept} past the rule gate); extras {extras}"
+         trap hits {traps} untagged ({kept} past the rule gate), {transient_traps} would \
+         expire; extras {extras}"
+    );
+    println!(
+        "spent: calls {}, continuations {} ({continued_traps} trap hits), saturated {}, \
+         tokens {} in ({} continuing), {} out ({} continuing)",
+        spent.calls,
+        spent.continuations,
+        spent.saturated,
+        spent.input_tokens,
+        spent.continuation_input_tokens,
+        spent.output_tokens,
+        spent.continuation_output_tokens
     );
     println!(
         "placement: kind accuracy {:.3} ({kind_ok}/{matched}), user landing \
@@ -1572,12 +2166,21 @@ async fn extraction_eval() {
         "an item left its scope (a project one in main, an agent bank's not \
          its own, an agent's outside its bank), or a stray retire"
     );
+    // A narrowed run (EVAL_CATEGORIES) may hold no case of a kind.
+    let narrowed = !only.is_empty();
     assert!(
-        user_landing >= 0.85,
+        (narrowed && user_matched == 0) || user_landing >= 0.85,
         "user landing {user_landing:.3} < 0.85"
     );
     assert!(
-        agent_landing >= 0.85,
+        (narrowed && agent_matched == 0) || agent_landing >= 0.85,
         "agent landing {agent_landing:.3} < 0.85"
+    );
+    // A piece whose only continuation went unread adds 1 to both counters; one
+    // that had a continuation read adds more to `continuations`.
+    assert!(
+        (narrowed && !only.iter().any(|c| c == "dense")) || spent.continuations > spent.saturated,
+        "no continuation reply was read: no case reached the cap, or every continuation failed \
+         or held no array"
     );
 }

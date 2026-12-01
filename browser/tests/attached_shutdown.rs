@@ -1,8 +1,8 @@
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -11,7 +11,7 @@ use browser::config::WorkerConfig;
 use browser::events::{Emitter, EventKind, EventSink};
 use browser::session::{SessionKind, Sessions};
 use futures::{SinkExt, StreamExt};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -494,10 +494,10 @@ async fn attached_shutdown_real_chromium_closes_owned_tabs_stops_activity_and_pr
                     .and_then(|l| l.split_whitespace().nth(1))
                     .unwrap_or("/");
                 let (content_type, body) = if let Some(rest) = path.strip_prefix("/ping?cycle=") {
-                    if let Ok(idx) = rest.parse::<usize>() {
-                        if let Some(counter) = pings.get(idx) {
-                            counter.fetch_add(1, Ordering::SeqCst);
-                        }
+                    if let Ok(idx) = rest.parse::<usize>()
+                        && let Some(counter) = pings.get(idx)
+                    {
+                        counter.fetch_add(1, Ordering::SeqCst);
                     }
                     ("text/plain", "ok".to_string())
                 } else if let Some(rest) = path.strip_prefix("/poll?cycle=") {
@@ -542,16 +542,14 @@ async fn attached_shutdown_real_chromium_closes_owned_tabs_stops_activity_and_pr
     // Wait for CDP endpoint to be ready with the user tab.
     let mut ready = false;
     for _ in 0..50 {
-        if let Ok(resp) = client.get(format!("{cdp_base}/json/list")).send().await {
-            if let Ok(list) = resp.json::<Vec<Value>>().await {
-                if list
-                    .iter()
-                    .any(|t| t["url"].as_str().is_some_and(|u| u.contains("/user")))
-                {
-                    ready = true;
-                    break;
-                }
-            }
+        if let Ok(resp) = client.get(format!("{cdp_base}/json/list")).send().await
+            && let Ok(list) = resp.json::<Vec<Value>>().await
+            && list
+                .iter()
+                .any(|t| t["url"].as_str().is_some_and(|u| u.contains("/user")))
+        {
+            ready = true;
+            break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

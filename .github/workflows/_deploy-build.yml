@@ -309,10 +309,24 @@ jobs:
           sudo apt-get install -y cmake libvulkan-dev glslc spirv-headers
           find . -path '*/target/*' -xtype l -print -delete 2>/dev/null || true
 
+      - name: Provision Whisper build tools (Voice)
+        if: inputs.kind == 'rust-binary' && inputs.worker == 'voice'
+        timeout-minutes: 10
+        run: |
+          if [[ "${RUNNER_OS}" == "Linux" ]]; then
+            sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
+          else
+            command -v cmake >/dev/null || brew install cmake
+          fi
+          cmake --version
+          c++ --version
+
       - name: Build immutable artifact
         env:
           BUILD_UNIT: ${{ inputs.unit }}
           SKIP_UI_BUILD: '1'
+          # ade's web/ SPA: reuse the restored dist/ as well, without pnpm.
+          SKIP_WEB_BUILD: '1'
           RUSTC_WRAPPER: ${{ steps.sccache.outputs.wrapper }}
           RUSTFLAGS: ${{ endsWith(inputs.target, '-pc-windows-msvc') && '-C link-arg=/Brepro' || '' }}
           SOURCE_DATE_EPOCH: '0'
@@ -323,6 +337,10 @@ jobs:
             --descriptor deployment-input/deployment-descriptor.json \
             --unit "$BUILD_UNIT" \
             --out release-output
+
+      - name: Verify native build (Voice, Linux)
+        if: inputs.kind == 'rust-binary' && inputs.worker == 'voice' && inputs.target == 'x86_64-unknown-linux-gnu'
+        run: sh voice/scripts/verify-linux-build.sh voice/target/x86_64-unknown-linux-gnu/release/voice
 
       - name: Record sccache metrics
         if: always() && inputs.kind == 'rust-binary'

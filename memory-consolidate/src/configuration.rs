@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{CallRequest, Deliver, IIIClient, RegisterFunction, Source};
-use serde_json::{json, Value};
+use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
+use serde_json::{Value, json};
 
 use crate::config::WorkerConfig;
 use crate::functions::ConfigCell;
@@ -42,7 +42,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
         "id": config_id(),
         "name": "Memory Consolidate",
         "description": "Scheduled memory hygiene: dedup interval, dry-run mode, bank allowlist, \
-                        and the per-pass supersede cap.",
+                        and the per-pass supersede and model-call caps.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });
@@ -176,7 +176,7 @@ pub fn observe_config_changes(iii: &IIIClient, cell: ConfigCell) {
     iii.observe(
         Source::function(CONFIG_ON_UPDATED_FN)
             .filters(update_filters(config_id()))
-            .deliver(Deliver::Output),
+            .capture([Capture::Output]),
         CONFIG_FN_ID,
     );
 }

@@ -34,7 +34,7 @@ export interface ExtensionIii {
   call<T = unknown>(
     functionId: string,
     payload?: Record<string, unknown>,
-    options?: { timeoutMs?: number },
+    options?: { timeoutMs?: number; namespace?: string },
   ): Promise<T>
   /** @deprecated the same function as `call` */
   trigger: ExtensionIii['call']
@@ -49,8 +49,10 @@ export interface ExtensionIii {
   ): () => void
   /**
    * Observes `source` with `target` (a function registered with `on`, by its
-   * full id `<functionId>::<browserId>`). `deliver` defaults to `'output'`,
-   * so the handler receives the event the observed function returned.
+   * full id `<functionId>::<browserId>`). Without `capture` the handler
+   * receives the event the observed function returned (the host captures
+   * `output` and unwraps the envelope); with `capture` it receives the
+   * envelope. `deliver` is deprecated and never reaches the engine.
    * Returns its disposer.
    */
   observe(
@@ -118,6 +120,58 @@ export interface ScreenOpenRequest {
   /** Widths of the tab the screen is placed in, one positive number per
    *  column; ignored when the screen is reused or the count does not match. */
   sizes?: number[]
+  /** A screen this one takes the place of, where the tab on screen shows it:
+   *  the caller's own earlier screen (a side chat swapping one conversation
+   *  for the next, so columns never pile up). Absent there, or ignored by an
+   *  older console, the screen is placed as usual. */
+  replaces?: string
+  /** The column directly on `direction`'s side of `relativeTo` takes the
+   *  screen when it shows a session chat (`chat:<id>`): a page's side chat
+   *  found from the shared layout, whichever browser opened it. The
+   *  workspace's own chat column is never taken. */
+  reuseBeside?: boolean
+  /** `screen` is an unsent chat draft (`chat:<id>` from `chat.openDraft`):
+   *  its title and text are kept with the layout, so a reload or another
+   *  browser opens the same draft instead of a missing chat. */
+  draft?: { title?: string; text: string }
+}
+
+export interface DecisionChatRequest {
+  key: string
+  sessionId: string
+  kind: 'question' | 'held'
+  title: string
+  agent?: string
+  card?: { key: string; title: string }
+  board?: { ticket: string; createdAt: string }
+  sourceTitle?: string
+  createdAt: string
+  why?: string
+  questionId?: string
+  questions?: {
+    header: string
+    question: string
+    options: {
+      label: string
+      description?: string
+      recommended?: boolean
+    }[]
+  }[]
+  held?: {
+    functionCallId: string
+    functionId: string
+    arguments: unknown
+  }
+  onUseAnswer(
+    questionIndex: number,
+    proposal: { option?: string; text?: string },
+  ): void
+}
+
+export interface DecisionChatHandle {
+  update(state: { editable: boolean; closed: boolean }): void
+  detach(): void
+  close(): void
 }
 
 /** Props the host passes to every registered page render component. */
@@ -465,6 +519,11 @@ export interface SessionChipProps {
   modelId?: string
   /** Context window (tokens) of the resolved model, from the catalog. */
   contextWindow?: number
+  /**
+   * A turn is running in this session (the chat's working indicator).
+   * Absent from older consoles.
+   */
+  isStreaming?: boolean
 }
 
 /**
@@ -508,6 +567,8 @@ export interface ContextSectionSummary {
   tone?: 'accent' | 'alert' | 'warn' | 'ok'
   /** Nothing to show: the section is left out until this turns false. */
   empty?: boolean
+  /** Work under way (`2 running`), with a pulsing dot, folded or not. */
+  live?: string
 }
 
 /** Props a worker's section in the chat's Context panel receives. */
@@ -517,6 +578,8 @@ export interface ContextSectionProps {
   workingDir?: string
   /** The panel is open: read only while it is. */
   active: boolean
+  /** The section is unfolded; absent (older consoles) means it is. */
+  open?: boolean
   /** A turn is running; read again when it ends. */
   isStreaming: boolean
   /** The header's count and brief; `empty` leaves the section out. */
@@ -525,10 +588,10 @@ export interface ContextSectionProps {
 
 /**
  * A section of the chat's Context side panel. The console draws its header
- * (title, worker, count, brief, fold and drag handle) and keeps where the
- * user put it, folded or hidden; the render draws the body, and stays
- * mounted while folded so its summary keeps up. Duplicate `id`: last
- * registration wins.
+ * (title, worker unless it reads the same, count, brief, live mark, fold and
+ * drag handle) and keeps where the user put it, folded or hidden; the
+ * render draws the body, and stays mounted while folded so its summary
+ * keeps up. Duplicate `id`: last registration wins.
  */
 export interface ContextSectionRegistration {
   /** kebab-case; convention `<worker>-<name>`. */
@@ -536,11 +599,37 @@ export interface ContextSectionRegistration {
   title: string
   /**
    * Its first place among the panel's sections, whose own run from 100
-   * (Project) to 700 (Links) in steps of 100; 1000 when left out. The
+   * (Project) to 800 (Tracking) in steps of 100; 1000 when left out. The
    * order the user drags wins.
    */
   order?: number
   render: React.ComponentType<ContextSectionProps>
+}
+
+/** One `<tag …>` block the console cut out of a user message for its renderer. */
+export interface MessageBlockProps {
+  /** The block's tag, as registered. */
+  tag: string
+  /** The opening tag's `name="value"` attributes, values as written. */
+  attributes: Readonly<Record<string, string>>
+  /** The text between the tags, without the newlines that frame it. */
+  body: string
+  /** The chat session the message belongs to, when the console knows it. */
+  sessionId?: string
+}
+
+/**
+ * A worker's renderer for a block it writes into a user message: a
+ * `<tag attr="…">`, its body and `</tag>`, each on its own line, standing as
+ * its own paragraph (a workflow node's `<workflow_input>`). The console cuts
+ * every block of a registered tag out of the bubble and renders it below,
+ * in order; the bubble keeps the rest of the text. A tag nobody registered,
+ * or one inside code, stays text. Duplicate `tag`: last registration wins.
+ */
+export interface MessageBlockRendererRegistration {
+  /** The tag name the worker writes; matches `^[a-z][a-z0-9_-]*$`. */
+  tag: string
+  render: React.ComponentType<MessageBlockProps>
 }
 
 /**
@@ -562,7 +651,13 @@ export interface ComposerActionProps {
  */
 export type ComposerActionCommand = Pick<
   PageCommand,
-  'title' | 'detail' | 'keywords' | 'shortcut' | 'firesWhileTyping' | 'enabled' | 'run'
+  | 'title'
+  | 'detail'
+  | 'keywords'
+  | 'shortcut'
+  | 'firesWhileTyping'
+  | 'enabled'
+  | 'run'
 >
 
 /**
@@ -624,6 +719,12 @@ export interface ComposerControlRegistration {
    * control in the footer.
    */
   placement?: 'footer' | 'project'
+  /**
+   * The control's name when the composer folds its pickers into a list
+   * (a row too narrow for every pill): "Judge" beside the judge's own pill.
+   * A control without one fills its row alone.
+   */
+  label?: string
 }
 
 /**
@@ -707,8 +808,9 @@ export interface MentionRendererRegistration {
  */
 /** What `host.chat.compose` did: handed the draft to a composer (or held it
     for the chat being opened), or, with `ifUnambiguous`, left it alone
-    because several chats are open. */
-export type ComposeResult = 'composed' | 'ambiguous'
+    because several chats are open, or, with `sessionId`, left it alone
+    because that chat's composer is not mounted. */
+export type ComposeResult = 'composed' | 'ambiguous' | 'unavailable'
 
 export interface Host {
   iii: ExtensionIii
@@ -786,8 +888,18 @@ export interface Host {
     registerRenderer(renderer: MentionRendererRegistration): () => void
   }
   chat: {
-    /** Open a new, editable human chat draft without sending or creating a session. */
-    openDraft(draft: { text: string; title?: string }): void
+    /**
+     * Open a new, editable human chat draft without sending or creating a
+     * session. Returns the draft's conversation id (older consoles return
+     * nothing). With `show: false` it is not brought up in the main chat:
+     * the caller shows it itself (e.g. `panels.openScreen({ screen:
+     * 'chat:<id>' })` beside its page).
+     */
+    openDraft(
+      draft: { text: string; title?: string },
+      options?: { show?: boolean },
+      // biome-ignore lint/suspicious/noConfusingVoidType: an older console's openDraft returns nothing
+    ): string | void
     /**
      * Hand text and files to a chat's composer, the way a drop or a paste
      * would, and put the caret there: the only chat open, else the one used
@@ -821,14 +933,38 @@ export interface Host {
        * the text.
        */
       ifUnambiguous?: boolean
+      /**
+       * The chat session the draft belongs to (a card inside that chat
+       * answering for it). Only that chat's composer takes it; when it is
+       * not mounted nothing lands and `'unavailable'` comes back. Wins over
+       * `beside` and `ifUnambiguous`. Older consoles ignore it and hand the
+       * draft to the chat used last.
+       */
+      sessionId?: string
     }): ComposeResult
     registerSessionChip(chip: SessionChipRegistration): () => void
     registerTurnSummary(summary: SessionTurnSummaryRegistration): () => void
     registerContextSection(section: ContextSectionRegistration): () => void
+    registerMessageBlockRenderer(
+      renderer: MessageBlockRendererRegistration,
+    ): () => void
     registerComposerAction(action: ComposerActionRegistration): () => void
     registerComposerControl(control: ComposerControlRegistration): () => void
     /** Jump the sidebar to this session. Feature-detect on older consoles. */
     selectConversation?(sessionId: string): void
+    /**
+     * Open or reuse a pane pinned to this session, the way a sub-agent row
+     * does: a workspace tab already showing it is activated, otherwise a pane
+     * opens beside the chat. A host without workspace panes selects the
+     * session instead. Feature-detect on older consoles.
+     */
+    openConversation?(sessionId: string): void
+    /** Create or reuse a decision copy beside the calling page. */
+    openDecisionChat?(request: DecisionChatRequest): Promise<DecisionChatHandle>
+    /** Bind an existing copy; never creates a copy or opens a column. */
+    rebindDecisionChat?(
+      request: DecisionChatRequest,
+    ): Promise<DecisionChatHandle | null>
     /**
      * Ask the mounted conversation to adopt a validated working directory.
      * Call this only from an explicit user action, such as the user picking
@@ -856,16 +992,20 @@ export interface Host {
      * does: `agent` (a profile id; the default profile when absent) is
      * selected, the first of `models` this machine serves is chosen with its
      * effort (the chat's usual model when none is), and the chat is shown.
-     * A profile that is not served leaves the text as a draft to send by
-     * hand. Resolves to the chat's session id. Absent on older consoles;
-     * feature-detect.
+     * A profile that is not served falls back to the chat's default one;
+     * the text is sent either way. Resolves to the chat's session id.
+     * Absent on older consoles; feature-detect.
      */
     startChat?(request: {
       text: string
       agent?: string
       models?: { provider: string; model: string; effort?: string }[]
     }): Promise<string>
-    /** Live composer model for a conversation, including unsaved drafts. */
+    /**
+     * The model the chat would send with: the conversation's (or, with no id,
+     * the open chat's) live composer pick, including unsaved drafts, else the
+     * model a new chat starts on. `null` only when no model is known at all.
+     */
     composerModel?(conversationId?: string | null): string | null
   }
 }

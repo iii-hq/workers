@@ -10,6 +10,8 @@ import {
 } from 'react'
 import { DrawnCheck } from '@/components/chat/ChatGlyphs'
 import { CopyMessageButton } from '@/components/chat/CopyMessageButton'
+import { SandboxErrorView } from '@/components/chat/sandbox/ErrorView'
+import { parseSandboxErrorDisplay } from '@/components/chat/sandbox/parsers'
 import { TimelineActivityTrail } from '@/components/chat/TimelineActivityTrail'
 import {
   firstNonNull,
@@ -45,6 +47,11 @@ import { copyTextToClipboard } from '@/lib/clipboard'
 import { JsonHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
 import type { FunctionCallMessage as FunctionCallMessageType } from '@/types/chat'
+import {
+  OBSERVE_FUNCTION_ID,
+  type ObserveRowTitle,
+  observeRowTitle,
+} from './observe-title'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -59,7 +66,7 @@ import type { FunctionCallMessage as FunctionCallMessageType } from '@/types/cha
  * Location-agnostic by design: it is props-only (no chat store, no session
  * context). Chat renders it from live session messages; TracesV2 renders it
  * in the span info tab by synthesizing a `FunctionCallMessage` from an OTel
- * span (`pages/TracesV2/lib/functionCallFromSpan.ts`); any other surface can
+ * span (`packages/traces-ui/src/lib/functionCallFromSpan.ts`); any other surface can
  * do the same — `FunctionCallMessage` (types/chat.ts) is a plain data shape
  * whose base is just `{ id, createdAt }`.
  */
@@ -97,6 +104,18 @@ interface FunctionCallCardProps {
   onManageFilesystemAccess?: () => void
   /** Conversation's session workspace — shown as "always allowed" context. */
   workingDir?: string | null
+}
+
+/**
+ * The error panel the first-party families draw for their own failures, for
+ * a settled call no renderer drew. Only an `{ error }` envelope (how a failed
+ * call settles) reaches the parser: a success value that merely looks like a
+ * denial, flat or inside `{ content, details }`, must not read as one.
+ */
+function unhandledErrorView(output: unknown): ReactNode | null {
+  if (!isErrorOutput(output)) return null
+  const display = parseSandboxErrorDisplay(output)
+  return display ? <SandboxErrorView display={display} /> : null
 }
 
 /**
@@ -242,7 +261,7 @@ function FunctionIdLabel({ functionId }: { functionId: string }) {
   return <span className="text-ink">{functionId}</span>
 }
 
-type FunctionCallStatus = 'pending' | 'running' | 'error' | 'done'
+export type FunctionCallStatus = 'pending' | 'running' | 'error' | 'done'
 
 interface RendererLayer {
   key: string
@@ -346,7 +365,11 @@ function FunctionRendererPresence({
  * which layer is visible, giving CSS both the outgoing and incoming glyphs
  * for the spinner -> check/error handoff without delaying the real state.
  */
-function FunctionCallStatusIcon({ status }: { status: FunctionCallStatus }) {
+export function FunctionCallStatusIcon({
+  status,
+}: {
+  status: FunctionCallStatus
+}) {
   return (
     <span
       aria-hidden="true"
@@ -377,6 +400,8 @@ function FunctionCallStatusIcon({ status }: { status: FunctionCallStatus }) {
 
 interface FunctionCallRowTextProps {
   description?: string
+  /** Replaces the title for a call iii names itself (`harness::observe`). */
+  title?: ObserveRowTitle | null
   functionId: string
   preview: string | null
   status: FunctionCallStatus
@@ -394,6 +419,7 @@ interface FunctionCallRowTextProps {
  */
 function FunctionCallRowText({
   description,
+  title,
   functionId,
   preview,
   status,
@@ -401,13 +427,33 @@ function FunctionCallRowText({
   unresolvedTarget,
 }: FunctionCallRowTextProps) {
   const settled = status === 'done' || status === 'error'
-  const line = subtitle ?? (!description && settled ? preview : null)
+  // An observe row's title already says what it watches; the args digest
+  // under it would only repeat the function id.
+  const line = subtitle ?? (!description && !title && settled ? preview : null)
   const mono = subtitle === null && line !== null
   return (
     <div className="chat-tool-row__text">
       <div className="chat-tool-row__title">
         <span className={cn(status === 'running' && 'function-call-shimmer')}>
-          {description ? (
+          {title && 'functionId' in title ? (
+            <>
+              Observing{' '}
+              <span data-observe-target={title.functionId}>
+                <FunctionIdLabel functionId={title.functionId} />
+              </span>
+            </>
+          ) : title && 'intent' in title ? (
+            `Observing ${title.intent}`
+          ) : title ? (
+            title.text
+          ) : functionId === OBSERVE_FUNCTION_ID ? (
+            // Nothing to name yet: still an observe, never the agent's prose.
+            status === 'running' ? (
+              'Observing…'
+            ) : (
+              'Observing a function'
+            )
+          ) : description ? (
             description
           ) : status === 'running' && unresolvedTarget ? (
             <span className="text-ink-faint">…</span>
@@ -635,7 +681,11 @@ export function FunctionCallCard({
             : null,
         )
       : null
-  const customTerminal = terminalRender?.node ?? null
+  // `rawOutput`: the panel shows the payload, so a claiming renderer's
+  // `redactRaw` covers it like the raw panes.
+  const customTerminal =
+    terminalRender?.node ??
+    (!pending && !running && !unloaded ? unhandledErrorView(rawOutput) : null)
   const hasCustomTerminal = customTerminal != null
   const displayCustomTerminal =
     !pending &&
@@ -687,6 +737,12 @@ export function FunctionCallCard({
   // one line that renders without anyone expanding the card.
   const preview = argsPreview(rawInput)
   const description = message.description?.trim() || undefined
+  // `message.input`, not `rawInput`: the observed function id is the title's
+  // meaning, not a payload exit (and a redactor would not hide a function id).
+  const observeTitle =
+    message.functionId === OBSERVE_FUNCTION_ID
+      ? observeRowTitle(message.input, description)
+      : undefined
   const status: FunctionCallStatus = pending
     ? 'pending'
     : running
@@ -704,7 +760,7 @@ export function FunctionCallCard({
       ? errorSubtitle(rawOutput)
       : null
   const collapsedActivityKind =
-    !expandedSurface && message.functionId === 'harness::observe'
+    !expandedSurface && message.functionId === OBSERVE_FUNCTION_ID
       ? 'observer-registration'
       : 'function'
   // The identity strip names the concrete function. While an agent_call
@@ -713,6 +769,7 @@ export function FunctionCallCard({
   const rowText = (
     <FunctionCallRowText
       description={description}
+      title={observeTitle}
       functionId={message.functionId}
       preview={preview}
       status={status}
@@ -789,14 +846,16 @@ export function FunctionCallCard({
       data-expanded={expandedSurface}
       {...(unloaded ? { 'data-unloaded': '' } : {})}
       aria-label={
-        pending ? `action required for ${message.functionId}` : undefined
+        pending
+          ? `action required for ${message.functionId}${message.namespace ? ` in namespace ${message.namespace}` : ''}`
+          : undefined
       }
       tabIndex={pending ? -1 : undefined}
       data-function-status={status}
     >
       {/* The row is one labeled toggle carrying the title, the settled
-          facts and the status glyph; the trailing chevron is a pointer-only
-          duplicate target so clicking anywhere on the line still toggles. */}
+ facts and the status glyph; the trailing chevron is a pointer-only
+ duplicate target so clicking anywhere on the line still toggles. */}
       <div className="chat-tool-row__head group/fchdr">
         <button
           type="button"
@@ -827,7 +886,7 @@ export function FunctionCallCard({
           {loadFailed ? (
             <div
               role="alert"
-              className="flex items-center gap-2 px-3 py-3 font-inter text-[13px] text-warn"
+              className="flex items-center gap-2 px-3 py-3 font-inter text-body text-warn"
               data-function-call-load-failed=""
             >
               <span>Could not load call details.</span>
@@ -835,7 +894,7 @@ export function FunctionCallCard({
                 type="button"
                 data-message-action="retry-load"
                 onClick={loadDetails}
-                className="cursor-pointer underline underline-offset-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                className="cursor-pointer underline underline-offset-2 hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50"
               >
                 Retry
               </button>
@@ -853,7 +912,7 @@ export function FunctionCallCard({
               <Skeleton className="h-3 w-5/6" />
             </div>
           )}
-          {description ? (
+          {description || observeTitle !== undefined ? (
             <FunctionCallRowFooter functionId={message.functionId} />
           ) : null}
         </div>
@@ -910,8 +969,8 @@ export function FunctionCallCard({
         </div>
       ) : null}
       {/* A worker's display card is the row's content; the identity strip
-          and raw payload follow it rather than sitting between the header
-          and the card. */}
+ and raw payload follow it rather than sitting between the header
+ and the card. */}
       {open && displayCustomTerminal && showFooter ? (
         <div className="chat-tool-row__body">
           <FunctionCallRowFooter
@@ -929,14 +988,18 @@ export function FunctionCallCard({
           key={`${filesystemAccess.requestedRoot} ${filesystemAccess.attemptedPath ?? ''}`}
           requestedRoot={filesystemAccess.requestedRoot}
           workingDir={workingDir}
+          namespace={message.namespace}
+          onceOnly={filesystemAccess.onceOnly}
           onResolve={(action) => onResolveFilesystemAccess?.(action)}
           onManage={onManageFilesystemAccess}
           disabled={!onResolveFilesystemAccess}
         />
       ) : pending ? (
         <div className="flex flex-col gap-2 border-t border-edge px-3 py-2.5">
-          <p className="font-inter text-[13px] text-ink-faint">
-            Execution is paused until you approve or deny this call.
+          <p className="font-inter text-body text-ink-faint">
+            {message.namespace
+              ? `Execution is paused until you approve or deny this call in namespace ${message.namespace}.`
+              : 'Execution is paused until you approve or deny this call.'}
           </p>
           <div className="flex items-center gap-2" data-approval-actions="">
             <Button
@@ -960,21 +1023,20 @@ export function FunctionCallCard({
             {onAlwaysAllow ? (
               <AlwaysAllowButton
                 functionId={message.functionId}
+                namespace={message.namespace}
                 onConfirm={() => void runResolve('always_allow')}
                 disabled={!!submitting}
                 submitting={submitting === 'always_allow'}
               />
             ) : null}
             {submitting ? (
-              <span className="font-inter text-[13px] text-ink-faint">
+              <span className="font-inter text-body text-ink-faint">
                 waiting for the agent to resume…
               </span>
             ) : null}
           </div>
           {submitError ? (
-            <div className="font-inter text-[13px] text-warn">
-              {submitError}
-            </div>
+            <div className="font-inter text-body text-warn">{submitError}</div>
           ) : null}
         </div>
       ) : null}
@@ -987,17 +1049,17 @@ interface ValuePaneProps {
   label: string
   value: unknown
   /** A pane that follows another in the same column: no top margin, so the
-      two sit one pane-gap apart instead of two. */
+ two sit one pane-gap apart instead of two. */
   stacked?: boolean
 }
 
 /* Pane chrome — the same recipe as the traces page's payload panes: Inter
-   labels on a hairline-framed card, the body on the editor code theme
+ labels on a hairline-framed card, the body on the editor code theme
    (`.code-theme-editor`, index.css: Geist Mono at 13px, loose leading, the
-   Vesper / min-light token palette). Machine values (line counts, ids) stay
-   in Geist Mono. */
+ Vesper / min-light token palette). Machine values (line counts, ids) stay
+ in Geist Mono. */
 const PANE_LABEL_CLS = 'font-inter text-xs font-medium text-ink'
-const PANE_HINT_CLS = 'font-inter text-[11px] font-normal text-ink-faint'
+const PANE_HINT_CLS = 'font-inter text-meta font-normal text-ink-faint'
 const PANE_FRAME_CLS =
   'code-theme-editor min-w-0 overflow-hidden rounded-lg border border-edge bg-(--code-surface) mx-2.5 mb-2.5'
 const PANE_FRAME_TOP_CLS = 'mt-2.5'
@@ -1011,8 +1073,8 @@ function titleCase(label: string): string {
 }
 
 /* Copy → copied is an infrequent state swap: both icons stay in one grid
-   cell and cross-fade (scale 0.25→1, blur 4→0, 300ms on the standard
-   curve); reduced motion leaves only the opacity fade. */
+ cell and cross-fade (scale 0.25→1, blur 4→0, 300ms on the standard
+ curve); reduced motion leaves only the opacity fade. */
 const COPY_ICON_LAYER_CLS =
   '[grid-area:1/1] transition-[opacity,filter,scale] duration-300 ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:scale-100 motion-reduce:blur-[0px]'
 const COPY_ICON_SHOWN_CLS = 'scale-100 opacity-100 blur-[0px]'
@@ -1032,7 +1094,7 @@ function PaneCopyButton({ label, text }: { label: string; text: string }) {
       <button
         type="button"
         onClick={copy}
-        className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-ghost transition-[background-color,color] duration-[var(--motion-duration-fast)] hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-ghost transition-[background-color,color] duration-[var(--motion-duration-fast)] hover:bg-surface-hover hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50"
         aria-label={copied ? 'copied' : `copy ${label}`}
       >
         <span className="grid place-items-center">
@@ -1066,7 +1128,7 @@ const TEXT_PRE_CLS = cn(
 /** Rendered lines above which a pane collapses behind a "show all" footer. */
 const CLAMP_LINES = 24
 /** Collapsed body height — ~12 code lines at the editor theme's leading,
-    enough to identify the payload. */
+ enough to identify the payload. */
 const CLAMP_MAX_H = 'max-h-[21rem]'
 
 function countLines(s: string): number {
@@ -1113,7 +1175,7 @@ function PaneShell({
             </span>
           ))}
         </span>
-        <span className="shrink-0 font-geist-mono text-[11px] text-ink-faint tabular-nums">
+        <span className="shrink-0 font-geist-mono text-meta text-ink-faint tabular-nums">
           {lineCount.toLocaleString('en-US')}{' '}
           {lineCount === 1 ? 'line' : 'lines'}
         </span>

@@ -1,5 +1,7 @@
-//! The 23 `session::*` functions (21 session operations plus the two
-//! `session::mention::*` chat mention provider functions).
+//! The 28 `session::*` functions: 24 session operations (among them
+//! `session::read-attachment` and `session::search`) plus the four functions of the two chat
+//! mention providers, `session::mention::*` (`@session`) and
+//! `session::attachments::mention::*` (`@attachment`).
 //!
 //! Each `<verb>.rs` holds the request/response types (serde +
 //! `schemars::JsonSchema`, so the SDK emits request/response schemas)
@@ -10,6 +12,7 @@
 
 pub mod append;
 pub mod append_many;
+pub mod attachment_mention;
 pub mod create;
 pub mod delete;
 pub mod delete_attachment;
@@ -24,7 +27,10 @@ pub mod mention;
 pub mod messages;
 pub mod messages_range;
 pub mod messages_tail;
+pub mod patch_meta;
 pub mod put_attachment;
+pub mod read_attachment;
+pub mod search;
 pub mod set_active_leaf;
 pub mod set_draft;
 pub mod set_meta;
@@ -38,8 +44,8 @@ use std::sync::Arc;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::configuration::AppState;
@@ -154,7 +160,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::list",
-        "List sessions with pagination, ordering, and status/metadata filters.",
+        "List sessions with pagination, ordering, and status/kinds/roots/metadata filters.",
         false,
         |d, r| async move { list::handle(&d, r).await },
     );
@@ -165,6 +171,14 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "Update a session's title/description/metadata; calls session::on-meta-updated.",
         true,
         |d, r| async move { set_meta::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        "session::patch-meta",
+        "Merge a session's title/description and named metadata keys (`set` replaces each key whole, `unset` removes keys, every other key is kept) under the session's write lock; calls session::on-meta-updated once with the merged metadata.",
+        true,
+        |d, r| async move { patch_meta::handle(&d, r).await },
     );
     register(
         iii,
@@ -294,6 +308,30 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         true,
         |d, r| async move { delete_attachment::handle(&d, r).await },
     );
+    // The agent's way into an attached file: text and office documents in
+    // windows, a recipe for everything else. The handler converts a document
+    // and probes the engine for the recipes' functions through the worker's
+    // client.
+    let bus = Arc::new(read_attachment::EngineBus::new(iii.clone()));
+    register(
+        iii,
+        state,
+        read_attachment::FUNCTION_ID,
+        "Read a file attached to a chat by its attachment id (a_…; session_id optional): a text file, or an office document as markdown, as characters in windows (offset, max_chars, next_offset), and for a PDF, image or any other file `how_to_read`, the exact calls that convert it to markdown or save a copy in a temporary folder outside your working folder on this engine. Null when unknown.",
+        false,
+        move |d, r| {
+            let bus = bus.clone();
+            async move { read_attachment::handle(&d, bus.as_ref(), r).await }
+        },
+    );
+    register(
+        iii,
+        state,
+        search::FUNCTION_ID,
+        "Find chats by what was said in them: fuzzy search (word starts and typos match) over every session's title and user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds and roots filter.",
+        false,
+        |d, r| async move { search::handle(&d, r).await },
+    );
     // The chat mention provider: plumbing for the console's `@session:` menu
     // and pills, so internal (agents read sessions through session::get).
     register(
@@ -311,6 +349,25 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "Resolve a @session(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the session mention provider.",
         mention::provider().metadata(),
         |d, r| async move { mention::get(&d, r).await },
+    );
+    // The `@attachment` provider: a chat's files, mentioned by attachment id.
+    // Plumbing for the console and the apps, so internal; agents read a
+    // mentioned file through session::read-attachment (the details call).
+    register(
+        iii,
+        state,
+        attachment_mention::SEARCH_FN,
+        "Search the asking chat's attachments (context.session_id) for the @attachment mention menu, by name; newest first for an empty query.",
+        true,
+        |d, r| async move { attachment_mention::search(&d, r).await },
+    );
+    register_with_metadata(
+        iii,
+        state,
+        attachment_mention::GET_FN,
+        "Resolve an @attachment(id=…) chat mention to its pill, preview card and agent summary by attachment id alone; null for an unknown id. Declares the attachment mention provider.",
+        attachment_mention::provider().metadata(),
+        |d, r| async move { attachment_mention::get(&d, r).await },
     );
 
     tracing::info!("all session::* functions registered");

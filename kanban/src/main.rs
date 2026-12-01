@@ -45,8 +45,9 @@ fn worker_metadata() -> WorkerMetadata {
 fn read_seed(path: &str) -> Option<serde_json::Value> {
     match std::fs::read_to_string(path)
         .map_err(|e| e.to_string())
-        .and_then(|raw| serde_yaml::from_str::<serde_json::Value>(&raw).map_err(|e| e.to_string()))
-    {
+        .and_then(|raw| {
+            serde_yaml_ng::from_str::<serde_json::Value>(&raw).map_err(|e| e.to_string())
+        }) {
         Ok(value) => {
             tracing::info!(path, "loaded seed config");
             Some(value)
@@ -86,8 +87,10 @@ async fn main() -> Result<()> {
         iii: iii.clone(),
         store: BoardStore::new(config.clone()),
         config: config.clone(),
+        dispatch: Default::default(),
     });
     functions::register_functions(&ctx);
+    iii_kanban::dispatch::register(&ctx);
 
     configuration::register(&iii, seed)
         .await
@@ -97,6 +100,11 @@ async fn main() -> Result<()> {
     // Closes the boot gap: fetch the authoritative value through the same
     // serialized path every later update takes.
     reload.run().await;
+    iii_kanban::questions::register(&ctx);
+    iii_kanban::questions::spawn_reconcile(ctx.clone());
+    // Finish claims a restart interrupted, park cards whose session ended
+    // meanwhile, start what the rules call for, and keep checking.
+    iii_kanban::dispatch::spawn_sweep(ctx.clone());
 
     ui::register(&iii);
     // Native app for the iii app (kanban::native-ui); the handle lives as long as the worker.

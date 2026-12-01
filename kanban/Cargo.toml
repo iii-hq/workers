@@ -2,7 +2,7 @@
 
 [package]
 name = "iii-kanban"
-version = "0.2.1"
+version = "0.2.8"
 edition = "2024"
 description = "Kanban worker for iii — file-backed tickets, comments and agent assignment, the kanban::on-change / kanban::on-comment event functions, and an injectable console board"
 license = "Apache-2.0"
@@ -18,7 +18,7 @@ name = "kanban"
 path = "src/main.rs"
 
 [dependencies]
-iii-sdk = "=0.26.0-rc.5"
+iii-sdk = "=0.27.0"
 # Configuration-worker client (seeding, NOT_FOUND-aware reads, serialized
 # reload) and the injectable console UI helper — both path-linked, never
 # published.
@@ -32,7 +32,7 @@ mention-contract = { path = "../crates/mention-contract" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = "0.9"
+serde_yaml_ng = "0.10"
 schemars = "0.8"
 anyhow = "1"
 tracing = "0.1"
@@ -45,3 +45,11 @@ indexmap = { version = "2", features = ["serde"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

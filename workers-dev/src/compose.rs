@@ -11,14 +11,14 @@ use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use iii_sdk::runtime::{FunctionRef, IIIConnectionState, WorkerMetadata};
 use iii_sdk::{
-    register_worker, CallRequest, Deliver, IIIClient, InitOptions, ObserverHandle, ObserverState,
-    RegisterFunction, Source, WorkerIdentityMode,
+    CallRequest, Capture, IIIClient, InitOptions, ObserverHandle, ObserverState, RegisterFunction,
+    Source, WorkerIdentityMode, register_worker,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 use tokio::sync::OnceCell;
 use tokio::time;
@@ -28,8 +28,8 @@ use crate::config::{
 };
 
 /// Compose's progress feed, hosted in the project's namespace. Its handler
-/// returns the event, so an observer with `deliver: output` receives the
-/// `ProgressEvent`.
+/// returns the event, so an observer with `capture: ['output']` receives the
+/// `ProgressEvent` as the envelope's `output`.
 const PROGRESS_FN: &str = "compose::on-operation-progress";
 
 /// compose answers `function_not_found` for the first seconds of a cold engine
@@ -298,7 +298,7 @@ impl Compose {
             RegisterFunction::new_async(move |value: Value| {
                 let progress = std::sync::Arc::clone(&progress);
                 async move {
-                    if let Ok(event) = serde_json::from_value::<ProgressEvent>(value) {
+                    if let Some(event) = progress_event(value) {
                         apply_progress(&progress, event);
                     }
                     Ok(json!({"ok": true}))
@@ -307,11 +307,8 @@ impl Compose {
         );
         // Source and target both resolve in this worker's namespace, which is
         // the project's: where compose hosts the progress function. The event
-        // reaches the handler as output, the `ProgressEvent` itself.
-        let observer = client.observe(
-            Source::function(PROGRESS_FN).deliver(Deliver::Output),
-            function_id.as_str(),
-        );
+        // reaches the handler as the envelope's output.
+        let observer = client.observe(progress_source(), function_id.as_str());
         // The feed is an extra, never a gate: without it the table still
         // reports what `compose::status` knows, just later. A refused observer
         // says so in the daemon log rather than silently, since a missing feed
@@ -419,11 +416,11 @@ impl Compose {
             .with_context(|| format!("create {}", self.config.local_dir.display()))?;
 
         let container = self.container_for(name, bin, &dir, declared)?;
-        let document = serde_yaml::to_string(&serde_yaml::Value::Mapping(
+        let document = serde_yaml_ng::to_string(&serde_yaml_ng::Value::Mapping(
             [(
-                serde_yaml::Value::from("containers"),
-                serde_yaml::Value::Mapping(
-                    [(serde_yaml::Value::from(name), container)]
+                serde_yaml_ng::Value::from("containers"),
+                serde_yaml_ng::Value::Mapping(
+                    [(serde_yaml_ng::Value::from(name), container)]
                         .into_iter()
                         .collect(),
                 ),
@@ -453,35 +450,35 @@ impl Compose {
         name: &str,
         bin: &str,
         dir: &Path,
-        declared: Option<serde_yaml::Value>,
-    ) -> Result<serde_yaml::Value> {
+        declared: Option<serde_yaml_ng::Value>,
+    ) -> Result<serde_yaml_ng::Value> {
         let mut container = match declared {
-            Some(serde_yaml::Value::Mapping(declared)) => declared,
-            _ => serde_yaml::from_str(&format!(
+            Some(serde_yaml_ng::Value::Mapping(declared)) => declared,
+            _ => serde_yaml_ng::from_str(&format!(
                 "scripts:\n  run: cargo run --bin {bin}\nenvironment:\n  RUST_LOG: info\n  CI: \"true\"\n"
             ))
             .with_context(|| format!("render a container for {name}"))?,
         };
         container.insert(
-            serde_yaml::Value::from("worker"),
+            serde_yaml_ng::Value::from("worker"),
             // Absolute: a worker offered by `--worker-dir` is not under the
             // repo root at all.
-            serde_yaml::Value::from(format!("path://{}", dir.display())),
+            serde_yaml_ng::Value::from(format!("path://{}", dir.display())),
         );
-        container.remove(serde_yaml::Value::from("start_after"));
+        container.remove(serde_yaml_ng::Value::from("start_after"));
 
-        let mut env_files = match container.remove(serde_yaml::Value::from("env_file")) {
-            Some(serde_yaml::Value::Sequence(existing)) => existing,
+        let mut env_files = match container.remove(serde_yaml_ng::Value::from("env_file")) {
+            Some(serde_yaml_ng::Value::Sequence(existing)) => existing,
             _ => Vec::new(),
         };
-        env_files.push(serde_yaml::Value::from(
+        env_files.push(serde_yaml_ng::Value::from(
             self.config.ui_watch_env_path.to_string_lossy().to_string(),
         ));
         container.insert(
-            serde_yaml::Value::from("env_file"),
-            serde_yaml::Value::Sequence(env_files),
+            serde_yaml_ng::Value::from("env_file"),
+            serde_yaml_ng::Value::Sequence(env_files),
         );
-        Ok(serde_yaml::Value::Mapping(container))
+        Ok(serde_yaml_ng::Value::Mapping(container))
     }
 
     /// Carry a pre-existing shared on-demand file over to one project per
@@ -496,7 +493,7 @@ impl Compose {
         let Ok(text) = std::fs::read_to_string(&legacy) else {
             return Ok(());
         };
-        let containers = serde_yaml::from_str::<serde_yaml::Value>(&text)
+        let containers = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&text)
             .ok()
             .and_then(|file| file.get("containers")?.as_mapping().cloned())
             .unwrap_or_default();
@@ -775,18 +772,17 @@ impl Compose {
     async fn await_daemon(&self) -> Result<()> {
         let deadline = Instant::now() + Duration::from_millis(DAEMON_READY_TIMEOUT_MS);
         loop {
-            if let Some(daemon) = self.daemon.lock().await.as_mut() {
-                if let Some(child) = daemon.child.as_mut() {
-                    if let Ok(Some(exit)) = child.try_wait() {
-                        let tail = crate::logs::tail_file(&self.config.daemon_log_path, 4096);
-                        let reason = tail.iter().rev().take(8).rev().cloned().collect::<Vec<_>>();
-                        bail!(
-                            "iii compose exited ({exit}) before serving {}:\n{}",
-                            self.config.namespace,
-                            reason.join("\n")
-                        );
-                    }
-                }
+            if let Some(daemon) = self.daemon.lock().await.as_mut()
+                && let Some(child) = daemon.child.as_mut()
+                && let Ok(Some(exit)) = child.try_wait()
+            {
+                let tail = crate::logs::tail_file(&self.config.daemon_log_path, 4096);
+                let reason = tail.iter().rev().take(8).rev().cloned().collect::<Vec<_>>();
+                bail!(
+                    "iii compose exited ({exit}) before serving {}:\n{}",
+                    self.config.namespace,
+                    reason.join("\n")
+                );
             }
             if self.wait_for_daemon(1).await.is_ok() {
                 return Ok(());
@@ -811,7 +807,7 @@ impl Compose {
                     return Ok(value
                         .get("daemon_pid")
                         .and_then(Value::as_u64)
-                        .unwrap_or_default() as u32)
+                        .unwrap_or_default() as u32);
                 }
                 Err(error) => {
                     let missing = is_missing_daemon(&error);
@@ -874,13 +870,13 @@ impl Compose {
         let Some(ui_dir) = self.ui_dir(worker) else {
             bail!("{worker} ships no watchable ui/");
         };
-        if let Some(daemon) = self.daemon.lock().await.as_ref() {
-            if !daemon.ours {
-                bail!(
-                    "this compose daemon was not started by workers-dev — it resolved its env \
+        if let Some(daemon) = self.daemon.lock().await.as_ref()
+            && !daemon.ours
+        {
+            bail!(
+                "this compose daemon was not started by workers-dev — it resolved its env \
                      file at its own launch, so UI watch cannot be toggled from here"
-                );
-            }
+            );
         }
 
         let on = {
@@ -1002,6 +998,16 @@ fn note_to(path: &Path, message: &str) {
     {
         let _ = writeln!(log, "[workers-dev] {message}");
     }
+}
+
+/// The progress feed: compose's progress event as the envelope's output.
+fn progress_source() -> Source {
+    Source::function(PROGRESS_FN).capture([Capture::Output])
+}
+
+/// The `ProgressEvent` an activation envelope carries as its output.
+fn progress_event(observed: Value) -> Option<ProgressEvent> {
+    serde_json::from_value(observed.get("output")?.clone()).ok()
 }
 
 fn apply_progress(progress: &Mutex<Progress>, event: ProgressEvent) {
@@ -1170,6 +1176,35 @@ async fn terminate_group(child: &mut Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_progress_feed_ships_only_the_output() {
+        assert_eq!(
+            progress_source(),
+            Source::function(PROGRESS_FN).capture([iii_sdk::Capture::Output])
+        );
+    }
+
+    /// The feed's target receives the activation envelope; the progress
+    /// event is its `output`.
+    #[test]
+    fn the_progress_target_reads_the_event_from_the_observed_envelope() {
+        let event = progress_event(json!({
+            "observer_id": "obs-1",
+            "activation_id": "act-1",
+            "function_id": PROGRESS_FN,
+            "invocation_id": "inv-1",
+            "status": "success",
+            "started_at_ms": 1,
+            "duration_ms": 0.5,
+            "output": { "operation_id": "op-1", "container": "state", "phase": "starting", "terminal": false },
+        }))
+        .expect("the event is read from output");
+        assert_eq!(event.operation_id, "op-1");
+        assert_eq!(event.container.as_deref(), Some("state"));
+        assert_eq!(event.phase, "starting");
+        assert!(!event.terminal);
+        assert!(progress_event(json!({ "status": "error", "operation_id": "op-1" })).is_none());
+    }
 
     #[test]
     fn compose_payload_routes_by_namespace_and_absolute_file() {
@@ -1231,9 +1266,11 @@ mod tests {
         let flags = read_watch_flags(&path).unwrap();
         assert_eq!(flags.get("III_CONSOLE_UI_WATCH"), Some(&true));
         assert_eq!(flags.get("III_HARNESS_UI_WATCH"), Some(&false));
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("DEEPSEEK_API_KEY=sk-secret"));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("DEEPSEEK_API_KEY=sk-secret")
+        );
         // no temp file left where `git status` would show it
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         // the file carries credentials
@@ -1249,10 +1286,14 @@ mod tests {
     /// reads one `KEY=VALUE` per line with no escaping.
     #[test]
     fn only_well_formed_api_keys_are_forwarded() {
-        std::env::set_var("WORKERS_DEV_TEST_API_KEY", "sk-good");
-        std::env::set_var("WORKERS_DEV_EMPTY_API_KEY", "");
-        std::env::set_var("WORKERS_DEV_MULTILINE_API_KEY", "sk-bad\nSHELL=/x");
-        std::env::set_var("WORKERS_DEV_TEST_TOKEN", "not-a-key");
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var("WORKERS_DEV_TEST_API_KEY", "sk-good") };
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var("WORKERS_DEV_EMPTY_API_KEY", "") };
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var("WORKERS_DEV_MULTILINE_API_KEY", "sk-bad\nSHELL=/x") };
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var("WORKERS_DEV_TEST_TOKEN", "not-a-key") };
         let keys = forwarded_api_keys();
         assert!(keys.contains(&(
             "WORKERS_DEV_TEST_API_KEY".to_string(),

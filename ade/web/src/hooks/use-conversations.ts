@@ -11,10 +11,18 @@
  * - "new chat" is a LOCAL DRAFT (`draft: true`, id `console-<uuid>`); the
  *   session is materialised by `ensureSession` on the first send so empty
  *   chats never litter the store.
- * - rename / model / thinking / skills changes write through
- *   `session::set-meta`. The console owns the metadata convention
- *   `{ surface, model, thinking_level, skills, title_manual }`;
- *   metadata replaces WHOLESALE, so the full object is always sent.
+ * - rename / model / thinking / skills changes write the console's metadata
+ *   convention `{ surface, model, thinking_level, skills, title_manual, … }`
+ *   (`CONSOLE_METADATA_KEYS`). On an engine with `session::patch-meta`
+ *   (chat-projects D9) only those keys, plus the ones a write names, are
+ *   sent (`set` / `unset`), so a key another writer owns — the agent's
+ *   `description_*`, the harness's `project_id` — is never written back
+ *   from a stale copy. Without it the write falls back to
+ *   `session::set-meta`, whose metadata replaces WHOLESALE, so the full
+ *   object is sent.
+ * - the chat-projects keys (`description`, `description_by`,
+ *   `description_at_ms`, `project_id`, `title_by`) are read onto the
+ *   conversation by `conversationProjectFields`.
  * - delete delegates the entire subtree to the harness; local cleanup waits
  *   for completion. Authoritative `session::on-deleted` events still reconcile.
  * - transcript content reconciles `message-added` / `message-updated`
@@ -33,6 +41,7 @@ import {
   type SystemPromptAddon,
   type SystemPromptState,
 } from '@/components/chat/system-prompt-selection'
+import { getChatProjectsState } from '@/hooks/use-chat-projects'
 import {
   createDraftAttachmentStore,
   type DraftAttachmentChange,
@@ -42,9 +51,19 @@ import {
   releaseRemovedDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
 import { uploadAttachments } from '@/lib/attachments/store'
-import { upsertHarnessProject } from '@/lib/backend/projects'
+import { setConversationAccount } from '@/lib/backend/claude-accounts'
+import { upsertSavedFolder } from '@/lib/backend/folders'
+import { assignProject, projectOf } from '@/lib/backend/projects'
+import { getChatCapabilities } from '@/lib/chat-capabilities'
+import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
+import { summarizeChatTitle } from '@/lib/chat-title'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import {
+  applyPatchToMetadata,
+  buildDetailsPatch,
+  type ConversationDetailsDraft,
+} from '@/lib/conversation-details'
 import { errText, isFunctionNotFound } from '@/lib/errors'
 import {
   FILE_MENTION_RE,
@@ -65,6 +84,7 @@ import {
   isInvalidCursorError,
   isMissingFunctionError,
   listSessions,
+  patchSessionMeta,
   setSessionDraft,
   setSessionMeta,
   TRANSCRIPT_OLDER_PAGE_LIMIT,
@@ -80,6 +100,7 @@ import {
   clearTransientFlags,
   entryIdOfMessage,
   prependTranscript,
+  timeThought,
   transcriptToMessages,
 } from '@/lib/sessions/entry-mapper'
 import {
@@ -96,14 +117,17 @@ import type {
 } from '@/lib/sessions/types'
 import {
   loadActiveId,
+  loadDraftText,
   loadLastModel,
   loadLastThinkingLevel,
   loadNewChatDraft,
   saveActiveId,
+  saveDraftText,
   saveLastModel,
   saveLastThinkingLevel,
   saveNewChatDraft,
 } from '@/lib/storage'
+import { workingDirScopeNotice } from '@/lib/working-dir'
 import { releaseConsoleClaimIfAny } from '@/lib/worktree-claims'
 import {
   type AgentProfileChangeOptions,
@@ -120,6 +144,7 @@ import {
   type SubagentColor,
   type SubagentIcon,
   type ThinkingLevel,
+  type ThoughtMessage,
 } from '@/types/chat'
 
 function uid(): string {
@@ -180,6 +205,9 @@ export function shouldReplayQueuedCompletion(
 /** Composer-draft save cadence (`session::set-draft` is event-silent, so the
  *  only costs are the RPC and one JSONL append per flush). */
 const DRAFT_SAVE_DEBOUNCE_MS = 500
+/** How long after a metadata event its session's updated_at is read back;
+ * a burst on one session (a move, then its echo) is read once. */
+const UPDATED_AT_READ_DELAY_MS = 300
 
 /** One queued `session::set-draft` write. `attachmentIds` is the parked list
  *  when the chips changed; absent on a text-only save, which leaves the
@@ -685,7 +713,7 @@ export function metadataFor(
   }
 }
 
-const CONSOLE_METADATA_KEYS = [
+export const CONSOLE_METADATA_KEYS = [
   'surface',
   'model',
   'thinking_level',
@@ -696,6 +724,55 @@ const CONSOLE_METADATA_KEYS = [
   'agent_profile',
   'skills',
 ] as const
+
+/**
+ * The `session::patch-meta` body for one console write: the console-owned
+ * keys (and the `extraKeys` a write named) as `set` when the full write
+ * holds them and `unset` when it does not. The legacy `mode` key is always
+ * dropped. Keys outside that list are left to whoever owns them.
+ */
+export function consoleMetadataPatch(
+  full: Readonly<Record<string, unknown>>,
+  extraKeys: Iterable<string> = [],
+): { set: Record<string, unknown>; unset: string[] } {
+  const keys = new Set<string>([...CONSOLE_METADATA_KEYS, ...extraKeys])
+  const set: Record<string, unknown> = {}
+  const unset: string[] = ['mode']
+  keys.delete('mode')
+  for (const key of keys) {
+    if (Object.hasOwn(full, key) && full[key] !== undefined)
+      set[key] = full[key]
+    else unset.push(key)
+  }
+  return { set, unset }
+}
+
+/** The chat-projects keys (spec §0.4) read onto a conversation. */
+export function conversationProjectFields(
+  description: string | undefined,
+  md: Readonly<Record<string, unknown>>,
+): Pick<
+  Conversation,
+  'description' | 'descriptionBy' | 'descriptionAtMs' | 'projectId' | 'titleBy'
+> {
+  const text = typeof description === 'string' ? description.trim() : ''
+  return {
+    description: text || undefined,
+    descriptionBy:
+      md.description_by === 'agent' || md.description_by === 'user'
+        ? md.description_by
+        : undefined,
+    descriptionAtMs:
+      typeof md.description_at_ms === 'number'
+        ? md.description_at_ms
+        : undefined,
+    projectId:
+      typeof md.project_id === 'string' && md.project_id.length > 0
+        ? md.project_id
+        : undefined,
+    titleBy: md.title_by === 'agent' ? 'agent' : undefined,
+  }
+}
 
 function migrationMetadataFor(
   c: Conversation,
@@ -778,6 +855,7 @@ function conversationFromMeta(
     id: meta.session_id,
     title: meta.title || meta.session_id,
     titleManual: md.title_manual === true,
+    ...conversationProjectFields(meta.description, md),
     kind: isConversationKind(meta.kind) ? meta.kind : 'user',
     model:
       typeof md.model === 'string' && md.model.length > 0
@@ -831,8 +909,26 @@ function conversationFromMeta(
   }
 }
 
+/** The folder the harness moved this session to (`fs_scope.moved_from` is set
+ * only by that move), when the move starts from the folder this chat shows.
+ * The console's own metadata echoes carry no `moved_from`, so they never
+ * re-root a chat. */
+function movedWorkingDir(
+  workingDir: string | null | undefined,
+  md: Record<string, unknown>,
+): string | null {
+  const scope = md.fs_scope
+  if (typeof scope !== 'object' || scope === null) return null
+  const { root, moved_from: movedFrom } = scope as Record<string, unknown>
+  if (typeof movedFrom !== 'string' || typeof root !== 'string' || !root)
+    return null
+  return workingDir == null || workingDir === movedFrom ? root : null
+}
+
 /** Apply one partial metadata event without letting unordered delivery roll
- * back a newer title or sub-agent presentation event. */
+ * back a newer title or sub-agent presentation event. A harness move of the
+ * working directory re-roots the chat and, when it is open, leaves a
+ * 'moved' row in its transcript. */
 export function applyConversationMetadataEvent(
   conversation: Conversation,
   event: MetaUpdatedEvent,
@@ -841,7 +937,15 @@ export function applyConversationMetadataEvent(
     conversation.serverMetadataUpdatedAt !== undefined &&
     event.timestamp < conversation.serverMetadataUpdatedAt
   ) {
-    return conversation
+    // A late earlier move is followed only when the newer move this chat
+    // already holds continues from it, so it lands on the newest root.
+    // shortcut: bridges one missing move and adds no 'moved' row, so three
+    // or more moves delivered fully reversed leave the chat behind until a
+    // re-list; upgrade if chained moves become common.
+    const via = movedWorkingDir(conversation.workingDir, event.metadata ?? {})
+    const newest =
+      via && movedWorkingDir(via, conversation.sessionMetadata ?? {})
+    return newest ? { ...conversation, workingDir: newest } : conversation
   }
   const md = event.metadata ?? {}
   const { systemPrompt, agentProfile, skills, legacySkillMigration } =
@@ -849,10 +953,13 @@ export function applyConversationMetadataEvent(
       md,
       conversation.started === true && !conversation.legacySkillMigration,
     )
+  const movedTo = movedWorkingDir(conversation.workingDir, md)
   const next: Conversation = {
     ...conversation,
+    ...(movedTo ? { workingDir: movedTo } : {}),
     title: event.title || conversation.title,
     titleManual: md.title_manual === true || conversation.titleManual,
+    ...conversationProjectFields(event.description, md),
     model:
       typeof md.model === 'string' && md.model.length > 0
         ? md.model
@@ -886,9 +993,50 @@ export function applyConversationMetadataEvent(
         : conversation.parentFunctionCallId,
     depth: typeof md.depth === 'number' ? md.depth : conversation.depth,
     spawnedBy: spawnedByOf(md.spawned_by) ?? conversation.spawnedBy,
-    updatedAt: Math.max(conversation.updatedAt, event.timestamp),
+    // `updatedAt` stays: the event's timestamp is when the metadata changed,
+    // not the session's updated_at, which patch-meta with touch: false keeps
+    // (bringing, moving and releasing conversations, chat-projects D50). The
+    // hook reads updated_at back after the event (withServerUpdatedAt).
   }
-  return reconcileLegacySkillMigration(conversation, next)
+  const reconciled = reconcileLegacySkillMigration(conversation, next)
+  if (
+    !movedTo ||
+    reconciled.workingDir !== movedTo ||
+    movedTo === conversation.workingDir ||
+    !conversation.hydrated ||
+    !conversation.started
+  )
+    return reconciled
+  const notice = workingDirScopeNotice({
+    path: movedTo,
+    previousPath: conversation.workingDir ?? null,
+    cause: 'moved',
+  })
+  return appendMessageToConversation(
+    reconciled,
+    {
+      id: uid(),
+      role: 'system',
+      content: notice.content,
+      tone: 'info',
+      kind: 'working-dir',
+      scope: notice.scope,
+      createdAt: Date.now(),
+    },
+    reconciled.updatedAt,
+  )
+}
+
+/** The session's own updated_at, read back after a metadata event: it only
+ * ever moves a conversation's time forward, and a write that kept it
+ * (touch: false) leaves the row's age and place alone. */
+export function withServerUpdatedAt(
+  conversation: Conversation,
+  meta: Pick<SessionMeta, 'updated_at'>,
+): Conversation {
+  return meta.updated_at > conversation.updatedAt
+    ? { ...conversation, updatedAt: meta.updated_at }
+    : conversation
 }
 
 /** Apply one partial lifecycle event without letting an older delivery turn a
@@ -928,9 +1076,24 @@ export function applyCatalogModelFallback(
   /** The catalog pick drafts received before a provider default was known;
       untouched drafts still on it move to `fallbackModel`. */
   interimModel: ModelId | null = null,
+  /** The model a new chat starts on now (`startingModel`); untouched drafts
+      follow it, so one seated on a fallback while the person's last model
+      was still loading moves back once that model is offered again. */
+  draftModel: ModelId | null = null,
 ): Conversation[] {
   let changed = false
   const next = conversations.map((c) => {
+    if (
+      draftModel &&
+      validModels.has(draftModel) &&
+      c.draft &&
+      c.messages.length === 0 &&
+      !c.agentProfile?.model
+    ) {
+      if (c.model === draftModel) return c
+      changed = true
+      return { ...c, model: draftModel }
+    }
     if (c.model && validModels.has(c.model)) {
       if (
         interimModel &&
@@ -1042,6 +1205,7 @@ export function mergeConversationMeta(
     ...mapped,
     messages: existing.messages,
     hydrated: existing.hydrated,
+    history: existing.history,
     // The server names the parked attachments again; keep the chip objects
     // this tab already hydrated (bytes, thumbnail) for the same ids.
     draftAttachments: reconcileDraftAttachments(
@@ -1058,6 +1222,11 @@ export function mergeConversationMeta(
     Object.assign(merged, {
       title: existing.title,
       titleManual: existing.titleManual,
+      description: existing.description,
+      descriptionBy: existing.descriptionBy,
+      descriptionAtMs: existing.descriptionAtMs,
+      projectId: existing.projectId,
+      titleBy: existing.titleBy,
       model: existing.model,
       thinkingLevel: existing.thinkingLevel,
       workingDir: existing.workingDir,
@@ -1140,6 +1309,16 @@ export function bumpSessionWatchEpoch(
   return next
 }
 
+/** No person's ask in the chat yet. A client-handled command row (`/compact`)
+ *  is not one: it starts no turn and does not name the chat. While older
+ *  pages are not loaded, the first ask may be in one of them. */
+function hasNoAsk(c: Conversation): boolean {
+  return (
+    c.history?.hasMore !== true &&
+    c.messages.every((m) => m.role !== 'user' || m.command === true)
+  )
+}
+
 export function appendMessageToConversation(
   c: Conversation,
   message: Message,
@@ -1174,11 +1353,7 @@ export function appendMessageToConversation(
     next.status = 'working'
     next.statusReason = undefined
   }
-  if (
-    !c.titleManual &&
-    startsTurn &&
-    c.messages.every((m) => m.role !== 'user')
-  ) {
+  if (!c.titleManual && startsTurn && hasNoAsk(c)) {
     next.title = deriveTitle(message.content)
   }
   return next
@@ -1197,10 +1372,31 @@ export interface ConversationsApi {
   /** Exact session ids confirmed absent/deleted by session-manager. */
   missingConversationIds: ReadonlySet<string>
   createNew: (draft?: { text: string; title?: string }) => string
+  /**
+   * Bring back an unsent draft under its own id (a column of the shared layout shows it, but this browser never
+   * had it, or lost it in a reload): local only, materialised on its first send like any draft. Not selected.
+   */
+  restoreDraft: (id: string, draft: { text: string; title?: string }) => void
   select: (id: string) => void
   /** Keep one session hydrated and subscribed while a chat panel is mounted. */
   watchConversation: (id: string) => () => void
   rename: (id: string, title: string) => void
+  /**
+   * Save "Conversation details" (chat-projects §1.3.5): one
+   * `session::patch-meta` (or a `set-meta` on an older engine) for the name,
+   * the description and its switch, then `harness::projects::assign` when
+   * the project changed. Rejects with the engine's error.
+   */
+  saveDetails: (id: string, draft: ConversationDetailsDraft) => Promise<void>
+  /**
+   * A conversation's Claude Code account (chat-projects §4.3.4): an account
+   * id pins it, `"global"` follows the global, null goes back to its
+   * project's. One `session::patch-meta` of `claude_account` alone, never a
+   * `set-meta`; the local conversation follows, and comes back on a refusal.
+   */
+  setClaudeAccount: (id: string, account: string | null) => Promise<void>
+  /** Move a conversation (and its subagents and sidechats) to a project, or `none`. */
+  moveToProject: (id: string, projectId: string) => Promise<void>
   remove: (id: string, options?: DeleteSessionTreeOptions) => Promise<void>
   setModel: (id: string, model: ModelId) => void
   /** Persist this session's reasoning effort and remember it for new chats. */
@@ -1395,7 +1591,15 @@ export function mergeHydratedTranscript(
       ...messages.slice(first).filter((m) => !belongsToEntry(m.id, entryId)),
     ]
   }
-  return messages
+  // The page never knows how long a thought took; the window may have timed
+  // it while it streamed (`timeThought`). Keep that through the re-read.
+  const liveThoughts = new Map<string, ThoughtMessage>()
+  for (const m of live) if (m.role === 'thought') liveThoughts.set(m.id, m)
+  if (liveThoughts.size === 0) return messages
+  return messages.map((m) => {
+    const prior = m.role === 'thought' ? liveThoughts.get(m.id) : undefined
+    return prior && m.role === 'thought' ? timeThought(m, prior) : m
+  })
 }
 
 /** Insert `rows` (all of entry `entryId`, absent from `messages`) where the
@@ -1756,6 +1960,44 @@ export function useConversations(
     },
     [],
   )
+
+  // A metadata event does not say whether the session's updated_at moved
+  // (touch: false keeps it), so the time is read back, once per burst:
+  // bring_existing writes one event per conversation.
+  const updatedAtReadTimersRef = useRef(
+    new Map<string, ReturnType<typeof setTimeout>>(),
+  )
+  const readUpdatedAt = useCallback(
+    (sessionId: string) => {
+      const timers = updatedAtReadTimersRef.current
+      const pending = timers.get(sessionId)
+      if (pending) clearTimeout(pending)
+      timers.set(
+        sessionId,
+        setTimeout(() => {
+          timers.delete(sessionId)
+          void getSession(sessionId).then(
+            (meta) => {
+              if (meta)
+                patchConversation(sessionId, (conversation) =>
+                  withServerUpdatedAt(conversation, meta),
+                )
+            },
+            // The next list read or event brings the time; nothing to show.
+            () => undefined,
+          )
+        }, UPDATED_AT_READ_DELAY_MS),
+      )
+    },
+    [patchConversation],
+  )
+  useEffect(() => {
+    const timers = updatedAtReadTimersRef.current
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer)
+      timers.clear()
+    }
+  }, [])
 
   const markConversationMissing = useCallback((id: string) => {
     setMissingSessionIds((current) =>
@@ -2157,12 +2399,29 @@ export function useConversations(
         onMetaUpdated: (event) => {
           clearConversationMissing(event.session_id)
           missingSessionLookupGenerationRef.current.delete(event.session_id)
-          const known = conversationsRef.current.some(
+          const current = conversationsRef.current.find(
             (conversation) => conversation.id === event.session_id,
           )
+          const known = current !== undefined
+          const next = current && applyConversationMetadataEvent(current, event)
+          // Like editMeta: an edit before the next render builds on this event.
+          if (next)
+            conversationsRef.current = conversationsRef.current.map((c) =>
+              c === current ? next : c,
+            )
           patchConversation(event.session_id, (conversation) =>
             applyConversationMetadataEvent(conversation, event),
           )
+          // A harness move re-roots the chat without going through
+          // setWorkingDir: that would write the root back and make the
+          // agent's worktree the folder for new chats.
+          const movedTo = next?.workingDir
+          if (movedTo && movedTo !== current?.workingDir)
+            void releaseConsoleClaimIfAny(event.session_id, {
+              keepPath: movedTo,
+            })
+          // The row's time is the session's updated_at, never this event's.
+          if (known) readUpdatedAt(event.session_id)
           if (!known) {
             const requireWatched =
               (watchCountsRef.current.get(event.session_id) ?? 0) > 0
@@ -2203,6 +2462,8 @@ export function useConversations(
           }
         },
         onDeleted: (event) => {
+          // A deleted chat never comes back as the draft it started as.
+          retireChatDraftSeed(event.session_id)
           markConversationMissing(event.session_id)
           invalidateSessionMetaLookup(event.session_id)
           pendingCompletionBellRef.current.delete(event.session_id)
@@ -2248,6 +2509,7 @@ export function useConversations(
     patchConversation,
     invalidateSessionMetaLookup,
     lookupSessionMeta,
+    readUpdatedAt,
   ])
 
   /* ── Visible-session transcripts: live reconcile + hydration ──────────── */
@@ -2629,12 +2891,21 @@ export function useConversations(
     // pick so drafts still on it follow the provider default when it arrives.
     const interim = interimModelRef.current
     interimModelRef.current = preferred ? null : fallback
+    const last = loadLastModel()
+    const draftModel = last && valid.has(last) ? last : fallback
     setConversations((prev) => {
-      return applyCatalogModelFallback(prev, valid, fallback, interim)
+      return applyCatalogModelFallback(
+        prev,
+        valid,
+        fallback,
+        interim,
+        draftModel,
+      )
     })
-    // The person's last pick is kept even when this read lacks it (a provider
-    // restarting, a key being re-entered): new chats skip it while it is
-    // missing (`startingModel`) and use it again once it is back.
+    // The person's last model is kept even when this read lacks it (a
+    // provider still starting, a key being re-entered): new chats and the
+    // open unsent draft skip it while it is missing and return to it once
+    // it is back.
   }, [catalogSig, catalogReady, preferredModel, firstCatalogKey])
 
   useEffect(() => {
@@ -2690,6 +2961,31 @@ export function useConversations(
       return next.id
     },
     [conversations, activeId, preferredModel, catalogSig, firstCatalogKey],
+  )
+
+  const restoreDraft = useCallback(
+    (id: string, draft: { text: string; title?: string }) => {
+      if (conversationsRef.current.some((c) => c.id === id)) return
+      const restored: Conversation = {
+        ...emptyConversation(
+          startingModel(
+            loadLastModel(),
+            catalogSig ? new Set(catalogSig.split('\u0001')) : null,
+            preferredModel,
+            firstCatalogKey,
+          ),
+          loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
+          // What this browser typed in it since beats the text it was opened with.
+          { ...draft, text: loadDraftText(id) ?? draft.text },
+        ),
+        id,
+      }
+      setConversations((list) =>
+        list.some((c) => c.id === id) ? list : [restored, ...list],
+      )
+      clearConversationMissing(id)
+    },
+    [preferredModel, catalogSig, firstCatalogKey, clearConversationMissing],
   )
 
   const select = useCallback((id: string) => {
@@ -2769,35 +3065,67 @@ export function useConversations(
     ],
   )
 
-  /** Sessions with a write queued for this tick, and the title it carries. */
-  const metaWriteQueueRef = useRef(new Map<string, string | undefined>())
+  /** Sessions with a write queued for this tick: the title it carries, and
+   *  the non-console metadata keys it touched (a patch-meta write names them). */
+  const metaWriteQueueRef = useRef(
+    new Map<string, { title?: string; keys: Set<string> }>(),
+  )
+  /** Each session's last metadata write, so the next one waits for it. */
+  const metaWriteChainRef = useRef(new Map<string, Promise<void>>())
 
   /* Every edit of one tick lands as ONE write, built after the last of them:
      a model pick also sets that model's effort (two setters, one handler),
      and a write built between the two would carry only half of the pick.
-     ponytail: writes from different ticks are not ordered, and the backend
-     may apply two in flight either way; a revision check on set-meta is the
-     upgrade path if that ever shows up. */
+     Writes for one session go out one at a time and each is built when it
+     goes, from the live mirror: set-meta replaces the stored metadata
+     wholesale, so an automatic heading that was still in flight can never
+     land after (and undo) a rename, and a write that waited carries the
+     latest title and `title_manual`, not the ones of its own tick. */
   const writeMeta = useCallback(
-    (id: string, title?: string) => {
+    (id: string, title?: string, keys: readonly string[] = []) => {
       const queue = metaWriteQueueRef.current
-      const scheduled = queue.has(id)
-      queue.set(id, title ?? queue.get(id))
-      if (scheduled) return
+      const queued = queue.get(id)
+      if (queued) {
+        if (title) queued.title = title
+        for (const key of keys) queued.keys.add(key)
+        return
+      }
+      queue.set(id, { title, keys: new Set(keys) })
       queueMicrotask(() => {
-        const queuedTitle = queue.get(id)
+        const entry = queue.get(id)
         queue.delete(id)
-        const conv = conversationsRef.current.find((c) => c.id === id)
-        if (!serverEnabled || !conv || conv.draft) return
-        // A read-only session keeps its metadata; only a rename is written.
-        if (conv.sessionMetadata?.read_only === true && !queuedTitle) return
-        void setSessionMeta({
-          session_id: id,
-          ...(queuedTitle ? { title: queuedTitle } : {}),
-          metadata: metadataForWrite(conv),
-        }).catch((err) => {
-          if (import.meta.env.DEV)
-            console.warn('[conversations] set_meta failed', err)
+        const queuedTitle = entry?.title
+        if (!serverEnabled) return
+        const chains = metaWriteChainRef.current
+        const write = (chains.get(id) ?? Promise.resolve()).then(async () => {
+          const conv = conversationsRef.current.find((c) => c.id === id)
+          if (!conv || conv.draft) return
+          // A read-only session keeps its metadata; only a rename is written.
+          if (conv.sessionMetadata?.read_only === true && !queuedTitle) return
+          // A write that waited carries the latest title, not its tick's.
+          const title = queuedTitle ? conv.title || queuedTitle : undefined
+          const full = metadataForWrite(conv)
+          const written = getChatCapabilities().patchMeta
+            ? patchSessionMeta({
+                session_id: id,
+                ...(title ? { title } : {}),
+                ...(conv.sessionMetadata?.read_only === true
+                  ? {}
+                  : consoleMetadataPatch(full, entry?.keys)),
+              })
+            : setSessionMeta({
+                session_id: id,
+                ...(title ? { title } : {}),
+                metadata: full,
+              })
+          await Promise.resolve(written).catch((err) => {
+            if (import.meta.env.DEV)
+              console.warn('[conversations] set_meta failed', err)
+          })
+        })
+        chains.set(id, write)
+        void write.then(() => {
+          if (chains.get(id) === write) chains.delete(id)
         })
       })
     },
@@ -2809,12 +3137,17 @@ export function useConversations(
      and the write sees both: a write built from the render's `conversations`
      re-sent the pre-pick model right after the pick. */
   const editMeta = useCallback(
-    (id: string, edit: (c: Conversation) => Conversation, title?: string) => {
+    (
+      id: string,
+      edit: (c: Conversation) => Conversation,
+      title?: string,
+      keys?: readonly string[],
+    ) => {
       conversationsRef.current = conversationsRef.current.map((c) =>
         c.id === id ? edit(c) : c,
       )
       patchConversation(id, edit)
-      writeMeta(id, title)
+      writeMeta(id, title, keys)
     },
     [patchConversation, writeMeta],
   )
@@ -2831,6 +3164,128 @@ export function useConversations(
       else patchConversation(id, edit)
     },
     [patchConversation, editMeta],
+  )
+
+  const moveToProject = useCallback(
+    async (id: string, projectId: string) => {
+      const conv = conversationsRef.current.find((c) => c.id === id)
+      if (!conv) return
+      const previous = conv.projectId
+      const edit = (c: Conversation): Conversation => ({
+        ...c,
+        projectId,
+        sessionMetadata: {
+          ...(c.sessionMetadata ?? {}),
+          project_id: projectId,
+        },
+      })
+      conversationsRef.current = conversationsRef.current.map((c) =>
+        c.id === id ? edit(c) : c,
+      )
+      patchConversation(id, edit)
+      if (!serverEnabled || conv.draft) return
+      try {
+        await assignProject([id], projectId)
+      } catch (err) {
+        const undo = (c: Conversation): Conversation => ({
+          ...c,
+          projectId: previous,
+          sessionMetadata: patchSessionMetadata(c.sessionMetadata, {
+            project_id: previous,
+          }),
+        })
+        conversationsRef.current = conversationsRef.current.map((c) =>
+          c.id === id ? undo(c) : c,
+        )
+        patchConversation(id, undo)
+        throw err
+      }
+    },
+    [serverEnabled, patchConversation],
+  )
+
+  const saveDetails = useCallback(
+    async (id: string, draft: ConversationDetailsDraft) => {
+      const conv = conversationsRef.current.find((c) => c.id === id)
+      if (!conv) return
+      const patch = buildDetailsPatch(conv, draft, Date.now())
+      if (patch) {
+        const edit = (c: Conversation): Conversation => {
+          const sessionMetadata = applyPatchToMetadata(c.sessionMetadata, patch)
+          return {
+            ...c,
+            ...(patch.title ? { title: patch.title, titleManual: true } : {}),
+            ...(patch.description !== undefined
+              ? conversationProjectFields(patch.description, sessionMetadata)
+              : {}),
+            projectId: c.projectId,
+            sessionMetadata,
+            updatedAt: Date.now(),
+          }
+        }
+        conversationsRef.current = conversationsRef.current.map((c) =>
+          c.id === id ? edit(c) : c,
+        )
+        patchConversation(id, edit)
+        if (serverEnabled && !conv.draft) {
+          const head = {
+            session_id: id,
+            ...(patch.title ? { title: patch.title } : {}),
+            ...(patch.description !== undefined
+              ? { description: patch.description }
+              : {}),
+          }
+          if (getChatCapabilities().patchMeta) {
+            await patchSessionMeta({
+              ...head,
+              set: patch.set,
+              ...(patch.unset.length ? { unset: patch.unset } : {}),
+            })
+          } else {
+            const latest = conversationsRef.current.find((c) => c.id === id)
+            await setSessionMeta({
+              ...head,
+              metadata: latest ? metadataForWrite(latest) : {},
+            })
+          }
+        }
+      }
+      if (draft.projectId !== (conv.projectId ?? 'none')) {
+        await moveToProject(id, draft.projectId)
+      }
+    },
+    [serverEnabled, patchConversation, moveToProject],
+  )
+
+  const setClaudeAccount = useCallback(
+    async (id: string, account: string | null) => {
+      const conv = conversationsRef.current.find((c) => c.id === id)
+      if (!conv) return
+      const previous = conv.sessionMetadata?.claude_account
+      const write =
+        (value: unknown) =>
+        (c: Conversation): Conversation => ({
+          ...c,
+          sessionMetadata: patchSessionMetadata(c.sessionMetadata, {
+            claude_account: value ?? undefined,
+          }),
+        })
+      conversationsRef.current = conversationsRef.current.map((c) =>
+        c.id === id ? write(account)(c) : c,
+      )
+      patchConversation(id, write(account))
+      if (!serverEnabled || conv.draft) return
+      try {
+        await setConversationAccount(id, account)
+      } catch (err) {
+        conversationsRef.current = conversationsRef.current.map((c) =>
+          c.id === id ? write(previous)(c) : c,
+        )
+        patchConversation(id, write(previous))
+        throw err
+      }
+    },
+    [serverEnabled, patchConversation],
   )
 
   const remove = useCallback(
@@ -2918,11 +3373,16 @@ export function useConversations(
   // race on the wholesale metadata replace.
   const setSessionMetadata = useCallback(
     (id: string, patch: Record<string, unknown>) =>
-      editMeta(id, (c) => ({
-        ...c,
-        sessionMetadata: patchSessionMetadata(c.sessionMetadata, patch),
-        updatedAt: Date.now(),
-      })),
+      editMeta(
+        id,
+        (c) => ({
+          ...c,
+          sessionMetadata: patchSessionMetadata(c.sessionMetadata, patch),
+          updatedAt: Date.now(),
+        }),
+        undefined,
+        Object.keys(patch),
+      ),
     [editMeta],
   )
 
@@ -2989,7 +3449,7 @@ export function useConversations(
       // DirectoryPicker persists before selection; this also covers working
       // directory changes initiated by extensions and other control surfaces.
       if (dir && serverEnabled)
-        void upsertHarnessProject(dir).catch(() => undefined)
+        void upsertSavedFolder(dir).catch(() => undefined)
       // Moving the working directory away from a console-claimed worktree
       // releases the claim (keepPath guards the pick-this-worktree flow,
       // which records the claim before updating the dir).
@@ -3007,14 +3467,59 @@ export function useConversations(
     [patchConversation],
   )
 
+  /* The first ask names the chat twice: at once with its opening words
+     (appendMessageToConversation), then with a short heading the chat's
+     model writes. The heading replaces the words only while they are still
+     the title, so a rename made in the meantime wins. */
+  const requestHeading = useCallback(
+    (id: string, prompt: string, model: ModelId | null, derived: string) => {
+      void getIiiClient()
+        .then((client) =>
+          summarizeChatTitle(client, { sessionId: id, prompt, model }),
+        )
+        .then((heading) => {
+          const current = conversationsRef.current.find((c) => c.id === id)
+          if (
+            !heading ||
+            !current ||
+            current.titleManual ||
+            current.title !== derived ||
+            heading === derived
+          )
+            return
+          editMeta(id, (c) => ({ ...c, title: heading }), heading)
+        })
+        .catch(() => {})
+    },
+    [editMeta],
+  )
+
   const appendMessage = useCallback(
-    (id: string, message: Message) =>
+    (id: string, message: Message) => {
+      const before = conversationsRef.current.find((c) => c.id === id)
       patchConversation(id, (c) =>
         c.sessionMetadata?.read_only === true
           ? c
           : appendMessageToConversation(c, message),
-      ),
-    [patchConversation],
+      )
+      if (
+        serverEnabled &&
+        before &&
+        before.sessionMetadata?.read_only !== true &&
+        !before.titleManual &&
+        message.role === 'user' &&
+        !message.command &&
+        hasNoAsk(before)
+      ) {
+        requestHeading(
+          id,
+          message.content,
+          before.model,
+          deriveTitle(message.content),
+        )
+      }
+    },
+    [patchConversation, requestHeading, serverEnabled],
   )
 
   const updateMessage = useCallback(
@@ -3207,16 +3712,32 @@ export function useConversations(
           ? deriveTitle(titleHint)
           : conv.title
       try {
+        // A chat started in one of a project's folders (or from the
+        // project's "+") is stamped with it at creation (chat-projects D8).
+        const projectId =
+          conv.projectId ??
+          (getChatCapabilities().projects
+            ? projectOf(conv.workingDir, getChatProjectsState().projects)?.id
+            : undefined)
         const resp = await ensureSessionApi({
           session_id: id,
           title,
-          metadata: metadataFor(conv),
+          metadata: {
+            ...metadataFor(conv),
+            ...(projectId ? { project_id: projectId } : {}),
+          },
           // A chat someone starts here is a user session; automations and
           // the e2e suite name their own kind when they create theirs.
           kind: 'user',
         })
-        // Sent: the session holds its draft now, not the new chat's slot.
+        // The chat the person started last is what the next one starts on,
+        // so a provider they chose sticks instead of falling back to a default.
+        if (conv.model) saveLastModel(conv.model)
+        if (conv.thinkingLevel) saveLastThinkingLevel(conv.thinkingLevel)
+        // Sent: the session holds its draft now, not the new chat's slot (nor the layout's seed).
         forgetNewChatDraft(id)
+        retireChatDraftSeed(id)
+        saveDraftText(id, '')
         patchConversation(id, (c) => ({
           ...mergeConversationMeta(
             { ...c, draft: false, hydrated: false },
@@ -3327,6 +3848,7 @@ export function useConversations(
       // in-tab switches keep it, and in localStorage to outlive the browser.
       if (conv?.draft) {
         saveNewChatDraft(text)
+        saveDraftText(id, text)
         newChatDraftOwnerRef.current = id
       }
       if (!serverEnabled) return
@@ -3479,9 +4001,13 @@ export function useConversations(
     retryConversations,
     missingConversationIds,
     createNew,
+    restoreDraft,
     select,
     watchConversation,
     rename,
+    saveDetails,
+    setClaudeAccount,
+    moveToProject,
     remove,
     setModel,
     setThinkingLevel,

@@ -41,6 +41,35 @@ export const TRANSCRIPT_OLDER_PAGE_LIMIT = 25
 /** Sidebar page size (one page; `updated_desc` keeps recent chats first). */
 const LIST_PAGE_LIMIT = 200
 
+/**
+ * The last `session::list` page had a `next_cursor`: older sessions aren't
+ * listed here, so counts made from the list are lower bounds ("12+").
+ */
+let listHasMore = false
+const listHasMoreListeners = new Set<() => void>()
+
+function setListHasMore(next: boolean): void {
+  if (next === listHasMore) return
+  listHasMore = next
+  for (const listener of listHasMoreListeners) listener()
+}
+
+export function sessionListHasMore(): boolean {
+  return listHasMore
+}
+
+export function subscribeSessionListHasMore(listener: () => void): () => void {
+  listHasMoreListeners.add(listener)
+  return () => {
+    listHasMoreListeners.delete(listener)
+  }
+}
+
+/** Tests and stories: say whether the list stopped at its page. */
+export function setSessionListHasMoreForTests(next: boolean): void {
+  setListHasMore(next)
+}
+
 export async function listSessions(): Promise<SessionMeta[]> {
   const client = await getIiiClient()
   const resp = await client.call<{
@@ -51,7 +80,51 @@ export async function listSessions(): Promise<SessionMeta[]> {
     { limit: LIST_PAGE_LIMIT, order: 'updated_desc' },
     { timeoutMs: 10_000 },
   )
+  setListHasMore(Boolean(resp?.next_cursor))
   return resp?.sessions ?? []
+}
+
+/** A half-open `[start, end)` slice of a string, in UTF-16 code units. */
+export type TextRange = readonly [number, number]
+
+/** One `session::search` hit: a chat and why it matched. */
+export interface SessionSearchHit {
+  session_id: string
+  title: string
+  updated_at: number
+  matched_in: 'title' | 'content'
+  title_ranges: TextRange[]
+  /** The best-matching message, when the messages answered. */
+  snippet?: {
+    entry_id: string
+    role: 'user' | 'assistant'
+    text: string
+    ranges: TextRange[]
+  }
+}
+
+/**
+ * Find chats by what was said in them: fuzzy (word starts and typos match)
+ * over titles and message text, best first. A session-manager that predates
+ * `session::search` answers with an empty list rather than an error, so the
+ * palette falls back to its title match.
+ */
+export async function searchSessions(
+  query: string,
+  options: { limit?: number; timeoutMs?: number } = {},
+): Promise<SessionSearchHit[]> {
+  const client = await getIiiClient()
+  try {
+    const resp = await client.call<{ results?: SessionSearchHit[] }>(
+      'session::search',
+      { query, limit: options.limit ?? 20 },
+      { timeoutMs: options.timeoutMs ?? 5_000 },
+    )
+    return resp?.results ?? []
+  } catch (err) {
+    if (isMissingFunctionError(err)) return []
+    throw err
+  }
 }
 
 export async function getSession(
@@ -93,6 +166,24 @@ export async function setSessionMeta(input: {
 }): Promise<{ meta: SessionMeta }> {
   const client = await getIiiClient()
   return client.call('session::set-meta', input)
+}
+
+/**
+ * Merge metadata keys on the server (`session::patch-meta`, chat-projects
+ * D9): each key in `set` is replaced whole, each key in `unset` removed, and
+ * every other key is left as it is, so two writers never lose each other's
+ * keys. A key in both is refused (`bad_request`). Only on engines that list
+ * the function (`ChatCapabilities.patchMeta`); `setSessionMeta` otherwise.
+ */
+export async function patchSessionMeta(input: {
+  session_id: string
+  title?: string
+  description?: string
+  set?: Record<string, unknown>
+  unset?: string[]
+}): Promise<{ meta: SessionMeta }> {
+  const client = await getIiiClient()
+  return client.call('session::patch-meta', input)
 }
 
 /** `session::set-draft`'s answer: what is parked after the write. */

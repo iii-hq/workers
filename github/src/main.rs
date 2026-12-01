@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 use tokio::sync::RwLock;
 
 use github::config::Config;
@@ -94,7 +94,7 @@ async fn main() -> Result<()> {
     register_all(&iii, &cell, &called);
 
     // Register the webhook interface even when disabled; only activation uses backends.
-    github::webhooks::register(&iii, &cell, &cli.url).await;
+    github::webhooks::register(&iii, &cell).await;
 
     // Injectable console UI — after the github::* functions so the console can
     // attribute the assets.
@@ -111,7 +111,7 @@ async fn main() -> Result<()> {
 async fn wait_for_shutdown_signal() -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
+        use tokio::signal::unix::{SignalKind, signal};
         let mut sigterm = signal(SignalKind::terminate())?;
         tokio::select! {
             r = tokio::signal::ctrl_c() => r,

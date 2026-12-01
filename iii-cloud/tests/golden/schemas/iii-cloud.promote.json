@@ -1,0 +1,64 @@
+{
+  "description": "The page's own: open a pull request from one environment's branch into another's (dev into production) with the person's gh, in their project folder, listing the commits; returns the one already open for that head and base instead of a second. Merging it and the deploy stay the person's. Agents never call it.",
+  "function_id": "iii-cloud::promote",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::promote` input: the page's own.",
+    "properties": {
+      "from_environment_id": {
+        "description": "The environment whose branch goes into the other (dev).",
+        "type": "string"
+      },
+      "to_environment_id": {
+        "description": "The environment that takes it (production).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "from_environment_id",
+      "to_environment_id"
+    ],
+    "title": "PromoteRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "The pull request `iii-cloud::promote` opened, or found already open.",
+    "properties": {
+      "base": {
+        "description": "The `to` environment's branch.",
+        "type": "string"
+      },
+      "created": {
+        "description": "False when a pull request from `head` into `base` was already open.",
+        "type": "boolean"
+      },
+      "head": {
+        "description": "The `from` environment's branch.",
+        "type": "string"
+      },
+      "number": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "title": {
+        "type": "string"
+      },
+      "url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "base",
+      "created",
+      "head",
+      "number",
+      "title",
+      "url"
+    ],
+    "title": "Promoted",
+    "type": "object"
+  }
+}

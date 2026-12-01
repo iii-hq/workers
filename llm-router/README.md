@@ -38,14 +38,14 @@ const res = await iii.call({
     model: 'claude-sonnet-4',
     messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }], timestamp: Date.now() }],
   },
-  timeoutMs: 620_000, // outer timeout ≥ the router's 600s stream budget
+  timeoutMs: 1_520_000, // outer timeout ≥ the router's 1500s stream budget
 });
 // res: { ok, provider, model, stop_reason, usage }
 ```
 
 The streaming contract: every stream ends with exactly one terminal frame
 (`done` or `error`). When the router has to kill a stream itself (idle
-timeout, provider crash), it synthesizes the terminal frame and attaches the
+timeout, stream budget, provider crash), it synthesizes the terminal frame and attaches the
 partial content, so consumers never hang on a half-open stream.
 
 Both `router::chat` and `router::complete` accept an optional `retry_max`:
@@ -93,9 +93,37 @@ on `code` and `retryable`, never parse the prose.
 
 The main recovery codes are `router/provider_unavailable`,
 `router/capacity_exceeded`, `router/stream_idle_timeout`,
-`router/stream_incomplete`, `router/provider_auth_expired`,
-`router/provider_rate_limited`, `router/context_overflow`, and
-`router/provider_rejected`.
+`router/stream_incomplete`, `router/stream_timeout`,
+`router/provider_auth_expired`, `router/provider_rate_limited`,
+`router/context_overflow`, and `router/provider_rejected`.
+
+A provider can add `error_details` to its error terminal's assistant message:
+`{usage_limit, window?, resets_at_ms?}`, with `window` `five_hour` or `week`
+and `resets_at_ms` in milliseconds since the epoch. `usage_limit: true` means
+the account's usage limit is reached (today `provider-claude-code` sets it from
+Anthropic's `anthropic-ratelimit-unified-*` headers). The kind stays
+`rate_limited` and the code `router/provider_rate_limited`, but the router does
+not retry it, the `error` object says `retryable: false`, and it carries the
+same `error_details`. The field is omitted when absent, and readers that do not
+know it ignore it; any other `rate_limited` is retried as before.
+
+`router/stream_timeout` means the router's own `stream_timeout_ms` budget ran
+out before the provider finished. It is `permanent` and not retryable, because
+the same request would meet the same budget; raise `stream_timeout_ms` (and
+keep the caller's outer `router::chat` timeout above it) for longer
+generations.
+
+A malformed request fails before any provider call as a permanent
+`router/invalid_request` naming the first bad field. For `messages`, the router
+checks only the shape every message type it defines has always had, and every
+Rust provider in this repo requires: an object with a string
+`role`, an integer `timestamp` in milliseconds, and a `content` array of blocks
+tagged by a string `type`. OpenAI-style string content (`"content": "hi"`) is
+rejected here, with `messages[i].content` in the message. Everything else in a
+message is forwarded verbatim, so a provider newer than the router can accept
+roles and block types the router does not know. When the provider's typed input
+rejects a message, the caller gets the provider's own permanent
+`provider/invalid_request`, never a retried stream failure.
 
 ### Provider protocol
 
@@ -174,7 +202,7 @@ request handlers never poll `configuration::get`.
   },
   "routing_heuristics": [{ "pattern": "^gpt-", "provider": "openai" }],
   "settings": {
-    "stream_timeout_ms": 600000,
+    "stream_timeout_ms": 1500000,
     "idle_timeout_ms": 120000,
     "retry_max": 2,
     "output_token_max": 32000
@@ -184,7 +212,7 @@ request handlers never poll `configuration::get`.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `stream_timeout_ms` | `600000` | Hard budget for one streamed turn. |
+| `stream_timeout_ms` | `1500000` | Hard budget for one provider stream attempt. Expiry ends the turn with `router/stream_timeout` and is not retried. |
 | `idle_timeout_ms` | `120000` | Max silence between provider frames before the attempt is cut. |
 | `retry_max` | `2` | Retries per turn for retryable failures before the first forwarded frame (`0`–`10`). |
 | `output_token_max` | unset | Optional ceiling on `max_output_tokens`. Unset forwards each model's own output ceiling, so providers run without an artificial limit; set it only to cap spend. |
@@ -323,12 +351,11 @@ Delivery is iii's: every call reaches each observer whose filters match, and
 the router calls a function only while it is observed. The ready event is a
 call for one observer: the router calls `router::on-ready` with metadata
 `{ "for_observer": "<observer id>" }`, and only that observer matches it, so
-its target receives the event in the shape its `deliver` names, like any
-other event. Observe with `deliver: 'output'` so the target receives the
-event itself:
+its target receives the `Observed` envelope like any other event. Observe
+with `capture: ['output']` so the envelope carries the event at `output`:
 
 ```ts
-iii.registerFunction('my-worker::on-models-changed', async (event) => {
+iii.registerFunction('my-worker::on-models-changed', async ({ output: event }) => {
   console.log('catalog changed:', event); // { provider, count }
   return {};
 });
@@ -337,7 +364,7 @@ iii.observe(
   {
     function_id: 'router::models::on-changed',
     filters: { 'input.provider': { $eq: 'anthropic' } },
-    deliver: 'output',
+    capture: ['output'],
   },
   'my-worker::on-models-changed',
 );

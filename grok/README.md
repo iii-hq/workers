@@ -88,7 +88,7 @@ Two ids come back from every run. `session_id` is the iii session id: the key fo
 | `grok::on-raw-event` | Event feed: raw streaming-json events of one session (args `{ session_id }`) |
 | `grok::on-config-change` | Internal: observes `configuration::on-updated` and reloads the configuration |
 
-`grok::run` accepts either a bare `prompt` string or a `messages` array (`[{ role: 'user', content: [{ type: 'text', text }] }]`) — the same input contract as the claude-code worker and `run::start_and_wait`, so the acp worker drives Grok with `--brain-fn grok::run` — plus `model`, `cwd`, `always_approve`, and `iii_context`.
+`grok::run` accepts either a bare `prompt` string or a `messages` array (`[{ role: 'user', content: [{ type: 'text', text }] }]`) — the same input contract as `claude::run`, so the acp worker drives Grok with `--brain-fn grok::run` — plus `model`, `cwd`, `always_approve`, and `iii_context`.
 
 ### Raw events
 
@@ -108,12 +108,12 @@ The worker provides two functions that carry one session's frames. Observe one w
 | `grok::on-raw-event` | `{ session_id }` | every streaming-json line, verbatim |
 
 ```ts
-iii.registerFunction('my-app::on-grok-frame', async (frame) => {
+iii.registerFunction('my-app::on-grok-frame', async ({ output: frame }) => {
   // frame: { session_id, event_id, seq, epoch, source, event }
 })
 
 iii.observe(
-  { function_id: 'grok::on-agent-event', args: { session_id: 'sess-1' }, deliver: 'output' },
+  { function_id: 'grok::on-agent-event', args: { session_id: 'sess-1' }, capture: ['output'] },
   'my-app::on-grok-frame',
   { metadata: { conn: 'c1' } }, // optional: reaches your function as its metadata
 )
@@ -121,7 +121,7 @@ iii.observe(
 
 `session_id` is required (non-empty, at most 512 characters) and is the only arg; the engine rejects any other with `INVALID_ARGS`. Each function accepts at most 256 observers, and one more is rejected with `OBSERVER_LIMIT`. Both functions are private: only this worker calls them, and any worker may observe them.
 
-Each frame is one fire-and-forget call of the function, and the event it returns is what its session's observers observe (with `deliver: 'output'`, your function receives it as its input):
+Each frame is one fire-and-forget call of the function, and the event it returns is what its session's observers observe (with `capture: ['output']`, your function receives the `Observed` envelope with it at `output`):
 
 ```json
 {

@@ -68,7 +68,7 @@ To render live instead of polling, register a handler function and observe
 an event function with it:
 
 ```rust
-use iii_sdk::{Deliver, Error, RegisterFunction, Source};
+use iii_sdk::{Capture, Error, RegisterFunction, Source};
 use serde_json::{json, Value};
 
 iii.register_function(
@@ -87,7 +87,7 @@ iii.observe(
             "input.session_id": { "$eq": session_id },
             "input.message.role": { "$in": ["assistant"] },
         }))
-        .deliver(Deliver::Output),
+        .capture([Capture::Output]),
     "my-ui::on-message-updated",
 );
 ```
@@ -97,12 +97,49 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (21 `session::*` functions: lifecycle,
+The full function surface (23 `session::*` functions: lifecycle,
 messages, branching/fork, attachments) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
+
+Two functions write a session's title, description and metadata.
+`session::set-meta` replaces the whole metadata map with the one it is given.
+`session::patch-meta { session_id, title?, description?, set?, unset?, touch? }`
+merges on the server, under the session's write lock: each key in `set`
+replaces that top-level key whole, each key in `unset` is removed, and every
+key the patch does not name stays as stored, so two writers that each change
+their own keys never lose one another's. A key named in both `set` and
+`unset` is refused (`session/invalid_request`), an unknown session is
+`session/not_found`, and a patch that changes nothing writes nothing. It
+calls `session::on-meta-updated` once, with the merged metadata, and answers
+`{ meta }`. Like `set-meta`, a write bumps `updated_at`, which orders
+`session::list`; `touch: false` keeps it, for writes that are not activity
+(the harness moving a conversation into a project) and must not re-order
+lists; the write and its event happen all the same. Write metadata with
+`patch-meta` unless you mean to replace it all.
+
+`session::list` accepts `roots: true` to keep only sessions whose metadata
+has no `spawned_by` key (missing or empty metadata qualifies). Omit `roots`
+or set it to false to include sub-agents. This combines with `status`,
+`kinds` and `metadata` filters before ordering and pagination, so `limit`
+counts matching root sessions.
+
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render
 provenance without a second lookup.
+
+`session::search` finds chats by what was said in them: every query word
+must land in the session's title or the text of its user/assistant messages
+(function calls, their results and thinking are not indexed), as a whole
+word, a word's start, or a typo away (one edit from four letters, two from
+eight, first letter fixed). Hits rank title matches first, then a message
+holding the words as a phrase, then a message holding them all, then looser
+matches, newest first within each; each carries the title's matched ranges
+and, for a message match, a snippet of the best message with its matched
+words marked (UTF-16 ranges). `kinds` defaults to `["user"]`; `roots: true`
+leaves sub-agents out. A query is at most 256 characters and 16 words;
+longer is `session/invalid_request`. The per-session text is cached and
+rebuilt when the session's `updated_at` or `message_count` moves or this
+instance writes to its transcript.
 
 Sessions can be mentioned in a chat as `@session(id="<session_id>")`
 (see [`crates/mention-contract`](../crates/mention-contract/README.md)).
@@ -111,6 +148,23 @@ sessions by title words or id (top-level chats before sub-agents, e2e
 sessions and the asking session left out) and `session::mention::get`
 returns the pill, preview card and agent summary — never the parked
 draft — and declares the provider, whose details call is `session::get`.
+
+A file attached to a chat is mentioned as `@attachment(id="a_…")`, its
+stored attachment id. `session::attachments::mention::search` lists only the
+asking chat's attachments (`context.session_id`), newest first, then by name;
+`session::attachments::mention::get` resolves an id alone to the pill (name,
+size), the card (type, size, added) and the summary, and names
+`session::read-attachment` as the details call. That function is how an agent
+reads any attachment by id (`session_id` optional): a text file, or an office
+document as the markdown `document::to-markdown` makes of it, comes back in
+character windows (`offset`, `max_chars`, `next_offset`); a PDF, an image or
+any other file comes back with `how_to_read`, the exact `fp::pipe` calls that
+convert it (`pdf::to-markdown`) or save a copy in a temporary folder outside
+the agent's working folder, checked against the functions the engine has (a
+missing worker is named instead). A document without text says so, and one that
+does not convert comes back with the converter's reason, or the call that
+installs the `document` worker; both with the save call. Agents may call it
+without approval; the two mention functions are denied to them.
 
 ## Event functions
 
@@ -146,7 +200,7 @@ role `custom`.
 iii.observe(
     Source::function("session::on-message-added")
         .filters(json!({ "input.session_id": { "$eq": session_id } }))
-        .deliver(Deliver::Output),
+        .capture([Capture::Output]),
     "my-ui::on-message-added",
 );
 
@@ -154,19 +208,19 @@ iii.observe(
 iii.observe(
     Source::function("session::on-created")
         .filters(json!({ "input.session_metadata.owner": { "$eq": "u_1" } }))
-        .deliver(Deliver::Output),
+        .capture([Capture::Output]),
     "my-ui::on-session-created",
 );
 iii.observe(
     Source::function("session::on-deleted")
         .filters(json!({ "input.session_metadata.owner": { "$eq": "u_1" } }))
-        .deliver(Deliver::Output),
+        .capture([Capture::Output]),
     "my-ui::on-session-deleted",
 );
 
 // every status change (a spinner per session)
 iii.observe(
-    Source::function("session::on-status-changed").deliver(Deliver::Output),
+    Source::function("session::on-status-changed").capture([Capture::Output]),
     "my-ui::on-status-changed",
 );
 ```

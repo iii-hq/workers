@@ -1,0 +1,258 @@
+/* Secrets and variables (the secrets page), and ConfigImport's dialog. Every rule starts with [data-iii-ui='iii-cloud']. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 900px;
+  min-width: 0;
+  margin: 0 auto;
+}
+/* The kind menu shows on row hover, keyboard focus or an open menu; always on a touch screen. */
+[data-iii-ui='iii-cloud'] .iii-cloud-kind button {
+  opacity: 0;
+}
+[data-iii-ui='iii-cloud'] tr:hover .iii-cloud-kind button,
+[data-iii-ui='iii-cloud'] .iii-cloud-kind button:focus-visible,
+[data-iii-ui='iii-cloud'] .iii-cloud-kind button[aria-expanded='true'] {
+  opacity: 1;
+}
+@media (hover: none) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-kind button {
+    opacity: 1;
+  }
+}
+/* The title and what the file reads on the left, Paste a .env and Add on the right. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-form {
+  padding: 12px;
+}
+/* The choices above a row's input (env files, this environment's address). */
+[data-iii-ui='iii-cloud'] .iii-cloud-set-offers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 0 8px;
+}
+/* The names filter above the list. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set-search {
+  margin: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-skel {
+  display: block;
+  height: 120px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-note {
+  max-width: 720px;
+  line-height: 1.6;
+}
+/* The kind word with its menu. */
+[data-iii-ui='iii-cloud'] .iii-cloud-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+/* ConfigImport's dialog (the check opens it): which compose file, and what is copied. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cf {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cf-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cf-foot > p {
+  flex: 1 1 240px;
+}
+/* O2/O4: the workers' config, per worker: file → worker, its fields, what is left out. */
+[data-iii-ui='iii-cloud'] .iii-cloud-ci-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ci-list > li {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ci-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ci-fields {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-family: var(--font-code);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ci-out,
+[data-iii-ui='iii-cloud'] .iii-cloud-ci-skipped {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ci-skipped {
+  padding: 0;
+  list-style: none;
+}
+
+/* Configuration history (Config1, Phone-Config): a row per version, its diff under it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-hist {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-vrow {
+  display: grid;
+  grid-template-columns: 56px 84px 56px 96px 112px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 14px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-vrow.iii-cloud-vhead {
+  min-height: 32px;
+  border-top: 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] [data-open] > .iii-cloud-vrow,
+[data-iii-ui='iii-cloud'] [data-open] > .iii-cloud-vdiff {
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-num {
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-groups,
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-end {
+  justify-content: flex-end;
+  gap: 8px;
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-ext {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-ext svg {
+  width: 12px;
+  height: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-foot {
+  padding: 10px 14px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-vdiff {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 14px 14px 82px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dtab {
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-panel-raised);
+  overflow: hidden;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dwk {
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dline {
+  display: grid;
+  grid-template-columns: 160px auto 20px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  padding: 8px 12px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dval {
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dval[data-side='before'] {
+  background: var(--color-surface);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dval[data-side='after'] {
+  background: var(--color-ok-muted);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dval[data-unset] {
+  font-family: inherit;
+}
+/* Phone: a card per version, the diff inside it, the key above its change. */
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-card .iii-cloud-vdiff {
+  padding: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-card .iii-cloud-dline {
+  grid-template-columns: auto 16px minmax(0, 1fr);
+  padding: 10px 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-card .iii-cloud-dline > :first-child {
+  grid-column: 1 / -1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-card .iii-cloud-hist-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-vrow > .iii-cloud-linkbtn {
+  justify-self: start;
+}

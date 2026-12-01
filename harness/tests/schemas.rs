@@ -10,7 +10,7 @@
 
 mod support;
 
-use harness::surface::{catalog, FunctionSpec};
+use harness::surface::{FunctionSpec, catalog};
 
 fn golden_file_name(function_id: &str) -> String {
     format!("schemas/{}.json", function_id.replace("::", "."))
@@ -44,6 +44,26 @@ fn deletion_event_schema_matches_golden() {
 }
 
 #[test]
+fn ask_event_schemas_match_goldens() {
+    let entry = harness::surface::schema_value::<harness::ask_store::Entry>();
+    for function_id in [
+        harness::events::ON_ASK_FN,
+        harness::events::ON_ASK_SETTLED_FN,
+    ] {
+        let actual = serde_json::json!({
+            "function_id": function_id,
+            "request_format": entry.clone(),
+            "response_format": entry.clone(),
+        });
+        support::check_golden(
+            &golden_file_name(function_id),
+            &(serde_json::to_string_pretty(&actual).unwrap() + "\n"),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn catalog_lists_all_functions_in_registration_order() {
     let ids: Vec<&str> = catalog().iter().map(|s| s.function_id).collect();
     assert_eq!(
@@ -53,6 +73,10 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::compact",
             "harness::spawn",
             "harness::ask",
+            "harness::ask::answer",
+            "harness::ask::withdraw",
+            "harness::ask::list",
+            "harness::link-card",
             "harness::observe",
             "harness::unobserve",
             "harness::turn",
@@ -68,6 +92,27 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::metrics",
             "harness::observers::list",
             "harness::observers::dispose",
+            "harness::set-description",
+            "harness::folders::list",
+            "harness::folders::upsert",
+            "harness::folders::delete",
+            "harness::projects::list",
+            "harness::projects::create",
+            "harness::projects::update",
+            "harness::projects::delete",
+            "harness::projects::assign",
+            "harness::projects::upsert",
+            "harness::context-items",
+            "harness::chat-settings::get",
+            "harness::chat-settings::set",
+            "harness::side-chat::open",
+            "harness::side-chat::close",
+            "harness::side-chat::keep",
+            "harness::side-chat::summarize",
+            "harness::retry",
+            "harness::metrics::account-split",
+            "harness::autocompact::models",
+            "harness::autocompact::log",
         ]
     );
 }
@@ -279,9 +324,10 @@ fn hook_function_formats_match_goldens() {
 #[test]
 fn hook_inputs_validate_against_their_published_formats() {
     use harness::hooks::HookPoint;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
-    let call = json!({ "id": "c_1", "function_id": "shell::run", "arguments": { "cmd": "ls" } });
+    let call = json!({ "id": "c_1", "function_id": "shell::run", "namespace": "laptop",
+        "implicit_namespace": "default", "arguments": { "cmd": "ls" } });
     let cases: [(HookPoint, Value); 6] = [
         (HookPoint::PreTurn, json!({})),
         (
@@ -294,7 +340,9 @@ fn hook_inputs_validate_against_their_published_formats() {
                 "functions_generation": 3,
                 "tools": [{ "name": "shell::run" }],
                 "expose": "agent_call",
-            } }),
+            },
+            "parent": { "session_id": "s_p", "turn_id": "t_p", "function_call_id": "fc" },
+            "parent_session_id": "s_root" }),
         ),
         (
             HookPoint::PostGenerate,
@@ -324,6 +372,7 @@ fn hook_inputs_validate_against_their_published_formats() {
             "step": 2,
             "depth": 1,
             "metadata": { "tenant": "acme" },
+            "own_namespace": "default",
         });
         input
             .as_object_mut()

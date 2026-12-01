@@ -1,4 +1,10 @@
-import { ArrowLeft, PanelRight, TriangleAlert } from 'lucide-react'
+import {
+  ArrowLeft,
+  Folder,
+  PanelRight,
+  PanelRightClose,
+  TriangleAlert,
+} from 'lucide-react'
 import {
   type ReactNode,
   useCallback,
@@ -10,7 +16,8 @@ import {
 } from 'react'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
-import { FullPermissionsBanner } from '@/components/permissions/FullPermissionsBanner'
+import { ProjectDot } from '@/components/projects/ProjectDot'
+import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import { Button } from '@/components/ui/Button'
 import { Hint } from '@/components/ui/Hint'
 import { IconButton } from '@/components/ui/IconButton'
@@ -19,6 +26,8 @@ import { PageHeader } from '@/components/ui/PageChrome'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
+import { useChatProjects } from '@/hooks/use-chat-projects'
+import { useChatSettings } from '@/hooks/use-chat-settings'
 import { uid } from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
@@ -32,7 +41,10 @@ import {
   DESKTOP_POINTER_QUERY,
   MOBILE_LAYOUT_QUERY,
   useMediaQuery,
+  WIDE_HEADER_QUERY,
 } from '@/hooks/use-media-query'
+import { useSideChatParent } from '@/hooks/use-side-chat-parent'
+import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
 import { useWorktreeEvents } from '@/hooks/use-worktree-events'
 import { expandAttachments } from '@/lib/attachments'
@@ -47,8 +59,28 @@ import {
   linkStoredAttachments,
   uploadAttachments,
 } from '@/lib/attachments/store'
+import {
+  SECTION_LABEL as AUTOCOMPACT_LABEL,
+  chipText as autocompactChipText,
+  conversationAutocompact,
+  effectiveTokens,
+} from '@/lib/autocompact'
 import type { ChatBackend } from '@/lib/backend'
 import { approvalBelongsToConversationTree } from '@/lib/backend/approval-events-live'
+import {
+  CLAUDE_CODE_PROVIDER,
+  parseAccountsError,
+  refreshClaudeAccounts,
+  retryTurn,
+  setConversationAccount,
+  setGlobalAccount,
+  useClaudeAccounts,
+} from '@/lib/backend/claude-accounts'
+import {
+  badgeCount,
+  contextItemCount,
+  useContextItems,
+} from '@/lib/backend/context-items'
 import {
   getTurnStatus,
   type HarnessImageBlock,
@@ -58,6 +90,7 @@ import {
   mergeFiredObservers,
   type SessionObserverInfo,
 } from '@/lib/backend/observers'
+import { NO_PROJECT, tildePath } from '@/lib/backend/projects'
 import {
   type SessionObserverLoader,
   startSessionObserverLoader,
@@ -68,18 +101,36 @@ import type {
   ContextUsageReport,
   QueuedMessagePreview,
 } from '@/lib/backend/types'
+import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
 import {
   AskInSideChatContext,
+  dismissedPullRequests,
   findSideChat,
+  SIDE_CHAT_LOCK_HINT,
+  SIDE_CHAT_QUOTES_KEY,
+  type SideChatMark,
   type SideChatQuote,
   SideChatQuotesContext,
+  SideChatRepliesContext,
   selectionQuote,
   sideChatMessages,
   sideChatQuote,
   sideChatQuotes,
+  sideChatRows,
   useQuoteHighlights,
 } from '@/lib/chat-aside'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import {
+  chatAccountResolution,
+  lockedAccountOf,
+  type TurnAccountRef,
+} from '@/lib/conversation-account'
+import {
+  effectiveModel as effectiveModelOf,
+  effectiveProvider,
+} from '@/lib/conversation-provider'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { syncEditorWorkspace } from '@/lib/editor-sync'
 import { errText } from '@/lib/errors'
@@ -89,6 +140,13 @@ import { ChatFileNavigation, openChatFile } from '@/lib/file-navigation'
 import { createWorkspaceFileSearch } from '@/lib/file-search'
 import { formatStopReason } from '@/lib/format-stop-reason'
 import { getIiiClient } from '@/lib/iii-client'
+import {
+  dismissLimit,
+  LockedAccountContext,
+  lastTurnFailure,
+  limitCardModel,
+  limitDismissed,
+} from '@/lib/limit-card'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
   onboardingWizardAvailable,
@@ -96,7 +154,11 @@ import {
 } from '@/lib/onboarding/open'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
-import { isCallSettled } from '@/lib/sessions/entry-mapper'
+import {
+  belongsToEntry,
+  entryIdOfMessage,
+  isCallSettled,
+} from '@/lib/sessions/entry-mapper'
 import {
   expandSlashInvocations,
   loadedSkillIds,
@@ -157,13 +219,21 @@ import {
   type WorkingDirScope,
 } from '@/types/chat'
 import type { PageCommandsApi } from '@/types/injectable-ui'
+import { AccountDot } from './AccountCard'
 import { ActiveSubagentChips } from './ActiveSubagentChips'
 import { AgentProfilePicker } from './AgentProfilePicker'
-import { idleComposerPlaceholder } from './agent-defaults'
+import { DEFAULT_AGENT_ID, idleComposerPlaceholder } from './agent-defaults'
+import {
+  actionRequiredText,
+  approvedAlwaysText,
+  filesystemDecisionText,
+} from './approval-announcements'
+import { ByAgentPill } from './ByAgentPill'
 import {
   type AsideRequest,
   type AsideTab,
   ChatAside,
+  CONTEXT_PANE_SHORTCUT,
   QuoteChip,
   SelectionToolbar,
 } from './ChatAside'
@@ -173,10 +243,25 @@ import {
   composerControlNodes,
 } from './Composer'
 import { ContextUsage } from './ContextUsage'
+import {
+  ConversationDetailsDialog,
+  type ConversationDetailsSection,
+} from './ConversationDetailsDialog'
 import { isSessionSubmitBlockedByHydration } from './chat-submit-blocking'
+import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
+import { LimitCard } from './LimitCard'
 import { MessageList } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
+import { QuestionNotice } from './QuestionNotice'
+import type { OffscreenQuestions, QuestionJumps } from './question-jump'
+import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
+import {
+  draftWithPulledBack,
+  pullBackQueued,
+  pulledBackNotice,
+  type QueuedRow,
+} from './stop-queued'
 import {
   agentIdForSend,
   DEFAULT_SYSTEM_PROMPT_STATE,
@@ -185,7 +270,13 @@ import {
   turnEstablishedFrom,
 } from './system-prompt-selection'
 import { deriveTurnVisualState } from './turn-visual-state'
+import { useAwaitingQuestions } from './use-awaiting-questions'
 import { useModelSwitch } from './use-model-switch'
+import {
+  type KeptReason,
+  type QueuedEditPayload,
+  useQueuedEdits,
+} from './use-queued-edits'
 import { WelcomeHandoff } from './WelcomeHandoff'
 
 /**
@@ -254,13 +345,8 @@ interface ChatViewProps {
   modelOptions: ModelOption[]
   catalogLoading?: boolean
   density?: 'route' | 'dock'
-  /** Header label for a session-pinned workspace panel. */
+  /** The chat's title, the header's label ('Chat' when absent). */
   panelTitle?: string
-  /**
-   * The open-chats tab row: when set (and there is no ← back button), it
-   * takes the header's left side in place of the title and agent label.
-   */
-  headerTabs?: ReactNode
   /** Close the hosting pane — the header's standard ✕ when present. */
   onRequestClose?: () => void
   /** The pane's command registrar: chat's keys and palette rows. */
@@ -299,6 +385,22 @@ interface ChatViewProps {
     onJumpToQuote?: (quote: SideChatQuote) => void
     /** On a phone: the one-row composer and a one-line quote. */
     compact?: boolean
+    /**
+     * An engine side chat (chat-projects §2.3.2): the model label with a
+     * lock instead of the picker, and sends that name no model or option
+     * (the harness runs the side chat on its lock).
+     */
+    locked?: { label: string; model?: string } | null
+    /** The composer's idle placeholder ("Ask aside…"). */
+    placeholder?: string
+    /** A quiet line above the composer: model, effort and account. */
+    metaLine?: string | null
+    /** Entry ids of the summary replies, drawn as summary cards. */
+    summaries?: readonly string[]
+    /** "Bring back" on every reply: the text goes to the conversation's composer. */
+    onBringBack?: (text: string) => void
+    /** "Bring back", or "Bring back to <title>" on a phone. */
+    bringBackLabel?: string
   }
   /** The pane edge the side panel hugs: opposite the conversation list. */
   asideSide?: 'left' | 'right'
@@ -312,7 +414,6 @@ export function ChatView({
   catalogLoading,
   density = 'route',
   panelTitle,
-  headerTabs,
   onRequestClose,
   commands,
   onBack,
@@ -326,6 +427,13 @@ export function ChatView({
   asideSide = 'right',
 }: ChatViewProps) {
   const readOnly = conversation.sessionMetadata?.read_only === true
+  // Beside the title in the header: read-only, or a non-default agent.
+  const headerAside = readOnly
+    ? 'Read-only'
+    : conversation.agentProfile &&
+        conversation.agentProfile.id !== DEFAULT_AGENT_ID
+      ? conversation.agentProfile.name
+      : null
   const imported =
     typeof conversation.sessionMetadata?.external_source === 'string'
   const [importedTurnEstablished, setImportedTurnEstablished] = useState<
@@ -362,23 +470,23 @@ export function ChatView({
     setModelPickerOpenRequest((current) => (current ?? 0) + 1)
   }, [readOnly])
   /* With no model yet, setup does the whole job — find a signed-in CLI or a
-     key on this machine, add the worker, store the key — where the picker
-     can only list providers. The picker stays the fallback. */
+ key on this machine, add the worker, store the key — where the picker
+ can only list providers. The picker stays the fallback. */
   const handleConfigureProvider = useCallback(() => {
     if (onboardingWizardAvailable()) requestOnboardingWizard('models')
     else handleOpenModelPicker()
   }, [handleOpenModelPicker])
   /* An agent profile that pins the model locks the model-and-reasoning panel
      (ChatSettingsSheet passes `modelDisabled` to the panel that carries the
-     effort control, not only to the model list). */
+ effort control, not only to the model list). */
   const modelLocked = Boolean(conversation.agentProfile?.model)
   const handleThinkingLevelChange = useCallback(
     (next: ThinkingLevel) => onUpdateThinkingLevel(conversation.id, next),
     [conversation.id, onUpdateThinkingLevel],
   )
   /* Lives on the conversation record, not in local state: the interactive
-     picker is on the new-session screen, so a reset on a tab switch (ChatPanel
-     keys this view by conversation id) would be invisible. */
+ picker is on the new-session screen, so a reset on a tab switch (ChatPanel
+ keys this view by conversation id) would be invisible. */
   const effectiveSystemPrompt =
     conversation.systemPrompt ?? DEFAULT_SYSTEM_PROMPT_STATE
   const abortRef = useRef<AbortController | null>(null)
@@ -397,12 +505,93 @@ export function ChatView({
   const phoneViewport = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const [asideRequest, setAsideRequest] = useState<AsideRequest | null>(null)
   const [asideSheetOpen, setAsideSheetOpen] = useState(false)
+  // The pane in sight (the column or the phone drawer), for the header's
+  // button and the context items' refresh rules (chat-projects §1.2.4).
+  const [asideVisible, setAsideVisible] = useState(false)
+  const realBackend = backend.id === 'real'
+  const chatCaps = useChatCapabilities(realBackend)
+  const chatProjects = useChatProjects(realBackend)
+  const chatSettings = useChatSettings(realBackend)
+  // The conversation's side chats as this tab's session list has them:
+  // their activity re-reads the context items (titles, counts, running).
+  const listedConversations = conversationsCtx?.conversations
+  const sideChatsHere = useMemo(
+    () =>
+      asideEnabled && listedConversations
+        ? findSideChat(listedConversations, conversation.id)
+        : [],
+    [asideEnabled, listedConversations, conversation.id],
+  )
+  const sideTick = sideChatsHere
+    .map((c) => `${c.id}:${c.updatedAt}:${c.status ?? ''}:${c.title}`)
+    .join('|')
+  const contextItems = useContextItems(conversation.id, {
+    enabled: asideEnabled && chatCaps.contextItems,
+    visible: asideVisible,
+    messageTick: `${conversation.messages.length}|${sideTick}`,
+  })
+  // Side chats from the engine (`harness::side-chat::*`), several per
+  // conversation; without them the pane keeps its own one-fork side chat.
+  const engineSideChats = asideEnabled && chatCaps.sideChats
+  const conversationMetadata = conversation.sessionMetadata
+  const dismissedPrKeys = useMemo(
+    () =>
+      new Set(dismissedPullRequests({ sessionMetadata: conversationMetadata })),
+    [conversationMetadata],
+  )
+  const contextCount = contextItems.items
+    ? contextItemCount(contextItems.items, dismissedPrKeys)
+    : 0
+  const [detailsOpen, setDetailsOpen] = useState(false)
+  const [detailsSection, setDetailsSection] = useState<
+    ConversationDetailsSection | undefined
+  >(undefined)
+  const openDetails = useCallback((section?: ConversationDetailsSection) => {
+    setDetailsSection(section)
+    setDetailsOpen(true)
+  }, [])
+  const chatProject =
+    conversation.projectId && conversation.projectId !== NO_PROJECT
+      ? (chatProjects.projects.find(
+          (project) => project.id === conversation.projectId,
+        ) ?? null)
+      : null
+  // Claude Code accounts (chat-projects §4.3): the chip and the limit card,
+  // for claude-code conversations on an engine with the whole feature.
+  const claudeAccounts = useClaudeAccounts(realBackend)
+  // The chip is for wide surfaces only (D138): the ADE wider than 768.
+  const wideHeader = useMediaQuery(WIDE_HEADER_QUERY)
+  // Putting the pane away is a request the pane carries out itself: it
+  // knows whether it is the column (fold it) or the drawer beside a narrow
+  // chat (close it). Writing the column's stored state alone left the
+  // drawer open.
+  const [asideHideSeq, setAsideHideSeq] = useState(0)
+  const hideAside = useCallback(() => {
+    if (phoneViewport) setAsideSheetOpen(false)
+    else setAsideHideSeq((seq) => seq + 1)
+  }, [phoneViewport])
+  // The name and the description open Conversation details (§1.3.5).
+  const canEditDetails =
+    conversationsCtx !== null &&
+    !side &&
+    !readOnly &&
+    conversation.draft !== true
   const showAside = useCallback(
     (tab: AsideTab, quote?: SideChatQuote) =>
       setAsideRequest((current) => ({
         seq: (current?.seq ?? 0) + 1,
         tab,
         ...(quote ? { quote } : {}),
+      })),
+    [],
+  )
+  // An observer roll-up in the transcript opens the Observers section.
+  const showObservers = useCallback(
+    () =>
+      setAsideRequest((current) => ({
+        seq: (current?.seq ?? 0) + 1,
+        tab: 'context',
+        section: 'observers',
       })),
     [],
   )
@@ -416,29 +605,96 @@ export function ChatView({
     },
     [showAside],
   )
-  // Keyed on the side chat's metadata object: the context value is rebuilt
-  // on every render, the metadata only when it changes, so the marks (and
-  // every message reading them) stay put while a reply streams.
-  const sideChatMetadata =
-    asideEnabled && conversationsCtx
-      ? findSideChat(conversationsCtx.conversations, conversation.id)
-          ?.sessionMetadata
-      : undefined
-  const heldQuotes = useMemo(() => {
-    const sent = sideChatQuotes(
-      sideChatMetadata ? { sessionMetadata: sideChatMetadata } : null,
-    )
-    return pendingQuote ? [...sent, pendingQuote] : sent
-  }, [sideChatMetadata, pendingQuote])
+  // The quotes every side chat of this chat sent (and the one waiting):
+  // their source messages stay marked here while a side chat holds them.
+  // Keyed on the quotes themselves, so the marks (and every message reading
+  // them) stay put while a reply streams.
+  const sentQuotesKey = JSON.stringify(
+    sideChatsHere.map((c) => c.sessionMetadata?.[SIDE_CHAT_QUOTES_KEY] ?? null),
+  )
+  // biome-ignore lint/correctness/useExhaustiveDependencies: sentQuotesKey stands for the side chats' quotes
+  const sentQuotes = useMemo(
+    () => sideChatsHere.flatMap((c) => sideChatQuotes(c)),
+    [sentQuotesKey],
+  )
+  const heldQuotes = useMemo(
+    () => (pendingQuote ? [...sentQuotes, pendingQuote] : sentQuotes),
+    [sentQuotes, pendingQuote],
+  )
+  // Engine side chats (chat-projects §2.3.1): "Side chat" on a reply forks
+  // at it, and the mark under each forked message opens its side chat.
+  const forkSideChat = useCallback(
+    (entryId: string) =>
+      setAsideRequest((current) => ({
+        seq: (current?.seq ?? 0) + 1,
+        tab: 'side-chat',
+        fork: { entryId },
+      })),
+    [],
+  )
+  const openSideChat = useCallback(
+    (id: string) =>
+      setAsideRequest((current) => ({
+        seq: (current?.seq ?? 0) + 1,
+        tab: 'side-chat',
+        openId: id,
+      })),
+    [],
+  )
+  const markPairs: [string, SideChatMark[]][] = []
+  if (engineSideChats) {
+    const rows = sideChatRows(
+      contextItems.items?.side_chats,
+      conversationsCtx?.conversations ?? [],
+      conversation.id,
+    ).sort((a, b) => a.createdAt - b.createdAt)
+    const byMessage = new Map<string, SideChatMark[]>()
+    for (const row of rows) {
+      const entryId = row.fromEntryId
+      if (!entryId) continue
+      // The last row the entry rendered: a reply split around its calls
+      // carries the mark under its end.
+      let target: string | null = null
+      for (const message of conversation.messages) {
+        if (belongsToEntry(message.id, entryId)) target = message.id
+      }
+      if (!target) continue
+      byMessage.set(target, [
+        ...(byMessage.get(target) ?? []),
+        { id: row.id, title: row.title },
+      ])
+    }
+    markPairs.push(...byMessage)
+  }
+  const markKey = JSON.stringify(markPairs)
+  const sideChatMarks = useMemo(
+    () => new Map<string, SideChatMark[]>(JSON.parse(markKey)),
+    [markKey],
+  )
   const sideChatValue = useMemo(
     () =>
       asideEnabled
         ? {
             ask: askInSideChat,
             quotedIds: new Set(heldQuotes.map((quote) => quote.messageId)),
+            ...(engineSideChats
+              ? {
+                  fork: forkSideChat,
+                  marks: sideChatMarks,
+                  open: openSideChat,
+                }
+              : {}),
           }
         : null,
-    [asideEnabled, askInSideChat, heldQuotes],
+    [
+      asideEnabled,
+      askInSideChat,
+      heldQuotes,
+      engineSideChats,
+      forkSideChat,
+      sideChatMarks,
+      openSideChat,
+    ],
   )
   // A quote card's way back: land this transcript on its source message.
   const [quoteFocusId, setQuoteFocusId] = useState<string | null>(null)
@@ -451,6 +707,23 @@ export function ChatView({
           }
         : null,
     [side],
+  )
+  // An engine side chat's replies: summary cards and "Bring back".
+  const sideSummariesKey = (side?.summaries ?? []).join('\n')
+  const onBringBack = side?.onBringBack
+  const bringBackLabel = side?.bringBackLabel ?? 'Bring back'
+  const sideRepliesValue = useMemo(
+    () =>
+      onBringBack
+        ? {
+            summaries: new Set(
+              sideSummariesKey ? sideSummariesKey.split('\n') : [],
+            ),
+            bringBack: onBringBack,
+            bringBackLabel,
+          }
+        : null,
+    [onBringBack, sideSummariesKey, bringBackLabel],
   )
   const sideSince = side?.since
   const sideFrom = side?.fromEntry
@@ -513,7 +786,7 @@ export function ChatView({
   const workingDirActivationRef = useRef<{
     path: string
     token: symbol
-    promise: Promise<string | null>
+    promise: Promise<string | null | undefined>
   } | null>(null)
   const [workingDirResolving, setWorkingDirResolving] = useState(false)
   const harnessBlocked = conversationsCtx
@@ -572,9 +845,9 @@ export function ChatView({
   const focusComposerOnOpen = useMediaQuery(DESKTOP_POINTER_QUERY)
 
   /* What the model on the other end can do with a picture, read at send time
-     rather than closed over: the send and edit-queued callbacks are built
-     before the catalog lookup below, and a model switched between typing and
-     sending has to be the one the guard judges. Filled in further down. */
+ rather than closed over: the send and edit-queued callbacks are built
+ before the catalog lookup below, and a model switched between typing and
+ sending has to be the one the guard judges. Filled in further down. */
   const visionRef = useRef<{ supports?: boolean; model: string | null }>({
     supports: undefined,
     model: null,
@@ -652,16 +925,109 @@ export function ChatView({
     })
   }, [conversation.messages, queuedDrafts.length])
 
+  // Drafts this tab has handed to the harness but not heard back about: they
+  // are not browsable yet (an edit would race the enqueue), so they stay
+  // out of the composer's ↑ list until `queueMessage` answers.
+  const [pendingQueueIds, setPendingQueueIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
+  // The queued message the composer is editing (`null` = a live draft). It
+  // was taken back out of the harness's queue when browsing began, so the
+  // composer is the only copy; the strip hides its row meanwhile.
+  const [browsedQueuedId, setBrowsedQueuedId] = useState<string | null>(null)
+  // Bumped to remount the composer so it picks up a draft written for it.
+  // The Composer clears itself as soon as it hands a payload over, but an imported session is
+  // only checked after that: a send it turns away goes back into the draft, and the Composer
+  // remounts to pick the text and chips up again.
+  const [composerGeneration, setComposerGeneration] = useState(0)
+  const queuedDraftsRef = useRef(queuedDrafts)
+  queuedDraftsRef.current = queuedDrafts
+  // The send path is defined further down (it needs the turn machinery);
+  // queued edits reach it through this ref.
+  const sendQueuedEditRef = useRef<
+    (payload: QueuedEditPayload, reason: KeptReason) => void
+  >(() => {})
+  const conversationIdRef = useRef(conversation.id)
+  conversationIdRef.current = conversation.id
+  const keepQueuedAsDraft = useCallback(
+    (
+      conversationId: string,
+      payload: QueuedEditPayload,
+      reason: KeptReason,
+    ) => {
+      if (!conversationsCtx) return
+      conversationsCtx.setDraftText(
+        conversationId,
+        draftWithPulledBack(conversationsCtx.getDraftText(conversationId), [
+          { id: 'queued-edit', text: payload.text },
+        ]),
+      )
+      if (payload.attachments.length > 0) {
+        conversationsCtx.setDraftAttachments(conversationId, [
+          ...(conversationsCtx.getDraftAttachments(conversationId) ?? []),
+          ...payload.attachments,
+        ])
+      }
+      if (conversationIdRef.current === conversationId) {
+        setComposerGeneration((generation) => generation + 1)
+      }
+      onAppendMessage(
+        conversationId,
+        makeSystemNotice(
+          reason === 'edit'
+            ? 'Your edit was not sent. It is back in the composer.'
+            : pulledBackNotice(1),
+        ),
+      )
+    },
+    [conversationsCtx, onAppendMessage],
+  )
+  const queuedEdits = useQueuedEdits({
+    conversationId: conversation.id,
+    removeQueued: backend.removeQueued,
+    listQueued: backend.listQueued,
+    queuedDraftsRef,
+    setQueuedDrafts,
+    send: useCallback(
+      (payload: QueuedEditPayload, reason: KeptReason) =>
+        sendQueuedEditRef.current(payload, reason),
+      [],
+    ),
+    canSend: useCallback(() => !submitBlockedRef.current, []),
+    keepAsDraft: keepQueuedAsDraft,
+    warn: useCallback(
+      (conversationId: string, text: string) =>
+        onAppendMessage(conversationId, makeSystemNotice(text, 'warn')),
+      [onAppendMessage],
+    ),
+  })
+  const heldQueued = queuedEdits.held
+
   // Safety flush: the turn ended (the harness's finalize drain already
   // appended any leftovers server-side), so surviving drafts become
   // optimistic transcript rows that reconcile in place when events land.
+  // A message the composer holds (being edited, or its edit settling) was
+  // taken out of the queue and never drained: its row stays until the edit
+  // settles, and it is not shown as sent. A draft whose `queueMessage` has
+  // not answered yet waits too: a rejected enqueue removes it, an accepted
+  // one flushes here once the answer lands.
   useEffect(() => {
-    if (streamingIndicator || queuedDrafts.length === 0) return
-    setQueuedDrafts([])
-    for (const draft of queuedDrafts) {
-      onAppendMessage(conversation.id, draft)
-    }
-  }, [streamingIndicator, queuedDrafts, conversation.id, onAppendMessage])
+    if (streamingIndicator) return
+    const leaving = queuedDrafts.filter(
+      (d) => !heldQueued.has(d.id) && !pendingQueueIds.has(d.id),
+    )
+    if (leaving.length === 0) return
+    const flushed = new Set(leaving.map((d) => d.id))
+    setQueuedDrafts((drafts) => drafts.filter((d) => !flushed.has(d.id)))
+    for (const draft of leaving) onAppendMessage(conversation.id, draft)
+  }, [
+    streamingIndicator,
+    queuedDrafts,
+    heldQueued,
+    pendingQueueIds,
+    conversation.id,
+    onAppendMessage,
+  ])
 
   // Server-side queue: while a step streams, `harness::on-message-queued`
   // events signal that another tab or a subagent/observer notification parked
@@ -792,6 +1158,15 @@ export function ChatView({
       ),
     [sessionObservers, firedObservers],
   )
+  // What the observers did here, for the side panel's Observers section.
+  const observerEvents = useMemo(
+    () =>
+      conversation.messages.filter(
+        (m): m is SystemMessage =>
+          m.role === 'system' && m.kind === 'observer-fired',
+      ),
+    [conversation.messages],
+  )
   // Registration lookup for observer-fired cards: a fire record carries only
   // the observer id — the observer's conditions and lifecycle live in these rows.
   const observersById = useMemo(
@@ -801,7 +1176,11 @@ export function ChatView({
 
   // The strip's rows: this tab's drafts first, then server-queued rows not
   // already covered by a draft or an arrived transcript row (a stale poll
-  // must not re-show a message that just drained into the chat).
+  // must not re-show a message that just drained into the chat). Only the
+  // person's own rows: the harness's notices to the agent (observer fires,
+  // container reports, sub-agent tasks) park in the same queue but are not
+  // messages the person wrote, so they stay out of the strip and off the
+  // ↑-to-edit path (`isPersonQueuedRow`).
   const queuedStrip = useMemo(() => {
     const seen = new Set<string>(queuedDrafts.map((d) => d.id))
     for (const m of conversation.messages) seen.add(m.id)
@@ -810,10 +1189,36 @@ export function ChatView({
       text: d.content || '(attachments only)',
     }))
     const server = serverQueued
-      .filter((row) => !seen.has(row.id))
-      .map((row) => ({ id: row.id, text: row.text || '(notification)' }))
+      .filter((row) => isPersonQueuedRow(row) && !seen.has(row.id))
+      .map((row) => ({ id: row.id, text: row.text || '(attachments only)' }))
     return [...drafts, ...server]
   }, [queuedDrafts, serverQueued, conversation.messages])
+
+  // What a Stop takes back out of the queue (`stop-queued`): the person's
+  // rows in the strip, this tab's drafts with what they carry. Read through a
+  // ref so the Stop handler sees the strip as it is at the click.
+  const stopPullBackRef = useRef<
+    (QueuedRow & { draft?: UserMessage; attachments?: Attachment[] })[]
+  >([])
+  stopPullBackRef.current = useMemo(() => {
+    const seen = new Set<string>(queuedDrafts.map((d) => d.id))
+    for (const m of conversation.messages) seen.add(m.id)
+    // A message the composer holds is no longer queued; the composer keeps
+    // it (a remount moves it into the draft), so Stop does not pull it back.
+    return [
+      ...queuedDrafts
+        .filter((d) => !heldQueued.has(d.id))
+        .map((d) => ({
+          id: d.id,
+          text: d.content,
+          draft: d,
+          attachments: d.attachments,
+        })),
+      ...serverQueued
+        .filter((row) => isPersonQueuedRow(row) && !seen.has(row.id))
+        .map((row) => ({ id: row.id, text: row.text })),
+    ]
+  }, [queuedDrafts, heldQueued, serverQueued, conversation.messages])
 
   // Delivery window: the turn stream this tab owned finished normally while
   // messages were still parked — the harness is draining them into the
@@ -870,186 +1275,165 @@ export function ChatView({
   // ↑/↓ browse this tab's queued messages for editing (oldest→newest). The
   // composer owns navigation; ChatView just supplies the list and the id of
   // whichever is being edited (for the strip highlight).
-  const [browsedQueuedId, setBrowsedQueuedId] = useState<string | null>(null)
   const queuedForEdit = useMemo(
     () =>
-      queuedDrafts.map((d) => ({
-        id: d.id,
-        text: d.content,
-        attachments: d.attachments ?? [],
-      })),
-    [queuedDrafts],
+      queuedDrafts
+        .filter((d) => !pendingQueueIds.has(d.id))
+        .map((d) => ({
+          id: d.id,
+          text: d.content,
+          attachments: d.attachments ?? [],
+        })),
+    [queuedDrafts, pendingQueueIds],
   )
 
-  // Submitting a browsed queued message: edit it IN PLACE (`payload`), or
-  // remove it (`null` — the composer was emptied). Both keep the message where
-  // it is in the queue; an edit rebuilds content the same way a send does
-  // (re-expanding `#file(...)` line windows). Best-effort server call — a row that
-  // already drained is a no-op; a failure means the stale version may still
-  // deliver, so surface it.
-  const handleEditQueued = useCallback(
-    (
-      id: string,
-      payload: { text: string; attachments: Attachment[] } | null,
-    ) => {
-      if (submitBlockedRef.current) return
-      const conversationId = conversation.id
-      if (payload === null) {
-        setQueuedDrafts((current) => current.filter((d) => d.id !== id))
-        void backend.removeQueued?.(conversationId, id).catch((err) => {
-          onAppendMessage(
-            conversationId,
-            makeSystemNotice(
-              `could not remove the queued message (${err instanceof Error ? err.message : String(err)}) — it may still be delivered when the turn ends`,
-              'warn',
-            ),
-          )
-        })
-        return
-      }
-      // Optimistic: reflect the new content in the strip immediately, in place.
-      setQueuedDrafts((current) =>
-        current.map((d) =>
-          d.id === id
-            ? {
-                ...d,
-                content: payload.text,
-                attachments:
-                  payload.attachments.length > 0
-                    ? payload.attachments
-                    : undefined,
-              }
-            : d,
-        ),
-      )
-      void withScreenWakeLock(async () => {
-        let attachedBlocks: string[] | undefined
-        const workingDir = conversation.workingDir
-        if (backend.id === 'real' && workingDir) {
-          const mentionPaths = parseFileMentions(payload.text)
-          if (mentionPaths.length > 0) {
-            attachedBlocks = (
-              await expandFileMentions(workingDir, mentionPaths)
-            ).blocks
-          }
-        }
-        // Same expansion as the live send path: an edited queued message
-        // keeps its `/skill:<id>` blocks instead of silently
-        // dropping them. Staying silent on a failed re-resolution would strip
-        // the body the queued message already carried with no explanation.
-        const slashExpansions =
-          backend.id === 'real'
-            ? await expandSlashInvocations(
-                payload.text.trim(),
-                loadedSkillIds(messagesRef.current),
-              )
-            : []
-        for (const expansion of slashExpansions) {
-          if (expansion.status === 'attached') {
-            attachedBlocks = [...(attachedBlocks ?? []), expansion.block]
-          } else {
-            onAppendMessage(
-              conversationId,
-              makeSystemNotice(
-                `could not attach ${expansion.command} — the edited message will be sent as typed`,
-                'warn',
-              ),
-            )
-          }
-        }
-        // Same expansion as the live send path: a queued message's documents
-        // and pictures have to reach the agent too, or editing a queued
-        // message would silently drop what it carried.
-        let attachedImages: HarnessImageBlock[] | undefined
-        let attachedFiles: FileBlock[] | undefined
-        if (
-          backend.id === 'real' &&
-          hasStorableAttachments(payload.attachments)
-        ) {
-          // The originals go to the store first, same as the live send: the
-          // edit replaces the queued content wholesale, so a message edited
-          // without re-storing would drain with no way back to its files.
-          const stored = await uploadAttachments(
-            conversationId,
-            payload.attachments,
-          )
-          if (stored.blocks.length > 0) attachedFiles = stored.blocks
-          for (const failure of stored.failures) {
-            onAppendMessage(
-              conversationId,
-              makeSystemNotice(
-                `could not store ${failure.name} — ${failure.reason}`,
-                'warn',
-              ),
-            )
-          }
-          // The stored ids go onto the chips first so each inline image block
-          // names its original, same as the live send path.
-          const expanded = await expandAttachments(
-            linkStoredAttachments(payload.attachments, stored.uploaded),
-            {
-              vision: visionRef.current.supports,
-              model: visionRef.current.model,
-            },
-          )
-          if (expanded.blocks.length > 0) {
-            attachedBlocks = [...(attachedBlocks ?? []), ...expanded.blocks]
-          }
-          if (expanded.images.length > 0) attachedImages = expanded.images
-          // Same reporting as the live send path. Staying silent here would let
-          // an edited queued message lose its document with no explanation.
-          for (const failure of expanded.failures) {
-            onAppendMessage(
-              conversationId,
-              makeSystemNotice(
-                `could not read ${failure.name} — ${failure.reason}`,
-                'warn',
-              ),
-            )
-          }
-        }
-        try {
-          await backend.editQueued?.(
-            conversationId,
-            id,
-            payload.text,
-            attachedBlocks || attachedImages || attachedFiles
-              ? { attachedBlocks, attachedImages, attachedFiles }
-              : undefined,
-          )
-        } catch (err) {
-          onAppendMessage(
-            conversationId,
-            makeSystemNotice(
-              `could not save the edit (${err instanceof Error ? err.message : String(err)}) — the original may still be delivered when the turn ends`,
-              'warn',
-            ),
-          )
-        }
-      })()
-    },
-    [backend, conversation.id, conversation.workingDir, onAppendMessage],
+  // Discovered sessions (sub-agents, turns other clients sent) carry no
+  // client-side model choice: the latest reply's model stands in, and its
+  // provider decides the Claude Code surfaces (the chip, the limit card and
+  // Details' account row read the same `chatProvider`).
+  const effectiveModel = useMemo(
+    () => effectiveModelOf(conversation, modelOptions),
+    [conversation, modelOptions],
+  )
+  const chatProvider = useMemo(
+    () =>
+      effectiveProvider(conversation, {
+        catalog: modelOptions,
+        lockedModel: side?.locked?.model,
+      }),
+    [conversation, modelOptions, side?.locked?.model],
   )
 
-  // Discovered sessions (sub-agents especially) carry no client-side model
-  // choice — `conversation.model` is null. Fall back to the model the latest
-  // assistant reply actually used (transcript entries carry it), resolved
-  // against the catalog's composite ids so the picker preselects when it can.
-  const effectiveModel = useMemo(() => {
-    if (conversation.model) return conversation.model
-    if (imported) return null
-    const last = [...conversation.messages]
-      .reverse()
-      .find(
-        (m): m is AssistantMessage =>
-          m.role === 'assistant' && Boolean(m.model),
-      )
-    if (!last?.model) return null
-    const catalog = modelOptions.find(
-      (o) => o.id === last.model || o.id.endsWith(`::${last.model}`),
+  const claudeCodeChat =
+    claudeAccounts.gate === 'full' && chatProvider === CLAUDE_CODE_PROVIDER
+  // A side chat keeps its lock's account (D2, D80); a sub-agent runs on its
+  // conversation's. The card and the transcript's account notices offer no
+  // other account then, each with its own words.
+  const lockedAccount = lockedAccountOf(conversation, Boolean(side))
+  // A sub-agent whose parent isn't loaded here: the parent turn's account,
+  // as the verbose `harness::status` reports it.
+  const parentId = conversation.parentId
+  const parentLoaded = Boolean(
+    parentId && listedConversations?.some((c) => c.id === parentId),
+  )
+  const [parentTurnAccount, setParentTurnAccount] =
+    useState<TurnAccountRef | null>(null)
+  const readsParentTurn =
+    claudeCodeChat && lockedAccount === 'sub-agent' && !parentLoaded
+  // A new turn of the sub-agent may run on another account: read again then.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-read per status change
+  useEffect(() => {
+    if (!readsParentTurn || !parentId) return
+    let cancelled = false
+    getIiiClient()
+      .then((client) => getTurnStatus(client, parentId))
+      .then((report) => {
+        const account = report?.account
+        if (!cancelled) {
+          setParentTurnAccount(
+            account && typeof account.id === 'string' && account.id
+              ? account
+              : null,
+          )
+        }
+      })
+      .catch(() => {
+        // The sub-agent's own resolution stands.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [readsParentTurn, parentId, conversation.status])
+  // The one resolution the chip, the limit card and Details' row read.
+  const accountResolution = claudeCodeChat
+    ? chatAccountResolution({
+        conversation,
+        sideChat: Boolean(side),
+        projects: chatProjects.projects,
+        global: claudeAccounts.claude?.global ?? null,
+        conversations: listedConversations,
+        parentTurnAccount: readsParentTurn ? parentTurnAccount : null,
+      })
+    : null
+  const chipAccount =
+    !side && wideHeader && accountResolution?.account
+      ? {
+          id: accountResolution.account,
+          name: claudeAccounts.nameOf(accountResolution.account),
+          color:
+            claudeAccounts.account(accountResolution.account)?.color ?? 'gray',
+        }
+      : null
+  // The limit card (§4.3.4): the last turn failed with the usage limit, or
+  // the conversation is idle and its account's reading is at 100 %.
+  // The X writes the put-away key outside React; this re-renders to read it.
+  const [, setLimitTick] = useState(0)
+  const lastFailure = useMemo(
+    () => lastTurnFailure(conversation.messages),
+    [conversation.messages],
+  )
+  const limitModel = claudeCodeChat
+    ? limitCardModel({
+        sessionId: conversation.id,
+        failure: lastFailure,
+        idle:
+          !streamingIndicator &&
+          !sessionHydrating &&
+          conversation.status !== 'working',
+        resolved: accountResolution?.account ?? null,
+        account: claudeAccounts.account,
+        now: Date.now(),
+      })
+    : null
+  const limitCard =
+    limitModel && !readOnly && !limitDismissed(conversation.id, limitModel.key)
+      ? limitModel
+      : null
+  // The card turns to "The limit has reset" (or a reading's card goes) when
+  // the window resets: render again then.
+  const limitResetsAt = limitModel?.reset ? null : limitModel?.resetsAtMs
+  useEffect(() => {
+    if (limitResetsAt == null) return
+    const wait = limitResetsAt - Date.now()
+    if (wait <= 0) return
+    const timer = window.setTimeout(
+      () => setLimitTick((tick) => tick + 1),
+      Math.min(wait + 250, 2 ** 31 - 1),
     )
-    return catalog?.id ?? last.model
-  }, [conversation.model, conversation.messages, modelOptions, imported])
+    return () => window.clearTimeout(timer)
+  }, [limitResetsAt])
+  /** Pin the conversation: `claude_account` alone, through `session::patch-meta`. */
+  const pinConversationAccount = useCallback(
+    async (account: string) => {
+      if (conversationsCtx) {
+        await conversationsCtx.setClaudeAccount(conversation.id, account)
+      } else {
+        await setConversationAccount(conversation.id, account)
+      }
+    },
+    [conversationsCtx, conversation.id],
+  )
+  /** "Make Work the global": tmux's answer, or its refusal in the apps' words. */
+  const switchGlobalAccount = useCallback(
+    async (account: string) => {
+      try {
+        return await setGlobalAccount(account)
+      } catch (err) {
+        throw new Error(
+          globalRefusal(
+            parseAccountsError(err),
+            claudeAccounts.nameOf(account),
+          ),
+        )
+      } finally {
+        void refreshClaudeAccounts()
+      }
+    },
+    [claudeAccounts],
+  )
+  const retryFailedTurn = useCallback(async () => {
+    await retryTurn(conversation.id)
+  }, [conversation.id])
 
   const modelSwitch = useModelSwitch({
     backend,
@@ -1080,9 +1464,9 @@ export function ChatView({
   }, [modelOptions, effectiveModel])
 
   /* What the send path may do with an attached picture. `undefined` when the
-     catalog has no row or the router said nothing — the attachment router
-     treats that as "send it", so a missing capability flag never silently
-     eats an image. */
+ catalog has no row or the router said nothing — the attachment router
+ treats that as "send it", so a missing capability flag never silently
+ eats an image. */
   const modelVision = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
     return match?.supportsVision
@@ -1104,10 +1488,17 @@ export function ChatView({
           sessionId={conversation.id}
           modelId={effectiveModel ?? undefined}
           contextWindow={contextWindow}
+          isStreaming={streamingIndicator}
         />
       )
     })
-  }, [extSessionChips, conversation.id, effectiveModel, contextWindow])
+  }, [
+    extSessionChips,
+    conversation.id,
+    effectiveModel,
+    contextWindow,
+    streamingIndicator,
+  ])
   const hasInjectedContextChip = extSessionChips.some(
     (chip) => chip.id === 'context',
   )
@@ -1149,6 +1540,45 @@ export function ChatView({
   ])
   const reportedContext =
     contextReport?.id === conversation.id ? contextReport.report : undefined
+  /* Auto-compact (chat-projects phase 3, D164): the setting chain as the
+   * engine resolves it (conversation, project, global; a side chat follows
+   * its conversation, read from the engine when it isn't loaded here),
+   * measured on the last reported `usable`. The meter's tick, its line and
+   * the header chip read this one value between turns; while a turn runs
+   * they read the value the turn froze, as the harness does. */
+  const sideChatParent = useSideChatParent({
+    conversation,
+    conversations: listedConversations,
+    enabled: chatCaps.autocompact,
+  })
+  const resolvedAutocompact = chatCaps.autocompact
+    ? conversationAutocompact({
+        conversation,
+        projects: chatProjects.projects,
+        global: chatSettings.autocompact,
+        conversations: listedConversations,
+        parent: sideChatParent,
+      })
+    : null
+  const autocompact = useTurnAutocompact({
+    sessionId: conversation.id,
+    running: chatCaps.autocompact && streamingIndicator && !conversation.draft,
+    between: resolvedAutocompact
+      ? {
+          effective: effectiveTokens(
+            resolvedAutocompact.tokens,
+            reportedContext?.usable,
+          ),
+          rule: resolvedAutocompact.rule,
+        }
+      : null,
+    observe: backend.onTurnAutocompact,
+  })
+  // The chip is for wide surfaces only (D138), like the account chip.
+  const chipAutocompact =
+    !side && wideHeader && autocompact?.effective != null
+      ? autocompact.effective
+      : null
 
   /* Injected turn summaries live beside the composer rather than in the
    * transcript. Workers own their data and subscribe by session id; the host
@@ -1246,7 +1676,8 @@ export function ChatView({
       sessionId: string,
       functionCallId: string,
       decision: 'allow' | 'deny',
-    ) => fn(sessionId, functionCallId, decision)
+      namespace?: string,
+    ) => fn(sessionId, functionCallId, decision, { namespace })
   }, [backend])
 
   // Approval UI + `approval::*` RPC require BOTH the harness AND the optional
@@ -1280,9 +1711,11 @@ export function ChatView({
             announcedApprovalIdsRef.current.add(announcementId)
           }
           announcer.announceAssertive(
-            event.filesystemAccess
-              ? `Action required: ${event.functionId} needs approval to access ${event.filesystemAccess.requestedRoot}.`
-              : `Action required: approve or deny ${event.functionId}.`,
+            actionRequiredText(
+              event.functionId,
+              event.namespace,
+              event.filesystemAccess?.requestedRoot,
+            ),
           )
         }
         if (existing) {
@@ -1294,6 +1727,7 @@ export function ChatView({
             running: false,
             functionCallId: event.functionCallId,
             sessionId: event.sessionId,
+            namespace: event.namespace,
             filesystemAccess: event.filesystemAccess,
           })
           return
@@ -1307,6 +1741,7 @@ export function ChatView({
           pendingApproval: true,
           functionCallId: event.functionCallId,
           sessionId: event.sessionId,
+          namespace: event.namespace,
           filesystemAccess: event.filesystemAccess,
           createdAt: Date.now(),
         }
@@ -1405,8 +1840,12 @@ export function ChatView({
     conversation.id,
   ])
 
+  // A sub-agent's folder is the one its spawn chose (often a run worktree):
+  // when it is gone, the chat is never moved to the default project behind
+  // the person's back. `undefined` tells the caller the folder is missing.
+  const keepMissingWorkingDir = Boolean(conversation.parentId)
   const reconcileWorkingDir = useCallback(
-    (dir: string): Promise<string | null> => {
+    (dir: string): Promise<string | null | undefined> => {
       const active = workingDirActivationRef.current
       if (active?.path === dir) return active.promise
 
@@ -1416,6 +1855,15 @@ export function ChatView({
         .then((result) => {
           if (workingDirRef.current !== dir) return workingDirRef.current
 
+          // Confirmed gone, whether or not a fallback resolved: a
+          // sub-agent's send stops here.
+          if (
+            keepMissingWorkingDir &&
+            (result.status === 'recovered' ||
+              (result.status === 'unavailable' && result.missing))
+          ) {
+            return undefined
+          }
           const next = result.path
           if (result.status === 'unavailable') return next
           if (result.status === 'recovered') setDefaultWorkingDir(next)
@@ -1448,20 +1896,31 @@ export function ChatView({
       workingDirActivationRef.current = { path: dir, token, promise }
       return promise
     },
-    [conversation.draft, conversation.id, onAppendMessage, onUpdateWorkingDir],
+    [
+      conversation.draft,
+      conversation.id,
+      keepMissingWorkingDir,
+      onAppendMessage,
+      onUpdateWorkingDir,
+    ],
   )
 
   // Temporary Harness projects can disappear between turns. Reconcile only
   // the conversation's current scope; per-turn filesystem metadata remains
   // bound to the original path for historical review.
+  // A sub-agent's folder is its spawn's (often a run worktree removed when
+  // the run ends): opening the chat only shows it, never moves it to the
+  // default project. A send still reconciles, like any chat.
   useEffect(() => {
     if (!workingDirEnabled || conversation.draft || streamingIndicator) return
+    if (conversation.parentId) return
     const dir = conversation.workingDir
     if (!dir) return
     void reconcileWorkingDir(dir)
   }, [
     workingDirEnabled,
     conversation.draft,
+    conversation.parentId,
     conversation.workingDir,
     streamingIndicator,
     reconcileWorkingDir,
@@ -1477,10 +1936,15 @@ export function ChatView({
   const handleAlwaysAllow = useMemo(() => {
     const resolveFn = backend.resolveApproval
     if (!resolveFn) return undefined
-    return async (sId: string, functionCallId: string, functionId: string) => {
-      await approvalSettings.approveAlways(functionId)
-      await resolveFn(sId, functionCallId, 'allow')
-      announcer.announce(`approved always this session: ${functionId}`)
+    return async (
+      sId: string,
+      functionCallId: string,
+      functionId: string,
+      namespace?: string,
+    ) => {
+      await approvalSettings.approveAlways(functionId, namespace)
+      await resolveFn(sId, functionCallId, 'allow', { namespace })
+      announcer.announce(approvedAlwaysText(functionId, namespace))
     }
   }, [backend, approvalSettings, announcer])
 
@@ -1497,6 +1961,7 @@ export function ChatView({
       sId: string,
       functionCallId: string,
       action: FilesystemAccessAction,
+      namespace?: string,
     ) => {
       const requestedRoot = messagesRef.current.find(
         (m): m is FunctionCallMessage =>
@@ -1506,26 +1971,33 @@ export function ChatView({
       if (action === 'deny') {
         await resolveFn(sId, functionCallId, 'deny')
         announcer.announce(
-          requestedRoot
-            ? `denied filesystem access to ${requestedRoot}`
-            : 'denied filesystem access',
+          filesystemDecisionText(
+            requestedRoot
+              ? `denied filesystem access to ${requestedRoot}`
+              : 'denied filesystem access',
+            namespace,
+          ),
         )
         return
       }
 
       await resolveFn(sId, functionCallId, 'allow', {
         accessDuration: action,
+        namespace,
       })
       if (requestedRoot && (action === 'session' || action === 'always')) {
         filesystemGrants.addOptimistic(requestedRoot)
       }
       if (requestedRoot) {
         announcer.announce(
-          action === 'session'
-            ? `allowed ${requestedRoot} for this session`
-            : action === 'always'
-              ? `permanently allowed ${requestedRoot}`
-              : `allowed ${requestedRoot} for this call`,
+          filesystemDecisionText(
+            action === 'session'
+              ? `allowed ${requestedRoot} for this session`
+              : action === 'always'
+                ? `permanently allowed ${requestedRoot}`
+                : `allowed ${requestedRoot} for this call`,
+            namespace,
+          ),
         )
       }
     }
@@ -1612,10 +2084,6 @@ export function ChatView({
   }, [backend.id, conversation.id, getDraftAttachments, setDraftAttachments])
 
   const importStatusPendingRef = useRef(false)
-  // The Composer clears itself as soon as it hands a payload over, but an imported session is
-  // only checked after that: a send it turns away goes back into the draft, and the Composer
-  // remounts to pick the text and chips up again.
-  const [composerGeneration, setComposerGeneration] = useState(0)
   // The side chat quote riding on the submit in flight. It is reported sent
   // the moment the message goes out (appended or queued), not when the turn
   // it starts ends; a send that stops short keeps the quote in its chip and
@@ -1632,17 +2100,32 @@ export function ChatView({
     (payload: ComposerSubmitPayload) => {
       if (!conversationsCtx) return
       const prefix = sendingQuoteRef.current?.prefix
-      conversationsCtx.setDraftText(
-        conversation.id,
+      const text =
         prefix && payload.text.startsWith(prefix)
           ? payload.text.slice(prefix.length)
-          : payload.text,
+          : payload.text
+      // Added to what is there: the composer may hold newer text, and a
+      // message the side panel sends never was its draft.
+      conversationsCtx.setDraftText(
+        conversation.id,
+        draftWithPulledBack(conversationsCtx.getDraftText(conversation.id), [
+          { id: 'not-sent', text },
+        ]),
       )
-      conversationsCtx.setDraftAttachments(conversation.id, payload.attachments)
+      if (payload.attachments.length > 0) {
+        conversationsCtx.setDraftAttachments(conversation.id, [
+          ...(conversationsCtx.getDraftAttachments(conversation.id) ?? []),
+          ...payload.attachments,
+        ])
+      }
       setComposerGeneration((generation) => generation + 1)
     },
     [conversationsCtx, conversation.id],
   )
+  // An engine side chat sends no model or option: the harness runs it on
+  // its lock (chat-projects §2.2), and refuses a different value.
+  const sideLocked = Boolean(side?.locked)
+  const sideLockedModel = side?.locked?.model ?? null
   const submit = useCallback(
     async (payload: ComposerSubmitPayload) => {
       if (submitBlockedRef.current) return
@@ -1690,8 +2173,11 @@ export function ChatView({
       }
 
       // Steering a discovered/sub-agent session: inherit the model the
-      // transcript shows when the conversation carries none of its own.
-      const model = conversation.model ?? effectiveModel
+      // transcript shows when the conversation carries none of its own. The
+      // catalog-resolved id goes first: a profile's plain router id
+      // (`claude-code/claude-haiku-5-5`) would otherwise reach the backend
+      // without its provider, which then guesses one from the name.
+      const model = effectiveModel ?? conversation.model ?? sideLockedModel
       if (!model) {
         onAppendMessage(
           conversationId,
@@ -1722,7 +2208,21 @@ export function ChatView({
 
       let workingDirForSend = conversation.workingDir
       if (workingDirEnabled && workingDirForSend) {
-        workingDirForSend = await reconcileWorkingDir(workingDirForSend)
+        const reconciled = await reconcileWorkingDir(workingDirForSend)
+        if (reconciled === undefined) {
+          // A sub-agent's folder is gone: nothing is sent, the text goes
+          // back into the composer, and the person picks where it runs.
+          restoreDraft(payload)
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(
+              `this sub-agent's folder no longer exists (${workingDirForSend}). Pick a folder in the composer to continue.`,
+              'warn',
+            ),
+          )
+          return
+        }
+        workingDirForSend = reconciled
       }
 
       // `harness::send` carries `idempotency_key: messageId`, so the harness
@@ -2030,6 +2530,7 @@ export function ChatView({
       // entry id) arrives via session events and pops it into the chat.
       if (willQueue && backend.queueMessage) {
         setQueuedDrafts((drafts) => [...drafts, userMsg])
+        setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
           await backend.queueMessage(
             payload.text || '(attachments only)',
@@ -2043,6 +2544,7 @@ export function ChatView({
               ...(agentId ? { agent: agentId } : {}),
               workingDir: workingDirForSend,
               approvalGateAvailable: approvalEnabled,
+              ...(sideLocked ? { sideChatLocked: true } : {}),
               ...(attachedBlocks && attachedBlocks.length > 0
                 ? { attachedBlocks }
                 : {}),
@@ -2064,6 +2566,13 @@ export function ChatView({
               'error',
             ),
           )
+        } finally {
+          setPendingQueueIds((ids) => {
+            if (!ids.has(userMsg.id)) return ids
+            const next = new Set(ids)
+            next.delete(userMsg.id)
+            return next
+          })
         }
         return
       }
@@ -2097,6 +2606,7 @@ export function ChatView({
             ...(agentId ? { agent: agentId } : {}),
             workingDir: workingDirForSend,
             approvalGateAvailable: approvalEnabled,
+            ...(sideLocked ? { sideChatLocked: true } : {}),
             approvalSessionMatcher,
             approvalEventsExternallyManaged: true,
             ...(attachedBlocks && attachedBlocks.length > 0
@@ -2161,6 +2671,7 @@ export function ChatView({
                     running: !event.pendingApproval,
                     functionCallId: event.functionCallId,
                     sessionId: event.sessionId,
+                    namespace: event.namespace,
                     filesystemAccess: event.filesystemAccess,
                   })
                   fcallId = existing
@@ -2183,6 +2694,7 @@ export function ChatView({
                 pendingApproval: event.pendingApproval,
                 functionCallId: event.functionCallId,
                 sessionId: event.sessionId,
+                namespace: event.namespace,
                 filesystemAccess: event.filesystemAccess,
                 createdAt: Date.now(),
               }
@@ -2435,6 +2947,8 @@ export function ChatView({
       reconcileWorkingDir,
       workingDirEnabled,
       markQuoteSent,
+      sideLocked,
+      sideLockedModel,
     ],
   )
 
@@ -2447,7 +2961,7 @@ export function ChatView({
   const submitWithQuote = useCallback(
     async (payload: ComposerSubmitPayload) => {
       if (!sideQuote) return submit(payload)
-      const prefix = sideChatQuote(sideQuote.text)
+      const prefix = sideChatQuote(sideQuote.text, sideQuote.full)
       sendingQuoteRef.current = {
         prefix,
         sent: () => onQuoteSent?.(sideQuote),
@@ -2465,8 +2979,15 @@ export function ChatView({
     () => withScreenWakeLock(submitWithQuote),
     [submitWithQuote],
   )
-  // The side panel's way to hand this chat's agent an instruction: sent now,
-  // or put in this chat's draft (the composer remounts to pick it up). The
+
+  // An untouched original going back to the queue is not a new ask: a side
+  // chat's pending quote stays for the next deliberate send.
+  const resendOriginal = useMemo(() => withScreenWakeLock(submit), [submit])
+  // Editing a queued message (`useQueuedEdits`) sends through here.
+  sendQueuedEditRef.current = (payload, reason) =>
+    void (reason === 'original' ? resendOriginal : handleSubmit)(payload)
+  // How the side panel hands this chat's agent an instruction: sent now, or
+  // put in this chat's draft (the composer remounts to pick it up). The
   // composer buses are global, so neither goes through them.
   // A chat that cannot send now (no model, setup missing) gets the text as
   // a draft instead, so the click is never silently lost; a draft adds to
@@ -2494,15 +3015,70 @@ export function ChatView({
     setStopping(true)
     setStopRequested(true)
     abortRef.current?.abort()
+    // A queued message the composer is releasing unchanged must not start
+    // a turn after this Stop; it goes to the draft instead.
+    queuedEdits.stopped()
     // Re-enable the button if the stop RPC fails while the server still
     // reports working — otherwise `stopping` never clears (the reset
     // effect waits on the indicator) and the user can't retry.
-    void backend.abortRun?.(sessionId).catch(() => {
-      stopRequestedRef.current = false
-      setStopping(false)
-      setStopRequested(false)
-    })
-  }, [backend, sessionId, readOnly])
+    const stopServer = () =>
+      void backend.abortRun?.(sessionId).catch(() => {
+        stopRequestedRef.current = false
+        setStopping(false)
+        setStopRequested(false)
+      })
+    // Stop means stop: what the person queued is not sent on its own after
+    // it, so it comes back to the composer (`stop-queued`). It has to leave
+    // the queue BEFORE the stop lands, or the cancelled turn drains it into
+    // the chat as a message nothing will answer.
+    const removeQueued = backend.removeQueued
+    const queued = stopPullBackRef.current
+    if (!removeQueued || !conversationsCtx || queued.length === 0) {
+      stopServer()
+      return
+    }
+    const conversationId = conversation.id
+    // Out of the strip now: the indicator just went idle, and the end-of-turn
+    // flush would show them in the chat as sent.
+    const pulling = new Set(queued.map((row) => row.id))
+    setQueuedDrafts((drafts) => drafts.filter((d) => !pulling.has(d.id)))
+    void pullBackQueued(queued, (id) => removeQueued(conversationId, id))
+      .then(({ restored, kept }) => {
+        // These already went to the agent: shown as sent, as the flush would.
+        for (const row of kept) {
+          if (row.draft) onAppendMessage(conversationId, row.draft)
+        }
+        if (restored.length === 0) return
+        conversationsCtx.setDraftText(
+          conversationId,
+          draftWithPulledBack(
+            conversationsCtx.getDraftText(conversationId),
+            restored,
+          ),
+        )
+        const chips = restored.flatMap((row) => row.attachments ?? [])
+        if (chips.length > 0) {
+          conversationsCtx.setDraftAttachments(conversationId, [
+            ...(conversationsCtx.getDraftAttachments(conversationId) ?? []),
+            ...chips,
+          ])
+        }
+        setComposerGeneration((generation) => generation + 1)
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(pulledBackNotice(restored.length)),
+        )
+      })
+      .finally(stopServer)
+  }, [
+    backend,
+    sessionId,
+    readOnly,
+    conversationsCtx,
+    conversation.id,
+    onAppendMessage,
+    queuedEdits.stopped,
+  ])
 
   // Rescue a parked stream loop: the session hit a terminal error server-side
   // (status-changed arrives on the session-directory subscription) but the
@@ -2523,6 +3099,36 @@ export function ChatView({
     [conversation.messages, streamingIndicator],
   )
   const isThinking = turnVisualState.showWaiting
+  // A question card is up and only the person can move the chat on: the
+  // status line says so, holding still, instead of timing a model that is
+  // not what the chat waits on (the sidebar row says the same).
+  const waitingOnAnswer = useMemo(
+    () => isWaitingOnAnswer(conversation, streamingIndicator),
+    [conversation, streamingIndicator],
+  )
+  // Question cards still waiting on the person: the list keeps them mounted
+  // and offers a jump to any that scrolled out of view.
+  const awaitingQuestions = useAwaitingQuestions({
+    backend,
+    sessionId: conversation.id,
+    messages: shownMessages,
+    waitingOnAnswer,
+  })
+  const awaitingQuestionIds = useMemo(
+    () => awaitingQuestions.map((question) => question.messageId),
+    [awaitingQuestions],
+  )
+  // Which of them the list has scrolled out of view, and its jumps: the
+  // notice in the composer's tray shows while any is hidden.
+  const [offscreenQuestions, setOffscreenQuestions] = useState<{
+    offscreen: OffscreenQuestions
+    jumps: QuestionJumps
+  } | null>(null)
+  const handleQuestionsOffscreen = useCallback(
+    (offscreen: OffscreenQuestions, jumps: QuestionJumps) =>
+      setOffscreenQuestions(offscreen.count > 0 ? { offscreen, jumps } : null),
+    [],
+  )
 
   // Pre-content phase text for the waiting indicator. Only trusted while the transcript
   // still ends at the user's message — on the real backend content arrives via
@@ -2557,14 +3163,14 @@ export function ChatView({
     : `waiting for ${waitingModelLabel}…`
 
   /* Trace → message landing: a pending turn-focus for THIS session resolves
-     to the transcript row to center (see lib/turn-anchor), recomputed as the
-     transcript hydrates. Consumed when MessageList lands on it. A missing
-     anchor drops the request only when nothing can still produce it — the
-     transcript is hydrated AND no turn is running (a live turn writes its
-     durable rows as it goes, so the click means "land there once it
-     exists") — and only after a grace, because completion flips the status
-     idle before the turn's last rows reach the transcript. So a stale
-     request still can't fire on a later visit. */
+ to the transcript row to center (see lib/turn-anchor), recomputed as the
+ transcript hydrates. Consumed when MessageList lands on it. A missing
+ anchor drops the request only when nothing can still produce it — the
+ transcript is hydrated AND no turn is running (a live turn writes its
+ durable rows as it goes, so the click means "land there once it
+ exists") — and only after a grace, because completion flips the status
+ idle before the turn's last rows reach the transcript. So a stale
+ request still can't fire on a later visit. */
   const chatFocusEvent = useChatMessageFocus()
   const chatFocus =
     chatFocusEvent && chatFocusEvent.sessionId === conversation.id
@@ -2578,11 +3184,11 @@ export function ChatView({
     [chatFocus, conversation.messages],
   )
   /* The transcript is paged: the turn may be above the loaded window. When
-     no loaded row belongs to it and older history exists, ask for the pages
-     back to the turn's first entry (the server widens the page to that
-     block; no client cap), then let the landing below run on the result.
-     One attempt per request — a turn that never wrote that entry is a miss,
-     not a reason to keep paging — and the drop grace is held meanwhile. */
+ no loaded row belongs to it and older history exists, ask for the pages
+ back to the turn's first entry (the server widens the page to that
+ block; no client cap), then let the landing below run on the result.
+ One attempt per request — a turn that never wrote that entry is a miss,
+ not a reason to keep paging — and the drop grace is held meanwhile. */
   const loadingOlderHistory = conversation.history?.loadingOlder === true
   const historyFetchedForFocusRef = useRef<number | null>(null)
   useEffect(() => {
@@ -2633,9 +3239,59 @@ export function ChatView({
   const chatFocusIdRef = useRef<number | null>(null)
   chatFocusIdRef.current = chatFocus?.id ?? null
 
+  /* "Show in conversation" from the context pane (chat-projects §1.3.6): a
+     loaded row is landed on at once; an entry above the loaded window asks
+     for the pages back to it (the older-pages read), once, then lands. */
+  const [entryFocus, setEntryFocus] = useState<{
+    entryId: string
+    requested: boolean
+  } | null>(null)
+  const showInConversation = useCallback(
+    (target: { entryId?: string; messageId?: string }) => {
+      if (target.messageId) {
+        setQuoteFocusId(target.messageId)
+        return
+      }
+      if (target.entryId)
+        setEntryFocus({ entryId: target.entryId, requested: false })
+    },
+    [],
+  )
+  useEffect(() => {
+    if (!entryFocus) return
+    const found = conversation.messages.find(
+      (message) => entryIdOfMessage(message.id) === entryFocus.entryId,
+    )
+    if (found) {
+      setQuoteFocusId(found.id)
+      setEntryFocus(null)
+      return
+    }
+    if (loadingOlderHistory) return
+    if (
+      entryFocus.requested ||
+      !conversationsCtx ||
+      conversation.history?.hasMore !== true
+    ) {
+      setEntryFocus(null)
+      return
+    }
+    setEntryFocus({ ...entryFocus, requested: true })
+    void conversationsCtx.loadOlderMessages(conversation.id, {
+      untilEntryId: entryFocus.entryId,
+    })
+  }, [
+    entryFocus,
+    conversation.messages,
+    conversation.id,
+    conversation.history?.hasMore,
+    loadingOlderHistory,
+    conversationsCtx,
+  ])
+
   /* Paged history: the list asks for the page above when the reader nears
-     the top, and for placeholder calls when a group expands. Both are
-     store actions; the view only forwards them with its conversation id. */
+ the top, and for placeholder calls when a group expands. Both are
+ store actions; the view only forwards them with its conversation id. */
   const loadOlderMessages = conversationsCtx?.loadOlderMessages
   const loadActivityEntries = conversationsCtx?.loadActivityEntries
   const handleLoadOlder = useMemo(
@@ -2666,6 +3322,21 @@ export function ChatView({
   const footerPad = compact
     ? 'px-3 pb-3 pt-2 @2xl:px-4 @2xl:pb-4'
     : 'px-3 pb-3 pt-2 @2xl:px-6 @2xl:pb-5 @5xl:px-9 @5xl:pb-6'
+
+  // Model-switch progress belongs to the composer column, like every other
+  // footer notice; outside it, the panel spanned the whole pane.
+  const modelSwitchPanel =
+    modelSwitch.error || modelSwitch.notice ? (
+      <StatusPanel
+        role={modelSwitch.error ? 'alert' : 'status'}
+        variant={modelSwitch.error ? 'alert' : 'info'}
+        className="mb-2"
+        headline={
+          modelSwitch.error ? 'Model switch not completed' : 'Switching models'
+        }
+        detail={modelSwitch.error ?? modelSwitch.notice}
+      />
+    ) : null
 
   // Resolve the working directory to its managed worktree so landed /
   // land-blocked events can be scoped to this conversation.
@@ -2760,9 +3431,9 @@ export function ChatView({
   )
 
   /* Same shape as the working-directory request above: the page asks, the
-     view that owns the session decides. `handleThinkingLevelChange` is the
-     one the picker calls, so a page and the picker leave the conversation in
-     the same state. */
+ view that owns the session decides. `handleThinkingLevelChange` is the
+ one the picker calls, so a page and the picker leave the conversation in
+ the same state. */
   useEffect(
     () =>
       onThinkingLevelChangeRequest(({ sessionId, level }) => {
@@ -2976,10 +3647,24 @@ export function ChatView({
         ? [
             {
               id: 'show-context',
-              title: 'Show context panel',
-              detail: 'Folder, branch, pull requests, sub-agents and links',
+              title: 'Show context pane',
+              detail: 'Subagents, pull requests, links, files and images',
               keywords: ['side panel', 'branch', 'changes', 'subagents'],
+              // ⌘⌥0 on a Mac, Ctrl+Alt+0 elsewhere (§1.3.6).
+              shortcut: CONTEXT_PANE_SHORTCUT,
+              firesWhileTyping: true,
+              enabled: () => !asideVisible,
               run: () => showAside('context'),
+            },
+            {
+              id: 'hide-context',
+              title: 'Hide context pane',
+              detail: 'Close the context pane',
+              keywords: ['side panel', 'close'],
+              shortcut: CONTEXT_PANE_SHORTCUT,
+              firesWhileTyping: true,
+              enabled: () => asideVisible,
+              run: hideAside,
             },
             {
               id: 'ask-in-side-chat',
@@ -3008,15 +3693,33 @@ export function ChatView({
     streamingIndicator,
     readOnly,
     asideEnabled,
+    asideVisible,
+    hideAside,
     showAside,
     askInSideChat,
     conversation.agentProfile?.name,
   ])
 
   const conversationBodyRef = useRef<HTMLDivElement>(null)
+  // The welcome is for a chat that has nothing in it yet: a draft, or a
+  // session the person opened that never started. A sub-agent's session
+  // is never that, and neither is one whose transcript failed to load
+  // (a read that times out leaves it "hydrated" and empty): both would
+  // otherwise read as a blank new chat, inviting a message into a session
+  // that is someone else's work.
+  const transcriptLoadFailed = Boolean(
+    conversationsCtx?.conversationLoadErrors?.[conversation.id],
+  )
+  const freshChat =
+    conversation.draft === true ||
+    (conversation.started !== true &&
+      !conversation.parentId &&
+      !conversation.spawnedBy)
   const welcome =
     !side &&
     !readOnly &&
+    freshChat &&
+    !transcriptLoadFailed &&
     shownMessages.length === 0 &&
     !isThinking &&
     !streamingIndicator &&
@@ -3044,9 +3747,6 @@ export function ChatView({
               conversation.started === true ||
               conversation.messages.length > 0))
         }
-        details={
-          composerControls?.footer?.length ? composerControls.footer : undefined
-        }
       />
     ) : undefined
 
@@ -3060,49 +3760,79 @@ export function ChatView({
       {side ? null : (
         <PageHeader
           /* Dark: the header sits on the chat's black canvas, framed by a
-             neutral-900 edge on its bottom and sides. */
-          className={cn(
-            headerPad,
-            'dark:bg-panel dark:border-x dark:border-b dark:border-neutral-900',
-          )}
+ neutral-900 edge on its bottom and sides. */
+          className={cn(headerPad, 'dark:bg-panel dark:border-x dark:border-b')}
           onClose={onRequestClose}
           actions={
             readOnly ? undefined : (
               <div className="flex items-center gap-1.5 font-sans text-sm">
                 {/* Header read-outs share ONE surface. This system draws no
-                lines (index.css:44-52 — rule/rule-2 are transparent in both
-                themes), so a group is a fill, not a run of dividers. It also
-                keeps the related session metadata visually together.
-                The group stays at every pane width; each read-out owns its
-                narrow form under a 30rem pane (`@container`, the design
-                system's narrow-container threshold): the context meter —
-                built-in or the harness chip — drops to its `used/usable`
-                counts, the sandbox chip is already `⬚ N`. */}
-                <div className="flex h-7 items-center gap-3 rounded-xl bg-surface px-2.5">
+ lines (index.css:44-52 — rule/rule-2 are transparent in both
+ themes), so a group is a fill, not a run of dividers. It also
+ keeps the related session metadata visually together.
+ The group stays at every pane width; each read-out owns its
+ narrow form under a 30rem pane (`@container`, the design
+ system's narrow-container threshold): the context meter —
+ built-in or the harness chip — drops to its `used/usable`
+ counts, the sandbox chip is already `⬚ N`. Under 24rem the
+ back arrow and the title come first: the meter keeps its ring
+ alone, the group and the status dot tighten, and nothing in
+ here ever slides over the title side. */}
+                <div className="flex h-7 items-center gap-3 rounded-xl bg-surface px-2.5 @max-[24rem]:gap-2 @max-[24rem]:px-1.5">
                   {sessionChips}
                   {hasInjectedContextChip ? null : (
                     <ContextUsage
                       messages={conversation.messages}
                       contextWindow={contextWindow}
                       reported={reportedContext}
+                      autocompact={autocompact ?? undefined}
                     />
                   )}
                 </div>
-                {asideEnabled && phoneViewport ? (
+                {asideEnabled ? (
+                  /* The pane button (§1.3.4): panel-right, panel-right-close
+                     while the pane is open beside the chat; on a phone it
+                     opens the drawer and carries the item count. */
                   <IconButton
-                    label="Side panel"
-                    className="size-12"
-                    onClick={() => setAsideSheetOpen(true)}
+                    label={
+                      asideVisible ? 'Hide context pane' : 'Show context pane'
+                    }
+                    aria-expanded={asideVisible}
+                    data-context-pane-button=""
+                    className={cn(
+                      'relative',
+                      phoneViewport ? 'size-12' : 'size-8',
+                    )}
+                    onClick={() =>
+                      asideVisible
+                        ? hideAside()
+                        : phoneViewport
+                          ? setAsideSheetOpen(true)
+                          : showAside('context')
+                    }
                   >
-                    <PanelRight aria-hidden />
+                    {asideVisible ? (
+                      <PanelRightClose aria-hidden />
+                    ) : (
+                      <PanelRight aria-hidden />
+                    )}
+                    {phoneViewport && contextCount > 0 ? (
+                      <span
+                        data-context-badge=""
+                        data-keep-mono=""
+                        className="absolute top-1 right-0.5 min-w-4 rounded-full bg-ink px-1 font-mono text-meta leading-4 text-background tabular-nums"
+                      >
+                        {badgeCount(contextCount)}
+                      </span>
+                    ) : null}
                   </IconButton>
                 ) : null}
                 {/* Status sits OUTSIDE the group — it is state, not a control.
-                The dot alone carries it (green ready, pulsing accent
-                working, red error); the word lives in the tooltip and in an
-                sr-only role="status" span so transitions still announce.
+ The dot alone carries it (green ready, pulsing accent
+ working, red error); the word lives in the tooltip and in an
+ sr-only role="status" span so transitions still announce.
                 `self-stretch px-1` turns a 6px dot into a full-height hover
-                target without letting an error widen the header. */}
+ target without letting an error widen the header. */}
                 <Hint
                   label={
                     conversation.status === 'error'
@@ -3113,7 +3843,7 @@ export function ChatView({
                   }
                 >
                   {/* viewport: phone chrome — hidden from the phone header, touch size */}
-                  <div className="flex size-12 items-center justify-center max-sm:hidden sm:size-10 @5xl:self-stretch @5xl:size-auto @5xl:px-1">
+                  <div className="flex size-12 items-center justify-center max-sm:hidden sm:size-10 @5xl:self-stretch @5xl:size-auto @5xl:px-1 @max-[24rem]:w-4">
                     <StatusDot
                       tone={
                         conversation.status === 'error'
@@ -3144,7 +3874,7 @@ export function ChatView({
                   type="button"
                   onClick={onBack}
                   aria-label="back to chats"
-                  className="relative -ml-1 flex size-12 shrink-0 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus sm:size-7"
+                  className="relative -ml-1 flex size-12 shrink-0 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:size-7"
                 >
                   <span
                     className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
@@ -3154,27 +3884,150 @@ export function ChatView({
                 </button>
               </Hint>
             ) : null}
-            {headerTabs && !onBack ? (
-              headerTabs
-            ) : (
-              <>
-                <span className="min-w-0 truncate font-medium text-ink">
+            <h2
+              className="min-w-0 truncate font-medium text-ink"
+              title={panelTitle ?? 'Chat'}
+            >
+              {canEditDetails ? (
+                /* The name opens Conversation details (§1.3.4). */
+                <button
+                  type="button"
+                  onClick={() => openDetails()}
+                  className="max-w-full truncate rounded-sm text-left hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
+                >
                   {panelTitle ?? 'Chat'}
+                </button>
+              ) : (
+                (panelTitle ?? 'Chat')
+              )}
+            </h2>
+            {/* Beside the title only what sets this chat apart: read-only,
+ or an agent other than the default. The model is in the composer. */}
+            {headerAside ? (
+              <>
+                <span className="shrink-0 text-ink-ghost" aria-hidden>
+                  ·
                 </span>
-                <span className="shrink-0 text-ink-ghost">·</span>
-                <span className="min-w-0 truncate">
-                  {readOnly
-                    ? 'Read-only'
-                    : (conversation.agentProfile?.name ?? effectiveModel)}
+                <span className="min-w-0 shrink-[2] truncate">
+                  {headerAside}
                 </span>
               </>
-            )}
+            ) : null}
           </div>
         </PageHeader>
       )}
-      {!side && !readOnly && approvalSettings.settings.mode === 'full' ? (
-        <FullPermissionsBanner
-          onDisable={() => void approvalSettings.setMode('manual')}
+      {!side &&
+      (conversation.description ||
+        chatProject ||
+        chipAccount ||
+        chipAutocompact !== null) ? (
+        /* Line 2 and the chips row of the header (chat-projects §1.3.4):
+           the description in Muted with "by agent · 2m" when the agent
+           wrote it, then the project and folder chips. */
+        <div
+          data-chat-header-details=""
+          className={cn(
+            headerPad,
+            'flex min-w-0 shrink-0 flex-col gap-1.5 pb-2 font-sans dark:border-x',
+          )}
+        >
+          {conversation.description ? (
+            <div className="flex min-w-0 items-center gap-2">
+              <button
+                type="button"
+                data-chat-description=""
+                disabled={!canEditDetails}
+                onClick={() => openDetails()}
+                title={conversation.description}
+                className="min-w-0 truncate rounded-sm text-left text-xs text-muted-foreground enabled:hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
+              >
+                {conversation.description}
+              </button>
+              {conversation.descriptionBy === 'agent' ? (
+                <ByAgentPill atMs={conversation.descriptionAtMs} />
+              ) : null}
+            </div>
+          ) : null}
+          {chatProject || chipAccount || chipAutocompact !== null ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              {chatProject ? (
+                <button
+                  type="button"
+                  data-project-chip=""
+                  onClick={() =>
+                    requestProjectDialog({
+                      mode: 'edit',
+                      projectId: chatProject.id,
+                    })
+                  }
+                  className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-md bg-surface px-2 text-xs text-ink hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
+                >
+                  <ProjectDot color={chatProject.color} />
+                  <span className="truncate">{chatProject.name}</span>
+                </button>
+              ) : null}
+              {chatProject && conversation.workingDir ? (
+                <span
+                  data-folder-chip=""
+                  data-keep-mono=""
+                  title={conversation.workingDir}
+                  className="inline-flex h-6 max-w-56 items-center gap-1.5 rounded-md bg-surface px-2 font-mono text-meta text-ink-faint"
+                >
+                  <Folder aria-hidden className="size-4 shrink-0" />
+                  <span className="truncate">
+                    {tildePath(conversation.workingDir)}
+                  </span>
+                </span>
+              ) : null}
+              {chipAccount ? (
+                /* The account chip (§4.3.3, D138): Conversation details on
+                   the account row. */
+                <button
+                  type="button"
+                  data-account-chip={chipAccount.id}
+                  disabled={!canEditDetails}
+                  onClick={() => openDetails('account')}
+                  title={ACCOUNT_ROW_LABEL}
+                  className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-md bg-surface px-2 text-xs text-ink enabled:hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
+                >
+                  <AccountDot color={chipAccount.color} />
+                  <span className="truncate">{chipAccount.name}</span>
+                </button>
+              ) : null}
+              {chipAutocompact !== null ? (
+                /* The auto-compact chip (§3.3.3): only when a size below
+                   the model's limit applies; Conversation details on the
+                   Auto-compact row. */
+                <button
+                  type="button"
+                  data-autocompact-chip={chipAutocompact}
+                  disabled={!canEditDetails}
+                  onClick={() => openDetails('autocompact')}
+                  title={AUTOCOMPACT_LABEL}
+                  className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-md bg-surface px-2 text-xs text-ink enabled:hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50"
+                >
+                  <span className="truncate">
+                    {autocompactChipText(chipAutocompact)}
+                  </span>
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {conversationsCtx && !side ? (
+        <ConversationDetailsDialog
+          open={detailsOpen}
+          conversation={conversation}
+          onOpenChange={setDetailsOpen}
+          initialSection={detailsSection}
+          onSave={(draft) =>
+            conversationsCtx.saveDetails(conversation.id, draft)
+          }
+          projects={chatProjects.available ? chatProjects.projects : undefined}
+          agentSwitch={chatCaps.setDescription && chatSettings.agentWrites}
+          provider={chatProvider}
+          lockedResolution={lockedAccount ? accountResolution : null}
         />
       ) : null}
       <div
@@ -3203,75 +4056,76 @@ export function ChatView({
           >
             <AskInSideChatContext.Provider value={sideChatValue}>
               <SideChatQuotesContext.Provider value={sideQuotesValue}>
-                <MessageList
-                  messages={shownMessages}
-                  header={
-                    side && shownMessages.length === 0 ? side.empty : undefined
-                  }
-                  agentName={conversation.agentProfile?.name}
-                  sessionId={conversation.id}
-                  spawnContext={{
-                    title: conversation.title,
-                    model: effectiveModel,
-                    appearance: conversation.subagentAppearance,
-                  }}
-                  transcriptHydrated={conversation.hydrated !== false}
-                  isThinking={isThinking}
-                  turnVisualPhase={turnVisualState.phase}
-                  turnKey={turnVisualState.turnKey}
-                  thinkingDetail={
-                    conversation.status === 'working' &&
-                    conversation.statusReason
-                      ? conversation.statusReason
-                      : (phaseDetail ?? waitingFallback)
-                  }
-                  density={density}
-                  onResolveApproval={resolveApproval}
-                  onAlwaysAllow={handleAlwaysAllow}
-                  onResolveFilesystemAccess={handleFilesystemResolve}
-                  onManageFilesystemAccess={handleManageFilesystemAccess}
-                  onConfigureProvider={handleConfigureProvider}
-                  workingDir={conversation.workingDir ?? null}
-                  onWorkingDirChange={
-                    workingDirEnabled ? handleWorkingDirChange : undefined
-                  }
-                  defaultWorkingDir={defaultWorkingDir}
-                  worktreePicker={
-                    worktreeEnabled
-                      ? { enabled: true, onPick: handlePickWorktree }
-                      : undefined
-                  }
-                  observersById={observersById}
-                  focusMessageId={quoteFocusId ?? focusMessageId}
-                  onFocusMessageHandled={() => {
-                    setQuoteFocusId(null)
-                    handleFocusMessageHandled()
-                  }}
-                  history={side ? undefined : conversation.history}
-                  onLoadOlder={side ? undefined : handleLoadOlder}
-                  onLoadActivityEntries={handleLoadActivityEntries}
-                />
+                <SideChatRepliesContext.Provider value={sideRepliesValue}>
+                  <LockedAccountContext.Provider value={lockedAccount}>
+                    <MessageList
+                      messages={shownMessages}
+                      header={
+                        side && shownMessages.length === 0
+                          ? side.empty
+                          : undefined
+                      }
+                      agentName={conversation.agentProfile?.name}
+                      sessionId={conversation.id}
+                      spawnContext={{
+                        title: conversation.title,
+                        model: effectiveModel,
+                        appearance: conversation.subagentAppearance,
+                      }}
+                      transcriptHydrated={conversation.hydrated !== false}
+                      isThinking={isThinking || waitingOnAnswer}
+                      waitingOnPerson={waitingOnAnswer}
+                      turnVisualPhase={turnVisualState.phase}
+                      turnKey={turnVisualState.turnKey}
+                      thinkingDetail={
+                        waitingOnAnswer
+                          ? WAITING_ON_ANSWER_LABEL
+                          : conversation.status === 'working' &&
+                              conversation.statusReason
+                            ? conversation.statusReason
+                            : (phaseDetail ?? waitingFallback)
+                      }
+                      density={density}
+                      onResolveApproval={resolveApproval}
+                      onAlwaysAllow={handleAlwaysAllow}
+                      onResolveFilesystemAccess={handleFilesystemResolve}
+                      onManageFilesystemAccess={handleManageFilesystemAccess}
+                      onConfigureProvider={handleConfigureProvider}
+                      workingDir={conversation.workingDir ?? null}
+                      onWorkingDirChange={
+                        workingDirEnabled ? handleWorkingDirChange : undefined
+                      }
+                      defaultWorkingDir={defaultWorkingDir}
+                      worktreePicker={
+                        worktreeEnabled
+                          ? { enabled: true, onPick: handlePickWorktree }
+                          : undefined
+                      }
+                      observersById={observersById}
+                      awaitingQuestionIds={awaitingQuestionIds}
+                      onQuestionsOffscreen={handleQuestionsOffscreen}
+                      focusMessageId={quoteFocusId ?? focusMessageId}
+                      onFocusMessageHandled={() => {
+                        setQuoteFocusId(null)
+                        handleFocusMessageHandled()
+                      }}
+                      history={side ? undefined : conversation.history}
+                      onLoadOlder={side ? undefined : handleLoadOlder}
+                      onLoadActivityEntries={handleLoadActivityEntries}
+                      onShowObservers={asideEnabled ? showObservers : undefined}
+                    />
+                  </LockedAccountContext.Provider>
+                </SideChatRepliesContext.Provider>
               </SideChatQuotesContext.Provider>
             </AskInSideChatContext.Provider>
           </RegisteredObserverStatusProvider>
         </ChatFileNavigation>
         <LiveRegion announcement={announcer.announcement} />
         {modelSwitch.dialog}
-        {modelSwitch.error || modelSwitch.notice ? (
-          <StatusPanel
-            role={modelSwitch.error ? 'alert' : 'status'}
-            variant={modelSwitch.error ? 'alert' : 'info'}
-            headline={
-              modelSwitch.error
-                ? 'Model switch not completed'
-                : 'Switching models'
-            }
-            detail={modelSwitch.error ?? modelSwitch.notice}
-          />
-        ) : null}
         {readOnly ? (
           <footer className={footerPad}>
             <div className="mx-auto max-w-[760px]">
+              {modelSwitchPanel}
               <p className="text-sm text-ink-faint">
                 This conversation is read-only.
               </p>
@@ -3282,12 +4136,13 @@ export function ChatView({
             {fileOpenError ? (
               <p
                 role="alert"
-                className="mx-auto max-w-[760px] break-words text-[12px] text-alert"
+                className="mx-auto max-w-[760px] break-words text-xs text-alert"
               >
                 {fileOpenError}
               </p>
             ) : null}
             <div className="mx-auto max-w-[760px]">
+              {modelSwitchPanel}
               {conversationsCtx ? (
                 <ActiveSubagentChips
                   className="mb-1 px-1"
@@ -3302,15 +4157,15 @@ export function ChatView({
                   className="mb-1 rounded-xl bg-surface"
                   aria-label="queued messages"
                 >
-                  {/* The message being edited is pulled out of the queue and lives
-                  only in the composer — hidden here until it's saved back (in
-                  place, so it reappears at its spot) or removed. */}
+                  {/* The message being edited was taken out of the queue and
+ lives only in the composer — hidden here until the edit is
+ sent (it rejoins at the end) or it is removed. */}
                   {queuedStrip
-                    .filter((row) => row.id !== browsedQueuedId)
+                    .filter((row) => !heldQueued.has(row.id))
                     .map((row) => (
                       <div
                         key={row.id}
-                        className="flex items-center gap-2 border-b border-rule-2 px-3 py-2.5 text-base last:border-b-0 sm:py-1.5 sm:text-[12px]"
+                        className="flex items-center gap-2 border-b border-border px-3 py-2.5 text-base last:border-b-0 sm:py-1.5 sm:text-xs"
                       >
                         <span className="min-w-0 flex-1 truncate">
                           {row.text}
@@ -3321,18 +4176,30 @@ export function ChatView({
                       </div>
                     ))}
                   {/* No edit hint while draining — the rows are being delivered,
-                  so inviting an edit would be a race the user loses. */}
-                  {backend.editQueued &&
+ so inviting an edit would be a race the user loses. */}
+                  {backend.removeQueued &&
                   queuedDrafts.length > 0 &&
                   !drainingQueue ? (
-                    <div className="px-3 py-0.5 text-right text-[11px] text-ink-ghost max-sm:hidden">
+                    <div className="px-3 py-0.5 text-right text-meta text-ink-ghost max-sm:hidden">
                       {browsedQueuedId
-                        ? '↑ / ↓ cycle · Enter saves in place · Empty + Enter removes'
+                        ? '↑ / ↓ cycle · Enter sends the edit · Empty + Enter removes'
                         : 'Press ↑ in the composer to edit queued messages'}
                     </div>
                   ) : null}
                 </section>
               ) : null}
+              <QuestionNotice
+                questions={awaitingQuestions}
+                notice={
+                  offscreenQuestions
+                    ? {
+                        next: offscreenQuestions.offscreen.target,
+                        direction: offscreenQuestions.offscreen.direction,
+                        jumps: offscreenQuestions.jumps,
+                      }
+                    : null
+                }
+              />
               {sessionTurnSummaries ? (
                 <div
                   className="flex flex-wrap items-center justify-end gap-1.5 px-1"
@@ -3377,9 +4244,42 @@ export function ChatView({
                     ' The working-directory picker requires the shell worker.'}
                 </p>
               )}
+              {side?.metaLine ? (
+                <p
+                  data-side-chat-meta=""
+                  className="mb-1 truncate px-1 font-inter text-xs text-ink-faint"
+                >
+                  {side.metaLine}
+                </p>
+              ) : null}
+              {limitCard ? (
+                <LimitCard
+                  model={limitCard}
+                  data={claudeAccounts}
+                  time={{ now: Date.now() }}
+                  locked={lockedAccount}
+                  followsGlobal={
+                    accountResolution?.source === 'global' &&
+                    limitCard.account === claudeAccounts.claude?.global
+                  }
+                  onPin={pinConversationAccount}
+                  onSetGlobal={switchGlobalAccount}
+                  onRetry={retryFailedTurn}
+                  onOpenAccounts={() => requestClaudeAccountsDialog()}
+                  onDismiss={() => {
+                    dismissLimit(conversation.id, limitCard.key)
+                    setLimitTick((tick) => tick + 1)
+                  }}
+                />
+              ) : null}
               <Composer
                 key={composerGeneration}
-                model={effectiveModel}
+                model={effectiveModel ?? side?.locked?.model ?? null}
+                lockedModel={
+                  side?.locked
+                    ? { label: side.locked.label, hint: SIDE_CHAT_LOCK_HINT }
+                    : undefined
+                }
                 modelOptions={modelOptions}
                 catalogLoading={catalogLoading}
                 modelPickerOpenRequest={modelPickerOpenRequest}
@@ -3429,20 +4329,32 @@ export function ChatView({
                 composerActions={composerActions}
                 agentPicker={agentPicker}
                 showSuggestions={welcome}
-                composerControls={
-                  agentPicker ? undefined : composerControls?.footer
-                }
+                composerControls={composerControls?.footer}
                 projectControls={composerControls?.project}
                 onSubmit={handleSubmit}
                 onStop={handleStop}
                 stopping={stopping}
-                queuedForEdit={backend.editQueued ? queuedForEdit : undefined}
-                onEditQueued={backend.editQueued ? handleEditQueued : undefined}
+                queuedForEdit={backend.removeQueued ? queuedForEdit : undefined}
+                onEditQueued={
+                  backend.removeQueued ? queuedEdits.edit : undefined
+                }
+                onReserveQueued={
+                  backend.removeQueued ? queuedEdits.reserve : undefined
+                }
+                onReleaseQueued={
+                  backend.removeQueued ? queuedEdits.release : undefined
+                }
+                onAbandonQueued={
+                  backend.removeQueued ? queuedEdits.abandon : undefined
+                }
                 onBrowseChange={setBrowsedQueuedId}
                 isStreaming={streamingIndicator}
                 queueWhileStreaming={!!backend.queueMessage}
                 blocked={harnessBlocked}
                 submitBlocked={submitBlocked || modelSwitch.pending}
+                // An Enter while the transcript still loads (a side chat
+                // just opened) waits for it instead of doing nothing.
+                holdSubmit={sessionHydrating}
                 claimDraftSend={claimComposerSend}
                 autoFocus={
                   (side ? side.autoFocus === true : focusComposerOnOpen) &&
@@ -3450,6 +4362,7 @@ export function ChatView({
                 }
                 externalInput={!side}
                 composerId={composerId}
+                sessionId={conversation.id}
                 compact={side?.compact}
                 header={
                   side?.quote ? (
@@ -3460,10 +4373,14 @@ export function ChatView({
                     />
                   ) : undefined
                 }
-                idlePlaceholder={idleComposerPlaceholder(
-                  conversation.agentProfile,
-                  conversation.messages.length > 0,
-                )}
+                inputLabel={side?.placeholder}
+                idlePlaceholder={
+                  side?.placeholder ??
+                  idleComposerPlaceholder(
+                    conversation.agentProfile,
+                    conversation.messages.length > 0,
+                  )
+                }
                 blockedPlaceholder={
                   conversationsCtx
                     ? harnessComposerPlaceholder(conversationsCtx.harnessStatus)
@@ -3507,11 +4424,20 @@ export function ChatView({
             sheetOpen={asideSheetOpen}
             onSheetOpenChange={setAsideSheetOpen}
             request={asideRequest}
+            hideRequest={asideHideSeq}
             observers={mergedObservers}
+            observerEvents={observerEvents}
+            observersListed={observersSnapshotSessionId === conversation.id}
             onDisposeObserver={handleDisposeObserver}
             landBlocked={worktreeInfo?.lifecycle === 'land-blocked'}
             pendingQuote={pendingQuote}
             onPendingQuoteChange={setPendingQuote}
+            contextItems={contextItems.items}
+            itemCount={contextCount}
+            engineSideChats={engineSideChats}
+            onSideChatsChanged={contextItems.refresh}
+            onShowInConversation={showInConversation}
+            onVisibleChange={setAsideVisible}
             onJumpToMessage={(id) => {
               // A source outside the loaded history would leave the jump
               // pending until some later page happened to load it.

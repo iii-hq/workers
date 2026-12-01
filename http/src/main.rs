@@ -12,7 +12,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 
 use iii_http::config::RestApiConfig;
 use iii_http::configuration;
@@ -76,7 +76,7 @@ async fn main() -> Result<()> {
     let seed: Option<RestApiConfig> = match cli.config.as_deref() {
         Some(path) => match std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
-            .and_then(|s| serde_yaml::from_str::<RestApiConfig>(&s).map_err(|e| e.to_string()))
+            .and_then(|s| serde_yaml_ng::from_str::<RestApiConfig>(&s).map_err(|e| e.to_string()))
         {
             Ok(c) => {
                 tracing::info!(path = %path, "loaded seed config");
@@ -113,7 +113,7 @@ async fn main() -> Result<()> {
     tracing::info!(address = %boot.local_addr, "iii-http ready");
 
     // Observe configuration updates so middleware/default_timeout and the
-    // CORS/timeout/concurrency layers reload live on a same-address change, and
+    // CORS/concurrency layers reload live on a same-address change, and
     // a host/port change rebinds the listener live (see configuration).
     let _config_observer = configuration::register_config_observer(
         &iii,

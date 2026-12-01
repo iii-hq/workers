@@ -98,6 +98,9 @@ on navigation; re-snapshot before acting after any page change.
   `browser::on-chromium-install-progress`. A session error starting with
   `chromium_missing:` means exactly this: tell the user, and offer the ADE's
   Set up the harness → Browser step or this call (it needs their approval).
+- `browser::obscura::install` — download the pinned Obscura (~70 MB, digest
+  checked) for `engine: obscura`; waits until done. The worker also does
+  this by itself on the first Obscura launch with no binary found.
 - `browser::recording::start` / `browser::recording::stop` — capture a
   session's live viewport to a webm or mp4 file via ffmpeg; stop returns the
   path, duration, and frame count. Requires ffmpeg on PATH.
@@ -363,13 +366,13 @@ iii.observe(
   {
     function_id: 'browser::on-console-event',
     filters: { 'input.session_id': { $eq: 'b1' } },
-    deliver: 'output',
+    capture: ['output'],
   },
   'mywatcher::on-console',
 )
 ```
 
-`deliver: 'output'` hands the handler the event itself. Filters always take
+`capture: ['output']` hands the handler the `Observed` envelope with the event at `output`. Filters always take
 an explicit operator (`$eq`, `$in`). `browser::on-console-event` fires per
 entry, so filter by session and treat `browser::console::read` as the
 durable record. For event shapes, read the function's `response_format`

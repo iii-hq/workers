@@ -15,9 +15,9 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use iii_sdk::{register_worker, CallRequest, InitOptions, ObserverState, RegisterFunction, Source};
-use serde_json::{json, Value};
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+use iii_sdk::{CallRequest, InitOptions, ObserverState, RegisterFunction, Source, register_worker};
+use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
 struct Harness {
@@ -187,6 +187,46 @@ async fn put_then_get_round_trips_via_native_local_storage() {
     let got = B64.decode(got_b64).expect("response body is valid base64");
     assert_eq!(got, body, "round-tripped body must match");
 
+    // storage::copyObject: two local buckets copy server-side.
+    let copy: serde_json::Value = timeout(
+        Duration::from_secs(10),
+        client.call(CallRequest {
+            function_id: "storage::copyObject".into(),
+            payload: json!({
+                "source_bucket": "scratch",
+                "source_key": "integration/hello.txt",
+                "bucket": "scratch",
+                "key": "integration/copy/hello.txt",
+                "cache_control": "public, max-age=31536000, immutable"
+            }),
+            action: None,
+            timeout_ms: Some(8_000),
+        }),
+    )
+    .await
+    .expect("copyObject timed out")
+    .expect("copyObject failed");
+    assert_eq!(copy["size"], body.len() as u64);
+    assert_eq!(copy["server_side"], true);
+    let copied: serde_json::Value = timeout(
+        Duration::from_secs(10),
+        client.call(CallRequest {
+            function_id: "storage::getObject".into(),
+            payload: json!({ "bucket": "scratch", "key": "integration/copy/hello.txt" }),
+            action: None,
+            timeout_ms: Some(8_000),
+        }),
+    )
+    .await
+    .expect("getObject of the copy timed out")
+    .expect("getObject of the copy failed");
+    assert_eq!(copied["content_type"], "text/plain");
+    assert_eq!(
+        B64.decode(copied["body_base64"].as_str().unwrap()).unwrap(),
+        body,
+        "the copy has the source's bytes"
+    );
+
     // The local backend calls storage::on-object-created once per write; an
     // observer of the bucket receives the event, and its null result acks it.
     let (tx, mut created) = tokio::sync::mpsc::unbounded_channel::<Value>();
@@ -286,10 +326,10 @@ async fn multipart_controls_contract() {
     use sha2::{Digest, Sha256};
     use std::{collections::HashMap, sync::Arc};
     use storage::backend::{
-        s3::{S3Backend, S3BackendOpts, S3StaticCreds},
         Backend,
+        s3::{S3Backend, S3BackendOpts, S3StaticCreds},
     };
-    use storage::handlers::{head_object, multipart, AppState};
+    use storage::handlers::{AppState, head_object, multipart};
     let endpoint = std::env::var("S3_TEST_ENDPOINT").unwrap();
     let bucket = std::env::var("S3_TEST_BUCKET").unwrap();
     let region = std::env::var("S3_TEST_REGION").unwrap();

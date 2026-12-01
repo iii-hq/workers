@@ -151,6 +151,28 @@ impl RabbitMqContainer {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+
+    /// Caps the default vhost at `max` client connections; the broker
+    /// refuses any connection past it.
+    pub fn limit_connections(&self, max: u32) {
+        let output = Command::new("docker")
+            .args([
+                "exec",
+                &self.container_id,
+                "rabbitmqctl",
+                "set_vhost_limits",
+                "-p",
+                "/",
+                &format!("{{\"max-connections\": {max}}}"),
+            ])
+            .output()
+            .expect("run rabbitmqctl in the broker container");
+        assert!(
+            output.status.success(),
+            "rabbitmqctl set_vhost_limits failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[cfg(feature = "rabbitmq")]
@@ -208,7 +230,7 @@ pub async fn start_rabbitmq() -> Option<RabbitMqContainer> {
 
 #[cfg(feature = "rabbitmq")]
 async fn wait_until_amqp_ready(container: &RabbitMqContainer) -> bool {
-    use tokio::time::{sleep, Duration, Instant};
+    use tokio::time::{Duration, Instant, sleep};
 
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {

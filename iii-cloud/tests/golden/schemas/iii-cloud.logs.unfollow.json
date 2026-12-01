@@ -1,0 +1,34 @@
+{
+  "description": "The page's own: close a follow of logs::follow. Agents never call it.",
+  "function_id": "iii-cloud::logs::unfollow",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::logs::unfollow` and `iii-cloud::stream::unfollow` input.",
+    "properties": {
+      "follow_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "follow_id"
+    ],
+    "title": "UnfollowRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`iii-cloud::logs::unfollow` and `iii-cloud::stream::unfollow` output.",
+    "properties": {
+      "closed": {
+        "description": "False when no such follow was open (it had ended).",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "closed"
+    ],
+    "title": "Unfollowed",
+    "type": "object"
+  }
+}

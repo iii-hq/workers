@@ -9,13 +9,29 @@ description: >-
 
 # memory
 
-Cross-session memory is automatic here. The session's bank injects its rules
-and relevant memories into your context each turn, new memories are extracted
-in the background after each turn, and standing instructions (style directives,
-workflow corrections) graduate into the bank's auto-managed `learned` rule on
-their own. When the user asks you to remember something, acknowledge it — no
-save call is required, though an explicit `memory::save` makes it durable
-immediately instead of after the turn.
+The session's bank injects its rules and relevant memories into your context
+each turn. Later sessions in the bank start with only what is recalled from it,
+and the `# Memory` header says which case applies to yours:
+
+- **Captured** (the user's own session, extraction on, on a turn the harness
+  reports with no parent): new memories are extracted in the background after
+  each turn, and standing instructions (style directives, workflow
+  corrections) graduate into the bank's auto-managed `learned` rule on their
+  own. Past `learned_max_chars` its oldest lines move back to memories tagged
+  `demoted-rule`; a line still in `learned` that the user states again moves
+  to the newest position. When the user asks you to remember something,
+  acknowledge it — no save call is needed.
+- **Not captured** (a sub-agent's turn: its session has a parent, or the
+  harness reports a parent for the turn; or extraction off): nothing is saved
+  automatically. If `memory::save` is available to you, save short notes of
+  what a later session would need with it.
+- **Scripted** (an automation or e2e run): nothing is saved automatically, and
+  the header does not ask you to save. A scripted run does not write into the
+  user's memory: its saves, updates and deletes are refused. An automation run
+  (a workflow node, a kanban dispatch, a sentinel investigation and the like,
+  or a sub-agent of one) is given the rules and pinned memories only, nothing
+  recalled, unless `recall_in_automation` is on; its header says so. Call
+  `memory::recall` when the task needs a memory.
 
 **Rules** are markdown documents injected whole into the system prompt on every
 turn (`memory::rule::*`, on disk under the bank's `rules/` folder). **Memories**
@@ -25,35 +41,63 @@ rule; point-in-time information belongs in memories.
 
 ## When to Use
 
-- The user says "remember X", or corrects you in a way that should stick —
-  save it now: `memory::save { "text": "...", "entities": [...], "pinned": true }`.
-  Pin anything they explicitly ask to keep. Re-saving reinforces, never duplicates.
+- The header asks you to save — if `memory::save` is available to you, save
+  what a later session would need: `memory::save { "text": "..." }`, one
+  self-contained sentence of 3 to 500 characters each. Of what you find out,
+  save only what you found by running a command or a test, or reading or
+  changing the code: never a guess, nor what a wiki or other generated docs
+  say, even in the repository (reading those is not reading the code). It is
+  your note: it lands in your session's bank with your session and turn as its
+  source, at most `max_memories_per_turn` new notes per turn; re-saving never
+  duplicates and does not make a memory more certain: only the user restating
+  it does.
+- The user asks you to remember something (not in a scripted run) — in a
+  captured session acknowledge it: extraction saves it after the turn, and no
+  save call is needed. Where the header asks you to save, save it as a note.
+  Pinning, another bank and the `user` entity are the user's actions on the
+  console's memory page, refused from inside a turn: when the user wants it
+  kept for good, tell them to pin it there. A pinned memory is shown at the
+  top of the `<memory>` message on every turn of its bank, whatever the turn
+  asks (the 5 most recently updated, within 1,000 characters, by default).
 - The user asks what you remember about a topic — `memory::recall { "query": "..." }`
   ranks the bank's memories for it. A turn is given fewer: only the hits with
   evidence, one line per fact and the newer of a stated change;
   `memory::preview` shows exactly what a turn on that topic would be given.
-- The user asks to fix or forget something — find it via recall/list, then
-  `memory::update` (corrected text) or `memory::delete` (tombstone), and
-  `memory::pin` to protect the corrected version.
-- The user wants a style or convention set enforced everywhere —
-  `memory::rule::set { "bank": "...", "name": "style", "content": "..." }`.
-- The user asks you never to remember something — `memory::rule::set` a hand
-  rule saying not to keep it, and `memory::delete` what is already stored
-  (find it via `memory::recall` or `memory::list`).
+  A turn recalls on the user's message (or the earlier one it continues);
+  a notification turn recalls nothing (only the pinned memories go in), so
+  call `memory::recall` when one needs it.
+- The user asks to forget something — find it via recall/list, then
+  `memory::delete` it (a recoverable tombstone), with the `bank` recall
+  returned for it. A pinned memory is the user's to delete on the memory page.
+- The user corrects something — in a captured session acknowledge it:
+  extraction supersedes the old memory. Elsewhere `memory::delete` the wrong
+  memory and save the corrected note. `memory::update` revises only a note
+  saved from a turn, never a pinned one. A save or an update refused with
+  `memory_retired` names the live memory that replaced it: act on that one.
+- The user wants a style or convention enforced everywhere — in a captured
+  session acknowledge it: a standing instruction graduates into `learned`.
+  Hand-written rules are the user's to edit on the console's memory page; rule
+  writes are refused from inside a turn.
+- The user asks you never to remember something — `memory::delete` what is
+  already stored (find it via `memory::recall` or `memory::list`), and tell
+  them that keeping it out for good takes a rule they add on the memory page.
 - Separate contexts deserve separate banks (`blog` vs `coding`): a session
   selects its bank via session metadata `memory_bank` (`session::set-meta`)
-  or the console composer's bank picker; `memory::bank::create` makes one.
-  Calls without `bank` act on your session's bank (the one named in your
-  `# Memory` header; a sub-agent shares its parent's), so leave it out unless
-  the user names another bank.
+  or the console composer's bank picker. The user creates banks on the
+  console's memory page: bank writes are refused from inside a turn. Calls
+  without `bank` act on your session's bank (the one named in your `# Memory`
+  header; a sub-agent shares its parent's). A save or an update acts only on
+  that bank, so leave `bank` out of them; a read may name another bank.
 - Memory seems absent — `memory::doctor {}` runs a real save→recall roundtrip
   and names what is degraded: a sibling (router, session-manager, state),
-  embeddings, or extraction passes that keep failing.
+  embeddings, or extraction passes that keep failing. Its `extraction` reports
+  calls, tokens and cost since boot.
 
 ## Boundaries
 
 - Not a transcript store: session history lives in session-manager; memory
-  keeps distilled records that point back at their source session.
+  keeps distilled records that point back at their source session and the
+  entries they came from.
 - Not per-turn context compression: that is context-manager's job. This worker
   is the durable cross-session sibling.
 - Deletes are tombstones and bank deletion moves to `.trash/` — nothing is
@@ -61,37 +105,76 @@ rule; point-in-time information belongs in memories.
 - Extraction never edits a memory in place: a restatement reinforces the
   known memory, and a correction supersedes it (a recoverable tombstone;
   pinned memories are never touched). Wider dedup/merge/promote hygiene
-  belongs to the `memory-consolidate` sibling worker.
-- Injection is bounded (`max_rule_chars`, `recall_budget_tokens`) — an
-  over-budget rule is truncated visibly, never silently dropped.
+  belongs to the `memory-consolidate` sibling worker. Its opt-in verify tier
+  may replace a note its source transcript contradicts; the old note stays
+  visible with `include_superseded: true`.
+- Extraction reads only what arrived after the session's confirmed cursor,
+  at most 4 runs per pass; the rest retries from the last confirmed run. A
+  redelivered job adds no second revision (each effect is appended with a
+  source receipt). A long user message is read whole up to 80,000 bytes
+  (past that, its head and tail); any other line past 2,000 bytes keeps
+  its head and tail. A long message never blocks the turns after it. Item events are
+  best-effort, at most once. Deleting a session or trashing a bank purges
+  its in-flight extraction state.
+- Injection is bounded (`max_rule_chars`, `learned_max_chars`,
+  `recall_budget_tokens`, `pinned_limit`, `pinned_max_chars`) — an
+  over-budget rule is truncated visibly, never silently dropped: its marker
+  counts the hidden lines; read them with `memory::rule::list { "bank": "<bank>" }`,
+  the bank the marker names. Pinned memories past their cap are named by id
+  in the step's `memory_pinned_skipped`; read one with `memory::get`.
 - Recalled memories are dated by when their fact was last stated; trust a
   newer memory over an older one that contradicts it. Dated events are stored
-  with absolute dates.
+  with absolute dates. A memory that names a ticket, a pull request or a
+  commit, or is tagged `transient`, stops being given to turns 7 days after it
+  was stated (a pinned one never); `memory::list` and `memory::get` still
+  return it. With a kanban worker, one whose tickets are all done or canceled
+  on the board stops at once, and comes back if a ticket reopens. A ticket,
+  pull request or commit line is retired 30 days after it was stated by
+  default (`retire_expired_after_days`): tombstoned like a delete, unless
+  tagged `transient` or stating a change ("now", "moved").
 
 ## Functions
 
-- `memory::save` — explicit save; content-fingerprinted, repeat saves reinforce.
+- `memory::save` — explicit save; content-fingerprinted, a repeat from a turn
+  adds no corroboration;
+  from a turn it is your note in your session's bank (3 to 500 characters, at
+  most `max_memories_per_turn` per turn), and a pin, another bank, the `user`
+  entity and the `demoted-rule` tag are refused.
 - `memory::get / list / update / delete / pin` — memory CRUD; delete tombstones,
-  update bumps a revision, pinned records are untouchable by automatic paths.
+  update bumps a revision, pinned records are shown on every turn and are
+  untouchable by automatic paths.
+  From a turn, update revises only a note saved from a turn, delete refuses a
+  pinned memory, and `memory::pin` is refused.
 - `memory::recall` — rank a bank's memories against a query (the injection
   hook's exact scorer); response names the retrieval mode that ran; `tag`
-  narrows to one label.
+  narrows to one label. A query matching a superseded memory's words returns
+  the live memory that replaced it, never the retired text (the raw `mode:
+  lexical | semantic` arms do not). When the query was embedded,
+  `vector_coverage {covered, live}` counts the bank's live memories the semantic signal can
+  reach; `covered < live` means some vectors have not landed yet.
 - `memory::preview` — the FULL injection dry-run for a hypothetical chat
   message: the system-prompt rules section, the memories a turn would be
-  handed (past the relevance cut and token budget), and the appended message verbatim;
+  handed (its pinned ones first, then those past the relevance cut and token
+  budget), and the appended message verbatim;
   naming a directory's bank (`<name>-<6 hex>`) previews it with
   `default_bank` read under it, as its turns get it.
 - `memory::tags` — a bank's distinct tags with counts. Add `tags` on save
   when the user wants memories organized within a bank.
-- `memory::bank::create / list / delete` — named memory scopes; delete trashes.
-- `memory::rule::list / set` — always-injected markdown rules; empty content
-  removes a rule.
+- `memory::bank::list` — named memory scopes; creating or deleting one
+  (`memory::bank::create / delete`, delete trashes) is a human-owned surface,
+  refused from inside a turn.
+- `memory::rule::list` — the bank's always-injected markdown rules, redacted
+  as injected; writing one (`memory::rule::set`) is a human-owned surface,
+  refused from inside a turn. A `set` with `expected` (the content as last
+  listed; `""` to create only) is refused with `rule_changed` when the rule
+  changed since: list again and merge.
 - `memory::supersede` — retire one memory in favor of another (tombstone +
-  pointer); the consolidation seam, agent-denied by default. `reinforce`
+  pointer); the consolidation seam, refused from inside a turn. `reinforce`
   makes it a merge; `reason` rides the `memory::on-item-changed` events.
 - `memory::doctor` — end-to-end self-test plus sibling, embeddings and
-  extraction health.
-- `memory::reload` — re-read every bank from disk after hand-editing files.
+  extraction health; `extraction` reports calls, tokens and cost since boot.
+- `memory::reload` — re-read every bank from disk after hand-editing files;
+  refused from inside a turn.
 
 ## Observing changes
 

@@ -15,8 +15,8 @@ use computer::frames::{
 use computer::functions::{self, catalog};
 use computer::session::Sessions;
 use futures_util::{SinkExt, StreamExt};
-use iii_sdk::{register_worker, IIIClient, InitOptions};
-use serde_json::{json, Value};
+use iii_sdk::{IIIClient, InitOptions, register_worker};
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -47,7 +47,7 @@ async fn engine() -> (
             tokio::select! {
                 outbound = wire_rx.recv() => {
                     let Some(outbound) = outbound else { break };
-                    if ws.send(WsMessage::Text(outbound.to_string())).await.is_err() { break }
+                    if ws.send(WsMessage::Text(outbound.to_string().into())).await.is_err() { break }
                 }
                 inbound = ws.next() => {
                     let text = match inbound {
@@ -69,7 +69,7 @@ async fn engine() -> (
                             "function_id": value["function_id"],
                             "result": { "ok": true },
                         });
-                        if ws.send(WsMessage::Text(reply.to_string())).await.is_err() { break }
+                        if ws.send(WsMessage::Text(reply.to_string().into())).await.is_err() { break }
                     }
                     let _ = captured_tx.send(value);
                 }

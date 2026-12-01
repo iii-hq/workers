@@ -5,10 +5,10 @@ use anyhow::Result;
 use clap::Parser;
 use iii_helpers::observability::OtelConfig;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, Deliver, InitOptions, Source};
+use iii_sdk::{InitOptions, register_worker};
 use security_scan::{
-    configuration, events, functions, manifest, IiiRuntime, RunStatusV1, SecurityScanExecutor,
-    SecurityScanService,
+    IiiRuntime, RunStatusV1, SecurityScanExecutor, SecurityScanService, configuration, events,
+    functions, manifest,
 };
 
 #[derive(Debug, Parser)]
@@ -86,7 +86,7 @@ async fn main() -> Result<()> {
     // Harness completion doorbell. The observer stays pending while the
     // harness is not running; polling covers that gap.
     let _turn_completed = iii.observe(
-        Source::function(functions::HARNESS_ON_TURN_COMPLETED_FN).deliver(Deliver::Output),
+        functions::turn_completed_source(),
         functions::TURN_COMPLETED_ID,
     );
 
@@ -207,10 +207,9 @@ async fn reconcile_runs(
                         run.status,
                         RunStatusV1::Completed | RunStatusV1::Failed | RunStatusV1::Cancelled
                     )
+                    && let Err(error) = executor.cleanup_terminal(&run).await
                 {
-                    if let Err(error) = executor.cleanup_terminal(&run).await {
-                        tracing::warn!(run_id = %run.run_id, %error, "checkout cleanup recovery failed");
-                    }
+                    tracing::warn!(run_id = %run.run_id, %error, "checkout cleanup recovery failed");
                 }
             }
         }

@@ -79,7 +79,7 @@ max_output_bytes: 1048576    # 1 MiB; stdout/stderr past this set *_truncated
 env:
   inherit: true              # forward the worker's env to children; per-call dangerous keys still blocked
   # with inherit: false, git over SSH needs SSH_AUTH_SOCK in allow, which gives every child command the agent's keys: add it only if that is intended
-  allow: [PATH, HOME, LANG, LC_ALL, TERM]  # forwarded when inherit is false; has no effect on per-call `env` (deny-only — dangerous keys never settable)
+  allow: [PATH, HOME, LANG, LC_ALL, TERM]  # forwarded when inherit is false, along with the engine's telemetry opt-outs (III_TELEMETRY_ENABLED, III_TELEMETRY_DEV, CI markers); has no effect on per-call `env` (deny-only — dangerous keys never settable)
 
 # Command policy is deny-only: allow/ask policy lives in the approval-gate.
 # denylist_patterns are advisory regex over argv.join(" "), a tripwire for
@@ -148,6 +148,16 @@ The harness stamps a trusted `fs_scope { root, grants, boundary }` on every `she
 
 What a host `shell::exec`/`exec_bg` process writes is a separate switch: with `fs.exec_confinement: landlock`, a scoped exec may write only under `root`, `grants`, the root's git dir and `fs.exec_writable`, in either mode. Reads stay open, and setuid binaries do not work in a confined exec. Without Landlock the exec fails closed with `S222`. Unscoped execs (the console terminal, other workers) and sandbox targets are never confined.
 
+### The session follows a worktree it creates
+
+When a session's host `shell::exec` runs `git worktree add`, git registers a new worktree, and that directory's name appears on the command line, the session moves there: `shell::turns::on-post-call` answers the harness with `mutations.fs_scope.root`, and the rest of the turn and later turns run in the new worktree (in the same subdirectory when the root was one and it exists there). The proof is git's worktree list before and after the call, not the exit code or argv parsing, so `-C`, `sh -c` and relative paths work; a directory named only through a shell variable or a script, or whose name has whitespace, does not move the session.
+
+- Run the `git worktree add` as the only call of its step. Use relative paths in the new worktree only after the session-context note confirms the move; calls already written in the same step are re-anchored to it.
+- Under `workspace` the old checkout leaves the session's scope and the new worktree needs no grant. With `fs.exec_confinement: landlock` the worktree must be where the exec could write (the root, a grant or `fs.exec_writable`); under `configured_roots` it must be inside `fs.host_roots`. A denylisted directory is never adopted.
+- `git worktree remove` of the worktree the session is rooted in returns it to the repository's main checkout, and `git worktree move` of it takes the session along; moving any other worktree does not move the session. With `fs.exec_confinement: landlock` that way back needs the worktree's parent and the main checkout writable for the exec (a grant or `fs.exec_writable`); otherwise the exec cannot delete its own root, so git empties the worktree, drops its registration and then fails, and the session stays in that empty directory.
+- With `follow_worktree: false` on the call (a boolean, default `true`), the session stays in its folder: a worktree that call adds does not move it. The session's own worktree behaves as above: moved, it takes the session along; removed, the session returns to the main checkout, even when the same call adds another worktree (unless that one is at or under the removed folder).
+- For a worktree meant for a child or a side look, pass `follow_worktree: false` or use `worktree::create`; neither moves the caller.
+
 ## Quick start
 
 ```sh
@@ -173,7 +183,7 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 
 | Function | Purpose |
 |---|---|
-| `shell::exec` | Run a command in the foreground; returns stdout, stderr, exit code, and timing. Blocks until exit or timeout. Accepts optional host-only `cwd` (confined to `fs.host_roots` when set, else absolute), `env` (deny-only, gated by a dangerous-key denylist), and `stdin` (string piped to the program's stdin, then EOF) — see [Per-call `cwd`, `env`, and `stdin`](#per-call-cwd-env-and-stdin-host-target). |
+| `shell::exec` | Run a command in the foreground; returns stdout, stderr, exit code, and timing. Blocks until exit or timeout. Accepts optional host-only `cwd` (confined to `fs.host_roots` when set, else absolute), `env` (deny-only, gated by a dangerous-key denylist), and `stdin` (string piped to the program's stdin, then EOF) — see [Per-call `cwd`, `env`, and `stdin`](#per-call-cwd-env-and-stdin-host-target). `follow_worktree: false` keeps the session in its folder when the command adds a git worktree — see [The session follows a worktree it creates](#the-session-follows-a-worktree-it-creates). |
 | `shell::exec_bg` | Spawn a command as a background job; returns `{ job_id, argv }` immediately. Accepts an optional caller-chosen `job_id` on host and sandbox targets so you can [observe its completion before starting the job](#background-job-completion-shellon-job-finished). Host-targeted jobs run until they exit or `shell::kill` terminates them — unbounded by default, and capped only when the operator sets a positive `max_bg_timeout_ms` (default `0` = unbounded), after which a runaway job is killed and its status becomes `killed`. Sandbox jobs honor `timeout_ms`. Same optional host-only `cwd`/`env`/`stdin` as `shell::exec`. Host commands run in their own session, without a terminal: one that needs it (a password or host-key prompt) fails, and a job that stays stopped for 30 seconds is killed with the reason in its stderr. |
 | `shell::status` | Fetch one job's full record: state, exit code, and captured stdout/stderr. A running host job shows the last 8 KiB of each stream, flagged truncated when there is more, and the first `max_output_bytes` once it ends (a stream that a grandchild holds open past the job's end keeps the last 8 KiB). A missing id — one that never existed or aged out past `job_retention_secs` — returns an `S211` ("no such job") error. |
 | `shell::list` | Enumerate current jobs as lightweight summaries; argv, stdout, and stderr are redacted. |
@@ -390,6 +400,49 @@ Conventions (hold these when adding functions to either surface):
 - **Sandbox**: `shell::fs::*`/`shell::exec` accept `target: sandbox`;
   `coder::*` is host-only.
 
+## Turn history retention
+
+The IDE reconciles its private turn snapshot repositories at startup, after
+`session::on-deleted`, and every five minutes. It removes refs that no retained
+turn references, and removes a repository when it has no retained snapshots or
+other refs. Session records are removed only when `session::get` confirms the
+session is absent. A missing workspace alone does not discard its history.
+Unavailable session lookups preserve history and are retried; corrupt local
+records defer reconciliation, including records that omit the `turns` field.
+Lookup failures are limited to three per pass, and subsequent passes resume
+after the last checked session. A failed repository is left for retry while
+other repositories are processed. Foreign refs and their symbolic target chains
+are preserved, including root refs such as a detached `HEAD` and `ORIG_HEAD`.
+An unborn `HEAD` does not prevent orphan repository cleanup.
+
+Pruning a turn or changing its root commits the updated record immediately;
+background maintenance releases the obsolete refs without adding Git cleanup
+to the session update. The worker logs the number of records, refs and
+repositories removed, and reports repository failures separately.
+
+`turns.max_blob_bytes` limits the separate pre-image blob store under `objects/`.
+It is not a quota for the Git repositories under `repos/`: valid snapshots remain
+available for review and revert. Objects released from a shared repository are
+reclaimed by Git's normal garbage collection; an orphan repository is removed
+with all of its packs and indexes.
+
+The real-engine regression requires Git 2.45 or newer on `PATH` for its
+`for-each-ref --include-root-refs` inventory. It checks this capability before
+creating fixtures or starting the engine. This is a test-only requirement;
+production reconciliation does not use that option.
+
+To run the startup and session-deletion regression with a real engine and worker:
+
+```sh
+cargo build --locked --release --bin ide
+III_BIN="$(command -v iii)" III_IDE_BIN="$PWD/target/release/ide" \
+  cargo test --locked --test turn_retention -- --ignored --nocapture
+```
+
+The test starts an isolated engine and uses temporary repositories and a controlled
+session catalog. Set `III_IDE_BIN` to the actual binary path if Cargo's target
+directory is overridden.
+
 ## Observable functions
 
 The worker hosts four event functions. Each is private (only this worker
@@ -412,16 +465,18 @@ the path policy refuses, or that is not a directory, is rejected with
 One observer per consumer pattern:
 
 ```ts
+// each target receives the Observed envelope; the event is its `output`
+
 // wake on one background job, once
 iii.observe(
-  { function_id: 'shell::on-job-finished', args: { job_id }, deliver: 'output' },
+  { function_id: 'shell::on-job-finished', args: { job_id }, capture: ['output'] },
   'builds::on-job-finished',
   { max_fires: 1 },
 )
 
 // follow a directory
 iii.observe(
-  { function_id: 'shell::on-changed', args: { path: '/some/dir' }, deliver: 'output' },
+  { function_id: 'shell::on-changed', args: { path: '/some/dir' }, capture: ['output'] },
   'indexer::on-file-changed',
 )
 
@@ -430,7 +485,7 @@ iii.observe(
   {
     function_id: 'shell::turns::on-changed',
     filters: { 'input.session_id': { $eq: sessionId } },
-    deliver: 'output',
+    capture: ['output'],
   },
   'review::on-turns-changed',
 )
@@ -466,9 +521,9 @@ completed, including a job that finished before `shell::exec_bg` returned.
 Once iii accepts the observer, the worker calls the function again with the
 retained event and `{ "for_observer": "<observer id>" }` as the call's
 metadata, and the function's match hook gives that call to that observer
-alone. iii delivers it as it delivers a live completion: in the shape the
-observer's `deliver` asks for (the `Observed` envelope by default), through
-its filters and `on`. Each observer of a job receives its completion once
+alone. iii delivers it as it delivers a live completion: as the `Observed`
+envelope with the fields the observer's `capture` asks for, through its
+filters and firing. Each observer of a job receives its completion once
 each time iii adds it, from the live call or from the replay. An observer
 without a `job_id` receives future completions only; it does not replay
 existing records.
@@ -570,7 +625,7 @@ directory in its args:
 
 ```ts
 iii.observe(
-  { function_id: 'shell::on-changed', args: { path: '/some/dir' }, deliver: 'output' },
+  { function_id: 'shell::on-changed', args: { path: '/some/dir' }, capture: ['output'] },
   'my-worker::on-changed',
 )
 ```

@@ -1,5 +1,5 @@
 /* The conversation list on the sidebar's own rhythm rather than the tree
-   recipe's: 36px rows, a 10px inset on both edges, rounded-xl and 14px
+   recipe's: 36px rows, a 10px inset on both edges, rounded-sm and 14px
    titles — the same box as the New chat / Add project / Search rows above,
    so a selected chat and a hovered nav row paint one identical wash. These
    live here, not as Tailwind utilities on the container, because
@@ -8,8 +8,8 @@
 /* Doubled with the recipe's class so the overrides outrank `.iii-ui-tree`
    whichever stylesheet loads first. */
 .iii-ui-tree.conversation-tree {
-  --iii-ui-tree-inset: 10px;
-  --iii-ui-tree-trailing: 10px;
+  --iii-ui-tree-inset: 12px;
+  --iii-ui-tree-trailing: 12px;
 }
 
 .iii-ui-tree.conversation-tree:not([data-narrow]) {
@@ -17,35 +17,27 @@
 }
 
 .conversation-tree .iii-ui-tree-item {
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-sm);
   font-family: var(--font-inter);
   font-size: 0.875rem;
+  /* 2px between rows: a selected row and a hovered neighbour stay two shapes. */
+  margin-block: 1px;
 }
 
 .conversation-tree .iii-ui-tree-item__meta {
   font-size: 0.75rem;
 }
 
-/* One selected wash for the sidebar: the nav rows' hover uses the same
-   neutral-200/70 and neutral-900 (ConversationSidebar's NAV_ROW). Hover
-   is a lighter step of it, so the open chat still reads as selected; the
-   selected rules come last so a hovered open chat keeps its wash. */
+/* One wash for the sidebar, from the palette: hover is the `accent` tint
+   (the nav rows use the same, ConversationSidebar's NAV_ROW) and the open
+   chat is the `secondary` step, so it still reads as selected under the
+   pointer; the selected rule comes last so a hovered open chat keeps it. */
 .conversation-tree .iii-ui-tree-item:hover {
-  background: color-mix(in oklab, var(--color-neutral-200) 45%, transparent);
-}
-
-:where([data-theme="dark"]) .conversation-tree .iii-ui-tree-item:hover {
-  background: color-mix(in oklab, var(--color-neutral-900) 60%, transparent);
+  background: var(--accent);
 }
 
 .conversation-tree .iii-ui-tree-item[aria-current="page"] {
-  background: color-mix(in oklab, var(--color-neutral-200) 70%, transparent);
-}
-
-:where([data-theme="dark"])
-  .conversation-tree
-  .iii-ui-tree-item[aria-current="page"] {
-  background: var(--color-neutral-900);
+  background: var(--secondary);
 }
 
 /* ── row menu and pin ─────────────────────────────────────────────── */
@@ -54,13 +46,7 @@
    keep the cluster in flow and the row washed so the trigger does not
    vanish from under its own menu. */
 .conversation-tree .iii-ui-tree-item[data-menu-open] {
-  background: color-mix(in oklab, var(--color-neutral-200) 45%, transparent);
-}
-
-:where([data-theme="dark"])
-  .conversation-tree
-  .iii-ui-tree-item[data-menu-open] {
-  background: color-mix(in oklab, var(--color-neutral-900) 60%, transparent);
+  background: var(--accent);
 }
 
 .conversation-tree .iii-ui-tree-item[data-menu-open] .iii-ui-tree-item__action {
@@ -77,9 +63,9 @@
   margin-right: 6px;
 }
 
-/* A finished sub-agent reads quieter than the live ones above it, until it
+/* An inactive sub-agent reads quieter than the live ones above it, until it
    is pointed at or open. */
-.conversation-tree .iii-ui-tree-item[data-finished]:not(
+.conversation-tree .iii-ui-tree-item[data-inactive]:not(
     :hover,
     [aria-current="page"]
   )
@@ -87,14 +73,39 @@
   color: var(--color-ink-ghost);
 }
 
-/* "Show N finished": a quiet row at the sub-agents' indent. */
-.conversation-tree .conversation-finished-toggle {
+/* "Show N inactive": a quiet row at the sub-agents' indent. */
+.conversation-tree .conversation-inactive-toggle {
   width: 100%;
   color: var(--color-ink-ghost);
 }
 
-.conversation-tree .conversation-finished-toggle:hover {
+.conversation-tree .conversation-inactive-toggle:hover {
   color: var(--color-ink);
+}
+
+/* The chevron follows the row's ink and turns down once expanded. */
+.conversation-tree .conversation-inactive-toggle .iii-ui-tree-item__icon {
+  color: inherit;
+}
+
+.conversation-tree .conversation-inactive-toggle .iii-ui-tree-item__icon > svg {
+  transition: transform 150ms ease;
+}
+
+.conversation-tree
+  .conversation-inactive-toggle[aria-expanded="true"]
+  .iii-ui-tree-item__icon
+  > svg {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conversation-tree
+    .conversation-inactive-toggle
+    .iii-ui-tree-item__icon
+    > svg {
+    transition: none;
+  }
 }
 
 /* ── the trailing edge ────────────────────────────────────────────── */
@@ -106,7 +117,7 @@
   display: inline-flex;
   flex: 0 0 auto;
   margin-left: auto;
-  padding-left: 0.5rem;
+  padding-left: 0.875rem;
   align-items: center;
   gap: 0.375rem;
 }
@@ -183,14 +194,19 @@
 
 /* The open menu's rows: 14px Inter with an icon column, on the popover
    canon; the destructive row keeps its own tone. */
-.conversation-row-menu [data-slot="dropdown-menu-item"] svg {
+[data-row-menu] [data-slot="dropdown-menu-item"] svg {
   color: var(--color-ink-faint);
 }
 
-.conversation-row-menu
+[data-row-menu]
   [data-slot="dropdown-menu-item"][data-variant="destructive"]
   svg {
   color: inherit;
+}
+
+/* A row with a second line (the description or the status) stands taller. */
+.iii-ui-tree-item[data-two-line] {
+  --iii-ui-tree-row: 3.25rem;
 }
 
 /* ── project sections ─────────────────────────────────────────────── */
@@ -202,10 +218,11 @@
   --iii-ui-tree-inset: calc(10px + var(--iii-ui-tree-indent));
 }
 
-/* Each row is its own child of the list, so the window can drop it. A project's
-   rows still touch; only the first keeps the list's gap under its header. */
+/* Each row is its own child of the list, so the window can drop it. Rows
+   stand 2px apart (the row rule's margin), so a selected row and the hovered
+   one under it read as two washes, not one blob. */
 .conversation-tree .conversation-project-rows[data-stacked] {
-  margin-top: -1px;
+  margin-top: 1px;
 }
 
 /* A header heading the whole list has nothing above it to stand off from. The
@@ -216,23 +233,107 @@
 }
 
 .conversation-project-header:hover {
-  background: color-mix(in oklab, var(--color-neutral-200) 45%, transparent);
-}
-
-:where([data-theme="dark"]) .conversation-project-header:hover {
-  background: color-mix(in oklab, var(--color-neutral-900) 60%, transparent);
+  background: var(--accent);
 }
 
 /* The plus shows with the pointer on the project; touch keeps it visible. */
 @media (hover: hover) and (pointer: fine) {
-  .conversation-project-header .conversation-project-new {
+  .conversation-project-header [data-project-new] {
     opacity: 0;
   }
 
-  .conversation-project-header:hover .conversation-project-new,
-  .conversation-project-header:focus-within .conversation-project-new {
+  .conversation-project-header:hover [data-project-new],
+  .conversation-project-header:focus-within [data-project-new] {
     opacity: 1;
   }
+}
+
+/* A chat project's ⋯ shows with the pointer on it, like the plus; touch and
+   an open menu keep it visible. */
+@media (hover: hover) and (pointer: fine) {
+  .conversation-project-header [data-project-menu]:not([data-menu-open]) {
+    opacity: 0;
+  }
+
+  .conversation-project-header:hover [data-project-menu],
+  .conversation-project-header:focus-within [data-project-menu] {
+    opacity: 1;
+  }
+}
+
+/* ── the second line (chat-projects §1.3.1) ──────────────────────────────── */
+
+/* The title and, under it, the status line, the description or the folder:
+   one column that takes the label's place and its truncation. */
+.conversation-tree .conversation-row__text {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+}
+
+.conversation-tree .conversation-row__line2 {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--color-ink-ghost);
+}
+
+.conversation-tree .conversation-row__line2-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A chat that needs the reader says so in the readable tone. */
+.conversation-tree .conversation-row__line2[data-kind="status"] {
+  color: var(--color-ink-faint);
+}
+
+.conversation-tree .conversation-row__line2[data-kind="folder"],
+.conversation-tree .conversation-row__folder {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+}
+
+.conversation-tree .conversation-row__folder {
+  margin-left: auto;
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.conversation-tree .conversation-row__line2-text + .conversation-row__folder {
+  margin-left: auto;
+}
+
+/* "N more", "Show less" and "No conversations yet" under a chat project. */
+.conversation-tree .conversation-project-more {
+  width: 100%;
+  color: var(--color-ink-ghost);
+}
+
+.conversation-tree .conversation-project-more:hover {
+  color: var(--color-ink);
+}
+
+.conversation-tree .conversation-project-empty {
+  color: var(--color-ink-ghost);
+  cursor: default;
+}
+
+.conversation-tree .conversation-project-empty:hover {
+  background: transparent;
 }
 
 /* ── scroll edges ─────────────────────────────────────────────────── */

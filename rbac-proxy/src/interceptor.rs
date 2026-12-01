@@ -47,13 +47,13 @@ use std::sync::Arc;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient};
-use serde_json::{json, Value};
-use tokio::sync::{mpsc, Mutex};
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
 
 use crate::config::WorkerConfig;
 use crate::engine_overrides::{self, CatalogCache, OverrideOutcome};
-use crate::rbac::{self, ProxySession, DEFAULT_NAMESPACE};
+use crate::rbac::{self, DEFAULT_NAMESPACE, ProxySession};
 
 /// Worker → engine frame types the proxy forwards (after gating the ones it
 /// rewrites). Any other type is dropped.
@@ -358,13 +358,39 @@ impl Interceptor {
                 && self.private_ids.lock().await.contains(engine_id))
     }
 
-    /// The namespace this connection's own registrations live in.
+    /// The namespace this connection's own registrations live in: the pin
+    /// for a pinned session, else the one it declared.
     async fn own_namespace(&self) -> String {
+        if let Some(pin) = &self.session.registration_namespace {
+            return pin.clone();
+        }
         self.connection_namespace
             .lock()
             .await
             .clone()
             .unwrap_or_else(|| DEFAULT_NAMESPACE.to_string())
+    }
+
+    /// The `engine::workers::register` frame that fixes a pinned session's
+    /// namespace on the engine, with its invocation id. The proxy waits for
+    /// its answer before it forwards any frame of the worker's own.
+    pub fn pin_declaration(&self) -> Option<(Uuid, String)> {
+        // shortcut: the answer says the engine ran the declaration, not which
+        // namespace it fixed. An engine that stalls past its grace window (5 s,
+        // or III_NAMESPACE_GRACE_MS) files the session in `default` and still
+        // answers success, while the proxy treats the pin as the session's own
+        // namespace. Read the connection's namespace on the control connection
+        // before the first forwarded frame when an operator shortens the grace
+        // window or such a stall is seen.
+        let pin = self.session.registration_namespace.as_deref()?;
+        let id = Uuid::new_v4();
+        let frame = json!({
+            "type": "invokefunction",
+            "invocation_id": id.to_string(),
+            "function_id": "engine::workers::register",
+            "data": { "namespace": pin },
+        });
+        Some((id, frame.to_string()))
     }
 
     /// Resolve a worker-supplied bare `function_id`, reached in `namespace`, to
@@ -556,6 +582,13 @@ impl Interceptor {
             .unwrap_or("")
             .to_string();
 
+        // A fake probe on the engine would tell workers that connect directly
+        // that they are behind the proxy.
+        if bare_id == SESSION_PROBE_ID {
+            tracing::warn!("refusing to register {SESSION_PROBE_ID}: the proxy answers it itself");
+            return DownstreamAction::Drop;
+        }
+
         // Hook (bare id), then prefix — matches the engine ordering
         // (engine/mod.rs `Message::RegisterFunction`; the code applies the
         // prefix after the hook).
@@ -585,6 +618,25 @@ impl Interceptor {
             .unwrap_or(&bare_id)
             .to_string();
         let engine_id = self.apply_prefix(&mapped_bare);
+        // Checked again on the final id: a prefix (`rbac-proxy` + `session`)
+        // or a hook mapping could still produce it.
+        if engine_id == SESSION_PROBE_ID {
+            tracing::warn!("refusing to register {SESSION_PROBE_ID}: the proxy answers it itself");
+            return DownstreamAction::Drop;
+        }
+        // The middleware resolves in the namespace of the call it wraps, and a
+        // pinned session's own namespace is its pin: hosting the id there would
+        // hand that session's calls, with their context, to the session.
+        // The ids are those of the snapshot taken at the upgrade: a reload
+        // that makes the proxy call another id closes the session (`proxy.rs`).
+        if self.session.registration_namespace.is_some()
+            && self.config.called_ids().contains(&Some(engine_id.as_str()))
+        {
+            tracing::warn!(
+                "refusing to register {engine_id} in a pinned namespace: the proxy calls it"
+            );
+            return DownstreamAction::Drop;
+        }
         self.registered_ids.lock().await.insert(engine_id.clone());
         {
             let mut private_ids = self.private_ids.lock().await;
@@ -639,24 +691,13 @@ impl Interceptor {
                 .await;
         };
 
-        // The observer registration hook (bare ids), with the engine's input;
+        // The hook gets compatible bare IDs plus canonical identities resolved
+        // from this connection's actual registrations in each namespace;
         // an object answer may rewrite the registration, anything else denies.
         if let Some(hook_id) = &self.config.rbac.on_observer_registration_function_id {
-            let args = match v.pointer("/source/args") {
-                None | Some(Value::Null) => json!({}),
-                Some(args) => args.clone(),
-            };
-            let input = json!({
-                "observer_id": id,
-                "function_id": source_id,
-                "namespace": source_ns,
-                "args": args,
-                "filters": non_null(v.pointer("/source/filters")),
-                "target_function_id": target_id,
-                "target_namespace": target_ns,
-                "metadata": non_null(v.get("metadata")),
-                "context": self.session.context,
-            });
+            let input = self
+                .observer_hook_input(&v, &id, &source_id, &source_ns, &target_id, &target_ns)
+                .await;
             let Some(answer) = self.call_hook(hook_id, input).await else {
                 return self
                     .refuse_observe(
@@ -745,6 +786,34 @@ impl Interceptor {
                 unobserved: false,
             });
         DownstreamAction::Forward(v.to_string())
+    }
+
+    async fn observer_hook_input(
+        &self,
+        v: &Value,
+        id: &str,
+        source_id: &str,
+        source_ns: &str,
+        target_id: &str,
+        target_ns: &str,
+    ) -> Value {
+        let args = match v.pointer("/source/args") {
+            None | Some(Value::Null) => json!({}),
+            Some(args) => args.clone(),
+        };
+        json!({
+            "observer_id": id,
+            "function_id": source_id,
+            "resolved_function_id": self.resolve_target(source_ns, source_id).await,
+            "namespace": source_ns,
+            "args": args,
+            "filters": non_null(v.pointer("/source/filters")),
+            "target_function_id": target_id,
+            "resolved_target_function_id": self.resolve_target(target_ns, target_id).await,
+            "target_namespace": target_ns,
+            "metadata": non_null(v.get("metadata")),
+            "context": self.session.context,
+        })
     }
 
     /// The engine's answer to a refused `observe`, `observeresult { state:
@@ -878,6 +947,30 @@ impl Interceptor {
             .and_then(Value::as_str)
             .and_then(|s| Uuid::parse_str(s).ok());
 
+        // "Is this connection behind rbac-proxy?" Answered here, before any
+        // gate: it describes the connection, not a function on the engine.
+        if function_id == SESSION_PROBE_ID {
+            // Not a function on the engine, so no expose rule applies, but an
+            // operator can still forbid it like any other.
+            if self
+                .session
+                .forbidden_functions
+                .iter()
+                .any(|f| f == SESSION_PROBE_ID)
+            {
+                return self.reply_invoke_error(
+                    SESSION_PROBE_ID,
+                    inv_id,
+                    &v,
+                    "FORBIDDEN",
+                    &format!(
+                        "function '{SESSION_PROBE_ID}' not allowed (remove from rbac.forbidden_functions)"
+                    ),
+                );
+            }
+            return self.reply_session_probe(inv_id, &v);
+        }
+
         // A call through an observer (`iii.call({ observer, payload })`).
         let observer_call: Option<Option<String>> = v
             .get("activation")
@@ -892,7 +985,7 @@ impl Interceptor {
             Some(Some(observer_id)) => {
                 return self
                     .on_observer_call(v, &observer_id, &function_id, inv_id)
-                    .await
+                    .await;
             }
             Some(None) => {
                 // Malformed: the engine reads it as absent. It is removed, so
@@ -1074,6 +1167,7 @@ impl Interceptor {
     /// call's `FORBIDDEN` result, a `RegistrationRejected { code:
     /// NAMESPACE_FORBIDDEN }`, then Close, so the worker cannot keep running
     /// (and registering) in `default`. An unscoped session declares freely.
+    /// A pinned session may declare its pin only, whatever its grants.
     ///
     /// The worker's `features` are reduced to the ones the proxy enforces
     /// ([`SUPPORTED_FEATURES`]).
@@ -1084,46 +1178,28 @@ impl Interceptor {
             .and_then(Value::as_str)
             .map(str::to_string);
 
-        if !self.session.namespaces.is_empty() {
+        if let Some(pin) = &self.session.registration_namespace {
+            match declared.as_deref() {
+                Some(ns) if ns != pin => return self.namespace_refusal(&v, inv_id, ns, pin),
+                // Every declaration that reaches the engine names the pin. The
+                // engine runs declarations as spawned calls, and two that
+                // disagree could bind the worker-name lease and the functions
+                // to different namespaces.
+                _ => match v.get_mut("data").and_then(Value::as_object_mut) {
+                    Some(data) => {
+                        data.insert("namespace".to_string(), Value::String(pin.clone()));
+                    }
+                    // The proxy's own declaration already fixed the namespace.
+                    None => return DownstreamAction::Drop,
+                },
+            }
+        } else if !self.session.namespaces.is_empty() {
             let checked = declared.as_deref().unwrap_or(DEFAULT_NAMESPACE);
             if !self.session.namespaces.contains_key(checked) {
                 let mut permitted: Vec<&str> =
                     self.session.namespaces.keys().map(String::as_str).collect();
                 permitted.sort_unstable();
-                let mut frames = Vec::new();
-                if let Some(id) = inv_id {
-                    frames.push(
-                        json!({
-                            "type": "invocationresult",
-                            "invocation_id": id.to_string(),
-                            "function_id": "engine::workers::register",
-                            "error": {
-                                "code": "FORBIDDEN",
-                                "message": format!(
-                                    "namespace '{checked}' not allowed for this session (permitted: {})",
-                                    permitted.join(", ")
-                                ),
-                            },
-                        })
-                        .to_string(),
-                    );
-                }
-                let mut rejected = json!({
-                    "type": "registrationrejected",
-                    "code": NAMESPACE_FORBIDDEN,
-                    "namespace": checked,
-                    "owner_worker_id": "",
-                });
-                if let Some(name) = v
-                    .get("data")
-                    .and_then(|d| d.get("name"))
-                    .and_then(Value::as_str)
-                {
-                    rejected["worker_name"] = Value::String(name.to_string());
-                }
-                frames.push(rejected.to_string());
-                tracing::warn!(namespace = %checked, "namespace not allowed for this session — closing the connection");
-                return DownstreamAction::Close(frames);
+                return self.namespace_refusal(&v, inv_id, checked, &permitted.join(", "));
             }
         }
 
@@ -1138,12 +1214,58 @@ impl Interceptor {
             // worker never holds a trusted worker's name, and another
             // prefix's session declaring the same name is another worker, to
             // the engine's one-live-worker-per-name rule and to the
-            // replacement of a suspended observer (decision 51).
+            // replacement of a suspended observer (decision 51). A name the
+            // auth function granted in `worker_names` passes as declared.
             if let Some(Value::String(name)) = data.get_mut("name") {
                 *name = self.session.proxied_worker_name(name);
             }
         }
         DownstreamAction::Forward(v.to_string())
+    }
+
+    /// Refuse a declaration of `declared` as the engine refuses it: the call's
+    /// `FORBIDDEN` result, a `RegistrationRejected { code:
+    /// NAMESPACE_FORBIDDEN }`, then Close.
+    fn namespace_refusal(
+        &self,
+        v: &Value,
+        inv_id: Option<Uuid>,
+        declared: &str,
+        permitted: &str,
+    ) -> DownstreamAction {
+        let mut frames = Vec::new();
+        if let Some(id) = inv_id {
+            frames.push(
+                json!({
+                    "type": "invocationresult",
+                    "invocation_id": id.to_string(),
+                    "function_id": "engine::workers::register",
+                    "error": {
+                        "code": "FORBIDDEN",
+                        "message": format!(
+                            "namespace '{declared}' not allowed for this session (permitted: {permitted})"
+                        ),
+                    },
+                })
+                .to_string(),
+            );
+        }
+        let mut rejected = json!({
+            "type": "registrationrejected",
+            "code": NAMESPACE_FORBIDDEN,
+            "namespace": declared,
+            "owner_worker_id": "",
+        });
+        if let Some(name) = v
+            .get("data")
+            .and_then(|d| d.get("name"))
+            .and_then(Value::as_str)
+        {
+            rejected["worker_name"] = Value::String(name.to_string());
+        }
+        frames.push(rejected.to_string());
+        tracing::warn!(namespace = %declared, "namespace not allowed for this session — closing the connection");
+        DownstreamAction::Close(frames)
     }
 
     /// Synthesize the engine's `FORBIDDEN` `InvocationResult` (engine/mod.rs:
@@ -1158,6 +1280,37 @@ impl Interceptor {
             "FORBIDDEN",
             &rbac::forbidden_message(function_id, remediation),
         )
+    }
+
+    /// The answer to [`SESSION_PROBE_ID`]: this connection is proxied, and
+    /// the facts a client needs to judge what the proxy enforces.
+    fn reply_session_probe(&self, inv_id: Option<Uuid>, v: &Value) -> DownstreamAction {
+        let id = inv_id.unwrap_or_else(Uuid::new_v4);
+        let rbac = &self.config.rbac;
+        let mut result = json!({
+            "type": "invocationresult",
+            "invocation_id": id.to_string(),
+            "function_id": SESSION_PROBE_ID,
+            "result": {
+                "proxied": true,
+                "session_id": self.session.session_id.to_string(),
+                "function_registration_prefix": self.session.function_registration_prefix,
+                "worker_names": self.session.worker_names,
+                "policy": {
+                    "auth_function": rbac.auth_function_id.is_some(),
+                    "auth": rbac.auth_mode(),
+                    "expose_functions": rbac.expose_functions,
+                    "expose_endpoints": rbac.endpoints(),
+                },
+            },
+        });
+        if let Some(tp) = v.get("traceparent") {
+            result["traceparent"] = tp.clone();
+        }
+        if let Some(bg) = v.get("baggage") {
+            result["baggage"] = bg.clone();
+        }
+        DownstreamAction::ReplyToClient(result.to_string())
     }
 
     /// An `InvocationResult { error: { code, message } }` for the caller, with
@@ -1383,10 +1536,10 @@ impl Interceptor {
                 }
             }
             "observerstatechanged" => {
-                if v.get("state").and_then(Value::as_str) == Some("disposed") {
-                    if let Some(id) = v.get("id").and_then(Value::as_str) {
-                        self.observers.lock().await.created.remove(id);
-                    }
+                if v.get("state").and_then(Value::as_str) == Some("disposed")
+                    && let Some(id) = v.get("id").and_then(Value::as_str)
+                {
+                    self.observers.lock().await.created.remove(id);
                 }
                 UpstreamAction::Forward(v.to_string())
             }
@@ -1431,10 +1584,11 @@ impl Interceptor {
                 .get(observer_id)
                 .copied()
                 .unwrap_or(false);
-            if envelope && carries_its_envelope(&v) {
-                if let Some(data) = v.get_mut("data") {
-                    self.strip_field(data, "function_id");
-                }
+            if envelope
+                && carries_its_envelope(&v)
+                && let Some(data) = v.get_mut("data")
+            {
+                self.strip_field(data, "function_id");
             }
         }
 
@@ -1547,6 +1701,13 @@ impl Interceptor {
 }
 
 /// `unobserve` of `id`, as a worker sends it.
+/// The connection-scoped probe a client calls to learn that it is behind
+/// rbac-proxy (and what the proxy enforces). Answered by the interceptor for
+/// every connection, never forwarded and never registrable through the proxy,
+/// so a direct engine connection gets `function_not_found` unless something
+/// registered a fake on the engine itself; see the README.
+pub const SESSION_PROBE_ID: &str = "rbac-proxy::session";
+
 fn unobserve_frame(id: &str) -> String {
     json!({ "type": "unobserve", "id": id }).to_string()
 }
@@ -1841,6 +2002,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn observer_hook_resolves_only_actual_registrations_in_their_namespace() {
+        let i = interceptor(config_with(expose(&[]), None), session(Some("laptop")));
+        register(&i, "echo::event").await;
+        register(&i, "echo::received").await;
+        let v = json!({"source":{"args":{}}});
+        let own = i
+            .observer_hook_input(
+                &v,
+                "watch",
+                "echo::event",
+                "default",
+                "echo::received",
+                "default",
+            )
+            .await;
+        assert_eq!(own["function_id"], "echo::event");
+        assert_eq!(own["resolved_function_id"], "laptop::echo::event");
+        assert_eq!(own["resolved_target_function_id"], "laptop::echo::received");
+        let foreign = i
+            .observer_hook_input(
+                &v,
+                "watch",
+                "echo::event",
+                "foreign",
+                "echo::received",
+                "foreign",
+            )
+            .await;
+        assert_eq!(foreign["resolved_function_id"], "echo::event");
+        assert_eq!(foreign["resolved_target_function_id"], "echo::received");
+        let collision = i
+            .observer_hook_input(
+                &v,
+                "watch",
+                "hub::event",
+                "default",
+                "echo::received",
+                "default",
+            )
+            .await;
+        assert_eq!(collision["resolved_function_id"], "hub::event");
+    }
+
+    #[tokio::test]
     async fn denied_invoke_synthesizes_forbidden_with_echoed_id() {
         let i = interceptor(config_with(expose(&["api::*"]), None), session(None));
         let frame = json!({
@@ -1898,6 +2103,52 @@ mod tests {
             names.push(v["data"]["name"].clone());
         }
         assert_ne!(names[0], names[1]);
+    }
+
+    /// A name the auth function granted reaches the engine as declared, so
+    /// a supervisor that waits for the worker by name (compose) sees it.
+    #[tokio::test]
+    async fn a_granted_worker_name_is_forwarded_unchanged() {
+        let frame = json!({
+            "type": "invokefunction",
+            "function_id": "engine::workers::register",
+            "data": { "name": "mcp-forwarded", "runtime": "rust" },
+            "action": { "type": "void" }
+        })
+        .to_string();
+        for prefix in [None, Some("tenant1")] {
+            let sess = Arc::new(ProxySession {
+                worker_names: vec!["mcp-forwarded".to_string()],
+                ..(*session(prefix)).clone()
+            });
+            let id = sess.session_id;
+            let i = interceptor(config_with(expose(&["api::*"]), None), sess);
+            let v = forwarded(i.handle_downstream(&frame).await);
+            assert_eq!(v["data"]["name"], "mcp-forwarded");
+            // One live holder at a time: this session's connection ends.
+            rbac::release_worker_names(id);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ungranted_worker_name_is_pinned_even_with_other_grants() {
+        let frame = json!({
+            "type": "invokefunction",
+            "function_id": "engine::workers::register",
+            "data": { "name": "queue", "runtime": "rust" },
+            "action": { "type": "void" }
+        })
+        .to_string();
+        let sess = Arc::new(ProxySession {
+            worker_names: vec!["mcp".to_string()],
+            ..(*session(None)).clone()
+        });
+        let i = interceptor(config_with(expose(&["api::*"]), None), sess.clone());
+        let v = forwarded(i.handle_downstream(&frame).await);
+        assert_eq!(
+            v["data"]["name"],
+            format!("rbac-proxy:{}:queue", sess.session_id)
+        );
     }
 
     /// Decision 51 replaces a suspended observer from a connection under the
@@ -1958,6 +2209,84 @@ mod tests {
         assert_eq!(r["error"]["code"], "FORBIDDEN");
     }
 
+    // ----- secrets: storing a credential without being able to read one -----
+    //
+    // An MCP gateway stores credentials with secrets::set and must never hand
+    // a value back with secrets::resolve. The allow list does that; these are
+    // the configurations an operator is likely to write.
+
+    fn invoke(function_id: &str) -> String {
+        json!({
+            "type": "invokefunction",
+            "invocation_id": "44444444-4444-4444-4444-444444444444",
+            "function_id": function_id,
+            "data": { "name": "K" }
+        })
+        .to_string()
+    }
+
+    async fn outcome(i: &Interceptor, function_id: &str) -> Result<(), String> {
+        match i.handle_downstream(&invoke(function_id)).await {
+            DownstreamAction::Forward(_) => Ok(()),
+            other => {
+                let r = reply(other);
+                Err(r["error"]["code"].as_str().unwrap_or_default().to_string())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn secrets_resolve_is_refused_when_not_listed() {
+        let i = interceptor(config_with(expose(&["api::*"]), None), session(None));
+        assert_eq!(
+            outcome(&i, "secrets::resolve").await,
+            Err("FORBIDDEN".into())
+        );
+        assert_eq!(outcome(&i, "secrets::set").await, Err("FORBIDDEN".into()));
+    }
+
+    #[tokio::test]
+    async fn listing_secrets_set_alone_allows_storing_but_not_reading() {
+        let i = interceptor(
+            config_with(expose(&["api::*", "secrets::set"]), None),
+            session(None),
+        );
+        assert_eq!(outcome(&i, "secrets::set").await, Ok(()));
+        assert_eq!(
+            outcome(&i, "secrets::resolve").await,
+            Err("FORBIDDEN".into())
+        );
+        assert_eq!(
+            outcome(&i, "secrets::compare-and-set").await,
+            Err("FORBIDDEN".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_secrets_wildcard_exposes_resolve_too() {
+        // The trap to document: secrets::* includes secrets::resolve.
+        let i = interceptor(config_with(expose(&["secrets::*"]), None), session(None));
+        assert_eq!(outcome(&i, "secrets::resolve").await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn the_auth_function_can_forbid_resolve_under_a_star_expose() {
+        let mut s = ProxySession::permissive("ip".to_string());
+        s.forbidden_functions = vec!["secrets::resolve".to_string()];
+        let i = interceptor(config_with(expose(&["*"]), None), Arc::new(s));
+        assert_eq!(outcome(&i, "secrets::set").await, Ok(()));
+        assert_eq!(
+            outcome(&i, "secrets::resolve").await,
+            Err("FORBIDDEN".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_star_expose_alone_allows_resolve() {
+        let i = interceptor(config_with(expose(&["*"]), None), session(None));
+        assert_eq!(outcome(&i, "secrets::resolve").await, Ok(()));
+    }
+
     #[tokio::test]
     async fn forbidden_remediation_for_explicitly_forbidden() {
         let mut s = ProxySession::permissive("ip".to_string());
@@ -2002,19 +2331,21 @@ mod tests {
         assert_eq!(o["id"], "tenant1::cron::on-tick");
         assert_eq!(o["private"], true);
         assert_eq!(o["args_format"], frame["args_format"]);
-        assert!(i
-            .private_ids
-            .lock()
-            .await
-            .contains("tenant1::cron::on-tick"));
+        assert!(
+            i.private_ids
+                .lock()
+                .await
+                .contains("tenant1::cron::on-tick")
+        );
 
         // Registered again without `private`: no longer one of them.
         register(&i, "cron::on-tick").await;
-        assert!(!i
-            .private_ids
-            .lock()
-            .await
-            .contains("tenant1::cron::on-tick"));
+        assert!(
+            !i.private_ids
+                .lock()
+                .await
+                .contains("tenant1::cron::on-tick")
+        );
 
         let not_observable =
             json!({ "type": "registerfunction", "id": "vault::read", "observable": false });
@@ -2367,10 +2698,12 @@ mod tests {
             assert_eq!(r["id"], OBSERVER_ID);
             assert_eq!(r["state"], "error");
             assert_eq!(r["error"]["code"], "FORBIDDEN");
-            assert!(r["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("add to rbac.expose_functions"));
+            assert!(
+                r["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("add to rbac.expose_functions")
+            );
         }
     }
 
@@ -3192,6 +3525,37 @@ mod tests {
         })
     }
 
+    fn pinned(pin: &str, grants: &[(&str, &[&str])]) -> Arc<ProxySession> {
+        Arc::new(ProxySession {
+            registration_namespace: Some(pin.to_string()),
+            ..(*scoped(None, grants)).clone()
+        })
+    }
+
+    #[tokio::test]
+    async fn a_pinned_session_declares_its_namespace_before_any_worker_frame() {
+        let i = interceptor(
+            config_with(expose(&[]), None),
+            pinned("laptop", &[("hub", &["mesh::call"])]),
+        );
+        let (id, frame) = i.pin_declaration().unwrap();
+        let frame: Value = serde_json::from_str(&frame).unwrap();
+        // Not void: the proxy waits for the answer (see `proxy::declare_pin`).
+        assert_eq!(
+            frame,
+            json!({
+                "type": "invokefunction", "invocation_id": id.to_string(),
+                "function_id": "engine::workers::register",
+                "data": { "namespace": "laptop" }
+            })
+        );
+        assert!(
+            interceptor(config_with(expose(&[]), None), session(None))
+                .pin_declaration()
+                .is_none()
+        );
+    }
+
     fn invoke_in(namespace: Option<&str>, function_id: &str) -> String {
         let mut frame = json!({
             "type": "invokefunction",
@@ -3323,6 +3687,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pinned_session_cannot_declare_another_namespace() {
+        let i = interceptor(
+            config_with(expose(&[]), None),
+            pinned("laptop", &[("hub", &["mesh::call"]), ("default", &[])]),
+        );
+        for declared in ["hub", "default", "analytics"] {
+            // two grant keys and a stranger
+            let DownstreamAction::Close(frames) = i
+                .handle_downstream(&register_worker_frame(Some(declared)))
+                .await
+            else {
+                panic!("{declared}: expected the connection to be closed");
+            };
+            let rejected: Value = serde_json::from_str(frames.last().unwrap()).unwrap();
+            assert_eq!(
+                (rejected["code"].as_str(), rejected["namespace"].as_str()),
+                (Some("NAMESPACE_FORBIDDEN"), Some(declared))
+            );
+        }
+        // The pin passes, and a declaration that names no namespace gets the pin.
+        for declared in [Some("laptop"), None] {
+            let o = forwarded(i.handle_downstream(&register_worker_frame(declared)).await);
+            assert_eq!(o["data"]["namespace"], "laptop", "{declared:?}");
+            assert_eq!(o["data"]["name"], "rbac-proxy:laptop::billing");
+        }
+    }
+
+    #[tokio::test]
+    async fn own_functions_of_a_pinned_session_are_own_in_the_pin_only() {
+        let i = interceptor(
+            config_with(expose(&[]), None),
+            pinned("laptop", &[("hub", &["mesh::call"])]),
+        );
+        register(&i, "foo").await; // before any declaration
+        let o = forwarded(i.handle_downstream(&invoke_in(Some("laptop"), "foo")).await);
+        assert_eq!(o["function_id"], "foo");
+        // A refused declaration moves nothing: `foo` in the hub namespace is somebody else's.
+        assert!(matches!(
+            i.handle_downstream(&register_worker_frame(Some("hub")))
+                .await,
+            DownstreamAction::Close(_)
+        ));
+        let r = reply(i.handle_downstream(&invoke_in(Some("hub"), "foo")).await);
+        assert_eq!(r["error"]["code"], "FORBIDDEN");
+        // No namespace is `default`, never the pin.
+        let r = reply(i.handle_downstream(&invoke_in(None, "foo")).await);
+        assert_eq!(r["error"]["code"], "FORBIDDEN");
+        // A host frame with no namespace names the pin.
+        let ack =
+            json!({ "type": "observerack", "function_id": "foo", "id": "o-1", "revision": 1 });
+        forwarded(i.handle_downstream(&ack.to_string()).await);
+    }
+
+    #[tokio::test]
+    async fn a_pinned_session_observes_only_what_it_registered_in_its_pin() {
+        // The mesh hub's observer hook relies on this: the session has no grant in its pin.
+        let i = interceptor(
+            config_with(expose(&[]), None),
+            pinned("laptop", &[("hub", &["mesh::call"])]),
+        );
+        let observe = json!({ "type": "observe", "id": "o-1",
+            "source": { "function_id": "foo", "namespace": "laptop" },
+            "target": { "function_id": "sink", "namespace": "laptop" } })
+        .to_string();
+        assert_eq!(
+            reply(i.handle_downstream(&observe).await)["error"]["code"],
+            "FORBIDDEN"
+        );
+        register(&i, "foo").await;
+        register(&i, "sink").await;
+        forwarded(i.handle_downstream(&observe).await);
+    }
+
+    #[tokio::test]
     async fn an_unscoped_session_declares_any_namespace() {
         let i = interceptor(config_with(expose(&[]), None), session(None));
         let o = forwarded(
@@ -3357,5 +3795,236 @@ mod tests {
             json!({ "type": "observerack", "function_id": "foo", "id": "o-1", "revision": 1 });
         let o = forwarded(i.handle_downstream(&ack.to_string()).await);
         assert_eq!(o["function_id"], "tenant1::foo");
+    }
+
+    // ----- rbac-proxy::session: "is this connection behind the proxy?" -----
+
+    fn probe_frame() -> Value {
+        json!({
+            "type": "invokefunction",
+            "invocation_id": "33333333-3333-3333-3333-333333333333",
+            "function_id": "rbac-proxy::session",
+            "data": {}
+        })
+    }
+
+    #[tokio::test]
+    async fn session_probe_is_answered_by_the_proxy_itself() {
+        let i = interceptor(config_with(expose(&["api::*"]), None), session(None));
+        // A reply to the client, never a forward: no engine-side function can
+        // answer it for a connection that goes through the proxy.
+        let r = reply(i.handle_downstream(&probe_frame().to_string()).await);
+        assert_eq!(r["type"], "invocationresult");
+        assert_eq!(r["invocation_id"], "33333333-3333-3333-3333-333333333333");
+        assert_eq!(r["function_id"], "rbac-proxy::session");
+        assert!(r.get("error").is_none(), "unexpected error: {r}");
+        let res = &r["result"];
+        assert_eq!(res["proxied"], true);
+        // No version: a client has no use for it, a scanner does.
+        assert!(res.get("proxy_version").is_none(), "{res}");
+        assert!(
+            res["session_id"]
+                .as_str()
+                .is_some_and(|s| Uuid::parse_str(s).is_ok())
+        );
+        assert_eq!(res["function_registration_prefix"], Value::Null);
+        assert_eq!(res["policy"]["auth_function"], false);
+        // The globs themselves, for a client to judge; no verdict of the
+        // proxy's own.
+        assert_eq!(
+            res["policy"]["expose_functions"],
+            json!(["match(\"api::*\")"])
+        );
+        // No expose_endpoints key: the worker endpoint only.
+        assert_eq!(res["policy"]["expose_endpoints"], json!(["match(\"/\")"]));
+        assert!(res["policy"].get("exposes_everything").is_none(), "{res}");
+    }
+
+    #[tokio::test]
+    async fn session_probe_is_answered_even_when_rbac_denies_everything() {
+        // The probe is about the connection, not a function on the engine:
+        // a locked-down proxy still says it is there.
+        let i = interceptor(config_with(expose(&[]), None), session(None));
+        let r = reply(i.handle_downstream(&probe_frame().to_string()).await);
+        assert_eq!(r["result"]["proxied"], true);
+        assert_eq!(r["result"]["policy"]["expose_functions"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn session_probe_reports_the_prefix_and_an_auth_function() {
+        let mut rbac = expose(&["*"]);
+        rbac.auth_function_id = Some("my-project::auth".to_string());
+        let i = interceptor(config_with(rbac, None), session(Some("tenant1")));
+        let res = reply(i.handle_downstream(&probe_frame().to_string()).await)["result"].clone();
+        assert_eq!(res["function_registration_prefix"], "tenant1");
+        assert_eq!(res["worker_names"], json!([]));
+        assert_eq!(res["policy"]["auth_function"], true);
+        assert_eq!(res["policy"]["expose_functions"], json!(["match(\"*\")"]));
+    }
+
+    #[tokio::test]
+    async fn session_probe_reports_the_auth_in_force() {
+        let probe = |rbac: RbacConfig| async move {
+            let i = interceptor(config_with(rbac, None), session(None));
+            reply(i.handle_downstream(&probe_frame().to_string()).await)["result"]["policy"].clone()
+        };
+        let mut rbac = expose(&["api::*"]);
+        rbac.loopback_auth = Some(rbac::LoopbackAuth {
+            worker_names: vec!["mcp-server".to_string()],
+            forbidden_functions: vec!["secrets::resolve".to_string()],
+            context: json!({ "tenant": "local" }),
+            ..rbac::LoopbackAuth::default()
+        });
+        let loopback = probe(rbac.clone()).await;
+        assert_eq!(loopback["auth"], "loopback");
+        assert_eq!(loopback["auth_function"], false);
+        // Nothing else new: not the grants, not the context.
+        let mut keys: Vec<_> = loopback.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "auth",
+                "auth_function",
+                "expose_endpoints",
+                "expose_functions"
+            ]
+        );
+        for leaked in ["secrets::resolve", "tenant", "loopback_auth"] {
+            assert!(!loopback.to_string().contains(leaked), "{loopback}");
+        }
+
+        rbac.auth_function_id = Some("my-project::auth".to_string());
+        let function = probe(rbac.clone()).await;
+        assert_eq!(function["auth"], "function");
+        assert_eq!(function["auth_function"], true);
+
+        assert_eq!(probe(expose(&["api::*"])).await["auth"], "none");
+    }
+
+    #[tokio::test]
+    async fn session_probe_reports_granted_worker_names() {
+        let sess = Arc::new(ProxySession {
+            worker_names: vec!["mcp".to_string()],
+            ..(*session(None)).clone()
+        });
+        let i = interceptor(config_with(expose(&["api::*"]), None), sess);
+        let res = reply(i.handle_downstream(&probe_frame().to_string()).await)["result"].clone();
+        assert_eq!(res["worker_names"], json!(["mcp"]));
+    }
+
+    #[tokio::test]
+    async fn session_probe_reports_every_rule_form_and_the_endpoints() {
+        let mut rbac: rbac::RbacConfig = serde_json::from_value(json!({
+            "expose_functions": [
+                "match(\"api::*\")",
+                { "match": "orders::*", "namespace": "orders" },
+                { "metadata": { "public": true } }
+            ],
+            "expose_endpoints": ["match(\"/\")", "match(\"/otel\")"]
+        }))
+        .unwrap();
+        rbac.auth_function_id = None;
+        let i = interceptor(config_with(rbac, None), session(None));
+        let res = reply(i.handle_downstream(&probe_frame().to_string()).await)["result"].clone();
+        assert_eq!(
+            res["policy"]["expose_functions"],
+            json!([
+                "match(\"api::*\")",
+                { "match": "orders::*", "namespace": "orders" },
+                { "metadata": { "public": true } }
+            ])
+        );
+        assert_eq!(
+            res["policy"]["expose_endpoints"],
+            json!(["match(\"/\")", "match(\"/otel\")"])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_void_session_probe_still_gets_an_answer() {
+        let i = interceptor(config_with(expose(&[]), None), session(None));
+        let mut frame = probe_frame();
+        frame.as_object_mut().unwrap().remove("invocation_id");
+        frame["action"] = json!({ "type": "void" });
+        let r = reply(i.handle_downstream(&frame.to_string()).await);
+        assert_eq!(r["result"]["proxied"], true);
+        assert!(
+            r["invocation_id"]
+                .as_str()
+                .is_some_and(|s| Uuid::parse_str(s).is_ok())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_client_cannot_register_a_fake_session_probe() {
+        // Registered on the engine, a fake would answer workers that connect
+        // directly, telling them they are behind the proxy when they are not.
+        let i = interceptor(config_with(expose(&["*"]), None), session(None));
+        let frame = json!({ "type": "registerfunction", "id": "rbac-proxy::session" });
+        assert!(matches!(
+            i.handle_downstream(&frame.to_string()).await,
+            DownstreamAction::Drop
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_operator_can_forbid_the_session_probe() {
+        let sess = Arc::new(ProxySession {
+            forbidden_functions: vec!["rbac-proxy::session".to_string()],
+            ..(*session(None)).clone()
+        });
+        let i = interceptor(config_with(expose(&["*"]), None), sess);
+        let r = reply(i.handle_downstream(&probe_frame().to_string()).await);
+        assert_eq!(r["error"]["code"], "FORBIDDEN", "{r}");
+        assert!(r.get("result").is_none(), "{r}");
+    }
+
+    #[tokio::test]
+    async fn a_prefix_cannot_turn_a_registration_into_the_session_probe() {
+        // Prefix `rbac-proxy` + bare id `session` = `rbac-proxy::session`.
+        let i = interceptor(
+            config_with(expose(&["*"]), None),
+            session(Some("rbac-proxy")),
+        );
+        let frame = json!({ "type": "registerfunction", "id": "session" });
+        assert!(matches!(
+            i.handle_downstream(&frame.to_string()).await,
+            DownstreamAction::Drop
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_pinned_session_cannot_register_the_middleware_auth_or_hook_ids() {
+        let rbac = RbacConfig {
+            auth_function_id: Some("mesh::auth".into()),
+            on_observer_registration_function_id: Some("mesh::on-observer-registration".into()),
+            ..expose(&[])
+        };
+        let cfg = config_with(rbac, Some("mesh::middleware"));
+        let i = interceptor(cfg.clone(), pinned("laptop", &[]));
+        // A hook that maps an id onto these, and the hook's own id, need a live
+        // hook: probe `a_pinned_session_cannot_host_the_middleware`.
+        for id in [
+            "mesh::middleware",
+            "mesh::auth",
+            "mesh::on-observer-registration",
+        ] {
+            let frame = json!({ "type": "registerfunction", "id": id });
+            assert!(
+                matches!(
+                    i.handle_downstream(&frame.to_string()).await,
+                    DownstreamAction::Drop
+                ),
+                "{id}"
+            );
+        }
+        register(&i, "shell::exec").await; // any other id registers
+        // A session with a prefix keeps today's behaviour: the prefix already keeps it off these ids.
+        register(
+            &interceptor(cfg, session(Some("tenant"))),
+            "mesh::middleware",
+        )
+        .await;
     }
 }

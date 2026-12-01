@@ -3,8 +3,10 @@
 //! boot, `harness::on-turn-started` / `harness::on-turn-completed` at turn
 //! boundaries, `harness::on-message-queued` when a message parks in the
 //! mid-turn queue, `harness::on-observers-changed` when a session's observer
-//! set or fire count changes, and `harness::on-compaction` when an explicit
-//! compaction starts and finishes (harness.md § Events emitted). Consumers
+//! set or fire count changes, and `harness::on-compaction` when a
+//! compaction starts and finishes (`/compact`, autocompact at the end of a
+//! turn, and a compaction inside a turn, which emits only its completion)
+//! (harness.md § Events emitted). Consumers
 //! observe them to react without polling.
 //!
 //! The harness emits an event by calling its function with `CallAction::Void`,
@@ -16,8 +18,8 @@
 //! session with filters on `input.session_id`, and a sub-agent's parent with
 //! `input.parent.session_id` or `input.parent_session_id`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use iii_sdk::errors::Error;
 use iii_sdk::{
@@ -29,6 +31,9 @@ use serde_json::Value;
 
 use crate::surface::schema_value;
 use crate::types::turn::ParentLink;
+
+pub const ON_ASK_FN: &str = "harness::on-ask";
+pub const ON_ASK_SETTLED_FN: &str = "harness::on-ask-settled";
 
 pub const ON_TURN_STARTED_FN: &str = "harness::on-turn-started";
 pub const ON_TURN_COMPLETED_FN: &str = "harness::on-turn-completed";
@@ -63,6 +68,10 @@ pub struct TurnStartedEvent {
     /// The session this one is displayed under.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// The Claude Code account the turn runs on and why (`claude-code`
+    /// turns, chat-projects phase 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::accounts::AccountRef>,
 }
 
 /// `harness::on-turn-completed`: a turn reached a terminal status. A turn that ended
@@ -70,12 +79,15 @@ pub struct TurnStartedEvent {
 /// `terminal: true` when its last wake is gone.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TurnCompletedEvent {
+    #[serde(default)]
+    pub open_asks: usize,
     pub session_id: String,
     pub turn_id: String,
     /// `completed`, `cancelled` or `failed`.
     pub status: String,
-    /// `false` while the session still owns an armed wake: the run continues
-    /// and a later turn carries the real outcome.
+    /// `false` while the session still owns an armed wake (claimed or not), or
+    /// when this turn drained a queued message and reseeds the session: the
+    /// run continues and a later turn carries the real outcome.
     pub terminal: bool,
     pub timestamp: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,6 +103,10 @@ pub struct TurnCompletedEvent {
     /// The latest generation's context accounting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<crate::context_snapshot::ContextSnapshotV1>,
+    /// The Claude Code account the turn ran on and why (`claude-code`
+    /// turns, chat-projects phase 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::accounts::AccountRef>,
 }
 
 /// `harness::on-message-queued`: a pointer to a message parked in the
@@ -111,15 +127,30 @@ pub struct ObserversChangedEvent {
     pub timestamp: i64,
 }
 
-/// `harness::on-compaction`: an explicit compaction's progress.
+/// `harness::on-compaction`: a compaction's progress (chat-projects
+/// contract C).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CompactionEvent {
     pub session_id: String,
     pub compaction_id: String,
-    /// `started` or `completed`.
+    /// `started` or `completed`. A compaction inside a turn (`inline`,
+    /// `limit`) emits only `completed`.
     pub phase: String,
     pub timestamp: i64,
-    /// `completed` only: `ok`, `busy`, `empty` or `failed`.
+    /// What started it: `command`, `auto`, `inline` or `limit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<crate::compaction::Trigger>,
+    /// `command`, `auto`, `auto_inline` or `limit`, for older readers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// `auto` and `inline`: the threshold crossed (`effective_tokens`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold_tokens: Option<u64>,
+    /// `auto` and `inline`: the rule that set the threshold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<crate::autocompact::Rule>,
+    /// `completed` only: `ok`, `busy`, `empty`, `failed` or `cancelled` (a
+    /// Stop abandoned an automatic compaction).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     /// `completed` only: the user-facing message.
@@ -131,18 +162,62 @@ pub struct CompactionEvent {
     pub tokens_before: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens_after: Option<u64>,
+    /// `completed` only: the whole context's tokens before and after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_before: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_after: Option<u64>,
+    /// `completed` with `failed` only: why the summariser failed, as
+    /// context-manager said (1.3.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<crate::clients::context::CompactFailure>,
 }
 
 /// Registers one event function: private, and its handler returns the event.
 fn register_event(iii: &IIIClient, id: &str, description: &str, format: Value) {
-    iii.register_function(
-        id,
-        RegisterFunction::new(|event: Value| Ok::<Value, Error>(event))
-            .description(description)
-            .request_format(format.clone())
-            .response_format(format)
-            .private(),
-    );
+    iii.register_function(id, event_registration(description, format));
+}
+
+fn event_registration(description: &str, format: Value) -> RegisterFunction {
+    RegisterFunction::new(|event: Value| Ok::<Value, Error>(event))
+        .description(description)
+        .request_format(format.clone())
+        .response_format(format)
+        .private()
+}
+
+/// Capture mode only (`III_HARNESS_SYNTHETIC_GENERATION_CAPTURE=1` at boot):
+/// the generation witnesses and the synthetic Memory receipt. Private
+/// authenticates writers, NOT readers: only the operator's isolated synthetic
+/// stack boundary permits this unsafe mode. Their observers take no args.
+fn register_capture_events(iii: &IIIClient) {
+    use crate::clients::router::generation_capture::{
+        GenerationEvent, MEMORY_RECEIPT, MemoryReceipt, REQUEST, RESPONSE,
+    };
+    let no_args = serde_json::json!({
+        "type": "object", "additionalProperties": false, "maxProperties": 0
+    });
+    let witness = "Private Harness-owned final SDK dispatch byte witness v2. Default off; only operator process-start III_HARNESS_SYNTHETIC_GENERATION_CAPTURE=1 permits a separate isolated synthetic stack (unsafe otherwise; operator must isolate readers and exclude real data). Malformed values denied. No observation args; correlate request/success/current update and source receipts per generation, not an all-global-sequence fence. Request carries bounded normalized whole-line SHA-256, role and numeric location; response carries success/error/cancelled without raw text. Both complete events and matching internal assistant_entry_id plus independently authenticated Harness assistant update are required (origin.generation_id is a hint, not authority); missing/gaps/truncation are unavailable. No replay. Not provider receipt or Memory provenance. Digests allow finite-source dictionary attacks: restrict observers using engine policy; private authenticates source, not readers.";
+    let receipt = "Synthetic-only private producer attestation of the actual Memory observer call. Join independently authenticated Memory output digest and normalized append ordinal/body to v2 SourceSlot; collector activation is not original activation. Missing/evicted receipts unavailable; deduplicate receipt IDs and bind session/turn/step. Digests are dictionary-risk, not anonymous; private authenticates emitter, not reader.";
+    for (id, description, format) in [
+        (REQUEST, witness, schema_value::<GenerationEvent>()),
+        (RESPONSE, witness, schema_value::<GenerationEvent>()),
+        (MEMORY_RECEIPT, receipt, schema_value::<MemoryReceipt>()),
+    ] {
+        iii.on_observer_added_for(id, |observer: Observer| async move {
+            if !observer.args_value().is_null() && observer.args_value() != &serde_json::json!({}) {
+                return Err(ObserveRejection::new(
+                    "FORBIDDEN",
+                    "Capture events accept no observation args.",
+                ));
+            }
+            refuse_spawn_target(observer).await
+        });
+        iii.register_function(
+            id,
+            event_registration(description, format).args_format_value(no_args.clone()),
+        );
+    }
 }
 
 /// An observer of a turn event never targets `harness::spawn`: delivery
@@ -170,12 +245,22 @@ impl TurnEvents {
     /// Set the event functions' hooks, then register them, and return the
     /// emitter.
     pub fn register(iii: &Arc<IIIClient>) -> Self {
+        Self::register_with_capture_mode(
+            iii,
+            crate::clients::router::generation_capture::capture_mode_at_boot(),
+        )
+    }
+
+    pub(crate) fn register_with_capture_mode(
+        iii: &Arc<IIIClient>,
+        capture_mode: crate::clients::router::generation_capture::CaptureMode,
+    ) -> Self {
         let ready = Arc::new(AtomicBool::new(false));
 
         // An observer added after boot receives the current ready state once
         // it is active: a call of `harness::on-ready` with metadata
         // `{ for_observer: <its id> }`, which the match hook gives to that
-        // observer alone, so iii delivers it with the observer's `deliver`,
+        // observer alone, so iii delivers it with the observer's `capture`,
         // filters and policy, in the shape of every ready event. Readiness is
         // read after the observer is active: a ready call made before that
         // missed it, and one made after reaches it (a second ready event is
@@ -218,6 +303,15 @@ impl TurnEvents {
              input.session_id, or on input.parent.session_id / input.parent_session_id.",
             schema_value::<TurnCompletedEvent>(),
         );
+        for id in [ON_ASK_FN, ON_ASK_SETTLED_FN] {
+            iii.on_observer_added_for(id, refuse_spawn_target);
+            register_event(
+                iii,
+                id,
+                "A durable ask was accepted or changed state. Carries the whole entry; filter on input.session_id.",
+                schema_value::<crate::ask_store::Entry>(),
+            );
+        }
         register_event(
             iii,
             ON_MESSAGE_QUEUED_FN,
@@ -232,18 +326,39 @@ impl TurnEvents {
              Filter on input.session_id.",
             schema_value::<ObserversChangedEvent>(),
         );
+        if capture_mode
+            == crate::clients::router::generation_capture::CaptureMode::SyntheticIsolation
+        {
+            register_capture_events(iii);
+        }
         crate::deletion_events::register(iii);
         register_event(
             iii,
             ON_COMPACTION_FN,
-            "An explicit compaction of a session started (`phase: started`) or finished \
-             (`phase: completed`, with `status` ok/busy/empty/failed and the user-facing \
-             `message`). Filter on input.session_id or input.compaction_id.",
+            "A compaction of a session started (`phase: started`) or finished \
+             (`phase: completed`, with `status` ok/busy/empty/failed/cancelled and the \
+             user-facing `message`). `trigger` says what started it: command (/compact), auto \
+             (the end of a turn past the autocompact threshold), inline (a turn's assembly at \
+             the autocompact budget) or limit (at the model's limit); inline and limit emit only \
+             `completed`. Filter on input.session_id or input.compaction_id.",
             schema_value::<CompactionEvent>(),
+        );
+        register_event(
+            iii,
+            crate::functions::projects::ON_CHANGED_FN,
+            crate::functions::projects::ON_CHANGED_DESC,
+            schema_value::<crate::functions::projects::ProjectsChangedEvent>(),
+        );
+        register_event(
+            iii,
+            crate::functions::chat_settings::ON_CHANGED_FN,
+            crate::functions::chat_settings::ON_CHANGED_DESC,
+            schema_value::<crate::functions::chat_settings::ChatSettingsChangedEvent>(),
         );
         tracing::info!(
             "registered harness::on-ready / on-turn-started / on-turn-completed / \
-             on-message-queued / on-observers-changed / on-session-tree-deletion / on-compaction"
+             on-message-queued / on-observers-changed / on-session-tree-deletion / on-compaction / \
+             projects::on-changed / chat-settings::on-changed"
         );
 
         Self {
@@ -298,10 +413,18 @@ impl TurnEvents {
         self.emit(ON_COMPACTION_FN, payload).await;
     }
 
+    /// A chat project was created, updated or deleted
+    /// (`harness::projects::on-changed`).
+    pub async fn emit_projects_changed(&self, payload: Value) {
+        self.emit(crate::functions::projects::ON_CHANGED_FN, payload)
+            .await;
+    }
+
     /// `message_preview` is the first characters of the user message that
     /// started the turn (a sub-agent's task text for a child), so a consumer
     /// can name the turn without reading the transcript; `depth` is 0 for a
     /// top-level turn.
+    #[allow(clippy::too_many_arguments)]
     pub async fn emit_started(
         &self,
         session_id: &str,
@@ -310,6 +433,7 @@ impl TurnEvents {
         display_parent: Option<&str>,
         message_preview: Option<&str>,
         depth: u32,
+        account: Option<&crate::accounts::TurnAccount>,
     ) {
         tracing::info!(session_id, turn_id, "turn started");
         if !self.iii.is_observed(ON_TURN_STARTED_FN) {
@@ -324,12 +448,8 @@ impl TurnEvents {
         if let Some(preview) = message_preview.filter(|p| !p.trim().is_empty()) {
             payload["message_preview"] = Value::String(preview.to_string());
         }
-        if let Some(p) = parent {
-            payload["parent"] = serde_json::to_value(p).unwrap_or(Value::Null);
-        }
-        if let Some(dp) = display_parent {
-            payload["parent_session_id"] = Value::String(dp.to_string());
-        }
+        put_parent(&mut payload, parent, display_parent);
+        put_account(&mut payload, account);
         self.emit(ON_TURN_STARTED_FN, payload).await;
     }
 
@@ -346,6 +466,8 @@ impl TurnEvents {
         display_parent: Option<&str>,
         terminal: bool,
         context: Option<&crate::context_snapshot::ContextSnapshotV1>,
+        open_asks: usize,
+        account: Option<&crate::accounts::TurnAccount>,
     ) {
         tracing::info!(
             session_id,
@@ -368,6 +490,7 @@ impl TurnEvents {
             "turn_id": turn_id,
             "status": status,
             "terminal": terminal,
+            "open_asks": open_asks,
             "timestamp": now_ms(),
         });
         if let Some(r) = result {
@@ -379,18 +502,22 @@ impl TurnEvents {
         if let Some(r) = reason {
             payload["reason"] = Value::String(r.to_string());
         }
-        if let Some(p) = parent {
-            payload["parent"] = serde_json::to_value(p).unwrap_or(Value::Null);
-        }
-        if let Some(dp) = display_parent {
-            payload["parent_session_id"] = Value::String(dp.to_string());
-        }
+        put_parent(&mut payload, parent, display_parent);
         // The latest generation's context accounting (categories, budget,
         // usage) so live consumers never re-walk the transcript for it.
         if let Some(snapshot) = context {
             payload["context"] = serde_json::to_value(snapshot).unwrap_or(Value::Null);
         }
+        put_account(&mut payload, account);
         self.emit(ON_TURN_COMPLETED_FN, payload).await;
+    }
+
+    pub async fn emit_ask(&self, function_id: &str, entry: &crate::ask_store::Entry) {
+        self.emit(
+            function_id,
+            serde_json::to_value(entry).expect("ask entry serializes"),
+        )
+        .await;
     }
 
     /// Call the event function, fire-and-forget: iii delivers the call to
@@ -409,6 +536,29 @@ impl TurnEvents {
         if let Err(error) = self.iii.call(request).await {
             tracing::warn!(function_id, %error, "harness event call failed");
         }
+    }
+}
+
+/// Call an event function fire-and-forget, when something observes it.
+pub async fn emit_void(iii: &IIIClient, function_id: &str, payload: Value) {
+    if !iii.is_observed(function_id) {
+        return;
+    }
+    let request = CallRequest {
+        function_id: function_id.to_string(),
+        payload,
+        action: Some(CallAction::Void),
+        timeout_ms: None,
+    };
+    if let Err(error) = iii.call(request).await {
+        tracing::warn!(function_id, %error, "harness event call failed");
+    }
+}
+
+/// `account {id, source}` on a turn event, for a turn that has one.
+fn put_account(payload: &mut Value, account: Option<&crate::accounts::TurnAccount>) {
+    if let Some(account) = account {
+        payload["account"] = serde_json::to_value(account.public()).unwrap_or(Value::Null);
     }
 }
 
@@ -447,6 +597,21 @@ async fn send_ready(iii: Arc<IIIClient>, ready: Arc<AtomicBool>, obs: Observer) 
             %error,
             "ready event for a new observer failed"
         );
+    }
+}
+
+/// A turn's parent on an event or a hook input: `parent` is a sub-agent's
+/// live link, `parent_session_id` the session it is displayed under.
+pub(crate) fn put_parent(
+    payload: &mut Value,
+    parent: Option<&ParentLink>,
+    display_parent: Option<&str>,
+) {
+    if let Some(p) = parent {
+        payload["parent"] = serde_json::to_value(p).unwrap_or(Value::Null);
+    }
+    if let Some(dp) = display_parent {
+        payload["parent_session_id"] = Value::String(dp.to_string());
     }
 }
 
@@ -499,6 +664,77 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(compaction.status.as_deref(), Some("ok"));
+    }
+
+    /// The turn events and the pre_generate hook input share these fields,
+    /// so a consumer reads one shape on both.
+    #[test]
+    fn put_parent_writes_what_the_turn_events_publish() {
+        let link = ParentLink {
+            session_id: "p_1".into(),
+            turn_id: "t_p".into(),
+            function_call_id: "fc".into(),
+        };
+
+        let mut completed = json!({
+            "session_id": "s_1",
+            "turn_id": "t_1",
+            "status": "completed",
+            "terminal": true,
+            "timestamp": 2,
+        });
+        put_parent(&mut completed, Some(&link), Some("root_1"));
+        assert_eq!(completed["parent"], serde_json::to_value(&link).unwrap());
+        assert_eq!(completed["parent_session_id"], json!("root_1"));
+        let event: TurnCompletedEvent = serde_json::from_value(completed).unwrap();
+        assert_eq!(event.parent, Some(link.clone()));
+        assert_eq!(event.parent_session_id.as_deref(), Some("root_1"));
+
+        let mut started = json!({
+            "session_id": "s_1",
+            "turn_id": "t_1",
+            "timestamp": 1,
+            "depth": 1,
+        });
+        put_parent(&mut started, Some(&link), Some("root_1"));
+        let event: TurnStartedEvent = serde_json::from_value(started).unwrap();
+        assert_eq!(event.parent, Some(link));
+        assert_eq!(event.parent_session_id.as_deref(), Some("root_1"));
+
+        let mut top = json!({ "session_id": "s_1", "turn_id": "t_1" });
+        let before = top.clone();
+        put_parent(&mut top, None, None);
+        assert_eq!(top, before);
+    }
+
+    /// `account {id, source}` (chat-projects contract D), never the
+    /// project the ledger counts the turn under.
+    #[test]
+    fn put_account_writes_what_the_turn_events_publish() {
+        let account = crate::accounts::TurnAccount {
+            id: "work".into(),
+            source: crate::accounts::AccountSource::Project,
+            project_id: Some("prj_1".into()),
+        };
+        let mut started = json!({ "session_id": "s_1", "turn_id": "t_1", "timestamp": 1,
+            "depth": 0 });
+        put_account(&mut started, Some(&account));
+        assert_eq!(
+            started["account"],
+            json!({ "id": "work", "source": "project" })
+        );
+        let event: TurnStartedEvent = serde_json::from_value(started).unwrap();
+        assert_eq!(event.account, Some(account.public()));
+
+        let mut completed = json!({ "session_id": "s_1", "turn_id": "t_1",
+            "status": "failed", "terminal": true, "timestamp": 2 });
+        put_account(&mut completed, Some(&account));
+        let event: TurnCompletedEvent = serde_json::from_value(completed).unwrap();
+        assert_eq!(event.account, Some(account.public()));
+
+        let mut other = json!({ "session_id": "s_1" });
+        put_account(&mut other, None);
+        assert_eq!(other, json!({ "session_id": "s_1" }));
     }
 
     #[test]

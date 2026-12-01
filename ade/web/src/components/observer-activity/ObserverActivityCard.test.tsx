@@ -192,6 +192,27 @@ describe('ObserverActivityCard', () => {
     expect(failed).not.toContain('Waiting on condition')
   })
 
+  it('shows the action the observer was armed with in place of its label', () => {
+    const html = renderToStaticMarkup(
+      createElement(ObserverActivityCard, {
+        record: record('e_obsfired_obs_1_1', {
+          observer_id: 'obs_1',
+          function_id: 'state::on-changed',
+          label: 'dw KAN-38 r1 w2',
+          action: 'Results from KAN-41 and KAN-42',
+          target: 'harness::send',
+          once: true,
+          fires: 1,
+          retired: true,
+          fired_at: 1,
+          outcome: 'delivered',
+        }),
+      }),
+    )
+    expect(html).toContain('Results from KAN-41 and KAN-42')
+    expect(html).not.toContain('dw KAN-38 r1 w2')
+  })
+
   it('shows a generic source for any worker-defined function', () => {
     const registration = registrationFromCall({
       id: 'call-1',
@@ -293,7 +314,7 @@ describe('ObserverActivityCard', () => {
     expect(html).toContain('iii-ui-collapsible-card__content')
     expect(html).toContain('aria-hidden="true"')
     expect(html).toContain('Observer fired')
-    expect(html).toContain('explorer-messages</span>')
+    expect(html).not.toContain('explorer-messages</span>')
   })
 
   it('preserves actionable non-fire notification prose', () => {
@@ -312,5 +333,25 @@ describe('ObserverActivityCard', () => {
     expect(html).toContain('fired but was NOT delivered')
     expect(html).toContain('remove it and observe again')
     expect(html).not.toContain('Observer fired</span>')
+  })
+
+  it('heads a harness notice in iii words over its full prose', () => {
+    const message: UserMessage = {
+      id: 'e_condfail_sub_1',
+      role: 'user',
+      content:
+        '[notification] binding sub_1 `ready` observing `state::on-changed` args {"scope":"ops"} fired but was NOT delivered: condition timed out. The binding stays armed.',
+      notification: true,
+      observerId: 'sub_1',
+      createdAt: 1,
+    }
+    const html = renderToStaticMarkup(
+      createElement(ObserverActivityCard, { notification: message }),
+    )
+    expect(html).toContain(
+      'Observing state::on-changed · fired but not delivered',
+    )
+    // The prose stays: it tells the agent (and the reader) what to do next.
+    expect(html).toContain('condition timed out')
   })
 })

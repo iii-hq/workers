@@ -32,8 +32,15 @@
  * read-backs as the source of truth.
  */
 
+import {
+  compactionMarkerText,
+  markedCompaction,
+  parseCompactionFacts,
+} from '@/lib/autocompact'
 import { attachedFileLabel, parseAttachedFileHeader } from '@/lib/file-mentions'
+import { parseMemoryNote } from '@/lib/memory-note'
 import { isProvidersNote, parseMentionsNote } from '@/lib/mentions/notes'
+import { observerNoticeHeadline } from '@/lib/observer-notice'
 import { parseSkillUpdate } from '@/lib/skill-update'
 import { parseSlashBlockHeader, slashChip } from '@/lib/slash-commands'
 import type {
@@ -44,6 +51,7 @@ import type {
   SystemMessage,
   SystemNoticeFailure,
   SystemNoticeTechnicalDetails,
+  ThoughtMessage,
   UserMessage,
 } from '@/types/chat'
 import {
@@ -56,6 +64,58 @@ import type { AgentMessage, ContentBlock, TranscriptItem } from './types'
 
 export const COMPACTION_CUSTOM_TYPE = 'compaction'
 export { OBSERVER_FIRED_CUSTOM_TYPE }
+
+/** The turn failure codes of Claude Code accounts (chat-projects §4.2, D147). */
+const USAGE_LIMIT_CODE = 'llm.usage_limit'
+const UNKNOWN_ACCOUNT_CODE = 'harness.unknown_account'
+
+/**
+ * A failure's account facts: `llm.usage_limit` with `details {usage_limit,
+ * window?, resets_at_ms?, account}`, or `harness.unknown_account` naming the
+ * removed account. The details are read from `details`, else
+ * `error_details` (the router's name for them).
+ */
+function accountFailureFields(
+  code: string | undefined,
+  errorClass: string | undefined,
+  d: Record<string, unknown>,
+): Pick<SystemNoticeFailure, 'usageLimit' | 'unknownAccount'> {
+  const raw =
+    d.details && typeof d.details === 'object'
+      ? (d.details as Record<string, unknown>)
+      : d.error_details && typeof d.error_details === 'object'
+        ? (d.error_details as Record<string, unknown>)
+        : {}
+  const account =
+    typeof raw.account === 'string' && raw.account
+      ? raw.account
+      : typeof d.account === 'string' && d.account
+        ? d.account
+        : null
+  if (code === UNKNOWN_ACCOUNT_CODE) {
+    return account ? { unknownAccount: account } : {}
+  }
+  if (
+    code !== USAGE_LIMIT_CODE &&
+    errorClass !== USAGE_LIMIT_CODE &&
+    raw.usage_limit !== true
+  ) {
+    return {}
+  }
+  return {
+    usageLimit: {
+      window:
+        raw.window === 'five_hour' || raw.window === 'week' ? raw.window : null,
+      resetsAtMs:
+        typeof raw.resets_at_ms === 'number' &&
+        Number.isFinite(raw.resets_at_ms)
+          ? raw.resets_at_ms
+          : null,
+      account,
+    },
+  }
+}
+
 /** Harness turn-failure record (`{ reason }`) — `finalize_failed`. */
 export const ERROR_CUSTOM_TYPE = 'error'
 /** Harness informational record (`{ reason, message }`) — e.g. max_turns. */
@@ -67,6 +127,21 @@ export const REACTION_CUSTOM_TYPE = 'reaction'
 export const MODEL_NOTICE_CUSTOM_TYPE = 'model_notice'
 /** Harness bookkeeping records: never part of the chat. */
 const HIDDEN_CUSTOM_TYPES = new Set(['message_order', 'runtime_context'])
+
+/**
+ * Calls the transcript never shows, nor their results (chat-projects
+ * §1.2.3): the agent's `harness::set-description`, whichever name the
+ * harness's tool mode gave it (the function id, the native `__` wire name,
+ * or an `agent_call` naming it).
+ */
+export const HIDDEN_FUNCTION_IDS: ReadonlySet<string> = new Set([
+  'harness::set-description',
+  'harness__set-description',
+])
+
+export function isHiddenFunctionId(functionId: string | undefined): boolean {
+  return functionId !== undefined && HIDDEN_FUNCTION_IDS.has(functionId)
+}
 
 /**
  * Map one typed custom record (however it arrived — `item.custom` on events,
@@ -130,6 +205,7 @@ function modelNotice(
   // The list of mention names an agent may write: bookkeeping, every session.
   if (isProvidersNote(d.text)) return []
   const mentions = parseMentionsNote(d.text)
+  const memory = mentions ? null : parseMemoryNote(d.text)
   const label = mentions ? 'mentions' : noteLabel(d.text, d.kind)
   return [
     {
@@ -146,6 +222,7 @@ function modelNotice(
         label,
         text: d.text,
         ...(mentions ? { mentions } : {}),
+        ...(memory ? { memory } : {}),
       },
       createdAt: timestamp,
     },
@@ -353,6 +430,7 @@ function lifecycleNotice(
           }
         : {}),
       ...(typeof d.phase === 'string' ? { phase: d.phase } : {}),
+      ...accountFailureFields(code, errorClass, d),
     }
     return {
       id: entryId,
@@ -683,17 +761,23 @@ function compactionMarker(
     timestamp?: unknown
   }
   const tokensBefore = typeof d.tokens_before === 'number' ? d.tokens_before : 0
+  // Phase 3 (contract C): the record says what fired it, at what size, by
+  // which rule, and the whole context before and after. `/compact` and an
+  // older record (no `trigger`) read as before (§3.3.5).
+  const facts = markedCompaction(parseCompactionFacts(data))
   return {
     id: entryId,
     role: 'system',
     kind: 'compaction',
-    content:
-      tokensBefore > 0
+    content: facts
+      ? compactionMarkerText(facts)
+      : tokensBefore > 0
         ? `compacted ${tokensBefore.toLocaleString()} tokens`
         : 'conversation compacted',
     tone: 'info',
     summaryText: typeof d.summary === 'string' ? d.summary : undefined,
     tokensBefore,
+    ...(facts ? { compaction: facts } : {}),
     createdAt: typeof d.timestamp === 'number' ? d.timestamp : timestamp,
   }
 }
@@ -767,10 +851,7 @@ export function entrySegments(
         ]
       }
       const isNotif =
-        origin?.notification === true ||
-        /^(?:e_notify_|e_fire_|e_expire_|e_stalespawn_|e_claimfail_|e_condfail_)/.test(
-          item.entry_id,
-        )
+        origin?.notification === true || isNotificationEntryId(item.entry_id)
       const observerId = isNotif
         ? notificationBindingId(item.entry_id, origin?.binding)
         : undefined
@@ -910,6 +991,39 @@ export function notificationBindingId(
   return undefined
 }
 
+/** The deterministic entry id of a Harness-injected notification. */
+export function isNotificationEntryId(entryId: string): boolean {
+  return /^(?:e_notify_|e_fire_|e_expire_|e_stalespawn_|e_claimfail_|e_condfail_)/.test(
+    entryId,
+  )
+}
+
+/**
+ * A server-queued row's text in the queued strip. A queued notification shows
+ * `Notification · <label>` (the text between `[notification] ` and the first
+ * `: `), not its raw event JSON — or, for an observer notice, its headline
+ * (`observerNoticeHeadline`); any other row keeps its text.
+ */
+export function queuedRowText(row: {
+  id: string
+  text: string
+  origin?: unknown
+}): string {
+  const notification =
+    (row.origin as { notification?: unknown } | undefined)?.notification ===
+      true || isNotificationEntryId(row.id)
+  if (!notification) return row.text || '(notification)'
+  // An observer notice the harness wrote for the agent reads in iii's words.
+  const headline = observerNoticeHeadline(row.text)
+  if (headline) return `Notification · ${headline}`
+  const body = row.text.replace(/^\[notification\]\s*/, '')
+  const cut = body.indexOf(': ')
+  // An unlabeled event starts with its JSON; a colon inside it is no label.
+  return cut > 0 && !/^[{["]/.test(body)
+    ? `Notification · ${body.slice(0, cut)}`
+    : 'Notification'
+}
+
 /**
  * The label an elided call keeps. `session::messages-tail` drops every call's
  * arguments except an `agent_call` wrapper's string `function` and
@@ -949,6 +1063,13 @@ function assistantSegments(
     // (`function` + `description`), which the row shows exactly as a whole
     // entry would. A wrapper whose target did not survive keeps the wrapper
     // name until its (elided) result names the real function.
+    if (
+      block.type === 'function_call' &&
+      (isHiddenFunctionId(block.function_id) ||
+        isHiddenFunctionId(elidedCallLabel(block).functionId))
+    ) {
+      continue
+    }
     if (block.type === 'function_call' && elided) {
       const { functionId, description, unresolvedTarget } =
         elidedCallLabel(block)
@@ -969,6 +1090,7 @@ function assistantSegments(
     }
     switch (block.type) {
       case 'thinking':
+        if (block.text.length === 0) break
         out.push({
           id,
           role: 'thought',
@@ -985,6 +1107,7 @@ function assistantSegments(
           content: block.text,
           agent: message.agent,
           model: message.model,
+          ...(message.provider ? { provider: message.provider } : {}),
           stopReason: message.stop_reason,
           createdAt: message.timestamp,
         })
@@ -1054,6 +1177,7 @@ export type FcallPatch = Partial<
     | 'durationMs'
     | 'sessionId'
     | 'functionCallId'
+    | 'namespace'
     | 'filesystemAccess'
     | 'functionId'
     | 'unresolvedTarget'
@@ -1122,6 +1246,15 @@ export function applyEntryUpsert(
     // still a placeholder (the output rides along until the call lands).
     const elided = item.elided === true
     const result = item.message
+    // A hidden call's result has no row to fill and gets none of its own.
+    if (isHiddenFunctionId(result.function_id)) {
+      const kept = messages.filter(
+        (m) =>
+          m.role !== 'function-call' ||
+          m.functionCallId !== result.function_call_id,
+      )
+      return kept.length === messages.length ? messages : kept
+    }
     const settled: FcallPatch = {
       running: false,
       pendingApproval: false,
@@ -1209,6 +1342,7 @@ export function applyEntryUpsert(
       running: existing.running,
       pendingApproval: existing.pendingApproval,
       sessionId: existing.sessionId ?? segment.sessionId,
+      namespace: existing.namespace ?? segment.namespace,
       filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
       resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
       ...(stillUnloaded ? { unloaded: true } : {}),
@@ -1263,6 +1397,18 @@ export function applyEntryUpsert(
       ]
     }
   }
+
+  segments = segments.map((segment) =>
+    segment.role === 'thought'
+      ? timeThought(
+          segment,
+          messages.find(
+            (m): m is ThoughtMessage =>
+              m.role === 'thought' && m.id === segment.id,
+          ),
+        )
+      : segment,
+  )
 
   const withoutAbsorbed = absorbedLocalIds.size
     ? messages.filter((m) => !absorbedLocalIds.has(m.id))
@@ -1331,11 +1477,59 @@ export function prependTranscript(
   return older.length > 0 ? [...older, ...messages] : messages
 }
 
+/** A clock this far apart from the record's is not the same machine's. */
+const THOUGHT_ANCHOR_MAX_MS = 10 * 60_000
+
+/**
+ * How long a thought took. The record keeps no timing: a thinking block has
+ * only its text. So the window times a thought it watches stream, and keeps
+ * that duration through later re-reads of the same entry. A thought only ever
+ * seen settled (history, a reload) keeps `durationMs: 0` and reads "Thought".
+ *
+ * Providers often hand thinking over in one piece once it is done, so the
+ * first frame that shows it is not when it began. A thought that opens its
+ * reply (block 0) began with the model call, which is the entry's timestamp;
+ * that is the start, unless the two clocks disagree past belief. Any other
+ * thought starts when the window first saw it.
+ */
+export function timeThought(
+  next: ThoughtMessage,
+  prior: ThoughtMessage | undefined,
+  now = Date.now(),
+): ThoughtMessage {
+  const { startedAt: _dropped, ...settled } = next
+  if (next.durationMs > 0) return settled
+  if (prior && prior.durationMs > 0) {
+    return { ...settled, durationMs: prior.durationMs }
+  }
+  if (next.streaming) {
+    if (prior?.startedAt !== undefined) {
+      return { ...next, startedAt: prior.startedAt }
+    }
+    const sinceCall = now - next.createdAt
+    const opensReply =
+      next.id.endsWith(':0') &&
+      sinceCall >= 0 &&
+      sinceCall < THOUGHT_ANCHOR_MAX_MS
+    return { ...next, startedAt: opensReply ? next.createdAt : now }
+  }
+  if (prior?.startedAt !== undefined) {
+    return { ...settled, durationMs: Math.max(1, now - prior.startedAt) }
+  }
+  return settled
+}
+
 /** Clear transient streaming/running flags (turn over, abort, error). */
 export function clearTransientFlags(messages: Message[]): Message[] {
   let changed = false
   const next = messages.map((m) => {
-    if ((m.role === 'assistant' || m.role === 'thought') && m.streaming) {
+    // A thought still streaming when the turn ends settles here: no later
+    // frame will arrive to time it.
+    if (m.role === 'thought' && (m.streaming || m.startedAt !== undefined)) {
+      changed = true
+      return timeThought({ ...m, streaming: false }, m)
+    }
+    if (m.role === 'assistant' && m.streaming) {
       changed = true
       return { ...m, streaming: false }
     }

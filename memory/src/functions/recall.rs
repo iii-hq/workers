@@ -1,6 +1,8 @@
 //! `memory::recall` — the read path. Zero LLM; the same scorer the
 //! pre-generate hook uses. The hook then keeps only the hits with
 //! evidence, one line per fact; `memory::preview` shows what a turn is given.
+//! `hybrid` answers a query matching a superseded memory with the live memory
+//! that replaced it; the raw `lexical` and `semantic` arms do not.
 
 use std::collections::HashMap;
 
@@ -66,8 +68,26 @@ pub struct RecallResponse {
     /// silent. `hybrid`: `bm25-entity`, or `bm25-entity-semantic` when the
     /// query was embedded through `router::embed`. `lexical`: `lexical`.
     /// `semantic`: `semantic`, or `semantic-unavailable` (empty result —
-    /// NOT "no matches") when the query could not be embedded.
+    /// NOT "no matches") when the query could not be embedded. A label with
+    /// semantic does not say every memory has a vector: see
+    /// `vector_coverage`.
     pub retrieval: String,
+    /// How much of `bank` the semantic signal could reach. Present when the
+    /// query was embedded and `bank` exists, so never in `lexical` mode.
+    /// `covered < live` means some live memories have no vector in the
+    /// query's model yet (backfill or a re-embed is still running), and
+    /// the semantic arm cannot find them; `retrieval` does not change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vector_coverage: Option<VectorCoverage>,
+}
+
+/// Live memories of the response's `bank` with a vector comparable with
+/// the query's, of all its live memories. Layers read under it are not
+/// counted.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct VectorCoverage {
+    pub covered: usize,
+    pub live: usize,
 }
 
 pub async fn recall(deps: &Deps, mut req: RecallRequest) -> Result<RecallResponse, MemoryError> {
@@ -90,9 +110,19 @@ pub async fn recall(deps: &Deps, mut req: RecallRequest) -> Result<RecallRespons
     };
     let query_vec = match req.mode {
         RecallMode::Lexical => None,
-        _ => crate::embed_client::query_vector(deps, &req.query).await,
+        _ => crate::embed_client::query_vector(deps, &req.query)
+            .await
+            .ok(),
     };
     let (qv, query_model) = crate::embed_client::QueryVector::split(query_vec.as_ref());
+    // Read before ranking, so a lower bound of what the arm saw.
+    let vector_coverage = match (&bank, qv) {
+        (Some(b), Some(_)) => {
+            let (covered, live) = b.vector_coverage(query_model).await;
+            Some(VectorCoverage { covered, live })
+        }
+        _ => None,
+    };
     // One BM25 scale for the bank and its layers, as the hook ranks them.
     let mut bm25_max = 0.0_f32;
     if let Some(b) = &bank {
@@ -130,6 +160,7 @@ pub async fn recall(deps: &Deps, mut req: RecallRequest) -> Result<RecallRespons
         bank: scope.bank,
         memories,
         retrieval: retrieval_label(req.mode, query_vec.is_some()).into(),
+        vector_coverage,
     })
 }
 
@@ -166,9 +197,11 @@ async fn rank(
         limit
     };
     let include = req.include_superseded.unwrap_or(false);
+    let keeps =
+        |m: &Memory| layer.is_none_or(|l| crate::scope::layer_keeps(l, &cfg.default_bank, m));
     let hits = match req.mode {
         RecallMode::Hybrid => {
-            bank.recall_scaled(
+            bank.recall_evidence(
                 &req.query,
                 query_vec,
                 query_model,
@@ -176,8 +209,10 @@ async fn rank(
                 cfg.decay_half_life_days,
                 include,
                 bm25_max,
+                keeps,
             )
             .await
+            .0
         }
         RecallMode::Lexical => bank.lexical(&req.query, fetch, include).await,
         RecallMode::Semantic => match query_vec {
@@ -191,7 +226,7 @@ async fn rank(
                 .as_deref()
                 .is_none_or(|t| m.tags.iter().any(|x| x == t))
         })
-        .filter(|(m, _)| layer.is_none_or(|l| crate::scope::layer_keeps(l, &cfg.default_bank, m)))
+        .filter(|(m, _)| keeps(m))
         .take(limit)
         .collect()
 }
@@ -200,7 +235,7 @@ async fn rank(
 mod tests {
     use super::*;
     use crate::store::Store;
-    use crate::types::{fingerprint, now_ms, Confidence};
+    use crate::types::{Confidence, fingerprint, now_ms};
 
     fn memory(text: &str, tags: &[&str], age_days: u64) -> Memory {
         let at = now_ms() - age_days * 86_400_000;
@@ -320,5 +355,48 @@ mod tests {
             "bm25-entity-semantic"
         );
         assert_eq!(retrieval_label(RecallMode::Hybrid, false), "bm25-entity");
+    }
+
+    #[tokio::test]
+    async fn recall_returns_the_successor_and_stays_inside_its_bank() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = WorkerConfig {
+            embeddings_enabled: false,
+            ..WorkerConfig::default()
+        };
+        let deps = crate::deps::offline_deps(dir.path(), cfg);
+        let store = deps.store().await;
+        let (x, _) = store.ensure_bank("x", None).await.unwrap();
+        let (y, _) = store.ensure_bank("y", None).await.unwrap();
+        let old = memory("dana is the on-call engineer for payments-api", &[], 0);
+        let new = Memory {
+            entities: vec!["user".into()],
+            ..memory("dana left the company", &[], 0)
+        };
+        for m in [&old, &new] {
+            x.commit(m.clone()).await.unwrap();
+        }
+        x.supersede(&old.id, &new.id, false, (None, None))
+            .await
+            .unwrap();
+        y.commit(new.clone()).await.unwrap();
+        let ask = |bank: &str, mode: &str| {
+            request(
+                serde_json::json!({"bank": bank, "query": "on-call payments-api", "mode": mode}),
+            )
+        };
+        let found = recall(&deps, ask("x", "hybrid")).await.unwrap().memories;
+        let ids: Vec<&str> = found.iter().map(|s| s.memory.id.as_str()).collect();
+        assert_eq!(ids, [new.id.as_str()]);
+        for (bank, mode) in [("y", "hybrid"), ("x", "lexical")] {
+            let found = recall(&deps, ask(bank, mode)).await.unwrap().memories;
+            assert!(found.is_empty(), "{bank} {mode}: {found:?}");
+        }
+        // Read as the default-bank layer, a line not about the user routes
+        // nothing, though its successor is about the user.
+        let cfg = deps.config().await;
+        let layer = Some(cfg.default_bank.as_str());
+        let hits = rank(&x, &ask("x", "hybrid"), None, "", &cfg, layer, 0.0).await;
+        assert!(hits.is_empty(), "{hits:?}");
     }
 }

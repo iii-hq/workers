@@ -1,0 +1,311 @@
+/**
+ * The catalogue as the docs read it: the canonical catalog.json of @iii-dev/native-ui, each type's group,
+ * slug and one-line description, which catalogue version added what, and the TSX view of props, events and
+ * slots.
+ */
+
+import raw from '@iii-dev/native-ui/catalog.json'
+
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
+
+export interface PropSpec {
+  tag: number
+  name: string
+  type: string
+  enum?: string
+  default: Json
+  doc?: string
+}
+
+export interface SlotSpec {
+  slot: number
+  name: string
+  many: boolean
+  template?: boolean
+}
+
+export interface TypeSpec {
+  tag: number
+  name: string
+  group: string
+  consoleUi: string | null
+  props: PropSpec[]
+  events: string[]
+  slots: SlotSpec[]
+}
+
+export interface EventSpec {
+  tag: number
+  name: string
+  args: string[]
+  argsByType?: Record<string, string[]>
+  doc?: string
+}
+
+export interface RequestSpec {
+  method: number
+  name: string
+  args: Record<string, string>
+  result: string
+  doc?: string
+}
+
+export interface OpSpec {
+  code: number
+  name: string
+  fields: [string, string][]
+  doc?: string
+}
+
+export interface Catalog {
+  catalogVersion: number
+  doc: string
+  encoding: { current: string; reserved: string[]; text: string; doc: string }
+  features: string[]
+  limits: Record<string, number>
+  valueTypes: Record<string, string>
+  binding: { doc: string; key: string }
+  enums: Record<string, string[]>
+  events: EventSpec[]
+  commonProps: PropSpec[]
+  reservedCommonPropTags: number[]
+  firstTypePropTag: number
+  types: TypeSpec[]
+  icons: { doc: string; names: string[] }
+  remoteScreen: Record<string, Json>
+  protocol: {
+    vmToHost: OpSpec[]
+    hostToVm: OpSpec[]
+    requests: RequestSpec[]
+    errorCodes: string[]
+    errorDoc?: string
+    env: Record<string, Json>
+    rootPage: string
+  }
+}
+
+export const catalog = raw as unknown as Catalog
+
+/** `ListDetail` → `list-detail`. */
+export function slugOf(name: string): string {
+  return name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
+}
+
+export const typesBySlug = new Map(catalog.types.map((t) => [slugOf(t.name), t]))
+
+/** The catalogue version that added a type, or a `Type.prop` / `Type.onEvent` of an older type (the SDK's SINCE). */
+export const SINCE: Readonly<Record<string, number>> = {
+  Markdown: 2,
+  Lanes: 2,
+  'Icon.hue': 2,
+  'Badge.hue': 2,
+  'StatusDot.hue': 2,
+  'Chip.hue': 2,
+  'List.dragGroup': 2,
+  'List.onDrop': 2,
+  'ListDetail.listFill': 2,
+  Checkbox: 3,
+  Avatar: 3,
+  Timestamp: 3,
+  CodeView: 3,
+  Stat: 3,
+  Chart: 3,
+  Gauge: 3,
+  Meter: 3,
+  Steps: 3,
+  Waveform: 3,
+  'Card.tone': 3,
+  'List.anchor': 3,
+  'List.onStartReached': 3,
+  Widget: 4,
+  'List.fit': 4,
+  'Stat.chart': 4,
+  'Chart.curve': 4,
+}
+
+export function sinceOf(key: string): number {
+  return SINCE[key] ?? 1
+}
+
+/** What each catalogue version added. */
+export const CATALOG_VERSIONS: { version: number; title: string; added: string }[] = [
+  {
+    version: 1,
+    title: 'The base catalogue',
+    added:
+      'Layout (Column, Row, Box, Scroll, Spacer, Divider), content (Text, Icon, Badge, StatusDot, Spinner, Progress, EmptyState, Image, StatusPanel), inputs (Button, IconButton, TextField, Switch, Segmented, Chip), collections (the templated List, ListRow, Card), the page chrome (Page, ListDetail, Sheet) and RemoteScreen.',
+  },
+  {
+    version: 2,
+    title: 'Boards and documents',
+    added:
+      'Markdown, Lanes, drag and drop between Lists (List.dragGroup and onDrop), the named hue on Icon, Badge, StatusDot and Chip, and ListDetail.listFill.',
+  },
+  {
+    version: 3,
+    title: 'Dashboards, people, code and progress',
+    added:
+      'Checkbox, Avatar, Timestamp, CodeView, Stat, Chart, Gauge, Meter, Steps and Waveform; Card.tone; List.anchor and onStartReached; a toast with an action; the icon list every host bundles.',
+  },
+  {
+    version: 4,
+    title: 'Home widgets and the chart style',
+    added:
+      "Widget and List.fit, with the protocol feature widget.v1: an app declares widgets (defineApp({ widgets })) that the iii app's Home shows in S, M, L and XL cells, each with a parameter form whose parameters can follow another's value (when) and the widget's size (sizes). Stat.chart (backdrop: the series fills the Stat below its text) and Chart.curve (smooth by default, or straight); every area fades from its line down to the plot's bottom. Seven icons for machine metrics: arrow-down-up, ethernet-port, fan, gpu, memory-stick, microchip, thermometer.",
+  },
+]
+
+/** The docs' groups, in the order the navigation shows them. */
+export const GROUPS: { id: string; title: string; types: string[] }[] = [
+  { id: 'layout', title: 'Layout', types: ['Column', 'Row', 'Box', 'Scroll', 'Spacer', 'Divider'] },
+  {
+    id: 'content',
+    title: 'Content',
+    types: [
+      'Text',
+      'Icon',
+      'Badge',
+      'StatusDot',
+      'Spinner',
+      'Progress',
+      'EmptyState',
+      'Image',
+      'StatusPanel',
+      'Markdown',
+    ],
+  },
+  { id: 'people', title: 'People, time and code', types: ['Avatar', 'Timestamp', 'CodeView'] },
+  {
+    id: 'input',
+    title: 'Inputs',
+    types: ['Button', 'IconButton', 'TextField', 'Switch', 'Segmented', 'Chip', 'Checkbox'],
+  },
+  { id: 'collection', title: 'Collections', types: ['List', 'ListRow', 'Card', 'Lanes'] },
+  { id: 'data', title: 'Data', types: ['Stat', 'Chart', 'Gauge', 'Meter', 'Steps', 'Waveform'] },
+  { id: 'chrome', title: 'Pages and overlays', types: ['Page', 'ListDetail', 'Sheet', 'RemoteScreen'] },
+  { id: 'widgets', title: 'Home widgets', types: ['Widget'] },
+]
+
+export function groupOf(type: string): { id: string; title: string } {
+  const g = GROUPS.find((x) => x.types.includes(type))
+  return g ? { id: g.id, title: g.title } : { id: 'other', title: 'Other' }
+}
+
+/** One sentence per type: what it is for. */
+export const SUMMARY: Record<string, string> = {
+  Column: 'Lays its children out top to bottom, with a gap, a cross-axis alignment and a main-axis arrangement.',
+  Row: 'Lays its children out side by side; a child with a weight takes the space left, and a Row can wrap.',
+  Box: 'Stacks its children on top of each other, aligned to one of nine places: a badge over a corner, a label over an image.',
+  Scroll:
+    'A scrolling column (or row) for content of a modest size, with pull to refresh. Long data belongs in a List.',
+  Spacer: 'Empty space of a fixed size, or with a weight, the space left in a Row or a Column.',
+  Divider: 'A hairline between blocks, horizontal or vertical, with an optional inset.',
+  Text: "Text in one of the app's type roles and tones, with a line limit, an overflow style, an alignment and taps.",
+  Icon: "A Lucide icon from the catalogue's list, in a tone or a named hue.",
+  Badge: 'A small pill: a state, a count or a label, in a variant or a named hue, with an optional icon.',
+  StatusDot: 'A dot that says how something is: idle, ok, warning, alert or accent, steady or pulsing.',
+  Spinner: 'An indeterminate spinner for work in progress, in a tone.',
+  Progress: 'A thin bar for progress: a fraction from 0 to 1, or indeterminate.',
+  EmptyState: 'What a screen shows when it has nothing yet: an icon in a tile, a title, a line and actions.',
+  Image: 'An image from a data URI (PNG, JPEG or WebP), contained or covering its box, with rounded corners. No URLs.',
+  StatusPanel:
+    'A tinted panel for a notice: info, success, a warning or an alert, with a headline, a detail and an action.',
+  Markdown: 'CommonMark and GFM drawn by the host, never raw HTML; a tapped link is an event, not a navigation.',
+  Avatar: 'A person or an agent: an image, an icon or initials in a hue from the name, with a status dot.',
+  Timestamp:
+    "A time drawn by the host in the person's locale and kept current: relative, short, elapsed, a date or a time.",
+  CodeView: "Code in the app's editor colours, with line numbers, marked lines, wrapping, diffs and line taps.",
+  Button: 'A button in one of six kinds, with an icon, a trailing icon, a small size and a loading state.',
+  IconButton: 'A square button with one icon and a label for screen readers, in a tone, optionally active.',
+  TextField:
+    'A text input whose text belongs to the host: edits arrive as onChange, writes land per the text handshake.',
+  Switch: 'An on/off toggle, with an optional label that toggles too; the change shows at once.',
+  Segmented: 'A row of exclusive options, with optional icons; the choice shows at once.',
+  Chip: 'A compact pill for filters and choices: selected or not, in a tone or a hue.',
+  Checkbox: 'A box that is checked, unchecked or mixed, with a label that toggles too and a struck-through done state.',
+  List: 'A virtualized list whose items live on the host: up to four templates bound to item fields, with paging, refresh, a bottom anchor and drag and drop.',
+  ListRow: "The app's list row: an icon or a leading slot, a title, a subtitle, trailing content and a chevron.",
+  Card: "The app's relief card: a column of children on a raised surface, selectable, pressable, with a tone.",
+  Lanes: 'Lanes side by side when they fit (a board), else one per page under tabs; the host decides from its width.',
+  Stat: 'A metric tile: a label, a value with its unit, a delta, a detail and a sparkline, under the text or behind it.',
+  Chart: 'A line, area or bar chart of one or more series, with axes, thresholds, a legend and a readout.',
+  Gauge: 'A value out of a range as a ring or a half ring, turning warning and danger at its thresholds.',
+  Meter: 'A bar split into segments that add up to a whole (disk use, a budget), with a legend.',
+  Steps: 'The steps of a process, each pending, active, done, blocked, failed or skipped, down a rail or across.',
+  Waveform: 'An audio waveform from peaks, with the part played, markers and a playhead to scrub.',
+  Page: 'A page of the app: the top bar with its title, back or close, actions, and the top, body and bottom slots.',
+  ListDetail: 'A list and its detail: side by side on a wide window, the detail over the list on a phone.',
+  Sheet: 'A bottom sheet over the page while it is open, with a title; closing it is an event.',
+  RemoteScreen:
+    "A remote browser's screen streamed from the engine, with taps and keys going back. The web preview draws a placeholder.",
+  Widget:
+    "A Home widget's root: the frame, the header (icon, title, subtitle, a badge in a tone) and a tap that opens a page; the body fills the cell and never scrolls.",
+}
+
+/** The JSX children that become a type's text. */
+export const CHILDREN_AS_TEXT: Record<string, string> = {
+  Text: 'text',
+  Button: 'text',
+  Badge: 'text',
+  Chip: 'text',
+  Markdown: 'text',
+  Checkbox: 'text',
+  CodeView: 'code',
+}
+
+/** A prop's type as TSX takes it. */
+export function tsType(p: PropSpec): string {
+  switch (p.type) {
+    case 'bool':
+      return 'boolean'
+    case 'int':
+    case 'float':
+    case 'dp':
+      return 'number'
+    case 'string':
+      return 'string'
+    case 'strings':
+      return 'string[]'
+    case 'icon':
+      return 'IconName'
+    case 'textWrite':
+      return 'string'
+    case 'padding':
+      return 'number | [v, h] | [top, end, bottom, start]'
+    case 'enum':
+      return (catalog.enums[p.enum ?? ''] ?? []).map((v) => `'${v}'`).join(' | ')
+    case 'json':
+      return 'JSON'
+    default:
+      return p.type
+  }
+}
+
+/** A prop's default as TSX would write it. */
+export function tsDefault(p: PropSpec): string {
+  const d = p.default
+  if (d === null || d === undefined) return '—'
+  if (p.type === 'enum' && typeof d === 'number') return `'${catalog.enums[p.enum ?? '']?.[d] ?? d}'`
+  if (p.type === 'textWrite') return "''"
+  return JSON.stringify(d)
+}
+
+export function eventSpec(name: string): EventSpec | undefined {
+  return catalog.events.find((e) => e.name === name)
+}
+
+/** `press` → `onPress`. */
+export function handlerName(event: string): string {
+  return `on${event[0].toUpperCase()}${event.slice(1)}`
+}
+
+/** An event's arguments for a type (`select` is `[line]` on a CodeView). */
+export function eventArgs(type: string, event: string): string[] {
+  const e = eventSpec(event)
+  return e?.argsByType?.[type] ?? e?.args ?? []
+}
+
+/** The TSX prop of a slot: slot 0 is `children` (its own name works too). */
+export function slotProp(slot: SlotSpec): string {
+  return slot.slot === 0 ? 'children' : slot.name
+}

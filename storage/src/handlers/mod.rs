@@ -10,6 +10,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 pub mod buckets;
+pub mod copy_object;
 pub mod delete_object;
 pub mod get_object;
 pub mod head_object;
@@ -106,7 +107,7 @@ impl AppState {
 /// that take their payload as JSON and parse it with [`parse_request`].
 pub fn schema_of<T: schemars::JsonSchema>() -> serde_json::Value {
     serde_json::to_value(
-        schemars::gen::SchemaSettings::draft07()
+        schemars::r#gen::SchemaSettings::draft07()
             .into_generator()
             .into_root_schema_for::<T>(),
     )

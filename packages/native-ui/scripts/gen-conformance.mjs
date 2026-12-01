@@ -10,7 +10,7 @@
  * own unit tests: `toVm` and `fromVm` are the exact json-v0 messages of each
  * direction, `order` interleaves them (`order[i]` says which list the i-th
  * message of the transcript comes from), `tree` is the host's tree of every
- * card at the end, `host` what else the host did (writes it dropped, toasts,
+ * card and mounted widget at the end, `host` what else the host did (writes it dropped, toasts,
  * menus). `designExamples` names the §5.7 strings the flow reproduces;
  * design-examples.json holds those strings with their decoded form.
  */
@@ -38,13 +38,13 @@ export const DESIGN_EXAMPLES = [
     id: 'counter.ready',
     dir: 'fromVm',
     message:
-      '[[23,{"sdk":"0.1.0","catalog":1,"features":["ops.json.v0","list.splice.v1","text.handshake.v1","remote-screen.v1"],"pages":[{"name":"root","modal":false,"fullScreen":false}]}]]',
+      '[[23,{"sdk":"0.1.0","catalog":1,"features":["ops.json.v0","list.splice.v1","text.handshake.v1","remote-screen.v1","widget.v1"],"pages":[{"name":"root","modal":false,"fullScreen":false}]}]]',
   },
   {
     id: 'counter.init',
     dir: 'toVm',
     message:
-      '[[1,{"catalog":1,"features":["ops.json.v0","list.splice.v1","text.handshake.v1","remote-screen.v1"],"host":"android 0.1.0","engine":"quickjs-ng 0.17.0","app":{"key":"worker:demo","ns":"demo"},"env":{"windowClass":"compact","posture":"flat","platform":"android","visible":true,"theme":"dark","locale":"en-US","online":true}}],[6,1,"root",{}]]',
+      '[[1,{"catalog":1,"features":["ops.json.v0","list.splice.v1","text.handshake.v1","remote-screen.v1","widget.v1"],"host":"android 0.1.0","engine":"quickjs-ng 0.17.0","app":{"key":"worker:demo","ns":"demo"},"env":{"windowClass":"compact","posture":"flat","platform":"android","visible":true,"theme":"dark","locale":"en-US","online":true}}],[6,1,"root",{}]]',
   },
   {
     id: 'counter.mount',
@@ -298,6 +298,67 @@ export const FLOWS = [
       await h.press('chip')
     },
   },
+  {
+    name: 'catalog3',
+    app: 'catalog3',
+    description:
+      'Catalogue 3, the display and data types: Avatar (70) with a status and one with an icon, Timestamp (71, short), Checkbox (26), Card.tone (18), Stat (73) with a sparkline (a null gap), Chart (74, area, two series with hues, labels, a legend, a threshold, axes), Gauge (75, ring and half), Meter (76) with a legend, Steps (77), CodeView (72, ts, line numbers from 10, line 11 marked) and Waveform (78). The person checks the Checkbox (change [true], shown at once), then picks step 1, chart point 2, line 11 and the middle of the waveform (select [value], event 5): the script writes each in the last Text.',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      await h.mount('root')
+      await h.toggle('todo')
+      await h.select('plan', 1)
+      await h.select('latency', 2)
+      await h.select('code', 11)
+      await h.select('voice', 0.5)
+    },
+  },
+  {
+    name: 'widget',
+    app: 'widget',
+    description:
+      'Catalogue 4, a widget (widget.v1): ready carries the declaration of "load" (sizes S M L, a many with a per-size max, a one, a toggle, and a one shown only at M and L: sizes ["M", "L"]; catalog 4). The host mounts it in an M cell ([6, inst, "load", {}, {kind: "widget", size: "M", w: 358, h: 120}]): the root is a Widget (42: subtitle, badge, tone attention, open "detail" with openParams) over a stretching Row of two Stats with their series as the backdrop (Stat.chart 26 = 1) and a List with fit (24). surface [10, inst, {size: "S", …}] leaves one Stat, in place; params [11, inst, {…}] turns on the List\'s row, changes the window and sets chart (hidden at S, its value kept) to under, in place: at S the Stat keeps the backdrop.',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      const inst = await h.mountWidget('load', {}, { size: 'M', w: 358, h: 120 })
+      await h.resizeWidget(inst, { size: 'S', w: 170, h: 120 })
+      await h.setWidgetParams(inst, { metrics: ['gpu', 'cpu'], window: '1m', top: true, chart: 'under' })
+    },
+  },
+  {
+    name: 'chart-style',
+    app: 'chart-style',
+    description:
+      'Catalogue 4, the chart style: Stat.chart (26, enum statChart: under, backdrop) and Chart.curve (26, enum curve: smooth, straight). Three Stats in a Row 120 tall that stretches them draw their series as the backdrop (an area, a line, bars: [2, id, 26, 1]); a fourth draws it under, the default, which does not travel. One Chart (two lines) has curve straight ([2, id, 26, 1]); the other (an area with a gap) is smooth, the default, which does not travel. A press swaps them: the first Stat goes under and the first Chart smooth (each back to its default), the second Chart straight.',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      await h.mount('root')
+      await h.press('swap')
+    },
+  },
+  {
+    name: 'toast-action',
+    app: 'toast-action',
+    description:
+      'Catalogue 3, a toast with an action: Archive sends toast {text, kind, action} as a request (method 20, a reqId that waits for an answer); the host answers {action: true} (the person tapped Undo) and the script sets the state back to inbox.',
+    host: { ns: 'demo', ...HOST },
+    ui: { toast: () => true },
+    async run(h) {
+      await h.mount('root')
+      await h.press('archive')
+    },
+  },
+  {
+    name: 'list-anchor',
+    app: 'list-anchor',
+    description:
+      'Catalogue 3, List.anchor bottom (prop 23, enum listAnchor) with startReached subscribed (event 16): two messages; startReached brings two older ones in at index 0 (one listSplice), and a second startReached the last one older ones (ids 1 and 2 are the first).',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      await h.mount('root')
+      await h.emit('log', 'startReached')
+    },
+  },
 ]
 
 /** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns. */
@@ -345,6 +406,7 @@ export async function runFlow(flow, bundle) {
     await flow.run(host)
     const tree = {}
     for (const card of host.deck) tree[card.inst] = host.tree(card.inst)
+    for (const inst of host.widgetMounts.keys()) tree[inst] = host.tree(inst)
     const extra = {}
     if (host.droppedWrites.length) extra.droppedWrites = host.droppedWrites
     if (host.toasts.length) extra.toasts = host.toasts

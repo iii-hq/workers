@@ -5,24 +5,24 @@
  * CPU, layout, heap and DOM figures off the Chrome DevTools protocol.
  *
  * URL params:
- *   ?spans=2000      span count (default 2000)
- *   ?seed=7          generator seed
- *   ?stream=1        start mid-flight and let the test advance the stream
- *   ?theme=dark      light by default
- *   ?payload=600     bytes per captured payload
+ *   ?spans=2000  span count (default 2000)
+ *   ?seed=7  generator seed
+ *   ?stream=1  start mid-flight and let the test advance the stream
+ *   ?theme=dark  light by default
+ *   ?payload=600  bytes per captured payload
  *
  * The page exposes `window.__stress` for the driver: `ready` resolves once
  * the client is installed, `advance(fraction)` moves the stream and fires
  * the activity tick, `calls` counts the engine reads the page made.
  */
 
+import { STRESS_TRACE_ID } from '@iii-dev/traces-ui/src/fixtures/stress-traces'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { __setIiiClientDepsForTests } from '@/lib/iii-client'
 import { TracesV2 } from '@/pages/TracesV2'
-import { STRESS_TRACE_ID } from '@/pages/TracesV2/fixtures/stress-traces'
 import { createStressSdk } from './stress-sdk'
 import '../index.css'
 

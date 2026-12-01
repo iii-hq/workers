@@ -17,8 +17,9 @@ helpers that bundle into the worker asset (see below).
 
 ## Using it in a worker UI
 
-The package is linked through the repo's pnpm workspace — no publishing, no
-copying types around:
+Inside this repo the package is linked through the pnpm workspace — no
+publishing, no copying types around (see [Publishing](#publishing) for the
+projects outside it):
 
 ```jsonc
 // <worker>/ui/package.json
@@ -123,6 +124,12 @@ Observer renderers (`host.observerRenderers?.register`) claim an observed
 function by id (`isMatch('cron::on-tick')`) and render its observers'
 registrations, fires and retirements from the observer's `args` and
 `filters`.
+Message-block renderers (`host.chat?.registerMessageBlockRenderer?.({ tag,
+render })`) draw a block the worker writes into a user message: a
+`<tag name="value">` line, the body and `</tag>`, as their own paragraph.
+The console cuts each block of a registered tag out of the bubble and renders
+it below with `{ tag, attributes, body, sessionId? }`; unregistered tags and
+tags inside code stay text, and the last registration of a tag wins.
 
 Renderers can also open their worker's registered page with contextual JSON:
 
@@ -213,7 +220,8 @@ handler)` registers a browser-local handler as `<id>::<browserId>`; and
 `observe(source, target, options?)` observes a function with such a handler
 as its target and returns the disposer. `observe` delivers the observed
 function's output (the event, for an event source) unless the source sets
-`deliver`. `trigger` is the same function as `call`.
+`capture`, in which case the handler receives the `Observed` envelope
+(`deliver` is deprecated and never reaches the engine). `trigger` is the same function as `call`.
 
 ```tsx
 const handler = 'iii::state-ui::events'
@@ -347,3 +355,28 @@ guards in `ade/web` fail the build/tests when they drift:
 Declared props are the *supported authoring surface*: the real components
 may accept more (Radix pass-through), and those extras carry no
 compatibility promise.
+
+## Publishing
+
+The scaffolds in [iii-hq/templates](https://github.com/iii-hq/templates)
+(`worker-node-ade`, `worker-crud`, `worker-python-ade`) install this package
+from npm at an exact version, and the agent that builds a new user's worker
+reads its types. A stale release teaches an API the console no longer has:
+0.3.0 still declared `registerTrigger` and had no `observe`.
+
+Publishing is automatic:
+[`publish-npm-packages.yml`](../../.github/workflows/publish-npm-packages.yml)
+runs on every push to `main` that touches this folder, packs it, and stages
+a new version on npm when the packed files differ from npm's `latest`. The
+version comes from the conventional commits since the last release (`feat` →
+minor, `!` or `BREAKING CHANGE` → major, minor below 1.0.0, anything else →
+patch). The org token can only stage: a maintainer approves the stage with
+2FA (`npm stage approve <id>`, the id is in the run's summary), and the next
+run (at most an hour later) commits the version to `package.json` and tags
+`@iii-dev/console-ui@<version>`.
+To pick the version yourself, bump `version` in `package.json` in your PR; to
+force a bump or dry-run the plan, dispatch the workflow by hand.
+
+After a release that a worker UI can see, in iii-hq/templates bump
+`@iii-dev/console-ui` in those three `package.json` files and run each one's
+`typecheck`/`build`.

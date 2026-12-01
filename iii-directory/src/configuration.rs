@@ -14,13 +14,13 @@
 //! required" log because they define on-disk roots and boot-time task
 //! wiring.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{CallRequest, Deliver, IIIClient, RegisterFunction, Source};
-use serde_json::{json, Value};
+use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
+use serde_json::{Value, json};
 
 use crate::config::{FunctionSearchMode, SharedConfig, SkillsConfig, Topology};
 use crate::functions::registry::RegistryCache;
@@ -245,7 +245,7 @@ pub fn observe_config_changes(iii: &IIIClient, state: SharedState) {
                 "input.id": { "$eq": config_id() },
                 "input.event_type": { "$eq": "configuration:updated" },
             }))
-            .deliver(Deliver::Output),
+            .capture([Capture::Output]),
         CONFIG_FN_ID,
     );
 }

@@ -6,7 +6,7 @@
 
 //! `sandbox-libkrun::worker::*`: worker VMs that Compose or `iii sandbox run` supervises.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::future::Future;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -14,12 +14,13 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use hmac::{Hmac, KeyInit, Mac};
 use iii_sdk::IIIClient;
-use iii_sdk::channels::ChannelWriter;
+use iii_sdk::OutputStream;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
@@ -28,12 +29,16 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
-use crate::cli::local_worker::{VmOverride, bundle_vm_command, local_vm_command, validate_source};
+use crate::cli::local_worker::{
+    BootImage, VmOverride, binary_vm_command, bundle_vm_command, image_build_command,
+    local_vm_command, open_build_export, validate_binary, validate_source, validate_source_with,
+};
 use crate::cli::worker_manager::oci;
 use crate::daemon_exit::Lifeline;
 use crate::sandbox_daemon::SandboxError;
 use crate::wire::{
-    LogRecord, LogStream, State, WorkerDestroyRequest, WorkerDestroyResponse, WorkerLogsRequest,
+    BaseImageRef, LogRecord, LogStream, State, WorkerBuildRef, WorkerBuildRequest,
+    WorkerBuildResponse, WorkerDestroyRequest, WorkerDestroyResponse, WorkerLogsRequest,
     WorkerLogsResponse, WorkerPrepareRequest, WorkerPrepareResponse, WorkerSource,
     WorkerStartRequest, WorkerStartResponse, WorkerStatus, WorkerStatusRequest, WorkerStopRequest,
     scoped_auth_matches,
@@ -61,6 +66,39 @@ const LEASE_STOP_GRACE: Duration = Duration::from_secs(10);
 const LEASE_PROBES: u32 = 9;
 /// Records the VM's `state_key`: `status`, `stop` and `logs` name it by `vm_id`.
 const STATE_KEY_FILE: &str = "state_key";
+/// What `worker::build` leaves in its `output_dir`: the image, then its build id.
+const IMAGE_FILE: &str = "image.erofs";
+const IMAGE_ID_FILE: &str = "image.id";
+/// `<vm_id>/build-mode`, beside `root/` and out of the guest's reach: the VM's
+/// data disk belongs to builds. Written by the first `worker::start` with `build`.
+const BUILD_MODE_SEAL: &str = "build-mode";
+/// Where the first start of a build keeps what an earlier adapter left in the VM
+/// dir: a 0.26 overlay disk (`root/upper.ext4`) and a legacy rootfs clone (`root/`).
+const PRE_BUILD_DISK: &str = "upper.ext4.pre-build";
+const PRE_BUILD_ROOT: &str = "root.pre-build";
+/// `<vm_id>/build-dir`, beside `root/` and out of the guest's reach: the build
+/// directory the VM's scoped token claimed (see `claim_build_dir`).
+const BUILD_DIR_RECORD: &str = "build-dir";
+/// What the MAC of a `build-dir` record covers first, so it can never equal
+/// another MAC of the project token over the same bytes.
+const BUILD_DIR_DOMAIN: &[u8] = b"iii-sandbox/build-dir/v1\0";
+/// A binary package runs only from a build: no prepare, no start without `build`.
+const BINARY_NEEDS_A_BUILD: &str = "a binary source boots only a build: build it with \
+     worker::build (with base_image), then start it with `build`";
+/// A build's scratch dir in `<vm_id>/`: `build-<pid>-<seq>`.
+const BUILD_SCRATCH_PREFIX: &str = "build-";
+/// A build writes to its `logs` channel at least this often, a one-byte binary
+/// frame when it has nothing to say, so a reader that left is noticed.
+const BUILD_KEEPALIVE: Duration = Duration::from_secs(5);
+/// The lines of build output an S507 carries.
+const BUILD_TAIL_LINES: usize = 20;
+/// `worker::build` and a `worker::start` of a build need the overlay rootfs.
+const LEGACY_NO_BUILD: &str = "this adapter runs in the legacy rootfs mode \
+     (III_ROOTFS_MODE=legacy, or a build without an embedded iii-init), which cannot boot a build";
+/// A build's commit state, shared with its blocking image writer.
+const BUILD_RUNNING: u8 = 0;
+const BUILD_CANCELLED: u8 = 1;
+const BUILD_COMMITTED: u8 = 2;
 
 /// The worker VMs of one project, behind its token and host roots.
 pub struct WorkerVms {
@@ -81,6 +119,14 @@ pub struct WorkerVms {
     /// shortcut: in memory, so a daemon restart forgets it; persist it outside
     /// `<base>` if a stale stop can ever outlive the daemon.
     destroyed: Mutex<HashMap<String, u64>>,
+    /// The `vm_id`s with a `worker::build` running: one at a time each (S509).
+    /// Taken only while `slots` is held, as `destroyed` is.
+    builds: Mutex<HashSet<String>>,
+    /// Names each build's scratch dir and temporary files.
+    build_seq: AtomicU64,
+    /// Held while a scoped token claims a build directory, so two VMs never
+    /// claim the same one.
+    claims: Mutex<()>,
     /// How long a VM a scoped `start` booted may go without a log follower before
     /// it is stopped. A field so tests can shorten it.
     pub lease_grace: Duration,
@@ -137,6 +183,9 @@ impl WorkerVms {
             starts: AtomicU64::new(0),
             unreserved: tokio::sync::Notify::new(),
             destroyed: Mutex::default(),
+            builds: Mutex::default(),
+            build_seq: AtomicU64::new(0),
+            claims: Mutex::default(),
             lease_grace: LEASE_GRACE,
         }
     }
@@ -164,10 +213,15 @@ impl WorkerVms {
         req: WorkerPrepareRequest,
     ) -> Result<WorkerPrepareResponse, SandboxError> {
         self.authorize(&req.auth, req.state_key.as_deref())?;
-        let (package, host_path, run_override) = source_parts(&req.source);
-        let dir = self.admit(host_path)?;
-        let (project, kind) =
-            validate_source(&dir, package, run_override).map_err(SandboxError::SourceRejected)?;
+        let source = Source::of(&req.source);
+        if source.executable.is_some() {
+            return Err(SandboxError::SourceRejected(
+                BINARY_NEEDS_A_BUILD.to_string(),
+            ));
+        }
+        let dir = self.admit(source.host_path)?;
+        let (project, kind) = validate_source(&dir, source.package, source.run_override)
+            .map_err(SandboxError::SourceRejected)?;
         let rootfs = oci::prepare_rootfs(&kind, project.base_image.as_deref())
             .await
             .map_err(|e| SandboxError::PrepareFailed(format!("{e:#}")))?;
@@ -197,8 +251,16 @@ impl WorkerVms {
         self.authorize(&req.auth, Some(&req.state_key))?;
         // Compose presents the project token and supervises its VMs itself.
         let leased = !self.is_project_token(&req.auth);
-        let (package, host_path, run_override) = source_parts(&req.source);
-        let dir = self.admit(host_path)?;
+        let source = Source::of(&req.source);
+        if source.executable.is_some() && req.build.is_none() {
+            return Err(SandboxError::SourceRejected(
+                BINARY_NEEDS_A_BUILD.to_string(),
+            ));
+        }
+        let dir = self.admit(source.host_path)?;
+        if req.build.is_some() && !crate::cli::overlay::overlay_active() {
+            return Err(SandboxError::BootFailed(LEGACY_NO_BUILD.to_string()));
+        }
         let id = vm_id(&req.state_key);
         let start = self.starts.fetch_add(1, Ordering::SeqCst);
         {
@@ -208,22 +270,418 @@ impl WorkerVms {
             slots.insert(id.clone(), Slot::Preparing(next, start, false));
         }
         let _unreserve = Unreserve(self, &id, start);
-        validate_source(&dir, package, run_override).map_err(SandboxError::SourceRejected)?;
+        // Under the reservation: no destroy runs while the claim writes the
+        // VM's build-dir record, so none leaves it behind.
+        let image = match &req.build {
+            Some(build) => Some(self.admit_build(&req.auth, &req.state_key, build)?),
+            None => None,
+        };
+        // A build's image is made: its base image no longer matters.
+        source.validate(&dir, req.build.is_none())?;
+        let mut notes = Vec::new();
+        let image = match image {
+            Some(image) => {
+                let vm_dir = self.base.join(&id);
+                let (upper, kept) = adopt_build_mode(&vm_dir, &req.worker_name).map_err(|e| {
+                    SandboxError::BootFailed(format!(
+                        "cannot set up the data disk in {}: {e}",
+                        vm_dir.display()
+                    ))
+                })?;
+                // Now: the seal is written, so no later start logs them again.
+                for note in &kept {
+                    tracing::warn!(vm_id = %id, "{note}");
+                }
+                notes = kept;
+                Some(BootImage { image, upper })
+            }
+            None => None,
+        };
         let over = VmOverride {
             state_dir: self.base.join(&id).join("root"),
             engine_url: &req.engine_url,
             extra_env: req.env.into_iter().collect(),
+            image,
         };
-        let built = match package {
-            Some(package) => bundle_vm_command(package, &req.worker_name, &dir, over).await,
-            None => local_vm_command(&req.worker_name, &dir, run_override, over).await,
+        let built = match (source.package, source.executable) {
+            (Some(package), Some(executable)) => {
+                binary_vm_command(package, executable, &req.worker_name, &dir, over).await
+            }
+            (Some(package), None) => bundle_vm_command(package, &req.worker_name, &dir, over).await,
+            (None, _) => local_vm_command(&req.worker_name, &dir, source.run_override, over).await,
         }
-        .map_err(SandboxError::BootFailed)?;
-        let started = self.launch(&req.state_key, built.command, built.env_stdin, Some(start))?;
+        .map_err(|e| SandboxError::BootFailed(with_notes(e, &notes)))?;
+        let started = self
+            .launch(&req.state_key, built.command, built.env_stdin, Some(start))
+            .map_err(|e| match e {
+                SandboxError::BootFailed(e) => SandboxError::BootFailed(with_notes(e, &notes)),
+                e => e,
+            })?;
         if leased {
             self.arm_lease(&started.vm_id);
         }
+        self.note(&started.vm_id, &notes);
         Ok(started)
+    }
+
+    /// Append `notes` to `vm_id`'s console, where its client reads them.
+    fn note(&self, vm_id: &str, notes: &[String]) {
+        if notes.is_empty() {
+            return;
+        }
+        let Some(Slot::Booted(vm)) = self.slots().get(vm_id).cloned() else {
+            return;
+        };
+        let mut console = vm.console.lock().unwrap_or_else(PoisonError::into_inner);
+        for note in notes {
+            let _ = console.append(&LogStream::Stderr, note.as_bytes());
+        }
+    }
+
+    /// The image a start of `build` boots: S508 unless `build_dir/image.id` names
+    /// `build_id` and the image is there. The image is not hashed. A scoped
+    /// token boots no directory another VM recorded (S505, `claim_build_dir`),
+    /// checked before any id is read.
+    fn admit_build(
+        &self,
+        auth: &str,
+        state_key: &str,
+        build: &WorkerBuildRef,
+    ) -> Result<PathBuf, SandboxError> {
+        let dir = self.admit(&build.build_dir)?;
+        self.claim_build_dir(auth, state_key, &dir, "build_dir", None)?;
+        let wanted = build.build_id.trim();
+        match read_image_id(&dir) {
+            Some(found) if found == wanted => {}
+            Some(found) => {
+                return Err(SandboxError::BuildMismatch(format!(
+                    "{} names {found}, not {wanted}; build again",
+                    dir.join(IMAGE_ID_FILE).display()
+                )));
+            }
+            None => {
+                return Err(SandboxError::BuildMismatch(format!(
+                    "{} is missing; build again",
+                    dir.join(IMAGE_ID_FILE).display()
+                )));
+            }
+        }
+        let image = dir.join(IMAGE_FILE);
+        if !std::fs::symlink_metadata(&image).is_ok_and(|m| m.is_file()) {
+            return Err(SandboxError::BuildMismatch(format!(
+                "{} is missing; build again",
+                image.display()
+            )));
+        }
+        Ok(image)
+    }
+
+    /// Build the image of `state_key`'s VM into `output_dir`: a build VM on the
+    /// base image runs `scripts.setup` and `scripts.install`, and its root becomes
+    /// `image.erofs`, then `image.id`. The output streams into `logs`, and the
+    /// build ends with the reader of `logs`: a closed channel, or a write that
+    /// fails, stops the build VM, drops the temporary image and frees the key.
+    /// S509 while another build of the key runs, S507 when a step fails, S505
+    /// when a scoped token names a directory another VM recorded (`claim_build_dir`).
+    pub async fn build(
+        &self,
+        iii: &IIIClient,
+        req: WorkerBuildRequest,
+    ) -> Result<WorkerBuildResponse, SandboxError> {
+        self.authorize(&req.auth, Some(&req.state_key))?;
+        if !crate::cli::overlay::overlay_active() {
+            return Err(SandboxError::BuildFailed(LEGACY_NO_BUILD.to_string()));
+        }
+        let source = Source::of(&req.source);
+        let base_image = build_base_image(req.base_image.as_deref(), source.executable.is_some())?;
+        let dir = self.admit(source.host_path)?;
+        let planned = self.plan_output(&req.output_dir)?;
+        let id = vm_id(&req.state_key);
+        // Dropped last of the locals below: the key is free only once the
+        // writer stopped and the scratch dir is gone.
+        let _held = self.hold_build(&id)?;
+        // Under the hold, so no `destroy` removes the claim while this build
+        // writes; the claim creates the directory, so a refused token creates
+        // nothing and two claims never both create one directory.
+        let out = self.claim_build_dir(
+            &req.auth,
+            &req.state_key,
+            &planned,
+            "output_dir",
+            Some(&req.output_dir),
+        )?;
+        // A base image in the request stands in for the manifest's.
+        source.validate(&dir, base_image.is_none())?;
+        let vm_dir = self.base.join(&id);
+        sweep_build_scratch(&vm_dir);
+        sweep_image_partials(&out);
+        let tag = format!(
+            "{}-{}",
+            std::process::id(),
+            self.build_seq.fetch_add(1, Ordering::SeqCst)
+        );
+        let scratch = vm_dir.join(format!("{BUILD_SCRATCH_PREFIX}{tag}"));
+        let _scratch = RemoveOnDrop(scratch.clone());
+        let writer = open_writer(&req.logs)?;
+        writer.bind(iii);
+        let mut log = BuildLog::new(&writer);
+        let state = Arc::new(AtomicU8::new(BUILD_RUNNING));
+        let image_writer = WriterSlot::default();
+        let done = Mutex::new(BuildDone::default());
+        let job = BuildJob {
+            worker_name: &req.worker_name,
+            dir: &dir,
+            source,
+            base_image,
+            out: &out,
+            scratch: &scratch,
+            tag: &tag,
+            env: req.env.clone().into_iter().collect(),
+            state: state.clone(),
+            image_writer: &image_writer,
+            done: &done,
+        };
+        let mut built = tokio::select! {
+            built = job.run(&mut log) => built,
+            gone = reader_gone(&writer, BUILD_KEEPALIVE) => Err(SandboxError::BuildFailed(
+                format!("build cancelled: the reader of `logs` is gone ({gone})")
+            )),
+        };
+        if built.is_err() {
+            // The build VM died with the dropped run; a writer still in its
+            // blocking part stops, renames nothing and removes its files.
+            let written = cancel_writer(&image_writer, &state).await;
+            // Unless the image was already in place: then the build is done.
+            let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(response) = done.response.take() {
+                built = Ok(response);
+            } else if let (Some(Ok(build_id)), Some(base_image)) = (written, done.base_image.take())
+            {
+                built = Ok(WorkerBuildResponse {
+                    build_id,
+                    base_image,
+                    built_at_ms: now_ms(),
+                });
+            }
+        }
+        match &built {
+            Ok(b) => {
+                tracing::info!(vm_id = %id, worker = %req.worker_name, build_id = %b.build_id, "worker build done")
+            }
+            Err(e) => {
+                tracing::info!(vm_id = %id, worker = %req.worker_name, error = %e, "worker build failed")
+            }
+        }
+        // Connects even if nothing was sent, so the reader still sees the close.
+        let _ = writer.write(&[]).await;
+        let _ = writer.close().await;
+        built
+    }
+
+    /// Reserve `vm_id` for one build: S509 while another build holds it, S502
+    /// while it is being destroyed.
+    fn hold_build(&self, vm_id: &str) -> Result<BuildHold<'_>, SandboxError> {
+        let slots = self.slots();
+        if let Some(Slot::Destroying(instance)) = slots.get(vm_id) {
+            return Err(SandboxError::StateBusy {
+                vm_id: vm_id.to_string(),
+                instance: *instance,
+            });
+        }
+        if !self.builds().insert(vm_id.to_string()) {
+            return Err(SandboxError::BuildInProgress(vm_id.to_string()));
+        }
+        Ok(BuildHold(self, vm_id.to_string()))
+    }
+
+    fn builds(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.builds.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Where `output_dir` is, or will be once created: its nearest existing
+    /// ancestor, canonical and under the host roots, joined with the components
+    /// below it, which do not exist yet. Creates nothing. S501 for a relative
+    /// path, `.` or `..`, an ancestor outside the roots, or an existing
+    /// ancestor that is not a directory.
+    fn plan_output(&self, output_dir: &str) -> Result<PathBuf, SandboxError> {
+        use std::path::Component;
+        let path = Path::new(output_dir);
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|c| !matches!(c, Component::RootDir | Component::Normal(_)))
+        {
+            return Err(SandboxError::SourceRejected(format!(
+                "output_dir {output_dir} must be an absolute path without `.` or `..`"
+            )));
+        }
+        let mut existing = path;
+        while std::fs::symlink_metadata(existing).is_err() {
+            existing = existing.parent().ok_or_else(|| {
+                SandboxError::SourceRejected(format!("output_dir {output_dir} has no parent"))
+            })?;
+        }
+        let below = path
+            .strip_prefix(existing)
+            .expect("an ancestor is a prefix of its path");
+        let existing = self.admit(existing)?;
+        // Refused now, so a claim never moves the VM's record for a create
+        // that must fail.
+        if !existing.is_dir() {
+            return Err(SandboxError::SourceRejected(
+                if below.as_os_str().is_empty() {
+                    format!("output_dir {output_dir} is not a directory")
+                } else {
+                    format!(
+                        "output_dir {output_dir} cannot be created: {} is not a directory",
+                        existing.display()
+                    )
+                },
+            ));
+        }
+        Ok(if below.as_os_str().is_empty() {
+            existing
+        } else {
+            existing.join(below)
+        })
+    }
+
+    /// Create the directory `plan_output` planned for `output_dir`, one
+    /// component at a time from `/`, through directory handles that follow no
+    /// symlink: a link put in its way since the plan stops the create, S501,
+    /// instead of redirecting it outside the roots. S501 too unless it is then
+    /// that very directory, under the roots.
+    fn create_output(&self, planned: &Path, output_dir: &str) -> Result<PathBuf, SandboxError> {
+        use nix::errno::Errno;
+        use nix::fcntl::{OFlag, open, openat};
+        use nix::sys::stat::{Mode, mkdirat};
+        use std::path::Component;
+        let refused = |e: Errno| {
+            SandboxError::SourceRejected(format!("cannot create output_dir {output_dir}: {e}"))
+        };
+        // A handle that only walks: no read permission needed where Linux has O_PATH.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let walk = OFlag::O_PATH;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let walk = OFlag::O_RDONLY;
+        let flags = walk | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        let mut dir = open("/", flags, Mode::empty()).map_err(refused)?;
+        // `plan_output` made `planned` absolute, without `.` or `..`.
+        for component in planned.components() {
+            let Component::Normal(name) = component else {
+                continue;
+            };
+            dir = match openat(&dir, name, flags, Mode::empty()) {
+                Err(Errno::ENOENT) => {
+                    match mkdirat(&dir, name, Mode::from_bits_truncate(0o777)) {
+                        Ok(()) | Err(Errno::EEXIST) => {}
+                        Err(e) => return Err(refused(e)),
+                    }
+                    openat(&dir, name, flags, Mode::empty())
+                }
+                opened => opened,
+            }
+            .map_err(refused)?;
+        }
+        let dir = self.admit(planned)?;
+        if dir != planned || !dir.is_dir() {
+            return Err(SandboxError::SourceRejected(format!(
+                "output_dir {output_dir} is not a directory"
+            )));
+        }
+        Ok(dir)
+    }
+
+    /// With a scoped token, `dir` (canonical, under the host roots, created or
+    /// not yet) must not be the build directory another VM of this project
+    /// recorded: a build writes there and a start boots from there only with
+    /// that VM's token or the project token, so the token Compose hands one
+    /// container cannot replace or boot an image another container's VM
+    /// recorded. S505 otherwise, naming the record and the way out.
+    ///
+    /// A VM's build directory is the last one its scoped token presented, as
+    /// `worker::build`'s `output_dir` or `worker::start`'s `build_dir`: another
+    /// one moves it there and releases the previous one, as the VM's own
+    /// `worker::destroy` would. The record, `<vm_id>/build-dir`, carries a MAC of
+    /// the project token: it outlives an adapter restart, and one another project
+    /// token wrote counts for nothing. Two paths name the same directory when
+    /// they are equal or, both existing, share device and inode, so a second
+    /// spelling (a bind mount, another case on a case-insensitive filesystem) is
+    /// still the other VM's. Nothing reads a directory's name.
+    ///
+    /// With `create` (the request's `output_dir`, for errors), the claim creates
+    /// `dir` (`create_output`), with any token: after the check, so a refused
+    /// token creates nothing, and checked again once it exists, so a second
+    /// spelling of a recorded directory that did not exist yet is still S505,
+    /// before anything is written there. Returns the claimed directory.
+    ///
+    /// The check, the create and the write hold the claims mutex and an flock
+    /// on `<base>`, so two claims of one directory, from two threads or two
+    /// adapter processes, never both succeed; on a filesystem that cannot lock
+    /// a directory, only the mutex, within this adapter process. The project
+    /// token passes and records nothing. `field` names the request field in
+    /// errors.
+    fn claim_build_dir(
+        &self,
+        auth: &str,
+        state_key: &str,
+        dir: &Path,
+        field: &str,
+        create: Option<&str>,
+    ) -> Result<PathBuf, SandboxError> {
+        let made = || match create {
+            Some(output_dir) => self.create_output(dir, output_dir),
+            None => Ok(dir.to_path_buf()),
+        };
+        if self.is_project_token(auth) {
+            return made();
+        }
+        // A scoped token that got here derives from a non-empty project token.
+        let token = self.token.as_deref().unwrap_or("");
+        let id = vm_id(state_key);
+        let _claims = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
+        let _lock = lock_build_dirs(&self.base).map_err(SandboxError::FsIo)?;
+        let mut own = self.recorded_owner(token, &id, dir, field)?;
+        let dir = made()?;
+        if create.is_some() {
+            own = self.recorded_owner(token, &id, &dir, field)?;
+        }
+        if own.as_deref() == Some(dir.as_path()) {
+            return Ok(dir);
+        }
+        // A first claim, a move from another directory, or a new spelling.
+        store_build_dir(&self.base, &id, state_key, &dir, token).map_err(|e| {
+            SandboxError::FsIo(format!("cannot record the build directory of VM {id}: {e}"))
+        })?;
+        Ok(dir)
+    }
+
+    /// The record of VM `id` that names `dir`, if any: S505 when the record of
+    /// another VM names it (see `claim_build_dir`). Under the claims' lock.
+    fn recorded_owner(
+        &self,
+        token: &str,
+        id: &str,
+        dir: &Path,
+        field: &str,
+    ) -> Result<Option<PathBuf>, SandboxError> {
+        let here = dir_identity(dir);
+        let mut own = None;
+        for (vm, recorded) in recorded_build_dirs(&self.base, token) {
+            if recorded != dir && (here.is_none() || dir_identity(&recorded) != here) {
+                continue;
+            }
+            if vm != id {
+                return Err(SandboxError::BuildDirRefused(format!(
+                    "{field} {} is the build directory of VM {vm}, recorded in {}, not of VM \
+                     {id}; destroy VM {vm}, or delete that file, to use it for VM {id}",
+                    dir.display(),
+                    self.base.join(&vm).join(BUILD_DIR_RECORD).display()
+                )));
+            }
+            own = Some(recorded);
+        }
+        Ok(own)
     }
 
     /// Spawn `cmd` as the next instance of `state_key`'s VM, its output pumped
@@ -381,15 +839,25 @@ impl WorkerVms {
         }
         let probed = req.follow && vm.leased.load(Ordering::SeqCst);
         let every = self.lease_grace / LEASE_PROBES;
-        let writer = ChannelWriter::new(iii.address(), &req.channel);
+        let writer = open_writer(&req.channel)?;
+        writer.bind(iii);
+        // Written by the task below, after this handler returns: it closes it.
+        writer.keep_open();
         let vms = self.clone();
         tokio::spawn(async move {
+            // Connected now, not at the first record. When this adapter goes away, the engine
+            // aborts a connected writer's stream, and that is how a supervisor learns its VM
+            // went with it. An unattached writer would leave the reader open until the engine
+            // sweeps the channel, minutes later. Bounded: `pump_logs` registers the follower a
+            // lease waits for, so a stalled handshake must not hold it back past the grace. A
+            // connect cut short here happens at the first record instead.
+            let _ = tokio::time::timeout(every, writer.write(&[])).await;
             let channel = &writer;
             let pumped = tokio::select! {
                 pumped = vms.pump_logs(&req, |record| async move {
                     let frame = serde_json::to_string(&record).map_err(|e| e.to_string())?;
                     channel
-                        .send_message(&frame)
+                        .send_text(&frame)
                         .await
                         .map_err(|e| e.to_string())
                 }) => pumped,
@@ -449,7 +917,11 @@ impl WorkerVms {
         }
     }
 
-    /// Remove `state_key`'s VM state. S502 while it is preparing, running or
+    /// Remove `state_key`'s VM state. With `prune`, all of it; without, all but
+    /// the VM's data ([`remove_runtime_state`]), which a later start of the same
+    /// `state_key` boots over again; its build directory is free either way.
+    /// `destroyed` says whether anything went (runtime state, without `prune`);
+    /// `kept` lists the data a destroy without `prune` left. S502 while it is preparing, running or
     /// being destroyed. It blocks for the removal: call it off the async runtime.
     pub fn destroy(
         &self,
@@ -463,21 +935,29 @@ impl WorkerVms {
         let (prev, last) = {
             let mut slots = self.slots();
             refuse_busy(&id, slots.get(&id))?;
+            // The build writes in `<vm_id>/`, so it must end first.
+            if self.builds().contains(&id) {
+                return Err(SandboxError::BuildInProgress(id));
+            }
             let instance = slots.get(&id).map_or(0, Slot::instance);
             // A daemon restarted since the last boot knows it only from disk.
             let last = instance.max(stored_instance(&dir).unwrap_or(0));
             (slots.insert(id.clone(), Slot::Destroying(instance)), last)
         };
-        let removed = std::fs::remove_dir_all(&dir);
+        let removed = if req.prune {
+            std::fs::remove_dir_all(&dir).map(|()| (true, Vec::new()))
+        } else {
+            remove_runtime_state(&dir, &id)
+        };
         let mut slots = self.slots();
         slots.remove(&id);
         // Even on failure: the removal may have reached `state.json` already.
         if last > 0 {
             self.destroyed().insert(id.clone(), last);
         }
-        let destroyed = match removed {
-            Ok(()) => true,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        let (destroyed, kept) = match removed {
+            Ok((removed, kept)) => (removed, kept),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (false, Vec::new()),
             Err(e) => {
                 // Its state is still there, so keep reporting it.
                 if let Some(prev) = prev {
@@ -489,7 +969,11 @@ impl WorkerVms {
                 )));
             }
         };
-        Ok(WorkerDestroyResponse { destroyed })
+        let kept: Vec<String> = kept.iter().map(|p| p.display().to_string()).collect();
+        for path in &kept {
+            tracing::info!(vm_id = %id, path = %path, "worker::destroy kept the VM's data");
+        }
+        Ok(WorkerDestroyResponse { destroyed, kept })
     }
 
     /// Leave `vm_id`'s VM to its lease, from now on. Nothing is told when a client
@@ -572,8 +1056,9 @@ impl WorkerVms {
     }
 
     /// `host_path`, canonicalized, if it lies under a canonicalized root.
-    fn admit(&self, host_path: &str) -> Result<PathBuf, SandboxError> {
-        if let Ok(path) = Path::new(host_path).canonicalize()
+    fn admit(&self, host_path: impl AsRef<Path>) -> Result<PathBuf, SandboxError> {
+        let host_path = host_path.as_ref();
+        if let Ok(path) = host_path.canonicalize()
             && self
                 .roots
                 .iter()
@@ -585,21 +1070,708 @@ impl WorkerVms {
         if self.roots.is_empty() {
             return Err(SandboxError::SourceRejected(format!(
                 "no host roots are configured (III_SANDBOX_HOST_ROOTS is empty); \
-                 refusing host_path {host_path}"
+                 refusing host_path {}",
+                host_path.display()
             )));
         }
         let roots: Vec<_> = self.roots.iter().map(|r| r.display().to_string()).collect();
         let roots = roots.join(", ");
-        if let Err(e) = Path::new(host_path).canonicalize() {
+        if let Err(e) = host_path.canonicalize() {
             return Err(SandboxError::SourceRejected(format!(
-                "host_path {host_path} cannot be read ({e}); it must exist under the host \
-                 roots [{roots}] (III_SANDBOX_HOST_ROOTS)"
+                "host_path {} cannot be read ({e}); it must exist under the host roots \
+                 [{roots}] (III_SANDBOX_HOST_ROOTS)",
+                host_path.display()
             )));
         }
         Err(SandboxError::SourceRejected(format!(
-            "host_path {host_path} is outside the host roots [{roots}] (III_SANDBOX_HOST_ROOTS)"
+            "host_path {} is outside the host roots [{roots}] (III_SANDBOX_HOST_ROOTS)",
+            host_path.display()
         )))
     }
+}
+
+/// Holds a `vm_id` for one build; frees it when dropped, the build cancelled or not.
+struct BuildHold<'a>(&'a WorkerVms, String);
+
+impl Drop for BuildHold<'_> {
+    fn drop(&mut self) {
+        self.0.builds().remove(&self.1);
+    }
+}
+
+/// One `worker::build`, from its build VM to the renamed image.
+struct BuildJob<'a> {
+    worker_name: &'a str,
+    dir: &'a Path,
+    source: Source<'a>,
+    /// The request's base image, over the manifest's; a binary package's.
+    base_image: Option<&'a str>,
+    out: &'a Path,
+    scratch: &'a Path,
+    /// Names the temporary image files: `<pid>-<seq>`.
+    tag: &'a str,
+    env: HashMap<String, String>,
+    state: Arc<AtomicU8>,
+    /// Where the blocking image writer runs, so a cancelled build can wait for it.
+    image_writer: &'a WriterSlot,
+    /// What the build did, for a caller that dropped it after the commit.
+    done: &'a Mutex<BuildDone>,
+}
+
+/// What a build did before it may have been dropped: its base image once its
+/// VM is set up, and its reply once the image is in place.
+#[derive(Default)]
+struct BuildDone {
+    base_image: Option<BaseImageRef>,
+    response: Option<WorkerBuildResponse>,
+}
+
+impl BuildJob<'_> {
+    async fn run(self, log: &mut BuildLog<'_>) -> Result<WorkerBuildResponse, SandboxError> {
+        std::fs::create_dir_all(self.scratch).map_err(|e| {
+            SandboxError::BuildFailed(format!("cannot create {}: {e}", self.scratch.display()))
+        })?;
+        log.note(format!(
+            "iii: building {} from {}",
+            self.worker_name,
+            self.dir.display()
+        ))
+        .await?;
+        let vm = image_build_command(
+            self.dir,
+            self.source.package,
+            self.source.run_override,
+            self.source.executable,
+            self.base_image,
+            self.scratch,
+            self.env,
+        )
+        .await
+        .map_err(SandboxError::BuildFailed)?;
+        self.done
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .base_image = Some(BaseImageRef {
+            digest: crate::cli::rootfs_cache::cached_digest(&vm.reference),
+            reference: vm.reference.clone(),
+        });
+        log.note(format!("iii: build VM on {}", vm.reference))
+            .await?;
+        let status = run_build_vm(vm.command, log).await?;
+        if !status.success() {
+            let how = match (status.code(), status.signal()) {
+                (Some(code), _) => format!("exited {code}"),
+                (None, Some(signal)) => format!("was killed by signal {signal}"),
+                _ => "ended".to_string(),
+            };
+            return Err(SandboxError::BuildFailed(format!(
+                "the build of {} {how}; last output:\n{}",
+                self.worker_name,
+                log.tail()
+            )));
+        }
+        log.note("iii: writing the image".to_string()).await?;
+        let export = open_build_export(&vm.root).map_err(|e| {
+            SandboxError::BuildFailed(format!("the build VM left no image root: {e}"))
+        })?;
+        let image = ImageWrite {
+            export,
+            out: self.out.to_path_buf(),
+            spool: self.scratch.join("image.spool"),
+            base_rootfs: vm.base_rootfs,
+            tag: self.tag.to_string(),
+            state: self.state.clone(),
+        };
+        let build_id = run_writer(self.image_writer, image).await.map_err(|e| {
+            SandboxError::BuildFailed(format!(
+                "cannot write the image of {} into {}: {e}",
+                self.worker_name,
+                self.out.display()
+            ))
+        })?;
+        // The image is in place: the build is done whatever happens to `logs` now.
+        let response = WorkerBuildResponse {
+            build_id,
+            base_image: self
+                .done
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .base_image
+                .clone()
+                .expect("set once the build VM is"),
+            built_at_ms: now_ms(),
+        };
+        self.done
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .response = Some(response.clone());
+        let _ = log
+            .note(format!(
+                "iii: built {} into {}",
+                response.build_id,
+                self.out.join(IMAGE_FILE).display()
+            ))
+            .await;
+        Ok(response)
+    }
+}
+
+/// The blocking image writer of a build. Awaited where the build runs, and,
+/// once the build is cancelled, before its key is freed.
+type WriterSlot = tokio::sync::Mutex<Option<tokio::task::JoinHandle<Result<String, String>>>>;
+
+/// Run `image.write()` off the runtime, its handle in `slot` until it ends.
+async fn run_writer(slot: &WriterSlot, image: ImageWrite) -> Result<String, String> {
+    let mut slot = slot.lock().await;
+    let handle = slot.insert(tokio::task::spawn_blocking(move || image.write()));
+    let written = handle.await;
+    // No await between the end and here: a dropped caller leaves the handle.
+    *slot = None;
+    written.map_err(|e| format!("the image writer died: {e}"))?
+}
+
+/// Mark the build cancelled and wait for its writer, if one runs, to stop and
+/// remove its temporary files. Returns what that writer returned: the build id
+/// when it renamed the image into place before the cancel.
+async fn cancel_writer(slot: &WriterSlot, state: &AtomicU8) -> Option<Result<String, String>> {
+    let _ = state.compare_exchange(
+        BUILD_RUNNING,
+        BUILD_CANCELLED,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+    );
+    let mut slot = slot.lock().await;
+    let handle = slot.as_mut()?;
+    let written = handle.await;
+    *slot = None;
+    Some(
+        written
+            .map_err(|e| format!("the image writer died: {e}"))
+            .and_then(|w| w),
+    )
+}
+
+/// The temporary image files a build of an earlier adapter process left in
+/// `out` (it died while writing): `.image.erofs.<pid>-<n>.partial` and
+/// `.image.id.<pid>-<n>.partial` of another pid. This process's own may be a
+/// running build's.
+fn sweep_image_partials(out: &Path) {
+    let Ok(entries) = std::fs::read_dir(out) else {
+        return;
+    };
+    let mine = std::process::id().to_string();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(tag) = name.to_str().and_then(|name| {
+            [IMAGE_FILE, IMAGE_ID_FILE].iter().find_map(|file| {
+                name.strip_prefix(&format!(".{file}."))?
+                    .strip_suffix(".partial")
+            })
+        }) else {
+            continue;
+        };
+        if pid_seq(tag).is_some_and(|pid| pid != mine) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The pid of a `<pid>-<seq>` build tag.
+fn pid_seq(tag: &str) -> Option<&str> {
+    let (pid, seq) = tag.split_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(pid) && digits(seq)).then_some(pid)
+}
+
+/// Spawn a build VM and stream its output into `log` until it exits. Dropped
+/// early, it kills the VM.
+async fn run_build_vm(
+    vm: crate::cli::worker_manager::libkrun::VmCommand,
+    log: &mut BuildLog<'_>,
+) -> Result<std::process::ExitStatus, SandboxError> {
+    let mut cmd = vm.command;
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let spawned = crate::daemon_exit::attach_lifeline(&mut cmd)
+        .and_then(|lifeline| Ok((lifeline, cmd.spawn()?)));
+    let (_lifeline, mut child) = spawned
+        .map_err(|e| SandboxError::BuildFailed(format!("cannot launch the build VM: {e}")))?;
+    let stdin = child.stdin.take();
+    let env_stdin = vm.env_stdin;
+    tokio::spawn(async move {
+        if let Err(e) = crate::cli::worker_manager::libkrun::feed_env_stdin(stdin, &env_stdin).await
+        {
+            tracing::warn!(error = %e, "cannot send the build environment to the VM");
+        }
+    });
+    let (lines, mut received) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(forward_lines(
+        child.stdout.take().expect("stdout is piped"),
+        LogStream::Stdout,
+        lines.clone(),
+    ));
+    tokio::spawn(forward_lines(
+        child.stderr.take().expect("stderr is piped"),
+        LogStream::Stderr,
+        lines,
+    ));
+    let status = loop {
+        tokio::select! {
+            Some((stream, line)) = received.recv() => log.record(stream, line).await?,
+            status = child.wait() => break status.map_err(|e| {
+                SandboxError::BuildFailed(format!("cannot wait for the build VM: {e}"))
+            })?,
+        }
+    };
+    // What the VM printed last, unless a grandchild holds the pipes open.
+    tokio::time::timeout(DRAIN_GRACE, async {
+        while let Some((stream, line)) = received.recv().await {
+            log.record(stream, line).await?;
+        }
+        Ok::<_, SandboxError>(())
+    })
+    .await
+    .unwrap_or(Ok(()))?;
+    Ok(status)
+}
+
+/// Send one record per line of `out` to `lines`, as `pump` does for a VM's console.
+async fn forward_lines(
+    out: impl AsyncRead + Unpin,
+    stream: LogStream,
+    lines: tokio::sync::mpsc::UnboundedSender<(LogStream, String)>,
+) {
+    let mut out = BufReader::new(out);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut out).take(MAX_LINE).read_until(b'\n', &mut line).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let text = line.strip_suffix(b"\n").unwrap_or(&line);
+        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        let text = String::from_utf8_lossy(text).into_owned();
+        if lines.send((stream.clone(), text)).is_err() {
+            return;
+        }
+    }
+}
+
+/// A build's `logs` channel: one `LogRecord` per text frame, and the last lines
+/// for an S507.
+struct BuildLog<'a> {
+    channel: &'a OutputStream,
+    cursor: u64,
+    tail: VecDeque<String>,
+}
+
+impl<'a> BuildLog<'a> {
+    fn new(channel: &'a OutputStream) -> Self {
+        Self {
+            channel,
+            cursor: 0,
+            tail: VecDeque::new(),
+        }
+    }
+
+    /// One record; a write that fails ends the build.
+    async fn record(&mut self, stream: LogStream, line: String) -> Result<(), SandboxError> {
+        self.cursor += 1;
+        if self.tail.len() == BUILD_TAIL_LINES {
+            self.tail.pop_front();
+        }
+        self.tail.push_back(line.clone());
+        let frame = serde_json::to_string(&LogRecord {
+            stream,
+            line,
+            ts_ms: now_ms(),
+            cursor: self.cursor,
+        })
+        .map_err(|e| SandboxError::BuildFailed(e.to_string()))?;
+        self.channel.send_text(&frame).await.map_err(|e| {
+            SandboxError::BuildFailed(format!(
+                "build cancelled: its output cannot reach `logs` ({e})"
+            ))
+        })
+    }
+
+    /// A line of the adapter's own, on stderr.
+    async fn note(&mut self, line: String) -> Result<(), SandboxError> {
+        self.record(LogStream::Stderr, line).await
+    }
+
+    fn tail(&self) -> String {
+        self.tail.iter().cloned().collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// The blocking part of a build: the exported root into an image in `out`.
+struct ImageWrite {
+    /// The tar the build VM exported.
+    export: File,
+    out: PathBuf,
+    spool: PathBuf,
+    base_rootfs: PathBuf,
+    tag: String,
+    state: Arc<AtomicU8>,
+}
+
+impl ImageWrite {
+    /// Write `image.erofs` and `image.id` as temporary files, then put them in
+    /// place: the previous `image.id` goes, the image is renamed in, and its id
+    /// last ([`swap_image`], [`commit_image_id`]). A build cancelled before that
+    /// leaves the previous pair; returns the build id.
+    fn write(self) -> Result<String, String> {
+        let tmp_image = self.out.join(format!(".{IMAGE_FILE}.{}.partial", self.tag));
+        let tmp_id = self
+            .out
+            .join(format!(".{IMAGE_ID_FILE}.{}.partial", self.tag));
+        let _tmp = [
+            RemoveOnDrop(tmp_image.clone()),
+            RemoveOnDrop(tmp_id.clone()),
+        ];
+        // The run reads the base image's env from here: the host's copy, not
+        // whatever the build left at that path.
+        let config =
+            oci::read_rootfs_file_no_follow(&self.base_rootfs, Path::new(".oci-config.json"));
+        let extra: Vec<crate::cli::erofs::ImageFile<'_>> = config
+            .ok()
+            .map(|data| crate::cli::erofs::ImageFile {
+                path: ".oci-config.json",
+                data,
+                mode: 0o644,
+            })
+            .into_iter()
+            .collect();
+        let state = &self.state;
+        let cancelled = || state.load(Ordering::SeqCst) == BUILD_CANCELLED;
+        crate::cli::erofs::build_erofs_from_tar(
+            self.export,
+            &tmp_image,
+            &self.spool,
+            &extra,
+            &cancelled,
+        )?;
+        // The image's bytes reach the disk before a rename can publish them.
+        File::open(&tmp_image)
+            .and_then(|image| image.sync_all())
+            .map_err(|e| format!("flush the image: {e}"))?;
+        let build_id =
+            sha256_file(&tmp_image, &cancelled).map_err(|e| format!("hash the image: {e}"))?;
+        write_new_file(&tmp_id, format!("{build_id}\n").as_bytes())
+            .map_err(|e| format!("{}: {e}", tmp_id.display()))?;
+        // Past this point the build is no longer cancelled.
+        if state
+            .compare_exchange(
+                BUILD_RUNNING,
+                BUILD_COMMITTED,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_err()
+        {
+            return Err("cancelled".to_string());
+        }
+        swap_image(&self.out, &tmp_image)?;
+        // A crash here leaves the new image without an id: S508 until a rebuild.
+        commit_image_id(&self.out, &tmp_id)?;
+        Ok(build_id)
+    }
+}
+
+/// The first of the two steps that put a written image in place: remove
+/// `out/image.id`, flush that removal to disk, rename `image` to
+/// `out/image.erofs`, and flush that too. Until [`commit_image_id`] renames the
+/// new id in, `out` holds an image and no id, which a start refuses with S508: a
+/// crash, a failed flush or a failed rename between the two steps leaves a
+/// rebuild to do, never the new image under the previous build's id. One
+/// writer per `output_dir` at a time is assumed: two builds of one VM are S509,
+/// and nothing serializes two VMs sharing a directory (README, Known limits).
+fn swap_image(out: &Path, image: &Path) -> Result<(), String> {
+    match std::fs::remove_file(out.join(IMAGE_ID_FILE)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            return Err(format!("remove the previous image.id: {e}"));
+        }
+        _ => {}
+    }
+    sync_dir(out).map_err(|e| format!("flush {}: {e}", out.display()))?;
+    std::fs::rename(image, out.join(IMAGE_FILE))
+        .map_err(|e| format!("rename the image into place: {e}"))?;
+    // So the id's rename can never reach the disk without the image's.
+    sync_dir(out).map_err(|e| format!("flush {}: {e}", out.display()))
+}
+
+/// The second step after [`swap_image`]: rename the image's id into place. The
+/// build is done then, so a failed last flush is not an error.
+fn commit_image_id(out: &Path, id: &Path) -> Result<(), String> {
+    std::fs::rename(id, out.join(IMAGE_ID_FILE))
+        .map_err(|e| format!("rename image.id into place: {e}"))?;
+    let _ = sync_dir(out);
+    Ok(())
+}
+
+/// Flush the entries of `dir` (a create, rename or removal in it) to disk. A
+/// filesystem that cannot flush a directory ([`flush_unsupported`]) gets a
+/// warning, not an error, as 0.4.0 did: the order of the operations still
+/// holds against a crash of this process, only not against a power failure.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    match File::open(dir)?.sync_all() {
+        Err(e) if flush_unsupported(&e) => {
+            tracing::warn!(dir = %dir.display(), error = %e, "this filesystem cannot flush a directory; going on without");
+            Ok(())
+        }
+        flushed => flushed,
+    }
+}
+
+/// EINVAL, ENOTSUP (EOPNOTSUPP) and EBADF from a directory's fsync: what
+/// filesystems that do not flush directories answer (some network and
+/// FAT-family volumes; `F_FULLFSYNC` on macOS).
+fn flush_unsupported(e: &io::Error) -> bool {
+    e.raw_os_error().is_some_and(|code| {
+        [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP, libc::EBADF].contains(&code)
+    })
+}
+
+/// `sha256:<hex>` of a file's bytes; an error once `cancelled` returns true.
+fn sha256_file(path: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        if cancelled() {
+            return Err(io::Error::other("cancelled"));
+        }
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("sha256:{}", hex::encode(hasher.finalize())))
+}
+
+/// Create `path` (it must not exist), write `data` and flush it to disk.
+fn write_new_file(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    file.write_all(data)?;
+    file.sync_all()
+}
+
+/// The build id `dir/image.id` records, trimmed; `None` when it is missing,
+/// not a regular file, or not a short line of text.
+fn read_image_id(dir: &Path) -> Option<String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(IMAGE_ID_FILE))
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut id = String::new();
+    file.take(256).read_to_string(&mut id).ok()?;
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// Removes a file or a directory tree when dropped, if it is still there.
+struct RemoveOnDrop(PathBuf);
+
+/// Remove `path` now, a directory tree or a file (a symlink itself, never its
+/// target); a path already gone is no error.
+fn remove_entry(path: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        match std::fs::symlink_metadata(&self.0) {
+            Ok(m) if m.is_dir() => {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+            Ok(_) => {
+                let _ = std::fs::remove_file(&self.0);
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// Remove the scratch dirs (`build-<pid>-<seq>`) that a build of an earlier
+/// adapter process left in `vm_dir`; this process's own builds remove theirs.
+/// Nothing else matches: not the `build-mode` seal.
+fn sweep_build_scratch(vm_dir: &Path) {
+    let mine = std::process::id().to_string();
+    let Ok(entries) = std::fs::read_dir(vm_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let stale = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(BUILD_SCRATCH_PREFIX))
+            .and_then(pid_seq)
+            .is_some_and(|pid| pid != mine);
+        if stale && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Make `vm_dir` a VM that boots builds; returns its data disk and the lines to
+/// log. The first time, marked by the seal `<vm_id>/build-mode`, it keeps what
+/// an earlier adapter left: a 0.26 overlay disk `root/upper.ext4` moves to
+/// `upper.ext4.pre-build`, and a legacy rootfs clone `root/` to
+/// `root.pre-build/`, with a fresh `root/` in its place. The data disk is
+/// `<vm_id>/upper.ext4`, outside `root/` (the guest's share), and outlives
+/// every build; only `worker::destroy` removes it.
+fn adopt_build_mode(vm_dir: &Path, worker: &str) -> io::Result<(PathBuf, Vec<String>)> {
+    std::fs::create_dir_all(vm_dir)?;
+    let mut notes = Vec::new();
+    let seal = vm_dir.join(BUILD_MODE_SEAL);
+    if std::fs::symlink_metadata(&seal).is_err() {
+        let (kept, root_moved) = keep_pre_build(vm_dir, worker)?;
+        if root_moved {
+            std::fs::create_dir(vm_dir.join("root"))?;
+        }
+        notes = kept;
+        write_new_file(&seal, b"1\n")?;
+    }
+    let upper = crate::cli::upper::ensure_upper_ext4(vm_dir)?;
+    Ok((upper, notes))
+}
+
+/// Move the data an earlier adapter kept in `vm_dir/root/` beside it: a 0.26
+/// overlay disk `root/upper.ext4` to `upper.ext4.pre-build`, a legacy rootfs
+/// clone `root/` to `root.pre-build/` (or the first free `.<n>` of each).
+/// Returns the lines to log, and whether `root/` itself moved.
+fn keep_pre_build(vm_dir: &Path, worker: &str) -> io::Result<(Vec<String>, bool)> {
+    let mut notes = Vec::new();
+    let root = vm_dir.join("root");
+    let old_upper = root.join(crate::cli::upper::UPPER_NAME);
+    if std::fs::symlink_metadata(&old_upper).is_ok_and(|m| m.is_file()) {
+        let kept = unused_name(vm_dir, PRE_BUILD_DISK);
+        std::fs::rename(&old_upper, &kept)?;
+        notes.push(format!(
+            "{worker}: kept the pre-build data disk at {}",
+            kept.display()
+        ));
+    }
+    let root_moved = is_rootfs_clone(&root);
+    if root_moved {
+        let kept = unused_name(vm_dir, PRE_BUILD_ROOT);
+        std::fs::rename(&root, &kept)?;
+        notes.push(format!(
+            "{worker}: kept the pre-build data disk at {}",
+            kept.display()
+        ));
+    }
+    Ok((notes, root_moved))
+}
+
+/// What `worker::destroy` without `prune` removes from `vm_dir`: the VM's
+/// runtime state (`root/`, the console log, `state.json`, the state-key file,
+/// build scratch) and its `build-dir` record, which frees its build directory.
+/// What stays is the VM's data, the data disk `upper.ext4` and the pre-build
+/// copies (`upper.ext4.pre-build[.<n>]`, `root.pre-build[.<n>]`), with the seal
+/// `build-mode`: a later start with `build` boots over the same data disk.
+/// Every destroy first moves the disk of a start without `build`
+/// (`root/upper.ext4`, a 0.26 disk among them) or a legacy rootfs clone
+/// (`root/`) to the next free pre-build name, sealed VM or not, so no destroy
+/// without `prune` ever deletes what a guest wrote; a later start without
+/// `build` begins with a new disk. A VM without data goes whole. Returns
+/// whether runtime state went (`false` for a VM that is gone, or holds data
+/// only), and the data paths kept.
+fn remove_runtime_state(vm_dir: &Path, worker: &str) -> io::Result<(bool, Vec<PathBuf>)> {
+    match std::fs::symlink_metadata(vm_dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((false, Vec::new())),
+        checked => checked?,
+    };
+    let seal = vm_dir.join(BUILD_MODE_SEAL);
+    let sealed = std::fs::symlink_metadata(&seal).is_ok();
+    let mut removed = false;
+    for note in keep_pre_build(vm_dir, worker)?.0 {
+        tracing::info!("{note}");
+    }
+    let mut kept = Vec::new();
+    for entry in std::fs::read_dir(vm_dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_str().unwrap_or("");
+        if is_vm_data(name) {
+            kept.push(entry.path());
+        } else if name != BUILD_MODE_SEAL {
+            remove_entry(&entry.path())?;
+            removed = true;
+        }
+    }
+    if kept.is_empty() {
+        std::fs::remove_dir_all(vm_dir)?;
+        return Ok((true, kept));
+    }
+    if !sealed {
+        // What moved out of `root/` is pre-build data now: no start moves it again.
+        write_new_file(&seal, b"1\n")?;
+    }
+    kept.sort();
+    Ok((removed, kept))
+}
+
+/// A name in `<vm_id>/` that holds the VM's data: `upper.ext4`, and the
+/// pre-build copies `upper.ext4.pre-build[.<n>]` and `root.pre-build[.<n>]`.
+fn is_vm_data(name: &str) -> bool {
+    name == crate::cli::upper::UPPER_NAME
+        || [PRE_BUILD_DISK, PRE_BUILD_ROOT].iter().any(|kept| {
+            name == *kept
+                || name
+                    .strip_prefix(kept)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+/// `error`, followed by the paths a migration kept: a boot that fails after
+/// `adopt_build_mode` must still tell where the old disk went, as no later
+/// start will.
+fn with_notes(error: String, notes: &[String]) -> String {
+    if notes.is_empty() {
+        return error;
+    }
+    format!("{error} ({})", notes.join("; "))
+}
+
+/// A legacy-mode `root/` is a whole rootfs; an overlay trampoline has no `/bin`
+/// or `/usr` of its own.
+fn is_rootfs_clone(root: &Path) -> bool {
+    ["bin", "usr"]
+        .iter()
+        .any(|d| std::fs::symlink_metadata(root.join(d)).is_ok())
+}
+
+/// `dir/name`, or `dir/name.<n>` for the first `n` not taken.
+fn unused_name(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if std::fs::symlink_metadata(&first).is_err() {
+        return first;
+    }
+    (1..)
+        .map(|n| dir.join(format!("{name}.{n}")))
+        .find(|p| std::fs::symlink_metadata(p).is_err())
+        .expect("an unused name")
 }
 
 /// Stable per `state_key`: the first 32 hex chars of its SHA-256.
@@ -607,14 +1779,75 @@ pub fn vm_id(state_key: &str) -> String {
     hex::encode(Sha256::digest(state_key))[..32].to_string()
 }
 
-/// `(package, host_path, run_override)`; `package` is `Some` for a bundle.
-fn source_parts(source: &WorkerSource) -> (Option<&str>, &str, Option<&str>) {
-    match source {
-        WorkerSource::Bundle { package, host_path } => (Some(package), host_path, None),
-        WorkerSource::Local {
-            host_path,
-            run_override,
-        } => (None, host_path, run_override.as_deref()),
+/// A request's source. `package` is the manifest name of a bundle or a binary
+/// package; `executable`, set for a binary package only, its program relative
+/// to `host_path`.
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    host_path: &'a str,
+    package: Option<&'a str>,
+    run_override: Option<&'a str>,
+    executable: Option<&'a str>,
+}
+
+impl<'a> Source<'a> {
+    fn of(source: &'a WorkerSource) -> Self {
+        match source {
+            WorkerSource::Bundle { package, host_path } => Self {
+                host_path,
+                package: Some(package),
+                run_override: None,
+                executable: None,
+            },
+            WorkerSource::Local {
+                host_path,
+                run_override,
+            } => Self {
+                host_path,
+                package: None,
+                run_override: run_override.as_deref(),
+                executable: None,
+            },
+            WorkerSource::Binary {
+                package,
+                host_path,
+                executable,
+            } => Self {
+                host_path,
+                package: Some(package),
+                run_override: None,
+                executable: Some(executable),
+            },
+        }
+    }
+
+    /// The checks of the source in `dir`, its admitted `host_path`: S501 when
+    /// it fails them. `need_base_image: false` lets a local worker's manifest
+    /// leave its base image out (a build that names one, a start of a build).
+    fn validate(&self, dir: &Path, need_base_image: bool) -> Result<(), SandboxError> {
+        match (self.package, self.executable) {
+            (Some(package), Some(executable)) => {
+                validate_binary(dir, package, executable).map(drop)
+            }
+            _ => validate_source_with(dir, self.package, self.run_override, need_base_image)
+                .map(drop),
+        }
+        .map_err(SandboxError::SourceRejected)
+    }
+}
+
+/// The base image a build request names, trimmed: S001 when it is not a
+/// plausible OCI image reference, or when a binary package's build names none.
+fn build_base_image(base_image: Option<&str>, binary: bool) -> Result<Option<&str>, SandboxError> {
+    match base_image.map(str::trim) {
+        Some(image) if crate::cli::project::is_plausible_image_ref(image) => Ok(Some(image)),
+        Some(image) => Err(SandboxError::InvalidRequest(format!(
+            "base_image {image:?} is not a plausible OCI image reference"
+        ))),
+        None if binary => Err(SandboxError::InvalidRequest(
+            "a binary source needs base_image: its package names no base image".to_string(),
+        )),
+        None => Ok(None),
     }
 }
 
@@ -680,10 +1913,10 @@ async fn lease(vm: Arc<Vm>, vm_id: String, grace: Duration) {
 }
 
 /// Resolves once a frame cannot reach `channel`'s reader. The engine closes a writer's
-/// socket when its reader leaves, but `ChannelWriter` never reads that socket and a quiet
+/// socket when its reader leaves, but a writer never reads that socket and a quiet
 /// guest gives it nothing to fail on, so this writes a byte. Readers take records from text
 /// frames only. The write after the one that meets the closed socket is the one that fails.
-async fn reader_gone(channel: &ChannelWriter, every: Duration) -> String {
+async fn reader_gone(channel: &OutputStream, every: Duration) -> String {
     loop {
         tokio::time::sleep(every).await;
         if let Err(e) = channel.write(&[0]).await {
@@ -836,6 +2069,148 @@ fn stored_state_key(base: &Path, id: &str) -> Option<String> {
         .and_then(|mut file| file.read_to_string(&mut state_key))
         .ok()?;
     Some(state_key)
+}
+
+/// A `<vm_id>/build-dir` record: the build directory of the VM of `state_key`.
+#[derive(Serialize, Deserialize)]
+struct BuildDirRecord {
+    state_key: String,
+    dir: PathBuf,
+    /// Hex HMAC-SHA256 keyed by the project token, see `build_dir_mac`.
+    mac: String,
+}
+
+/// The MAC of a `build-dir` record: over [`BUILD_DIR_DOMAIN`], the state key's
+/// length and bytes, then the directory's bytes.
+fn build_dir_mac(token: &str, state_key: &str, dir: &Path) -> Hmac<Sha256> {
+    // HMAC takes a key of any length; only fixed-size MACs can refuse one.
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(token.as_bytes()).expect("HMAC accepts a key of any length");
+    mac.update(BUILD_DIR_DOMAIN);
+    mac.update(&(state_key.len() as u64).to_be_bytes());
+    mac.update(state_key.as_bytes());
+    mac.update(dir.as_os_str().as_encoded_bytes());
+    mac
+}
+
+/// The build directory `<base>/<id>/build-dir` records, when the record is whole,
+/// names a state key whose `vm_id` is `id`, and carries `token`'s MAC. As in
+/// `stored_state_key`, only an id `vm_id()` could have made reaches the path.
+fn read_build_dir(base: &Path, id: &str, token: &str) -> Option<PathBuf> {
+    if token.is_empty() || id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let file = open_private(&base.join(id).join(BUILD_DIR_RECORD), false).ok()?;
+    let record: BuildDirRecord = serde_json::from_reader(file.take(64 * 1024)).ok()?;
+    let tag = hex::decode(&record.mac).ok()?;
+    (vm_id(&record.state_key) == id
+        && build_dir_mac(token, &record.state_key, &record.dir)
+            .verify_slice(&tag)
+            .is_ok())
+    .then_some(record.dir)
+}
+
+/// Record `dir` as the build directory of VM `id` (`state_key`'s) in
+/// `<base>/<id>/build-dir`: a temp file flushed and renamed over the record, and
+/// the directories flushed, so a crash or a power failure leaves the previous
+/// record or this one, whole.
+fn store_build_dir(
+    base: &Path,
+    id: &str,
+    state_key: &str,
+    dir: &Path,
+    token: &str,
+) -> io::Result<()> {
+    let record = BuildDirRecord {
+        state_key: state_key.to_string(),
+        dir: dir.to_path_buf(),
+        mac: hex::encode(build_dir_mac(token, state_key, dir).finalize().into_bytes()),
+    };
+    // A directory whose path is not UTF-8 fails here, and is never claimed.
+    let data = serde_json::to_vec(&record)?;
+    let vm_dir = base.join(id);
+    std::fs::create_dir_all(&vm_dir)?;
+    sync_dir(base)?;
+    let tmp = vm_dir.join(format!("{BUILD_DIR_RECORD}.tmp"));
+    // A crash between the create and the rename leaves it behind.
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&tmp)?;
+    file.write_all(&data)?;
+    file.sync_all()?;
+    std::fs::rename(&tmp, vm_dir.join(BUILD_DIR_RECORD))?;
+    sync_dir(&vm_dir)
+}
+
+/// Every build directory a VM of `token`'s project recorded under `base`, with
+/// its VM: the records `read_build_dir` accepts.
+fn recorded_build_dirs(base: &Path, token: &str) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry.file_name().into_string().ok()?;
+            let dir = read_build_dir(base, &id, token)?;
+            Some((id, dir))
+        })
+        .collect()
+}
+
+/// A directory's identity, device and inode, when `path` is a directory now
+/// (not through a final symlink): two spellings of one directory share it.
+fn dir_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.is_dir())
+        .map(|m| (m.dev(), m.ino()))
+}
+
+/// Exclusive, blocking lock over the `build-dir` records of `base`, across
+/// threads and processes: an flock on the `base` directory itself, so no lock
+/// file outlives the last VM. Released when the handle drops or the process
+/// exits. `None` where the filesystem cannot lock a directory
+/// ([`lock_unsupported`], NFS among them): a warning, once, and the claims are
+/// then serialized within this adapter process only, by its mutex.
+fn lock_build_dirs(base: &Path) -> Result<Option<File>, String> {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    std::fs::create_dir_all(base).map_err(|e| format!("{}: {e}", base.display()))?;
+    let dir = File::open(base).map_err(|e| format!("open {}: {e}", base.display()))?;
+    match dir.lock() {
+        Ok(()) => Ok(Some(dir)),
+        Err(e) if lock_unsupported(&e) => {
+            if !WARNED.swap(true, Ordering::SeqCst) {
+                tracing::warn!(dir = %base.display(), error = %e, "this filesystem cannot lock a directory; build-dir claims are serialized within this adapter process only");
+            }
+            Ok(None)
+        }
+        Err(e) => Err(format!("lock {}: {e}", base.display())),
+    }
+}
+
+/// ENOLCK, EBADF, ENOTSUP (EOPNOTSUPP) and EINVAL from an flock on a
+/// directory: what filesystems that cannot lock one answer (NFS emulates
+/// flock with POSIX locks, which a directory cannot hold).
+fn lock_unsupported(e: &io::Error) -> bool {
+    e.raw_os_error().is_some_and(|code| {
+        [
+            libc::ENOLCK,
+            libc::EBADF,
+            libc::ENOTSUP,
+            libc::EOPNOTSUPP,
+            libc::EINVAL,
+        ]
+        .contains(&code)
+    })
 }
 
 /// Record `state_key` and `instance`, truncate `console.log` and spawn `cmd`
@@ -1004,12 +2379,20 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+/// Opens a forwarded write ref as the stream this adapter writes (0.27: a
+/// write ref deserializes to an `OutputStream`).
+fn open_writer(r: &iii_sdk::protocol::StreamChannelRef) -> Result<OutputStream, SandboxError> {
+    serde_json::to_value(r)
+        .and_then(serde_json::from_value)
+        .map_err(|e| SandboxError::InvalidRequest(format!("stream ref: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::wire::scoped_auth_token;
     use futures::StreamExt;
-    use iii_sdk::channels::{ChannelDirection, StreamChannelRef};
+    use iii_sdk::protocol::{ChannelDirection, StreamChannelRef};
     use tokio::sync::{Notify, mpsc};
     use tokio_tungstenite::tungstenite::Message;
 
@@ -1052,6 +2435,7 @@ mod tests {
             source,
             env: Default::default(),
             engine_url: "ws://127.0.0.1:49134".to_string(),
+            build: None,
         }
     }
 
@@ -1103,10 +2487,20 @@ mod tests {
         records.iter().map(|r| r.line.as_str()).collect()
     }
 
+    /// A destroy with `prune`: all the VM's state goes, as before contract 1.4.
     fn destroy_req(auth: &str, state_key: &str) -> WorkerDestroyRequest {
         WorkerDestroyRequest {
             auth: auth.to_string(),
             state_key: state_key.to_string(),
+            prune: true,
+        }
+    }
+
+    /// A destroy without `prune`: the VM's data stays.
+    fn keep_req(auth: &str, state_key: &str) -> WorkerDestroyRequest {
+        WorkerDestroyRequest {
+            prune: false,
+            ..destroy_req(auth, state_key)
         }
     }
 
@@ -1556,7 +2950,7 @@ mod tests {
         std::os::unix::fs::symlink(t.join("real"), t.join("link")).unwrap();
         let vms = vms(t, Some("t"), vec![t.join("link")]);
         for path in [t.join("real/w"), t.join("link/w")] {
-            assert!(vms.admit(&path.display().to_string()).is_ok(), "{path:?}");
+            assert!(vms.admit(path.display().to_string()).is_ok(), "{path:?}");
         }
 
         // macOS: /tmp is a symlink to /private/tmp.
@@ -1985,6 +3379,57 @@ mod tests {
         (sh(&script), go)
     }
 
+    /// A follower's writer connects before the VM prints anything. The engine ends a connected
+    /// writer's stream when this adapter goes away, and a supervisor waits on that end.
+    #[tokio::test]
+    async fn a_quiet_vm_connects_its_followers_writer_at_once() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let vms = Arc::new(vms(t, Some("t"), vec![]));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let iii = IIIClient::new(&format!("ws://{}", listener.local_addr().unwrap()));
+        let id = vms
+            .launch("k", sh("sleep 30"), Vec::new(), None)
+            .unwrap()
+            .vm_id;
+        vms.logs(&iii, logs_req("t", &id, true)).await.unwrap();
+        let connected = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
+        vms.stop(stop_req("t", &id, 1, 0)).await.unwrap();
+        assert!(
+            connected.is_ok(),
+            "the writer waited for a record to connect"
+        );
+    }
+
+    /// A stalled channel handshake does not hold the follower back: a VM's lease waits for
+    /// the follower, not for the engine to answer the upgrade.
+    #[tokio::test]
+    async fn a_stalled_channel_handshake_does_not_hold_the_follower_back() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let mut vms = vms(t, Some("t"), vec![]);
+        vms.lease_grace = Duration::from_millis(900);
+        let vms = Arc::new(vms);
+        // Takes connections into its backlog and never answers the upgrade.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let iii = IIIClient::new(&format!("ws://{}", listener.local_addr().unwrap()));
+        let id = vms
+            .launch("k", sh("sleep 30"), Vec::new(), None)
+            .unwrap()
+            .vm_id;
+        vms.logs(&iii, logs_req("t", &id, true)).await.unwrap();
+        let Some(Slot::Booted(vm)) = vms.slots().get(&id).cloned() else {
+            panic!("{id} is not booted");
+        };
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let following = *vm.followers.borrow();
+        vms.stop(stop_req("t", &id, 1, 0)).await.unwrap();
+        assert_eq!(
+            following, 1,
+            "the stalled connect kept the follower from registering"
+        );
+    }
+
     #[tokio::test]
     async fn from_end_starts_after_the_last_record_and_names_it() {
         let t = tempfile::tempdir().unwrap();
@@ -2215,6 +3660,1393 @@ mod tests {
         let status = vms.status(status_req("t", &id, 1)).unwrap();
         assert!(matches!(status.state, State::Exited), "{status:?}");
         assert_eq!(status.exit_code, Some(3), "{status:?}");
+    }
+
+    /// A 0.26 overlay VM dir: its disk in the trampoline `root/`.
+    #[test]
+    fn a_pre_build_overlay_disk_is_kept_beside_root() {
+        let t = tempfile::tempdir().unwrap();
+        let vm_dir = t.path().join("vm");
+        std::fs::create_dir_all(vm_dir.join("root/runtime")).unwrap();
+        std::fs::write(vm_dir.join("root/upper.ext4"), "0.26 data").unwrap();
+
+        let (upper, notes) = adopt_build_mode(&vm_dir, "w").unwrap();
+
+        let kept = vm_dir.join(PRE_BUILD_DISK);
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "0.26 data");
+        assert_eq!(
+            notes,
+            [format!(
+                "w: kept the pre-build data disk at {}",
+                kept.display()
+            )]
+        );
+        assert_eq!(upper, vm_dir.join("upper.ext4"));
+        assert!(upper.is_file() && !vm_dir.join("root/upper.ext4").exists());
+        // The trampoline stays: it is no rootfs.
+        assert!(vm_dir.join("root/runtime").is_dir());
+        assert!(!vm_dir.join(PRE_BUILD_ROOT).exists());
+        assert!(vm_dir.join(BUILD_MODE_SEAL).is_file());
+        assert!(!vm_dir.join("root").join(BUILD_MODE_SEAL).exists());
+
+        // Sealed: the next start keeps the data disk and moves nothing.
+        std::fs::write(vm_dir.join("root/upper.ext4"), "planted").unwrap();
+        let len = std::fs::metadata(&upper).unwrap().len();
+        let (again, notes) = adopt_build_mode(&vm_dir, "w").unwrap();
+        assert_eq!((again, notes.len()), (upper.clone(), 0));
+        assert_eq!(std::fs::metadata(&upper).unwrap().len(), len);
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "0.26 data");
+    }
+
+    /// A legacy VM dir: `root/` is the rootfs clone holding the guest's data.
+    #[test]
+    fn a_legacy_rootfs_clone_is_kept_as_root_pre_build() {
+        let t = tempfile::tempdir().unwrap();
+        let vm_dir = t.path().join("vm");
+        for dir in ["root/bin", "root/usr/lib", "root/var/lib/app"] {
+            std::fs::create_dir_all(vm_dir.join(dir)).unwrap();
+        }
+        std::fs::write(vm_dir.join("root/var/lib/app/db"), "rows").unwrap();
+
+        let (upper, notes) = adopt_build_mode(&vm_dir, "w").unwrap();
+
+        let kept = vm_dir.join(PRE_BUILD_ROOT);
+        assert_eq!(
+            std::fs::read_to_string(kept.join("var/lib/app/db")).unwrap(),
+            "rows"
+        );
+        assert_eq!(
+            notes,
+            [format!(
+                "w: kept the pre-build data disk at {}",
+                kept.display()
+            )]
+        );
+        let root: Vec<_> = std::fs::read_dir(vm_dir.join("root")).unwrap().collect();
+        assert!(root.is_empty(), "root/ is not fresh");
+        assert!(upper.is_file() && vm_dir.join(BUILD_MODE_SEAL).is_file());
+    }
+
+    /// A name already taken is never overwritten.
+    #[test]
+    fn a_kept_disk_never_replaces_another() {
+        let t = tempfile::tempdir().unwrap();
+        let vm_dir = t.path().join("vm");
+        std::fs::create_dir_all(vm_dir.join("root")).unwrap();
+        std::fs::write(vm_dir.join(PRE_BUILD_DISK), "older").unwrap();
+        std::fs::write(vm_dir.join("root/upper.ext4"), "newer").unwrap();
+        let (_, notes) = adopt_build_mode(&vm_dir, "w").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(vm_dir.join(PRE_BUILD_DISK)).unwrap(),
+            "older"
+        );
+        let second = vm_dir.join(format!("{PRE_BUILD_DISK}.1"));
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "newer");
+        assert!(notes[0].ends_with(&second.display().to_string()));
+    }
+
+    fn build_ref(dir: &Path, build_id: &str) -> WorkerBuildRef {
+        WorkerBuildRef {
+            build_id: build_id.to_string(),
+            build_dir: dir.display().to_string(),
+        }
+    }
+
+    #[test]
+    fn a_start_of_a_build_checks_image_id_and_refuses_with_s508() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let dir = t.join(".build/w");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = format!("sha256:{}", "a".repeat(64));
+
+        // No image.id at all.
+        assert_eq!(
+            code(vms.admit_build("t", "k", &build_ref(&dir, &id))),
+            "S508"
+        );
+        std::fs::write(dir.join(IMAGE_FILE), "image").unwrap();
+        assert_eq!(
+            code(vms.admit_build("t", "k", &build_ref(&dir, &id))),
+            "S508"
+        );
+        // Another build's id.
+        std::fs::write(
+            dir.join(IMAGE_ID_FILE),
+            format!("sha256:{}\n", "b".repeat(64)),
+        )
+        .unwrap();
+        let err = vms
+            .admit_build("t", "k", &build_ref(&dir, &id))
+            .unwrap_err();
+        assert_eq!(err.code().as_str(), "S508");
+        assert!(err.to_string().contains(&"b".repeat(64)), "{err}");
+        // A planted symlink is no id.
+        std::fs::remove_file(dir.join(IMAGE_ID_FILE)).unwrap();
+        let elsewhere = t.join("id");
+        std::fs::write(&elsewhere, &id).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.join(IMAGE_ID_FILE)).unwrap();
+        assert_eq!(
+            code(vms.admit_build("t", "k", &build_ref(&dir, &id))),
+            "S508"
+        );
+        std::fs::remove_file(dir.join(IMAGE_ID_FILE)).unwrap();
+        // The matching id, but no image.
+        std::fs::write(dir.join(IMAGE_ID_FILE), format!("{id}\n")).unwrap();
+        std::fs::remove_file(dir.join(IMAGE_FILE)).unwrap();
+        assert_eq!(
+            code(vms.admit_build("t", "k", &build_ref(&dir, &id))),
+            "S508"
+        );
+        std::fs::write(dir.join(IMAGE_FILE), "image").unwrap();
+        let image = vms.admit_build("t", "k", &build_ref(&dir, &id)).unwrap();
+        assert_eq!(image, dir.canonicalize().unwrap().join(IMAGE_FILE));
+        // Outside the host roots it is S501, before any id is read.
+        let outside = vms_without_roots(t);
+        assert_eq!(
+            code(outside.admit_build("t", "k", &build_ref(&dir, &id))),
+            "S501"
+        );
+    }
+
+    fn vms_without_roots(t: &Path) -> WorkerVms {
+        vms(t, Some("t"), vec![t.join("elsewhere")])
+    }
+
+    #[test]
+    fn one_build_per_state_key_and_no_destroy_under_it() {
+        let t = tempfile::tempdir().unwrap();
+        let vms = vms(t.path(), Some("t"), vec![]);
+        let id = vm_id("k");
+        let held = vms.hold_build(&id).unwrap();
+        assert_eq!(code(vms.hold_build(&id).map(drop)), "S509");
+        assert_eq!(code(vms.destroy(destroy_req("t", "k"))), "S509");
+        // Another key builds alongside.
+        let other = vms.hold_build(&vm_id("other")).unwrap();
+        drop(held);
+        let again = vms.hold_build(&id).unwrap();
+        drop((again, other));
+        assert!(!vms.destroy(destroy_req("t", "k")).unwrap().destroyed);
+    }
+
+    /// `plan_output` creates nothing and refuses what is not a directory under
+    /// the roots; `create_output` creates the planned directory, and refuses
+    /// one a link redirected since.
+    #[test]
+    fn an_output_dir_is_planned_under_the_host_roots_and_created_after() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let project = t.join("project");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(t.join("elsewhere")).unwrap();
+        std::fs::write(project.join("file"), "").unwrap();
+        let vms = vms(t, Some("t"), vec![project.clone()]);
+        let out = project.join(".build/w");
+        let planned = vms.plan_output(&out.display().to_string()).unwrap();
+        assert_eq!(planned, project.canonicalize().unwrap().join(".build/w"));
+        assert!(!project.join(".build").exists(), "a plan creates nothing");
+        let got = vms.create_output(&planned, "w").unwrap();
+        assert_eq!(got, out.canonicalize().unwrap());
+        assert_eq!(vms.plan_output(&out.display().to_string()).unwrap(), got);
+        for refused in [
+            t.join("elsewhere/.build/w").display().to_string(),
+            "relative/.build/w".to_string(),
+            format!("{}/../escape", project.display()),
+            project.join("file").display().to_string(),
+            project.join("file/w").display().to_string(),
+        ] {
+            assert_eq!(code(vms.plan_output(&refused)), "S501", "{refused}");
+        }
+        assert!(!t.join("elsewhere/.build").exists() && !t.join("escape").exists());
+        // A link put in the planned path between the plan and the create.
+        let planned = vms
+            .plan_output(&project.join("late/w").display().to_string())
+            .unwrap();
+        std::os::unix::fs::symlink(t.join("elsewhere"), project.join("late")).unwrap();
+        assert_eq!(code(vms.create_output(&planned, "late/w")), "S501");
+        assert!(
+            !t.join("elsewhere/w").exists(),
+            "the create follows no link, so nothing appears outside the roots"
+        );
+    }
+
+    fn claim(vms: &WorkerVms, auth: &str, key: &str, dir: &Path) -> Result<(), SandboxError> {
+        vms.claim_build_dir(auth, key, dir, "output_dir", None)
+            .map(drop)
+    }
+
+    /// `<t>/project/build/<name>` for each name, created and canonical.
+    fn build_dirs<const N: usize>(t: &Path, names: [&str; N]) -> [PathBuf; N] {
+        names.map(|name| {
+            let dir = t.join("project/build").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir.canonicalize().unwrap()
+        })
+    }
+
+    fn record_of(t: &Path, key: &str) -> PathBuf {
+        t.join("workers").join(vm_id(key)).join(BUILD_DIR_RECORD)
+    }
+
+    /// A scoped token never takes a directory another VM of the project
+    /// recorded: S505, naming the record and the way out. The project token is
+    /// never checked and records nothing.
+    #[test]
+    fn a_scoped_token_never_takes_a_dir_another_vm_recorded() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let [dir_a, dir_b, dir_c] = build_dirs(t, ["a", "b", "c"]);
+        let [a, b, c, d, f] = ["a", "b", "c", "d", "f"].map(|key| scoped_auth_token("t", key));
+        let first = vms(t, Some("t"), vec![t.into()]);
+
+        claim(&first, &a, "a", &dir_a).unwrap();
+        claim(&first, &b, "b", &dir_b).unwrap();
+        claim(&first, &a, "a", &dir_a).unwrap();
+        let err = claim(&first, &a, "a", &dir_b).unwrap_err();
+        assert_eq!(err.code().as_str(), "S505", "{err}");
+        let message = err.to_string();
+        for part in [
+            vm_id("b"),
+            record_of(t, "b").display().to_string(),
+            "destroy VM".to_string(),
+            "delete that file".to_string(),
+        ] {
+            assert!(message.contains(&part), "{part}: {message}");
+        }
+        // C, which has recorded nothing, cannot take B's either.
+        assert_eq!(code(claim(&first, &c, "c", &dir_b)), "S505");
+        // The project token goes anywhere and records nothing.
+        claim(&first, "t", "a", &dir_b).unwrap();
+        claim(&first, "t", "c", &dir_c).unwrap();
+        assert!(!record_of(t, "c").exists());
+
+        // The records outlive the adapter process, private.
+        let again = vms(t, Some("t"), vec![t.into()]);
+        assert_eq!(code(claim(&again, &a, "a", &dir_b)), "S505");
+        let mode = std::fs::metadata(record_of(t, "a"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        // A destroyed VM's directory is free again.
+        assert!(again.destroy(destroy_req("t", "b")).unwrap().destroyed);
+        claim(&again, &d, "d", &dir_b).unwrap();
+
+        // A record the project token did not sign counts for nothing: under a
+        // new token nobody holds a directory, and a forged record holds none.
+        let rotated = vms(t, Some("u"), vec![t.into()]);
+        claim(&rotated, &scoped_auth_token("u", "c"), "c", &dir_a).unwrap();
+        store_build_dir(&t.join("workers"), &vm_id("e"), "e", &dir_c, "not-t").unwrap();
+        claim(&again, &f, "f", &dir_c).unwrap();
+    }
+
+    /// Another directory moves the VM there and frees the one it leaves, even
+    /// when that one stays on disk (Compose moved the container's build
+    /// directory and kept the old one).
+    #[test]
+    fn a_vm_moves_to_another_dir_and_releases_the_old_one() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let [old, new] = build_dirs(t, ["old", "new"]);
+        let (a, b) = (scoped_auth_token("t", "a"), scoped_auth_token("t", "b"));
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        claim(&vms, &a, "a", &old).unwrap();
+        claim(&vms, &a, "a", &new).unwrap();
+        assert!(old.is_dir());
+        assert_eq!(
+            read_build_dir(&t.join("workers"), &vm_id("a"), "t"),
+            Some(new.clone())
+        );
+        claim(&vms, &b, "b", &old).unwrap();
+        assert_eq!(code(claim(&vms, &a, "a", &old)), "S505");
+        claim(&vms, &a, "a", &new).unwrap();
+    }
+
+    /// A second spelling of one directory, same device and inode, is still the
+    /// VM's that recorded it; the VM itself is recorded again under its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn another_spelling_of_a_recorded_dir_is_still_that_vms() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let [dir_b] = build_dirs(t, ["b"]);
+        let alias = PathBuf::from(format!("/proc/self/root{}", dir_b.display()));
+        assert_ne!(alias, dir_b);
+        let base = t.join("workers");
+        store_build_dir(&base, &vm_id("b"), "b", &alias, "t").unwrap();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let a = scoped_auth_token("t", "a");
+        assert_eq!(code(claim(&vms, &a, "a", &dir_b)), "S505");
+        let b = scoped_auth_token("t", "b");
+        claim(&vms, &b, "b", &dir_b).unwrap();
+        assert_eq!(read_build_dir(&base, &vm_id("b"), "t"), Some(dir_b.clone()));
+        assert_eq!(code(claim(&vms, &a, "a", &alias)), "S505");
+    }
+
+    /// A record that names a directory not created yet, under another spelling
+    /// (a bind mount): the build that creates it under its own spelling is
+    /// still S505, checked once it exists, and records nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_created_output_dir_is_checked_again_once_it_exists() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let [build] = build_dirs(t, [""]);
+        let new = build.join("new");
+        let alias = PathBuf::from(format!("/proc/self/root{}", new.display()));
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let a = scoped_auth_token("t", "a");
+        claim(&vms, &a, "a", &alias).unwrap();
+        assert!(!new.exists());
+        let b = scoped_auth_token("t", "b");
+        let refused = vms.claim_build_dir(&b, "b", &new, "output_dir", Some("new"));
+        assert_eq!(code(refused), "S505");
+        let base = t.join("workers");
+        assert_eq!(read_build_dir(&base, &vm_id("b"), "t"), None);
+        assert_eq!(read_build_dir(&base, &vm_id("a"), "t"), Some(alias));
+        // Its own VM creates it and keeps its record.
+        std::fs::remove_dir(&new).unwrap();
+        let got = vms.claim_build_dir(&a, "a", &new, "output_dir", Some("new"));
+        assert_eq!(got.unwrap(), new);
+        assert_eq!(read_build_dir(&base, &vm_id("a"), "t"), Some(new));
+    }
+
+    /// A record counts only in its own VM's dir, and only as a regular file: a
+    /// valid record copied into another VM's dir, or a `build-dir` that is a
+    /// symlink to one, holds nothing, and a claim replaces the link itself.
+    #[test]
+    fn a_transplanted_or_linked_record_counts_for_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let [dir_a, dir_b, dir_c, dir_x] = build_dirs(t, ["a", "b", "c", "x"]);
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|key| scoped_auth_token("t", key));
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let base = t.join("workers");
+
+        claim(&vms, &b, "b", &dir_b).unwrap();
+        std::fs::create_dir_all(base.join(vm_id("a"))).unwrap();
+        std::fs::copy(record_of(t, "b"), record_of(t, "a")).unwrap();
+        assert_eq!(read_build_dir(&base, &vm_id("a"), "t"), None);
+        // Read as VM a's, the copy would refuse B its own directory.
+        claim(&vms, &b, "b", &dir_b).unwrap();
+        assert_eq!(code(claim(&vms, &a, "a", &dir_b)), "S505");
+        claim(&vms, &a, "a", &dir_a).unwrap();
+
+        // C's record, valid, moved out and linked back.
+        store_build_dir(&base, &vm_id("c"), "c", &dir_c, "t").unwrap();
+        let target = t.join("elsewhere-record");
+        std::fs::rename(record_of(t, "c"), &target).unwrap();
+        std::os::unix::fs::symlink(&target, record_of(t, "c")).unwrap();
+        let kept = std::fs::read(&target).unwrap();
+        assert_eq!(read_build_dir(&base, &vm_id("c"), "t"), None);
+        claim(&vms, &d, "d", &dir_c).unwrap();
+        claim(&vms, &c, "c", &dir_x).unwrap();
+        let record = std::fs::symlink_metadata(record_of(t, "c")).unwrap();
+        assert!(record.is_file(), "{record:?}");
+        assert_eq!(std::fs::read(&target).unwrap(), kept);
+        assert_eq!(read_build_dir(&base, &vm_id("c"), "t"), Some(dir_x));
+    }
+
+    /// A scoped `worker::destroy` deletes its own VM's record only: another
+    /// VM's directory stays out of reach.
+    #[test]
+    fn a_scoped_destroy_frees_only_its_own_dir() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let [dir_a, dir_b] = build_dirs(t, ["a", "b"]);
+        let (a, b) = (scoped_auth_token("t", "a"), scoped_auth_token("t", "b"));
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        claim(&vms, &a, "a", &dir_a).unwrap();
+        claim(&vms, &b, "b", &dir_b).unwrap();
+        assert!(vms.destroy(destroy_req(&a, "a")).unwrap().destroyed);
+        assert!(!record_of(t, "a").exists());
+        assert_eq!(code(claim(&vms, &a, "a", &dir_b)), "S505");
+        claim(&vms, &a, "a", &dir_a).unwrap();
+        // Nothing of the claims, lock included, outlives the last VM.
+        for key in ["a", "b"] {
+            assert!(vms.destroy(destroy_req("t", key)).unwrap().destroyed);
+        }
+        assert_eq!(std::fs::read_dir(t.join("workers")).unwrap().count(), 0);
+    }
+
+    /// Two VMs claim one directory at once, through two adapters on one base
+    /// (two processes' worth: separate mutexes, one flock): one gets it, the
+    /// other S505, every time.
+    #[test]
+    fn two_claims_of_one_dir_at_once_give_it_to_one_vm() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let first = vms(t, Some("t"), vec![t.into()]);
+        let second = vms(t, Some("t"), vec![t.into()]);
+        for round in 0..25 {
+            let [dir] = build_dirs(t, [&format!("race-{round}")]);
+            let keys = [format!("x{round}"), format!("y{round}")];
+            let barrier = std::sync::Barrier::new(2);
+            let results: Vec<_> = std::thread::scope(|scope| {
+                let racers: Vec<_> = [&first, &second]
+                    .into_iter()
+                    .zip(&keys)
+                    .map(|(vms, key)| {
+                        let (barrier, dir) = (&barrier, &dir);
+                        scope.spawn(move || {
+                            let token = scoped_auth_token("t", key);
+                            barrier.wait();
+                            claim(vms, &token, key, dir)
+                        })
+                    })
+                    .collect();
+                racers.into_iter().map(|r| r.join().unwrap()).collect()
+            });
+            let won = results.iter().filter(|r| r.is_ok()).count();
+            assert_eq!(won, 1, "round {round}: {results:?}");
+            for lost in results.iter().filter_map(|r| r.as_ref().err()) {
+                assert_eq!(lost.code().as_str(), "S505", "round {round}: {lost}");
+            }
+        }
+    }
+
+    /// `worker::start` takes `build_dir` through the same claim, before it
+    /// reads image.id: another VM's image is S505, whatever the id, and so is
+    /// any other path to it (a symlink, `..`).
+    #[test]
+    fn a_scoped_start_boots_no_other_vms_build_dir() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let [dir_a, dir_b] = build_dirs(t, ["a", "b"]);
+        let id = format!("sha256:{}", "a".repeat(64));
+        std::fs::write(dir_b.join(IMAGE_FILE), "image").unwrap();
+        std::fs::write(dir_b.join(IMAGE_ID_FILE), format!("{id}\n")).unwrap();
+        let link = t.join("link-to-b");
+        std::os::unix::fs::symlink(&dir_b, &link).unwrap();
+        let dotdot = PathBuf::from(format!("{}/../b", dir_a.display()));
+        let (a, b) = (scoped_auth_token("t", "a"), scoped_auth_token("t", "b"));
+
+        vms.admit_build(&b, "b", &build_ref(&dir_b, &id)).unwrap();
+        for path in [&dir_b, &link, &dotdot] {
+            assert_eq!(
+                code(vms.admit_build(&a, "a", &build_ref(path, &id))),
+                "S505"
+            );
+        }
+        assert_eq!(
+            code(vms.admit_build(&a, "a", &build_ref(&dir_b, "sha256:00"))),
+            "S505"
+        );
+        // S508, not S505: its own directory got past the claim.
+        assert_eq!(
+            code(vms.admit_build(&a, "a", &build_ref(&dir_a, &id))),
+            "S508"
+        );
+        // The project token boots any directory under the roots, as before.
+        vms.admit_build("t", "a", &build_ref(&dir_b, &id)).unwrap();
+    }
+
+    /// `worker::build` claims `output_dir` under its key's hold, before it
+    /// creates it or reads the source: a refused token creates nothing, by any
+    /// path to the other VM's directory, even one that is gone from disk.
+    #[tokio::test]
+    async fn a_scoped_build_writes_no_other_vms_build_dir() {
+        if !crate::cli::overlay::overlay_active() {
+            eprintln!("[skip] a build needs the overlay rootfs (an embedded iii-init)");
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let empty = t.join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let iii = IIIClient::new("ws://127.0.0.1:9");
+        let build = |auth: &str, state_key: &str, out: &Path| {
+            vms.build(
+                &iii,
+                WorkerBuildRequest {
+                    auth: auth.to_string(),
+                    state_key: state_key.to_string(),
+                    worker_name: "w".to_string(),
+                    source: local(&empty),
+                    output_dir: out.display().to_string(),
+                    env: Default::default(),
+                    logs: StreamChannelRef {
+                        channel_id: "c".to_string(),
+                        access_key: "k".to_string(),
+                        direction: ChannelDirection::Write,
+                    },
+                    base_image: None,
+                },
+            )
+        };
+        let (out_a, out_b) = (t.join("project/a"), t.join("project/b"));
+        let link = t.join("project/link-to-b");
+        let (a, b) = (scoped_auth_token("t", "a"), scoped_auth_token("t", "b"));
+        // S501, not S505: past the claim, to the empty source.
+        assert_eq!(code(build(&b, "b", &out_b).await), "S501");
+        std::os::unix::fs::symlink(&out_b, &link).unwrap();
+        assert_eq!(code(build(&a, "a", &out_b).await), "S505");
+        assert_eq!(code(build(&a, "a", &link).await), "S505");
+        // `..` is refused before any claim.
+        let dotdot = PathBuf::from(format!("{}/../b", out_a.display()));
+        assert_eq!(code(build(&a, "a", &dotdot).await), "S501");
+        assert!(!out_a.exists());
+        assert_eq!(std::fs::read_dir(&out_b).unwrap().count(), 0);
+        // B's directory, deleted, is still B's: A gets S505 and creates nothing.
+        std::fs::remove_dir(&out_b).unwrap();
+        assert_eq!(code(build(&a, "a", &out_b).await), "S505");
+        assert!(!out_b.exists());
+        assert_eq!(code(build(&a, "a", &out_a).await), "S501");
+        assert!(out_a.is_dir());
+        // Under a file it cannot be created: refused at the plan, A keeps its record.
+        std::fs::write(t.join("project/file"), "").unwrap();
+        assert_eq!(
+            code(build(&a, "a", &t.join("project/file/w")).await),
+            "S501"
+        );
+        let own = read_build_dir(&t.join("workers"), &vm_id("a"), "t");
+        assert_eq!(own, Some(out_a.canonicalize().unwrap()));
+        assert_eq!(code(build("t", "a", &out_b).await), "S501");
+    }
+
+    /// A VM dir as a VM that booted builds leaves it, the earlier adapter's
+    /// disks kept beside it, and its runtime state.
+    fn vm_with_data(t: &Path, vms: &WorkerVms, key: &str) -> PathBuf {
+        let vm = t.join("workers").join(vm_id(key));
+        std::fs::create_dir_all(vm.join("root/opt/iii")).unwrap();
+        std::fs::create_dir_all(vm.join("root.pre-build/bin")).unwrap();
+        std::fs::create_dir_all(vm.join("build-1-2/root")).unwrap();
+        for (name, body) in [
+            ("upper.ext4", "data"),
+            ("upper.ext4.pre-build", "0.26 disk"),
+            ("upper.ext4.pre-build.1", "older 0.26 disk"),
+            ("build-mode", "1\n"),
+            ("console.log", "log"),
+            ("console.log.1", "old log"),
+            ("state.json", r#"{"instance":3}"#),
+            ("state_key", key),
+            ("root/opt/iii/run.sh", "script"),
+        ] {
+            std::fs::write(vm.join(name), body).unwrap();
+        }
+        let dir = t.join("project/build").join(key);
+        std::fs::create_dir_all(&dir).unwrap();
+        claim(
+            vms,
+            &scoped_auth_token("t", key),
+            key,
+            &dir.canonicalize().unwrap(),
+        )
+        .unwrap();
+        vm
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Without `prune`, destroy removes the runtime state and the build-dir
+    /// record, and keeps the data: the data disk, the earlier adapter's disks
+    /// and the seal. The next start of the key boots over the same disk, and
+    /// the build directory is free.
+    #[test]
+    fn a_destroy_without_prune_keeps_the_data_for_the_next_start() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let vm = vm_with_data(t, &vms, "k");
+        let outside = t.join("outside");
+        std::fs::write(&outside, "keep me").unwrap();
+        std::os::unix::fs::symlink(&outside, vm.join("planted")).unwrap();
+
+        let reply = vms.destroy(keep_req("t", "k")).unwrap();
+        assert!(reply.destroyed);
+        assert_eq!(
+            reply.kept,
+            [
+                "root.pre-build",
+                "upper.ext4",
+                "upper.ext4.pre-build",
+                "upper.ext4.pre-build.1"
+            ]
+            .map(|name| vm.join(name).display().to_string())
+        );
+        assert_eq!(
+            names_in(&vm),
+            [
+                "build-mode",
+                "root.pre-build",
+                "upper.ext4",
+                "upper.ext4.pre-build",
+                "upper.ext4.pre-build.1"
+            ]
+        );
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep me");
+        assert!(vm.join("root.pre-build/bin").is_dir());
+
+        // The next start: the seal stands, nothing moves, the same disk.
+        let (upper, notes) = adopt_build_mode(&vm, "w").unwrap();
+        assert_eq!(upper, vm.join("upper.ext4"));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(std::fs::read_to_string(&upper).unwrap(), "data");
+        // The build directory is free.
+        let dir = t.join("project/build/k").canonicalize().unwrap();
+        claim(&vms, &scoped_auth_token("t", "other"), "other", &dir).unwrap();
+        // A second destroy finds data only: it keeps it, removes nothing, and
+        // says what it kept.
+        let reply = vms.destroy(keep_req("t", "k")).unwrap();
+        assert!(!reply.destroyed);
+        assert_eq!(reply.kept.len(), 4, "{:?}", reply.kept);
+        assert!(vm.join("upper.ext4").is_file());
+    }
+
+    /// With `prune`, destroy leaves nothing, the data and the record included.
+    #[test]
+    fn a_destroy_with_prune_leaves_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let vm = vm_with_data(t, &vms, "k");
+        let reply = vms.destroy(destroy_req("t", "k")).unwrap();
+        assert!(reply.destroyed && reply.kept.is_empty(), "{reply:?}");
+        assert!(!vm.exists());
+        assert_eq!(std::fs::read_dir(t.join("workers")).unwrap().count(), 0);
+        assert!(!vms.destroy(destroy_req("t", "k")).unwrap().destroyed);
+        assert!(!vms.destroy(keep_req("t", "k")).unwrap().destroyed);
+    }
+
+    /// A VM with no data goes whole without `prune` too, seal included; a VM an
+    /// earlier adapter ran keeps its disk as a pre-build copy, as its first
+    /// build start would have.
+    #[tokio::test]
+    async fn a_destroy_without_prune_keeps_only_what_holds_data() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let id = vms
+            .launch("empty", sh("exit 0"), Vec::new(), None)
+            .unwrap()
+            .vm_id;
+        wait_ended(&vms, &id, 1).await;
+        assert!(vms.destroy(keep_req("t", "empty")).unwrap().destroyed);
+        assert!(!t.join("workers").join(&id).exists());
+        // The same key boots on, as after a destroy with prune.
+        let again = vms.launch("empty", sh("exit 0"), Vec::new(), None).unwrap();
+        assert_eq!(again.instance, 2);
+        wait_ended(&vms, &again.vm_id, 2).await;
+
+        // A 0.26 overlay VM: its disk is `root/upper.ext4`, no seal yet.
+        let old = t.join("workers").join(vm_id("old"));
+        std::fs::create_dir_all(old.join("root")).unwrap();
+        std::fs::write(old.join("root/upper.ext4"), "0.26 data").unwrap();
+        std::fs::write(old.join("console.log"), "log").unwrap();
+        assert!(vms.destroy(keep_req("t", "old")).unwrap().destroyed);
+        assert_eq!(names_in(&old), ["build-mode", "upper.ext4.pre-build"]);
+        assert_eq!(
+            std::fs::read_to_string(old.join("upper.ext4.pre-build")).unwrap(),
+            "0.26 data"
+        );
+        // A legacy rootfs clone: `root/` is the data.
+        let legacy = t.join("workers").join(vm_id("legacy"));
+        std::fs::create_dir_all(legacy.join("root/bin")).unwrap();
+        std::fs::write(legacy.join("root/bin/x"), "x").unwrap();
+        // Nothing but data there: the clone moves aside, and no runtime state goes.
+        assert!(!vms.destroy(keep_req("t", "legacy")).unwrap().destroyed);
+        assert_eq!(names_in(&legacy), ["build-mode", "root.pre-build"]);
+        assert!(legacy.join("root.pre-build/bin/x").is_file());
+    }
+
+    /// A binary package: `bin/worker`, executable, and optionally a manifest.
+    fn binary_package(dir: &Path) -> WorkerSource {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let exe = dir.join("bin/worker");
+        std::fs::write(&exe, "#!/bin/sh\necho hi\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        WorkerSource::Binary {
+            package: "pkg".to_string(),
+            host_path: dir.display().to_string(),
+            executable: "bin/worker".to_string(),
+        }
+    }
+
+    /// The executable must be a relative path of plain components naming an
+    /// executable regular file inside the package, through no symlink; a
+    /// manifest is optional, and one the package ships passes the bundle gates.
+    #[test]
+    fn a_binary_package_runs_its_executable_and_nothing_else() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let pkg = t.path().join("pkg");
+        binary_package(&pkg);
+        let project = validate_binary(&pkg, "pkg", "bin/worker").unwrap();
+        assert_eq!(project.run_cmd, "exec '/workspace/bin/worker'");
+        assert_eq!(
+            (project.setup_cmd.as_str(), project.install_cmd.as_str()),
+            ("", "")
+        );
+        assert!(project.env.is_empty() && project.base_image.is_none());
+        let run = crate::cli::local_worker::build_image_run_script(&project, true);
+        let last = run.lines().last().unwrap();
+        assert!(
+            last.starts_with("exec /bin/sh -c ") && last.contains("/workspace/bin/worker"),
+            "{run}"
+        );
+        assert!(run.contains("code from the build image"), "{run}");
+        let build =
+            crate::cli::local_worker::build_image_script(&project, true, Some("bin/worker"));
+        assert!(build.contains("--exclude=.iii"), "{build}");
+        assert!(
+            build.contains("[ ! -x '/workspace/bin/worker' ]"),
+            "{build}"
+        );
+
+        std::fs::write(pkg.join("data"), "").unwrap();
+        std::fs::set_permissions(pkg.join("data"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink("bin/worker", pkg.join("link")).unwrap();
+        // Only the root's `init.krun` is the guest init's.
+        for init in ["init.krun", "bin/init.krun"] {
+            std::fs::copy(pkg.join("bin/worker"), pkg.join(init)).unwrap();
+        }
+        validate_binary(&pkg, "pkg", "bin/init.krun").unwrap();
+        let outside = t.path().join("outside");
+        std::fs::write(&outside, "").unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for (refused, why) in [
+            ("", "relative path"),
+            ("/bin/sh", "relative path"),
+            ("../outside", "relative path"),
+            ("./bin/worker", "relative path"),
+            ("bin/./worker", "relative path"),
+            ("bin//worker", "relative path"),
+            ("bin/worker/", "relative path"),
+            ("init.krun", "guest init"),
+            ("bin/missing", "cannot be read"),
+            ("bin", "not a regular file"),
+            ("data", "not executable"),
+            ("link", "symlink"),
+        ] {
+            let err = validate_binary(&pkg, "pkg", refused)
+                .err()
+                .expect("refused");
+            assert!(err.contains(why), "{refused:?}: {err}");
+        }
+
+        // A manifest: its install and env, under the bundle gates.
+        std::fs::write(
+            pkg.join("iii.worker.yaml"),
+            "name: pkg\nscripts:\n  install: \"echo installed\"\nenv:\n  MODE: vm\n",
+        )
+        .unwrap();
+        let project = validate_binary(&pkg, "pkg", "bin/worker").unwrap();
+        assert_eq!(project.install_cmd, "echo installed");
+        assert_eq!(project.env.get("MODE").map(String::as_str), Some("vm"));
+        let err = validate_binary(&pkg, "other", "bin/worker")
+            .err()
+            .expect("refused");
+        assert!(err.contains("manifest"), "{err}");
+        std::fs::write(
+            pkg.join("iii.worker.yaml"),
+            "name: pkg\nscripts:\n  setup: \"x\"\n",
+        )
+        .unwrap();
+        assert!(validate_binary(&pkg, "pkg", "bin/worker").is_err());
+        // A base image it names passes the bundle gate, though the build's request names it.
+        for (image, ok) in [("oven/bun:1", true), ("\"not an image\"", false)] {
+            std::fs::write(
+                pkg.join("iii.worker.yaml"),
+                format!("name: pkg\nruntime:\n  base_image: {image}\n"),
+            )
+            .unwrap();
+            let got = validate_binary(&pkg, "pkg", "bin/worker");
+            assert_eq!(got.is_ok(), ok, "{image}: {:?}", got.err());
+        }
+    }
+
+    /// A build's base image: trimmed, a plausible reference, and required for a
+    /// binary package; S001 otherwise.
+    #[test]
+    fn a_builds_base_image_is_checked_and_required_for_a_binary() {
+        assert_eq!(build_base_image(None, false).unwrap(), None);
+        assert_eq!(
+            build_base_image(Some(" docker.io/iiidev/python:latest "), true).unwrap(),
+            Some("docker.io/iiidev/python:latest")
+        );
+        assert_eq!(code(build_base_image(None, true)), "S001");
+        assert_eq!(code(build_base_image(Some(""), false)), "S001");
+        assert_eq!(
+            code(build_base_image(Some("no spaces allowed"), false)),
+            "S001"
+        );
+    }
+
+    /// A binary package runs only from a build: prepare, and a start without
+    /// `build`, are S501 before anything is read.
+    #[tokio::test]
+    async fn a_binary_package_is_neither_prepared_nor_started_without_a_build() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let source = binary_package(&t.join("pkg"));
+        let err = vms
+            .prepare(WorkerPrepareRequest {
+                auth: "t".to_string(),
+                source: source.clone(),
+                state_key: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code().as_str(), "S501", "{err}");
+        assert!(err.to_string().contains("boots only a build"), "{err}");
+        let err = vms.start(start_req("t", "k", source)).await.unwrap_err();
+        assert_eq!(err.code().as_str(), "S501", "{err}");
+        assert!(err.to_string().contains("boots only a build"), "{err}");
+    }
+
+    /// `worker::build` of a binary package without a base image is S001 before
+    /// anything is created; with one, the build goes on to the package checks.
+    #[tokio::test]
+    async fn a_binary_build_needs_a_base_image() {
+        if !crate::cli::overlay::overlay_active() {
+            eprintln!("[skip] a build needs the overlay rootfs (an embedded iii-init)");
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let iii = IIIClient::new("ws://127.0.0.1:9");
+        let pkg = t.join("pkg");
+        binary_package(&pkg);
+        let build = |executable: &str, base_image: Option<&str>| {
+            vms.build(
+                &iii,
+                WorkerBuildRequest {
+                    auth: "t".to_string(),
+                    state_key: "k".to_string(),
+                    worker_name: "w".to_string(),
+                    source: WorkerSource::Binary {
+                        package: "pkg".to_string(),
+                        host_path: pkg.display().to_string(),
+                        executable: executable.to_string(),
+                    },
+                    output_dir: t.join("out").display().to_string(),
+                    env: Default::default(),
+                    logs: StreamChannelRef {
+                        channel_id: "c".to_string(),
+                        access_key: "k".to_string(),
+                        direction: ChannelDirection::Write,
+                    },
+                    base_image: base_image.map(str::to_string),
+                },
+            )
+        };
+        let err = build("bin/worker", None).await.unwrap_err();
+        assert_eq!(err.code().as_str(), "S001", "{err}");
+        assert!(err.to_string().contains("needs base_image"), "{err}");
+        assert!(!t.join("out").exists());
+        let err = build("bin/missing", Some("docker.io/iiidev/python:latest"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code().as_str(), "S501", "{err}");
+        assert!(err.to_string().contains("bin/missing"), "{err}");
+    }
+
+    /// A base image named by the request, or a start of a build, lets a local
+    /// worker's manifest leave `runtime.base_image` out; nothing else does.
+    #[test]
+    fn a_local_manifest_needs_no_base_image_when_the_request_names_one() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("w");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("iii.worker.yaml"),
+            "name: w\nruntime:\n  kind: python\nscripts:\n  install: \"\"\n  start: \"python main.py\"\n",
+        )
+        .unwrap();
+        let err = validate_source(&dir, None, None).err().expect("refused");
+        assert!(err.contains("runtime.base_image"), "{err}");
+        let (project, _) = validate_source_with(&dir, None, None, false).unwrap();
+        assert_eq!(project.base_image, None);
+    }
+
+    /// A start without `build` boots on `root/upper.ext4`, a new disk once a
+    /// destroy kept the previous one: a second destroy without `prune` moves it
+    /// to the next pre-build name and lists it, never deletes it.
+    #[tokio::test]
+    async fn a_second_destroy_keeps_what_a_start_without_build_wrote() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let vm = vm_with_data(t, &vms, "k");
+        assert!(vms.destroy(keep_req("t", "k")).unwrap().destroyed);
+
+        let disk = vm.join("root").join(crate::cli::upper::UPPER_NAME);
+        let script = format!(
+            "mkdir -p '{}' && echo guest-wrote > '{}'",
+            vm.join("root").display(),
+            disk.display()
+        );
+        let started = vms.launch("k", sh(&script), Vec::new(), None).unwrap();
+        wait_ended(&vms, &started.vm_id, started.instance).await;
+        assert!(disk.is_file());
+
+        let reply = vms.destroy(keep_req("t", "k")).unwrap();
+        assert!(reply.destroyed);
+        // `upper.ext4.pre-build` and `.1` were taken already.
+        let moved = vm.join("upper.ext4.pre-build.2");
+        assert!(
+            reply.kept.contains(&moved.display().to_string()),
+            "{:?}",
+            reply.kept
+        );
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "guest-wrote\n");
+        assert!(!vm.join("root").exists());
+        assert_eq!(
+            std::fs::read_to_string(vm.join("upper.ext4")).unwrap(),
+            "data"
+        );
+    }
+
+    /// In the legacy mode every start clones a rootfs into `root/`: each
+    /// destroy without `prune` moves the clone it finds to the next pre-build
+    /// name, so no clone is ever deleted.
+    #[test]
+    fn a_destroy_without_prune_in_legacy_mode_keeps_every_clone() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let vm = t.join("workers").join(vm_id("legacy"));
+        let clone = |body: &str| {
+            std::fs::create_dir_all(vm.join("root/bin")).unwrap();
+            std::fs::write(vm.join("root/bin/data"), body).unwrap();
+            std::fs::write(vm.join("console.log"), "log").unwrap();
+        };
+        clone("first");
+        let reply = vms.destroy(keep_req("t", "legacy")).unwrap();
+        assert_eq!(
+            reply.kept,
+            [vm.join("root.pre-build").display().to_string()]
+        );
+        clone("second");
+        let reply = vms.destroy(keep_req("t", "legacy")).unwrap();
+        assert!(reply.destroyed);
+        assert_eq!(
+            reply.kept,
+            ["root.pre-build", "root.pre-build.1"].map(|n| vm.join(n).display().to_string())
+        );
+        for (name, body) in [("root.pre-build", "first"), ("root.pre-build.1", "second")] {
+            let data = std::fs::read_to_string(vm.join(name).join("bin/data")).unwrap();
+            assert_eq!(data, body);
+        }
+    }
+
+    /// A start reserves its VM before it claims the build directory: one that
+    /// meets a destroy gets S502 and leaves no `build-dir` record behind.
+    #[tokio::test]
+    async fn a_start_during_a_destroy_records_no_build_dir() {
+        if !crate::cli::overlay::overlay_active() {
+            eprintln!("[skip] a start of a build needs the overlay rootfs (an embedded iii-init)");
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        let [dir] = build_dirs(t, ["b"]);
+        let id = format!("sha256:{}", "a".repeat(64));
+        std::fs::write(dir.join(IMAGE_FILE), "image").unwrap();
+        std::fs::write(dir.join(IMAGE_ID_FILE), format!("{id}\n")).unwrap();
+        vms.slots().insert(vm_id("b"), Slot::Destroying(1));
+        let req = WorkerStartRequest {
+            build: Some(build_ref(&dir, &id)),
+            ..start_req(&scoped_auth_token("t", "b"), "b", local(t))
+        };
+        assert_eq!(code(vms.start(req).await), "S502");
+        assert!(!record_of(t, "b").exists());
+    }
+
+    /// An executable reached through a symlinked directory, inside the package
+    /// or out of it, or under `.iii` in any case, is S501 material.
+    #[test]
+    fn an_executable_through_a_linked_dir_or_under_iii_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let pkg = t.path().join("pkg");
+        binary_package(&pkg);
+        let outside = t.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::copy(pkg.join("bin/worker"), outside.join("worker")).unwrap();
+        std::fs::set_permissions(
+            outside.join("worker"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(pkg.join("bin"), pkg.join("inner")).unwrap();
+        std::os::unix::fs::symlink(&outside, pkg.join("out")).unwrap();
+        for (refused, why) in [
+            ("inner/worker", "symlink"),
+            ("out/worker", "symlink"),
+            (".iii/worker", "under `.iii`"),
+            ("bin/.III/worker", "under `.iii`"),
+            (".Iii", "under `.iii`"),
+        ] {
+            let err = validate_binary(&pkg, "pkg", refused)
+                .err()
+                .expect("refused");
+            assert!(err.contains(why), "{refused:?}: {err}");
+        }
+        validate_binary(&pkg, "pkg", "bin/worker").unwrap();
+    }
+
+    /// A binary package's manifest is read as a bundle's: never through a
+    /// symlink, and never past 64 KiB.
+    #[test]
+    fn a_binary_manifest_is_a_small_regular_file() {
+        let t = tempfile::tempdir().unwrap();
+        let pkg = t.path().join("pkg");
+        binary_package(&pkg);
+        let elsewhere = t.path().join("manifest.yaml");
+        std::fs::write(&elsewhere, "name: pkg\n").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, pkg.join("iii.worker.yaml")).unwrap();
+        let err = validate_binary(&pkg, "pkg", "bin/worker")
+            .err()
+            .expect("a linked manifest");
+        assert!(err.contains("manifest"), "{err}");
+        std::fs::remove_file(pkg.join("iii.worker.yaml")).unwrap();
+        let big = format!("name: pkg\n#{}\n", "x".repeat(64 * 1024));
+        std::fs::write(pkg.join("iii.worker.yaml"), big).unwrap();
+        let err = validate_binary(&pkg, "pkg", "bin/worker")
+            .err()
+            .expect("an oversize manifest");
+        assert!(err.contains("manifest"), "{err}");
+    }
+
+    /// A binary source outside a build is refused before its `host_path` is
+    /// read: missing, or outside the host roots, it still gets that S501.
+    #[tokio::test]
+    async fn a_binary_outside_a_build_is_refused_before_its_path_is_read() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let vms = vms_without_roots(t);
+        let real = t.join("pkg");
+        binary_package(&real);
+        for host_path in [real.clone(), t.join("missing")] {
+            let source = WorkerSource::Binary {
+                package: "pkg".to_string(),
+                host_path: host_path.display().to_string(),
+                executable: "bin/worker".to_string(),
+            };
+            let err = vms
+                .prepare(WorkerPrepareRequest {
+                    auth: "t".to_string(),
+                    source: source.clone(),
+                    state_key: None,
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(err.code().as_str(), "S501", "{err}");
+            assert!(err.to_string().contains("boots only a build"), "{err}");
+            let err = vms.start(start_req("t", "k", source)).await.unwrap_err();
+            assert_eq!(err.code().as_str(), "S501", "{err}");
+            assert!(err.to_string().contains("boots only a build"), "{err}");
+        }
+    }
+
+    /// What iii-init's export writes: "./" and a file.
+    fn export_tar(path: &Path, content: &str) {
+        let header = |kind, mode, size| {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(kind);
+            h.set_mode(mode);
+            h.set_uid(0);
+            h.set_gid(0);
+            h.set_mtime(0);
+            h.set_size(size);
+            h
+        };
+        let mut tar = tar::Builder::new(File::create(path).unwrap());
+        let mut h = header(tar::EntryType::Directory, 0o755, 0);
+        tar.append_data(&mut h, "./", io::empty()).unwrap();
+        let mut h = header(tar::EntryType::Regular, 0o644, content.len() as u64);
+        tar.append_data(&mut h, "version", content.as_bytes())
+            .unwrap();
+        tar.finish().unwrap();
+    }
+
+    fn image_write(t: &Path, content: &str, state: u8) -> (ImageWrite, Arc<AtomicU8>) {
+        let tar = t.join(format!("root-{content}.tar"));
+        export_tar(&tar, content);
+        let export = File::open(&tar).unwrap();
+        let base = t.join("base");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(
+            base.join(".oci-config.json"),
+            r#"{"config":{"Env":["A=1"]}}"#,
+        )
+        .unwrap();
+        let out = t.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let state = Arc::new(AtomicU8::new(state));
+        let write = ImageWrite {
+            export,
+            out,
+            spool: t.join("spool"),
+            base_rootfs: base,
+            tag: content.to_string(),
+            state: state.clone(),
+        };
+        (write, state)
+    }
+
+    #[test]
+    fn an_image_lands_with_its_id_and_a_cancelled_one_leaves_the_previous_pair() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let (write, state) = image_write(t, "v1", BUILD_RUNNING);
+        let id = write.write().unwrap();
+        let out = t.join("out");
+        let image = std::fs::read(out.join(IMAGE_FILE)).unwrap();
+        assert_eq!(
+            id,
+            format!("sha256:{}", hex::encode(Sha256::digest(&image)))
+        );
+        assert_eq!(read_image_id(&out), Some(id.clone()));
+        assert_eq!(state.load(Ordering::SeqCst), BUILD_COMMITTED);
+        let reader = crate::cli::erofs::reader::read_file_from_erofs;
+        assert_eq!(reader(&out.join(IMAGE_FILE), "/version").unwrap(), b"v1");
+        assert_eq!(
+            reader(&out.join(IMAGE_FILE), "/.oci-config.json").unwrap(),
+            br#"{"config":{"Env":["A=1"]}}"#
+        );
+
+        // Cancelled before the renames: the previous pair stays, no temp file.
+        let (write, _) = image_write(t, "v2", BUILD_CANCELLED);
+        assert!(write.write().is_err());
+        assert_eq!(std::fs::read(out.join(IMAGE_FILE)).unwrap(), image);
+        assert_eq!(read_image_id(&out), Some(id));
+        let names: Vec<_> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(!t.join("spool").exists());
+    }
+
+    /// A crash between the two renames, simulated by running the first step
+    /// alone: the new image is in place without an id, so a start of the
+    /// previous build or of the new one is S508, until a rebuild completes.
+    #[test]
+    fn a_crash_between_the_renames_leaves_no_id_and_a_start_gets_s508() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let (write, _) = image_write(t, "v1", BUILD_RUNNING);
+        let previous = write.write().unwrap();
+        let out = t.join("out");
+        let vms = vms(t, Some("t"), vec![t.into()]);
+        vms.admit_build("t", "k", &build_ref(&out, &previous))
+            .unwrap();
+
+        // The next build's two temporary files, its first step, and the crash.
+        let image = out.join(format!(".{IMAGE_FILE}.v2.partial"));
+        let id = out.join(format!(".{IMAGE_ID_FILE}.v2.partial"));
+        std::fs::write(&image, "v2").unwrap();
+        let next = format!("sha256:{}", hex::encode(Sha256::digest(b"v2")));
+        std::fs::write(&id, format!("{next}\n")).unwrap();
+        swap_image(&out, &image).unwrap();
+
+        assert_eq!(std::fs::read(out.join(IMAGE_FILE)).unwrap(), b"v2");
+        assert_eq!(read_image_id(&out), None);
+        for build_id in [&previous, &next] {
+            let err = vms
+                .admit_build("t", "k", &build_ref(&out, build_id))
+                .unwrap_err();
+            assert_eq!(err.code().as_str(), "S508", "{err}");
+            assert!(err.to_string().contains("is missing; build again"), "{err}");
+        }
+
+        // A rebuild puts a whole pair back.
+        let (write, _) = image_write(t, "v3", BUILD_RUNNING);
+        let rebuilt = write.write().unwrap();
+        vms.admit_build("t", "k", &build_ref(&out, &rebuilt))
+            .unwrap();
+        assert_eq!(
+            code(vms.admit_build("t", "k", &build_ref(&out, &previous))),
+            "S508"
+        );
+    }
+
+    /// A filesystem that cannot flush a directory gets a warning, not a failed
+    /// build; an I/O error is still an error.
+    #[test]
+    fn a_directory_flush_the_filesystem_refuses_is_a_warning() {
+        for unsupported in [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP, libc::EBADF] {
+            assert!(flush_unsupported(&io::Error::from_raw_os_error(
+                unsupported
+            )));
+        }
+        for failed in [libc::EIO, libc::ENOSPC, libc::EACCES] {
+            assert!(!flush_unsupported(&io::Error::from_raw_os_error(failed)));
+        }
+    }
+
+    /// A filesystem that cannot lock a directory (NFS) leaves the claims to the
+    /// in-process mutex instead of failing them; other errors still fail.
+    #[test]
+    fn a_directory_lock_the_filesystem_refuses_falls_back_to_the_mutex() {
+        for unsupported in [
+            libc::ENOLCK,
+            libc::EBADF,
+            libc::ENOTSUP,
+            libc::EOPNOTSUPP,
+            libc::EINVAL,
+        ] {
+            assert!(lock_unsupported(&io::Error::from_raw_os_error(unsupported)));
+        }
+        for failed in [libc::EIO, libc::EACCES, libc::EINTR] {
+            assert!(!lock_unsupported(&io::Error::from_raw_os_error(failed)));
+        }
+    }
+
+    /// The build's run is dropped once its image is renamed into place, before
+    /// it saw its writer end: the cancel gets the writer's build id, so the
+    /// build reports the image it installed.
+    #[tokio::test]
+    async fn a_build_dropped_after_its_commit_still_has_its_build_id() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let (write, state) = image_write(t, "v1", BUILD_RUNNING);
+        let slot = WriterSlot::default();
+        let id_file = t.join("out").join(IMAGE_ID_FILE);
+        // One poll puts the writer in its slot and leaves the run waiting on it.
+        let mut run = Box::pin(run_writer(&slot, write));
+        let first = std::future::poll_fn(|cx| std::task::Poll::Ready(run.as_mut().poll(cx))).await;
+        assert!(
+            first.is_pending(),
+            "the writer ended within one poll: {first:?}"
+        );
+        // The writer commits while the run is never polled again, as when the
+        // build's caller left: then the run goes. The writer flushes the image
+        // and the directory, which a loaded disk can take a while to do.
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while !id_file.exists() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        drop(run);
+        let written = cancel_writer(&slot, &state).await;
+        assert!(id_file.exists(), "the writer never committed: {written:?}");
+        assert_eq!(state.load(Ordering::SeqCst), BUILD_COMMITTED);
+        let id = written.expect("the writer was still in its slot").unwrap();
+        assert_eq!(read_image_id(&t.join("out")), Some(id));
+    }
+
+    #[test]
+    fn only_an_earlier_processs_build_scratch_is_swept() {
+        let t = tempfile::tempdir().unwrap();
+        let mine = t.path().join(format!("build-{}-0", std::process::id()));
+        let stale = t.path().join("build-1-0");
+        let root = t.path().join("root");
+        let other = t.path().join("build-cache");
+        for dir in [&mine, &stale, &root, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        // The seal shares the prefix and is no scratch dir.
+        std::fs::write(t.path().join(BUILD_MODE_SEAL), "1\n").unwrap();
+        std::fs::write(t.path().join("build-2-0"), "a file").unwrap();
+        sweep_build_scratch(t.path());
+        assert!(mine.is_dir() && root.is_dir() && other.is_dir() && !stale.exists());
+        assert!(t.path().join(BUILD_MODE_SEAL).is_file());
+        assert!(t.path().join("build-2-0").is_file());
+    }
+
+    /// A build whose adapter died while writing left its temporary image in the
+    /// project; the next build removes it, and only it.
+    #[test]
+    fn the_next_build_sweeps_an_earlier_processs_partial_image() {
+        let t = tempfile::tempdir().unwrap();
+        let mine = format!("{}-3", std::process::id());
+        let names = [
+            ".image.erofs.1-0.partial".to_string(),
+            ".image.id.1-0.partial".to_string(),
+            format!(".image.erofs.{mine}.partial"),
+            format!(".image.id.{mine}.partial"),
+            ".image.erofs.x-0.partial".to_string(),
+            "image.erofs".to_string(),
+            "image.id".to_string(),
+            "build.json".to_string(),
+        ];
+        for name in &names {
+            std::fs::write(t.path().join(name), "x").unwrap();
+        }
+        sweep_image_partials(t.path());
+        for name in &names {
+            let gone = name.contains(".1-0.");
+            assert_eq!(!t.path().join(name).exists(), gone, "{name}");
+        }
+    }
+
+    /// What `export_tar` writes, with `files` files of `size` bytes each.
+    fn big_export_tar(path: &Path, files: usize, size: usize) {
+        let mut tar = tar::Builder::new(File::create(path).unwrap());
+        let data = vec![7u8; size];
+        for i in 0..files {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Regular);
+            h.set_mode(0o644);
+            h.set_uid(0);
+            h.set_gid(0);
+            h.set_mtime(0);
+            h.set_size(size as u64);
+            tar.append_data(&mut h, format!("blob-{i}"), &data[..])
+                .unwrap();
+        }
+        tar.finish().unwrap();
+    }
+
+    /// The build's run is dropped (its reader left) while its image is being
+    /// written: the cancel waits for the writer, which stops and removes its
+    /// temporary files, so nothing is left once the key is free, and the
+    /// previous pair stays.
+    #[tokio::test]
+    async fn a_build_cancelled_while_writing_its_image_waits_for_the_writer() {
+        let t = tempfile::tempdir().unwrap();
+        let t = t.path();
+        let (write, _) = image_write(t, "v1", BUILD_RUNNING);
+        let id = write.write().unwrap();
+        let out = t.join("out");
+        let image = std::fs::read(out.join(IMAGE_FILE)).unwrap();
+
+        let (mut write, state) = image_write(t, "v2", BUILD_RUNNING);
+        let tar = t.join("big.tar");
+        big_export_tar(&tar, 8, 4 << 20);
+        write.export = File::open(&tar).unwrap();
+        let slot = WriterSlot::default();
+        let partial = out.join(format!(".{IMAGE_FILE}.v2.partial"));
+        let writing = async {
+            while !partial.exists() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::select! {
+            done = run_writer(&slot, write) => panic!("the image was written before the cancel: {done:?}"),
+            () = writing => {}
+        }
+        let written = cancel_writer(&slot, &state).await;
+        assert!(matches!(written, Some(Err(_))), "{written:?}");
+
+        assert_eq!(state.load(Ordering::SeqCst), BUILD_CANCELLED);
+        let mut left: Vec<_> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, [IMAGE_FILE, IMAGE_ID_FILE]);
+        assert_eq!(std::fs::read(out.join(IMAGE_FILE)).unwrap(), image);
+        assert_eq!(read_image_id(&out), Some(id));
+        assert!(!t.join("spool").exists());
     }
 
     #[test]

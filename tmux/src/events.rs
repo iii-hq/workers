@@ -12,14 +12,14 @@
 //! new observer receives first is a call of the function with metadata
 //! `{ for_observer: <observer id> }`, which the match hook gives to that
 //! observer alone; iii delivers it like every other call, so a target
-//! receives every overview in the shape its observer's `deliver` names.
+//! receives every overview in the shape its observer's `capture` names.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{Call, CallAction, CallRequest, IIIClient, Match, Observer, RegisterFunction};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
 use crate::collector::Collector;
@@ -58,6 +58,9 @@ fn fingerprint(overview: &Overview) -> Option<Value> {
     let mut value = serde_json::to_value(overview).ok()?;
     value["sessions"]["generated_at_ms"] = Value::Null;
     value["ports"]["generated_at_ms"] = Value::Null;
+    if let Some(usage) = value.get_mut("usage").filter(|usage| usage.is_object()) {
+        usage["generated_at_ms"] = Value::Null;
+    }
     Some(value)
 }
 
@@ -81,6 +84,10 @@ impl Monitor {
     }
 
     /// One call of [`ON_CHANGED_FN`]; iii delivers it to every observer.
+    /// Calls go out one after another, but iii doesn't order deliveries
+    /// across calls: two overviews sent milliseconds apart can arrive the
+    /// other way round. Observers keep the highest `generated_at_ms` (the
+    /// Console page's `newerSnapshot`), as the README says.
     async fn emit(&self, payload: Value) {
         let request = CallRequest {
             function_id: ON_CHANGED_FN.to_string(),
@@ -105,6 +112,8 @@ impl Monitor {
         }
         {
             let mut last = self.last.lock().await;
+            // An observer of the feed is someone watching (D12).
+            self.collector.accounts().mark_watched();
             let overview = self.collector.overview().await;
             if let Ok(payload) = serde_json::to_value(&overview) {
                 let request = CallRequest::new(ON_CHANGED_FN, payload)
@@ -138,6 +147,7 @@ impl Monitor {
                         wake.await;
                         continue;
                     }
+                    monitor.collector.accounts().mark_watched();
                     let overview = monitor.collector.overview().await;
                     let print = fingerprint(&overview);
                     if print.is_some() && print != *last {
@@ -206,6 +216,7 @@ mod tests {
                 listeners: vec![],
                 generated_at_ms: at,
             },
+            usage: None,
         }
     }
 

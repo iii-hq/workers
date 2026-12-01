@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use iii_sdk::{register_worker, InitOptions};
-use serde_json::{json, Value};
+use iii_sdk::{InitOptions, register_worker};
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -106,7 +106,7 @@ async fn exercise_delivery() {
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
-        ws.send(Message::Text(
+        ws.send(Message::text(
             json!({"type":"workerregistered","worker_id":"fixture"}).to_string(),
         ))
         .await
@@ -129,7 +129,7 @@ async fn exercise_delivery() {
                         frame["response_format"]["properties"]["id"]["type"],
                         "string"
                     );
-                    ws.send(Message::Text(
+                    ws.send(Message::text(
                         json!({
                             "type":"invokefunction", "function_id":"ade::configuration-id",
                             "invocation_id":invocation,
@@ -151,7 +151,7 @@ async fn exercise_delivery() {
                 Some("invokefunction") => {
                     let function = frame["function_id"].as_str().unwrap();
                     if !function.starts_with("configuration::") {
-                        ws.send(Message::Text(
+                        ws.send(Message::text(
                             json!({
                                 "type":"invocationresult", "function_id":function,
                                 "invocation_id":frame["invocation_id"], "result":{}
@@ -233,10 +233,10 @@ async fn exercise_delivery() {
                     } else {
                         panic!("unexpected RPC {function}");
                     }
-                    ws.send(Message::Text(reply.to_string())).await.unwrap();
+                    ws.send(Message::text(reply.to_string())).await.unwrap();
                 }
                 Some("ping") => {
-                    ws.send(Message::Text(json!({"type":"pong"}).to_string()))
+                    ws.send(Message::text(json!({"type":"pong"}).to_string()))
                         .await
                         .unwrap();
                 }
@@ -277,20 +277,24 @@ async fn exercise_delivery() {
         );
         if scenario != "schema_null" {
             assert!(result.as_ref().unwrap_err().contains("SCHEMA_INVALID"));
-            assert!(!snapshot
-                .iter()
-                .any(|frame| frame["function_id"] == "configuration::ensure"));
+            assert!(
+                !snapshot
+                    .iter()
+                    .any(|frame| frame["function_id"] == "configuration::ensure")
+            );
         }
     }
     let failed = service_error || scenario.ends_with("error") || scenario == "legacy_malformed";
     if failed {
         result.expect_err("failed initialization must propagate");
         if scenario != "legacy_register_error" {
-            assert!(!frames
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|f| f["function_id"] == "configuration::register"));
+            assert!(
+                !frames
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["function_id"] == "configuration::register")
+            );
         }
     } else {
         result.unwrap();
@@ -342,9 +346,11 @@ async fn exercise_delivery() {
             }
             assert_eq!(initialization[2]["data"], expected);
         } else {
-            assert!(!snapshot
-                .iter()
-                .any(|f| f["function_id"] == "configuration::register"));
+            assert!(
+                !snapshot
+                    .iter()
+                    .any(|f| f["function_id"] == "configuration::register")
+            );
         }
         if matches!(
             scenario.as_str(),

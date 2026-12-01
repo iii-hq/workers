@@ -24,14 +24,14 @@
 use std::time::Duration;
 
 use iii_sdk::protocol::CallRequest;
-use iii_sdk::{ObserverHandle, Source};
+use iii_sdk::{ObserverHandle, ObserverOptions, ObserverState, Source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::bindings::{
-    Binding, BindingTarget, ConditionSpec, Lifecycle, OwnerScope, ReserveOutcome, SourceSpec,
-    STATE_ON_CHANGED_FN,
+    Binding, BindingTarget, ConditionSpec, Lifecycle, OwnerScope, ReserveOutcome,
+    STATE_ON_CHANGED_FN, SourceSpec,
 };
 use crate::call::{self, ResultData};
 use crate::clients::EngineClient;
@@ -183,16 +183,14 @@ pub struct UnobserveResponse {
 /// The contract agents get for the intercepted observe tools — shown as the
 /// native tool AND overlaid onto `engine::functions::info/list` responses, so
 /// discovery describes exactly what the intercept accepts.
-pub const OBSERVE_TOOL_DESC: &str =
-    "Observe a function for the current harness session: each time it runs, omit `target` to be \
+pub const OBSERVE_TOOL_DESC: &str = "Observe a function for the current harness session: each time it runs, omit `target` to be \
      notified in this session with what it returned, or name a non-harness `target.function_id` \
      to call with it. Pass the function's `args` when it takes them and `filters` on its \
      `input.<field>` to choose calls. Set `lifecycle.expires_in_ms` on every wake except a timer, \
      to how long the work should take; a one-shot wake without it expires after 10 minutes with a \
      notice. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was \
      created either way. Call-target results are discarded and do not return to this session.";
-pub const UNOBSERVE_TOOL_DESC: &str =
-    "Remove an observer the current harness session created (`id` is the observer_id \
+pub const UNOBSERVE_TOOL_DESC: &str = "Remove an observer the current harness session created (`id` is the observer_id \
      harness::observe returned).";
 
 /// The intercept's request schema for a control id, for discovery overlays.
@@ -290,6 +288,7 @@ pub async fn invoke(
     engine: &EngineClient,
     policy: &CompiledPolicy,
     function_id: &str,
+    namespace: Option<&str>,
     arguments: &Value,
     session_id: &str,
     caller_holds_session_lock: bool,
@@ -297,6 +296,29 @@ pub async fn invoke(
 ) -> ResultData {
     if agent_call_forbidden(function_id) {
         return call::denied_result(function_id);
+    }
+    // A control this harness answers itself, named in another namespace, would
+    // reach that namespace's harness without this one's guards (a spawn there
+    // seeds a parentless child): refuse it. The ones answered past here then
+    // all run in the implicit namespace.
+    let implicit = crate::clients::engine::resolve_namespace(function_id, None);
+    if let Some(ns) = namespace.filter(|ns| *ns != implicit)
+        && (matches!(
+            function_id,
+            crate::functions::SPAWN_ID
+                | crate::functions::ASK_ID
+                | crate::description::SET_DESCRIPTION_ID
+        ) || is_locally_intercepted(
+            function_id,
+            arguments,
+            session_id,
+            caller_holds_session_lock,
+        ))
+    {
+        return error_result(format!(
+            "harness controls run only in this harness's namespace ({implicit}); \
+             {function_id} was called in namespace {ns}"
+        ));
     }
     if function_id == OBSERVE_ID {
         return intercept_observe(deps, arguments, session_id, caller, policy).await;
@@ -317,7 +339,7 @@ pub async fn invoke(
         match super::delete_session_tree::begin_dispatch(deps, session_id, function_id).await {
             Ok(id) => id,
             Err(error) => {
-                return call::invocation_error_result(Some(error.code().into()), error.to_string())
+                return call::invocation_error_result(Some(error.code().into()), error.to_string());
             }
         };
     let send = send_invocation_context(
@@ -339,20 +361,25 @@ pub async fn invoke(
                 false,
             ),
             crate::functions::observers_list::OBSERVERS_LIST_ID
-            | crate::functions::observers_list::OBSERVERS_DISPOSE_ID => {
+            | crate::functions::observers_list::OBSERVERS_DISPOSE_ID
+            | crate::ask_store::WITHDRAW_ID
+            | crate::functions::link_card::ID => {
                 // In-turn controls always target their caller. External console
                 // calls bypass this chokepoint and continue supplying session_id.
                 let args = with_caller_session_id(arguments, session_id);
-                call::invoke_target_classified(engine, policy, function_id, &args).await
+                call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
             // Tag the job with its owner so `harness::stop` can reap it
             // (`shell::kill-session-jobs`); the stamp overwrites a forged one.
             "shell::exec_bg" => {
                 let args = with_caller_session_id(arguments, session_id);
-                call::invoke_target_classified(engine, policy, function_id, &args).await
+                call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
             internal if agent_call_forbidden(internal) => (call::denied_result(internal), false),
-            _ => call::invoke_target_classified(engine, policy, function_id, arguments).await,
+            _ => {
+                call::invoke_target_classified(engine, policy, function_id, namespace, arguments)
+                    .await
+            }
         }
     };
     // A timeout or broken transport does not cancel the remote invocation.
@@ -360,10 +387,10 @@ pub async fn invoke(
     // fails closed instead of treating the local error result as tool exit.
     // The flag is classified by the harness from the structured SDK error,
     // never from the target-controlled result text.
-    if !outcome_unknown {
-        if let Err(error) = super::delete_session_tree::end_dispatch(deps, &witness).await {
-            return call::invocation_error_result(Some(error.code().into()), error.to_string());
-        }
+    if !outcome_unknown
+        && let Err(error) = super::delete_session_tree::end_dispatch(deps, &witness).await
+    {
+        return call::invocation_error_result(Some(error.code().into()), error.to_string());
     }
     if let (Some(note), false) = (start_note, result.is_error) {
         result.content.push(ContentBlock::text(note));
@@ -403,8 +430,11 @@ pub fn is_locally_intercepted(
 /// ordinary provider and public state calls remain valid.
 fn agent_call_forbidden(function_id: &str) -> bool {
     function_id.starts_with("harness::delete-session-tree")
+        || function_id == crate::ask_store::ANSWER_ID
+        || function_id == "kanban::question::answer"
         || function_id == crate::state::CLAIM_NAMESPACE_ID
         || function_id == crate::bindings::OBSERVERS_DISPOSE_ID
+        || function_id == crate::functions::EDIT_QUEUED_ID
         // `harness::function::call` takes the session lock a running step
         // already holds: an agent calling it for its own session deadlocks,
         // and recursive pipeline invocation is never an agent need.
@@ -417,9 +447,23 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
+            "mcp-client::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
+}
+
+/// `workflow::start` trusts the `caller_fs_root` its pre-call hook stamps from
+/// the caller's turn, and `workflow-result::submit` the caller session it
+/// stamps. A delivered call skips that hook, so a binding's payload could pick
+/// the folder every node of a run works in, or deliver another node's result.
+pub(crate) fn unstamped_target_refusal(target: &str) -> Option<String> {
+    matches!(target, "workflow::start" | "workflow-result::submit").then(|| {
+        format!(
+            "`{target}` is not a binding target: a delivered call skips the pre-call hook \
+             that stamps the caller; call it from a turn"
+        )
+    })
 }
 
 fn send_invocation_context(
@@ -742,7 +786,7 @@ async fn intercept_unobserve(deps: &Deps, args: &Value, session_id: &str) -> Res
     let req: UnobserveRequest = match serde_json::from_value(args.clone()) {
         Ok(req) => req,
         Err(error) => {
-            return error_result(format!("{UNOBSERVE_ID} requires a string `id`: {error}"))
+            return error_result(format!("{UNOBSERVE_ID} requires a string `id`: {error}"));
         }
     };
     let id = req.id.as_str();
@@ -807,13 +851,7 @@ async fn handle(
             req.function_id
         )));
     }
-    if !policy.allows(&req.function_id) {
-        return Err(HarnessError::InvalidRequest(format!(
-            "observing `{0}` is not permitted by this session's dispatch policy: an observer \
-             reads every call of the function it observes, so the policy must allow `{0}`",
-            req.function_id
-        )));
-    }
+    authorize_source(policy, explicit_namespace(&req), &req.function_id)?;
 
     validate_lifecycle(req.lifecycle.as_ref())?;
     validate_event_action(req.action.as_deref())?;
@@ -855,6 +893,9 @@ async fn handle(
     let target = resolve_target(deps, &req, session_id, policy).await?;
     authorize_conditions(deps, &req.conditions, session_id, policy).await?;
     let host = resolve_source_namespace(deps, &req).await;
+    // An unqualified source can resolve outside its implicit namespace
+    // (`default`, Compose's): the policy must allow it where it is observed.
+    authorize_source(policy, host.namespace.as_deref(), &req.function_id)?;
 
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
@@ -895,6 +936,7 @@ async fn handle(
         capability: caller.and_then(|c| c.functions.cloned()),
         dedup_key: Some(dedup),
         fires: 0,
+        claimed_at: None,
         created_at: crate::types::message::AgentMessage::now_ms(),
     };
     // Durable BEFORE the observer exists: a delivery that arrives before the
@@ -1106,6 +1148,7 @@ async fn reject_settled_compose_operation(
         .await
         .dispatch(
             "compose::operation",
+            None,
             json!({ "operation_id": operation_id }),
         )
         .await
@@ -1433,9 +1476,11 @@ async fn observe_post_turn(
         .map_err(|e| HarnessError::InvalidRequest(format!("hook args serialize: {e}")))?;
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
-    let handle = deps.iii.observe(
+    let handle = observe_validator(
+        &deps.hooks,
         Source::function(crate::hooks::ON_POST_TURN_FN).args(args),
-        validator.as_str(),
+        validator,
+        ObserverOptions::default(),
     );
     let observer_id = deps.hooks.record_owned(session_id, handle.clone());
     drop(topology);
@@ -1453,6 +1498,43 @@ async fn observe_post_turn(
              this id when the goal is met."
         )),
     })
+}
+
+/// A post-turn validator's observer. When the engine disposes it while the
+/// harness is away, it is observed again under the same id, the one its agent
+/// holds, as long as the agent still owns it.
+fn observe_validator(
+    hooks: &crate::hooks::HookRegistry,
+    source: Source,
+    validator: String,
+    options: ObserverOptions,
+) -> ObserverHandle {
+    let handle = hooks
+        .iii
+        .observe_with(source.clone(), validator.as_str(), options);
+    let (hooks, id) = (hooks.clone(), handle.id().to_string());
+    crate::observers::when_disposed_while_away(&handle, move || {
+        hooks.replace_owned(&id, || {
+            let handle = observe_validator(
+                &hooks,
+                source,
+                validator,
+                ObserverOptions::default().id(id.clone()),
+            );
+            // No agent waits on this observe, so a refusal is only this log line.
+            let replaced = handle.clone();
+            tokio::spawn(async move {
+                match readiness(&replaced).await {
+                    Readiness::Failed(reason) if replaced.state() == ObserverState::Error => {
+                        tracing::warn!(observer = %replaced.id(), %reason, "post-turn validator not observed again: the engine refused it");
+                    }
+                    _ => {}
+                }
+            });
+            handle
+        });
+    });
+    handle
 }
 
 /// The sessions an agent-created post-turn validator may gate: itself, or
@@ -1513,6 +1595,9 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
         return Err(format!(
             "`{target}` is not available to agents, including through bindings"
         ));
+    }
+    if let Some(e) = unstamped_target_refusal(target) {
+        return Err(e);
     }
     if !policy.allows(target) {
         return Err(format!(
@@ -1588,6 +1673,11 @@ async fn approval_verdict(
     session_id: &str,
     arguments: &Value,
 ) -> Result<Verdict, String> {
+    // No approval gate on this stack: the same verdict as its absence below,
+    // without an engine error per observe.
+    if deps.function_known_absent(APPROVAL_EVALUATE_ID).await {
+        return Ok(Verdict::Allow);
+    }
     let resp = deps
         .iii
         .call(CallRequest {
@@ -1665,11 +1755,16 @@ fn start_after_approval(arguments: &Value, verdict: Result<Verdict, String>) -> 
 /// The function a starting `coder::scaffold-worker` runs inside the ide.
 pub(crate) const COMPOSE_ADD_ID: &str = "compose::add";
 
+/// An observer-delivered call runs with no namespace, so both namespace fields
+/// are its implicit one: a grant stored with a namespace still matches.
 fn approval_probe_payload(session_id: &str, target: &str, arguments: &Value) -> Value {
+    let namespace = crate::clients::engine::resolve_namespace(target, None);
     json!({
         "session_id": session_id,
         "function_id": target,
         "arguments": arguments,
+        "namespace": namespace,
+        "implicit_namespace": namespace,
     })
 }
 
@@ -1721,18 +1816,43 @@ impl SourceHost {
     }
 }
 
-/// Resolve the source namespace: the agent's explicit one, else the first of
-/// this harness's namespace, `default` and Compose's that hosts the function.
-/// When none does yet, the observer waits in this harness's namespace
-/// (Compose's for a `compose::*` function). Fail-open: a probe error that is
-/// not a definitive NOT_FOUND stops probing and leaves the namespace unset.
-async fn resolve_source_namespace(deps: &Deps, req: &ObserveRequest) -> SourceHost {
-    if let Some(namespace) = req
-        .namespace
+/// Refuse observing `function_id` in `namespace` (its implicit one when none)
+/// unless the policy allows calling it there.
+fn authorize_source(
+    policy: &CompiledPolicy,
+    namespace: Option<&str>,
+    function_id: &str,
+) -> Result<(), HarnessError> {
+    let allowed = match namespace {
+        Some(namespace) => policy.allows_in(namespace, function_id),
+        None => policy.allows(function_id),
+    };
+    if allowed {
+        return Ok(());
+    }
+    Err(HarnessError::InvalidRequest(format!(
+        "observing `{function_id}` is not permitted by this session's dispatch policy: an \
+         observer reads every call of the function it observes, so the policy must allow \
+         `{function_id}`"
+    )))
+}
+
+/// The namespace the agent named for the source, blank meaning none.
+fn explicit_namespace(req: &ObserveRequest) -> Option<&str> {
+    req.namespace
         .as_deref()
         .map(str::trim)
         .filter(|namespace| !namespace.is_empty())
-    {
+}
+
+/// Resolve the source namespace: the agent's explicit one, else the first of
+/// this harness's namespace, `default` and Compose's that hosts the function.
+/// When none does yet, the observer waits in this harness's namespace
+/// (Compose's for a `compose::*` function). A probe error that is not a
+/// definitive NOT_FOUND stops probing and waits there too, so the binding
+/// always names the namespace the policy was checked in.
+async fn resolve_source_namespace(deps: &Deps, req: &ObserveRequest) -> SourceHost {
+    if let Some(namespace) = explicit_namespace(req) {
         return SourceHost {
             namespace: Some(namespace.to_string()),
             unhosted_in: Vec::new(),
@@ -1757,26 +1877,35 @@ async fn resolve_source_namespace(deps: &Deps, req: &ObserveRequest) -> SourceHo
                 return SourceHost {
                     namespace: Some(namespace.clone()),
                     unhosted_in: Vec::new(),
-                }
+                };
             }
             Ok(_) => {}
             Err(e) if e.to_string().contains("NOT_FOUND") => {}
             Err(_) => {
                 return SourceHost {
-                    namespace: None,
+                    namespace: waiting_namespace(&req.function_id, own, compose),
                     unhosted_in: Vec::new(),
-                }
+                };
             }
         }
     }
-    let fallback = if req.function_id.starts_with("compose::") {
+    SourceHost {
+        namespace: waiting_namespace(&req.function_id, own, compose),
+        unhosted_in: candidates,
+    }
+}
+
+/// Where an observer waits when no probe found its source: Compose's
+/// namespace for a `compose::*` function, else this harness's.
+fn waiting_namespace(
+    function_id: &str,
+    own: Option<String>,
+    compose: Option<String>,
+) -> Option<String> {
+    if function_id.starts_with("compose::") {
         compose.or(own)
     } else {
         own
-    };
-    SourceHost {
-        namespace: fallback,
-        unhosted_in: candidates,
     }
 }
 
@@ -1866,6 +1995,29 @@ pub(crate) mod tests {
         assert_eq!(
             source_namespace_candidates(Some("default"), Some("default")),
             vec!["default"]
+        );
+    }
+
+    /// An unresolved source (nothing hosts it yet, or a probe failed) waits
+    /// in a named namespace, so the second policy check sees where it runs.
+    #[test]
+    fn an_unresolved_source_waits_in_a_named_namespace() {
+        let ns = |s: &str| Some(s.to_string());
+        assert_eq!(
+            waiting_namespace(
+                "compose::on-operation-progress",
+                ns("project"),
+                ns("compose-host")
+            ),
+            ns("compose-host")
+        );
+        assert_eq!(
+            waiting_namespace("compose::on-operation-progress", ns("project"), None),
+            ns("project")
+        );
+        assert_eq!(
+            waiting_namespace("state::on-changed", ns("project"), ns("compose-host")),
+            ns("project")
         );
     }
 
@@ -2108,12 +2260,10 @@ pub(crate) mod tests {
     fn the_tool_contract_states_the_default_deadline() {
         assert_eq!(DEFAULT_WAKE_EXPIRY_MS, 600_000, "10 minutes in the text");
         assert!(OBSERVE_TOOL_DESC.contains("expires after 10 minutes"));
-        assert!(default_deadline_advisory(
-            &req(state(None, Some("k"))),
-            DEFAULT_WAKE_EXPIRY_MS,
-            true
-        )
-        .contains("10 minutes"));
+        assert!(
+            default_deadline_advisory(&req(state(None, Some("k"))), DEFAULT_WAKE_EXPIRY_MS, true)
+                .contains("10 minutes")
+        );
         // A leaf's cap below the default is what the note must state, and a leaf
         // cannot unobserve, so it must not be told to.
         let leaf = default_deadline_advisory(&req(state(None, Some("k"))), 120_000, false);
@@ -2332,11 +2482,13 @@ pub(crate) mod tests {
         );
         // Keyless and non-state shapes are never probed.
         assert!(watched_state_key(&req(state(Some("run"), None))).is_none());
-        assert!(watched_state_key(&req(json!({
-            "function_id": CRON_ON_TICK_FN,
-            "filters": state_filters(Some("run"), Some("done")),
-        })))
-        .is_none());
+        assert!(
+            watched_state_key(&req(json!({
+                "function_id": CRON_ON_TICK_FN,
+                "filters": state_filters(Some("run"), Some("done")),
+            })))
+            .is_none()
+        );
 
         let note = prewritten_key_note("receiving_events", "done");
         assert!(note.contains("receiving_events/done"), "got: {note}");
@@ -2407,11 +2559,13 @@ pub(crate) mod tests {
     #[test]
     fn lifecycle_deadlines_are_relative_only() {
         assert!(validate_lifecycle(None).is_ok());
-        assert!(validate_lifecycle(Some(&LifecycleRequest {
-            max_fires: Some(0),
-            ..Default::default()
-        }))
-        .is_err());
+        assert!(
+            validate_lifecycle(Some(&LifecycleRequest {
+                max_fires: Some(0),
+                ..Default::default()
+            }))
+            .is_err()
+        );
         for bad in [0_i64, -5] {
             let err = validate_lifecycle(Some(&LifecycleRequest {
                 expires_in_ms: Some(bad),
@@ -2421,12 +2575,14 @@ pub(crate) mod tests {
             .to_string();
             assert!(err.contains("must be positive"), "got: {err}");
         }
-        assert!(validate_lifecycle(Some(&LifecycleRequest {
-            max_fires: Some(1),
-            expires_in_ms: Some(60_000),
-            ..Default::default()
-        }))
-        .is_ok());
+        assert!(
+            validate_lifecycle(Some(&LifecycleRequest {
+                max_fires: Some(1),
+                expires_in_ms: Some(60_000),
+                ..Default::default()
+            }))
+            .is_ok()
+        );
 
         // Relative resolves against the observe clock.
         let lifecycle = LifecycleRequest {
@@ -2525,9 +2681,11 @@ pub(crate) mod tests {
         let tools = native_control_tools(&both);
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, [OBSERVE_ID, UNOBSERVE_ID]);
-        assert!(tools
-            .iter()
-            .all(|t| t.execution_mode.as_deref() == Some("sequential")));
+        assert!(
+            tools
+                .iter()
+                .all(|t| t.execution_mode.as_deref() == Some("sequential"))
+        );
 
         let observe_only = policy_allowing(&[OBSERVE_ID]);
         let names: Vec<String> = native_control_tools(&observe_only)
@@ -2598,12 +2756,10 @@ pub(crate) mod tests {
         assert!(text.contains("database::execute"), "{text}");
         assert!(text.contains("Omit `target`"), "{text}");
         // A root (or an explicit orchestrator child) keeps both shapes.
-        assert!(reject_leaf_control_plane(
-            &policy_allowing(&["*"]),
-            true,
-            Some("database::execute")
-        )
-        .is_ok());
+        assert!(
+            reject_leaf_control_plane(&policy_allowing(&["*"]), true, Some("database::execute"))
+                .is_ok()
+        );
     }
 
     // Which statuses mean "nothing left to wait for". Getting this wrong in
@@ -2698,6 +2854,8 @@ pub(crate) mod tests {
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
+        "harness::ask::answer",
+        "kanban::question::answer",
         "harness::state::get",
         "harness::state::list",
         "harness::state::compare-and-set",
@@ -2719,6 +2877,10 @@ pub(crate) mod tests {
         "provider-openai-codex::state::future-operation",
         // Its payload names a binding: a direct call would deliver into it.
         crate::functions::observer_deliver::DELIVER_ID,
+        // Operator-only: approving an entry lets the worker run a command or
+        // send a stored secret, and a sign-in mints a credential.
+        "mcp-client::servers::approve",
+        "mcp-client::login::start",
     ];
 
     pub(crate) fn disconnected_deps() -> Deps {
@@ -2754,6 +2916,7 @@ pub(crate) mod tests {
                     &engine,
                     &policy,
                     id,
+                    None,
                     &json!({}),
                     "owner",
                     false,
@@ -2774,6 +2937,7 @@ pub(crate) mod tests {
                     &engine,
                     &policy,
                     OBSERVE_ID,
+                    None,
                     &json!({ "function_id": id }),
                     "owner",
                     false,
@@ -2787,6 +2951,93 @@ pub(crate) mod tests {
                 error.contains("not available to agents")
                     || error.contains("cannot observe harness function"),
                 "{id} must not be observable by agents: {error}"
+            );
+        }
+    }
+
+    /// A control this harness answers itself is answered only in its own
+    /// namespace. Named in another, it is refused: dispatching it would reach
+    /// that namespace's harness without this one's guards.
+    #[tokio::test]
+    async fn a_harness_control_named_in_another_namespace_is_refused() {
+        let deps = disconnected_deps();
+        let engine = deps.engine().await;
+        let policy = policy_allowing(&["*"]);
+        let wait = std::time::Duration::from_millis(100);
+        let observe = json!({ "function_id": AGENT_FORBIDDEN_CALLS[0] });
+        let implicit = crate::clients::engine::resolve_namespace(OBSERVE_ID, None);
+        let local = |r: &ResultData| {
+            let e = r.details["error"].as_str().unwrap_or_default();
+            e.contains("not available to agents") || e.contains("cannot observe harness function")
+        };
+        for here in [None, Some(implicit.as_str())] {
+            let result = tokio::time::timeout(
+                wait,
+                invoke(
+                    &deps, &engine, &policy, OBSERVE_ID, here, &observe, "owner", false, None,
+                ),
+            )
+            .await;
+            assert!(local(&result.expect("the own copy answers locally")));
+        }
+        let refusal = |id: &str| {
+            format!(
+                "harness controls run only in this harness's namespace ({implicit}); \
+                 {id} was called in namespace zz-a"
+            )
+        };
+        let self_send = json!({ "session_id": "owner", "message": "hi" });
+        for (id, args) in [
+            (OBSERVE_ID, &observe),
+            (UNOBSERVE_ID, &observe),
+            (crate::functions::SEND_ID, &self_send),
+            (crate::functions::SPAWN_ID, &observe),
+            (crate::functions::ASK_ID, &observe),
+        ] {
+            // No engine is connected: a dispatched call would wait or fail in transport.
+            let result = tokio::time::timeout(
+                wait,
+                invoke(
+                    &deps,
+                    &engine,
+                    &policy,
+                    id,
+                    Some("zz-a"),
+                    args,
+                    "owner",
+                    true,
+                    None,
+                ),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{id} in zz-a was dispatched"));
+            assert_eq!(result.details["error"], refusal(id));
+        }
+        // Any other harness function, and a send to another session, is an
+        // ordinary call there.
+        let other_send = json!({ "session_id": "other", "message": "hi" });
+        for (id, args) in [
+            ("harness::status", &observe),
+            (crate::functions::SEND_ID, &other_send),
+        ] {
+            let result = tokio::time::timeout(
+                wait,
+                invoke(
+                    &deps,
+                    &engine,
+                    &policy,
+                    id,
+                    Some("zz-a"),
+                    args,
+                    "owner",
+                    true,
+                    None,
+                ),
+            )
+            .await;
+            assert!(
+                result.map_or(true, |r| r.details["error"] != refusal(id)),
+                "{id} was refused"
             );
         }
     }
@@ -2870,6 +3121,7 @@ pub(crate) mod tests {
                 &engine,
                 &policy,
                 OBSERVE_ID,
+                None,
                 &json!({
                     "function_id": crate::hooks::ON_POST_TURN_FN,
                     "target": { "function_id": id }
@@ -2897,6 +3149,7 @@ pub(crate) mod tests {
                 &engine,
                 &policy_allowing(&[OBSERVE_ID]),
                 OBSERVE_ID,
+                None,
                 &json!({ "function_id": "router::provider::stream" }),
                 "owner",
                 false,
@@ -2911,6 +3164,40 @@ pub(crate) mod tests {
         assert!(error.contains("router::provider::stream"), "{error}");
     }
 
+    /// A deny in the old mesh spelling or the `<namespace>/` form still
+    /// refuses observing that function in the namespace the agent names.
+    #[tokio::test]
+    async fn a_namespace_deny_refuses_observing_there() {
+        let deps = disconnected_deps();
+        let engine = deps.engine().await;
+        for deny in ["laptop::shell::exec", "*::shell::*", "laptop/shell::exec"] {
+            let policy = CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
+                allow: vec!["*".to_string()],
+                deny: vec![deny.to_string()],
+                expose: Default::default(),
+            }));
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                invoke(
+                    &deps,
+                    &engine,
+                    &policy,
+                    OBSERVE_ID,
+                    None,
+                    &json!({ "function_id": "shell::exec", "namespace": "laptop" }),
+                    "owner",
+                    false,
+                    None,
+                ),
+            )
+            .await
+            .expect("the refusal completes locally");
+            assert!(result.is_error, "{deny}");
+            let error = result.details["error"].as_str().unwrap();
+            assert!(error.contains("dispatch policy"), "{deny}: {error}");
+        }
+    }
+
     /// A post-turn validator names its validator as the target; without one
     /// there is nothing to gate with.
     #[tokio::test]
@@ -2922,6 +3209,7 @@ pub(crate) mod tests {
             &engine,
             &policy_allowing(&["*"]),
             OBSERVE_ID,
+            None,
             &json!({ "function_id": crate::hooks::ON_POST_TURN_FN }),
             "owner",
             false,
@@ -2929,10 +3217,12 @@ pub(crate) mod tests {
         )
         .await;
         assert!(result.is_error);
-        assert!(result.details["error"]
-            .as_str()
-            .unwrap()
-            .contains("target.function_id"));
+        assert!(
+            result.details["error"]
+                .as_str()
+                .unwrap()
+                .contains("target.function_id")
+        );
     }
 
     /// A running step holds its session lock across tool execution and
@@ -2948,7 +3238,17 @@ pub(crate) mod tests {
         let policy = policy_allowing(&["*"]);
         let result = tokio::time::timeout(
             std::time::Duration::from_millis(100),
-            invoke(&deps, &engine, &policy, id, &json!({}), "owner", true, None),
+            invoke(
+                &deps,
+                &engine,
+                &policy,
+                id,
+                None,
+                &json!({}),
+                "owner",
+                true,
+                None,
+            ),
         )
         .await
         .expect("the denial completes locally without taking the session lock");
@@ -2999,9 +3299,27 @@ pub(crate) mod tests {
             err.contains("not permitted by this session's dispatch policy"),
             "unhelpful error: {err}"
         );
-        assert!(validate_call_target("", &policy)
-            .unwrap_err()
-            .contains("must name the function"));
+        assert!(
+            validate_call_target("", &policy)
+                .unwrap_err()
+                .contains("must name the function")
+        );
+    }
+
+    /// Prevents: a binding that calls workflow::start with a forged
+    /// `caller_fs_root`, which the skipped pre-call hook would have replaced.
+    #[test]
+    fn workflow_start_is_not_a_binding_target() {
+        let policy = policy_allowing(&["workflow::*"]);
+        let err = validate_call_target("workflow::start", &policy).unwrap_err();
+        assert!(
+            err.contains("skips the pre-call hook that stamps the caller"),
+            "unhelpful error: {err}"
+        );
+        assert!(validate_call_target("workflow::status", &policy).is_ok());
+        // A delivered submit could name another node's session as its own.
+        let submit = policy_allowing(&["workflow-result::*"]);
+        assert!(validate_call_target("workflow-result::submit", &submit).is_err());
     }
 
     /// Prevents: a binding or post-turn validator on coder::scaffold-worker
@@ -3154,11 +3472,13 @@ pub(crate) mod tests {
         assert!(validate_event_action(None).is_ok());
         assert!(validate_event_action(Some("new Explorer message received")).is_ok());
         assert!(validate_event_action(Some("  ")).is_err());
-        assert!(serde_json::from_value::<ObserveRequest>(json!({
-            "function_id": STATE_ON_CHANGED_FN,
-            "action": 7
-        }))
-        .is_err());
+        assert!(
+            serde_json::from_value::<ObserveRequest>(json!({
+                "function_id": STATE_ON_CHANGED_FN,
+                "action": 7
+            }))
+            .is_err()
+        );
     }
 
     #[test]
@@ -3219,6 +3539,9 @@ pub(crate) mod tests {
         assert_eq!(payload["session_id"], "s_1");
         assert_eq!(payload["function_id"], "shell::exec");
         assert_eq!(payload["arguments"], arguments);
+        let implicit = crate::clients::engine::resolve_namespace("shell::exec", None);
+        assert_eq!(payload["namespace"], implicit);
+        assert_eq!(payload["implicit_namespace"], implicit);
     }
 
     #[test]

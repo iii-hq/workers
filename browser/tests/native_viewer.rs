@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use iii_sdk::CallRequest;
-use iii_sdk::{register_worker, IIIClient, InitOptions};
-use serde_json::{json, Value};
+use iii_sdk::{IIIClient, InitOptions, register_worker};
+use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
 #[path = "support/private_home.rs"]
@@ -309,12 +309,12 @@ async fn frame_sized(client: &IIIClient, session_id: &str, after: u64, want: (u3
             json!({ "session_id": session_id }),
         )
         .await;
-        if let (Some(data), Some(seq)) = (frame["frame"].as_str(), frame["frame_seq"].as_u64()) {
-            if seq > after {
-                last = image_size(data);
-                if last.0.abs_diff(want.0) <= 1 && last.1.abs_diff(want.1) <= 1 {
-                    return frame;
-                }
+        if let (Some(data), Some(seq)) = (frame["frame"].as_str(), frame["frame_seq"].as_u64())
+            && seq > after
+        {
+            last = image_size(data);
+            if last.0.abs_diff(want.0) <= 1 && last.1.abs_diff(want.1) <= 1 {
+                return frame;
             }
         }
         assert!(
@@ -1255,7 +1255,10 @@ async fn measure_scroll_to_frame() {
         iii_sdk::RegisterFunction::new_async(move |frame: Value| {
             let tx = tx.clone();
             async move {
-                let _ = tx.send((frame["frame_seq"].as_u64().unwrap_or(0), Instant::now()));
+                let _ = tx.send((
+                    frame["output"]["frame_seq"].as_u64().unwrap_or(0),
+                    Instant::now(),
+                ));
                 Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true }))
             }
         }),
@@ -1265,7 +1268,7 @@ async fn measure_scroll_to_frame() {
     let frames = client.observe_with(
         iii_sdk::Source::function("browser::on-frame-event")
             .args(json!({ "session_id": id }))
-            .deliver(iii_sdk::Deliver::Output),
+            .capture([iii_sdk::Capture::Output]),
         "iii::browser-test::measure-frames",
         iii_sdk::ObserverOptions::default().max_in_flight(1),
     );
@@ -1300,10 +1303,10 @@ async fn measure_scroll_to_frame() {
     let mut acted = Vec::new();
     for round in 0..20 {
         while rx.try_recv().is_ok() {}
-        let before = call(&client, "browser::frame", json!({ "session_id": id })).await
-            ["frame_seq"]
-            .as_u64()
-            .unwrap_or(0);
+        let before =
+            call(&client, "browser::frame", json!({ "session_id": id })).await["frame_seq"]
+                .as_u64()
+                .unwrap_or(0);
         let t0 = Instant::now();
         call(
             &client,
@@ -1333,8 +1336,13 @@ async fn measure_scroll_to_frame() {
     };
     eprintln!(
         "scroll -> on-frame-event ms: P50 {} P90 {} min {} max {} | act returns P50 {} P90 {} | all {:?}",
-        pct(&mut shown.clone(), 0.5), pct(&mut shown.clone(), 0.9), shown.iter().min().unwrap(),
-        shown.iter().max().unwrap(), pct(&mut acted.clone(), 0.5), pct(&mut acted.clone(), 0.9), shown
+        pct(&mut shown.clone(), 0.5),
+        pct(&mut shown.clone(), 0.9),
+        shown.iter().min().unwrap(),
+        shown.iter().max().unwrap(),
+        pct(&mut acted.clone(), 0.5),
+        pct(&mut acted.clone(), 0.9),
+        shown
     );
     client.shutdown_async().await;
 }

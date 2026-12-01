@@ -1,0 +1,233 @@
+/**
+ * The written pages, in Markdown: the same text draws the HTML page and is served as `<slug>.md`. Site links
+ * are written from the site's root (`/chart`): the HTML resolves them under the base path, the Markdown
+ * makes them absolute. A ```example block names a live example: a preview with its source on the page, the
+ * source in the Markdown.
+ */
+
+import { CATALOG_VERSIONS, catalog } from './catalog'
+
+const versions = CATALOG_VERSIONS.map((v) => `| ${v.version} | ${v.title} | ${v.added} |`).join('\n')
+
+export const OVERVIEW_MD = `native-ui is how a worker draws its own screens in the iii app. The worker ships a small **TSX** bundle; the app runs it in a sandboxed VM on the device (one VM per worker, no network, no \`eval\`) and draws what it describes with its own native components: Jetpack Compose on Android, SwiftUI on iPhone, iPad and the Mac. The script decides **what** appears; the app decides **how and when**: layout, virtualized lists, gestures, text editing, and the phone, tablet and desktop arrangements.
+
+Every preview on this site runs the real bundle, the exact output of \`buildNativeUi\`, in a Web Worker, and draws it with a web port of the app's components, in the app's colours and type. Calls to the engine go to small fakes, so everything works offline.
+
+## Quick start
+
+A worker keeps its app next to its code:
+
+\`\`\`text
+<worker>/native-ui/
+  package.json        dependencies: "@iii-dev/native-ui"; devDependencies: "solid-js" (the JSX types), "typescript"
+  tsconfig.json       { "extends": "@iii-dev/native-ui/tsconfig.app.json", "include": ["src"] }
+  build.mjs           buildNativeUi({ entry: 'src/app.tsx', outfile: 'dist/native.js', ns: '<ns>' })
+  src/app.tsx         defineApp({ pages: { root: … } })
+\`\`\`
+
+\`\`\`sh
+pnpm add @iii-dev/native-ui
+pnpm add -D solid-js typescript
+\`\`\`
+
+The app is TSX on Solid's fine-grained reactivity: a signal that changes updates exactly the props that read it.
+
+\`\`\`tsx
+import { Button, Column, createSignal, defineApp, Page, Text } from '@iii-dev/native-ui'
+
+function Counter() {
+  const [count, setCount] = createSignal(0)
+  return (
+    <Page title="Demo">
+      <Column gap={12} padding={16}>
+        <Text role="title">Count {count()}</Text>
+        <Button kind="primary" onPress={() => setCount(count() + 1)}>
+          Add
+        </Button>
+      </Column>
+    </Page>
+  )
+}
+
+defineApp({ pages: { root: Counter } })
+\`\`\`
+
+\`\`\`js
+// build.mjs
+import { buildNativeUi } from '@iii-dev/native-ui/build'
+
+await buildNativeUi({ entry: 'src/app.tsx', outfile: 'dist/native.js', ns: 'demo' })
+\`\`\`
+
+The build bundles the app into one script, checks its size, and runs it once in a QuickJS VM like the device's (the smoke run). The worker serves the bundle; the iii app loads it when someone opens the worker.
+
+## defineApp
+
+\`defineApp({ pages, catalog? })\` declares every page once; \`root\` is required. A page is a component \`(props: { page, params }) => JSX\`, or \`{ component, modal?, fullScreen? }\`. The app mounts a page instance per card of its deck: \`iii.nav.push(name, params)\` stacks one and resolves with the result it leaves with (\`usePage().pop(result)\`), or \`null\` after Back.
+
+\`\`\`tsx
+defineApp({
+  catalog: 3,
+  pages: {
+    root: Inbox,
+    message: Message,
+    compose: { component: Compose, modal: true },
+  },
+})
+\`\`\`
+
+- **Props** come from the catalogue and are typed: enums take their names (\`role="title"\`, \`kind="primary"\`), \`null\` or \`undefined\` is the default. Every component also takes the [common props](/protocol#common-props).
+- **Events** are \`on<Event>\` props (\`onPress\`, \`onChange\`, \`onSelect\`…). A handler subscribes the node: the app only sends the events a node subscribed, and only arms the gestures behind them.
+- **Slots**: \`children\` is slot 0; the other slots are props named after them (\`actions\`, \`trailing\`, \`detail\`…).
+- **Text**: the JSX children of \`Text\`, \`Button\`, \`Badge\`, \`Chip\`, \`Markdown\`, \`Checkbox\` and \`CodeView\` become their text.
+- **Lists** keep their items on the host: a [List](/list) has up to four templates whose props bind to item fields.
+- Everything outside the tree (calls, navigation, toasts, storage) goes through the [\`iii\` object](/api).
+
+## Catalogue versions
+
+The catalogue is append-only: tags, codes and enum values are never renumbered. \`catalog\` in \`defineApp\` (default 1) is the lowest version the app needs; an iii app with an older catalogue shows "Needs a newer iii app" instead of running it. The SDK warns once when an app uses a piece newer than it declared. Every component page says which version added it.
+
+| Version | | What it added |
+| --- | --- | --- |
+${versions}
+
+The current catalogue is version ${catalog.catalogVersion}: ${catalog.types.length} components, ${catalog.events.length} events and ${catalog.icons.names.length} icons. Its machine-readable schema is [catalog.json](/catalog.json).
+
+## What the VM has
+
+ECMAScript itself, \`console\`, \`setTimeout\` and \`setInterval\`, \`queueMicrotask\` and \`performance.now()\`. No DOM, \`fetch\`, \`URL\`, \`TextEncoder\`, \`atob\`, \`Intl\`, \`eval\` or \`new Function\`: \`parseUrl(url)\` stands in for \`URL\`, and the host formats what needs a locale (a [Timestamp](/timestamp)). A step that runs past ${catalog.limits.stepBudgetMs} ms stops the app with "stopped responding", so filter with plain substrings and send heavy work to the worker.
+
+## For agents
+
+Every page is also Markdown: add \`.md\` to its address ([chart.md](/chart.md)). [llms.txt](/llms.txt) lists the pages, [llms-full.txt](/llms-full.txt) has all of them in one file, and [catalog.json](/catalog.json) is the canonical schema.
+`
+
+export const API_MD = `Everything outside the tree goes through \`iii\`, as a request the app checks. Each one returns a promise; a failed request rejects with an \`IiiError\` whose \`code\` is one of the catalogue's [error codes](/protocol#error-codes).
+
+\`\`\`tsx
+import { iii, IiiError } from '@iii-dev/native-ui'
+\`\`\`
+
+| | |
+| --- | --- |
+| \`iii.app\` | \`{ key: 'worker:<ns>', ns }\` |
+| \`iii.call(fn, payload?, { timeoutMs? })\` | Calls a function of the app's own namespace. |
+| \`iii.on(fn, { args?, filters? }, handler)\` | Observes a function of the app's namespace; returns an unsubscribe. |
+| \`iii.nav\` | \`push\`, \`pop\`, \`replace\`, \`popToRoot\` over the pages of \`defineApp\`. |
+| \`iii.ui\` | \`toast\` (with an action), \`actionMenu\`, \`confirm\`, \`prompt\`, \`focus\`. |
+| \`iii.storage\` | \`get\`, \`set\`, \`remove\`, \`keys\`, on the device. |
+| \`iii.env\`, \`iii.onEnv\` | The window class, posture, platform, visibility, theme, locale and network. |
+| \`iii.clipboard.writeText\`, \`iii.openUrl\`, \`iii.share\`, \`iii.saveFile\` | The system's clipboard, browser, share sheet and files. |
+| \`iii.reportError(err, { fatal? })\` | The log, or the app's failure screen. |
+
+## Calls and observers
+
+\`iii.call(fn, payload?, { timeoutMs? })\` calls a function of the app's own namespace (\`<ns>::…\`, never \`iii::…\` or \`engine::…\`: those are refused before they reach the host, with \`forbidden\`). \`timeoutMs\` defaults to ${catalog.limits.callTimeoutMsDefault.toLocaleString('en-US')} and goes up to ${catalog.limits.callTimeoutMsMax.toLocaleString('en-US')}. Every call can fail or hang: clear a loading state in a \`finally\`.
+
+\`iii.on(fn, { args?, filters? }, handler)\` observes a function: the handler runs with each of its outputs. It returns an unsubscribe function with a \`ready\` promise: observe first, then read the initial state after \`ready\`, and nothing falls between the two.
+
+\`\`\`tsx
+const [tickets, setTickets] = createSignal<Ticket[]>([])
+const stop = iii.on<Ticket>('kanban::on-change', {}, (t) => setTickets((all) => upsert(all, t)))
+await stop.ready
+setTickets((await iii.call<{ tickets: Ticket[] }>('kanban::tickets::list')).tickets)
+\`\`\`
+
+The hooks wrap both for a component's lifetime: \`useCall(fn, payload?)\` is a Solid resource that calls again when \`payload()\` changes, and \`useObserve(fn, source, handler)\` observes while the scope lives.
+
+\`\`\`example
+api-call
+\`\`\`
+
+## Navigation
+
+\`iii.nav.push(page, params)\` stacks a page of \`defineApp\` and resolves with what it leaves with: \`usePage().pop(result)\`, or \`null\` after Back. \`usePage().replace(name, params)\` swaps the page's card for another page, \`iii.nav.popToRoot()\` goes home (\`iii.nav.pop(page, result)\` and \`iii.nav.replace(page, name, params)\` take the page explicitly). A page declared \`modal\` shows an X instead of the chevron.
+
+\`\`\`tsx
+const picked = await iii.nav.push('pick', { from: 'today' })
+if (picked) setDate(picked as string)
+
+function Pick() {
+  const page = usePage()
+  return <Button onPress={() => page.pop('2026-11-27')}>Pick today</Button>
+}
+\`\`\`
+
+\`\`\`example
+api-nav
+\`\`\`
+
+## Toasts, menus and dialogs
+
+- \`iii.ui.toast(text, kind?)\`: a notice; \`kind\` is \`info\`, \`success\` or \`error\`.
+- \`iii.ui.toast(text, { kind?, action })\` (catalogue 3): a toast with a button, which is a question: it resolves \`true\` when the person taps the action (Undo), \`false\` when the toast goes away.
+- \`iii.ui.actionMenu(anchor, { title?, subtitle?, actions })\`: an action sheet on a phone, a menu at the \`anchor\` node (a \`ref\`) on a desktop; each action has a \`label\` and optionally an \`icon\`, \`hint\`, \`checked\` or \`destructive\`. Resolves with the index tapped, or -1.
+- \`iii.ui.confirm({ title, message?, confirm, destructive? })\` resolves \`true\` or \`false\`; \`iii.ui.prompt({ title, message?, initial?, placeholder?, confirm, keyboard?, mono? })\` with the text, or \`null\`.
+- \`iii.ui.focus(ref, focused?)\` gives a TextField the focus (or takes it away).
+
+\`\`\`tsx
+async function archive(id: string) {
+  move(id, 'archive')
+  if (await iii.ui.toast('Archived', { kind: 'success', action: 'Undo' })) move(id, 'inbox')
+}
+\`\`\`
+
+\`\`\`example
+api-ui
+\`\`\`
+
+## Storage
+
+\`iii.storage\` keeps JSON on the device, per environment and worker: \`get\`, \`set\`, \`remove\`, \`keys\`. Keys up to ${catalog.limits.maxStorageKeyChars} characters, values up to ${catalog.limits.maxStorageValueBytes / 1024} KiB, ${catalog.limits.maxStorageBytesPerWorker / 1024} KiB in all (\`quota\`). In the previews it lives in memory.
+
+\`\`\`example
+api-storage
+\`\`\`
+
+## The environment
+
+\`iii.env\` is reactive in Solid scopes, and \`iii.onEnv(handler)\` hears each change; \`useEnv()\` is the hook. \`windowClass\` is \`compact\` or \`wide\` (the cut is 720 dp), \`posture\` is \`flat\`, \`tabletop\` or \`book\`, \`platform\` is \`android\`, \`ios\`, \`ipados\`, \`macos\` or \`web\` (these previews), then \`visible\`, \`theme\`, \`locale\` and \`online\`. Use \`visible\` to stop work nobody sees. Don't lay [Lanes](/lanes) out from the window class: the host decides from its own width.
+
+\`\`\`example
+api-env
+\`\`\`
+
+## Clipboard, links, sharing and files
+
+\`iii.clipboard.writeText(text)\` copies. \`iii.openUrl(url)\` always asks the person first, with the address in view, and takes only http, https and mailto (another scheme is refused with \`forbidden\`). \`iii.share\` and \`iii.saveFile\` hand up to 25 MiB to the system.
+
+\`\`\`example
+api-clipboard-url
+\`\`\`
+
+## Errors
+
+\`iii.reportError(err)\` writes to the app's log; with \`{ fatal: true }\` it shows the app's failure screen, with Restart. An exception nobody catches does the same.
+`
+
+export const EXAMPLES_MD = `Whole screens built from the catalogue, each one app with its own pages, data and fakes. They are the best place to see how the pieces work together: a dashboard that observes live metrics, a board with drag and drop between lanes, a chat that loads older messages as you scroll up, and a settings form.
+
+## Dashboard
+
+\`\`\`example
+dashboard
+\`\`\`
+
+## Board
+
+\`\`\`example
+board
+\`\`\`
+
+## Chat
+
+\`\`\`example
+chat
+\`\`\`
+
+## Settings
+
+\`\`\`example
+settings
+\`\`\`
+`

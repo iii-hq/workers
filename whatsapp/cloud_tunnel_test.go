@@ -25,6 +25,8 @@ type fakeTunnelRPC struct {
 	loseAcquireReply bool
 	failStatus       bool
 	failRelease      bool
+	noPrerequisites  bool
+	opentunnel       bool
 }
 
 func newTunnelFixture(t *testing.T) (*DevelopmentTunnel, *fakeTunnelRPC) {
@@ -47,12 +49,24 @@ func (f *fakeTunnelRPC) call(_ context.Context, id string, input any) (json.RawM
 	switch id {
 	case "http::webhook-listener::status":
 		return json.Marshal(map[string]any{"applied": f.listener})
-	case "quick-tunnel::status":
+	case "tunnel::status":
 		if f.failStatus {
 			return nil, errors.New("transport secret-sentinel")
 		}
-		return json.Marshal(map[string]any{"tunnel_id": "webhooks", "status": f.status, "public_url": f.url, "leases": f.leases, "prerequisites": map[string]any{"cloudflared": map[string]bool{"found": f.cloudflared}}})
-	case "quick-tunnel::acquire":
+		answer := map[string]any{"tunnel_id": "webhooks", "status": f.status, "public_url": f.url, "leases": f.leases, "prerequisites": map[string]any{"cloudflared": map[string]bool{"found": f.cloudflared}}}
+		if f.noPrerequisites {
+			delete(answer, "prerequisites")
+		}
+		if f.opentunnel { // the real opentunnel shape: top-level provider, proxy_protocol on every lease
+			answer["provider"] = "opentunnel"
+			leases := []map[string]any{}
+			for _, l := range f.leases {
+				leases = append(leases, map[string]any{"lease_id": l.LeaseID, "consumer_id": l.ConsumerID, "tunnel_id": l.TunnelID, "expires_at": l.ExpiresAt, "proxy_protocol": "v2"})
+			}
+			answer["leases"] = leases
+		}
+		return json.Marshal(answer)
+	case "tunnel::acquire":
 		consumer := params["consumer_id"].(string)
 		expiry, err := time.Parse(time.RFC3339Nano, params["expires_at"].(string))
 		if err != nil {
@@ -72,7 +86,7 @@ func (f *fakeTunnelRPC) call(_ context.Context, id string, input any) (json.RawM
 			return nil, errors.New("reply lost")
 		}
 		return json.Marshal(map[string]any{"lease_id": "whatsapp-lease", "tunnel_id": "webhooks", "status": f.status, "public_url": f.url})
-	case "quick-tunnel::release":
+	case "tunnel::release":
 		if f.failRelease {
 			return nil, errors.New("release failed secret-sentinel")
 		}
@@ -128,7 +142,7 @@ func TestDevelopmentTunnelOwnLeaseAndConcurrentStart(t *testing.T) {
 		}()
 	}
 	group.Wait()
-	if fake.calls["quick-tunnel::acquire"] != 1 {
+	if fake.calls["tunnel::acquire"] != 1 {
 		t.Fatalf("duplicate leases: %v", fake.calls)
 	}
 	if len(fake.leases) != 2 {
@@ -172,7 +186,7 @@ func TestDevelopmentTunnelTracksAuthoritativeLifecycleAndExpiry(t *testing.T) {
 	tunnelResult(t, got, err, "starting")
 	got, err = service.Start(context.Background())
 	tunnelResult(t, got, err, "ready")
-	if fake.calls["quick-tunnel::acquire"] != 2 {
+	if fake.calls["tunnel::acquire"] != 2 {
 		t.Fatal("expired lease was not renewed")
 	}
 	fake.failStatus = true
@@ -191,7 +205,7 @@ func TestDevelopmentTunnelLostAcquireReplyAndRestartRecovery(t *testing.T) {
 	}
 	got, err = recovered.Start(context.Background())
 	tunnelResult(t, got, err, "ready")
-	if fake.calls["quick-tunnel::acquire"] != 1 {
+	if fake.calls["tunnel::acquire"] != 1 {
 		t.Fatal("restart acquired duplicate lease")
 	}
 	if err = recovered.Close(context.Background()); err != nil {
@@ -211,7 +225,7 @@ func TestDevelopmentTunnelLostAcquireReplyAndRestartRecovery(t *testing.T) {
 	deadline := time.After(2 * time.Second)
 	for {
 		fake.mu.Lock()
-		acquired := fake.calls["quick-tunnel::acquire"] == 2
+		acquired := fake.calls["tunnel::acquire"] == 2
 		fake.mu.Unlock()
 		if acquired {
 			break
@@ -272,18 +286,31 @@ func TestDevelopmentTunnelPreflightAndURLValidation(t *testing.T) {
 			test.update(service, fake)
 			got, err := service.Start(context.Background())
 			tunnelResult(t, got, err, "unavailable")
-			if fake.calls["quick-tunnel::acquire"] != 0 {
+			if fake.calls["tunnel::acquire"] != 0 {
 				t.Fatal("acquired before prerequisites")
 			}
 		})
 	}
-	for _, url := range []string{"http://valid.trycloudflare.com", "https://evil.com", "https://sub.sub.trycloudflare.com", "https://good.trycloudflare.com/path", "https://good.trycloudflare.com:443", "https://user@good.trycloudflare.com", "https://good.trycloudflare.com?token=x", "https://-bad.trycloudflare.com", "https://good.trycloudflare.com/"} {
+	for _, url := range []string{"http://valid.trycloudflare.com", "https://evil.com", "https://sub.sub.trycloudflare.com", "https://good.trycloudflare.com/path", "https://good.trycloudflare.com:443", "https://user@good.trycloudflare.com", "https://good.trycloudflare.com?token=x", "https://-bad.trycloudflare.com", "https://good.trycloudflare.com/",
+		"https://abc234.opentunnel.xyz", "https://a.b.c.opentunnel.xyz", "https://opentunnel.xyz", "http://r0ute234abcd5678.abc234.opentunnel.xyz", "https://r0ute234abcd5678.abc234.opentunnel.xyz.evil.test", "https://r0ute234abcd5678.abc234.opentunnelxxyz", "https://r0ute234abcd5678.abc234.opentunnel.xyz:443", "https://r0ute234abcd5678.abc234.opentunnel.xyz/path", "https://r0ute234abcd5678.abc234.opentunnel.xyz/", "https://user@r0ute234abcd5678.abc234.opentunnel.xyz", "https://r0ute234abcd5678.abc234.opentunnel.xyz?token=x", "https://R0UTE.abc234.opentunnel.xyz", "https://-bad.abc234.opentunnel.xyz",
+		"https://r0ute234abcd5678.abc234.opentunnel.xyz.", "https://good.trycloudflare.com.", "https://x.abc234.OpenTunnel.XYZ"} {
 		t.Run(url, func(t *testing.T) {
 			service, fake := newTunnelFixture(t)
 			fake.url = url
 			got, err := service.Start(context.Background())
 			tunnelResult(t, got, err, "failed")
 		})
+	}
+}
+func TestDevelopmentTunnelAcceptsOpenTunnelURL(t *testing.T) {
+	service, fake := newTunnelFixture(t)
+	fake.url = "https://r0ute234abcd5678.abc234.opentunnel.xyz"
+	fake.noPrerequisites = true
+	fake.opentunnel = true
+	got, err := service.Start(context.Background())
+	status := tunnelResult(t, got, err, "ready")
+	if *status.PublicURL != fake.url || *status.WebhookURL != fake.url+status.WebhookPath {
+		t.Fatalf("public=%s webhook=%s", *status.PublicURL, *status.WebhookURL)
 	}
 }
 func TestDevelopmentTunnelPersistenceIsPrivateAndCannotReleaseForeignLease(t *testing.T) {
@@ -316,7 +343,7 @@ func TestDevelopmentTunnelPersistenceIsPrivateAndCannotReleaseForeignLease(t *te
 	unsafe := newDevelopmentTunnel(context.Background(), service.config, fake.call)
 	got, err = unsafe.Start(context.Background())
 	tunnelResult(t, got, err, "unavailable")
-	if fake.calls["quick-tunnel::acquire"] != 0 {
+	if fake.calls["tunnel::acquire"] != 0 {
 		t.Fatal("unsafe persistence acquired a tunnel")
 	}
 }
@@ -341,7 +368,7 @@ func TestDevelopmentTunnelRenewalWakesWithoutChangingConsumer(t *testing.T) {
 	deadline := time.After(2 * time.Second)
 	for {
 		fake.mu.Lock()
-		renewed := fake.calls["quick-tunnel::acquire"] == 2
+		renewed := fake.calls["tunnel::acquire"] == 2
 		fake.mu.Unlock()
 		if renewed {
 			break

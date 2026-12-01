@@ -2,8 +2,8 @@
 
 [package]
 name = "memory"
-version = "0.3.1"
-edition = "2021"
+version = "0.3.23"
+edition = "2024"
 publish = false
 
 [[bin]]
@@ -18,8 +18,8 @@ path = "src/lib.rs"
 # The same exact pin as the `iii-console-ui` crate: both are `=` requirements
 # so they must resolve to a single version, and the injectable UI helper must
 # never drag a worker onto a different SDK build.
-iii-sdk = "=0.26.0-rc.5"
-iii-helpers = "=0.26.0-rc.5"
+iii-sdk = "=0.27.0"
+iii-helpers = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
 # Worker-side injectable console UI (content function + one ade::ui::asset
 # observer per asset + hot-reload watcher) — direct path link, never published.
@@ -27,13 +27,12 @@ iii-console-ui = { path = "../crates/console-ui" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = "0.9"
+serde_yaml_ng = "0.10"
 anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
-async-trait = "0.1"
 # Local-time dates for extraction excerpts and injected memories.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 regex = "1"
@@ -43,6 +42,9 @@ schemars = "0.8"
 
 [dev-dependencies]
 tempfile = "3"
+# In-process SDK transport for hook tests; never a live engine.
+futures-util = "0.3"
+tokio-tungstenite = "0.28"
 
 # Release binary size: strip drops the symbol table too (panic backtraces
 # become unresolved addresses); fat LTO + a single codegen unit let the

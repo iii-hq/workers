@@ -64,8 +64,16 @@ interface ChatSettingsSheetProps {
   onWorkingDirChange?: (next: string) => void
   onThinkingLevelChange: (next: ThinkingLevel) => void
   onPermissionModeChange: (next: PermissionMode) => void
-  /** A compact composer has no attach button of its own: it lives here. */
+  /** A phone composer has no attach button of its own: it lives here. */
   onAttachFiles?: () => void
+  /** Attaching follows the editor, not the turn options: a queued message
+ can still take files mid-stream. Defaults to `disabled`. */
+  attachDisabled?: boolean
+  /**
+   * A worker's per-session controls (the judge picker): on a phone they
+   * live here, under the model, instead of on the one-row toolbar.
+   */
+  controls?: ReactNode
 }
 
 interface SettingsSectionProps {
@@ -85,7 +93,7 @@ function SettingsSection({
     <section aria-labelledby={id} className={className}>
       <h3
         id={id}
-        className="mb-2 px-1 font-sans text-[11px] font-medium text-ink-ghost"
+        className="mb-2 px-1 font-sans text-meta font-medium text-ink-ghost"
       >
         {label}
       </h3>
@@ -130,6 +138,8 @@ export function ChatSettingsSheet({
   onThinkingLevelChange,
   onPermissionModeChange,
   onAttachFiles,
+  attachDisabled,
+  controls,
 }: ChatSettingsSheetProps) {
   const navigation = useSheetNavigation<ChatSettingsPage>('settings')
   const [configurationProvider, setConfigurationProvider] = useState<
@@ -174,7 +184,7 @@ export function ChatSettingsSheet({
                 <SheetMenuRow
                   label="Attach files"
                   icon={<Paperclip className="size-[18px]" aria-hidden />}
-                  disabled={disabled}
+                  disabled={attachDisabled ?? disabled}
                   onClick={onAttachFiles}
                 />
               </SettingsSection>
@@ -184,7 +194,7 @@ export function ChatSettingsSheet({
                 label={modelPresentation.label}
                 value={
                   modelPresentation.provider ? (
-                    <span className="rounded-full bg-surface-active px-2 py-0.5 text-[11px] font-medium">
+                    <span className="rounded-full bg-surface-active px-2 py-0.5 text-meta font-medium">
                       {modelPresentation.provider}
                     </span>
                   ) : undefined
@@ -194,6 +204,13 @@ export function ChatSettingsSheet({
                 onClick={() => navigation.push('model')}
               />
             </SettingsSection>
+            {controls ? (
+              <SettingsSection id="chat-settings-session" label="Session">
+                <div className="flex flex-wrap items-center gap-2 px-1 py-1">
+                  {controls}
+                </div>
+              </SettingsSection>
+            ) : null}
 
             {showPermissionMode || (showMemoryBank && onMemoryBankChange) ? (
               <SettingsSection id="chat-settings-behavior" label="Behavior">
@@ -360,8 +377,8 @@ export function ChatSettingsSheet({
             title="Working directory"
             description={
               worktreePicker?.enabled
-                ? 'Choose a recent project, folder, or managed worktree.'
-                : 'Choose a recent project or browse folders.'
+                ? 'Choose a saved folder, browse for one, or pick a managed worktree.'
+                : 'Choose a saved folder or browse for one.'
             }
             onBack={navigation.back}
             backLabel="Back to chat settings"

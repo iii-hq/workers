@@ -10,8 +10,8 @@ use judge_contract::EvaluateResponse;
 use judge_openai::{
     CANCEL_ID as CANCEL_FUNCTION_ID, EVALUATE_ID as FUNCTION_ID, MODELS_ID as MODELS_FUNCTION_ID,
 };
-use serde_json::{json, Value};
-use support::{connect, invoke, wait_for, Engine};
+use serde_json::{Value, json};
+use support::{Engine, connect, invoke, wait_for};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -102,7 +102,9 @@ async fn independent_consumer_evaluates_mixed_decisions_and_lists_models() {
         sent,
         json!({
             "model": "gpt-6-luna",
-            "input": "{\"message\":\"Sign-in is blocked\"}",
+            "input": [{"role": "user", "content": [
+                {"type": "input_json", "data": {"message": "Sign-in is blocked"}}
+            ]}],
             "questions": [
                 {"type":"choice", "name":"department", "instructions":"Which choice best fits the input?",
                  "choices":[{"value":"billing"}, {"value":"support", "description":"{\"scope\":\"bugs\"}"}]},
@@ -132,7 +134,7 @@ async fn independent_consumer_evaluates_mixed_decisions_and_lists_models() {
     assert_eq!(listed["status"], "ok", "{listed}");
     assert_eq!(
         listed["models"],
-        json!([{"name":"gpt-6-luna", "description":"OpenAI Decisions (beta)",
+        json!([{"name":"gpt-6-luna", "description":"OpenAI Decisions",
                 "release_date":"2026-09-14", "context_window":922000}])
     );
     assert_eq!(listed["stats"]["input_tokens"], 0);

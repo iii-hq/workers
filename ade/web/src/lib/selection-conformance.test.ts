@@ -26,7 +26,9 @@ const neutralSelectionRules: Array<[path: string, selector: string]> = [
   ['ade/ui/styles.css', '.console-catalog-row[data-selected="true"]'],
   ['computer/ui/styles.css', '.cp-ui-rail-row.active::before'],
   ['memory/ui/styles.css', '.mem-ui-tagbtn.active'],
-  ['iii-directory/ui/styles.css', '.dir-ui-nav-row.active::before'],
+  // The Directory redesign (7a742b7e0) swapped the nav rows' edge rail for a
+  // wash across the selected library row.
+  ['iii-directory/ui/styles.css', '.dir-lib-row[aria-current="true"]'],
   ['worktree/ui/styles.css', '.wt-ui-edge.selected'],
   ['worktree/ui/styles.css', '.wt-ui-node.selected::before'],
   ['database/ui/styles.css', '.db-tree-row.active::before'],
@@ -35,8 +37,9 @@ const neutralSelectionRules: Array<[path: string, selector: string]> = [
   // selected tab and the toggled-on chrome control are the selection now.
   ['browser/ui/styles.css', '.br-ui-tab.is-active'],
   ['browser/ui/styles.css', '.br-ui-chrome-btn.is-on'],
+  // The browser settings rail became the shared line tabs, so its selected
+  // section is this recipe too.
   ['ade/web/src/styles/ui-recipes.css', '.iii-ui-tab[aria-selected="true"]'],
-  ['browser/ui/styles.css', '.br-cfg-nav-row.active'],
   ['github/ui/styles.css', '.gh-ui-node-selected'],
   ['github/ui/styles.css', '.gh-ui-graph-row.selected'],
   // The monitor rebuild (a8ed4889f) split eval/ui/styles.css into imports and
@@ -52,7 +55,7 @@ const neutralSelectionRules: Array<[path: string, selector: string]> = [
   // The terminal tabs mark the open one with an attribute since the tab-row
   // redesign.
   ['ide/ui/styles.css', '.shui-terminal-tab[data-active]'],
-  ['ade/ui/styles.css', '.console-catalog-header-toggle[aria-pressed="true"]'],
+  ['ade/ui/styles.css', '.console-catalog-filter[data-active]'],
   ['sandbox-code-runner/ui/src/styles/page.css', '.cr-page-toggle.on'],
 ]
 
@@ -77,9 +80,9 @@ describe('neutral selection contract', () => {
       'ade/web/src/components/chat/SessionAddonsPicker.tsx',
       'ade/web/src/components/chat/MemoryChip.tsx',
       'ade/web/src/pages/Configuration/index.tsx',
-      'ade/web/src/pages/TracesV2/components/ViewsDropdown.tsx',
-      'ade/web/src/pages/TracesV2/components/WaterfallChart.tsx',
-      'ade/web/src/pages/TracesV2/components/timeline/spanVisuals.tsx',
+      'packages/traces-ui/src/components/ViewsDropdown.tsx',
+      'packages/traces-ui/src/components/WaterfallChart.tsx',
+      'packages/traces-ui/src/components/timeline/spanVisuals.tsx',
     ].map((path) => readFileSync(join(repoRoot, path), 'utf8'))
 
     for (const source of sources) {

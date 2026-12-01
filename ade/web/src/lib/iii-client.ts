@@ -19,6 +19,7 @@
  */
 
 import {
+  type Capture,
   type IIIConnectionState,
   type InitOptions,
   type ISdk,
@@ -46,7 +47,19 @@ export interface ObserveSource {
    * each with an explicit operator: `{ 'input.session_id': { $eq: id } }`.
    */
   filters?: Record<string, unknown>
-  /** What the target receives: the event (`'output'`, the default), the call's `'input'`, or the `'envelope'`. */
+  /**
+   * The fields of the observed call the target receives, as the engine's
+   * envelope `{ observer_id, status, input?, output?, error?, caller?, ... }`.
+   * Unset, the target receives the observed function's output itself (the
+   * host captures `output` and hands the handler `envelope.output`).
+   */
+  capture?: Capture[]
+  /**
+   * @deprecated iii removed `deliver`; use `capture`. Still accepted from
+   * injected UI built against older consoles: `'output'` / `'input'` hand the
+   * target that field of the envelope, `'envelope'` the envelope. Never sent
+   * to the engine.
+   */
   deliver?: 'envelope' | 'input' | 'output'
 }
 
@@ -64,8 +77,23 @@ export interface CallOptions {
   namespace?: string
 }
 
+/**
+ * Where this page's client is connected: the WebSocket it opened (the ADE
+ * worker's `/ws` proxy, or a build-time override), the namespace it joined,
+ * and — when the ADE worker reports it on `/runtime` — the engine that
+ * proxy forwards to, credentials stripped. What the header's engine
+ * indicator shows.
+ */
+export interface EngineConnectionInfo {
+  wsUrl: string
+  namespace?: string
+  engineUrl?: string
+}
+
 export interface IiiClient {
   browserId: string
+  /** Where this client is connected; fixed for the client's life. */
+  connection: EngineConnectionInfo
   /**
    * Call an iii function and await its result. Thin wrapper over the SDK's
    * `call({ function_id, payload })`.
@@ -89,8 +117,9 @@ export interface IiiClient {
   /**
    * Observe `source` with `target`, a function registered with `on()` by
    * its full id. Returns its disposer, which `dispose()` also runs.
-   * `deliver` defaults to `'output'`, so the handler receives the event the
-   * observed function returned:
+   * Without `capture` the handler receives the event the observed function
+   * returned (the host captures `output` and unwraps the envelope); with
+   * `capture` it receives the envelope:
    *   const off = client.on('foo', handler)
    *   const offObserver = client.observe(
    *     { function_id: 'session::on-created', filters: { 'input.session_id': { $eq: id } } },
@@ -119,6 +148,8 @@ interface Deps {
 
 let _clientPromise: Promise<IiiClient> | null = null
 let _deps: Deps = defaultDeps()
+/** The engine URL the ADE worker reported on `/runtime`, if it did. */
+let _runtimeEngineUrl: string | undefined
 
 function defaultDeps(): Deps {
   return {
@@ -164,6 +195,7 @@ export function __setIiiClientDepsForTests(overrides: Partial<Deps>): void {
 export function __resetIiiClientForTests(): void {
   _deps = defaultDeps()
   _clientPromise = null
+  _runtimeEngineUrl = undefined
 }
 
 async function bootstrap(deps: Deps): Promise<IiiClient> {
@@ -174,16 +206,41 @@ async function bootstrap(deps: Deps): Promise<IiiClient> {
     wsUrl,
     namespace === undefined ? undefined : { namespace },
   )
-  return wrapSdk(sdk, browserId)
+  // `/runtime` names the engine behind the ADE's `/ws` proxy. A socket
+  // pointed elsewhere (`VITE_ENGINE_WS_URL`) is its own engine, so the
+  // proxy's upstream would name the wrong one.
+  const engineUrl = engineWsOverride() ? undefined : _runtimeEngineUrl
+  return wrapSdk(sdk, browserId, {
+    wsUrl,
+    ...(namespace === undefined ? {} : { namespace }),
+    ...(engineUrl === undefined ? {} : { engineUrl }),
+  })
 }
 
-export function wrapSdk(sdk: ISdk, browserId: string): IiiClient {
+export function wrapSdk(
+  sdk: ISdk,
+  browserId: string,
+  connection: EngineConnectionInfo = { wsUrl: '' },
+): IiiClient {
   // Track per-functionId unregister fns so dispose() can clean them all up
   // even if individual `on()` callers forgot.
   const handlerUnregisters = new Set<() => void>()
   // Same idea for observers, so an unmount that forgets to dispose still
   // releases the engine-side observer on dispose().
   const observerDisposers = new Set<() => void>()
+  // Observers whose target is handed one field of the envelope (no
+  // `capture` asked, or a legacy `deliver`), by observer id.
+  const projections = new Map<string, 'input' | 'output'>()
+
+  function project(data: unknown): unknown {
+    if (typeof data !== 'object' || data === null) return data
+    const observerId = (data as { observer_id?: unknown }).observer_id
+    if (typeof observerId !== 'string') return data
+    const field = projections.get(observerId)
+    if (!field) return data
+    // As the raw delivery did: a call without the field gives null.
+    return (data as Record<string, unknown>)[field] ?? null
+  }
 
   const DEFAULT_CALL_TIMEOUT_MS = 5 * 60 * 1000
 
@@ -228,7 +285,10 @@ export function wrapSdk(sdk: ISdk, browserId: string): IiiClient {
       // Promise<unknown>). We never want to send a result back, and one
       // listener's failure must not starve the others.
       const wrapped: RemoteFunctionHandler = async (data: unknown) => {
-        await Promise.allSettled([...listeners].map(async (fn) => fn(data)))
+        const delivered = project(data)
+        await Promise.allSettled(
+          [...listeners].map(async (fn) => fn(delivered)),
+        )
         return null
       }
       // Every handler registered here is a browser-local console plumbing fn
@@ -277,20 +337,29 @@ export function wrapSdk(sdk: ISdk, browserId: string): IiiClient {
     const spec: ObserveSource =
       typeof source === 'string' ? { function_id: source } : source
     const namespace = spec.namespace ?? sourceNamespace(spec.function_id)
+    const { deliver, capture, ...rest } = spec
+    const field = capture
+      ? undefined
+      : deliver === 'envelope'
+        ? undefined
+        : (deliver ?? 'output')
+    const sent = capture ?? (field ? [field] : undefined)
     const handle = sdk.observe(
       {
-        ...spec,
-        deliver: spec.deliver ?? 'output',
+        ...rest,
+        ...(sent ? { capture: sent } : {}),
         ...(namespace === undefined ? {} : { namespace }),
       } as SdkObserveSource,
       target,
       options,
     )
+    if (field) projections.set(handle.id, field)
     let active = true
     const disposeObserver = () => {
       if (!active) return
       active = false
       observerDisposers.delete(disposeObserver)
+      projections.delete(handle.id)
       handle.dispose().catch(() => {
         // SDK already disposed; the engine drops the observer with the tab.
       })
@@ -317,6 +386,7 @@ export function wrapSdk(sdk: ISdk, browserId: string): IiiClient {
 
   return {
     browserId,
+    connection,
     call,
     trigger: call,
     on,
@@ -335,11 +405,16 @@ export function wrapSdk(sdk: ISdk, browserId: string): IiiClient {
  *      to the engine.
  * Outside a browser (tests), default to `ws://127.0.0.1:49134`.
  */
-function resolveWsUrl(): string {
+function engineWsOverride(): string | undefined {
   const override = import.meta.env?.VITE_ENGINE_WS_URL as string | undefined
-  if (typeof override === 'string' && override.length > 0) {
-    return override
-  }
+  return typeof override === 'string' && override.length > 0
+    ? override
+    : undefined
+}
+
+function resolveWsUrl(): string {
+  const override = engineWsOverride()
+  if (override) return override
   if (typeof window !== 'undefined' && window.location) {
     const url = new URL('./ws', window.location.href)
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -373,7 +448,16 @@ async function resolveNamespace(): Promise<string | undefined> {
       `Runtime namespace request failed with HTTP ${response.status}; refusing to connect to default`,
     )
   }
-  const value = (await response.json()) as { namespace?: unknown }
+  const value = (await response.json()) as {
+    namespace?: unknown
+    engine_url?: unknown
+  }
+  // Older ADE workers do not report the engine; the indicator then names
+  // the proxy it reached instead.
+  _runtimeEngineUrl =
+    typeof value.engine_url === 'string' && value.engine_url.length > 0
+      ? value.engine_url
+      : undefined
   if (value.namespace === null || value.namespace === undefined)
     return undefined
   if (typeof value.namespace === 'string' && value.namespace.length > 0) {

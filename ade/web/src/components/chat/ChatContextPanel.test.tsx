@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   dismiss: vi.fn(),
   unregister: vi.fn(),
   autoFix: vi.fn(),
+  openConversation: vi.fn(),
 }))
 
 vi.mock('@/lib/iii-client', () => ({
@@ -161,7 +162,7 @@ async function render(
           connectionState="connected"
           observers={observers}
           onDisposeObserver={mocks.unregister}
-          onOpenConversation={() => {}}
+          onOpenConversation={mocks.openConversation}
           shellAvailable
           githubAvailable={githubAvailable}
           kanbanAvailable={kanbanAvailable}
@@ -197,6 +198,7 @@ beforeEach(() => {
   mocks.dismiss.mockReset()
   mocks.unregister.mockReset()
   mocks.autoFix.mockReset()
+  mocks.openConversation.mockReset()
 })
 
 afterEach(() => {
@@ -265,7 +267,7 @@ describe('ChatContextPanel', () => {
     expect(view.textContent).toContain('Show less')
   })
 
-  it('lists sub-agents of every depth, running ones first', async () => {
+  it('lists sub-agents of every depth in tree order, whatever their status', async () => {
     const main = chat('main')
     const done = chat('d', {
       title: 'done-child',
@@ -280,9 +282,30 @@ describe('ChatContextPanel', () => {
     const view = await render(main, { conversations: [main, done, running] })
     const text = view.textContent ?? ''
     expect(text).toContain('running-grandchild')
-    expect(text.indexOf('running-grandchild')).toBeLessThan(
-      text.indexOf('done-child'),
+    // The parent before its child: a row never jumps when its status
+    // changes, which is what opening it does.
+    expect(text.indexOf('done-child')).toBeLessThan(
+      text.indexOf('running-grandchild'),
     )
+  })
+
+  it('marks an ended sub-agent with a quiet dot, never the live green', async () => {
+    // The chat's sub-agent card says "Ended" with no green; the panel row
+    // showed a green dot beside it that read as "active" (QA 2026-11-16).
+    const main = chat('main')
+    const ended = chat('e', {
+      title: 'ended-child',
+      parentId: 'main',
+      status: 'done',
+    })
+    const view = await render(main, { conversations: [main, ended] })
+    // The row frame: the open button, then its status and its menu.
+    const row = view.querySelector('[aria-label$="(completed)"]')?.parentElement
+    expect(row).not.toBeNull()
+    expect(row?.querySelector('.bg-ok')).toBeNull()
+    expect(row?.querySelector('.bg-accent')).toBeNull()
+    expect(row?.querySelector('.bg-ink-ghost')).not.toBeNull()
+    expect(view.textContent).not.toContain('1 active')
   })
 
   it('survives a link with a malformed escape', async () => {
@@ -378,8 +401,12 @@ describe('ChatContextPanel', () => {
         ],
       }),
     )
-    const assets = view.querySelector('section[aria-label="Assets"]')
-    expect(assets?.querySelector('button')?.textContent).toContain('3')
+    // Assets split into Images and Attachments (chat-projects D11).
+    const pictures = view.querySelector('section[aria-label="Images"]')
+    expect(pictures?.querySelector('button')?.textContent).toContain('1')
+    expect(pictures?.querySelector('[data-direction="sent"]')).not.toBeNull()
+    const assets = view.querySelector('section[aria-label="Attachments"]')
+    expect(assets?.querySelector('button')?.textContent).toContain('2')
     const img = view.querySelector('img[src="data:image/png;base64,AAAA"]')
     expect(img?.closest('button')?.getAttribute('aria-label')).toBe(
       'View shot.png',
@@ -460,9 +487,10 @@ describe('ChatContextPanel', () => {
 
     it('moves a section with its handle and keeps the move', async () => {
       const view = await render(withLinks)
-      expect(labels(view)).toEqual(['Project', 'Links', 'Tracking'])
+      // The common sections first, then the ADE's own (D11).
+      expect(labels(view)).toEqual(['Links', 'Tracking', 'Project'])
       const handle = view.querySelector(
-        'button[aria-label="Move Links"]',
+        'button[aria-label="Move Project"]',
       ) as HTMLButtonElement
       act(() => {
         handle.dispatchEvent(
@@ -473,56 +501,69 @@ describe('ChatContextPanel', () => {
       const kept: string[] = JSON.parse(
         window.localStorage.getItem('iii-context-order') ?? '[]',
       )
-      expect(kept.indexOf('links')).toBeLessThan(kept.indexOf('project'))
+      expect(kept.indexOf('project')).toBeLessThan(kept.indexOf('tracking'))
     })
 
     it("shows a worker's section with its summary, folded or empty", async () => {
       let report: (summary: ContextSectionSummary) => void = () => {}
+      let open: boolean | undefined
       const dispose = registerExtContextSection({
         id: 'sentinel-errors',
-        title: 'Sentinel',
+        title: 'Sentinel errors',
         order: 50,
         scope: 'sentinel',
         path: 'sentinel/ui.js',
-        render: ({ sessionId, setSummary }) => {
-          report = setSummary
-          return <p>errors of {sessionId}</p>
+        render: (props) => {
+          report = props.setSummary
+          open = props.open
+          return <p>errors of {props.sessionId}</p>
         },
       })
       try {
         const view = await render(withLinks)
         expect(labels(view)).toEqual([
-          'Sentinel',
-          'Project',
+          'Sentinel errors',
           'Links',
           'Tracking',
+          'Project',
         ])
         const section = () =>
-          view.querySelector('section[aria-label="Sentinel"]') as HTMLElement
-        expect(section().textContent).toContain('sentinel')
+          view.querySelector(
+            'section[aria-label="Sentinel errors"]',
+          ) as HTMLElement
+        const header = () =>
+          section().querySelector('button[aria-expanded]') as HTMLButtonElement
+        expect(header().textContent).toContain('sentinel')
         expect(section().textContent).toContain('errors of main')
+        expect(open).toBe(true)
 
-        act(() => report({ count: 2, brief: '2 new errors', tone: 'alert' }))
         act(() =>
-          (
-            section().querySelector(
-              'button[aria-expanded]',
-            ) as HTMLButtonElement
-          ).click(),
+          report({
+            // A count the brief does not spell, so only the badge can show it.
+            count: 9,
+            brief: '2 new errors',
+            tone: 'alert',
+            live: '1 running',
+          }),
         )
+        expect(header().textContent).toContain('1 running')
+        act(() => header().click())
         // Folded, the body stays mounted so its summary keeps up.
-        const header = section().querySelector('button[aria-expanded]')
-        expect(header?.textContent).toContain('2 new errors')
-        expect(header?.textContent).toContain('2')
+        expect(open).toBe(false)
+        expect(header().textContent).toContain('2 new errors')
+        expect(header().textContent).toContain('9')
+        expect(header().textContent).toContain('1 running')
+        expect(header().querySelector('.pulse-dot')).not.toBeNull()
         expect(section().textContent).toContain('errors of main')
 
         act(() => report({ empty: true }))
         expect(section().hidden).toBe(true)
-        expect(labels(view)).toEqual(['Project', 'Links', 'Tracking'])
+        expect(labels(view)).toEqual(['Links', 'Tracking', 'Project'])
       } finally {
         dispose()
       }
     })
+
     it("keeps the panel's own sections from a worker's id", async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       const dispose = registerExtContextSection({
@@ -534,7 +575,7 @@ describe('ChatContextPanel', () => {
       })
       try {
         const view = await render(withLinks)
-        expect(labels(view)).toEqual(['Project', 'Links', 'Tracking'])
+        expect(labels(view)).toEqual(['Links', 'Tracking', 'Project'])
         expect(view.textContent).not.toContain('rogue body')
         expect(warn).toHaveBeenCalled()
       } finally {
@@ -559,11 +600,14 @@ describe('ChatContextPanel', () => {
         }),
       )
       const view = await render(withLinks)
+      const header = () =>
+        view.querySelector(
+          'section[aria-label="Sentinel"] button[aria-expanded]',
+        )
+      // The worker's name reads as the title: it is not said twice.
+      expect(header()?.textContent).not.toContain('sentinel')
       act(() => report({ count: 7 }))
-      const count = () =>
-        view
-          .querySelector('section[aria-label="Sentinel"] button[aria-expanded]')
-          ?.textContent?.includes('7')
+      const count = () => header()?.textContent?.includes('7')
       expect(count()).toBe(true)
       // A hot reload registers the new script, then disposes the old one.
       const disposeNew = registerExtContextSection(
@@ -583,9 +627,9 @@ describe('ChatContextPanel', () => {
         'button[aria-label="Actions for o/r#9"]',
       ) as HTMLButtonElement
       await act(async () => {
-        trigger.dispatchEvent(
-          new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
-        )
+        // A Base UI menu trigger opens on the click (jsdom has no pointer
+        // type for the mousedown path).
+        trigger.click()
       })
       return view
     }
@@ -658,9 +702,9 @@ describe('ChatContextPanel', () => {
         'button[aria-label="Actions for o/r#9"]',
       ) as HTMLButtonElement
       await act(async () => {
-        trigger.dispatchEvent(
-          new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
-        )
+        // A Base UI menu trigger opens on the click (jsdom has no pointer
+        // type for the mousedown path).
+        trigger.click()
       })
       expect(item('Auto-fix')?.getAttribute('data-disabled')).toBeNull()
       await act(async () => item('Auto-fix')?.click())
@@ -698,9 +742,9 @@ describe('ChatContextPanel', () => {
         'button[aria-label="Actions for o/r#9"]',
       ) as HTMLButtonElement
       await act(async () => {
-        trigger.dispatchEvent(
-          new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
-        )
+        // A Base UI menu trigger opens on the click (jsdom has no pointer
+        // type for the mousedown path).
+        trigger.click()
       })
       expect(item('Auto-fix')?.getAttribute('aria-checked')).toBe('true')
       await act(async () => item('Auto-fix')?.click())
@@ -821,7 +865,7 @@ describe('ChatContextPanel', () => {
 
   it('asks for a folder when the chat has none', async () => {
     const view = await render(chat('main'))
-    expect(view.textContent).toContain('No project folder')
+    expect(view.textContent).toContain('No folder')
     expect(mocks.call).toHaveBeenCalledExactlyOnceWith('ade::context::list', {
       session_id: 'main',
     })

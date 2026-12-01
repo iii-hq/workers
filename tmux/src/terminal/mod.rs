@@ -17,29 +17,31 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use iii_sdk::errors::Error;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
-use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use crate::collector::{Collector, ConsoleClients};
-use crate::tmux_cli::{window_target, Tmux, WindowRef};
+use crate::tmux_cli::{Tmux, WindowRef, iii_vars, window_target};
 
 mod output_buffer;
 pub mod protocol;
+pub mod upload;
 
 use output_buffer::OutputBuffer;
 use protocol::{
     CloseResponse, OkResponse, OpenRequest, OpenResponse, OutputEvent, Replay, ReplayRequest,
-    ResizeRequest, ResizeResponse, SwitchRequest, SwitchResponse, TerminalRef, WriteRequest,
-    WriteResponse,
+    ResizeRequest, ResizeResponse, SwitchRequest, SwitchResponse, TerminalRef, UploadRequest,
+    UploadResponse, WriteRequest, WriteResponse,
 };
 
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -47,9 +49,10 @@ const OUTPUT_BUFFER_BYTES: usize = 1024 * 1024;
 const OUTPUT_FUNCTION_PREFIX: &str = "iii::tmux-ui::pty-output::console-";
 const REAP_EVERY: Duration = Duration::from_secs(5);
 const HUP_WAIT: Duration = Duration::from_millis(500);
-/// The worker's own identity must not leak into the client (and from there,
-/// through `update-environment`, into the session).
-const STRIPPED_ENV: [&str; 4] = ["TMUX", "TMUX_PANE", "III_WORKER_NAME", "III_NAMESPACE"];
+/// The worker's own tmux and `III_*` variables ([`iii_vars`]) must not leak
+/// into the client (and from there, through `update-environment`, into the
+/// session).
+const STRIPPED_ENV: [&str; 2] = ["TMUX", "TMUX_PANE"];
 
 struct Terminal {
     id: String,
@@ -108,6 +111,8 @@ pub struct TerminalManager {
     /// The engine's observe support (`IIIClient::engine_supports_observe`),
     /// which decides whether the payload's caller stamp may be read.
     engine_observes: Arc<dyn Fn() -> Option<bool> + Send + Sync>,
+    /// The cache folder uploads go under instead of this user's (tests).
+    upload_cache: Option<PathBuf>,
 }
 
 pub fn validate_output_function_id(function_id: &str) -> Result<(), String> {
@@ -162,9 +167,18 @@ fn require_caller(stamped: Option<&str>, engine_observes: Option<bool>) -> Resul
         .ok_or_else(|| "terminal calls require engine-stamped caller identity".to_string())
 }
 
-/// `tmux [-L name | -S path] -u attach-session -t <session>`.
+/// `tmux [-L name | -S path] [-T hyperlinks] -u attach-session -t <session>`.
+///
+/// `-T hyperlinks` says the client's terminal takes OSC 8 links, as every
+/// Console terminal does (xterm.js; SwiftTerm in the Apple app): tmux knows
+/// neither by name, and without the feature it drops the link a program
+/// prints and draws only its text (Claude Code's `owner/repo#123`), which
+/// then has nowhere to open. tmux 3.4 brought OSC 8.
 pub fn attach_args(tmux: &Tmux, session_id: &str) -> Vec<String> {
     let mut args = tmux.socket.args();
+    if tmux.at_least(3, 4) {
+        args.extend(["-T", "hyperlinks"].map(str::to_string));
+    }
     args.extend(["-u", "attach-session", "-t", session_id].map(str::to_string));
     args
 }
@@ -189,6 +203,9 @@ fn spawn_client(tmux: &Tmux, session_id: &str, cols: u16, rows: u16) -> anyhow::
         command.cwd(home);
     }
     for key in STRIPPED_ENV {
+        command.env_remove(key);
+    }
+    for key in iii_vars(std::env::vars_os()) {
         command.env_remove(key);
     }
     command.env("TERM", "xterm-256color");
@@ -241,7 +258,15 @@ impl TerminalManager {
             terminals: Arc::new(RwLock::new(HashMap::new())),
             on_change,
             engine_observes,
+            upload_cache: None,
         }
+    }
+
+    /// Uploads go under `cache` (`cache/iii/tmux/uploads`) instead of this
+    /// user's cache folder.
+    pub fn with_upload_cache(mut self, cache: PathBuf) -> Self {
+        self.upload_cache = Some(cache);
+        self
     }
 
     fn caller(&self, stamped: Option<&str>) -> Result<String, String> {
@@ -283,7 +308,7 @@ impl TerminalManager {
                 &window_target(&session_id, &WindowRef::Id(window_id)),
             ])
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.sentence())?;
         }
 
         let (cols, rows) = (request.cols, request.rows);
@@ -485,6 +510,34 @@ impl TerminalManager {
         Ok(WriteResponse { written })
     }
 
+    /// Writes a file the page is pasting to a new folder of its own and
+    /// answers its path; the page pastes the path itself, nothing is typed
+    /// here.
+    pub async fn upload(&self, request: UploadRequest) -> Result<UploadResponse, String> {
+        self.authenticated(&request.terminal).await?;
+        let cache = match &self.upload_cache {
+            Some(cache) => cache.clone(),
+            None => upload::this_cache_folder()?,
+        };
+        let UploadRequest {
+            name, data, mime, ..
+        } = request;
+        // Decoding up to 16 MiB of base64 blocks as much as the disk does.
+        let saved = tokio::task::spawn_blocking(move || {
+            upload::save(&cache, &name, mime.as_deref(), &data)
+        })
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "upload task ended");
+            "The file could not be saved.".to_string()
+        })??;
+        Ok(UploadResponse {
+            path: saved.path.to_string_lossy().into_owned(),
+            bytes: saved.bytes,
+            mime: saved.mime,
+        })
+    }
+
     pub async fn resize(&self, request: ResizeRequest) -> Result<ResizeResponse, String> {
         validate_size(request.cols, request.rows)?;
         let terminal = self.authenticated(&request.terminal).await?;
@@ -528,7 +581,7 @@ impl TerminalManager {
         };
         tmux.run(["switch-client", "-c", tty, "-t", &session_id])
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.sentence())?;
         if let Some(window_id) = window_id {
             tmux.run([
                 "select-window",
@@ -536,7 +589,7 @@ impl TerminalManager {
                 &window_target(&session_id, &WindowRef::Id(window_id)),
             ])
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.sentence())?;
         }
         (self.on_change)();
         Ok(SwitchResponse { session_id })
@@ -558,7 +611,7 @@ impl TerminalManager {
         let tmux = self.collector.tmux().await?;
         tmux.run(["refresh-client", "-t", tty])
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.sentence())?;
         Ok(OkResponse { ok: true })
     }
 
@@ -627,8 +680,8 @@ impl TerminalManager {
 
 /// Registers one `tmux::terminal::*` function. None of them can be observed
 /// (`NOT_OBSERVABLE`): `open` returns the terminal's `access_key`, every other
-/// call carries it, and `write` carries the keystrokes typed into the
-/// terminal.
+/// call carries it, `write` carries the keystrokes typed into the terminal and
+/// `upload` the file being pasted.
 macro_rules! register_terminal_fn {
     ($iii:expr, $manager:expr, $id:expr, $desc:expr, $req:ty, $method:ident) => {{
         let manager = $manager.clone();
@@ -645,14 +698,39 @@ macro_rules! register_terminal_fn {
     }};
 }
 
-pub const FUNCTIONS: [(&str, &str); 7] = [
-    ("tmux::terminal::open", "Attach a console terminal to a tmux session as a real tmux client running in a PTY. Output is pushed to the page's handler."),
-    ("tmux::terminal::write", "Write base64 keyboard input to a console terminal's tmux client."),
-    ("tmux::terminal::resize", "Resize a console terminal; also its heartbeat."),
-    ("tmux::terminal::switch", "Move only this console terminal's tmux client to another session (switch-client), optionally selecting a window there."),
-    ("tmux::terminal::replay", "Re-send buffered output frames after a sequence, for gap repair."),
-    ("tmux::terminal::redraw", "Ask tmux to repaint the console terminal's whole screen (refresh-client)."),
-    ("tmux::terminal::close", "Detach a console terminal's tmux client. The session keeps running."),
+pub const FUNCTIONS: [(&str, &str); 8] = [
+    (
+        "tmux::terminal::open",
+        "Attach a console terminal to a tmux session as a real tmux client running in a PTY. Output is pushed to the page's handler.",
+    ),
+    (
+        "tmux::terminal::write",
+        "Write base64 keyboard input to a console terminal's tmux client.",
+    ),
+    (
+        "tmux::terminal::resize",
+        "Resize a console terminal; also its heartbeat.",
+    ),
+    (
+        "tmux::terminal::switch",
+        "Move only this console terminal's tmux client to another session (switch-client), optionally selecting a window there.",
+    ),
+    (
+        "tmux::terminal::replay",
+        "Re-send buffered output frames after a sequence, for gap repair.",
+    ),
+    (
+        "tmux::terminal::redraw",
+        "Ask tmux to repaint the console terminal's whole screen (refresh-client).",
+    ),
+    (
+        "tmux::terminal::close",
+        "Detach a console terminal's tmux client. The session keeps running.",
+    ),
+    (
+        "tmux::terminal::upload",
+        "Save a file being pasted into a console terminal (any type, base64, at most 12 MiB) in a new folder of its own in the cache folder of the user this worker runs as, under its name made safe, and answer its path for the page to paste. It types nothing; uploads older than 7 days, and the oldest past 256 MiB, are removed.",
+    ),
 ];
 
 pub fn register(iii: &IIIClient, manager: TerminalManager) {
@@ -712,13 +790,21 @@ pub fn register(iii: &IIIClient, manager: TerminalManager) {
         TerminalRef,
         close
     );
+    register_terminal_fn!(
+        iii,
+        manager,
+        FUNCTIONS[7].0,
+        FUNCTIONS[7].1,
+        UploadRequest,
+        upload
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tmux_cli::Socket;
-    use iii_sdk::{scope, Activation, Caller, InvocationCtx};
+    use iii_sdk::{Activation, Caller, InvocationCtx, scope};
 
     #[test]
     fn output_target_is_this_pages_console_handler() {
@@ -800,10 +886,12 @@ mod tests {
         // the engine's support is known, nothing is trusted either.
         for engine in [Some(true), None] {
             for caller in [None, stamped_caller(""), Some(Caller::default())] {
-                assert!(caller_in(invocation(caller, None), Some("page"), engine)
-                    .await
-                    .unwrap_err()
-                    .contains("require engine-stamped caller identity"));
+                assert!(
+                    caller_in(invocation(caller, None), Some("page"), engine)
+                        .await
+                        .unwrap_err()
+                        .contains("require engine-stamped caller identity")
+                );
             }
             assert!(require_caller(Some("page"), engine).is_err());
         }
@@ -818,9 +906,11 @@ mod tests {
                     caller_in(invocation(None, None), stamped, engine).await,
                     caller_in(invocation(stamped_caller(""), None), stamped, engine).await,
                 ] {
-                    assert!(result
-                        .unwrap_err()
-                        .contains("require engine-stamped caller identity"));
+                    assert!(
+                        result
+                            .unwrap_err()
+                            .contains("require engine-stamped caller identity")
+                    );
                 }
             }
         }
@@ -851,14 +941,29 @@ mod tests {
     }
 
     #[test]
-    fn attach_uses_the_configured_socket() {
-        let tmux = Tmux {
+    fn attach_uses_the_configured_socket_and_declares_hyperlinks() {
+        let tmux = |version: &str| Tmux {
             path: "/usr/bin/tmux".into(),
             socket: Socket::Name("work".into()),
             timeout: Duration::from_secs(1),
+            version: version.into(),
         };
         assert_eq!(
-            attach_args(&tmux, "$3"),
+            attach_args(&tmux("3.6"), "$3"),
+            vec![
+                "-L",
+                "work",
+                "-T",
+                "hyperlinks",
+                "-u",
+                "attach-session",
+                "-t",
+                "$3"
+            ]
+        );
+        // Before 3.4 tmux has no OSC 8, and before 3.2 no -T at all.
+        assert_eq!(
+            attach_args(&tmux("3.3a"), "$3"),
             vec!["-L", "work", "-u", "attach-session", "-t", "$3"]
         );
     }

@@ -100,6 +100,35 @@ def test_shared_test_support_runs_the_workers_that_compile_it(
     assert payload["source_changed"] == ["judge-typesafe"]
 
 
+def test_the_shared_model_case_table_runs_memory_consolidate(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(
+        discover, "changed_files", lambda base, head: ["memory/tests/fixtures/automatic-model-cases.json"]
+    )
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"memory", "memory-consolidate"} <= set(payload["changed_workers"])
+    assert "memory-consolidate" not in payload["source_changed"]
+
+
+@pytest.mark.parametrize(
+    "path", ["iii-permissions.yaml", "approval-gate/Cargo.toml", "approval-gate/src/decision.rs"]
+)
+def test_the_root_policy_and_the_gate_matcher_run_fp(
+    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "fp" in payload["changed_workers"]
+    assert "fp" not in payload["source_changed"]
+
+
 def test_package_dependents_find_workers_whose_sub_projects_depend_on_the_package(tmp_path: Path) -> None:
     files = {
         "packages/native-ui/package.json": '{"name": "@iii-dev/native-ui"}',
@@ -141,6 +170,200 @@ def test_an_sdk_change_rebuilds_the_workers_that_bundle_it(
     assert "browser" in payload["by_language"]["rust"]
     assert payload["source_changed"] == []
     assert payload["native_ui"] is True
+
+
+def test_a_console_ui_change_rebuilds_the_workers_whose_ui_bundles_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: ["packages/console-ui/format.mjs"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"state", "workflow", "ade"} <= set(payload["by_language"]["rust"])
+    assert payload["source_changed"] == []
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        ("packages/editor-prefs/src/index.ts", {"ade", "ide"}),
+        ("packages/terminal-font/src/index.ts", {"ade", "ide", "tmux"}),
+        ("packages/agent-terminal-ui/src/index.tsx", {"claude-code", "pi"}),
+    ],
+)
+def test_a_bundled_prefs_package_change_rebuilds_the_workers_whose_ui_bundles_it(
+    changed: str,
+    expected: set[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [changed])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert set(payload["changed_workers"]) == expected
+    assert payload["source_changed"] == []
+
+
+def test_a_traces_ui_change_rebuilds_ade(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(
+        discover, "changed_files", lambda base, head: ["packages/traces-ui/src/TracesView.tsx"]
+    )
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "ade" in payload["by_language"]["rust"]
+    assert payload["source_changed"] == []
+    assert payload["traces_ui"] is True
+    assert payload["native_ui"] is False
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/traces-ui/src/host.tsx",
+        "packages/console-ui/format.mjs",
+        "biome.json",
+        "pnpm-lock.yaml",
+    ],
+)
+def test_traces_ui_runs_for_its_inputs(path: str) -> None:
+    assert discover.traces_ui_changed([path]) is True, path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/native-ui/src/list.ts",
+        "ade/web/src/App.tsx",
+        "ade/web/src/lib/iii-client.ts",
+        "ade/web/src/lib/icon-size-conformance.test.ts",
+        "ade/web/vite.config.ts",
+        "harness/src/main.rs",
+    ],
+)
+def test_traces_ui_skips_other_changes(path: str) -> None:
+    assert discover.traces_ui_changed([path]) is False, path
+
+
+def test_a_native_ui_web_change_runs_only_the_docs_job(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The web host and the docs site are bundled into no worker: no rust build, no SDK job.
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(
+        discover, "changed_files", lambda base, head: ["packages/native-ui-web/src/render/data.tsx"]
+    )
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["native_ui_docs"] is True
+    assert payload["native_ui"] is False
+    assert payload["traces_ui"] is False
+    assert payload["changed_workers"] == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/native-ui-web/src/render/view.tsx",
+        "packages/native-ui-docs/examples/chart.tsx",
+        "packages/native-ui-docs/src/app/layout.tsx",
+        "packages/native-ui/catalog.json",
+        "packages/native-ui/src/build.ts",
+        "biome.json",
+        "pnpm-lock.yaml",
+        "package.json",
+        ".github/workflows/ci.yml",
+    ],
+)
+def test_native_ui_docs_runs_for_its_inputs(path: str) -> None:
+    assert discover.native_ui_docs_changed([path]) is True, path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "browser/native-ui/src/app.tsx",
+        "crates/native-ui/src/lib.rs",
+        "packages/traces-ui/src/host.tsx",
+        "packages/console-ui/format.mjs",
+        "ade/web/src/App.tsx",
+        "README.md",
+    ],
+)
+def test_native_ui_docs_skips_other_changes(path: str) -> None:
+    assert discover.native_ui_docs_changed([path]) is False, path
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["packages/native-ui-web/src/index.ts", "packages/native-ui-docs/src/app/page.tsx"],
+)
+def test_the_web_host_and_docs_site_skip_the_other_package_jobs(path: str) -> None:
+    assert discover.native_ui_changed([path]) is False, path
+    assert discover.traces_ui_changed([path]) is False, path
+    assert discover.ade_web_changed([path]) is False, path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "ade/web/src/App.tsx",
+        "ade/web/src/lib/icon-size-conformance.test.ts",
+        "ade/web/vite.config.ts",
+        "ade/ui/src/catalog/index.ts",
+        "iii-directory/ui/styles.css",
+        "ide/ui/src/page/EditorPane.tsx",
+        "packages/traces-ui/src/host.tsx",
+        "packages/console-ui/format.mjs",
+        "packages/editor-prefs/index.ts",
+        "packages/terminal-font/src/index.ts",
+        "crates/mention-contract/fixtures/tokens.json",
+        "cursor/src/provider-icon.ts",
+        "provider-openai/assets/icon.svg",
+        "pnpm-lock.yaml",
+        "package.json",
+    ],
+)
+def test_ade_web_runs_for_its_inputs(path: str) -> None:
+    assert discover.ade_web_changed([path]) is True, path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "ade/src/main.rs",
+        "workflow/src/lib.rs",
+        "workflow/tests/fixtures/flat_start_cases.json",
+        "harness/src/main.rs",
+        "browser/native-ui/src/app.tsx",
+        "README.md",
+    ],
+)
+def test_ade_web_skips_other_changes(path: str) -> None:
+    assert discover.ade_web_changed([path]) is False, path
+
+
+def test_a_worker_ui_change_runs_the_ade_web_suite(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], github_output: Path
+) -> None:
+    # The ADE selection scan reads worker UI stylesheets (iii-directory's among them).
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: ["iii-directory/ui/styles.css"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ade_web"] is True
+    assert "ade_web=true" in github_output.read_text().splitlines()
+    # A key typo on either side would skip the job on every run, silently.
+    ci = Path(".github/workflows/ci.yml").read_text()
+    assert "${{ steps.bucket.outputs.ade_web }}" in ci
+    assert "needs.discover.outputs.ade_web == 'true'" in ci
 
 
 def test_sdk_docs_alone_rebuild_no_worker(

@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{Deliver, IIIClient, ObserverHandle, RegisterFunction, Source};
+use iii_sdk::{Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
+
+use crate::observed::{Delivered, delivered_event};
 use serde_json::json;
 
 use crate::contract::{
@@ -216,13 +218,16 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             "Explicitly start a baseline and a candidate E2E execution for one suggestion. Both \
              commits (candidate_ref, and baseline_ref or the merge base with origin/main) are \
              resolved with git in the configured code_repository and must be on a remote branch; \
-             each stack is the E2E's `harness` template with only the Harness pinned to its commit, \
-             run in Docker (runs 1-20, default 5). The criterion is registered before anything \
+             each stack is an E2E stack (`stack`, default the one on the `harness` template) with \
+             the Harness pinned to its commit and each of its kits that kits/ holds installed from \
+             that commit, run in Docker (runs 1-20, default 5) under `agent` when given (a kit's \
+             profiles run only under an agent that uses them, e.g. stack deepwork-source with \
+             agent deepwork-e2e). The criterion is registered before anything \
              starts; the sweep attaches the pair when both finish and computes the evidence. \
              Spends model tokens, and never runs unless called. With dry_run: true it only \
              resolves and checks the refs, scenario and runs and answers with the resolved \
              commits (`baseline`, `candidate`, `warnings`); it registers nothing and calls no \
-             E2E function.",
+             E2E function but stacks-list when `stack` is named.",
         ),
     );
 
@@ -322,8 +327,9 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
     let current = deps.clone();
     iii.register_function(
         WAKE_ID,
-        RegisterFunction::new_async(move |event: WakeEventV1| {
+        RegisterFunction::new_async(move |delivered: Delivered<WakeEventV1>| {
             let deps = current.clone();
+            let event = delivered_event(delivered).unwrap_or_default();
             async move {
                 crate::runtime::wake(&deps, event)
                     .await
@@ -353,15 +359,36 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
 /// observers live as long as the worker's connection.
 pub fn observe(iii: &IIIClient, deps: &Deps) -> [ObserverHandle; 2] {
     let turns = iii.observe(
-        Source::function(TURN_COMPLETED_FN).deliver(Deliver::Output),
+        Source::function(TURN_COMPLETED_FN).capture([Capture::Output]),
         WAKE_ID,
     );
     deps.observer.set(turns.clone());
     let sweep = iii.observe(
         Source::function(ON_TICK_FN)
             .args(json!({ "expression": SWEEP_EXPRESSION }))
-            .deliver(Deliver::Output),
+            .capture([Capture::Output]),
         SWEEP_ID,
     );
     [turns, sweep]
+}
+
+#[cfg(test)]
+mod envelope_tests {
+    use super::*;
+    use crate::observed::envelope;
+
+    /// The wake target is called with the `Observed` envelope: the finished
+    /// turn is its output.
+    #[test]
+    fn the_finished_turn_is_read_from_the_envelope() {
+        let delivered: Delivered<WakeEventV1> = serde_json::from_value(envelope(
+            TURN_COMPLETED_FN,
+            json!({ "session_id": "s-1", "turn_id": "t-1", "terminal": true }),
+        ))
+        .expect("the envelope parses");
+        let event = delivered_event(delivered).unwrap_or_default();
+        assert_eq!(event.session_id, "s-1");
+        assert_eq!(event.turn_id, "t-1");
+        assert!(event.terminal);
+    }
 }

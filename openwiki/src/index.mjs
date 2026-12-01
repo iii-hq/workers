@@ -11,7 +11,7 @@ import { inventoryRepo, readSourceFile } from './lib/inventory.mjs';
 import * as store from './lib/store.mjs';
 import { searchPages } from './lib/search.mjs';
 import { planWiki } from './lib/generate.mjs';
-import { generatePageAny, planViaHarness, runOrchestrator, wikiParentSession, citationUrl } from './lib/harness.mjs';
+import { generatePageAny, planViaHarness, runOrchestrator, newRootSession, citationUrl } from './lib/harness.mjs';
 import { slugify } from './lib/ask.mjs';
 import { resolveModel, listModels } from './lib/model.mjs';
 import * as turnbus from './lib/turnbus.mjs';
@@ -33,6 +33,7 @@ import {
   isRawCron,
   observeRoutes,
   observeTurnEvents,
+  turnEventOf,
 } from './lib/observers.mjs';
 
 const III_URL = process.env.III_URL || process.env.III_ENGINE_URL || 'ws://localhost:49134';
@@ -326,7 +327,7 @@ async function runGeneration(wikiId, { repoUrl, model, ref, steer }) {
     // Live progress: writers store pages via openwiki::write-page (which streams
     // the page + advances the bar). Spawns are only visible on turn-started, so
     // subscribe that to stream the "spawned a writer" feed as the lead delegates.
-    const orchRoot = wikiParentSession(name, wikiId);
+    const orchRoot = newRootSession(name, wikiId);
     const offLive = turnbus.register(orchRoot, {
       onSpawn: (childId) => {
         pushProgress(wikiId, { kind: 'spawn', slug: String(childId).split('/').pop() || 'page' });
@@ -340,7 +341,14 @@ async function runGeneration(wikiId, { repoUrl, model, ref, steer }) {
         message: 'Agent researching and spawning writers',
         updated_at: now(),
       });
-      orch = await runOrchestrator(worker, { wikiId, repoName: name, repoUrl, model, docsHint: dHint });
+      orch = await runOrchestrator(worker, {
+        rootSessionId: orchRoot,
+        wikiId,
+        repoName: name,
+        repoUrl,
+        model,
+        docsHint: dHint,
+      });
     } catch (e) {
       await store.appendLog(wikiId, `lead did not finish cleanly (${e?.message || e})`);
     } finally {
@@ -388,7 +396,14 @@ async function runGeneration(wikiId, { repoUrl, model, ref, steer }) {
       // orchestrator failed). Keeps openwiki working without the agentic path.
       let planned = null;
       try {
-        planned = await planViaHarness(worker, { wikiId, repoName: name, repoUrl, model, docsHint: dHint });
+        planned = await planViaHarness(worker, {
+          rootSessionId: orchRoot,
+          wikiId,
+          repoName: name,
+          repoUrl,
+          model,
+          docsHint: dHint,
+        });
       } catch (e) {
         await store.appendLog(wikiId, `harness plan fallback (${e?.message || e})`);
       }
@@ -1376,7 +1391,7 @@ worker.registerFunction(
   'openwiki::on-turn-completed',
   async (evt) => {
     try {
-      turnbus.deliver(evt);
+      turnbus.deliver(turnEventOf(evt));
     } catch (e) {
       console.warn('[openwiki] turn-event route failed', e?.message || e);
     }
@@ -1394,7 +1409,7 @@ worker.registerFunction(
   'openwiki::on-turn-started',
   async (evt) => {
     try {
-      turnbus.deliverStarted(evt);
+      turnbus.deliverStarted(turnEventOf(evt));
     } catch (e) {
       console.warn('[openwiki] turn-started route failed', e?.message || e);
     }
@@ -1407,7 +1422,8 @@ worker.registerFunction(
   },
 );
 
-// Both observers deliver the event itself (lib/observers.mjs). They stay
+// Both observers capture the output; the targets read the event with
+// turnEventOf (lib/observers.mjs). They stay
 // pending while the harness is absent; generation then uses its synchronous
 // fallback.
 const turnObservers = observeTurnEvents(worker);

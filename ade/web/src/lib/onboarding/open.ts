@@ -4,13 +4,26 @@
  * the tree. The wizard host mounted once in `App` is the only listener.
  */
 
-export type WizardStepId =
-  | 'welcome'
-  | 'models'
-  | 'browser'
-  | 'judge'
-  | 'ready'
-  | 'explore'
+export type WizardStepId = 'welcome' | 'models' | 'browser' | 'explore'
+
+/**
+ * What the palette's "Set up models and keys" row answers to. People look
+ * for the wizard by what it is ("setup" as one word, "wizard") and by what
+ * it leads to (the tour), not only by its title's words.
+ */
+export const SETUP_WIZARD_KEYWORDS: readonly string[] = [
+  'setup',
+  'wizard',
+  'onboarding',
+  'getting started',
+  'welcome',
+  'tour',
+  'learn-iii',
+  'harness',
+  'provider',
+  'model',
+  'key',
+]
 
 type Listener = (step: WizardStepId | undefined) => void
 

@@ -3,14 +3,14 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 
 use tmux::collector::{Collector, ConsoleClients};
 use tmux::config::WorkerConfig;
 use tmux::events::{self, Monitor};
 use tmux::functions::{self, Ctx};
 use tmux::terminal::{self, TerminalManager};
-use tmux::{binary, configuration, manifest, ui};
+use tmux::{binary, configuration, install, manifest, ui};
 
 const ABOUT: &str = "tmux as an iii worker: sessions and windows, agent / compose / port status per pane, and a Console page with a live tmux terminal.";
 
@@ -26,6 +26,10 @@ struct Cli {
     /// Print the registry manifest as JSON and exit without connecting.
     #[arg(long)]
     manifest: bool,
+    /// Install tmux on this machine the way `tmux::install` does and exit,
+    /// without connecting. The final status is the last line of stdout.
+    #[arg(long)]
+    install_tmux: bool,
 }
 
 async fn wait_for_shutdown_signal() -> Result<()> {
@@ -41,7 +45,7 @@ fn load_seed(path: &str) -> Option<WorkerConfig> {
     let contents = std::fs::read_to_string(path)
         .map_err(|error| tracing::warn!(path, %error, "ignoring unreadable seed config"))
         .ok()?;
-    let value: serde_json::Value = serde_yaml::from_str(&contents)
+    let value: serde_json::Value = serde_yaml_ng::from_str(&contents)
         .map_err(|error| tracing::warn!(path, %error, "ignoring invalid seed YAML"))
         .ok()?;
     WorkerConfig::from_json(&value)
@@ -71,6 +75,9 @@ async fn main() -> Result<()> {
             serde_json::to_string_pretty(&manifest::build_manifest())?
         );
         return Ok(());
+    }
+    if cli.install_tmux {
+        std::process::exit(install::run_cli().await);
     }
 
     let iii = Arc::new(register_worker(
@@ -124,6 +131,17 @@ async fn main() -> Result<()> {
         poke,
         engine_observes,
     );
+    // Files pasted into a terminal more than a week ago, and the oldest past
+    // the budget; each upload sweeps too.
+    tokio::task::spawn_blocking(|| {
+        let swept = terminal::upload::this_cache_folder()
+            .and_then(|cache| terminal::upload::sweep_at_start(&cache));
+        match swept {
+            Ok(0) => {}
+            Ok(removed) => tracing::info!(removed, "old uploads removed"),
+            Err(reason) => tracing::warn!(%reason, "uploads not swept"),
+        }
+    });
 
     functions::register_all(
         &iii,
@@ -141,6 +159,15 @@ async fn main() -> Result<()> {
 
     monitor.spawn();
     terminals.spawn_reaper();
+    {
+        let iii = iii.clone();
+        tmux::accounts::daemon::spawn(
+            collector.clone(),
+            monitor.clone(),
+            Arc::new(move || iii.is_observed(events::ON_CHANGED_FN)),
+        );
+        tmux::accounts::daemon::spawn_pending(collector.clone(), monitor.clone());
+    }
 
     let info = collector.info().await;
     match (&info.path, &info.version) {
@@ -152,6 +179,10 @@ async fn main() -> Result<()> {
 
     wait_for_shutdown_signal().await?;
     let detached = terminals.close_all().await;
+    let logins = collector.accounts().logins.cancel_all();
+    if logins > 0 {
+        tracing::info!(logins, "sign-ins under way stopped");
+    }
     tracing::info!(detached, "tmux worker shutting down");
     iii.shutdown_async().await;
     Ok(())

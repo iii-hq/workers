@@ -39,7 +39,14 @@ export type FlatTimelineRow =
       message: AssistantMessage
       staggerIndex: number
     }
-  | { kind: 'message'; key: string; message: Message; staggerIndex: number }
+  | {
+      kind: 'message'
+      key: string
+      message: Message
+      staggerIndex: number
+      /** Thought ids folded into this row after its own (`mergeThoughtRuns`). */
+      absorbedIds?: readonly string[]
+    }
 
 /**
  * `knownKeys` are the keys already in use. A group is keyed by its first item,
@@ -48,7 +55,6 @@ export type FlatTimelineRow =
  */
 export function flattenTimelineRows(
   rows: readonly TimelineMessageListRow[],
-  settlingThoughtIds: ReadonlySet<string>,
   knownKeys: ReadonlySet<string> = new Set(),
 ): FlatTimelineRow[] {
   const flat: FlatTimelineRow[] = []
@@ -77,18 +83,12 @@ export function flattenTimelineRows(
       return
     }
     const message = row.message
-    if (
-      message.role === 'thought' &&
-      !message.streaming &&
-      !settlingThoughtIds.has(message.id)
-    ) {
-      return
-    }
     flat.push({
       kind: 'message',
       key: message.id,
       message,
       staggerIndex: rowIndex,
+      ...(row.absorbedIds?.length ? { absorbedIds: row.absorbedIds } : {}),
     })
   })
   return flat
@@ -99,6 +99,15 @@ export function isProseRow(flat: FlatTimelineRow | undefined): boolean {
   return (
     flat?.kind === 'summary' ||
     (flat?.kind === 'message' && flat.message.role === 'assistant')
+  )
+}
+
+/** An observer fire notice: one compact row, stacked tight with its neighbors. */
+export function isObserverFireRow(flat: FlatTimelineRow | undefined): boolean {
+  return (
+    flat?.kind === 'message' &&
+    flat.message.role === 'system' &&
+    flat.message.kind === 'observer-fired'
   )
 }
 
@@ -136,6 +145,9 @@ export function rowIndexByEntryId(
   const indexes = new Map<string, number>()
   flatRows.forEach((flat, index) => {
     indexes.set(flat.key, index)
+    if (flat.kind === 'message') {
+      for (const id of flat.absorbedIds ?? []) indexes.set(id, index)
+    }
     if (flat.kind !== 'activity-group') return
     for (const item of flat.row.items) {
       indexes.set(item.message.id, index)

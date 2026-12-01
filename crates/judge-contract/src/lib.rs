@@ -7,7 +7,7 @@ mod options;
 mod questions;
 pub use options::RequestOptions;
 
-pub use answers::{unique_map, validate_answer, Answer};
+pub use answers::{Answer, unique_map, validate_answer};
 pub use encoding::{
     encode_evaluation, encode_evaluation_with_limits, validate_request,
     validate_request_with_limits,
@@ -39,6 +39,12 @@ pub fn provider_function_id(provider: &str, public_id: &str) -> String {
 /// Caller-supplied and unauthenticated: a routing preference, never an
 /// access decision.
 pub const PROVIDER_BAGGAGE_KEY: &str = "iii.judge.provider";
+
+/// The provider value that means "no judge": a session that sets it gets
+/// `ProviderUnavailable` from the hub without any provider being called, so
+/// every caller carries on exactly as it does when no judge is deployed.
+/// Reserved: no `judge-off` worker is ever routed to.
+pub const OFF_PROVIDER: &str = "off";
 
 /// `judge-<provider>` suffixes are worker names: lowercase letters, digits and
 /// hyphens, at most 64 bytes.

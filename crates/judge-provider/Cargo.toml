@@ -3,7 +3,7 @@
 [package]
 name = "judge-provider"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 publish = false
 license = "Apache-2.0"
 description = "Bounded HTTP transport, caller-scoped cancellation and secret:// keys shared by the judge-<provider> workers"
@@ -13,7 +13,7 @@ judge-contract = { path = "../judge-contract" }
 # Workers carry their own exact SDK pins. Move this pin together with
 # theirs: a second iii-sdk version makes `IIIClient` a different type from
 # the one the worker passes in.
-iii-sdk = "=0.26.0-rc.5"
+iii-sdk = "=0.27.0"
 # The worker picks TLS and the other reqwest features.
 reqwest = { version = "0.12", default-features = false }
 tokio = { version = "1", features = ["sync", "time"] }

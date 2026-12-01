@@ -3,8 +3,8 @@
 //! Every record has an explicit deletion path (resolve, turn/session
 //! purge), which is what keeps `state::list` O(live holds).
 
-use iii_sdk::errors::Error;
 use iii_sdk::IIIClient;
+use iii_sdk::errors::Error;
 use serde_json::Value;
 
 use crate::state;
@@ -115,6 +115,8 @@ mod tests {
             turn_id: "t_1".into(),
             function_call_id: call_id.into(),
             function_id: "shell::run".into(),
+            namespace: None,
+            implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
             pending_at: 100,
             session_title: None,

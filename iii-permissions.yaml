@@ -16,7 +16,6 @@ rules:
   # an observer calls an ordinary function; an agent probing its own
   # approval posture is reconnaissance, not a tool.
   - '!approval::evaluate'
-  - '!hook-fanout::publish_collect'
   - '!state::set'
   - '!state::update'
   - '!state::delete'
@@ -63,10 +62,25 @@ rules:
   # metadata only (masked hints, fingerprints) and stay at the default.
   - '!secrets::resolve'
   - '!secrets::set'
+  # compare-and-set is the atomic twin of set; deny it too.
+  - '!secrets::compare-and-set'
   - '!secrets::delete'
   - '!secrets::access'
   - '!secrets::import'
   - '!secrets::on-config-change'
+  - '!secrets::on-changed'
+  # mcp-client. The approval gate never reads these lines at runtime. The MCP client
+  # page writes its own allow rules, one per read function by exact id, into
+  # the approval gate's entry (mcp-client/README.md, Agent access). These lines
+  # show the intended split for a server named `linear`. `mcp-client::*` is
+  # refused by the harness, fp and code-runner whatever a policy says.
+  - '!mcp-client::*'
+  - 'mcp::linear::list_*'
+  - 'mcp::linear::get_*'
+  - mcp::linear::search_documentation
+  - mcp::linear::whoami
+  - mcp::linear::extract_images
+  - mcp::linear::instructions
   # queue's engine event handler (functions/workers available): wakes waits
   # for a target function and the engine-restart check; engine dispatch only.
   - '!queue::on-engine-change'
@@ -115,8 +129,6 @@ rules:
   # reason router::complete itself is denied above), and both functions are
   # console plumbing the page calls on the person's behalf.
   - '!shell::scm::*'
-  - '!oauth::anthropic::login'
-  - '!oauth::openai-codex::login'
   - '!run::start'
   - '!ade::conversations::*'
   # session-manager: deny-by-default for in-run agents (integration.md §2).
@@ -127,6 +139,7 @@ rules:
   - '!session::create'
   - '!session::ensure'
   - '!session::set-meta'
+  - '!session::patch-meta'
   - '!session::set-draft'
   - '!session::set-status'
   - '!session::delete'
@@ -140,6 +153,15 @@ rules:
   # stay at the needs_approval default.
   - '!session::put-attachment'
   - '!session::delete-attachment'
+  # The @attachment chat mention provider is console/app plumbing (like
+  # database's below); agents read a mentioned or attached file through
+  # session::read-attachment, its details call. That read is an explicit
+  # allow, so an approval gate does not stop every look at an attachment the
+  # user handed the agent: it is read-only and answers only text windows and
+  # recipes, never the bytes (those stay at get-attachment's needs_approval).
+  - '!session::attachments::mention::search'
+  - '!session::attachments::mention::get'
+  - session::read-attachment
   # Operator/automation health signal, not an agent tool: it can surface a
   # build-error string (e.g. a data_dir path). Operators/console reach it via
   # the privileged dispatch path that bypasses this agent gate.
@@ -204,6 +226,9 @@ rules:
   # options.orchestrator). The internal config/cron/session-deleted handlers
   # and the observer delivery hop must never be agent-callable.
   - '!harness::send'
+  # Re-runs a failed turn on another Claude Code account: the person's
+  # call from the limit card (chat-projects phase 4).
+  - '!harness::retry'
   - '!harness::compact'
   - '!harness::run'
   - '!harness::turn'
@@ -222,17 +247,49 @@ rules:
   # discovery: iii delivers to them, agents never call them.
   - '!harness::on-engine-change'
   - '!harness::on-compose-operation'
+  # Chat projects (chat-projects phase 1): the apps and the console create,
+  # change, delete and assign projects, save folders and change the Chat
+  # settings on the person's behalf; agents only read the projects
+  # (harness::projects::list, allowed below) and keep their own conversation's
+  # description (harness::set-description, intercepted in the turn). The two
+  # change events are delivered by iii, never called by agents.
+  - '!harness::projects::create'
+  - '!harness::projects::update'
+  - '!harness::projects::delete'
+  - '!harness::projects::assign'
+  - '!harness::projects::upsert'
+  - '!harness::projects::on-changed'
+  - '!harness::folders::upsert'
+  - '!harness::folders::delete'
+  - '!harness::chat-settings::set'
+  - '!harness::chat-settings::on-changed'
+  # Side chats (chat-projects phase 2): the person opens, closes, keeps and
+  # summarizes them from the apps and the console; agents never do.
+  - '!harness::side-chat::open'
+  - '!harness::side-chat::close'
+  - '!harness::side-chat::keep'
+  - '!harness::side-chat::summarize'
+  # The accounts' week split by project reads tmux's measure of the usage
+  # outside the Chat, which agents are denied (chat-projects phase 4).
+  - '!harness::metrics::account-split'
+  # Autocompact (chat-projects phase 3): the settings page's models with
+  # their limits and the engine's log of automatic compactions, which names
+  # every conversation's title; the person reads them, agents never do.
+  - '!harness::autocompact::models'
+  - '!harness::autocompact::log'
   # kanban: console asset delivery and the configuration reload sink are
   # engine plumbing. Deleting/restoring a ticket is the human's call from the
   # ticket screen; the ticket working loop is allowlisted below. Planning is
   # the human's call too: agents file tickets under a project or release but
   # never create, rename, ship or convert them. One exception: the deepwork
-  # orchestrator files each run under its own project, so a create whose
-  # `lead` is `deepwork` is allowed. Rules cannot see the caller, so this is
-  # scoped by argument (an agent could spoof it; the worst case is a stray
-  # project). Any other create matches no rule and waits for a person.
+  # and workflow orchestrators file each run under its own project, so a
+  # create whose `lead` is `deepwork` or `workflow` is allowed. Rules cannot
+  # see the caller, so this is scoped by argument (an agent could spoof it;
+  # the worst case is a stray project). Any other create matches no rule and
+  # waits for a person.
   - '!kanban::ui-content'
   - '!kanban::on-config-change'
+  - '!kanban::dispatch::on-turn-completed'
   - '!kanban::ticket::delete'
   - '!kanban::ticket::restore'
   - function: kanban::project::create
@@ -240,6 +297,11 @@ rules:
     rule_id: deepwork-run-project
     args:
       lead: { equals: deepwork }
+  - function: kanban::project::create
+    action: allow
+    rule_id: workflow-run-project
+    args:
+      lead: { equals: workflow }
   - '!kanban::project::update'
   - '!kanban::project::archive'
   - '!kanban::project::restore'
@@ -365,7 +427,7 @@ rules:
   # trusted engine plumbing, never direct agent calls. Starting/stopping a
   # watch or acquiring/releasing a public tunnel stays approval-gated.
   - '!github::webhooks::*'
-  - '!quick-tunnel::on-config-change'
+  - '!tunnel::on-config-change'
   # openwiki: internal observer targets. cron::refresh-due is the per-wiki
   # cron::on-tick target; on-turn-started/completed observe
   # harness::on-turn-started/completed, and a direct call could forge
@@ -379,6 +441,11 @@ rules:
   # pdf: internal target. The hot-reload hook follows the same pattern as the
   # other on-config-change denies.
   - '!pdf::on-config-change'
+
+  # image-resize: internal hot-reload hook, same pattern as the other
+  # on-config-change denies, and the console UI's asset server.
+  - '!image-resize::on-config-change'
+  - '!image-resize::ui-content'
 
   # document: internal target. The hot-reload hook follows the same pattern as
   # the other on-config-change denies.
@@ -428,12 +495,15 @@ rules:
   # enforces ownership; the standalone teardown stays behind the
   # needs_approval default for the console's privileged path.
   - harness::status
+  # harness::set-description writes only the calling turn's own conversation
+  # (the turn loop answers it with the trusted session id; a direct call
+  # fails). harness::projects::list is a read; its description asks for
+  # `version: 2` (without it, the D26 shim answers the saved folders).
+  - harness::set-description
+  - harness::projects::list
   - eval::status
   - eval::result
-  - eval::assert::exact
   - harness::observers::list
-  - oauth::anthropic::status
-  - oauth::openai-codex::status
   - engine::functions::list
   - engine::functions::info
   - engine::workers::list
@@ -503,9 +573,13 @@ rules:
   # renaming, selecting (switches the person's own terminal) and killing stay
   # approval-gated. The Console terminal types into the person's sessions and
   # is driven only by the page; config reload and Console asset are internal.
+  # `accounts::credential` returns an account's token, for
+  # provider-claude-code alone; `usage::claude_outside` is the devices'.
   - '!tmux::terminal::*'
   - '!tmux::on-config-change'
   - '!tmux::ui-content'
+  - '!tmux::accounts::credential'
+  - '!tmux::usage::claude_outside'
   - tmux::status
   - tmux::sessions::list
   - tmux::ports::list
@@ -587,7 +661,7 @@ rules:
   # Read-only webhook prerequisite checklist; enable-http-listener and
   # enable-webhooks change configuration and keep needs_approval.
   - github::setup::webhooks-status
-  - quick-tunnel::status
+  - tunnel::status
   - github::issue::list
   - github::issue::view
   - github::repo::view
@@ -673,3 +747,84 @@ rules:
   - a2ui::template::get
   - a2ui::template::apply
   - a2ui::template::delete
+
+  # A mesh machine is an engine namespace, and a bare rule matches every
+  # namespace: the denies above hold on every machine, and so do the read-only
+  # allows. Write `<namespace>/<pattern>` to limit a rule to one machine.
+  - mesh::status
+  - mesh::nodes::list
+  - mesh::nodes::get
+  - '!mesh-node::*'
+  # The `*::` denies cover a mesh older than namespaces, whose ids still carry
+  # the machine prefix, and still match a call in another namespace by its old
+  # spelling. Delete them one release after the mesh release;
+  # `shell::pty::sessions` then runs on every machine with no prompt.
+  - '!*::mesh-node::*'
+  - '!mesh::auth'
+  - '!mesh::middleware'
+  - '!mesh::on-observer-registration'
+  - '!mesh::on-node-changed'
+  - '!mesh::on-config-change'
+  - '!mesh::on-tunnel-change'
+  - '!mesh::on-functions-change'
+  - '!mesh::on-status-changed'
+  - '!mesh::ui-content'
+  - '!mesh::configuration-id'
+  - '!*::shell::pty::*'
+  - '!*::shell::scm::*'
+  - '!*::shell::ui-state::*'
+  - '!*::shell::config-status'
+  - '!*::shell::kill-session-jobs'
+  - '!*::shell::on-config-change'
+
+  # iii-cloud: the agent may call everything except what the person does on the
+  # page, and what is private. Denied: deploy, promote and every write to iii cloud
+  # (api::write, values, secrets, settings, overrides, config import); making a
+  # project or an environment; signing out (disconnect), handing work to the
+  # agent (handoff, handoff::stop) and stopping a local run (check::cancel); the
+  # page's live streams and alerts; and the internal on-* functions. The agent
+  # reads (api, status, check, values, propose) and prepares; the person confirms.
+  # A deny blocks only the agent: the page calls the worker directly.
+  - '!iii-cloud::deploy'
+  # Opens the pull request from dev into production with the person's gh: the page's.
+  - '!iii-cloud::promote'
+  - '!iii-cloud::api::write'
+  # secret::provide takes a secret value: the person types it on the page
+  # (a console call bypasses this gate). The agent only sees that it was saved.
+  - '!iii-cloud::secret::provide'
+  # Stops the agent's turn for a hand-off: the page's button, never the agent's call
+  # (it could stop another session's work).
+  - '!iii-cloud::handoff::stop'
+  # Hands work to the agent: the page's button (the agent reads its brief instead).
+  - '!iii-cloud::handoff'
+  # The page's sign-out and cancel of a waiting sign-in.
+  - '!iii-cloud::disconnect'
+  # The person's "Stop" of a local run, on the page.
+  - '!iii-cloud::check::cancel'
+  # Making a project or an environment is the person's explicit choice, on the page.
+  - '!iii-cloud::project::create'
+  - '!iii-cloud::project::create_environment'
+  # Private and internal: the worker calls on-change, observers read it.
+  - '!iii-cloud::on-change'
+  - '!iii-cloud::on-config-change'
+  - '!iii-cloud::ui-content'
+  # values::save writes the values the person chose (secrets too): the page's.
+  - '!iii-cloud::values::save'
+  # values::skip is the person's "skip for now", on the page.
+  - '!iii-cloud::values::skip'
+  # problem::skip is the person's "skip for now" of a cloud warning, on the page.
+  - '!iii-cloud::problem::skip'
+  # config::import copies the person's local config folder into iii cloud: the page's.
+  - '!iii-cloud::config::import'
+  # override::choose is the person's pick for a console override, on the page.
+  - '!iii-cloud::override::choose'
+  # The page's live streams (logs, a deployment, the machines): opened and closed by the page.
+  - '!iii-cloud::logs::follow'
+  - '!iii-cloud::logs::unfollow'
+  - '!iii-cloud::stream::follow'
+  - '!iii-cloud::stream::unfollow'
+  # The person's dismissing of the alerts the page draws (iii-cloud::alerts itself only reads).
+  - '!iii-cloud::alerts::dismiss'
+  - '!iii-cloud::on-log'
+  - '!iii-cloud::on-stream'
+  - 'iii-cloud::*'

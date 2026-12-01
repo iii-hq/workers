@@ -1,0 +1,7 @@
+# Written by scripts/build-examples.mjs (the build and typecheck run it)
+public/bundles/
+src/generated/
+next-env.d.ts
+.next/
+# Screenshots of a local check
+evidence/

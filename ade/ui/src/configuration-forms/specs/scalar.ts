@@ -1,4 +1,4 @@
-import { judgeProvider, number, object, password, select, stringList, text, toggle } from '../spec-helpers'
+import { judgeProvider, model, number, object, password, select, stringList, text, toggle } from '../spec-helpers'
 import { choice, type WorkerConfigurationSpec } from '../types'
 import { sandboxCatalogChoices } from './sandbox-catalog'
 
@@ -363,7 +363,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             number(
               'max_watch_days',
               'Maximum watch duration (days)',
-              'At most 30: each watch holds a quick-tunnel lease, and leases last at most 30 days. Applies to new watches.',
+              'At most 30: each watch holds a tunnel lease, and leases last at most 30 days. Applies to new watches.',
               { min: 1, max: 30 },
             ),
             number(
@@ -482,16 +482,22 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           text('default_bank', 'Default bank'),
           toggle('inject_rules', 'Inject rules', undefined, { defaultValue: true }),
           toggle('inject_memories', 'Inject memories', undefined, { defaultValue: true }),
+          toggle('recall_in_automation', 'Recall in automation sessions', 'Off, sessions of kind automation (workflow nodes, kanban dispatches, sentinel investigations and the like, and their sub-agents) get only rules and pinned memories.'),
           number('recall_limit', 'Recall limit', undefined, { min: 1 }),
           number('recall_budget_tokens', 'Recall token budget', undefined, { min: 1 }),
+          number('pinned_limit', 'Pinned memories per turn', 'Over the cap, the most recently updated are shown.', { min: 0 }),
+          number('pinned_max_chars', 'Pinned character budget', undefined, { min: 0 }),
           number('decay_half_life_days', 'Recency half-life (days)', undefined, { min: 1 }),
+          number('retire_expired_after_days', 'Retire finished work after (days)', 'A ticket, pull request or commit line is retired this many days after it was last stated, unless tagged transient or stating a change. 0 keeps them.', { min: 0 }),
         ],
       },
       {
         title: 'Extraction',
         fields: [
           toggle('extraction_enabled', 'Extract memories', undefined, { defaultValue: true }),
-          text('extraction_model', 'Extraction model', 'Empty uses the first router model.'),
+          model('extraction_model', 'Extraction model', 'Automatic uses the default model of the first usable provider.', {
+            automatic: true,
+          }),
           number('extraction_window', 'Message window', undefined, { min: 1 }),
           number('extraction_timeout_ms', 'Extraction timeout (ms)', undefined, { min: 1 }),
           number('max_memories_per_turn', 'Memories per turn', undefined, { min: 1 }),
@@ -502,6 +508,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         fields: [
           toggle('rule_learning_enabled', 'Learn standing rules', undefined, { defaultValue: true }),
           number('max_rule_chars', 'Rule character budget', undefined, { min: 1 }),
+          number('learned_max_chars', 'Learned rule size cap', '0 turns the cap off.', { min: 0 }),
           toggle('embeddings_enabled', 'Use embeddings', undefined, { defaultValue: true }),
           text('embedding_model', 'Embedding model', 'Empty uses the provider default.'),
         ],
@@ -512,8 +519,11 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'default_bank',
       'inject_rules',
       'inject_memories',
+      'recall_in_automation',
       'recall_limit',
       'recall_budget_tokens',
+      'pinned_limit',
+      'pinned_max_chars',
       'extraction_enabled',
       'extraction_model',
       'extraction_window',
@@ -521,7 +531,9 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'max_memories_per_turn',
       'rule_learning_enabled',
       'max_rule_chars',
+      'learned_max_chars',
       'decay_half_life_days',
+      'retire_expired_after_days',
       'embeddings_enabled',
       'embedding_model',
     ],

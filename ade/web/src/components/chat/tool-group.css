@@ -172,6 +172,32 @@
   transform: translateY(calc(var(--chat-text-distance) * -1));
 }
 
+/* A sub-agent's card inside the group sits 6px in from the group's edge, so it takes the rows' radius (nested
+   inside the card's corners) and their surface instead of a second outline: a card-in-card with the same radius
+   and its own ring read as two borders running into each other. */
+.chat-tool-group [data-subagent-status] {
+  border-radius: var(--tool-row-radius);
+  background: var(--color-surface);
+  box-shadow: none;
+}
+
+@media (hover: hover) {
+  .chat-tool-group button[data-subagent-status]:hover {
+    background: var(--color-surface-hover);
+  }
+}
+
+/* Its neutral pill and Open chat sit on the group's own panel, so they still read on the card's surface. */
+.chat-tool-group [data-subagent-status]
+  :is([data-badge-variant="default"], [data-subagent-open]) {
+  background: var(--color-panel-raised);
+}
+
+.chat-tool-group button[data-subagent-status]:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
 /* ── one call ───────────────────────────────────────────────────────── */
 
 .chat-tool-row {
@@ -201,7 +227,8 @@
     background: var(--color-surface);
   }
 
-  .chat-tool-row[data-expanded="true"] .chat-tool-row__head:hover {
+  /* `>`: a row nested in an opened observe run keeps its own state. */
+  .chat-tool-row[data-expanded="true"] > .chat-tool-row__head:hover {
     background: var(--color-surface-hover);
   }
 }
@@ -312,7 +339,9 @@
   transition: transform var(--acc-chevron, 250ms) var(--ease-smooth-out);
 }
 
-.chat-tool-row[data-expanded="true"] .chat-tool-row__chevron,
+.chat-tool-row[data-expanded="true"]
+  > .chat-tool-row__head
+  .chat-tool-row__chevron,
 .chat-tool-row__chevron[data-open="true"] {
   transform: rotate(180deg);
 }
@@ -475,6 +504,13 @@
   margin-top: calc(var(--chat-stack-gap) * -1 + 18px);
 }
 
+/* Back-to-back observer fires read as one list, not a column of separate
+   turns: drop the stack gap between them (inside the row's box, as above). */
+.chat-message-stack > .chat-live-row[data-after-observer-fire]
+  > [data-message-role="observer-activity"] {
+  margin-top: calc(var(--chat-stack-gap) * -1);
+}
+
 .chat-tool-group[data-mounted-settled]
   :is(.chat-tool-group__icon, .chat-tool-group__failed, .chat-tool-row__meta) {
   animation: none;
@@ -502,15 +538,52 @@
    body split off by the same line; the leading icons ring in black so they
    still cut out of the card. */
 [data-theme="dark"] .chat-tool-group {
-  background: var(--color-black);
-  box-shadow: inset 0 0 0 1px var(--color-neutral-900);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 [data-theme="dark"] .chat-tool-group__icon {
-  box-shadow: 0 0 0 2px var(--color-black);
+  box-shadow: 0 0 0 2px var(--card);
 }
 
 [data-theme="dark"] .chat-tool-group__list,
 [data-theme="dark"] .chat-tool-row__body {
-  border-top-color: var(--color-neutral-900);
+  border-top-color: var(--border);
+}
+
+/* ── a run of observes ─────────────────────────────────────────────── */
+
+/* The run's second line names every observed function. It wraps between
+   names, never inside one, so the folded rows lose nothing. */
+.chat-tool-row__subtitle--wrap > span {
+  white-space: normal;
+}
+
+.chat-observe-run__name {
+  white-space: nowrap;
+}
+
+/* The marks sit on the title line, not the middle of the list under it:
+   16px glyphs centred in the 20px title line. */
+.chat-observe-run > .chat-tool-row__head > .chat-tool-row__main {
+  align-items: flex-start;
+}
+
+.chat-observe-run
+  > .chat-tool-row__head
+  > .chat-tool-row__main
+  > :not(.chat-tool-row__text) {
+  margin-top: 2px;
+}
+
+.chat-observe-run > .chat-tool-row__head > .chat-tool-row__caret {
+  align-items: flex-start;
+  padding-top: 8px;
+}
+
+/* The individual observes sit inside the run, inset under its title. */
+.chat-observe-run__list {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0 4px 12px;
 }

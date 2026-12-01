@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{CallRequest, Capture, Deliver, IIIClient, RegisterFunction, Source};
-use serde_json::{json, Value};
+use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
 use crate::config::WorkerConfig;
@@ -60,13 +60,22 @@ const FUNCTIONS_CHANGED_SOURCE: &str = "engine::on-functions-changed";
 const CONFIG_RETRIES: u32 = 3;
 const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
 
+/// A config load/refresh failure for logs and fatal errors: the schema
+/// validator quotes the offending value (`"<url>" does not match ...`) and the
+/// engine passes it back, so a `SCHEMA_INVALID` failure is reduced to its
+/// code. Other failures (an unexpandable variable, say) keep their message.
+pub fn config_error_summary(e: &str) -> String {
+    if e.contains("remote error (SCHEMA_INVALID)") {
+        "the stored configuration was refused (code SCHEMA_INVALID)".to_string()
+    } else {
+        e.to_string()
+    }
+}
+
 /// Register the schema without replacing a stored value. When absent, use the
-/// optional seed or defaults with `engine_url` from the control connection.
-pub async fn register_config(
-    iii: &IIIClient,
-    default_engine_url: &str,
-    seed: Option<&WorkerConfig>,
-) -> Result<(), String> {
+/// optional seed or the defaults, neither with an `engine_url` unless the seed
+/// file set one: the upstream is resolved at every load.
+pub async fn register_config(iii: &IIIClient, seed: Option<Value>) -> Result<(), String> {
     let mut payload = json!({
         "id": config_id(),
         "name": "RBAC Proxy",
@@ -77,9 +86,7 @@ pub async fn register_config(
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });
     // A seed initializes an absent entry; it never replaces a Compose override.
-    payload["initial_value"] = seed
-        .map(|value| value.to_json())
-        .unwrap_or_else(|| default_config(default_engine_url).to_json());
+    payload["initial_value"] = seed.unwrap_or_else(|| WorkerConfig::default().to_seed_json());
     ensure_configuration(iii, payload).await
 }
 
@@ -89,12 +96,24 @@ pub async fn fetch_config(
     iii: &IIIClient,
     default_engine_url: &str,
 ) -> Result<WorkerConfig, String> {
+    fetch_config_sourced(iii, default_engine_url)
+        .await
+        .map(|(cfg, _)| cfg)
+}
+
+/// [`fetch_config`], also saying whether `engine_url` came from the stored
+/// configuration (`true`) or from `default_engine_url` (`false`).
+pub async fn fetch_config_sourced(
+    iii: &IIIClient,
+    default_engine_url: &str,
+) -> Result<(WorkerConfig, bool), String> {
     let value = get_config_value(iii).await?;
     if value.is_null() {
         tracing::info!("no configuration value found; using built-in default configuration");
-        return Ok(default_config(default_engine_url));
+        return Ok((default_config(default_engine_url), false));
     }
-    WorkerConfig::from_json(&value)
+    let configured = crate::config::engine_url_is_set(value.get("engine_url"));
+    WorkerConfig::from_json_with(&value, default_engine_url).map(|cfg| (cfg, configured))
 }
 
 /// The built-in default, with `engine_url` defaulted to the control
@@ -164,9 +183,25 @@ async fn try_get_config_value(iii: &IIIClient) -> Result<Option<Value>, String> 
     }
 }
 
+/// Bumped on every applied configuration; long-lived relays watch it.
+static CONFIG_REVISION: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+/// A receiver that wakes on every applied configuration.
+pub fn config_changes() -> tokio::sync::watch::Receiver<u64> {
+    CONFIG_REVISION.subscribe()
+}
+
 /// Swap the config snapshot under the write lock.
 pub async fn apply_config(cell: &ConfigCell, cfg: WorkerConfig) {
+    if let Some(warning) = crate::endpoints::endpoints_warning(cfg.rbac.expose_endpoints.as_deref())
+    {
+        tracing::warn!("{warning}");
+    }
+    crate::rbac::warn_auth_conflict(&cfg.rbac);
     *cell.write().await = Arc::new(cfg);
+    crate::endpoints::REFUSALS.reset();
+    CONFIG_REVISION.send_modify(|revision| *revision += 1);
 }
 
 /// What `rbac-proxy::on-config-change` receives: the
@@ -181,6 +216,14 @@ pub struct OnConfigChangeEvent {
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct OnConfigChangeResponse {
     pub ok: bool,
+    pub applied_config: WorkerConfig,
+    pub bound_host: String,
+    pub bound_port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// This build pins a session to the auth result's `registration_namespace`.
+    /// A caller that needs the pin refuses a proxy whose answer lacks it.
+    pub registration_namespace: bool,
 }
 
 /// Selects the `configuration:updated` events of this worker's entry.
@@ -218,8 +261,7 @@ pub fn observe_config_changes(
             let server = server_fn.clone();
             let url = url_fn.clone();
             async move {
-                on_config_change(&iii, &cell, &server, &url).await;
-                Ok::<OnConfigChangeResponse, Error>(OnConfigChangeResponse { ok: true })
+                Ok::<OnConfigChangeResponse, Error>(on_config_change(&iii, &cell, &server, &url).await)
             }
         })
         .description(
@@ -234,13 +276,15 @@ pub fn observe_config_changes(
     let observer = iii.observe(
         Source::function(CONFIG_UPDATED_SOURCE)
             .filters(config_update_filters())
-            .deliver(Deliver::Output),
+            .capture([Capture::Output]),
         CONFIG_FN_ID,
     );
     let iii = iii.clone();
     tokio::spawn(async move {
         match observer.ready().await {
-            Ok(()) => on_config_change(&iii, &cell, &server, &default_engine_url).await,
+            Ok(()) => {
+                on_config_change(&iii, &cell, &server, &default_engine_url).await;
+            }
             Err(e) => tracing::warn!(
                 error = %e,
                 "the configuration change observer did not become active; configuration changes apply on restart"
@@ -255,30 +299,36 @@ async fn on_config_change(
     cell: &ConfigCell,
     server: &ServerHandle,
     default_engine_url: &str,
-) {
-    let new = match fetch_config(iii, default_engine_url).await {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            tracing::error!(error = %e, "config-change: failed to fetch authoritative configuration; keeping previous config");
-            return;
-        }
-    };
-
-    let current = cell.read().await.clone();
-    if current.requires_rebind(&new) {
-        match server.rebind(&new.host, new.port).await {
-            Ok(()) => {
-                apply_config(cell, new).await;
-                tracing::info!("rbac-proxy configuration reloaded (listener rebound)");
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "config-change: rebinding the public listener failed; keeping the previous listener and config (last-good)");
-            }
-        }
-    } else {
-        apply_config(cell, new).await;
-        tracing::info!("rbac-proxy configuration reloaded (snapshot swap)");
+) -> OnConfigChangeResponse {
+    let _reload = server.reload.lock().await;
+    let result = reload_authoritative_config(iii, cell, server, default_engine_url).await;
+    if let Err(error) = &result {
+        tracing::error!(error = %config_error_summary(error), "config-change: retaining previous applied config");
     }
+    let (bound_host, bound_port) = server.bound_address().await;
+    OnConfigChangeResponse {
+        ok: result.is_ok(),
+        applied_config: cell.read().await.as_ref().clone(),
+        bound_host,
+        bound_port,
+        error: result.err().map(|e| config_error_summary(&e)),
+        registration_namespace: true,
+    }
+}
+
+async fn reload_authoritative_config(
+    iii: &IIIClient,
+    cell: &ConfigCell,
+    server: &ServerHandle,
+    default_engine_url: &str,
+) -> Result<(), String> {
+    let new = fetch_config(iii, default_engine_url).await?;
+    let current = cell.read().await.clone();
+    if current.requires_rebind(&new) || server.bound_address().await.1 == 0 {
+        server.rebind(&new.host, new.port).await?;
+    }
+    apply_config(cell, new).await;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -360,7 +410,7 @@ async fn call_configuration_with_retry(
                     return Err(last_err);
                 }
                 if attempt < CONFIG_RETRIES {
-                    tracing::warn!(function_id, attempt, error = %last_err, "configuration RPC failed; retrying");
+                    tracing::warn!(function_id, attempt, error = %config_error_summary(&last_err), "configuration RPC failed; retrying");
                     tokio::time::sleep(Duration::from_millis(
                         CONFIG_RETRY_BACKOFF_MS * u64::from(attempt),
                     ))
@@ -428,6 +478,119 @@ mod tests {
         )
         .await;
         assert_eq!(cell.read().await.port, 50001);
+    }
+
+    #[tokio::test]
+    async fn authoritative_reload_reports_application_and_retries_unchanged_config() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let engine = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", engine.local_addr().unwrap());
+        let desired = Arc::new(RwLock::new(WorkerConfig::default()));
+        let desired_rpc = desired.clone();
+        let rpc = tokio::spawn(async move {
+            let (stream, _) = engine.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(message) = ws.next().await {
+                let Ok(Message::Text(text)) = message else {
+                    continue;
+                };
+                let frame: Value = serde_json::from_str(&text).unwrap();
+                if frame["function_id"] != "configuration::get" {
+                    continue;
+                }
+                let result = json!({"value": desired_rpc.read().await.to_json()});
+                ws.send(Message::text(json!({"type":"invocationresult","invocation_id":frame["invocation_id"],"function_id":frame["function_id"],"result":result}).to_string())).await.unwrap();
+            }
+        });
+        let iii = Arc::new(iii_sdk::register_worker(
+            &url,
+            iii_sdk::InitOptions::default(),
+        ));
+        let initial = WorkerConfig {
+            port: 0,
+            ..WorkerConfig::default()
+        };
+        let cell = Arc::new(RwLock::new(Arc::new(initial.clone())));
+        let server = ServerHandle::bind_and_serve(
+            crate::server::ProxyState::new(cell.clone(), iii.clone()),
+            "0.0.0.0",
+            0,
+        )
+        .await
+        .unwrap();
+        let port = server.bound_address().await.1;
+        {
+            let mut cfg = desired.write().await;
+            cfg.host = "203.0.113.1".to_string();
+            cfg.port = port;
+            cfg.rbac.auth_function_id = Some("mesh::auth".to_string());
+        }
+        let failed = on_config_change(&iii, &cell, &server, &url).await;
+        assert!(failed.registration_namespace);
+        assert!(!failed.ok);
+        assert!(failed.error.is_some());
+        assert_eq!(failed.applied_config, initial);
+        assert_eq!(
+            (failed.bound_host.as_str(), failed.bound_port),
+            ("0.0.0.0", port)
+        );
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        desired.write().await.host = "127.0.0.1".to_string();
+        let applied = on_config_change(&iii, &cell, &server, &url).await;
+        assert!(applied.registration_namespace);
+        assert!(applied.ok, "{:?}", applied.error);
+        assert_eq!(
+            applied.applied_config.rbac.auth_function_id.as_deref(),
+            Some("mesh::auth")
+        );
+        assert_eq!(
+            (applied.bound_host.as_str(), applied.bound_port),
+            ("127.0.0.1", port)
+        );
+        let blocker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let next_port = blocker.local_addr().unwrap().port();
+        desired.write().await.port = next_port;
+        let failed = on_config_change(&iii, &cell, &server, &url).await;
+        assert!(!failed.ok);
+        assert_eq!(failed.applied_config, applied.applied_config);
+        assert_eq!(failed.bound_port, port);
+        drop(blocker);
+        let recovered = on_config_change(&iii, &cell, &server, &url).await;
+        assert!(recovered.ok, "{:?}", recovered.error);
+        assert_eq!(recovered.applied_config.port, next_port);
+        assert_eq!(recovered.bound_port, next_port);
+        server.shutdown().await;
+        let stopped = on_config_change(&iii, &cell, &server, &url).await;
+        assert!(!stopped.ok, "reload reopened deliberately stopped server");
+        assert_eq!(stopped.bound_port, 0);
+        rpc.abort();
+    }
+
+    #[test]
+    fn a_refused_value_is_not_in_the_logged_summary() {
+        let e = "configuration::set failed after 3 attempts: remote error (SCHEMA_INVALID): \"ws://tok3n.host\" does not match \"^wss?://\"";
+        let s = config_error_summary(e);
+        assert_eq!(
+            s,
+            "the stored configuration was refused (code SCHEMA_INVALID)"
+        );
+        assert!(!s.contains("tok3n"));
+        assert_eq!(config_error_summary("json parse: bad"), "json parse: bad");
+        let kept = "remote error (EXPAND_FAILED): variable ENGINE_URL is not set";
+        assert_eq!(config_error_summary(kept), kept);
+    }
+
+    #[test]
+    fn the_configured_flag_follows_the_stored_value() {
+        assert!(crate::config::engine_url_is_set(
+            json!({"engine_url": "ws://h:1"}).get("engine_url")
+        ));
+        assert!(!crate::config::engine_url_is_set(
+            json!({"port": 1}).get("engine_url")
+        ));
     }
 
     #[test]

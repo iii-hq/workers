@@ -22,14 +22,19 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use iii_sdk::runtime::{IIIConnectionState, WorkerIdentityMode, WorkerMetadata};
-use iii_sdk::{register_worker, IIIClient, InitOptions, ObserverHandle, ObserverState};
-use iii_sdk::{CallRequest, Deliver, Error, RegisterFunction, Source};
-use serde_json::{json, Value};
+use iii_sdk::{CallRequest, Capture, Error, RegisterFunction, Source};
+use iii_sdk::{IIIClient, InitOptions, ObserverHandle, ObserverState, register_worker};
+use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::time::{sleep, timeout};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::server::Request;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message, http};
 use uuid::Uuid;
 
 /// The oldest engine (major, minor) the test runs against: the first with
@@ -316,6 +321,20 @@ fn recording_target(client: &IIIClient, id: &str) -> UnboundedReceiver<Value> {
     rx
 }
 
+/// Register `id` as a target of an output-only observer: forwards the
+/// envelope's `output` (null when the call carried none).
+fn output_target(client: &IIIClient, id: &str) -> UnboundedReceiver<Value> {
+    let (tx, rx) = unbounded_channel();
+    client.register_function(
+        id,
+        RegisterFunction::new(move |envelope: Value| {
+            let _ = tx.send(envelope.get("output").cloned().unwrap_or(Value::Null));
+            Ok::<_, Error>(json!({}))
+        }),
+    );
+    rx
+}
+
 async fn next_event(rx: &mut UnboundedReceiver<Value>, what: &str) -> Value {
     timeout(Duration::from_secs(10), rx.recv())
         .await
@@ -456,7 +475,7 @@ async fn end_to_end_http_ws_proxy_and_configuration_rebind() {
         "id": "console-int-test-1",
         "type": "ping",
     });
-    ws.send(Message::Text(probe.to_string()))
+    ws.send(Message::text(probe.to_string()))
         .await
         .expect("WS send failed");
 
@@ -558,14 +577,14 @@ async fn end_to_end_http_ws_proxy_and_configuration_rebind() {
 
     // 6. Observe ade::workspace::on-changed: the console rings a new
     //    observer once it is active.
-    let mut rung = recording_target(client, "integration::workspace-rung");
+    let mut rung = output_target(client, "integration::workspace-rung");
     let observer = client.observe(
-        Source::function("ade::workspace::on-changed").deliver(Deliver::Output),
+        Source::function("ade::workspace::on-changed").capture([Capture::Output]),
         "integration::workspace-rung",
     );
     active(&observer, "the ade::workspace::on-changed observer").await;
-    // The ring is a call of the function for this observer: `deliver: output`
-    // hands the target the function's output, the empty event.
+    // The ring is a call of the function for this observer; its envelope's
+    // `output` is the function's output, the empty event.
     assert_eq!(next_event(&mut rung, "the workspace ring").await, json!({}));
     observer.dispose().await.expect("dispose failed");
 
@@ -618,9 +637,9 @@ async fn ui_assets(client: &IIIClient, base: &str) {
     };
 
     // A tab: its first delivery is the sync, a call for its observer alone.
-    let mut tab_events = recording_target(client, "integration::assets-tab");
+    let mut tab_events = output_target(client, "integration::assets-tab");
     let tab = client.observe(
-        Source::function(ON_ASSETS_CHANGED_FN).deliver(Deliver::Output),
+        Source::function(ON_ASSETS_CHANGED_FN).capture([Capture::Output]),
         "integration::assets-tab",
     );
     active(&tab, "the tab's ade::ui::on-assets-changed observer").await;
@@ -651,9 +670,9 @@ async fn ui_assets(client: &IIIClient, base: &str) {
     assert_eq!(served.text().await.unwrap(), "export const version = 1\n");
 
     // A tab that opens later gets the asset in its sync.
-    let mut late_events = recording_target(client, "integration::assets-late-tab");
+    let mut late_events = output_target(client, "integration::assets-late-tab");
     let late = client.observe(
-        Source::function(ON_ASSETS_CHANGED_FN).deliver(Deliver::Output),
+        Source::function(ON_ASSETS_CHANGED_FN).capture([Capture::Output]),
         "integration::assets-late-tab",
     );
     active(&late, "the late tab's observer").await;
@@ -806,7 +825,7 @@ async fn console_assets_served(client: &IIIClient) {
 /// new observer (the workspace ring, a tab's asset `sync`, an asset's
 /// content fetch) reaches that observer alone, and reaches it in the shape
 /// of every other call of the function: the envelope for a default
-/// observer, the event for a `deliver: output` one.
+/// observer, the same envelope with only `output` for a `capture: [output]` one.
 #[tokio::test]
 async fn a_call_for_one_observer_reaches_it_alone_in_the_shape_of_every_event() {
     if !in_private_home("a_call_for_one_observer_reaches_it_alone_in_the_shape_of_every_event") {
@@ -820,7 +839,7 @@ async fn a_call_for_one_observer_reaches_it_alone_in_the_shape_of_every_event() 
 
     // ade::workspace::on-changed. A takes the envelope, B the output.
     let mut ring_a = recording_target(client, "integration::ring-envelope");
-    let mut ring_b = recording_target(client, "integration::ring-output");
+    let mut ring_b = output_target(client, "integration::ring-output");
     let a = client.observe(
         Source::function(WORKSPACE_CHANGED_FN),
         "integration::ring-envelope",
@@ -828,7 +847,7 @@ async fn a_call_for_one_observer_reaches_it_alone_in_the_shape_of_every_event() 
     active(&a, "the envelope ring observer").await;
     let own_a = next_event(&mut ring_a, "A's own ring").await;
     let b = client.observe(
-        Source::function(WORKSPACE_CHANGED_FN).deliver(Deliver::Output),
+        Source::function(WORKSPACE_CHANGED_FN).capture([Capture::Output]),
         "integration::ring-output",
     );
     active(&b, "the output ring observer").await;
@@ -852,7 +871,7 @@ async fn a_call_for_one_observer_reaches_it_alone_in_the_shape_of_every_event() 
     // ade::ui::on-assets-changed. Tab A takes the envelope, tab B the
     // output.
     let mut tab_a = recording_target(client, "integration::tab-envelope");
-    let mut tab_b = recording_target(client, "integration::tab-output");
+    let mut tab_b = output_target(client, "integration::tab-output");
     let a = client.observe(
         Source::function(ASSETS_CHANGED_FN),
         "integration::tab-envelope",
@@ -861,7 +880,7 @@ async fn a_call_for_one_observer_reaches_it_alone_in_the_shape_of_every_event() 
     let sync_a = next_event(&mut tab_a, "tab A's sync").await;
     assert_eq!(sync_a["output"]["op"], "sync", "{sync_a:#}");
     let b = client.observe(
-        Source::function(ASSETS_CHANGED_FN).deliver(Deliver::Output),
+        Source::function(ASSETS_CHANGED_FN).capture([Capture::Output]),
         "integration::tab-output",
     );
     active(&b, "the output tab").await;
@@ -1004,9 +1023,9 @@ async fn an_observer_that_reattaches_gets_its_current_state_again() {
     console_assets_served(client).await;
 
     // A tab on the harness's own connection, which stays up.
-    let mut steady = recording_target(client, "integration::steady-tab");
+    let mut steady = output_target(client, "integration::steady-tab");
     let steady_tab = client.observe(
-        Source::function(ASSETS_CHANGED_FN).deliver(Deliver::Output),
+        Source::function(ASSETS_CHANGED_FN).capture([Capture::Output]),
         "integration::steady-tab",
     );
     active(&steady_tab, "the steady tab").await;
@@ -1014,9 +1033,9 @@ async fn an_observer_that_reattaches_gets_its_current_state_again() {
         next_event(&mut steady, "the steady tab's sync").await["op"],
         "sync"
     );
-    let mut steady_ring = recording_target(client, "integration::steady-ring");
+    let mut steady_ring = output_target(client, "integration::steady-ring");
     let steady_ringer = client.observe(
-        Source::function(WORKSPACE_CHANGED_FN).deliver(Deliver::Output),
+        Source::function(WORKSPACE_CHANGED_FN).capture([Capture::Output]),
         "integration::steady-ring",
     );
     active(&steady_ringer, "the steady ring observer").await;
@@ -1189,10 +1208,10 @@ async fn ws_proxy_drops_console_provider_registrations() {
         "private": true,
         "args_format": { "type": "object" },
     });
-    ws.send(Message::Text(hijack.to_string()))
+    ws.send(Message::text(hijack.to_string()))
         .await
         .expect("send hijack");
-    ws.send(Message::Text(page.to_string()))
+    ws.send(Message::text(page.to_string()))
         .await
         .expect("send page registration");
 
@@ -1298,7 +1317,7 @@ async fn ws_proxy_forwards_oversized_engine_message() {
         let mut ws = tokio_tungstenite::accept_async(stream)
             .await
             .expect("ws handshake from proxy");
-        ws.send(Message::Text("x".repeat(BIG_LEN)))
+        ws.send(Message::text("x".repeat(BIG_LEN)))
             .await
             .expect("send oversized message");
         while let Some(Ok(_)) = ws.next().await {}
@@ -1318,11 +1337,9 @@ async fn ws_proxy_forwards_oversized_engine_message() {
 
     // Browser stand-in: browsers impose no message size limit, so the
     // test client must not either.
-    let client_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
-        max_message_size: None,
-        max_frame_size: None,
-        ..Default::default()
-    };
+    let client_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(None)
+        .max_frame_size(None);
     let (mut ws, _) = tokio_tungstenite::connect_async_with_config(
         &format!("ws://127.0.0.1:{}/ws", addr.port()),
         Some(client_config),
@@ -1341,4 +1358,397 @@ async fn ws_proxy_forwards_oversized_engine_message() {
         other => panic!("expected oversized text message, got {other:?}"),
     }
     let _ = ws.close(None).await;
+}
+
+/// Serves the ADE router in front of `engine_url`. Returns its port and the
+/// sender whose drop stops it.
+async fn serve_ade(engine_url: String) -> (u16, tokio::sync::oneshot::Sender<()>) {
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let (bound_tx, bound_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(ade::server::serve(
+        0,
+        ade::server::AppState::new(std::sync::Arc::new(engine_url), None, None, None),
+        shutdown_rx,
+        Some(bound_tx),
+    ));
+    (bound_rx.await.expect("server bound").port(), shutdown_tx)
+}
+
+/// Accepts the proxy's dial on a fake engine: the request target it asked
+/// for and the socket.
+// Tungstenite's handshake callback fixes this error type; boxing would violate its API.
+#[expect(clippy::result_large_err)]
+async fn accept_engine_dial(listener: &TcpListener) -> (String, WebSocketStream<TcpStream>) {
+    let (stream, _) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("the proxy never dialled the engine")
+        .expect("accept the proxy dial");
+    let mut target = String::new();
+    let ws = tokio_tungstenite::accept_hdr_async(stream, |request: &Request, response| {
+        target = request.uri().to_string();
+        Ok(response)
+    })
+    .await
+    .expect("ws handshake from the proxy");
+    (target, ws)
+}
+
+async fn next_frame(
+    ws: &mut (impl futures_util::Stream<Item = Result<Message, WsError>> + Unpin),
+    what: &str,
+) -> Message {
+    timeout(Duration::from_secs(10), ws.next())
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+        .unwrap_or_else(|| panic!("the socket ended before {what}"))
+        .unwrap_or_else(|error| panic!("read error before {what}: {error}"))
+}
+
+/// The HTTP status a refused WebSocket handshake answered.
+async fn refused(request: impl IntoClientRequest + Unpin) -> u16 {
+    match tokio_tungstenite::connect_async(request).await {
+        Err(WsError::Http(response)) => response.status().as_u16(),
+        Err(error) => panic!("handshake failed without an HTTP answer: {error}"),
+        Ok(_) => panic!("the handshake was accepted"),
+    }
+}
+
+/// A stream socket the browser SDK opens at `<origin>/ws/ws/channels/<id>`
+/// reaches the engine's `/ws/channels/<id>` with only `key` and `dir`
+/// forwarded after the engine URL's own query, and its frames pass
+/// unchanged: a text frame shaped like a console registration is user data
+/// on a channel and is not rewritten.
+#[tokio::test]
+async fn ws_channel_route_relays_a_writer_to_the_engine_channel_path() {
+    const PAGE_FRAME: &str = r#"{"type":"registerfunction","id":"ade::ui::asset","private":true}"#;
+
+    let engine = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake engine");
+    let engine_addr = engine.local_addr().expect("fake engine addr");
+    let (port, _shutdown) = serve_ade(format!("ws://{engine_addr}/?token=abc")).await;
+    let id = Uuid::new_v4();
+    let (mut client, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/ws/channels/{id}?key=k%2B1&dir=write&extra=1"
+    ))
+    .await
+    .expect("connect to the channel route");
+    let (target, mut engine_ws) = accept_engine_dial(&engine).await;
+    assert_eq!(
+        target,
+        format!("/ws/channels/{id}?token=abc&key=k%2B1&dir=write")
+    );
+
+    let chunk: Vec<u8> = (0..=255).cycle().take(70_000).collect();
+    client
+        .send(Message::binary(chunk.clone()))
+        .await
+        .expect("send the binary frame");
+    client
+        .send(Message::text(PAGE_FRAME))
+        .await
+        .expect("send the text frame");
+    client
+        .send(Message::Close(Some(CloseFrame {
+            code: CloseCode::Normal,
+            reason: "stream_complete".into(),
+        })))
+        .await
+        .expect("send the close");
+
+    match next_frame(&mut engine_ws, "the binary frame").await {
+        Message::Binary(bytes) => assert!(bytes == chunk, "the bytes changed on the way"),
+        other => panic!("expected the binary frame, got {other:?}"),
+    }
+    match next_frame(&mut engine_ws, "the text frame").await {
+        Message::Text(text) => assert_eq!(text.as_str(), PAGE_FRAME),
+        other => panic!("expected the text frame, got {other:?}"),
+    }
+    match next_frame(&mut engine_ws, "the close").await {
+        Message::Close(Some(frame)) => {
+            assert_eq!(frame.code, CloseCode::Normal);
+            assert_eq!(frame.reason.as_str(), "stream_complete");
+        }
+        other => panic!("expected the close, got {other:?}"),
+    }
+    // The browser's close gets its reply, so the SDK sees a normal close.
+    assert!(matches!(
+        next_frame(&mut client, "the close reply").await,
+        Message::Close(_)
+    ));
+}
+
+/// The engine's frames reach the reading end as sent, and its error close
+/// keeps its code and reason.
+#[tokio::test]
+async fn ws_channel_route_relays_a_reader_with_its_close_reason() {
+    const ABORT: &str = "channel writer aborted: closed with code 4011";
+
+    let engine = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake engine");
+    let engine_addr = engine.local_addr().expect("fake engine addr");
+    let (port, _shutdown) = serve_ade(format!("ws://{engine_addr}")).await;
+    let id = Uuid::new_v4();
+    let (mut client, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/ws/channels/{id}?key=k&dir=read"
+    ))
+    .await
+    .expect("connect to the channel route");
+    let (target, mut engine_ws) = accept_engine_dial(&engine).await;
+    assert_eq!(target, format!("/ws/channels/{id}?key=k&dir=read"));
+
+    engine_ws
+        .send(Message::binary(vec![1, 2, 3]))
+        .await
+        .expect("send the binary frame");
+    engine_ws
+        .send(Message::text(r#"{"kind":"progress"}"#))
+        .await
+        .expect("send the text frame");
+    engine_ws
+        .send(Message::Close(Some(CloseFrame {
+            code: CloseCode::Error,
+            reason: ABORT.into(),
+        })))
+        .await
+        .expect("send the close");
+
+    match next_frame(&mut client, "the binary frame").await {
+        Message::Binary(bytes) => assert_eq!(bytes.as_ref(), [1, 2, 3]),
+        other => panic!("expected the binary frame, got {other:?}"),
+    }
+    match next_frame(&mut client, "the text frame").await {
+        Message::Text(text) => assert_eq!(text.as_str(), r#"{"kind":"progress"}"#),
+        other => panic!("expected the text frame, got {other:?}"),
+    }
+    match next_frame(&mut client, "the close").await {
+        Message::Close(Some(frame)) => {
+            assert_eq!(frame.code, CloseCode::Error);
+            assert_eq!(frame.reason.as_str(), ABORT);
+        }
+        other => panic!("expected the close, got {other:?}"),
+    }
+    // The engine's close gets its reply too.
+    assert!(matches!(
+        next_frame(&mut engine_ws, "the close reply").await,
+        Message::Close(_)
+    ));
+}
+
+/// On a channel the close frame is the end of the data, so a writer whose
+/// socket is lost before its close must reach the engine as an abort, never
+/// as a clean end that would pass the cut-off stream as whole.
+#[tokio::test]
+async fn ws_channel_route_aborts_the_engine_end_when_the_writer_is_lost() {
+    let engine = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake engine");
+    let engine_addr = engine.local_addr().expect("fake engine addr");
+    let (port, _shutdown) = serve_ade(format!("ws://{engine_addr}")).await;
+    let (mut client, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/ws/channels/{}?key=k&dir=write",
+        Uuid::new_v4()
+    ))
+    .await
+    .expect("connect to the channel route");
+    let (_, mut engine_ws) = accept_engine_dial(&engine).await;
+
+    client
+        .send(Message::binary(vec![1, 2, 3]))
+        .await
+        .expect("send the binary frame");
+    drop(client);
+
+    match next_frame(&mut engine_ws, "the binary frame").await {
+        Message::Binary(bytes) => assert_eq!(bytes.as_ref(), [1, 2, 3]),
+        other => panic!("expected the binary frame, got {other:?}"),
+    }
+    match next_frame(&mut engine_ws, "the abort").await {
+        Message::Close(Some(frame)) => {
+            assert_eq!(frame.code, CloseCode::Error);
+            assert_eq!(frame.reason.as_str(), "stream socket lost");
+        }
+        other => panic!("expected an error close, got {other:?}"),
+    }
+}
+
+/// The reading end gets a 1011 close, not a clean end, when the engine's
+/// socket is lost mid-stream.
+#[tokio::test]
+async fn ws_channel_route_aborts_the_reader_when_the_engine_is_lost() {
+    let engine = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake engine");
+    let engine_addr = engine.local_addr().expect("fake engine addr");
+    let (port, _shutdown) = serve_ade(format!("ws://{engine_addr}")).await;
+    let (mut client, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/ws/channels/{}?key=k&dir=read",
+        Uuid::new_v4()
+    ))
+    .await
+    .expect("connect to the channel route");
+    let (_, mut engine_ws) = accept_engine_dial(&engine).await;
+
+    engine_ws
+        .send(Message::binary(vec![1, 2, 3]))
+        .await
+        .expect("send the binary frame");
+    drop(engine_ws);
+
+    match next_frame(&mut client, "the binary frame").await {
+        Message::Binary(bytes) => assert_eq!(bytes.as_ref(), [1, 2, 3]),
+        other => panic!("expected the binary frame, got {other:?}"),
+    }
+    match next_frame(&mut client, "the abort").await {
+        Message::Close(Some(frame)) => {
+            assert_eq!(frame.code, CloseCode::Error);
+            assert_eq!(frame.reason.as_str(), "stream socket lost");
+        }
+        other => panic!("expected an error close, got {other:?}"),
+    }
+}
+
+/// A cross-origin page, a request that names no channel end, and any path
+/// beside `/ws/ws/channels/<one segment>` never dial the engine.
+#[tokio::test]
+async fn ws_channel_route_refuses_what_is_not_a_channel_end() {
+    let engine = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake engine");
+    let engine_addr = engine.local_addr().expect("fake engine addr");
+    let (port, _shutdown) = serve_ade(format!("ws://{engine_addr}")).await;
+    let id = Uuid::new_v4();
+
+    let mut hostile = format!("ws://127.0.0.1:{port}/ws/ws/channels/{id}?key=k&dir=read")
+        .into_client_request()
+        .expect("request");
+    hostile.headers_mut().insert(
+        "origin",
+        http::HeaderValue::from_static("http://hostile.invalid"),
+    );
+    assert_eq!(refused(hostile).await, 403);
+
+    for (path, status) in [
+        (format!("/ws/ws/channels/{id}?key=k&dir=sideways"), 400),
+        (format!("/ws/ws/channels/{id}?dir=read"), 400),
+        ("/ws/ws/otel?key=k&dir=read".to_string(), 404),
+        ("/ws/ws/channels/a/b?key=k&dir=read".to_string(), 404),
+        ("/ws/channels/x?key=k&dir=read".to_string(), 404),
+    ] {
+        assert_eq!(
+            refused(format!("ws://127.0.0.1:{port}{path}")).await,
+            status,
+            "{path}"
+        );
+    }
+    assert!(
+        timeout(Duration::from_millis(300), engine.accept())
+            .await
+            .is_err(),
+        "a refused request dialled the engine"
+    );
+}
+
+/// The ADE upgrades before it dials, so an engine that refuses the channel
+/// (unknown id or wrong key) reaches the page as a 1011 close.
+#[tokio::test]
+// Tungstenite's handshake callback fixes this error type; boxing would violate its API.
+#[expect(clippy::result_large_err)]
+async fn ws_channel_route_closes_1011_when_the_engine_refuses() {
+    let engine = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake engine");
+    let engine_addr = engine.local_addr().expect("fake engine addr");
+    tokio::spawn(async move {
+        let (stream, _) = engine.accept().await.expect("accept the proxy dial");
+        let _ = tokio_tungstenite::accept_hdr_async(stream, |_: &Request, _| {
+            Err(http::Response::builder()
+                .status(404)
+                .body(Some("Channel not found".to_string()))
+                .expect("404 response"))
+        })
+        .await;
+    });
+    let (port, _shutdown) = serve_ade(format!("ws://{engine_addr}")).await;
+    let (mut client, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/ws/channels/{}?key=k&dir=read",
+        Uuid::new_v4()
+    ))
+    .await
+    .expect("connect to the channel route");
+    match next_frame(&mut client, "the close").await {
+        Message::Close(Some(frame)) => {
+            assert_eq!(frame.code, CloseCode::Error);
+            assert_eq!(frame.reason.as_str(), "engine channel dial failed");
+        }
+        other => panic!("expected the close, got {other:?}"),
+    }
+}
+
+/// Both ends of a real engine pipe, opened through the ADE route the browser
+/// SDK uses, carry the bytes and the clean end.
+#[tokio::test]
+async fn ws_channel_route_carries_a_real_engine_pipe() {
+    if !in_private_home("ws_channel_route_carries_a_real_engine_pipe") {
+        return;
+    }
+    let Some(harness) = boot().await else {
+        return;
+    };
+    let pipe = harness
+        .client
+        .call(CallRequest {
+            function_id: "engine::channels::create".to_string(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await
+        .expect("engine::channels::create failed");
+    // Ids and keys are UUIDs, so they need no encoding.
+    let end = |side: &str| {
+        let end = &pipe[side];
+        format!(
+            "ws://127.0.0.1:{}/ws/ws/channels/{}?key={}&dir={}",
+            harness.http_port,
+            end["channel_id"].as_str().expect("channel_id"),
+            end["access_key"].as_str().expect("access_key"),
+            end["direction"].as_str().expect("direction"),
+        )
+    };
+    let (mut reader, _) = tokio_tungstenite::connect_async(end("reader"))
+        .await
+        .expect("open the reading end");
+    let (mut writer, _) = tokio_tungstenite::connect_async(end("writer"))
+        .await
+        .expect("open the writing end");
+
+    let bytes: Vec<u8> = (0..=255).cycle().take(100_000).collect();
+    writer
+        .send(Message::binary(bytes.clone()))
+        .await
+        .expect("write the bytes");
+    writer
+        .send(Message::Close(Some(CloseFrame {
+            code: CloseCode::Normal,
+            reason: "".into(),
+        })))
+        .await
+        .expect("close the writing end");
+
+    match next_frame(&mut reader, "the bytes").await {
+        Message::Binary(read) => assert!(read == bytes, "the bytes changed on the way"),
+        other => panic!("expected the bytes, got {other:?}"),
+    }
+    match next_frame(&mut reader, "the end of the stream").await {
+        Message::Close(frame) => assert!(
+            frame
+                .as_ref()
+                .is_none_or(|frame| frame.code == CloseCode::Normal),
+            "the stream did not end cleanly: {frame:?}"
+        ),
+        other => panic!("expected the end of the stream, got {other:?}"),
+    }
+    harness.client.shutdown_async().await;
 }

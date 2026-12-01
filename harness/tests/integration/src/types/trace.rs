@@ -63,7 +63,7 @@ impl TraceEvidenceV1 {
         let lifecycle_turns = self
             .spans_named(&lifecycle_name)
             .into_iter()
-            .filter_map(TraceSpanV1::invocation_input)
+            .filter_map(TraceSpanV1::observed_event)
             .filter_map(|mut payload| {
                 strip_engine_fields(&mut payload);
                 let terminal = payload.get("terminal").and_then(Value::as_bool) == Some(true);
@@ -235,6 +235,21 @@ impl TraceSpanV1 {
         self.event("iii.invocation.output")?.payload()
     }
 
+    /// The event an observer target was called with: a target observing with
+    /// `capture: [output]` receives the `Observed` envelope, the event under
+    /// `output`; any other input is the event itself.
+    pub fn observed_event(&self) -> Option<Value> {
+        let input = self.invocation_input()?;
+        match input {
+            Value::Object(mut map)
+                if map.contains_key("observer_id") && map.contains_key("output") =>
+            {
+                map.remove("output")
+            }
+            other => Some(other),
+        }
+    }
+
     fn self_and_descendants(&self) -> Box<dyn Iterator<Item = &TraceSpanV1> + '_> {
         Box::new(
             std::iter::once(self).chain(
@@ -243,6 +258,21 @@ impl TraceSpanV1 {
                     .flat_map(TraceSpanV1::self_and_descendants),
             ),
         )
+    }
+
+    /// Close the spans `service` still had open when it was SIGKILLed at
+    /// `killed_at_unix_nano`: that process can never end them, so they are
+    /// abandoned, not still running.
+    pub(crate) fn abandon_open_spans(&mut self, service: &str, killed_at_unix_nano: u64) {
+        if self.pending
+            && self.service_name == service
+            && self.start_time_unix_nano < killed_at_unix_nano
+        {
+            self.pending = false;
+        }
+        for child in &mut self.children {
+            child.abandon_open_spans(service, killed_at_unix_nano);
+        }
     }
 
     fn sort_children(&mut self) {
@@ -408,6 +438,30 @@ mod tests {
     }
 
     #[test]
+    fn only_spans_the_killed_service_opened_before_the_kill_are_abandoned() {
+        let open = |name: &str, service: &str, start: u64| TraceSpanV1 {
+            service_name: service.into(),
+            start_time_unix_nano: start,
+            ..span(name, true)
+        };
+        let mut root = TraceSpanV1 {
+            children: vec![
+                open("killed-child", "harness", 5),
+                open("respawned", "harness", 20),
+                open("other-worker", "integration", 5),
+            ],
+            ..open("killed-root", "harness", 1)
+        };
+        root.abandon_open_spans("harness", 10);
+        let pending: Vec<_> = root
+            .self_and_descendants()
+            .filter(|span| span.pending)
+            .map(|span| span.name.as_str())
+            .collect();
+        assert_eq!(pending, ["respawned", "other-worker"]);
+    }
+
+    #[test]
     fn stability_requires_terminal_lifecycle_and_no_pending_spans() {
         let mut lifecycle = span("execute integration-probe::turn-completed", false);
         lifecycle.events.push(TraceEventV1 {
@@ -441,5 +495,43 @@ mod tests {
         pending.traces[0].roots[0].pending = true;
         pending.summary = TraceSummaryV1::from_traces(&pending.traces);
         assert!(!pending.is_stable_for(1, 1, "integration-probe::turn-completed"));
+    }
+
+    /// The lifecycle sink observes `harness::on-turn-completed` with
+    /// `capture: [output]`, so its invocation input is the `Observed`
+    /// envelope and the event sits under `output`.
+    #[test]
+    fn stability_reads_the_lifecycle_event_from_the_observed_envelope() {
+        let mut lifecycle = span("execute integration-probe::turn-completed", false);
+        lifecycle.events.push(TraceEventV1 {
+            name: "iii.invocation.input".into(),
+            timestamp_unix_nano: 1,
+            attributes: BTreeMap::from([
+                (
+                    "iii.payload.json".into(),
+                    json!({
+                        "observer_id": "observer-1",
+                        "activation_id": "activation-1",
+                        "function_id": "harness::on-turn-completed",
+                        "invocation_id": "invocation-1",
+                        "status": "success",
+                        "output": {
+                            "session_id": "session-1",
+                            "turn_id": "turn-1",
+                            "status": "completed",
+                            "terminal": true,
+                            "timestamp": 1
+                        }
+                    })
+                    .to_string(),
+                ),
+                ("iii.payload.truncated".into(), "false".into()),
+            ]),
+        });
+        let evidence = TraceEvidenceV1::new(vec![TraceTreeV1 {
+            trace_id: "trace-1".into(),
+            roots: vec![lifecycle],
+        }]);
+        assert!(evidence.is_stable_for(1, 1, "integration-probe::turn-completed"));
     }
 }

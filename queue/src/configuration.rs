@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{CallRequest, Deliver, IIIClient, ObserverHandle, RegisterFunction, Source};
-use serde_json::{json, Value};
+use iii_sdk::{CallRequest, Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
+use serde_json::{Value, json};
 
 use crate::boot::ConfigCell;
 use crate::config::QueueConfig;
@@ -156,7 +156,7 @@ pub fn observe_config_changes(
     iii.observe(
         Source::function(CONFIG_UPDATED_FN)
             .filters(config_update_filters(config_id()))
-            .deliver(Deliver::Output),
+            .capture([Capture::Output]),
         CONFIG_FN_ID,
     )
 }

@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::{parse_proc_net_tcp, ProcTable, SocketListener};
+use super::{ProcTable, SocketListener, parse_proc_net_tcp};
 use crate::model::AddressFamily;
 
 fn current_uid() -> u32 {
@@ -55,6 +55,13 @@ pub fn environ_var(pid: u32, key: &str) -> Option<String> {
         let value = entry.strip_prefix(key.as_bytes())?.strip_prefix(b"=")?;
         Some(String::from_utf8_lossy(value).into_owned())
     })
+}
+
+pub fn parent(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // `pid (comm) state ppid …`, as in `start_ticks`.
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(1)?.parse().ok()
 }
 
 pub fn start_ticks(pid: u32) -> Option<u64> {

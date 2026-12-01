@@ -3,8 +3,8 @@ members = ["crates/*"]
 
 [package]
 name = "sandbox-libkrun"
-# 0.3.1 and later implement sandbox contract 1.2 (0.3.0 shipped 1.1); iii-compose's ADAPTER_RANGE must be "^0.3" to install them.
-version = "0.3.1"
+# 0.5.0 and later implement sandbox contract 1.4 (worker.binary, worker.prune); iii-compose's ADAPTER_RANGE must be "^0.5" to install them.
+version = "0.5.1"
 edition = "2024"
 license = "Elastic-2.0"
 publish = false
@@ -29,8 +29,8 @@ integration-oci = []
 [dependencies]
 iii-filesystem = { path = "crates/iii-filesystem" }
 iii-network = { path = "crates/iii-network" }
-iii-sdk = "=0.26.0-rc.5"
-iii-helpers = "=0.26.0-rc.5"
+iii-sdk = "=0.27.0"
+iii-helpers = "=0.27.0"
 iii-config-client = { path = "../crates/config-client" }
 iii-shell-client = { path = "crates/iii-shell-client" }
 iii-shell-proto = { path = "crates/iii-shell-proto" }
@@ -46,7 +46,7 @@ clap = { version = "4", features = ["derive", "env"] }
 colored = "3.0.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = "0.9"
+serde_yaml_ng = "0.10"
 anyhow = "1.0.100"
 async-trait = "0.1.89"
 nix = { version = "0.31.3", features = ["fs", "signal", "process"] }

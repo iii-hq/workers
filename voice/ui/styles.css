@@ -551,6 +551,54 @@
   gap: 8px;
 }
 
+[data-iii-ui='voice'] .voice-setup-waveform {
+  min-width: 0;
+  height: 48px;
+  color: var(--color-ink);
+}
+
+[data-iii-ui='voice'] .voice-setup-waveform > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+[data-iii-ui='voice'] .voice-setup-progress {
+  width: 100%;
+}
+
+[data-iii-ui='voice'] .voice-setup-models {
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+[data-iii-ui='voice'] .voice-setup-models > legend {
+  margin-bottom: 8px;
+}
+
+[data-iii-ui='voice'] .voice-setup-model {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--voice-line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+[data-iii-ui='voice'] .voice-setup-model:has(input:checked) {
+  border-color: var(--color-ink-faint);
+}
+
+[data-iii-ui='voice'] .voice-setup-model > input {
+  accent-color: var(--color-ink);
+}
+
 /* ── models ──────────────────────────────────────────────────────────── */
 
 [data-iii-ui='voice'] .voice-model-list {

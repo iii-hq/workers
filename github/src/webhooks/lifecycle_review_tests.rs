@@ -84,10 +84,11 @@ async fn interrupted_rotation(s: &Service, dir: &Path, applied: bool) {
         })
         .unwrap();
     configure_gh(dir, json!({"fail_patch":true,"patch_applied":applied}));
-    assert!(s
-        .ensure_hook("owner/repo", "https://two.example", "two")
-        .await
-        .is_err());
+    assert!(
+        s.ensure_hook("owner/repo", "https://two.example", "two")
+            .await
+            .is_err()
+    );
     let data = s.store().unwrap().read().unwrap();
     let hook = &data.repos["owner/repo"];
     assert_eq!(
@@ -151,7 +152,7 @@ async fn lost_patch_response_allows_cleanup_after_restart_without_releasing_fore
         stop_watches(&s);
         let bus = s.bus.as_ref().unwrap();
         for _ in 0..2 {
-            bus.reply("quick-tunnel::release", Ok(Value::Null));
+            bus.reply("tunnel::release", Ok(Value::Null));
         }
         s.cleanup().await.unwrap();
         let data = s.store().unwrap().read().unwrap();
@@ -182,10 +183,11 @@ async fn pending_patch_does_not_authorize_unknown_urls_ids_or_failed_reads() {
             _ => state["fail_get_hook"] = json!(true),
         }
         std::fs::write(dir.path().join("mock.json"), state.to_string()).unwrap();
-        assert!(s
-            .ensure_hook("owner/repo", "https://three.example", "three")
-            .await
-            .is_err());
+        assert!(
+            s.ensure_hook("owner/repo", "https://three.example", "three")
+                .await
+                .is_err()
+        );
         stop_watches(&s);
         assert!(s.cleanup().await.is_err());
         let data = s.store().unwrap().read().unwrap();
@@ -210,10 +212,12 @@ fn legacy_hook_without_update_intent_remains_readable() {
     }))
     .unwrap();
     assert!(hook.pending_url.is_none());
-    assert!(serde_json::to_value(hook)
-        .unwrap()
-        .get("pending_url")
-        .is_none());
+    assert!(
+        serde_json::to_value(hook)
+            .unwrap()
+            .get("pending_url")
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -222,10 +226,11 @@ async fn rejected_post_without_hook_clears_intent_and_releases_lease() {
     let s = service(dir.path()).await;
     tests::seed(&s);
     configure_gh(dir.path(), json!({"fail_create":true}));
-    assert!(s
-        .ensure_hook("owner/repo", "https://one.example", "one")
-        .await
-        .is_err());
+    assert!(
+        s.ensure_hook("owner/repo", "https://one.example", "one")
+            .await
+            .is_err()
+    );
     let data = s.store().unwrap().read().unwrap();
     assert!(!data.repos["owner/repo"].create_started);
     assert!(data.repos["owner/repo"].hook_id.is_none());
@@ -244,7 +249,7 @@ async fn rejected_post_without_hook_clears_intent_and_releases_lease() {
     s.bus
         .as_ref()
         .unwrap()
-        .reply("quick-tunnel::release", Ok(Value::Null));
+        .reply("tunnel::release", Ok(Value::Null));
     s.cleanup().await.unwrap();
     let data = s.store().unwrap().read().unwrap();
     assert!(data.repos.is_empty());
@@ -283,10 +288,11 @@ async fn failed_listing_keeps_durable_url_and_recover_finds_applied_post_without
         dir.path(),
         json!({"fail_create":true,"create_applied":true,"fail_list":true}),
     );
-    assert!(s
-        .ensure_hook("owner/repo", "https://old.example", "old")
-        .await
-        .is_err());
+    assert!(
+        s.ensure_hook("owner/repo", "https://old.example", "old")
+            .await
+            .is_err()
+    );
     let data = s.store().unwrap().read().unwrap();
     assert!(data.repos["owner/repo"].create_started);
     assert_eq!(
@@ -304,9 +310,9 @@ async fn failed_listing_keeps_durable_url_and_recover_finds_applied_post_without
     configure_gh(dir.path(), json!({"fail_list":false}));
     let bus = s.bus.as_ref().unwrap();
     for id in ["w1", "w2"] {
-        bus.reply("quick-tunnel::acquire", Ok(json!({"lease_id":id})));
+        bus.reply("tunnel::acquire", Ok(json!({"lease_id":id})));
         bus.reply(
-            "quick-tunnel::status",
+            "tunnel::status",
             Ok(serde_json::to_value(tunnel("ready", Some("https://new.example"), "new")).unwrap()),
         );
     }
@@ -349,6 +355,52 @@ async fn paginated_listing_finds_hook_after_unrelated_first_page_and_cleanup_del
 }
 
 #[tokio::test]
+async fn prune_deletes_only_untracked_hooks_on_this_workers_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(dir.path()).await;
+    tests::seed(&s);
+    s.ensure_hook("owner/repo", "https://one.example", "one")
+        .await
+        .unwrap();
+    configure_gh(
+        dir.path(),
+        json!({"hook_pages":[
+            ["managed", {"id":7,"config":{"url":"https://one.example/webhooks/github/lost"}}],
+            [
+                {"id":8,"config":{"url":"https://other.example/webhooks/github/lost"}},
+                {"id":9,"config":{"url":"https://one.example/elsewhere"}},
+                {"id":10,"config":{}}
+            ]
+        ]}),
+    );
+    let pruned = s
+        .prune_untracked_hooks("owner/repo", "https://one.example/")
+        .await
+        .unwrap();
+    assert_eq!(pruned, 1);
+    let deletes = gh_calls(dir.path(), "DELETE");
+    assert_eq!(deletes.len(), 1);
+    assert_eq!(deletes[0]["endpoint"], "repos/owner/repo/hooks/7");
+    s.iii.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn prune_skips_listing_while_a_create_is_in_flight() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(dir.path()).await;
+    tests::seed(&s);
+    crash_intent(&s);
+    let pruned = s
+        .prune_untracked_hooks("owner/repo", "https://old.example")
+        .await
+        .unwrap();
+    assert_eq!(pruned, 0);
+    // The mock records nothing until gh is first called.
+    assert!(gh_state(dir.path()).get("calls").is_none());
+    s.iii.shutdown_async().await;
+}
+
+#[tokio::test]
 async fn incomplete_unsafe_and_duplicate_hook_listings_never_clear_or_mutate_intent() {
     for fields in [
         json!({"hook_pages":[[],[]],"fail_hook_page":2}),
@@ -366,10 +418,11 @@ async fn incomplete_unsafe_and_duplicate_hook_listings_never_clear_or_mutate_int
         tests::seed(&s);
         crash_intent(&s);
         configure_gh(dir.path(), fields);
-        assert!(s
-            .ensure_hook("owner/repo", "https://new.example", "new")
-            .await
-            .is_err());
+        assert!(
+            s.ensure_hook("owner/repo", "https://new.example", "new")
+                .await
+                .is_err()
+        );
         let data = s.store().unwrap().read().unwrap();
         assert!(data.repos["owner/repo"].create_started);
         assert!(data.repos["owner/repo"].hook_id.is_none());
@@ -389,10 +442,11 @@ async fn patch_failure_keeps_owned_id_for_cleanup_but_not_hook_readiness() {
         dir.path(),
         json!({"fail_create":true,"create_applied":true,"fail_patch":true}),
     );
-    assert!(s
-        .ensure_hook("owner/repo", "https://one.example", "one")
-        .await
-        .is_err());
+    assert!(
+        s.ensure_hook("owner/repo", "https://one.example", "one")
+            .await
+            .is_err()
+    );
     let data = s.store().unwrap().read().unwrap();
     assert_eq!(data.repos["owner/repo"].hook_id, Some(42));
     assert!(data.repos["owner/repo"].error.is_some());
@@ -427,10 +481,10 @@ async fn failed_or_malformed_acquire_preserves_old_lease_and_continues_other_wat
             })
             .unwrap();
         let bus = s.bus.as_ref().unwrap();
-        bus.reply("quick-tunnel::acquire", reply);
-        bus.reply("quick-tunnel::acquire", Ok(json!({"lease_id":"new-w2"})));
+        bus.reply("tunnel::acquire", reply);
+        bus.reply("tunnel::acquire", Ok(json!({"lease_id":"new-w2"})));
         bus.reply(
-            "quick-tunnel::status",
+            "tunnel::status",
             Ok(serde_json::to_value(tunnel("starting", None, "new")).unwrap()),
         );
         assert!(s.recover(None).await.is_err());
@@ -438,17 +492,19 @@ async fn failed_or_malformed_acquire_preserves_old_lease_and_continues_other_wat
         assert_eq!(data.watches["w1"].lease_id.as_deref(), Some("old-w1"));
         assert_eq!(data.watches["w2"].lease_id.as_deref(), Some("new-w2"));
         assert!(data.last_error.is_some());
-        assert!(gh_calls(dir.path(), "POST")
-            .iter()
-            .any(|c| c["endpoint"] == "repos/owner/repo/hooks/42/deliveries/7/attempts"));
+        assert!(
+            gh_calls(dir.path(), "POST")
+                .iter()
+                .any(|c| c["endpoint"] == "repos/owner/repo/hooks/42/deliveries/7/attempts")
+        );
         stop_watches(&s);
-        bus.reply("quick-tunnel::release", Ok(Value::Null));
-        bus.reply("quick-tunnel::release", Ok(Value::Null));
+        bus.reply("tunnel::release", Ok(Value::Null));
+        bus.reply("tunnel::release", Ok(Value::Null));
         s.cleanup().await.unwrap();
         let releases: Vec<_> = bus
             .calls()
             .into_iter()
-            .filter(|c| c.function == "quick-tunnel::release")
+            .filter(|c| c.function == "tunnel::release")
             .collect();
         assert_eq!(releases[0].payload["lease_id"], "old-w1");
         assert_eq!(releases[1].payload["lease_id"], "new-w2");

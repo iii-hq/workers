@@ -19,6 +19,7 @@ use crate::error::HarnessError;
 use crate::types::content::ContentBlock;
 use crate::types::event::Usage;
 use crate::types::message::{AgentMessage, AssistantMessage};
+use crate::types::turn::TurnRecord;
 
 use super::session_tree::{self, SessionTreeNodeV1};
 
@@ -141,48 +142,61 @@ pub struct SessionUsageTotalsV1 {
     pub turns: u64,
     pub function_calls: u64,
     pub function_call_errors: u64,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<u64>::json_schema")]
     pub input_tokens: Option<u64>,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<u64>::json_schema")]
     pub output_tokens: Option<u64>,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<u64>::json_schema")]
     pub cache_read_tokens: Option<u64>,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<u64>::json_schema")]
     pub cache_write_tokens: Option<u64>,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<u64>::json_schema")]
     pub reasoning_tokens: Option<u64>,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<f64>::json_schema")]
     pub cost_usd: Option<f64>,
+    /// Generations stored with no usage at all: a stream cut before the
+    /// provider reported, a request refused before a provider saw it, or one
+    /// still streaming. The transcript does not say which, so none counts as
+    /// zero: while this is non-zero every counter is a lower bound. Absent
+    /// when zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unreported_generations: u64,
     /// The same counters per model that generated a step, ordered by provider
     /// then model. Absent when nothing generated, and from a harness that
     /// predates it.
@@ -200,48 +214,61 @@ pub struct SessionUsageV1 {
     pub turns: u64,
     pub function_calls: u64,
     pub function_call_errors: u64,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<u64>::json_schema")]
     pub input_tokens: Option<u64>,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<u64>::json_schema")]
     pub output_tokens: Option<u64>,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<u64>::json_schema")]
     pub cache_read_tokens: Option<u64>,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<u64>::json_schema")]
     pub cache_write_tokens: Option<u64>,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<u64>::json_schema")]
     pub reasoning_tokens: Option<u64>,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<f64>::json_schema")]
     pub cost_usd: Option<f64>,
+    /// Generations stored with no usage at all: a stream cut before the
+    /// provider reported, a request refused before a provider saw it, or one
+    /// still streaming. The transcript does not say which, so none counts as
+    /// zero: while this is non-zero every counter is a lower bound. Absent
+    /// when zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unreported_generations: u64,
     /// The same counters per model that generated a step, ordered by provider
     /// then model. Absent when nothing generated, and from a harness that
     /// predates it.
@@ -266,48 +293,61 @@ pub struct ModelUsageV1 {
     /// Model steps (assistant messages) this model generated.
     pub turns: u64,
     pub function_calls: u64,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<u64>::json_schema")]
     pub input_tokens: Option<u64>,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<u64>::json_schema")]
     pub output_tokens: Option<u64>,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<u64>::json_schema")]
     pub cache_read_tokens: Option<u64>,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<u64>::json_schema")]
     pub cache_write_tokens: Option<u64>,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<u64>::json_schema")]
     pub reasoning_tokens: Option<u64>,
-    /// Summed over every generation that reported it. A single generation
-    /// without the counter (a stream the provider cut before usage came back)
-    /// is left out of the sum. `null` means no generation reported it or more
-    /// than one did not — never a measured zero, so the key is always present
-    /// and a reader can tell the two apart.
+    /// Summed over the generations that reported usage. One of them may lack
+    /// this counter and is left out; `null` means none reported it or more
+    /// than one lacked it — never a measured zero, so the key is always
+    /// present and a reader can tell the two apart. A generation with no
+    /// usage at all is counted in `unreported_generations` instead and makes
+    /// this a lower bound.
     #[schemars(required, schema_with = "Option::<f64>::json_schema")]
     pub cost_usd: Option<f64>,
+    /// Generations stored with no usage at all: a stream cut before the
+    /// provider reported, a request refused before a provider saw it, or one
+    /// still streaming. The transcript does not say which, so none counts as
+    /// zero: while this is non-zero every counter is a lower bound. Absent
+    /// when zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unreported_generations: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -495,7 +535,7 @@ fn read_session(
                 session_context(turn.context_snapshot.clone(), omit_context);
             read.context = snapshot;
             read.read_back = read_back;
-            read.settled = terminal_snapshot(Some(turn.status), expects_wake);
+            read.settled = terminal_snapshot(&turn, expects_wake);
             if read.settled {
                 settled_turn = Some(turn.turn_id);
             }
@@ -541,9 +581,7 @@ fn read_session(
                 .await
                 .ok()
                 .flatten()
-                .is_some_and(|turn| {
-                    same_settled_turn(&turn_id, &turn.turn_id, turn.status, expects_wake)
-                }),
+                .is_some_and(|turn| same_settled_turn(&turn_id, &turn, expects_wake)),
             None => false,
         };
         cache.remember(session_id, still_settled, last_entry_id, &usage);
@@ -591,8 +629,10 @@ pub async fn handle(
     let omit_context = req.omit_context;
     // The binding store is listed once for the whole tree: asked per session
     // (`bindings::session_expects_wake`), it was listed again for each one.
-    // Same rule, failing closed the same way: an unreadable store counts every
-    // session as parked, so the answer is never reported complete.
+    // Record exists, not `parks_turn`: a claimed wake counts until its record
+    // goes, so this never settles earlier than `harness::status` would. It
+    // fails closed the same way: an unreadable store counts every session as
+    // parked, so the answer is never reported complete.
     let now = AgentMessage::now_ms();
     let parked: Option<BTreeSet<String>> =
         deps.bindings().await.list().await.ok().map(|bindings| {
@@ -741,7 +781,7 @@ fn session_context<T>(snapshot: Option<T>, omit: bool) -> (Option<T>, bool) {
 /// function takes the session a caller is holding, so this one accepts it too
 /// and reports the whole tree that session belongs to rather than refusing the
 /// id. A root (or an orphan) walks zero steps.
-async fn resolve_root(deps: &Deps, session_id: &str) -> Result<String, HarnessError> {
+pub(crate) async fn resolve_root(deps: &Deps, session_id: &str) -> Result<String, HarnessError> {
     let session = deps.session().await;
     resolve_root_with_metadata(session_id, |id| {
         let session = session.clone();
@@ -758,8 +798,8 @@ async fn resolve_root_with_metadata<F, Fut>(
 where
     F: FnMut(String) -> Fut,
     Fut: std::future::Future<
-        Output = Result<Option<serde_json::Map<String, serde_json::Value>>, HarnessError>,
-    >,
+            Output = Result<Option<serde_json::Map<String, serde_json::Value>>, HarnessError>,
+        >,
 {
     /// Deeper than any legitimate sub-agent chain; a cycle in the durable
     /// metadata must end as an error, never as an unbounded walk.
@@ -789,23 +829,17 @@ where
     )))
 }
 
-fn terminal_status(status: Option<crate::types::turn::TurnStatus>) -> bool {
-    status.is_some_and(crate::types::turn::TurnStatus::is_terminal)
-}
-
-fn terminal_snapshot(status: Option<crate::types::turn::TurnStatus>, expects_wake: bool) -> bool {
-    terminal_status(status) && !expects_wake
+/// Settled: terminal, nothing armed to wake it, and no queued message its
+/// finalize drained (`continues`: its reseeded turn replaces it next), the
+/// same two terms as `harness::status`'s `expects_wake`.
+fn terminal_snapshot(turn: &TurnRecord, expects_wake: bool) -> bool {
+    turn.status.is_terminal() && !turn.continues && !expects_wake
 }
 
 /// Whether the turn read after a transcript is the settled turn read before
-/// it: same turn, still terminal, nothing armed to wake it.
-fn same_settled_turn(
-    before: &str,
-    after: &str,
-    status: crate::types::turn::TurnStatus,
-    expects_wake: bool,
-) -> bool {
-    before == after && terminal_snapshot(Some(status), expects_wake)
+/// it: same turn, still settled.
+fn same_settled_turn(before: &str, after: &TurnRecord, expects_wake: bool) -> bool {
+    before == after.turn_id && terminal_snapshot(after, expects_wake)
 }
 
 async fn collect_trace_metrics(
@@ -924,12 +958,14 @@ struct StepSums {
     cache_write: OptionalU64Sum,
     reasoning: OptionalU64Sum,
     cost_usd: OptionalF64Sum,
+    unreported_generations: u64,
 }
 
 impl StepSums {
     fn merge(&mut self, other: &Self) {
         self.turns += other.turns;
         self.function_calls += other.function_calls;
+        self.unreported_generations += other.unreported_generations;
         self.input.merge(&other.input);
         self.output.merge(&other.output);
         self.cache_read.merge(&other.cache_read);
@@ -950,16 +986,18 @@ impl StepSums {
 
     /// Usage alone: a generation that is billed but is not a step.
     fn observe_usage(&mut self, usage: Option<&Usage>) {
-        self.input.observe(usage.and_then(|value| value.input));
-        self.output.observe(usage.and_then(|value| value.output));
-        self.cache_read
-            .observe(usage.and_then(|value| value.cache_read));
-        self.cache_write
-            .observe(usage.and_then(|value| value.cache_write));
-        self.reasoning
-            .observe(usage.and_then(|value| value.reasoning));
-        self.cost_usd
-            .observe(usage.and_then(|value| value.cost_usd));
+        // No counter at all (`{}` is what a regenerated reply is cleared to):
+        // unknown spend, not a gap in each counter.
+        let Some(usage) = usage.filter(|usage| **usage != Usage::default()) else {
+            self.unreported_generations += 1;
+            return;
+        };
+        self.input.observe(usage.input);
+        self.output.observe(usage.output);
+        self.cache_read.observe(usage.cache_read);
+        self.cache_write.observe(usage.cache_write);
+        self.reasoning.observe(usage.reasoning);
+        self.cost_usd.observe(usage.cost_usd);
     }
 }
 
@@ -1025,6 +1063,7 @@ impl UsageAccumulator {
                 cache_write_tokens: steps.cache_write.finish(),
                 reasoning_tokens: steps.reasoning.finish(),
                 cost_usd: steps.cost_usd.finish(),
+                unreported_generations: steps.unreported_generations,
             })
             .collect()
     }
@@ -1048,6 +1087,7 @@ impl UsageAccumulator {
             cache_write_tokens: steps.cache_write.finish(),
             reasoning_tokens: steps.reasoning.finish(),
             cost_usd: steps.cost_usd.finish(),
+            unreported_generations: steps.unreported_generations,
             by_model: Self::finish_by_model(self.by_model),
             context,
         }
@@ -1066,15 +1106,20 @@ impl UsageAccumulator {
             cache_write_tokens: steps.cache_write.finish(),
             reasoning_tokens: steps.reasoning.finish(),
             cost_usd: steps.cost_usd.finish(),
+            unreported_generations: steps.unreported_generations,
             by_model: Self::finish_by_model(self.by_model),
         }
     }
 }
 
-/// Generations a counter may miss and still be summed. A provider that fails
-/// mid-stream leaves one partial generation without usage; the rest of the
-/// session still measures it. More than one missing is a gap, not a sum.
+/// Generations that reported usage and may still lack one counter, and the
+/// counter still be summed: a stream cut after the input count arrived but
+/// before the output count did. More than one missing is a gap, not a sum.
 const UNREPORTED_GENERATIONS_TOLERATED: u64 = 1;
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
 
 #[derive(Debug, Clone, Default)]
 struct OptionalU64Sum {
@@ -1278,8 +1323,52 @@ mod tests {
         assert_eq!(totals.input_tokens, Some(15));
         assert_eq!(totals.output_tokens, Some(3));
         assert_eq!(totals.cost_usd, Some(0.75));
+        assert_eq!(totals.unreported_generations, 1);
         // A counter the provider never reports stays unreported.
         assert_eq!(totals.cache_read_tokens, None);
+    }
+
+    /// Prevents: a transient retry's cut stream and pre-stream refusals
+    /// (stored with no usage) nulling the tokens the final reply reported.
+    #[test]
+    fn generations_without_usage_are_counted_apart_and_never_null_the_sums() {
+        let mut usage = UsageAccumulator::default();
+        for _ in 0..4 {
+            usage.observe(&generation(serde_json::Value::Null));
+        }
+        usage.observe(&generation(
+            json!({"input": 16464, "output": 900, "cache_read": 3000}),
+        ));
+        let mut other = UsageAccumulator::default();
+        // A regenerated reply's usage is cleared to `{}`: no counter at all.
+        other.observe(&generation(json!({})));
+        let totals = usage.clone().finish_totals(1);
+        assert_eq!(totals.turns, 5);
+        assert_eq!(totals.input_tokens, Some(16464));
+        assert_eq!(totals.output_tokens, Some(900));
+        assert_eq!(totals.cache_read_tokens, Some(3000));
+        assert_eq!(totals.cost_usd, None, "no generation reported a cost");
+        assert_eq!(totals.unreported_generations, 4);
+        assert_eq!(totals.by_model[0].unreported_generations, 4);
+        assert_eq!(other.clone().finish_totals(1).unreported_generations, 1);
+
+        let wire = serde_json::to_value(&totals).unwrap();
+        assert_eq!(wire["unreported_generations"], json!(4));
+        assert_eq!(wire["by_model"][0]["unreported_generations"], json!(4));
+        let mut clean = UsageAccumulator::default();
+        clean.observe(&generation(json!({"input": 1})));
+        let wire =
+            serde_json::to_value(clean.finish_session(&session("s", None, 0), None)).unwrap();
+        assert!(wire.get("unreported_generations").is_none(), "{wire}");
+        assert!(
+            wire["by_model"][0].get("unreported_generations").is_none(),
+            "{wire}"
+        );
+
+        usage.merge(&other);
+        let merged = usage.finish_totals(2);
+        assert_eq!(merged.unreported_generations, 5);
+        assert_eq!(merged.input_tokens, Some(16464));
     }
 
     #[test]
@@ -1292,6 +1381,10 @@ mod tests {
         assert_eq!(totals.turns, 3);
         assert_eq!(totals.input_tokens, None);
         assert_eq!(totals.output_tokens, Some(3));
+        assert_eq!(
+            totals.unreported_generations, 0,
+            "each generation reported usage, only not the input"
+        );
     }
 
     #[test]
@@ -1303,6 +1396,7 @@ mod tests {
         let sessions = [
             vec![
                 generation(json!({"input": 10, "output": 1, "cost_usd": 0.5})),
+                generation(json!({"cache_read": 4})),
                 generation(serde_json::Value::Null),
             ],
             vec![
@@ -1322,7 +1416,8 @@ mod tests {
         }
         let (walked, merged) = (walked.finish_totals(2), merged.finish_totals(2));
         assert_eq!(merged, walked);
-        assert_eq!(merged.turns, 4);
+        assert_eq!(merged.turns, 5);
+        assert_eq!(merged.unreported_generations, 1);
         assert_eq!(merged.output_tokens, Some(6), "one gap is tolerated");
         assert_eq!(
             merged.input_tokens, None,
@@ -1351,8 +1446,8 @@ mod tests {
     #[test]
     fn usage_is_also_summed_per_model() {
         // The shape of s_4c0733…: steps on a model that reported nothing, then
-        // a switch to one that reports tokens and no cost. The session's own
-        // counters are gaps; per model, what was reported is still there.
+        // a switch to one that reports tokens and no cost. The session sums
+        // what was reported and counts the rest apart, as does each model.
         let mut usage = UsageAccumulator::default();
         for _ in 0..2 {
             usage.observe(&generation_by(
@@ -1369,7 +1464,14 @@ mod tests {
             ));
         }
         let session = usage.finish_session(&session("s", None, 0), None);
-        assert_eq!((session.turns, session.output_tokens), (5, None));
+        assert_eq!(
+            (
+                session.turns,
+                session.output_tokens,
+                session.unreported_generations
+            ),
+            (5, Some(60), 2)
+        );
         let by_model: Vec<_> = session
             .by_model
             .iter()
@@ -1381,14 +1483,15 @@ mod tests {
                     model.output_tokens,
                     model.cache_read_tokens,
                     model.cost_usd,
+                    model.unreported_generations,
                 )
             })
             .collect();
         assert_eq!(
             by_model,
             [
-                ("claude-code", 3, 3, Some(60), Some(300), None),
-                ("openai", 2, 2, None, None, None),
+                ("claude-code", 3, 3, Some(60), Some(300), None, 0),
+                ("openai", 2, 2, None, None, None, 2),
             ],
             "ordered by provider, each with the session's null rule"
         );
@@ -1607,21 +1710,49 @@ mod tests {
         assert!(cache.settled("s", true).is_none(), "forgotten once it ran");
     }
 
+    fn turn(turn_id: &str, status: TurnStatus) -> TurnRecord {
+        TurnRecord {
+            turn_id: turn_id.into(),
+            status,
+            ..crate::types::turn::tests::record()
+        }
+    }
+
     #[test]
     fn usage_is_cached_only_while_the_same_turn_stays_settled() {
-        use crate::types::turn::TurnStatus;
-        assert!(same_settled_turn("t1", "t1", TurnStatus::Completed, false));
+        assert!(same_settled_turn(
+            "t1",
+            &turn("t1", TurnStatus::Completed),
+            false
+        ));
         // A turn started while the transcript was being read.
-        assert!(!same_settled_turn("t1", "t2", TurnStatus::Running, false));
-        assert!(!same_settled_turn("t1", "t2", TurnStatus::Completed, false));
+        assert!(!same_settled_turn(
+            "t1",
+            &turn("t2", TurnStatus::Running),
+            false
+        ));
+        assert!(!same_settled_turn(
+            "t1",
+            &turn("t2", TurnStatus::Completed),
+            false
+        ));
         // Same turn, resumed by a function result or parked on a wake.
         assert!(!same_settled_turn(
             "t1",
-            "t1",
-            TurnStatus::AwaitingFunctions,
+            &turn("t1", TurnStatus::AwaitingFunctions),
             false
         ));
-        assert!(!same_settled_turn("t1", "t1", TurnStatus::Completed, true));
+        assert!(!same_settled_turn(
+            "t1",
+            &turn("t1", TurnStatus::Completed),
+            true
+        ));
+        // Same turn, its finalize drained a message and reseeds the session.
+        let continuing = TurnRecord {
+            continues: true,
+            ..turn("t1", TurnStatus::Completed)
+        };
+        assert!(!same_settled_turn("t1", &continuing, false));
     }
 
     #[test]
@@ -1724,15 +1855,25 @@ mod tests {
     }
 
     #[test]
-    fn metrics_complete_only_for_present_terminal_turns() {
-        assert!(!terminal_status(None));
-        assert!(!terminal_status(Some(TurnStatus::Running)));
-        assert!(!terminal_status(Some(TurnStatus::AwaitingFunctions)));
-        assert!(terminal_status(Some(TurnStatus::Completed)));
-        assert!(terminal_status(Some(TurnStatus::Cancelled)));
-        assert!(terminal_status(Some(TurnStatus::Failed)));
-        assert!(!terminal_snapshot(Some(TurnStatus::Completed), true));
-        assert!(terminal_snapshot(Some(TurnStatus::Completed), false));
+    fn metrics_complete_only_for_settled_terminal_turns() {
+        assert!(!terminal_snapshot(&turn("t", TurnStatus::Running), false));
+        assert!(!terminal_snapshot(
+            &turn("t", TurnStatus::AwaitingFunctions),
+            false
+        ));
+        for status in [
+            TurnStatus::Completed,
+            TurnStatus::Cancelled,
+            TurnStatus::Failed,
+        ] {
+            assert!(terminal_snapshot(&turn("t", status), false));
+            assert!(!terminal_snapshot(&turn("t", status), true));
+            let continuing = TurnRecord {
+                continues: true,
+                ..turn("t", status)
+            };
+            assert!(!terminal_snapshot(&continuing, false), "{status:?}");
+        }
     }
 
     #[test]

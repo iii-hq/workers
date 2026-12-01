@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{
-    register_worker, CallRequest, Deliver, Error, IIIClient, InitOptions, RegisterFunction, Source,
+    CallRequest, Capture, Error, IIIClient, InitOptions, RegisterFunction, Source, register_worker,
 };
 use memory::config::WorkerConfig;
 use memory::deps::Deps;
@@ -23,8 +23,8 @@ use memory::events::{
 };
 use memory::functions::{self, rest};
 use memory::store::Store;
-use serde_json::{json, Value};
-use tokio::sync::{mpsc, RwLock};
+use serde_json::{Value, json};
+use tokio::sync::{RwLock, mpsc};
 use tokio::time::{sleep, timeout};
 
 const ON_ITEM_TARGET: &str = "memory-engine-test::on-item";
@@ -119,7 +119,8 @@ fn forward_to_channel(probe: &IIIClient, id: &str) -> mpsc::UnboundedReceiver<Va
     probe.register_function(
         id,
         RegisterFunction::new(move |event: Value| {
-            let _ = tx.send(event);
+            // `capture: [output]`: the event is the envelope's output.
+            let _ = tx.send(event["output"].clone());
             Ok::<_, Error>(Value::Null)
         }),
     );
@@ -143,6 +144,8 @@ async fn change_functions_register_private_and_deliver_writes_to_bank_filtered_o
         ..WorkerConfig::default()
     };
     let deps = Arc::new(Deps {
+        hook_binding: Arc::default(),
+        closed_tickets: Default::default(),
         iii: worker.clone(),
         store: Arc::new(RwLock::new(Arc::new(
             Store::open(dir.path().to_path_buf()).unwrap(),
@@ -184,13 +187,13 @@ async fn change_functions_register_private_and_deliver_writes_to_bank_filtered_o
     let item_observer = probe.observe(
         Source::function(ON_ITEM_CHANGED_FN)
             .filters(blog.clone())
-            .deliver(Deliver::Output),
+            .capture([Capture::Output]),
         ON_ITEM_TARGET,
     );
     let bank_observer = probe.observe(
         Source::function(ON_BANK_CHANGED_FN)
             .filters(blog)
-            .deliver(Deliver::Output),
+            .capture([Capture::Output]),
         ON_BANK_TARGET,
     );
     for observer in [&item_observer, &bank_observer] {

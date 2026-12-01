@@ -20,14 +20,14 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
-use iii_sdk::protocol::CallRequest;
 use iii_sdk::IIIClient;
-use serde_json::{json, Value};
+use iii_sdk::protocol::CallRequest;
+use serde_json::{Value, json};
 
 use crate::deps::Deps;
 use crate::error::MemoryError;
 use crate::store::validate_name;
-use crate::types::{now_ms, Memory};
+use crate::types::{Memory, now_ms};
 
 /// Parent hops followed before giving up on a sub-agent chain.
 const MAX_PARENT_DEPTH: usize = 8;
@@ -360,7 +360,14 @@ pub async fn resolve(
         |bank| store.is_deleted(bank),
         turn_bank,
         |root| root_bank(Path::new(root)),
-        |id| session_metadata(&deps.iii, id),
+        |id| async move {
+            let meta = session_meta(&deps.iii, id.clone()).await?;
+            // The hook's header reads the same record: no second lookup.
+            if let Some(meta) = meta.as_ref().filter(|_| id == session_id) {
+                crate::hooks::remember_session(&id, meta);
+            }
+            Ok(meta.map(|meta| meta.get("metadata").cloned().unwrap_or(Value::Null)))
+        },
     )
     .await
 }
@@ -386,19 +393,12 @@ pub(crate) async fn session_meta(
     Ok(Some(reply.get("meta").cloned().unwrap_or(Value::Null)))
 }
 
-/// One session's metadata object (`Null` when it has none); `None` when
-/// the session does not exist.
-async fn session_metadata(iii: &IIIClient, session_id: String) -> Result<Option<Value>, String> {
-    Ok(session_meta(iii, session_id)
-        .await?
-        .map(|meta| meta.get("metadata").cloned().unwrap_or(Value::Null)))
-}
-
-/// The bank the hook stamped on `turn_id` (its `memory_bank`, `memory_layer`
-/// and `memory_agent` annotations, which the harness merges into the origin
-/// of each assistant entry the turn writes): the newest stamp on a
-/// `session::messages-tail` page. Another hook can write `memory_bank`
-/// too, so a name that is not a valid bank is no stamp.
+/// The bank the hook stamped on `turn_id` (its `memory_bank`,
+/// `memory_derived`, `memory_layer` and `memory_agent` annotations, which
+/// the harness merges into the origin of each assistant entry the turn
+/// writes): the newest stamp on a `session::messages-tail` page. Another
+/// hook can write `memory_bank` too, so a name that is not a valid bank is
+/// no stamp.
 pub(crate) fn stamped_bank(reply: &Value, turn_id: &str) -> Option<Resolved> {
     let (bank, origin) = reply
         .get("messages")?
@@ -415,8 +415,11 @@ pub(crate) fn stamped_bank(reply: &Value, turn_id: &str) -> Option<Resolved> {
         .and_then(|bank| bank.strip_prefix("agent-"))
         .filter(|id| !id.is_empty())
         .map(str::to_string);
-    // Either layer is only ever read under a bank no name chose.
-    let derived = agent.is_some()
+    // Either layer is only ever read under a bank no name chose; a default
+    // bank no name chose has neither, so `memory_derived` says it. A stamp
+    // older than that field reads as before.
+    let derived = origin["memory_derived"] == true
+        || agent.is_some()
         || origin
             .get("memory_layer")
             .and_then(Value::as_str)
@@ -446,14 +449,14 @@ type TurnBanks = HashMap<String, (Option<Resolved>, u64)>;
 static TURN_BANKS: LazyLock<Mutex<TurnBanks>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn remember_in(turns: &mut TurnBanks, turn_id: &str, bank: Option<Resolved>, now_ms: u64) {
-    if turns.len() >= TURN_BANKS_CAP && !turns.contains_key(turn_id) {
-        if let Some(oldest) = turns
+    if turns.len() >= TURN_BANKS_CAP
+        && !turns.contains_key(turn_id)
+        && let Some(oldest) = turns
             .iter()
             .min_by_key(|(_, (_, used))| *used)
             .map(|(id, _)| id.clone())
-        {
-            turns.remove(&oldest);
-        }
+    {
+        turns.remove(&oldest);
     }
     turns.insert(turn_id.to_string(), (bank, now_ms));
 }
@@ -488,10 +491,13 @@ pub(crate) fn take_turn_bank(turn_id: &str) -> Option<Option<Resolved>> {
 }
 
 /// Who is calling, from the invocation baggage the harness stamps on every
-/// turn step: `iii.session.id`, and `iii.message.id` (the turn id). It is
-/// caller-supplied and unattested, which is fine here: it only picks the
-/// default bank, one the caller could name with `bank` anyway. Read it
-/// inside the handler's future — outside it there is no invocation context.
+/// turn step: `iii.session.id`, and `iii.message.id` (the turn id). It picks
+/// the default bank and a save's source, and a call that carries it is from
+/// inside an agent turn, which a human-owned function refuses
+/// ([`human_only`]). It is caller-supplied and not attested: a call that
+/// leaves the turn without its baggage (a shell, the CLI, an HTTP request to
+/// the REST routes) arrives as a human's. Read it inside the handler's
+/// future — outside it there is no invocation context.
 #[derive(Debug, Default)]
 pub(crate) struct Caller {
     pub session_id: Option<String>,
@@ -499,7 +505,7 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
-    fn from_baggage() -> Self {
+    pub(crate) fn from_baggage() -> Self {
         let read = |key| {
             iii_helpers::observability::get_baggage_entry(key).filter(|v: &String| !v.is_empty())
         };
@@ -508,6 +514,41 @@ impl Caller {
             turn_id: read("iii.message.id"),
         }
     }
+
+    /// Whether the call comes from inside an agent turn.
+    pub(crate) fn in_turn(&self) -> bool {
+        self.session_id.is_some()
+    }
+}
+
+/// The refusal of something only a human surface may do.
+pub(crate) fn not_from_a_turn(what: impl std::fmt::Display) -> MemoryError {
+    MemoryError::Forbidden(format!(
+        "{what} is not allowed from inside an agent turn; it is a console, REST or CLI action"
+    ))
+}
+
+/// Refuses `function_id`, a human-owned function, when the call comes from
+/// inside an agent turn. Call it inside the handler's future.
+pub(crate) fn human_only(function_id: &str) -> Result<(), MemoryError> {
+    if Caller::from_baggage().in_turn() {
+        return Err(not_from_a_turn(format_args!("calling `{function_id}`")));
+    }
+    Ok(())
+}
+
+/// Test fixture: `call` run with the baggage the harness stamps on a turn step.
+#[cfg(test)]
+pub(crate) async fn in_turn<T>(
+    session_id: &str,
+    turn_id: &str,
+    call: impl Future<Output = T>,
+) -> T {
+    iii_helpers::observability::run_with_baggage(
+        &[("iii.session.id", session_id), ("iii.message.id", turn_id)],
+        call,
+    )
+    .await
 }
 
 /// The bank a `memory::*` call acts on: `bank` when given, else the calling
@@ -515,6 +556,59 @@ impl Caller {
 /// for callers outside a session (CLI, console, other workers).
 pub async fn request_bank(deps: &Deps, explicit: Option<String>) -> Result<String, MemoryError> {
     Ok(request_scope(deps, explicit).await?.bank)
+}
+
+/// The bank a save, update or delete from `caller` acts on, and whether it
+/// is a layer of the turn's bank. Outside a turn: [`request_bank`]. From
+/// inside one: only for a user's session or its sub-agent, and only the
+/// turn's own bank, as a write elsewhere is read from other places; with
+/// `layers` (a delete, which only narrows what is read) also a bank read
+/// under it.
+pub(crate) async fn write_bank(
+    deps: &Deps,
+    caller: &Caller,
+    explicit: Option<String>,
+    layers: bool,
+) -> Result<(String, bool), MemoryError> {
+    let Some(session_id) = caller.session_id.as_deref() else {
+        return Ok((request_bank(deps, explicit).await?, false));
+    };
+    let capture = crate::hooks::session_capture_of(deps, session_id)
+        .await
+        .map_err(MemoryError::SiblingUnavailable)?;
+    if matches!(
+        capture,
+        crate::hooks::Capture::Scripted | crate::hooks::Capture::Automation
+    ) {
+        return Err(MemoryError::Forbidden(
+            "this session is not a user's session or its sub-agent (an automation or test \
+             run, or one session-manager does not know); it does not write memory"
+                .into(),
+        ));
+    }
+    let own = match request_scope(deps, None).await {
+        Err(MemoryError::InvalidInput(_)) => {
+            return Err(MemoryError::Forbidden(
+                "this session has no memory bank (its memory_bank is invalid or was deleted), \
+                 and a turn writes only to its own"
+                    .into(),
+            ));
+        }
+        own => own?,
+    };
+    match explicit {
+        Some(bank) if bank != own.bank => {
+            let default_bank = deps.config().await.default_bank.clone();
+            if layers && own.layers(&default_bank).contains(&bank) {
+                return Ok((bank, true));
+            }
+            Err(not_from_a_turn(format_args!(
+                "writing to bank `{bank}` (this turn's bank is `{}`)",
+                own.bank
+            )))
+        }
+        _ => Ok((own.bank, false)),
+    }
 }
 
 /// [`request_bank`] with its provenance, for the reads that layer
@@ -1083,6 +1177,8 @@ mod tests {
               "origin": { "turn_id": "t3", "memory_bank": "Not A Bank" } },
             { "entry_id": "a4", "message": { "role": "assistant" },
               "origin": { "turn_id": "t4", "memory_bank": "main", "memory_agent": "agent-reviewer" } },
+            { "entry_id": "a5", "message": { "role": "assistant" },
+              "origin": { "turn_id": "t5", "memory_bank": "main", "memory_derived": true } },
         ]});
         assert_eq!(
             stamped_bank(&page, "t1"),
@@ -1103,6 +1199,10 @@ mod tests {
         assert!(
             restored.takes_agents(),
             "and still takes agents: no name chose that default bank"
+        );
+        assert!(
+            stamped_bank(&page, "t5").unwrap().takes_agents(),
+            "a default bank no name chose, with no layer or agent to show it"
         );
         assert_eq!(stamped_bank(&page, "t3"), None, "not a valid bank");
         assert_eq!(stamped_bank(&page, "t9"), None);

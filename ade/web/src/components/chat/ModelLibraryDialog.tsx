@@ -1,10 +1,11 @@
-import { ArrowLeft, Check, GripVertical, Plus, X } from 'lucide-react'
+import { ArrowLeft, Check, GripVertical, Plus, Search, X } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   type CSSProperties,
   type DragEvent,
   type UIEvent,
   useEffect,
+  useRef,
   useState,
 } from 'react'
 import {
@@ -14,6 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/shadcn/dialog'
+import { Button } from '@/components/ui/Button'
 import { eyebrowClassName } from '@/components/ui/Eyebrow'
 import {
   discoveryBlocksModels,
@@ -26,6 +28,7 @@ import {
   pinModel,
   unpinModel,
 } from '@/lib/pinned-models'
+import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import type { ModelId, ModelOption, ThinkingLevel } from '@/types/chat'
@@ -42,7 +45,7 @@ import { ProviderIcon } from './ProviderIcon'
 
 const DRAG_MIME = 'application/x-iii-model'
 
-type LibraryView =
+export type LibraryView =
   | { kind: 'library' }
   | { kind: 'provider'; id: string }
   | { kind: 'add-provider' }
@@ -57,6 +60,10 @@ interface ModelLibraryDialogProps {
   thinkingLevel: ThinkingLevel
   onPinnedChange: (next: PinnedModel[]) => void
   disabled?: boolean
+  /** The page the dialog opens on (⌘K opens a provider's settings directly). */
+  initialView?: LibraryView
+  /** The search the library opens with (⌘K hands over what was typed). */
+  initialQuery?: string
 }
 
 interface ProviderColumn {
@@ -102,7 +109,8 @@ function providerColumns(
 
 /**
  * The library behind the quick menu's All models: the five pinned slots
- * across the top (the first is the default a new chat starts on; they stay
+ * across the top (the first is the default; putting a model there makes the
+ * next chat start on it, then new chats follow the last chat's model; they stay
  * stuck to the top while the catalog scrolls, so every drag ends on screen),
  * every provider's catalog in columns below. Drag a model onto a slot to pin it there, drag
  * a slot onto another to reorder, drag a slot down into the library (or
@@ -119,10 +127,27 @@ export function ModelLibraryDialog({
   thinkingLevel,
   onPinnedChange,
   disabled,
+  initialView,
+  initialQuery,
 }: ModelLibraryDialogProps) {
   const [view, setView] = useState<LibraryView>({ kind: 'library' })
   const [dragId, setDragId] = useState<ModelId | null>(null)
   const [overSlot, setOverSlot] = useState<number | null>(null)
+  const [query, setQuery] = useState('')
+  // Registry providers matching the search (`null` while it loads), so
+  // "No match" waits for them.
+  const [registryMatches, setRegistryMatches] = useState<number | null>(null)
+  // An add waiting (up to 5 s) to open the new provider's settings holds the
+  // dialog's other controls until it opens or the wait runs out.
+  const [addBusy, setAddBusy] = useState(false)
+  const searchRef = useRef<HTMLInputElement>(null)
+  // Each opening starts where it was asked to: the library, a provider's
+  // settings or the add page, with any search already typed.
+  useEffect(() => {
+    if (!open) return
+    setView(initialView ?? { kind: 'library' })
+    setQuery(initialQuery ?? '')
+  }, [open, initialView, initialQuery])
   // The catalog has scrolled under the sticky slots: a hairline then marks
   // the slots' edge so the rows visibly slide beneath it.
   const [scrolled, setScrolled] = useState(false)
@@ -152,7 +177,21 @@ export function ModelLibraryDialog({
   }, [open])
   const optionsById = new Map(options.map((option) => [option.id, option]))
   const providerById = new Map(providers.map((p) => [p.id, p]))
-  const columns = providerColumns(options, providers)
+  // Search: every word must appear in the model's name, its id or its
+  // provider's name, so "opus 4" or "copilot gpt" narrows across providers.
+  // A provider with nothing matching drops out of the columns.
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const searching = words.length > 0
+  const matches = (haystack: string) =>
+    words.every((word) => haystack.toLowerCase().includes(word))
+  const columns = providerColumns(options, providers).flatMap((column) => {
+    if (!searching) return [column]
+    if (!column.usable) return matches(column.label) ? [column] : []
+    const found = column.options.filter((option) =>
+      matches(`${formatModelLabel(option.label)} ${option.id} ${column.label}`),
+    )
+    return found.length > 0 ? [{ ...column, options: found }] : []
+  })
 
   const effortFor = (id: ModelId): ThinkingLevel =>
     pinned.find((entry) => entry.id === id)?.effort ??
@@ -166,6 +205,7 @@ export function ModelLibraryDialog({
     guard.tryNavigate(() => {
       setView({ kind: 'library' })
       setDragId(null)
+      setQuery('')
       onOpenChange(false)
     })
   }
@@ -224,27 +264,92 @@ export function ModelLibraryDialog({
             '--dialog-max-width': view.kind === 'library' ? '76rem' : '44rem',
           } as CSSProperties
         }
-        className="@container flex max-h-[min(88dvh,900px)] flex-col gap-0 overflow-hidden p-0"
+        // A fixed height, not a cap: the dialog is centred, so a box that
+        // shrank as the search narrowed the list moved the search field
+        // away from the caret on every keystroke.
+        className="@container flex h-[min(88dvh,900px)] flex-col gap-0 overflow-hidden p-0"
       >
         {view.kind === 'library' ? (
           <>
-            <DialogHeader className="shrink-0 px-6 pt-5 pb-2">
-              <DialogTitle>Models</DialogTitle>
-              <DialogDescription className="">
-                Pin up to five models for the quick menu. Drag to arrange them;
-                the first is the default for a new chat.
-              </DialogDescription>
-            </DialogHeader>
+            {/* Title leads, the dialog's two controls trail on the same row
+ (pr-14 clears the close button); in a narrow dialog they
+ wrap under the description instead of squeezing it. */}
+            <div className="flex shrink-0 flex-wrap items-start gap-x-6 gap-y-3 px-6 pt-5 pr-14 pb-2">
+              <DialogHeader className="min-w-[min(100%,24rem)] flex-1">
+                <DialogTitle>Models</DialogTitle>
+                <DialogDescription>
+                  Pin up to five models for the quick menu. Drag to arrange
+                  them. A new chat starts on your last chat&apos;s model, or the
+                  first one here.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="flex max-w-full shrink-0 items-center gap-2">
+                <div className="flex h-8 w-56 min-w-0 items-center gap-2 rounded-lg border border-border ps-2.5 pe-1 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/20 dark:border-edge">
+                  <Search
+                    className="size-4 shrink-0 text-ink-faint"
+                    aria-hidden
+                  />
+                  <input
+                    ref={searchRef}
+                    type="search"
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      // Escape with a query typed clears it; the next one
+                      // closes the dialog.
+                      if (event.key === 'Escape' && query !== '') {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        setQuery('')
+                      }
+                    }}
+                    placeholder="Search models"
+                    // Read-only while an add waits to open its settings, so
+                    // the result being added cannot be filtered away.
+                    readOnly={addBusy}
+                    aria-label="search models"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="h-full min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-faint [&::-webkit-search-cancel-button]:hidden"
+                  />
+                  {query ? (
+                    <button
+                      type="button"
+                      aria-label="Clear search"
+                      disabled={addBusy}
+                      onClick={() => {
+                        setQuery('')
+                        searchRef.current?.focus()
+                      }}
+                      className="flex size-6 shrink-0 items-center justify-center rounded-md text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                    >
+                      <X className="size-4" aria-hidden />
+                    </button>
+                  ) : null}
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  aria-label="Add a provider"
+                  disabled={disabled || addBusy}
+                  onClick={() => setView({ kind: 'add-provider' })}
+                  className="bg-transparent"
+                >
+                  <Plus aria-hidden className="text-ink-faint" />
+                  Add provider
+                </Button>
+              </div>
+            </div>
             <div
               className="min-h-0 flex-1 overflow-y-auto px-6 pb-6"
               onScroll={onCatalogScroll}
             >
               {/* The slots stay put while the catalog scrolls under them:
-                  a model found far down a long column is still one drag
-                  up to a slot that is on screen. The sticky block wears
-                  the dialog's own surface, full-bleed, so the rows pass
-                  behind it; a hairline appears at its foot once anything
-                  has scrolled under. */}
+ a model found far down a long column is still one drag
+ up to a slot that is on screen. The sticky block wears
+ the dialog's own surface, full-bleed, so the rows pass
+ behind it; a hairline appears at its foot once anything
+ has scrolled under. */}
               <div
                 data-pinned-slots
                 data-scrolled={scrolled || undefined}
@@ -294,7 +399,7 @@ export function ModelLibraryDialog({
                         className="relative h-28"
                       >
                         {/* The card is what moves: a pin that changes slot
-                          slides to its new place. */}
+ slides to its new place. */}
                         <motion.div
                           layoutId={slot ? `pinned-${slot.id}` : undefined}
                           layout={
@@ -309,9 +414,9 @@ export function ModelLibraryDialog({
                           className={cn(
                             'group absolute inset-0 flex flex-col items-center justify-center gap-1.5 rounded-xl p-3 text-center transition-colors',
                             slot
-                              ? 'cursor-grab bg-panel-raised border border-neutral-200 active:cursor-grabbing dark:border-edge'
-                              : 'border border-dashed border-neutral-200 dark:border-edge',
-                            over && 'bg-surface-hover ring-rule-focus',
+                              ? 'cursor-grab bg-panel-raised border border-border active:cursor-grabbing dark:border-edge'
+                              : 'border border-dashed border-border dark:border-edge',
+                            over && 'bg-surface-hover ring-ring/50',
                             slot && dragId === slot.id && 'opacity-50',
                           )}
                         >
@@ -356,7 +461,7 @@ export function ModelLibraryDialog({
                                   onClick={() =>
                                     onPinnedChange(unpinModel(pinned, slot.id))
                                   }
-                                  className="absolute top-1.5 right-1.5 flex size-7 items-center justify-center rounded-md text-ink-faint opacity-0 transition-opacity hover:bg-surface-hover hover:text-ink focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus group-hover:opacity-100"
+                                  className="absolute top-1.5 right-1.5 flex size-7 items-center justify-center rounded-md text-ink-faint opacity-0 transition-opacity hover:bg-surface-hover hover:text-ink focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 group-hover:opacity-100"
                                 >
                                   <X className="size-4" aria-hidden />
                                 </button>
@@ -391,7 +496,10 @@ export function ModelLibraryDialog({
                   >
                     <h3 className="mb-3 flex h-6 items-center gap-2 text-sm text-ink-faint">
                       <ProviderIcon
-                        iconSvg={column.provider?.icon_svg}
+                        iconSvg={
+                          column.provider?.icon_svg ??
+                          bundledProviderMark(column.id)
+                        }
                         label={column.label}
                         providerId={column.id}
                         className="text-ink-faint"
@@ -403,7 +511,7 @@ export function ModelLibraryDialog({
                           onClick={() =>
                             setView({ kind: 'provider', id: column.id })
                           }
-                          className="ml-auto shrink-0 rounded-sm text-xs font-medium text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus"
+                          className="ml-auto shrink-0 rounded-sm text-xs font-medium text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                         >
                           Configure
                         </button>
@@ -424,7 +532,7 @@ export function ModelLibraryDialog({
                               }
                               onDragEnd={onDragEnd}
                               className={cn(
-                                'flex h-11 items-center gap-2 rounded-lg bg-panel-raised pr-1.5 pl-3 ring-1 ring-neutral-200 dark:ring-edge',
+                                'flex h-11 items-center gap-2 rounded-lg bg-panel-raised pr-1.5 pl-3 ring-1 ring-border dark:ring-edge',
                                 canPin && 'cursor-grab active:cursor-grabbing',
                                 dragId === option.id && 'opacity-50',
                                 column.unavailable && 'opacity-50',
@@ -468,7 +576,7 @@ export function ModelLibraryDialog({
                         onClick={() =>
                           setView({ kind: 'provider', id: column.id })
                         }
-                        className="flex h-11 w-full items-center justify-center rounded-lg px-3 text-sm text-ink-faint border border-dashed border-neutral-200 dark:border-edge hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus disabled:pointer-events-none disabled:opacity-40"
+                        className="flex h-11 w-full items-center justify-center rounded-lg px-3 text-sm text-ink-faint border border-dashed border-border dark:border-edge hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
                       >
                         {column.unavailable
                           ? `${column.label} not loaded`
@@ -477,21 +585,23 @@ export function ModelLibraryDialog({
                     )}
                   </section>
                 ))}
-                <section aria-label="add a provider" className="min-w-0">
-                  <h3 className="mb-3 flex h-6 items-center text-sm text-ink-faint">
-                    More providers
-                  </h3>
-                  <button
-                    type="button"
-                    aria-label="Add a provider"
+                {searching ? (
+                  <AddProviderPanel
+                    query={query}
+                    providers={providers}
+                    onMatchCount={setRegistryMatches}
+                    onBusyChange={setAddBusy}
                     disabled={disabled}
-                    onClick={() => setView({ kind: 'add-provider' })}
-                    className="flex h-11 w-full items-center justify-center gap-2 rounded-lg px-3 text-sm text-ink-faint border border-dashed border-neutral-200 dark:border-edge hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus disabled:pointer-events-none disabled:opacity-40"
-                  >
-                    <Plus className="size-4" aria-hidden />
-                    Add a provider
-                  </button>
-                </section>
+                    onConfigureProvider={(id) =>
+                      setView({ kind: 'provider', id })
+                    }
+                  />
+                ) : null}
+                {searching && columns.length === 0 && registryMatches === 0 ? (
+                  <p className="col-span-full py-10 text-center text-sm text-ink-faint">
+                    No model or provider matches &ldquo;{query.trim()}&rdquo;.
+                  </p>
+                ) : null}
               </section>
             </div>
           </>
@@ -501,10 +611,11 @@ export function ModelLibraryDialog({
               <button
                 type="button"
                 aria-label="back to models"
+                disabled={addBusy}
                 onClick={() =>
                   guard.tryNavigate(() => setView({ kind: 'library' }))
                 }
-                className="flex size-9 shrink-0 items-center justify-center rounded-lg text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus"
+                className="flex size-9 shrink-0 items-center justify-center rounded-lg text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
               >
                 <ArrowLeft className="size-4" aria-hidden />
               </button>
@@ -528,7 +639,7 @@ export function ModelLibraryDialog({
                       view.id)
                     : 'Add a provider'}
                 </DialogTitle>
-                <DialogDescription className="text-[13px] text-ink-faint">
+                <DialogDescription className="text-body text-ink-faint">
                   {view.kind === 'provider'
                     ? 'Credentials and provider-specific settings.'
                     : 'Provider workers from the workers registry.'}
@@ -544,6 +655,7 @@ export function ModelLibraryDialog({
               ) : (
                 <AddProviderPanel
                   disabled={disabled}
+                  onBusyChange={setAddBusy}
                   onConfigureProvider={(id) =>
                     setView({ kind: 'provider', id })
                   }

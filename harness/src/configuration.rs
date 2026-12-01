@@ -9,7 +9,7 @@
 //!   observer that drives the pending-call sweep). On a change the handler
 //!   observes the new expression, then disposes the old observer — a
 //!   fail-safe overlap; the sweep is idempotent — keeping the
-//!   [`ObserverHandle`] in [`LifecycleObservers`].
+//!   [`Kept`] observer in [`LifecycleObservers`].
 //! - Every OTHER field is a per-call tuning knob read from the live snapshot
 //!   via [`Deps::cfg`](crate::deps::Deps::cfg); a change swaps the snapshot.
 //!
@@ -21,12 +21,13 @@ use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use iii_sdk::protocol::CallRequest;
-use iii_sdk::{Deliver, IIIClient, ObserverHandle, RegisterFunction, Source};
-use serde_json::{json, Value};
+use iii_sdk::{Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
 use crate::config::WorkerConfig;
 use crate::functions::sweep_pending::SWEEP_PENDING_ID;
+use crate::observers::Kept;
 use crate::subscriptions::ON_SESSION_DELETED_ID;
 
 /// Hot-swappable config snapshot shared with every handler.
@@ -146,6 +147,27 @@ async fn try_get_config_value(iii: &IIIClient, raw: bool) -> Result<Option<Value
         Err(e) if is_not_found(&e) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// The stored `harness` entry as written (raw: `${VAR}` placeholders kept),
+/// `null` when nothing is stored yet. For server-side merges
+/// (`harness::chat-settings::set`).
+pub(crate) async fn read_stored(iii: &IIIClient) -> Result<Value, String> {
+    Ok(try_get_config_value(iii, true)
+        .await?
+        .unwrap_or(Value::Null))
+}
+
+/// Replace the stored `harness` entry; the configuration worker validates it
+/// against the registered schema and calls `configuration::on-updated`.
+pub(crate) async fn write_stored(iii: &IIIClient, value: Value) -> Result<(), String> {
+    call_configuration_with_retry(
+        iii,
+        "configuration::set",
+        json!({ "id": config_id(), "value": value }),
+    )
+    .await
+    .map(|_| ())
 }
 
 fn configuration_get_payload(raw: bool) -> Value {
@@ -283,11 +305,20 @@ fn migrate_stored_config(value: &mut Value) -> bool {
     if let Some(expose) = settings
         .get_mut("default_functions")
         .and_then(|policy| policy.get_mut("expose"))
+        && expose.as_str() == Some("agent_trigger")
     {
-        if expose.as_str() == Some("agent_trigger") {
-            *expose = json!("agent_call");
-            changed = true;
-        }
+        *expose = json!("agent_call");
+        changed = true;
+    }
+    // Every install seeded the old default into the store; left there it
+    // would cut router::chat before the router's longer stream budget.
+    // shortcut: a stored value of exactly 620000 cannot be kept (it is rewritten on every boot); drop this once no store predates the longer default.
+    if settings.get("router_timeout_ms").and_then(Value::as_u64) == Some(620_000) {
+        settings.insert(
+            "router_timeout_ms".into(),
+            json!(WorkerConfig::default().router_timeout_ms),
+        );
+        changed = true;
     }
     changed
 }
@@ -319,14 +350,14 @@ const ON_SESSION_DELETED_FN: &str = "session::on-deleted";
 /// The engine's configuration change event.
 const ON_CONFIGURATION_UPDATED_FN: &str = "configuration::on-updated";
 
-/// Live observer handles retained for the worker lifetime.
+/// Live observers retained for the worker lifetime.
 pub struct LifecycleObservers {
-    pub sweep: std::sync::Mutex<ObserverHandle>,
-    _session_deleted: ObserverHandle,
+    pub sweep: std::sync::Mutex<Kept>,
+    _session_deleted: Kept,
 }
 
 impl LifecycleObservers {
-    pub fn new(sweep: ObserverHandle, session_deleted: ObserverHandle) -> Self {
+    pub fn new(sweep: Kept, session_deleted: Kept) -> Self {
         Self {
             sweep: std::sync::Mutex::new(sweep),
             _session_deleted: session_deleted,
@@ -337,24 +368,30 @@ impl LifecycleObservers {
 /// Observe `cron::on-tick` for the current `sweep_expression`. The observer
 /// stays `pending` while the cron worker is away, and a bad expression ends
 /// it in `error` (`INVALID_CRON_EXPRESSION`), which is logged.
-pub fn observe_sweep(iii: &IIIClient, cfg: &WorkerConfig) -> ObserverHandle {
-    let handle = iii.observe(
-        Source::function(ON_TICK_FN)
-            .args(json!({ "expression": cfg.sweep_expression }))
-            .deliver(Deliver::Output),
-        SWEEP_PENDING_ID,
-    );
-    log_failure(&handle, ON_TICK_FN);
-    handle
+pub fn observe_sweep(iii: &IIIClient, cfg: &WorkerConfig) -> Kept {
+    let (iii, expression) = (iii.clone(), cfg.sweep_expression.clone());
+    crate::observers::keep(move || {
+        let handle = iii.observe(
+            Source::function(ON_TICK_FN)
+                .args(json!({ "expression": expression }))
+                .capture([Capture::Output]),
+            SWEEP_PENDING_ID,
+        );
+        log_failure(&handle, ON_TICK_FN);
+        handle
+    })
 }
 
-pub fn observe_session_deleted(iii: &IIIClient) -> ObserverHandle {
-    let handle = iii.observe(
-        Source::function(ON_SESSION_DELETED_FN).deliver(Deliver::Output),
-        ON_SESSION_DELETED_ID,
-    );
-    log_failure(&handle, ON_SESSION_DELETED_FN);
-    handle
+pub fn observe_session_deleted(iii: &IIIClient) -> Kept {
+    let iii = iii.clone();
+    crate::observers::keep(move || {
+        let handle = iii.observe(
+            Source::function(ON_SESSION_DELETED_FN).capture([Capture::Output]),
+            ON_SESSION_DELETED_ID,
+        );
+        log_failure(&handle, ON_SESSION_DELETED_FN);
+        handle
+    })
 }
 
 /// Warn once if the observer ends in `error` or is disposed; a `pending` one
@@ -370,11 +407,11 @@ fn log_failure(handle: &ObserverHandle, source: &'static str) {
 
 /// Keep the freshly created observer, then dispose the old one
 /// (observe-new-then-dispose-old: a fail-safe overlap).
-fn replace_slot(slot: &std::sync::Mutex<ObserverHandle>, new: ObserverHandle) {
+fn replace_slot(slot: &std::sync::Mutex<Kept>, new: Kept) {
     let old = std::mem::replace(&mut *slot.lock().unwrap_or_else(|p| p.into_inner()), new);
     tokio::spawn(async move {
         if let Err(error) = old.dispose().await {
-            tracing::warn!(observer = %old.id(), %error, "disposing the previous sweep observer failed");
+            tracing::warn!(%error, "disposing the previous sweep observer failed");
         }
     });
 }
@@ -404,7 +441,7 @@ pub fn observe_config_changes(
     iii: &Arc<IIIClient>,
     cell: ConfigCell,
     handles: Arc<LifecycleObservers>,
-) -> ObserverHandle {
+) -> Kept {
     let cell_for_fn = cell.clone();
     let handles_for_fn = handles.clone();
     let engine = iii.clone();
@@ -427,12 +464,15 @@ pub fn observe_config_changes(
         .metadata(json!({ "internal": true })),
     );
 
-    iii.observe(
-        Source::function(ON_CONFIGURATION_UPDATED_FN)
-            .filters(config_change_filters(config_id()))
-            .deliver(Deliver::Output),
-        CONFIG_FN_ID,
-    )
+    let iii = iii.clone();
+    crate::observers::keep(move || {
+        iii.observe(
+            Source::function(ON_CONFIGURATION_UPDATED_FN)
+                .filters(config_change_filters(config_id()))
+                .capture([Capture::Output]),
+            CONFIG_FN_ID,
+        )
+    })
 }
 
 /// The calls of `configuration::on-updated` this worker reloads on: updates
@@ -461,8 +501,19 @@ async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, handles: &Lifecycl
         tracing::info!("harness pending-sweep observer replaced (sweep_expression changed)");
     }
 
+    let chat_settings = crate::functions::chat_settings::ChatSettings::of(&cfg);
+    let chat_settings_changed =
+        crate::functions::chat_settings::ChatSettings::of(&old) != chat_settings;
     apply_config(cell, cfg).await;
     tracing::info!("harness configuration reloaded");
+    if chat_settings_changed {
+        crate::events::emit_void(
+            iii,
+            crate::functions::chat_settings::ON_CHANGED_FN,
+            json!({ "settings": chat_settings }),
+        )
+        .await;
+    }
 }
 
 async fn call_configuration_with_retry(
@@ -664,6 +715,32 @@ mod tests {
             reconcile_migration_write(&mut expected, &first_write, native.clone()),
             Some(native)
         );
+    }
+
+    #[test]
+    fn seeded_old_router_timeout_migrates_to_the_current_default() {
+        let mut stored =
+            json!({ "router_timeout_ms": 620000, "default_max_turns": "${MAX_TURNS:37}" });
+        assert!(migrate_stored_config(&mut stored));
+        assert_eq!(
+            stored,
+            json!({
+                "router_timeout_ms": WorkerConfig::default().router_timeout_ms,
+                "default_max_turns": "${MAX_TURNS:37}"
+            })
+        );
+        assert!(
+            !migrate_stored_config(&mut stored),
+            "migration is idempotent"
+        );
+        for mut kept in [
+            json!({ "router_timeout_ms": 900000 }),
+            json!({ "router_timeout_ms": "${ROUTER_TIMEOUT_MS:620000}" }),
+        ] {
+            let original = kept.clone();
+            assert!(!migrate_stored_config(&mut kept));
+            assert_eq!(kept, original);
+        }
     }
 
     #[test]

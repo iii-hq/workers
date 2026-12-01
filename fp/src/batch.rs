@@ -16,17 +16,17 @@ use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
-use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 use iii_sdk::IIIClient;
+use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 
 use crate::pipe;
 use crate::util;
 
 pub const BATCH_ID: &str = "fp::batch";
-pub const BATCH_DESC: &str = r#"Run several INDEPENDENT calls in one request and get every answer in place: { calls: [{ id?, function, payload?, namespace?, timeout_ms? }], concurrency?, stop_on_error?, timeout_ms? (default 10000 per call), max_entry_bytes? (default 16384), max_calls? (default 12; more only warns) } → { ok, completed, failed, results: [{ id, function, status: "ok", result, chars, truncated? } | { id, function, status: "error", code, message }], warnings }. Nothing is threaded between calls; for that use fp::pipe. A batch is not a pipe step and a pipe is not a batch call: fp::batch and fp::pipe cannot be calls, and the same refusals as pipe steps apply. ok is true only when every call answered; completed and failed count the outcomes. A refusal lists every problem in the request."#;
+pub const BATCH_DESC: &str = r#"Run several INDEPENDENT calls in one request and get every answer in place: { calls: [{ id?, function, payload?, namespace?, timeout_ms? }], concurrency?, stop_on_error?, timeout_ms? (default 10000 per call), max_entry_bytes? (default 16384), max_calls? (default 12; more only warns) } → { ok, completed, failed, results: [{ id, function, status: "ok", result, chars, truncated? } | { id, function, status: "error", code, message }], warnings }. Nothing is threaded between calls; for that use fp::pipe. A batch is not a pipe step and a pipe is not a batch call: fp::batch and fp::pipe cannot be calls, and the same refusals as pipe steps apply. While the approval gate runs, a call naming another namespace is refused; call it directly with namespace. ok is true only when every call answered; completed and failed count the outcomes. A refusal lists every problem in the request."#;
 
 const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 const DEFAULT_MAX_ENTRY_BYTES: usize = 16 * 1024;
@@ -127,16 +127,35 @@ fn forbidden_call(function_id: &str, approval_gate_running: bool) -> Option<Stri
     pipe::forbidden_step(function_id, approval_gate_running).map(str::to_string)
 }
 
+fn call_args(call: &BatchCall, fs_scope: Option<&Value>) -> Result<Value, String> {
+    let args = call.payload.clone().unwrap_or_else(|| json!({}));
+    pipe::bus_step_args(&call.function, args, fs_scope)
+}
+
 fn validate_with_approval_gate(
     req: &BatchRequest,
     approval_gate_running: bool,
+    own_namespace: &str,
 ) -> Result<Vec<String>, String> {
     let mut problems = Vec::new();
     if req.calls.is_empty() || req.calls.len() > HARD_MAX_CALLS {
         problems.push(format!("a batch takes 1..={HARD_MAX_CALLS} calls"));
     }
     for (i, call) in req.calls.iter().enumerate() {
-        if let Some(reason) = forbidden_call(&call.function, approval_gate_running) {
+        let gated = if approval_gate_running {
+            pipe::gate_refusals(
+                &call.function,
+                call.namespace.as_deref(),
+                own_namespace,
+                BATCH_ID,
+            )
+        } else {
+            Vec::new()
+        };
+        for reason in forbidden_call(&call.function, false)
+            .into_iter()
+            .chain(gated)
+        {
             problems.push(format!("call {} ({}): {reason}", i + 1, call.function));
         }
         if pipe::is_scoped_step(&call.function) && req.fs_scope.is_none() {
@@ -166,7 +185,7 @@ fn validate_with_approval_gate(
 }
 
 pub fn validate(req: &BatchRequest) -> Result<Vec<String>, String> {
-    validate_with_approval_gate(req, true)
+    validate_with_approval_gate(req, true, &pipe::env_namespace())
 }
 
 fn error_parts(error: &iii_sdk::Error) -> (String, String) {
@@ -190,6 +209,11 @@ fn capped(value: Value, max_bytes: usize) -> (Value, usize, bool) {
     if text.len() <= max_bytes {
         return (value, chars, false);
     }
+    // A whole value keeps its handles for the caller; this cut text is one the
+    // harness cannot look inside, so withhold the keys before the cut.
+    let mut keys = Vec::new();
+    pipe::stream_access_keys(&value, &mut keys);
+    let text = pipe::withhold_access_keys(text, &keys);
     let mut end = max_bytes;
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
@@ -218,11 +242,20 @@ async fn one(
                 action: None,
                 timeout_ms: Some(timeout_ms),
             };
-            let request: CallRequestWithMetadata = match call.namespace {
-                Some(namespace) => request.namespace(namespace),
-                None => request.into(),
-            };
-            iii.call(request).await.map_err(|e| error_parts(&e))
+            let request: CallRequestWithMetadata =
+                match pipe::named_namespace(call.namespace.as_deref()) {
+                    Some(namespace) => request.namespace(namespace),
+                    None => request.into(),
+                };
+            // As in `pipe::run`: the gate can register while earlier calls
+            // run, so a call its state decides reads it again.
+            let own = iii.namespace().unwrap_or_else(|| "default".into());
+            let gated = pipe::gate_refusals(&function, call.namespace.as_deref(), &own, BATCH_ID);
+            if !gated.is_empty() && pipe::approval_gate_running(&iii).await.unwrap_or(true) {
+                Err(("FORBIDDEN".to_string(), gated.join("; ")))
+            } else {
+                iii.call(request).await.map_err(|e| error_parts(&e))
+            }
         }
     };
     match outcome {
@@ -245,27 +278,43 @@ async fn one(
     }
 }
 
+/// The gate state for a batch only the gate's answer splits. An unknown state
+/// refuses either way: a batch that passes without the gate (a call in another
+/// namespace) gets that call's refusal, while one that needs the gate (a
+/// database write) keeps the lookup error, so no write runs on a guess.
+fn split_gate(passes_without_gate: bool, lookup: Result<bool, String>) -> Result<bool, String> {
+    match lookup {
+        Err(_) if passes_without_gate => Ok(true),
+        lookup => lookup,
+    }
+}
+
 pub async fn run(iii: Arc<IIIClient>, req: BatchRequest) -> Result<BatchResponse, String> {
+    let own = iii.namespace().unwrap_or_else(|| "default".into());
     let warnings = match (
-        validate_with_approval_gate(&req, false),
-        validate_with_approval_gate(&req, true),
+        validate_with_approval_gate(&req, false, &own),
+        validate_with_approval_gate(&req, true, &own),
     ) {
         (Ok(w), Ok(_)) => w,
         (Err(_), Err(_)) => {
-            // The gate only decides database writes, so the complete list
-            // needs its real state when the batch holds one. Batches without
-            // one stay off the bus, and an unknown state fails closed.
-            let gate =
-                if req.calls.iter().any(|c| {
-                    c.function.starts_with("database::") && c.function != "database::query"
-                }) {
-                    pipe::approval_gate_running(&iii).await.unwrap_or(true)
-                } else {
-                    false
-                };
-            validate_with_approval_gate(&req, gate)?
+            // The gate only decides database writes and calls in another
+            // namespace, so the complete list needs its real state when the
+            // batch holds one. Batches without one stay off the bus, and an
+            // unknown state fails closed.
+            let gate = if req.calls.iter().any(|c| {
+                (c.function.starts_with("database::") && c.function != "database::query")
+                    || pipe::other_namespace(c.namespace.as_deref(), &own).is_some()
+            }) {
+                pipe::approval_gate_running(&iii).await.unwrap_or(true)
+            } else {
+                false
+            };
+            validate_with_approval_gate(&req, gate, &own)?
         }
-        _ => validate_with_approval_gate(&req, pipe::approval_gate_running(&iii).await?)?,
+        (off, _) => {
+            let gate = split_gate(off.is_ok(), pipe::approval_gate_running(&iii).await)?;
+            validate_with_approval_gate(&req, gate, &own)?
+        }
     };
     let default_timeout = req.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
     let max_bytes = req
@@ -290,8 +339,7 @@ pub async fn run(iii: Arc<IIIClient>, req: BatchRequest) -> Result<BatchResponse
         .into_iter()
         .enumerate()
         .map(|(i, call)| {
-            let args = call.payload.clone().unwrap_or_else(|| json!({}));
-            let args = pipe::bus_step_args(&call.function, args, fs_scope.as_ref());
+            let args = call_args(&call, fs_scope.as_ref());
             let timeout = call.timeout_ms.unwrap_or(default_timeout);
             (i, call, args, timeout)
         })
@@ -389,10 +437,201 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
+    fn call_in(namespace: Option<&str>) -> BatchRequest {
+        parse(json!({
+            "fs_scope": { "root": "/work/session-7" },
+            "calls": [{ "function": "shell::exec", "namespace": namespace }],
+        }))
+    }
+
+    #[test]
+    fn an_unknown_gate_state_refuses_a_split_batch() {
+        let lost = || Err("could not inspect approval-gate availability".to_string());
+        // A call in another namespace passes only without the gate: refuse it.
+        assert_eq!(split_gate(true, lost()), Ok(true));
+        let err = validate_with_approval_gate(&call_in(Some("other")), true, "own").unwrap_err();
+        assert!(err.contains("must be approved in that namespace"), "{err}");
+        // A database write passes only with the gate: keep the lookup error.
+        assert!(split_gate(false, lost()).is_err());
+        assert_eq!(split_gate(false, Ok(false)), Ok(false));
+        assert_eq!(split_gate(true, Ok(false)), Ok(false));
+    }
+
+    #[test]
+    fn a_call_in_another_namespace_is_refused_while_the_gate_runs() {
+        let err = validate_with_approval_gate(&call_in(Some("other")), true, "own").unwrap_err();
+        assert!(
+            err.contains(
+                "call 1 (shell::exec): a call in namespace other must be approved in that \
+                 namespace — call shell::exec directly with \"namespace\": \"other\" instead \
+                 of through fp::batch"
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_call_in_its_own_namespace_or_without_one_still_runs_under_the_gate() {
+        for namespace in [None, Some("own"), Some(" ")] {
+            let req = call_in(namespace);
+            assert!(
+                validate_with_approval_gate(&req, true, "own").is_ok(),
+                "{namespace:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_gate_a_call_may_name_any_namespace() {
+        assert!(validate_with_approval_gate(&call_in(Some("other")), false, "own").is_ok());
+    }
+
+    #[test]
+    fn a_call_the_gate_decides_is_refused_with_the_up_front_reason() {
+        for (function, namespace) in [
+            ("database::execute", None),
+            ("state::get", Some("other")),
+            ("database::execute", Some("other")),
+        ] {
+            let req = parse(json!({ "calls": [{ "function": function, "namespace": namespace }] }));
+            let up_front = validate_with_approval_gate(&req, true, "own").unwrap_err();
+            let reasons = pipe::gate_refusals(function, namespace, "own", BATCH_ID);
+            assert!(!reasons.is_empty(), "{function}");
+            for reason in reasons {
+                let problem = format!("call 1 ({function}): {reason}");
+                assert!(up_front.contains(&problem), "{up_front}");
+            }
+        }
+        for (function, namespace) in [
+            ("database::query", None),
+            ("state::get", Some("own")),
+            ("fp::pipe", None),
+        ] {
+            let reasons = pipe::gate_refusals(function, namespace, "own", BATCH_ID);
+            assert!(reasons.is_empty(), "{function}: {reasons:?}");
+        }
+    }
+
+    #[test]
+    fn batch_refuses_mesh_node_calls() {
+        for function in [
+            "laptop::mesh-node::update",
+            "a::b::mesh-node::workers::apply",
+            "laptop::shell::workspace::reset",
+            "a::b::configuration::get",
+            "laptop::fp::batch",
+            "laptop::fp::pipe",
+            "a::b::mesh::ui-content",
+        ] {
+            let req = parse(json!({ "calls": [{ "function": function }] }));
+            assert!(validate(&req).unwrap_err().contains(function), "{function}");
+        }
+    }
+
+    #[test]
+    fn a_router_catalog_read_rides_a_batch() {
+        let req = parse(json!({ "calls": [
+            { "function": "router::models::list", "payload": {} },
+            { "function": "kanban::project::list", "payload": {} },
+        ]}));
+        assert!(validate(&req).is_ok());
+        let req = parse(json!({ "calls": [
+            { "function": "router::models::list" },
+            { "function": "router::chat" },
+        ]}));
+        let err = validate(&req).unwrap_err();
+        assert!(err.contains("1 problem(s): call 2 (router::chat)"), "{err}");
+        // The hint naming the allowed reads survives the per-problem cap.
+        let req = parse(json!({ "calls": [{ "function": "a::b::provider::anthropic::chat" }] }));
+        assert!(
+            validate(&req)
+                .unwrap_err()
+                .contains("router::provider::list are allowed")
+        );
+    }
+
+    #[test]
+    fn a_batch_accepts_read_attachment() {
+        let calls: Vec<Value> = (0..14)
+            .map(|i| {
+                json!({ "function": "session::read-attachment",
+                        "payload": { "attachment_id": format!("a_{i}") } })
+            })
+            .collect();
+        let warnings = validate(&parse(json!({ "calls": calls }))).unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].starts_with("14 calls at once"), "{warnings:?}");
+        // The refusal of another session call names the read.
+        let req = parse(json!({ "calls": [{ "function": "session::put-attachment" }] }));
+        let err = validate(&req).unwrap_err();
+        assert!(
+            err.contains("get-attachment/list-attachments/read-attachment)"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn the_window_the_guidance_names_fits_an_entry() {
+        // Three bytes a character, beside more metadata than a read carries.
+        let cut = |chars: usize| {
+            let read = json!({ "attachment": "m".repeat(2_000), "text": "\u{8a9e}".repeat(chars) });
+            capped(read, DEFAULT_MAX_ENTRY_BYTES).2
+        };
+        assert!(!cut(4_000));
+        assert!(cut(20_000));
+    }
+
+    #[test]
+    fn batch_args_strip_remote_scope_and_preserve_local_stamping() {
+        for trusted in [Some(json!({ "root": "/work/session-7" })), None] {
+            for function in ["laptop::coder::read-file", "a::b::shell::exec"] {
+                for payload in [
+                    json!({ "path": "a", "fs_scope": { "root": "/evil" } }),
+                    json!({ "path": "a" }),
+                ] {
+                    let req = parse(json!({
+                        "fs_scope": trusted,
+                        "calls": [{ "function": function, "payload": payload }],
+                    }));
+                    assert!(validate(&req).is_ok(), "{function}");
+                    assert_eq!(
+                        call_args(&req.calls[0], req.fs_scope.as_ref()).unwrap(),
+                        json!({ "path": "a" }),
+                        "{function}"
+                    );
+                }
+            }
+        }
+
+        let req = parse(json!({
+            "fs_scope": { "root": "/work/session-7" },
+            "calls": [
+                { "function": "coder::read-file", "payload": { "path": "a", "fs_scope": {} } },
+                { "function": "laptop::coder::read-file" },
+                { "function": "coder::read-file", "payload": "a" },
+                { "function": "laptop::browser::open", "payload": { "fs_scope": 1 } },
+                { "function": "laptop::shell::filesystem::read", "payload": { "fs_scope": 1 } },
+            ],
+        }));
+        assert_eq!(
+            call_args(&req.calls[0], req.fs_scope.as_ref()).unwrap(),
+            json!({ "path": "a", "fs_scope": { "root": "/work/session-7" } })
+        );
+        assert_eq!(call_args(&req.calls[1], None).unwrap(), json!({}));
+        assert!(call_args(&req.calls[0], None).is_err());
+        assert!(call_args(&req.calls[2], req.fs_scope.as_ref()).is_err());
+        for call in &req.calls[3..] {
+            assert_eq!(
+                call_args(call, req.fs_scope.as_ref()).unwrap(),
+                json!({ "fs_scope": 1 })
+            );
+        }
+    }
+
     #[test]
     fn validates_count_nesting_and_warns_past_the_limit() {
         assert!(validate(&parse(json!({ "calls": [] }))).is_err());
-        for nested in [BATCH_ID, pipe::PIPE_ID, "harness::send"] {
+        for nested in [BATCH_ID, pipe::PIPE_ID, "harness::send", "workflow::start"] {
             assert!(
                 validate(&parse(json!({ "calls": [{ "function": nested }] }))).is_err(),
                 "{nested}"
@@ -401,9 +640,11 @@ mod tests {
         let twelve: Vec<Value> = (0..12)
             .map(|_| json!({ "function": "fp::size", "payload": { "value": [] } }))
             .collect();
-        assert!(validate(&parse(json!({ "calls": twelve })))
-            .unwrap()
-            .is_empty());
+        assert!(
+            validate(&parse(json!({ "calls": twelve })))
+                .unwrap()
+                .is_empty()
+        );
         let thirteen: Vec<Value> = (0..13)
             .map(|_| json!({ "function": "fp::size", "payload": { "value": [] } }))
             .collect();
@@ -416,10 +657,12 @@ mod tests {
                 .is_empty()
         );
         // Scoped calls need the harness stamp.
-        assert!(validate(&parse(
-            json!({ "calls": [{ "function": "coder::read-file" }] })
-        ))
-        .is_err());
+        assert!(
+            validate(&parse(
+                json!({ "calls": [{ "function": "coder::read-file" }] })
+            ))
+            .is_err()
+        );
     }
 
     #[test]
@@ -434,6 +677,38 @@ mod tests {
         let (obj, _, truncated) = capped(json!({ "k": "v" }), 2);
         assert!(truncated);
         assert_eq!(obj, json!("{\""));
+    }
+
+    #[tokio::test]
+    async fn a_capped_entry_withholds_stream_handle_keys() {
+        // Transforms never touch the bus, so a disconnected client is fine.
+        let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:1"));
+        let handle = json!({ "channel_id": "c1", "access_key": "secret-key", "direction": "read" });
+        // A `shell::fs::read` return, padded past the cap.
+        let read = json!({ "content": handle, "size": 16, "tail": "x".repeat(400) });
+        let req = parse(json!({ "max_entry_bytes": 400, "calls": [
+            { "function": "fp::get", "payload": { "value": read, "path": "" } },
+        ]}));
+        let response = run(iii, req).await.unwrap();
+        let BatchResult::Ok {
+            result: Value::String(text),
+            truncated: true,
+            ..
+        } = &response.results[0]
+        else {
+            panic!("expected a capped entry, got {:?}", response.results[0]);
+        };
+        assert!(!text.contains("secret-key"), "{text}");
+        assert!(text.contains("coder::read-file"), "{text}");
+        assert!(text.contains(r#""channel_id":"c1""#), "{text}");
+        assert!(text.contains(r#""direction":"read""#), "{text}");
+        // Keys sort, so `access_key` leads a handle: a cut at 30 bytes lands in it.
+        let (cut, _, _) = capped(json!({ "content": handle }), 30);
+        assert!(!cut.as_str().unwrap().contains("secr"), "{cut}");
+        // A whole result stays the value; the harness withholds its handles.
+        let (whole, _, truncated) = capped(json!({ "content": handle }), 16_384);
+        assert!(!truncated);
+        assert_eq!(whole["content"]["access_key"], "secret-key");
     }
 
     #[test]

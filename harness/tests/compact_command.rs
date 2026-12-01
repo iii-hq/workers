@@ -21,9 +21,9 @@ use harness::skills;
 use iii_sdk::protocol::CallRequest;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{
-    register_worker, Deliver, IIIClient, InitOptions, ObserverOptions, RegisterFunction, Source,
+    Capture, IIIClient, InitOptions, ObserverOptions, RegisterFunction, Source, register_worker,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::{Notify, RwLock};
 
 const SESSION: &str = "s-parent";
@@ -318,10 +318,35 @@ impl Stack {
                 }
             }),
         );
+        let w = world.clone();
         stubs.register_function(
-            "state::list",
-            RegisterFunction::new_async(|_: Value| async { Ok::<_, iii_sdk::Error>(json!([])) }),
+            "harness::state::compare-and-set",
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let key = format!(
+                        "{}/{}",
+                        payload["scope"].as_str().unwrap(),
+                        payload["key"].as_str().unwrap()
+                    );
+                    let mut world = w.lock().unwrap();
+                    let current = world.state.get(&key).cloned().unwrap_or(Value::Null);
+                    let swapped = current == payload["expected"];
+                    if swapped {
+                        world.state.insert(key, payload["value"].clone());
+                    }
+                    Ok::<_, iii_sdk::Error>(json!({"swapped":swapped, "current":current}))
+                }
+            }),
         );
+        for function_id in ["state::list", "harness::state::list"] {
+            stubs.register_function(
+                function_id,
+                RegisterFunction::new_async(|_: Value| async {
+                    Ok::<_, iii_sdk::Error>(json!([]))
+                }),
+            );
+        }
         let (w, g) = (world.clone(), gate.clone());
         stubs.register_function(
             "context::compact",
@@ -354,7 +379,7 @@ impl Stack {
             RegisterFunction::new_async(move |payload: Value| {
                 let w = w.clone();
                 async move {
-                    w.lock().unwrap().events.push(payload);
+                    w.lock().unwrap().events.push(payload["output"].clone());
                     Ok::<_, iii_sdk::Error>(json!({}))
                 }
             }),
@@ -384,7 +409,7 @@ impl Stack {
         let observer = listener.observe_with(
             Source::function(harness::events::ON_COMPACTION_FN)
                 .filters(json!({ "input.session_id": { "$eq": SESSION } }))
-                .deliver(Deliver::Output),
+                .capture([Capture::Output]),
             "test::compaction-events",
             ObserverOptions::default().max_in_flight(1),
         );
@@ -582,6 +607,18 @@ async fn a_repeated_compact_send_is_deduplicated() {
     let again = stack.send("/compact", "msg-dup").await;
     assert_eq!(again.deduplicated, Some(true));
     assert!(again.compaction.is_none());
+    for (session, key, expected) in [
+        ("different-session", "msg-dup", "another session"),
+        (SESSION, "ask:s/q", "reserved"),
+        (SESSION, "ask-expiry:s/q", "reserved"),
+    ] {
+        let req = serde_json::from_value(
+            json!({"session_id":session, "message":"/compact", "idempotency_key":key}),
+        )
+        .unwrap();
+        let error = send::handle(&stack.deps, req).await.unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(stack.world().compact_requests.len(), 1);
 }
@@ -628,14 +665,22 @@ async fn failures_reach_every_client_as_a_notice_and_an_event() {
         let started = format!("e_{}_started", outcome.compaction_id);
         let ended = format!("e_{}_outcome", outcome.compaction_id);
         assert_eq!(outcome.entry_ids, vec![started.clone(), ended.clone()]);
-        assert_eq!(custom_of(&world, &started)["data"]["message"], "compacting the conversation…");
+        assert_eq!(
+            custom_of(&world, &started)["data"]["message"],
+            "compacting the conversation…"
+        );
         let notice = custom_of(&world, &ended);
         assert_eq!(notice["custom_type"], "notice");
         assert_eq!(notice["data"]["message"], message);
         assert_eq!(done[0]["status"], status);
         // The session's last turn model writes the summary.
         assert_eq!(world.compact_requests[0]["model"]["id"], "claude-x");
-        assert!(!world.appended.iter().any(|p| p["custom"]["custom_type"] == "compaction"));
+        assert!(
+            !world
+                .appended
+                .iter()
+                .any(|p| p["custom"]["custom_type"] == "compaction")
+        );
         // A waiting caller shows its own progress: the status line is untouched.
         assert!(world.statuses.is_empty(), "{:?}", world.statuses);
     }

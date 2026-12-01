@@ -13,19 +13,19 @@
  * only recorded, and imported when a script calls `host.importModule`.
  */
 
+import { decisionChatCapabilities } from '@/components/chat/decision/host'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { hashForWorkerPage, workerRouteFromHash } from '@/hooks/use-hash-route'
-import {
-  listHarnessProjects,
-  recentHarnessProjectPaths,
-} from '@/lib/backend/projects'
+import { listSavedFolders, recentFolderPaths } from '@/lib/backend/folders'
 import {
   attachToComposer,
+  composerForSession,
   insertIntoComposer,
   mountedComposerCount,
   requestComposerFocus,
 } from '@/lib/composer-insert'
 import type { IiiClient } from '@/lib/iii-client'
+import { MESSAGE_BLOCK_TAG } from '@/lib/message-blocks'
 import { registerPageCommands } from '@/lib/page-commands'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { registerPaletteSource } from '@/lib/palette/providers'
@@ -41,6 +41,7 @@ import {
   registerExtConfigForm,
   registerExtContextSection,
   registerExtMentionRenderer,
+  registerExtMessageBlockRenderer,
   registerExtObserverActivityRenderer,
   registerExtOverlay,
   registerExtPage,
@@ -58,7 +59,9 @@ import type {
   ConfigFormProps,
   ConsoleApi,
   ContextSectionProps,
+  DecisionChatHandle,
   Host,
+  MessageBlockProps,
   ProviderConfigFormProps,
   SessionChipProps,
   SessionTurnSummaryProps,
@@ -102,7 +105,12 @@ interface UiLoaderOptions {
 
 export interface ConversationAdapter {
   selectConversation(sessionId: string): void
-  openDraft(draft: { text: string; title?: string }): void
+  /** The session in a new pane beside the chat. */
+  openConversation(sessionId: string): void
+  openDraft(
+    draft: { text: string; title?: string },
+    options?: { show?: boolean },
+  ): string
   composerModel(conversationId?: string | null): string | null
   /**
    * A new chat that sends `text` the way a setup example prompt does: the
@@ -150,7 +158,7 @@ export function ScopedExtension({
 export function ExtErrorChip({ path, error }: { path: string; error: Error }) {
   return (
     <span
-      className="inline-flex items-center gap-1 rounded-sm bg-alert-muted px-2 py-0.5 font-mono text-[11px] text-alert"
+      className="inline-flex items-center gap-1 rounded-sm bg-alert-muted px-2 py-0.5 font-mono text-meta text-alert"
       title={error.message}
     >
       extension crashed · {path}
@@ -171,6 +179,25 @@ function makeHost(
   const track = (off: () => void): (() => void) => {
     cleanups.push(off)
     return off
+  }
+  const decisionChat = decisionChatCapabilities(api.iii)
+  const trackDecisionChat = async <T extends DecisionChatHandle | null>(
+    pending: Promise<T>,
+  ): Promise<T> => {
+    const handle = await pending
+    if (handle) {
+      if (entry.screenDisposed) handle.detach()
+      else {
+        const detach = handle.detach
+        handle.detach = () => {
+          detach()
+          const index = cleanups.indexOf(handle.detach)
+          if (index !== -1) cleanups.splice(index, 1)
+        }
+        track(handle.detach)
+      }
+    }
+    return handle
   }
   return {
     iii: api.iii,
@@ -222,7 +249,7 @@ function makeHost(
     },
     workspace: {
       recentDirectories() {
-        return recentHarnessProjectPaths()
+        return recentFolderPaths()
       },
     },
     palette: {
@@ -263,7 +290,20 @@ function makeHost(
         requestPanelOpen(request)
       },
       openScreen(request) {
-        const { screen, relativeTo, direction } = request
+        const { screen, relativeTo, direction, replaces, draft } = request
+        if (replaces !== undefined && !isValidScreen(replaces)) {
+          throw new Error(`panels.openScreen: unknown replaces '${replaces}'`)
+        }
+        if (
+          draft !== undefined &&
+          (typeof draft?.text !== 'string' ||
+            !screen.startsWith('chat:') ||
+            (draft.title !== undefined && typeof draft.title !== 'string'))
+        ) {
+          throw new Error(
+            'panels.openScreen: draft needs a chat:<id> screen and { text, title? }',
+          )
+        }
         if (!isValidScreen(screen)) {
           throw new Error(`panels.openScreen: unknown screen '${screen}'`)
         }
@@ -360,8 +400,16 @@ function makeHost(
       },
     },
     chat: {
-      openDraft(draft) {
-        conversationAdapter.openDraft(draft)
+      async openDecisionChat(request) {
+        return trackDecisionChat(decisionChat.openDecisionChat(request))
+      },
+      rebindDecisionChat(request) {
+        return trackDecisionChat(decisionChat.rebindDecisionChat(request))
+      },
+      openDraft(draft, options) {
+        return options
+          ? conversationAdapter.openDraft(draft, options)
+          : conversationAdapter.openDraft(draft)
       },
       registerSessionChip(chip) {
         const Chip = chip.render
@@ -408,6 +456,30 @@ function makeHost(
           }),
         )
       },
+      registerMessageBlockRenderer(renderer) {
+        if (
+          !renderer?.render ||
+          typeof renderer.tag !== 'string' ||
+          !MESSAGE_BLOCK_TAG.test(renderer.tag)
+        ) {
+          throw new Error(
+            'chat.registerMessageBlockRenderer: render and a tag matching ^[a-z][a-z0-9_-]*$ are required',
+          )
+        }
+        const Block = renderer.render
+        return track(
+          registerExtMessageBlockRenderer({
+            tag: renderer.tag,
+            scope,
+            path,
+            render: (props: MessageBlockProps) => (
+              <ScopedExtension scope={scope} path={path}>
+                <Block {...props} />
+              </ScopedExtension>
+            ),
+          }),
+        )
+      },
       registerComposerAction(action) {
         const Action = action.render
         return track(
@@ -439,6 +511,23 @@ function makeHost(
         )
       },
       compose(draft) {
+        // Addressed to one chat (a card inside it): that chat's composer or
+        // nothing. Never the chat used last, which may be another session.
+        if (draft.sessionId !== undefined) {
+          const target = composerForSession(draft.sessionId)
+          if (target === null) return 'unavailable'
+          if (draft.files && draft.files.length > 0)
+            attachToComposer(draft.files, target)
+          if (draft.text) {
+            insertIntoComposer(draft.text, {
+              inline: draft.inline === true,
+              submit: draft.submit === true,
+              composerId: target,
+            })
+          }
+          requestComposerFocus(target)
+          return 'composed'
+        }
         const open = mountedComposerCount()
         // Several chats and a caller that must not guess: nothing lands.
         if (draft.ifUnambiguous === true && open > 1) return 'ambiguous'
@@ -470,6 +559,9 @@ function makeHost(
       },
       selectConversation(sessionId) {
         conversationAdapter.selectConversation(sessionId)
+      },
+      openConversation(sessionId) {
+        conversationAdapter.openConversation(sessionId)
       },
       requestWorkingDirectoryChange(request) {
         return requestWorkingDirectoryChange(request)
@@ -506,7 +598,7 @@ export function startUiLoader(
   setUiAssetsStatus('loading')
   // Keep the synchronous injected-UI compatibility view backed by the same
   // durable harness catalog as the first-party project picker.
-  void listHarnessProjects(client).catch(() => undefined)
+  void listSavedFolders(client).catch(() => undefined)
   // Asset URLs resolve against the DOCUMENT base (the console supports
   // arbitrary subpath mounting); the loader itself lives in a Vite chunk
   // under assets/, so module-relative resolution would be wrong.

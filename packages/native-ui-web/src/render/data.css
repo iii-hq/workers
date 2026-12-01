@@ -1,0 +1,525 @@
+/*
+ * Catalogue 3's data types: Stat, Chart, Gauge, Meter, Steps, Waveform (projects/native-ui-catalog-3 design.md).
+ * Colours come from the --nui-* tokens; the plots draw in SVG and read their colours from inline styles.
+ */
+
+/* ── Shared ─────────────────────────────────────────────────────────────── */
+
+/* Micro's metrics without the uppercase (the app's Micro keeps the script's case). */
+.nui-root .nui-t-micro.nui-keepcase {
+  text-transform: none;
+}
+
+.nui-root .nui-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.nui-root .nui-dot8,
+.nui-root .nui-dot6 {
+  flex: none;
+  border-radius: 50%;
+}
+.nui-root .nui-dot8 {
+  width: 8px;
+  height: 8px;
+}
+.nui-root .nui-dot6 {
+  width: 6px;
+  height: 6px;
+}
+
+.nui-root .nui-data-legend {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  row-gap: 4px;
+  min-width: 0;
+}
+.nui-root .nui-data-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--nui-text-secondary);
+  white-space: nowrap;
+}
+.nui-root .nui-data-legend-value {
+  margin-inline-start: -2px;
+  color: var(--nui-muted);
+}
+
+/* ── Stat ───────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-stat {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--nui-hairline);
+  border-radius: var(--nui-radius-lg);
+  background: var(--nui-card);
+  color: var(--nui-text);
+}
+.nui-root .nui-stat.nui-pressable {
+  cursor: pointer;
+  transition: background-color 120ms var(--nui-ease-out);
+}
+.nui-root .nui-stat.nui-pressable:hover {
+  background: var(--nui-nav-active);
+}
+.nui-root .nui-stat.nui-pressable:active {
+  background: var(--nui-active);
+}
+.nui-root .nui-stat.nui-pressable:focus-visible {
+  outline: 2px solid var(--nui-input-edge);
+  outline-offset: 2px;
+}
+/* The text block: label, value, unit, delta, detail. It never shrinks: a backdrop takes what it leaves. */
+.nui-root .nui-stat-text {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.nui-root .nui-stat-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.nui-root .nui-stat-label,
+.nui-root .nui-stat-detail {
+  overflow: hidden;
+  color: var(--nui-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nui-root .nui-stat-row {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+}
+.nui-root .nui-stat-value {
+  color: var(--nui-text);
+  white-space: nowrap;
+}
+.nui-root .nui-stat-unit {
+  margin-inline-start: 4px;
+  color: var(--nui-muted);
+  white-space: nowrap;
+}
+.nui-root .nui-stat-delta {
+  margin-inline-start: auto;
+  padding-inline-start: 8px;
+  white-space: nowrap;
+}
+.nui-root .nui-stat-spark {
+  position: relative;
+  height: 32px;
+  margin-top: 4px;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.nui-root .nui-stat-spark > svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: visible;
+}
+
+/*
+ * chart: backdrop (catalogue 4). The padding moves to the text, and the chart is below it in the flow, never behind
+ * it: edge to edge, from 4 px under the text to the bottom edge, with the height the text leaves (32 px at the
+ * Stat's own height). The Stat's own corners clip it; the readout bubble floats free.
+ */
+.nui-root .nui-stat.nui-stat-backdropped {
+  gap: 0;
+  padding: 0;
+}
+.nui-root .nui-stat-backdropped > .nui-stat-text {
+  padding: 12px 12px 0;
+}
+.nui-root .nui-stat-backdrop {
+  position: relative;
+  flex: 1 1 32px;
+  min-height: 0;
+  margin-top: 4px;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.nui-root .nui-stat-backdrop > svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  /* The Stat's inner corners (its radius less the 1 px border). */
+  clip-path: inset(0 round 0 0 calc(var(--nui-radius-lg) - 1px) calc(var(--nui-radius-lg) - 1px));
+}
+
+/* ── Chart ──────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.nui-root .nui-chart-plot {
+  position: relative;
+  min-width: 0;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.nui-root .nui-chart-plot:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--nui-input-edge);
+  outline-offset: 2px;
+}
+.nui-root .nui-chart-plot > svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: visible;
+}
+.nui-root .nui-chart-text {
+  font-family: var(--nui-font-ui-mono);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings:
+    "liga" 0,
+    "calt" 0;
+  fill: var(--nui-muted);
+}
+.nui-root .nui-chart-hairline {
+  stroke: var(--nui-hairline);
+  stroke-opacity: 0.5;
+  stroke-width: 1px;
+}
+.nui-root .nui-chart-line {
+  fill: none;
+  stroke-width: 2px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.nui-root .nui-chart-threshold line {
+  stroke-width: 1px;
+  stroke-dasharray: 4 3;
+}
+.nui-root .nui-chart-rule {
+  stroke: var(--nui-muted);
+  stroke-width: 1px;
+}
+.nui-root .nui-chart-dot {
+  stroke: var(--nui-canvas);
+  stroke-width: 1px;
+}
+.nui-root .nui-chart-bubble {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 6px 8px;
+  border: 1px solid var(--nui-hairline);
+  border-radius: var(--nui-radius-sm);
+  background: var(--nui-elevated);
+  box-shadow: var(--nui-shadow-floating);
+  color: var(--nui-text);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.nui-root .nui-chart-bubble-title {
+  color: var(--nui-text);
+}
+.nui-root .nui-chart-bubble-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.nui-root .nui-chart-bubble-name {
+  color: var(--nui-muted);
+}
+
+/* ── Gauge ──────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-gauge {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.nui-root .nui-gauge-dial {
+  position: relative;
+  flex: none;
+}
+.nui-root .nui-gauge-dial > svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: visible;
+}
+.nui-root .nui-gauge-track,
+.nui-root .nui-gauge-arc {
+  fill: none;
+  stroke-linecap: round;
+}
+.nui-root .nui-gauge-track {
+  stroke: var(--nui-elevated);
+}
+.nui-root .nui-gauge-face {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  text-align: center;
+}
+.nui-root .nui-gauge[data-kind="half"] .nui-gauge-face {
+  justify-content: flex-end;
+}
+.nui-root .nui-gauge-text {
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--nui-text);
+  font-family: var(--nui-font-sans);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.nui-root .nui-gauge-label {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--nui-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Meter ──────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.nui-root .nui-meter-bar {
+  position: relative;
+  overflow: hidden;
+  border-radius: 999px;
+}
+.nui-root .nui-meter-piece {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+.nui-root .nui-meter-track {
+  background: var(--nui-elevated);
+}
+
+/* ── Steps ──────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-steps {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.nui-root .nui-step {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+.nui-root .nui-step[role="button"],
+.nui-root .nui-hstep[role="button"] {
+  border-radius: var(--nui-radius-sm);
+  cursor: pointer;
+}
+.nui-root .nui-step[role="button"]:focus-visible,
+.nui-root .nui-hstep[role="button"]:focus-visible {
+  outline: 2px solid var(--nui-input-edge);
+  outline-offset: 2px;
+}
+.nui-root .nui-step-marker {
+  display: block;
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+.nui-root .nui-step-ring {
+  fill: none;
+}
+.nui-root .nui-step-mark {
+  fill: none;
+  stroke-width: 1.75px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.nui-root .nui-step-rail {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  width: 20px;
+}
+.nui-root .nui-step-link {
+  flex: 1 1 auto;
+  width: 2px;
+  min-height: 8px;
+  margin: 2px 0;
+  border-radius: 1px;
+  background: var(--nui-hairline);
+}
+.nui-root .nui-step-link[data-done] {
+  background: var(--nui-success);
+}
+.nui-root .nui-step-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-inline-start: 12px;
+  padding-bottom: 16px;
+}
+.nui-root .nui-step-body[data-last] {
+  padding-bottom: 0;
+}
+.nui-root .nui-step-title {
+  color: var(--nui-text);
+  overflow-wrap: anywhere;
+}
+.nui-root .nui-step-title[data-quiet] {
+  color: var(--nui-muted);
+}
+.nui-root .nui-step-title[data-skipped] {
+  text-decoration-line: line-through;
+}
+.nui-root .nui-step-detail {
+  color: var(--nui-muted);
+  overflow-wrap: anywhere;
+}
+.nui-root .nui-step-progress {
+  display: block;
+  width: 120px;
+  max-width: 100%;
+  height: 3px;
+  margin: 3px 0;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--nui-elevated);
+}
+.nui-root .nui-step-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--nui-text-secondary);
+}
+.nui-root .nui-steps-row {
+  display: flex;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.nui-root .nui-hstep {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 88px;
+  text-align: center;
+}
+.nui-root .nui-hstep-track {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 20px;
+}
+.nui-root .nui-hstep-line {
+  flex: 1 1 0;
+  height: 2px;
+}
+.nui-root .nui-hstep-line[data-side="before"] {
+  margin-inline-end: 4px;
+}
+.nui-root .nui-hstep-line[data-side="after"] {
+  margin-inline-start: 4px;
+}
+.nui-root .nui-hstep-title,
+.nui-root .nui-hstep-detail {
+  display: -webkit-box;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 0 4px;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.nui-root .nui-hstep-title {
+  padding-top: 4px;
+}
+.nui-root .nui-hstep-detail {
+  color: var(--nui-muted);
+}
+
+.nui-root .nui-step[role="button"]:hover .nui-step-title,
+.nui-root .nui-hstep[role="button"]:hover .nui-step-title {
+  text-decoration-line: underline;
+  text-decoration-color: var(--nui-dim);
+}
+.nui-root .nui-step[role="button"]:hover .nui-step-title[data-skipped],
+.nui-root .nui-hstep[role="button"]:hover .nui-step-title[data-skipped] {
+  text-decoration-line: line-through underline;
+}
+
+/* ── Waveform ───────────────────────────────────────────────────────────── */
+
+.nui-root .nui-wave {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.nui-root .nui-wave[data-select] {
+  cursor: pointer;
+}
+.nui-root .nui-wave:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--nui-input-edge);
+  outline-offset: 2px;
+}
+.nui-root .nui-wave > svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: visible;
+}
+.nui-root .nui-wave-playhead {
+  stroke: var(--nui-text);
+  stroke-width: 1.5px;
+}
+.nui-root .nui-wave-marker {
+  fill: var(--nui-attention);
+}

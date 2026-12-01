@@ -134,6 +134,10 @@ workers:
       middleware_function_id: gantry::middleware
       rbac:
         auth_function_id: session::auth
+        expose_endpoints:            # without it, only `/` is served
+          - match("/")
+          - match("/ws/channels/*")
+          - match("/otel")
         on_function_registration_function_id: gantry::on-function-registration
         on_observer_registration_function_id: gantry::on-observer-registration
   - name: iii-worker-manager
@@ -190,7 +194,7 @@ Observe it with a sibling function (audit log, Slack notifier, console inbox); f
 
 ```js
 iii.observe(
-  { function_id: 'gantry::on-verdict', filters: { 'input.status': { $eq: 'failed' } }, deliver: 'output' },
+  { function_id: 'gantry::on-verdict', filters: { 'input.status': { $eq: 'failed' } }, capture: ['output'] },
   'audit::on-verdict',
 );
 ```

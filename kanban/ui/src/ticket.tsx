@@ -3,11 +3,13 @@ import {
   type Host,
   Markdown,
   PageHeader,
+  type PageHeaderProps,
   PageMain,
   type PageRenderProps,
   PageShell,
   ShadcnBadge,
   ShadcnButton,
+  ShadcnDialogTitle,
   ShadcnDropdownMenu,
   ShadcnDropdownMenuContent,
   ShadcnDropdownMenuGroup,
@@ -46,7 +48,7 @@ import {
   TriangleAlert,
   X,
 } from 'lucide-react'
-import { Fragment, memo, type MouseEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type ComponentProps, Fragment, memo, type MouseEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { statusStep } from './board-state'
 import { allLabels } from './filters'
 import { type LinkedTicket, linkTicketKeys, TICKET_HREF } from './links'
@@ -61,6 +63,7 @@ import {
   type Change,
   type Column,
   noteOwnWrite,
+  NeedsYouMark,
   PLAN_CHANGED_EVENT,
   PROJECTS_PAGE_ID,
   Pills,
@@ -83,6 +86,7 @@ import {
 } from './subtask-rules'
 import { type Act, DoneWarning, ParentStrip, SubtasksSection, TicketRef } from './subtasks'
 import { LabelAdder } from './ticket/label-adder'
+import { QuestionCard } from './ticket/question-card'
 import { AssigneeAvatar, assigneeName } from './ui/avatar'
 import { Empty, Notice } from './ui/feedback'
 import { StatusIcon } from './ui/glyphs'
@@ -306,10 +310,18 @@ type ComposerProps = {
   /** Resolves true once the comment is saved: a failed one keeps what was typed. */
   onSubmit: (body: string) => Promise<boolean>
   onCancelReply: () => void
+  /** Whether the box holds an unsent comment: part of the screen's unsaved work. */
+  onDraft?: (has: boolean) => void
 }
 
-function Composer({ inputId, replyTo, busy, onSubmit, onCancelReply }: ComposerProps) {
+function Composer({ inputId, replyTo, busy, onSubmit, onCancelReply, onDraft }: ComposerProps) {
   const [body, setBody] = useState('')
+  const hasDraft = body.trim().length > 0
+  useEffect(() => {
+    onDraft?.(hasDraft)
+  }, [hasDraft, onDraft])
+  // A deleted ticket drops the box, and what it held with it.
+  useEffect(() => () => onDraft?.(false), [onDraft])
   // Another comment to reply to starts a fresh box. Not when the reply is sent: the target resets to null then,
   // and the box may already hold the next comment.
   useEffect(() => {
@@ -344,6 +356,8 @@ function Composer({ inputId, replyTo, busy, onSubmit, onCancelReply }: ComposerP
         onChange={(event) => setBody(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === 'Escape' && replyTo) {
+            // The reply is what Escape cancels here, not the ticket dialog around it.
+            event.stopPropagation()
             cancelReply()
             return
           }
@@ -383,6 +397,42 @@ type TicketScreenProps = {
   onDeleted?: (deleted: boolean) => void
   setDirty?: (dirty: boolean | string) => void
   commands?: PageRenderProps['commands']
+  /** `dialog`: drawn inside the board's ticket dialog (its own head, no pane chrome); `onBack` closes it. */
+  variant?: 'page' | 'dialog'
+  /** In the dialog: the previous / next ticket controls, drawn in its head before the actions. */
+  dialogNav?: ReactNode
+}
+
+/* The ticket dialog's frame: the same slots as the pane's PageShell / PageHeader / PageMain. */
+function DialogShell({ className, ...rest }: ComponentProps<'div'>) {
+  return <div className={`${className ?? ''} kb-ticket-frame`} data-variant="dialog" {...rest} />
+}
+
+function DialogMain({ className, ...rest }: ComponentProps<'div'>) {
+  return <div className={`kb-ticket-frame__main ${className ?? ''}`} {...rest} />
+}
+
+/** The dialog's head: the ticket glyph and key as its title, previous / next, the actions, and Close. */
+function DialogHead({ icon, description, actions, onClose, children }: PageHeaderProps) {
+  return (
+    <header className="kb-ticket-frame__head">
+      <ShadcnDialogTitle className="kb-ticket-frame__title">
+        <span aria-hidden="true" className="kb-ticket-frame__icon">
+          {icon}
+        </span>
+        {description ?? 'Ticket'}
+      </ShadcnDialogTitle>
+      <span className="kb-ticket-frame__actions">
+        {children}
+        {actions}
+        {onClose ? (
+          <IconAction label="Close" onClick={onClose}>
+            <X size={16} />
+          </IconAction>
+        ) : null}
+      </span>
+    </header>
+  )
 }
 
 export function TicketScreen({
@@ -399,7 +449,17 @@ export function TicketScreen({
   onDeleted,
   setDirty,
   commands,
+  variant = 'page',
+  dialogNav,
 }: TicketScreenProps) {
+  const inDialog = variant === 'dialog'
+  const Shell = inDialog ? DialogShell : PageShell
+  const Header = inDialog ? DialogHead : PageHeader
+  const Main = inDialog ? DialogMain : PageMain
+  // The dialog's ✕ closes the dialog; in a pane it closes the pane.
+  const closeFrame = inDialog ? onBack : onRequestClose
+  // Previous / next stay in the head while a ticket loads or fails, so walking the board never dead-ends.
+  const nav = inDialog ? dialogNav : null
   const [ticket, setTicket] = useState<Ticket | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -611,12 +671,24 @@ export function TicketScreen({
     titleRef.current?.focus()
   }, [shownId])
 
+  // An unsent comment counts too: the screen is keyed by ticket, so moving to another drops it.
+  const [commentDraft, setCommentDraft] = useState(false)
+  const [questionDrafts, setQuestionDrafts] = useState<Set<string>>(new Set())
+  const onQuestionDraft = useCallback((id: string, dirty: boolean) => {
+    setQuestionDrafts((current) => {
+      if (current.has(id) === dirty) return current
+      const next = new Set(current)
+      if (dirty) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }, [])
   useEffect(() => {
     if (!setDirty) return
     const descriptionDirty = editingDescription && draft !== (ticket?.description ?? '')
     const titleDirty = editingTitle && titleDraft.trim() !== (ticket?.title ?? '')
-    setDirty(descriptionDirty || titleDirty)
-  }, [editingDescription, draft, ticket?.description, editingTitle, titleDraft, ticket?.title, setDirty])
+    setDirty(descriptionDirty || titleDirty || commentDraft || questionDrafts.size > 0)
+  }, [editingDescription, draft, ticket?.description, editingTitle, titleDraft, ticket?.title, commentDraft, questionDrafts, setDirty])
 
   const composerId = useId()
   const linksTitleId = useId()
@@ -801,10 +873,11 @@ export function TicketScreen({
   const openTicket = useCallback(
     (key: string) => {
       focusTitleBefore = Date.now() + 3000
-      if (hasPanels) host.panels?.open({ pageId: TICKET_PAGE_ID, context: { id: key } })
-      else onOpenTicket?.(key)
+      // In the dialog a linked ticket takes its place; in a pane it opens beside.
+      if (onOpenTicket && (inDialog || !hasPanels)) onOpenTicket(key)
+      else host.panels?.open({ pageId: TICKET_PAGE_ID, context: { id: key } })
     },
-    [hasPanels, host, onOpenTicket],
+    [hasPanels, host, onOpenTicket, inDialog],
   )
 
   const linkedTickets = useMemo<LinkedTicket[]>(
@@ -835,13 +908,16 @@ export function TicketScreen({
     return [...ticket.activity]
       .sort((a, b) => a.seq - b.seq)
       .map((entry) => ({ entry, comment: entry.comment_id ? comments.get(entry.comment_id) ?? null : null }))
+      .filter(({ comment }) => !(comment?.answer && comment.parent_id && comments.get(comment.parent_id)?.question))
   }, [ticket])
 
   if (loading && !ticket) {
     return (
-      <PageShell {...shell}>
-        <PageHeader icon={<TicketIcon size={16} />} onClose={onRequestClose} title="Ticket" />
-        <PageMain>
+      <Shell {...shell}>
+        <Header icon={<TicketIcon size={16} />} onClose={closeFrame} title="Ticket">
+          {nav}
+        </Header>
+        <Main>
           <div aria-busy="true" aria-label="Loading the ticket" className="kb-ticket">
             <div className="kb-ticket__layout">
               <div className="kb-ticket__main">
@@ -854,27 +930,29 @@ export function TicketScreen({
               </div>
             </div>
           </div>
-        </PageMain>
-      </PageShell>
+        </Main>
+      </Shell>
     )
   }
 
   if (error || !ticket) {
     return (
-      <PageShell {...shell}>
-        <PageHeader
+      <Shell {...shell}>
+        <Header
           actions={
-            onBack ? (
+            onBack && !inDialog ? (
               <IconAction label="Back to the board" onClick={onBack}>
                 <ArrowLeft size={16} />
               </IconAction>
             ) : null
           }
           icon={<TicketIcon size={16} />}
-          onClose={onRequestClose}
+          onClose={closeFrame}
           title="Ticket"
-        />
-        <PageMain>
+        >
+          {nav}
+        </Header>
+        <Main>
           <div className="kb-ticket">
             <Notice
               actionLabel="Retry"
@@ -883,8 +961,8 @@ export function TicketScreen({
               title="That ticket could not be opened"
             />
           </div>
-        </PageMain>
-      </PageShell>
+        </Main>
+      </Shell>
     )
   }
 
@@ -922,11 +1000,11 @@ export function TicketScreen({
   }
 
   return (
-    <PageShell {...shell}>
-      <PageHeader
+    <Shell {...shell}>
+      <Header
         actions={
           <>
-            {onBack ? (
+            {onBack && !inDialog ? (
               <IconAction label="Back to the board" onClick={onBack}>
                 <ArrowLeft size={16} />
               </IconAction>
@@ -974,13 +1052,16 @@ export function TicketScreen({
             </ShadcnDropdownMenu>
           </>
         }
-        description={<span className="kb-header-key">{ticket.key}</span>}
+        description={<span className="kb-ticket-heading"><span className="kb-header-key">{ticket.key}</span><NeedsYouMark count={ticket.open_questions} /></span>}
         icon={<TicketIcon size={16} />}
-        onClose={onRequestClose}
+        onClose={closeFrame}
         title="Ticket"
-      />
-      <PageMain>
+      >
+        {nav}
+      </Header>
+      <Main>
         <div className="kb-ticket" data-autofocus="" tabIndex={-1}>
+{inDialog ? null : (
           <nav aria-label="Breadcrumb" className="kb-crumbs">
             {openBoard ? (
               <button aria-label="Back to the board" className="kb-crumbs__link kb-crumbs__back" onClick={openBoard} type="button">
@@ -1013,6 +1094,7 @@ export function TicketScreen({
               </ShadcnBadge>
             ) : null}
           </nav>
+          )}
 
           <div className="kb-ticket__layout">
             <div className="kb-ticket__main">
@@ -1068,7 +1150,9 @@ export function TicketScreen({
                         event.preventDefault()
                         void saveTitle()
                       } else if (event.key === 'Escape') {
+                        // The edit is what Escape cancels here, not the ticket dialog around it.
                         event.preventDefault()
+                        event.stopPropagation()
                         setEditingTitle(false)
                       }
                     }}
@@ -1113,6 +1197,7 @@ export function TicketScreen({
                         void saveDescription()
                       } else if (event.key === 'Escape') {
                         event.preventDefault()
+                        event.stopPropagation()
                         setEditingDescription(false)
                         setDraft(ticket.description)
                       }
@@ -1241,19 +1326,16 @@ export function TicketScreen({
                     </ShadcnTabsList>
                   </ShadcnTabs>
                 </header>
-                {timeline.length === 0 ? (
-                  <p className="kb-muted">Nothing has happened yet.</p>
-                ) : visibleTimeline.length === 0 ? (
-                  <p className="kb-muted">No {activityFilter} yet.</p>
-                ) : (
-                  <ol className="kb-timeline">
-                    {groupSubtaskAdds(visibleTimeline).map((row) => {
+                {timeline.length === 0 ? <p className="kb-muted">Nothing has happened yet.</p> : null}
+                {timeline.length > 0 && visibleTimeline.length === 0 ? <p className="kb-muted">No {activityFilter} yet.</p> : null}
+                  <ol className="kb-timeline" hidden={timeline.length === 0}>
+                    {groupSubtaskAdds(timeline).map((row) => {
                       if (row.kind === 'adds') {
                         const first = row.items[0]?.entry
                         const last = row.items[row.items.length - 1]?.entry
                         if (!first || !last) return null
                         return (
-                          <li className="kb-event" key={first.id}>
+                          <li className="kb-event" hidden={activityFilter === 'comments'} key={first.id}>
                             <span aria-hidden="true" className="kb-event__icon">
                               <ListTree size={16} />
                             </span>
@@ -1270,9 +1352,26 @@ export function TicketScreen({
                         )
                       }
                       const { entry, comment } = row.item
+                      if (comment?.question) {
+                        return (
+                          <li hidden={activityFilter === 'changes'} key={entry.id}>
+                            <QuestionCard
+                              agents={agents}
+                              comment={comment}
+                              disabled={deleted}
+                              host={host}
+                              onDraft={onQuestionDraft}
+                              onRefresh={refreshSelf}
+                              question={comment.question}
+                              reply={ticket.comments.find((reply) => reply.parent_id === comment.id && reply.answer)}
+                              ticketId={ticket.id}
+                            />
+                          </li>
+                        )
+                      }
                       if (comment) {
                         return (
-                          <li className="kb-comment" data-reply={comment.parent_id ? 'true' : undefined} key={entry.id}>
+                          <li className="kb-comment" data-reply={comment.parent_id ? 'true' : undefined} hidden={activityFilter === 'changes'} key={entry.id}>
                             <div className="kb-comment__head">
                               <AssigneeAvatar agents={agents} id={comment.author} />
                               <span className="kb-comment__author">{agentName(comment.author)}</span>
@@ -1301,7 +1400,7 @@ export function TicketScreen({
                       }
                       const EventIcon = activityIcon(entry)
                       return (
-                        <li className="kb-event" key={entry.id}>
+                        <li className="kb-event" hidden={activityFilter === 'comments'} key={entry.id}>
                           <span aria-hidden="true" className="kb-event__icon">
                             <EventIcon size={16} />
                           </span>
@@ -1315,12 +1414,12 @@ export function TicketScreen({
                       )
                     })}
                   </ol>
-                )}
                 {deleted ? null : (
                   <Composer
                     busy={busy}
                     inputId={composerId}
                     onCancelReply={() => setReplyTo(null)}
+                    onDraft={setCommentDraft}
                     onSubmit={submitComment}
                     replyTo={replyTo}
                   />
@@ -1497,7 +1596,7 @@ export function TicketScreen({
             </aside>
           </div>
         </div>
-      </PageMain>
+      </Main>
       <ConfirmDialog
         confirmLabel={deleted ? 'Restore' : 'Delete'}
         description={
@@ -1512,7 +1611,7 @@ export function TicketScreen({
         title={deleted ? 'Restore this ticket?' : 'Delete this ticket?'}
       />
       {confirmDialog}
-    </PageShell>
+    </Shell>
   )
 }
 
@@ -1521,8 +1620,9 @@ export function TicketScreen({
 const FAINT = 'tw:text-neutral-500 tw:dark:text-neutral-400'
 const SIDE = [
   'tw:flex tw:flex-col tw:gap-6 tw:pt-1',
-  // The pickers' quiet buttons become full-width rows: 32px, left aligned, 14px.
-  'tw:[&_.kb-prop]:border-transparent tw:[&_.kb-prop]:bg-transparent tw:[&_.kb-prop]:shadow-none tw:[&_.kb-prop:hover]:bg-neutral-100 tw:dark:[&_.kb-prop:hover]:bg-neutral-900 tw:[&_.kb-prop]:h-8 tw:[&_.kb-prop]:w-full tw:[&_.kb-prop]:max-w-none tw:[&_.kb-prop]:justify-start tw:[&_.kb-prop]:gap-2.5 tw:[&_.kb-prop]:px-2 tw:[&_.kb-prop]:text-sm tw:[&_.kb-prop]:font-normal',
+  // The pickers' quiet buttons become full-width rows: 32px, left aligned, 14px — and they shrink (min-w-0), so the
+  // hover action beside one (open the project, detach from the parent) fits in the row instead of overflowing it.
+  'tw:[&_.kb-prop]:border-transparent tw:[&_.kb-prop]:bg-transparent tw:[&_.kb-prop]:shadow-none tw:[&_.kb-prop:hover]:bg-neutral-100 tw:dark:[&_.kb-prop:hover]:bg-neutral-900 tw:[&_.kb-prop]:h-8 tw:[&_.kb-prop]:w-full tw:[&_.kb-prop]:min-w-0 tw:[&_.kb-prop]:flex-1 tw:[&_.kb-prop]:max-w-none tw:[&_.kb-prop]:justify-start tw:[&_.kb-prop]:gap-2.5 tw:[&_.kb-prop]:px-2 tw:[&_.kb-prop]:text-sm tw:[&_.kb-prop]:font-normal',
 ].join(' ')
 /** The open/detach action that appears beside a row on hover. */
 const OPEN = 'tw:opacity-0 tw:group-hover/row:opacity-100 tw:focus-visible:opacity-100 tw:pointer-coarse:opacity-100'

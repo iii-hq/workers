@@ -3,7 +3,7 @@
 use code_runner::{node_bus::IIIEngine, python_bus::IIIBridge};
 use iii_node_core::engine::Engine;
 use iii_python_core::runner::GuestBridge;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ const FORBIDDEN: &[&str] = &[
     "provider::openai-codex::login::cancel",
     "provider::openai-codex::auth::status",
     "provider::openai-codex::auth::logout",
+    "provider::openai-codex::auth::token",
     "provider::openai-codex::auth::future-operation",
     "provider-openai-codex::state::get",
     "provider-openai-codex::state::list",
@@ -22,6 +23,17 @@ const FORBIDDEN: &[&str] = &[
     "harness::state::compare-and-set",
     "state::claim-namespace",
     "engine::observers::dispose",
+    "mcp-client::servers::approve",
+    "mcp-client::login::start",
+    "secrets::resolve",
+    "secrets::set",
+    "secrets::compare-and-set",
+    "secrets::access",
+    "secrets::delete",
+    "secrets::import",
+    "secrets::on-config-change",
+    "secrets::on-changed",
+    "secrets::future-operation",
 ];
 
 async fn denied<T: std::fmt::Debug>(
@@ -95,6 +107,10 @@ async fn ordinary_calls_still_reach_the_transport() {
         "provider::openai-codex::stream",
         "provider::openai-codex::authenticate",
         "provider-openai-codex::state-info",
+        "secrets::list",
+        "secrets::get",
+        "secrets::status",
+        "secrets::detect",
     ] {
         for call in [
             node.call(target.into(), Value::Null, 1, None),

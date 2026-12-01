@@ -125,7 +125,8 @@ export interface HarnessSendRequest {
   session_id?: string
   /** A string is sugar for a user text message. */
   message: string | HarnessUserMessage
-  model: string
+  /** Omitted on a side chat: the engine runs it on its lock (chat-projects §2.2). */
+  model?: string
   provider?: string
   /** Webhook dedupe: a repeated key returns the original `{session_id, turn_id}`. */
   idempotency_key?: string
@@ -180,6 +181,9 @@ export interface HarnessArmedWake {
  * (mirrors `harness_queue` rows surfaced by `harness::status`). `message` is
  * the wire AgentMessage; only text blocks matter for preview purposes.
  */
+/** `harness::status` → `queued[].channel` (harness/src/functions/send.rs `DeliveryChannel`). */
+export type HarnessDeliveryChannel = 'direct' | 'invoked-agent' | 'notification'
+
 export interface HarnessQueuedMessage {
   id: string
   session_id: string
@@ -190,6 +194,10 @@ export interface HarnessQueuedMessage {
     content?: Array<{ type: string; text?: string }>
   }
   origin?: unknown
+  /** How the row reached the session: `direct` is a person (or a client acting
+   *  as one); `notification` an observer or system notice; `invoked-agent` a
+   *  sub-agent's opening task. Absent on rows parked by an older harness. */
+  channel?: HarnessDeliveryChannel
   queued_at: number
 }
 
@@ -217,12 +225,19 @@ export interface HarnessStatusReport {
   queued?: HarnessQueuedMessage[]
   result?: unknown
   result_error?: string | null
+  /**
+   * The Claude Code account the turn runs on and why (verbose only, an
+   * engine with chat-projects phase 4).
+   */
+  account?: { id: string; source?: string } | null
   /** The last generate step's context accounting (verbose only). */
   context?: {
     total: number
     usable: number
     free: number
     categories?: { tools?: number; overhead?: number }
+    /** Phase 3 (contract C): read it with `parseSnapshotAutocompact`. */
+    autocompact?: unknown
   }
 }
 

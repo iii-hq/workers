@@ -15,8 +15,10 @@
 //!      internal hook handlers.
 //!   6. Observe the harness seams (`harness::hook::on-pre-generate`
 //!      fail-OPEN — memory must never block a turn — and
-//!      `harness::on-turn-completed` for extraction), `session::on-deleted`
-//!      and the extraction queue's `queue::on-message`, the last under a
+//!      `harness::on-turn-completed` for extraction), `session::on-deleted`,
+//!      `kanban::on-change` (closed tickets leave turns, see
+//!      [`memory::resolved`]) and the extraction queue's
+//!      `queue::on-message`, the last under a
 //!      stable id ([`hooks::extraction_observer_id`]) so a restarted worker
 //!      consumes the jobs its previous process left unacked. An observer
 //!      stays `pending` until its function registers, so in a deployment
@@ -32,8 +34,8 @@ use clap::Parser;
 use iii_sdk::protocol::observe_codes;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{
-    register_worker, CallRequest, Deliver, IIIClient, InitOptions, ObserverHandle, ObserverOptions,
-    RegisterFunction, Source,
+    CallRequest, Capture, IIIClient, InitOptions, ObserverHandle, ObserverOptions, Source,
+    register_worker,
 };
 use serde_json::json;
 use tokio::sync::RwLock;
@@ -100,8 +102,8 @@ fn reobserve_waits() -> impl Iterator<Item = std::time::Duration> {
 
 /// The functions this worker observes, each with its target and observer
 /// options. Every observer stays `pending` until its function registers and
-/// its host accepts it, so the harness, session-manager and queue can boot
-/// in any order. The extraction consumer observes under `extraction_id`
+/// its host accepts it, so the harness, session-manager, kanban and queue
+/// can boot in any order. The extraction consumer observes under `extraction_id`
 /// ([`hooks::extraction_observer_id`]).
 fn seam_observers(extraction_id: String) -> Vec<(Source, &'static str, ObserverOptions)> {
     vec![
@@ -112,13 +114,19 @@ fn seam_observers(extraction_id: String) -> Vec<(Source, &'static str, ObserverO
             ObserverOptions::default(),
         ),
         (
-            Source::function("harness::on-turn-completed").deliver(Deliver::Output),
+            Source::function("harness::on-turn-completed").capture([Capture::Output]),
             hooks::TURN_COMPLETED_FN,
             ObserverOptions::default(),
         ),
         (
-            Source::function("session::on-deleted").deliver(Deliver::Output),
+            Source::function("session::on-deleted").capture([Capture::Output]),
             hooks::SESSION_DELETED_FN,
+            ObserverOptions::default(),
+        ),
+        // Only the status matters: the board-card ticket is enough.
+        (
+            Source::function("kanban::on-change").args(json!({ "ticket": "summary" })),
+            hooks::TICKET_CHANGED_FN,
             ObserverOptions::default(),
         ),
         (
@@ -131,24 +139,6 @@ fn seam_observers(extraction_id: String) -> Vec<(Source, &'static str, ObserverO
             ObserverOptions::default().id(extraction_id),
         ),
     ]
-}
-
-/// Observes `source` now, in the worker's observer order, and keeps the
-/// observer from a task of its own ([`keep_observed`]).
-fn observe_seam(
-    iii: &Arc<IIIClient>,
-    source: Source,
-    target: &'static str,
-    options: ObserverOptions,
-) {
-    let observer = observe_logged(iii, &source, target, &options);
-    tokio::spawn(keep_observed(
-        iii.clone(),
-        observer,
-        source,
-        target,
-        options,
-    ));
 }
 
 fn observe_logged(
@@ -181,6 +171,7 @@ async fn keep_observed(
     source: Source,
     target: &'static str,
     options: ObserverOptions,
+    binding: Arc<memory::hook_binding::HookBinding>,
 ) {
     let mut waits = reobserve_waits();
     loop {
@@ -220,6 +211,7 @@ async fn keep_observed(
             tokio::time::sleep(wait)
         );
         observer = observe_logged(&iii, &source, target, &options);
+        binding.install(target, observer.clone());
     }
 }
 
@@ -323,15 +315,17 @@ async fn main() -> Result<()> {
 
     let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg.clone())));
     let deps = Arc::new(Deps {
+        hook_binding: Arc::default(),
         iii: iii.clone(),
         store: store_cell.clone(),
         config: cell.clone(),
         emitter,
+        closed_tickets: Default::default(),
     });
 
     functions::register_all(&iii, &deps);
     rest::register(&iii, &deps);
-    register_hook_functions(&iii, &deps);
+    memory::hook_binding::register(&iii, &deps);
 
     // Injectable console UI — after the memory::* functions so the console can
     // attribute the assets. `iii` is already Arc-wrapped (the console-ui crate
@@ -350,14 +344,28 @@ async fn main() -> Result<()> {
         &hooks::worker_name(),
         hooks::EXTRACTION_QUEUE,
     );
+    // Each seam refuses a call its observer did not deliver.
     for (source, target, options) in seam_observers(extraction_id) {
-        observe_seam(&iii, source, target, options);
+        let observer = observe_logged(&iii, &source, target, &options);
+        deps.hook_binding.install(target, observer.clone());
+        tokio::spawn(keep_observed(
+            iii.clone(),
+            observer,
+            source,
+            target,
+            options,
+            deps.hook_binding.clone(),
+        ));
     }
     ensure_extraction_queue(iii.clone());
+    // The kanban observer misses what changed while this worker was down.
+    memory::resolved::read_at_boot(iii.clone(), deps.closed_tickets.clone());
 
     // Catch-up vector backfill for memories saved while embeddings were
     // unavailable (delayed so the router and providers finish booting).
     memory::embed_client::backfill_all(deps.clone());
+    // Hourly: expired work-item lines past `retire_expired_after_days` are tombstoned.
+    memory::retire::retire_all(deps.clone());
 
     // Reuse the http worker: every public function is also a REST route
     // (`POST /memory/...`) served by `memory::rest`, which takes the
@@ -384,57 +392,6 @@ async fn main() -> Result<()> {
     tracing::info!("memory shutting down (all writes already fsynced)");
     iii.shutdown_async().await;
     Ok(())
-}
-
-/// The two internal harness-facing handlers. Registered like every other
-/// function so hook invocations show up in traces, but marked internal.
-fn register_hook_functions(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
-    let d = deps.clone();
-    iii.register_function(
-        hooks::PRE_GENERATE_FN,
-        RegisterFunction::new_async(move |input: hooks::PreGenerateInput| {
-            let d = d.clone();
-            async move { hooks::pre_generate(&d, input).await }
-        })
-        .description(hooks::PRE_GENERATE_DESC)
-        // Deliberately NOT trace_hidden: seeing memory feed each turn (which
-        // bank, which memories) in the trace timeline is a product requirement,
-        // not plumbing noise.
-        .metadata(json!({ "internal": true })),
-    );
-
-    let d = deps.clone();
-    iii.register_function(
-        hooks::TURN_COMPLETED_FN,
-        RegisterFunction::new_async(move |input: hooks::TurnCompletedInput| {
-            let d = d.clone();
-            async move { hooks::turn_completed(&d, input).await }
-        })
-        .description(hooks::TURN_COMPLETED_DESC)
-        .metadata(json!({ "internal": true })),
-    );
-
-    let d = deps.clone();
-    iii.register_function(
-        hooks::EXTRACT_JOB_FN,
-        RegisterFunction::new_async(move |input: hooks::ExtractJobInput| {
-            let d = d.clone();
-            async move { hooks::extract_job(&d, input).await }
-        })
-        .description(hooks::EXTRACT_JOB_DESC)
-        .metadata(json!({ "internal": true })),
-    );
-
-    let d = deps.clone();
-    iii.register_function(
-        hooks::SESSION_DELETED_FN,
-        RegisterFunction::new_async(move |input: hooks::SessionDeletedInput| {
-            let d = d.clone();
-            async move { hooks::session_deleted(&d, input).await }
-        })
-        .description(hooks::SESSION_DELETED_DESC)
-        .metadata(json!({ "internal": true, "trace_hidden": true })),
-    );
 }
 
 #[cfg(test)]
@@ -473,8 +430,31 @@ mod tests {
                     hooks::TURN_COMPLETED_FN
                 ),
                 ("session::on-deleted".to_string(), hooks::SESSION_DELETED_FN),
+                ("kanban::on-change".to_string(), hooks::TICKET_CHANGED_FN),
                 ("queue::on-message".to_string(), hooks::EXTRACT_JOB_FN),
             ]
+        );
+    }
+
+    #[test]
+    fn captured_event_seams_keep_output_while_manual_hooks_keep_their_input() {
+        let seams = seam_observers("fixed".into());
+        assert_eq!(
+            seams[0].0,
+            Source::function("harness::hook::on-pre-generate")
+                .args(json!({ "priority": 100, "timeout_ms": 3_000, "on_error": "fail_open" }))
+        );
+        assert_eq!(
+            seams[1].0,
+            Source::function("harness::on-turn-completed").capture([Capture::Output])
+        );
+        assert_eq!(
+            seams[2].0,
+            Source::function("session::on-deleted").capture([Capture::Output])
+        );
+        assert_eq!(
+            seams[3].0,
+            Source::function("kanban::on-change").args(json!({ "ticket": "summary" }))
         );
     }
 
@@ -484,6 +464,7 @@ mod tests {
             hooks::PRE_GENERATE_FN => hooks::PRE_GENERATE_DESC,
             hooks::TURN_COMPLETED_FN => hooks::TURN_COMPLETED_DESC,
             hooks::SESSION_DELETED_FN => hooks::SESSION_DELETED_DESC,
+            hooks::TICKET_CHANGED_FN => hooks::TICKET_CHANGED_DESC,
             hooks::EXTRACT_JOB_FN => hooks::EXTRACT_JOB_DESC,
             other => panic!("no description for {other}"),
         };
@@ -519,9 +500,11 @@ mod tests {
         assert_eq!(options, ObserverOptions::default().id("fixed"));
         // The other seams carry no backlog: each process observes them
         // under ids of its own.
-        assert!(seams
-            .iter()
-            .all(|(_, _, options)| *options == ObserverOptions::default()));
+        assert!(
+            seams
+                .iter()
+                .all(|(_, _, options)| *options == ObserverOptions::default())
+        );
     }
 
     #[test]

@@ -11,7 +11,8 @@ pub struct ScenarioFixture {
     /// Playground turns and harness-initiated follow-on turns (e.g. a reseed
     /// after a message parks mid-final-step) push it higher. May be LESS than
     /// `expected_turn_statuses.len()`: the difference is PARKED completions —
-    /// turns that completed while the session owned an armed wake
+    /// turns that ended while the session owned an armed wake, or whose
+    /// finalize drained a queued message and reseeded the session
     /// (`terminal: false`), declared with `parked_completions(n)` and always
     /// first in the statuses list.
     pub expected_terminal_turns: usize,
@@ -41,6 +42,11 @@ pub struct ScenarioFixture {
     /// that produces no session turn — a call-mode reaction's dispatch,
     /// including a trailing coalesced fire.
     pub await_target_calls: Option<usize>,
+    /// After every terminal turn arrived, await until the router served
+    /// every scripted generation: the only way to wait for a turn in a
+    /// session the run does not track — a side chat the Console opened and
+    /// sent in (UI-007), whose completion reaches no observer of the run.
+    pub await_generations: bool,
     /// Session-trace-count override for the floor. `None` keeps the driver
     /// formula. Needed when probe actions trip CALL-mode reactions, which
     /// dispatch a function without seeding any session turn — no extra trace
@@ -57,6 +63,31 @@ pub struct ScenarioFixture {
     /// `(relative path, content)`, e.g. `("harness/alpha.md", …)` for the
     /// skill id `harness/alpha`.
     pub skill_files: Vec<(String, String)>,
+    /// Functions the probe registers before the harness starts, standing in
+    /// for workers the stack does not run.
+    pub stand_in_functions: Vec<StandInFunction>,
+    /// Calls the runner makes once the harness is ready, before the send.
+    pub setup_calls: Vec<SetupCall>,
+}
+
+/// A function of a worker the stack does not run (the tmux worker's
+/// `tmux::accounts::list`), registered by the probe: every call answers
+/// `response`.
+#[derive(Debug, Clone)]
+pub struct StandInFunction {
+    pub function_id: String,
+    pub response: serde_json::Value,
+}
+
+/// A call made before the send (`harness::projects::create`), so the send's
+/// turn starts from that state. `{{run_id}}`/`{{session_id}}` in the payload
+/// expand.
+#[derive(Debug, Clone)]
+pub struct SetupCall {
+    pub function_id: String,
+    pub payload: serde_json::Value,
+    /// Required subset of the response.
+    pub expected_output: Option<crate::types::script::JsonMatcherV1>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +115,15 @@ pub enum ScenarioIntervention {
 /// observer and waits until it is active.
 pub const OBSERVE_ACTION: &str = "probe::observe";
 
+/// The probe action that opens a side chat of the run's session
+/// (`harness::side-chat::open`), sends its payload's `message` in it and
+/// waits until that turn is terminal. A side chat is no child of the
+/// session, so the completion observers never see its turn.
+pub const SIDE_CHAT_ACTION: &str = "probe::side-chat";
+
+/// Race two identical human answers and require one winner and one refusal.
+pub const ANSWER_RACE_ACTION: &str = "probe::answer-race";
+
 /// A function the PROBE (test infra, not a model turn) invokes at a completion
 /// boundary — the seam that lets a scenario trip a state key after the main
 /// turn is idle instead of mid-turn. [`OBSERVE_ACTION`] creates an observer
@@ -100,6 +140,10 @@ pub struct ProbeAction {
     pub after_target_calls: Option<usize>,
     pub function_id: String,
     pub payload: serde_json::Value,
+    /// Optional contract for the function's direct response. Most probe
+    /// actions only need a successful call; read contracts use this to prove
+    /// the returned row, not merely that the endpoint exists.
+    pub expected_output: Option<crate::types::script::JsonMatcherV1>,
 }
 
 impl ScenarioFixture {
@@ -144,15 +188,6 @@ impl ScenarioFixture {
                 "unknown terminal turn status {status:?}"
             );
         }
-        // A parked completion is by definition a COMPLETED turn whose session
-        // still owned an armed wake — a turn cannot park by failing.
-        let parked = self.expected_turn_statuses.len() - self.expected_terminal_turns;
-        for status in &self.expected_turn_statuses[..parked] {
-            anyhow::ensure!(
-                status == "completed",
-                "a parked completion must be `completed`, got {status:?}"
-            );
-        }
         // Controlled-call waits depend on a controlled function existing:
         // `Some(0)` would fail inside `wait_for_target_calls`, and a positive
         // count with no `target` registered waits until the deadline burns.
@@ -175,6 +210,25 @@ impl ScenarioFixture {
                     "a probe action gated on target calls needs a controlled function to count"
                 );
             }
+        }
+        for function in &self.stand_in_functions {
+            anyhow::ensure!(
+                !function.function_id.is_empty()
+                    && !function.function_id.starts_with("harness::")
+                    && self
+                        .scenario
+                        .target
+                        .as_ref()
+                        .is_none_or(|target| target.function_id != function.function_id),
+                "stand-in {:?} must name a function outside the harness and the controlled one",
+                function.function_id
+            );
+        }
+        for call in &self.setup_calls {
+            anyhow::ensure!(
+                !call.function_id.is_empty(),
+                "a setup call needs a function id"
+            );
         }
         if let Some(intervention) = &self.intervention {
             match intervention {

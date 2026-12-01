@@ -68,7 +68,7 @@
 //! that can break a turn is worse than no usage reporting.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use iii_sdk::protocol::CallRequest;
 
@@ -683,10 +683,7 @@ pub async fn report(deps: &Deps, record: &TurnRecord, outcome: &str, error_kind:
 /// publish gives its delta back to the baseline, so the next report carries
 /// it.
 async fn announce(deps: &Deps, before: &MachineRow, after: &MachineRow, timeout_ms: u64) {
-    let ns = deps
-        .iii
-        .namespace()
-        .unwrap_or_else(|| "default".to_string());
+    let ns = crate::clients::engine::own_namespace();
     if let Some(reached) = crossed(before.user_turns, after.user_turns) {
         let delta = after.tally().since(&before.user_turns_reported);
         let payload = user_turns_payload(&ns, reached, after, &delta);
@@ -1043,6 +1040,7 @@ mod tests {
             cache_write_tokens: Some(0),
             reasoning_tokens: Some(0),
             cost_usd: Some(0.0),
+            unreported_generations: 0,
             by_model: Vec::new(),
             context: None,
         }
@@ -1494,6 +1492,7 @@ mod tests {
                 cache_write_tokens: Some(0),
                 reasoning_tokens: Some(0),
                 cost_usd: Some(0.0),
+                unreported_generations: 0,
             }],
             ..session_usage("s_fork")
         };

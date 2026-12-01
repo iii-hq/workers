@@ -97,10 +97,7 @@ async fn the_local_engine_loads_and_transcribes() {
     }
 }
 
-/// The direct whisper.cpp adapter against a real host command and model. CI
-/// stays offline unless `VOICE_TEST_WHISPER_CPP_MODEL` names an existing GGML
-/// model; `VOICE_TEST_WHISPER_CPP_COMMAND`, `VOICE_TEST_WAV`, and
-/// `VOICE_TEST_LANGUAGE` are optional overrides.
+/// Test a custom model path and, if set, the external Whisper command.
 #[tokio::test]
 async fn whisper_cpp_transcribes_when_configured() {
     let Some(model) = std::env::var_os("VOICE_TEST_WHISPER_CPP_MODEL") else {
@@ -129,4 +126,71 @@ async fn whisper_cpp_transcribes_when_configured() {
     assert_eq!(backend, "whisper_cpp");
     assert_eq!(returned_model, cfg.stt.whisper_cpp.model);
     assert!(transcript.duration_secs > 0.0);
+}
+
+/// Run with a cached whisper-tiny model, a Portuguese WAV and no whisper-cli
+/// on PATH. Use VOICE_TEST_WHISPER_EXPECT to choose words from the recording.
+#[tokio::test]
+async fn embedded_whisper_transcribes_portuguese_without_cli() {
+    let Some(dir) = std::env::var_os("VOICE_TEST_WHISPER_MODELS_DIR") else {
+        eprintln!("skipping: set VOICE_TEST_WHISPER_MODELS_DIR and VOICE_TEST_WAV");
+        return;
+    };
+    assert!(
+        which::which("whisper-cli").is_err(),
+        "remove whisper-cli from PATH"
+    );
+    let wav = std::env::var_os("VOICE_TEST_WAV").expect("set VOICE_TEST_WAV");
+    let bytes = std::fs::read(wav).expect("clip readable");
+    let samples = audio::decode_wav(&bytes).expect("clip decodes").samples;
+    let duration_secs = samples.len() as f32 / audio::TARGET_SAMPLE_RATE as f32;
+    let expected =
+        std::env::var("VOICE_TEST_WHISPER_EXPECT").unwrap_or_else(|_| "governador".into());
+    assert!(!expected.trim().is_empty());
+    let mut cfg = WorkerConfig {
+        models_dir: PathBuf::from(dir).to_string_lossy().into_owned(),
+        ..WorkerConfig::default()
+    };
+    cfg.stt.backend = SttBackend::WhisperCpp;
+    cfg.stt.whisper_cpp.command = "whisper-cli".into(); // Compatibility with saved configs.
+    cfg.stt.whisper_cpp.model = "whisper-tiny".into();
+    cfg.stt.whisper_cpp.language = "auto".into();
+
+    let engine = Engine::new();
+    if voice::models::find(&cfg.stt.model).is_some_and(|spec| spec.is_installed(&cfg.models_path()))
+    {
+        engine
+            .ensure_loaded(&cfg, None)
+            .await
+            .expect("streaming recognizer and Whisper load in the same process");
+    }
+    for (hint, detected) in [(None, Some("pt")), (Some("pt"), None)] {
+        if hint.is_some() {
+            cfg.stt.whisper_cpp.language = "en".into();
+        }
+        let (transcript, backend, model) = engine
+            .transcribe(&cfg, samples.clone(), hint)
+            .await
+            .expect("embedded Whisper transcribes");
+        eprintln!("hint {hint:?}: {transcript:?}");
+        assert_eq!(backend, "whisper_cpp");
+        assert_eq!(model, "whisper-tiny");
+        assert_eq!(transcript.detected_language.as_deref(), detected);
+        assert_eq!(transcript.duration_secs, duration_secs);
+        assert!(
+            transcript
+                .text
+                .to_lowercase()
+                .contains(&expected.to_lowercase())
+        );
+        assert!(!transcript.segments.is_empty());
+        let mut previous_end = 0.0;
+        for (index, segment) in transcript.segments.iter().enumerate() {
+            let start = segment.start_secs.expect("start time");
+            let end = segment.end_secs.expect("end time");
+            assert_eq!(segment.segment as usize, index);
+            assert!(previous_end <= start && start < end && end <= duration_secs + 0.02);
+            previous_end = end;
+        }
+    }
 }

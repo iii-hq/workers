@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Checkbox } from '@/components/shadcn/checkbox'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { isAutoAcceptable } from '@/lib/backend/auto-accept-policy'
 import type { FunctionEntry } from '@/lib/functions'
@@ -138,7 +139,7 @@ export function FunctionAllowlistTree({
 
   if (tree.length === 0) {
     return (
-      <p className="font-mono text-[12px] text-ink-faint p-4 text-center">
+      <p className="font-mono text-xs text-ink-faint p-4 text-center">
         {emptyHint}
       </p>
     )
@@ -248,14 +249,14 @@ function TreeBranch({
         <span className="flex-1 min-w-0 truncate text-ink">
           {node.segment}
           {entry && !isAutoAcceptable(entry.id) ? (
-            <span className="ml-2 text-alert text-[11px]">
+            <span className="ml-2 text-alert text-meta">
               · potentially destructive
             </span>
           ) : null}
         </span>
 
         {hasChildren ? (
-          <span className="font-mono text-[11px] text-ink-faint tabular-nums shrink-0">
+          <span className="font-mono text-meta text-ink-faint tabular-nums shrink-0">
             {counts.allowed}/{counts.total}
           </span>
         ) : null}
@@ -288,30 +289,17 @@ interface TristateProps {
 }
 
 function Tristate({ state, onClick, 'aria-label': label }: TristateProps) {
-  const ariaChecked =
-    state === 'checked' ? true : state === 'mixed' ? 'mixed' : false
+  // The shadcn checkbox, like every other choice in the ADE: a square that
+  // ticks when the whole subtree is allowed and dashes when only part is.
   return (
-    // biome-ignore lint/a11y/useSemanticElements: native <input type="checkbox"> can't render the tri-state "mixed" glyph with custom styling; button + role="checkbox" + aria-checked="mixed" is the WAI-ARIA tri-state pattern
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={ariaChecked}
+    <Checkbox
+      checked={state === 'checked'}
+      indeterminate={state === 'mixed'}
       aria-label={label}
-      onClick={(e) => {
-        e.stopPropagation()
-        onClick()
-      }}
-      className={cn(
-        'shrink-0 size-4 rounded-sm flex items-center justify-center transition-colors',
-        state === 'unchecked' && 'bg-surface hover:bg-surface-hover',
-        state === 'checked' && 'bg-ink text-bg',
-        state === 'mixed' && 'bg-ink-ghost text-bg',
-      )}
-    >
-      <span aria-hidden className="text-[11px] leading-none">
-        {state === 'checked' ? '✓' : state === 'mixed' ? '–' : ''}
-      </span>
-    </button>
+      onCheckedChange={() => onClick()}
+      onClick={(event) => event.stopPropagation()}
+      className="shrink-0"
+    />
   )
 }
 

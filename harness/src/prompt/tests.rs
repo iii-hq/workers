@@ -1,4 +1,4 @@
-use super::{resolve_system_prompt, variants, SystemPromptStrategy};
+use super::{SystemPromptStrategy, resolve_system_prompt, variants};
 
 fn default_prompt() -> String {
     variants::DEFAULT.to_string()
@@ -96,7 +96,7 @@ fn default_prompt_enforces_efficiency_discipline() {
     assert!(out.contains("After the required deliverable exists"));
     assert!(out.contains("do not replay successful work"));
     assert!(
-        out.len() <= 26_000,
+        out.len() <= 26_400,
         "default prompt grew to {} bytes",
         out.len()
     );
@@ -421,8 +421,10 @@ fn progress_updates_are_phase_scoped_and_keep_descriptions_and_final_text() {
             normalized.contains("separate the result and next action into two short paragraphs")
         );
         assert!(normalized.contains("still needs its concise `description`"));
-        assert!(normalized
-            .contains("return the final result through the turn's required output contract"));
+        assert!(
+            normalized
+                .contains("return the final result through the turn's required output contract")
+        );
         assert!(normalized.contains("For the ordinary text contract, use normal assistant text"));
         assert!(normalized.contains("a progress update never replaces the final answer"));
     }

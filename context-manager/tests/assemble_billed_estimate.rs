@@ -12,14 +12,14 @@
 #[allow(dead_code)]
 mod fakes;
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use context_manager::config::WorkerConfig;
 use context_manager::functions::assemble;
-use context_manager::ports::{lease_cell, Deps};
+use context_manager::ports::{Deps, lease_cell};
 use fakes::{FakeClock, FakeModelResolver, FakeSummarizer, InMemoryLeaseStore};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
 /// deepseek-flash: (1,000,000 - 384,000) - 488,000 reserved = 128,000 usable.
@@ -185,10 +185,19 @@ async fn the_provider_counts_the_turns_thinking_level_and_response_format() {
     assemble_with_options(resolver.clone(), summarizer, single_long_turn(48), options).await;
 
     let knobs = resolver.knobs.lock().unwrap().clone();
-    assert!(!knobs.is_empty());
-    for (level, format) in knobs {
+    let system_prompts = resolver.system_prompts.lock().unwrap().clone();
+    let (summariser, turn): (Vec<_>, Vec<_>) = knobs
+        .into_iter()
+        .zip(system_prompts)
+        .partition(|(_, system)| system.contains("anchored summary"));
+    assert!(!turn.is_empty());
+    for ((level, format), _) in turn {
         assert_eq!(level, Some(context_manager::types::ThinkingLevel::Off));
         assert_eq!(format, Some(json!({ "type": "json" })));
+    }
+    // A summariser fragment is counted as it is sent: without the turn's knobs.
+    for ((level, format), _) in summariser {
+        assert_eq!((level, format), (None, None));
     }
 }
 

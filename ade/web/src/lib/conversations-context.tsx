@@ -19,6 +19,7 @@ import {
 } from '@/hooks/use-approval-gate-status'
 import {
   type ConversationsApi,
+  startingModel,
   useConversations,
 } from '@/hooks/use-conversations'
 import {
@@ -42,9 +43,12 @@ import {
 import type { ChatBackend } from '@/lib/backend'
 import { getDefaultBackend } from '@/lib/backend'
 import { hasWorkingConversation } from '@/lib/chat-activity'
+import { SIDE_CHAT_KEEP_KEY, SIDE_CHAT_QUESTION_KEY } from '@/lib/chat-aside'
 import { requestChatShown } from '@/lib/chat-requests'
 import { requestComposerFocus } from '@/lib/composer-insert'
-import type { IiiClient } from '@/lib/iii-client'
+import { composerModelFor } from '@/lib/composer-model'
+import { startDecisionSideChatLifetime } from '@/lib/decision-side-chat-lifetime'
+import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import { setMentionSessionOpener } from '@/lib/mentions/open-session'
 import {
   type ProviderListEntry,
@@ -52,6 +56,7 @@ import {
   refreshProviderModels,
   retryXaiModels,
 } from '@/lib/models-catalog'
+import { loadLastModel } from '@/lib/storage'
 import { type ConversationAdapter, startUiLoader } from '@/lib/ui-loader'
 import type { ModelOption } from '@/types/chat'
 import type { ConsoleApi } from '@/types/injectable-ui'
@@ -136,7 +141,7 @@ interface ConversationsProviderProps {
   children: ReactNode
   injectableUiRuntime?: Promise<InjectableUiRuntime>
   /** Called when an injected page asks for a conversation, so the host can
-      place the chat pane when none is open. */
+ place the chat pane when none is open. */
   onConversationRequested?: (sessionId: string) => void
   /** Called when chat UI requests a dedicated, session-pinned panel. */
   onConversationPanelRequested?: (sessionId: string) => void
@@ -246,8 +251,59 @@ export function ConversationsProvider({
   createNewRef.current = api.createNew
   const conversationsRef = useRef(api.conversations)
   conversationsRef.current = api.conversations
+  const decisionCopies = api.conversations
+    .filter(
+      (conversation) =>
+        typeof conversation.sessionMetadata?.[SIDE_CHAT_QUESTION_KEY] ===
+        'string',
+    )
+    .map(
+      (conversation) =>
+        `${conversation.id}:${conversation.sessionMetadata?.[SIDE_CHAT_KEEP_KEY] === true}`,
+    )
+    .sort()
+    .join(',')
+  // biome-ignore lint/correctness/useExhaustiveDependencies: changed copy ids restart reconciliation after the directory refreshes.
+  useEffect(() => {
+    if (
+      backend.id !== 'real' ||
+      !sessionManagerAvailable ||
+      api.conversationsLoading
+    )
+      return
+    let active = true
+    let stop: (() => void) | undefined
+    void getIiiClient()
+      .then((client) => {
+        if (active)
+          stop = startDecisionSideChatLifetime(
+            client,
+            () => conversationsRef.current,
+            api.remove,
+          )
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [
+    decisionCopies,
+    sessionManagerAvailable,
+    api.conversationsLoading,
+    api.remove,
+  ])
   const activeIdRef = useRef(api.activeId)
   activeIdRef.current = api.activeId
+  /** The model a new chat starts on right now, read at call time. */
+  const startingModelRef = useRef<() => string | null>(() => null)
+  startingModelRef.current = () =>
+    startingModel(
+      loadLastModel(),
+      catalogKeys.length > 0 ? new Set(catalogKeys) : null,
+      preferredModel,
+      catalogKeys[0] ?? null,
+    )
   const conversationRequestedRef = useRef(onConversationRequested)
   conversationRequestedRef.current = onConversationRequested
   const conversationPanelRequestedRef = useRef(onConversationPanelRequested)
@@ -277,20 +333,29 @@ export function ConversationsProvider({
         requestChatShown(id)
         conversationRequestedRef.current?.(id)
       },
-      openDraft(draft) {
+      openConversation: openConversationInPanel,
+      openDraft(draft, options) {
+        const previous = activeIdRef.current
         const id = createNewRef.current(draft)
+        // `show: false`: the caller places the draft itself (a side chat beside its page), so the main chat
+        // keeps the conversation it was showing.
+        if (options?.show === false) {
+          if (previous && previous !== id)
+            selectConversationRef.current(previous)
+          return id
+        }
         requestChatShown(id)
         conversationRequestedRef.current?.(id)
         window.requestAnimationFrame(requestComposerFocus)
+        return id
       },
       composerModel(conversationId) {
         const requested = conversationId?.trim()
-        const id = requested || activeIdRef.current
-        if (!id) return null
-        const model = conversationsRef.current.find(
-          (conversation) => conversation.id === id,
-        )?.model
-        return typeof model === 'string' && model.trim() ? model.trim() : null
+        return composerModelFor(
+          conversationsRef.current,
+          requested || activeIdRef.current,
+          startingModelRef.current(),
+        )
       },
       startChat(request) {
         const text = request.text.trim()
