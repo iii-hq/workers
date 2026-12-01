@@ -688,7 +688,6 @@ fn a_worker_with_its_own_lock_needs_none_at_the_root() {
             settings: &settings,
             matrix: None,
             local_iii: None,
-            plan_status: PlanStatus::Unavailable,
             plan_workers: None,
         })
     };
@@ -736,7 +735,6 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
         settings: &settings,
         matrix: Some(&matrix),
         local_iii: Some("0.26.0"),
-        plan_status: PlanStatus::Unavailable,
         plan_workers: None,
     });
     let by = |code: &str| {
@@ -813,7 +811,6 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
         settings: &settings,
         matrix: Some(&matrix),
         local_iii: Some("0.27.0"),
-        plan_status: PlanStatus::Unavailable,
         plan_workers: None,
     });
     assert!(problems.is_empty(), "{problems:?}");
@@ -939,7 +936,6 @@ fn problems_of_one_code_without_a_file_have_their_own_ids() {
         settings: &settings,
         matrix: None,
         local_iii: None,
-        plan_status: PlanStatus::Clean,
         plan_workers: None,
     });
     let unset: Vec<&Problem> = problems
@@ -978,7 +974,7 @@ fn a_real_plan_gives_readable_problems_with_a_fix_each() {
     assert_eq!(problems.len(), 3);
     let lock = &problems[0];
     assert_eq!(lock.code, "LOCK_MISSING");
-    assert_eq!(lock.title, "The lock file is missing");
+    assert_eq!(lock.title, "iii cloud picked the worker versions");
     assert_eq!(
         lock.detail.as_deref(),
         Some(iii_cloud::problems::lock_detail("api/worker-compose-prod.lock").as_str())
@@ -1094,7 +1090,6 @@ fn every_code_the_worker_can_emit_has_a_title_and_a_one_line_fix() {
         settings: &settings,
         matrix: Some(&matrix),
         local_iii: Some("0.26.0"),
-        plan_status: PlanStatus::Unavailable,
         plan_workers: None,
     });
     assert!(problems.len() >= 3);
@@ -1123,7 +1118,6 @@ fn local(dir: &Path, compose: &str, env: Option<&str>) -> Vec<Problem> {
         settings: &settings,
         matrix: None,
         local_iii: None,
-        plan_status: PlanStatus::Clean,
         plan_workers: None,
     })
 }
@@ -1295,7 +1289,6 @@ fn only_package_http_is_the_http_worker_and_a_path_one_named_http_is_a_problem()
         settings: &json!({}),
         matrix: None,
         local_iii: None,
-        plan_status: PlanStatus::Clean,
         plan_workers: None,
     });
     let p: Vec<_> = problems
@@ -1676,7 +1669,6 @@ fn an_empty_default_the_cloud_has_a_value_for_needs_one_here() {
             settings: &json!({}),
             matrix: None,
             local_iii: None,
-            plan_status: PlanStatus::Clean,
             plan_workers: None,
         })
         .into_iter()
@@ -1977,12 +1969,25 @@ fn the_lock_missing_fix_names_no_iii_version() {
 
 #[test]
 fn a_lock_the_cloud_wrote_itself_is_a_warning_that_names_what_it_picked() {
-    let issue = json!({"code": "LOCK_MISSING", "severity": "warn", "kind": "fix_in_repo",
-        "context": {"resolved": {"http": "iii-http@1.2.3", "queue": "iii-queue@0.4.0"}}});
+    let detail = |resolved: Value| {
+        let issue =
+            json!({"code": "LOCK_MISSING", "message": "plain", "context": {"resolved": resolved}});
+        iii_cloud::problems::plan_detail(&issue)
+    };
     assert_eq!(
-        iii_cloud::problems::plan_detail(&issue).as_deref(),
+        detail(json!({"http": "iii-http@1.2.3"})).as_deref(),
+        Some("iii cloud locked 1 package itself (http: iii-http@1.2.3). Commit a lock to pin it.")
+    );
+    assert_eq!(
+        detail(json!({"http": "iii-http@1.2.3", "queue": "iii-queue@0.4.0"})).as_deref(),
         Some(
             "iii cloud locked 2 packages itself (http: iii-http@1.2.3, queue: iii-queue@0.4.0). Commit a lock to pin them."
         )
+    );
+    // Nothing to list: the generic detail.
+    assert_eq!(detail(json!({})).as_deref(), Some("plain"));
+    assert_eq!(
+        detail(json!({"http": 3, "queue": null})).as_deref(),
+        Some("plain")
     );
 }

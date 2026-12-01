@@ -1455,7 +1455,6 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         settings: &settings,
         matrix: matrix.as_ref(),
         local_iii: iii_version.as_deref(),
-        plan_status: plan.status,
         plan_workers: plan_workers.as_deref(),
     });
     let mut here_problems = here_problems;
@@ -1892,7 +1891,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             let run = match started {
                 Ok(run) => run,
                 Err(e) => {
-                    // A gate's refusal (a value or the lock is missing) still ended the check:
+                    // A gate's refusal (a value is missing) still ended the check:
                     // an agent that waits on a wake hears of what it found.
                     if request.from_page && request.handoff_id.is_none() {
                         crate::handoff::person_check_ended(ctx, &check, &sel.workspace);

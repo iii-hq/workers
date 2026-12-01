@@ -772,7 +772,6 @@ pub struct LocalInput<'a> {
     /// `GET /support-matrix`, when it answered.
     pub matrix: Option<&'a Value>,
     pub local_iii: Option<&'a str>,
-    pub plan_status: PlanStatus,
     pub plan_workers: Option<&'a [(String, Option<String>)]>,
 }
 
@@ -1367,7 +1366,6 @@ mod tests {
             settings: &serde_json::json!({}),
             matrix: None,
             local_iii: None,
-            plan_status: PlanStatus::Clean,
             plan_workers: None,
         });
         let syntax: Vec<&Problem> = problems

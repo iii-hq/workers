@@ -80,7 +80,7 @@ Work in that directory from now on. A worktree from an earlier run is reused: it
 Call `iii-cloud::check`. Read `plan`, `here` and every problem.
 
 - Ask first (see the profile): each blocking `person` problem and each warning
-  that is not about a variable or secret, in one sentence with your
+  that is not about a variable or secret (`LOCK_MISSING` excepted), in one sentence with your
   recommendation, in one card, before the first edit.
 - When the environment's compose file also serves another deploy (a
   Dockerfile, a CI workflow, tests), recommend a separate compose file next to

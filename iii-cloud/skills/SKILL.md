@@ -298,7 +298,7 @@ While you work a fix loop, a turn ends in one of these ways. A plain answer to a
 - `RUN_CANCELLED`: ONE `harness::ask` "Run it again?". Start no other run until they say yes.
 - Only values are missing: one sentence that the page waits for values on its values row. Never list them.
 
-Never end with a plain text that says what is left. With agent-owned problems left, keep working. For every problem, do what its row's Fix column in `iii-cloud/plan-codes` says. A `person` row is explained and asked about in the card unless its Fix says otherwise. Bring every warning that is not a value to the person once, in that card.
+Never end with a plain text that says what is left. With agent-owned problems left, keep working. For every problem, do what its row's Fix column in `iii-cloud/plan-codes` says. A `person` row is explained and asked about in the card unless its Fix says otherwise. Bring every warning that is not a value to the person once, in that card (`LOCK_MISSING` excepted: it is not asked about).
 
 ### Names and shapes agents get wrong
 

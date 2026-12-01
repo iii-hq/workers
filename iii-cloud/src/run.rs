@@ -1845,8 +1845,11 @@ impl Exec {
                 names,
             )
         };
+        // The person's lock, or none: a run lock a crash left behind is never reused.
         if lock_from.exists() {
             let _ = std::fs::copy(&lock_from, copy.with_extension("lock"));
+        } else {
+            let _ = std::fs::remove_file(copy.with_extension("lock"));
         }
         self.run.workers.total = names.len() as u32;
         self.config_before = Some((dir.join("config"), file_names(&dir.join("config"))));

@@ -73,8 +73,8 @@ pub fn fix_for(code: &str, here: bool) -> Option<String> {
 pub fn title_for(code: &str) -> String {
     let named = match code {
         "MISSING_WORKER_DIRECTORY" => "A worker directory is missing",
-        "LOCK_MISSING" => "The lock file is missing",
-        "COMPOSE_LOCK_OUT_OF_DATE" => "A worker version could not be found",
+        "LOCK_MISSING" => "iii cloud picked the worker versions",
+        "COMPOSE_LOCK_OUT_OF_DATE" => "A worker could not be locked",
         "INVALID_COMPOSE_FILE" => "The compose file is not valid",
         "MANIFEST_NOT_FOUND" => "The compose file was not found",
         "INVALID_CLOUD_BLOCK" => "The cloud: block is not valid",
@@ -134,17 +134,20 @@ pub fn plan_detail(issue: &Value) -> Option<String> {
         && let Some(resolved) = issue
             .pointer("/context/resolved")
             .and_then(Value::as_object)
-        && !resolved.is_empty()
     {
         let list: Vec<String> = resolved
             .iter()
             .filter_map(|(k, v)| Some(format!("{k}: {}", v.as_str()?)))
             .collect();
-        return Some(format!(
-            "iii cloud locked {} packages itself ({}). Commit a lock to pin them.",
-            resolved.len(),
-            list.join(", ")
-        ));
+        if !list.is_empty() {
+            let n = list.len();
+            return Some(format!(
+                "iii cloud locked {n} package{} itself ({}). Commit a lock to pin {}.",
+                if n == 1 { "" } else { "s" },
+                list.join(", "),
+                if n == 1 { "it" } else { "them" }
+            ));
+        }
     }
     let mut parts: Vec<&str> = vec![];
     for p in ["/context/message", "/message", "/hint"] {
@@ -176,9 +179,7 @@ pub fn plan_detail(issue: &Value) -> Option<String> {
 
 /// What a missing lock file is, in plain words.
 pub fn lock_detail(file: &str) -> String {
-    format!(
-        "{file} is not in the repository. iii cloud picks the worker versions itself; commit the lock to pin them."
-    )
+    format!("iii cloud picked the worker versions itself. Commit {file} to pin them.")
 }
 
 /// The directory a `MISSING_WORKER_DIRECTORY` message names.
