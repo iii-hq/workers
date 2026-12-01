@@ -88,6 +88,12 @@
       },
       "BankReport": {
         "properties": {
+          "agent_notes": {
+            "description": "Scanned notes an agent saved from inside a turn.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "aliases": {
             "description": "Entity-handle alias pairs: merged (memories retagged through `memory::update`, each spending the per-run supersede cap), judged distinct, waiting for the judge, or ambiguous. A dry run lists what it would merge, `applied: false`.",
             "items": {
@@ -134,6 +140,12 @@
               "$ref": "#/definitions/PlannedGroup"
             },
             "type": "array"
+          },
+          "live_chars": {
+            "description": "Characters (not bytes) in the scanned memories' texts.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
           },
           "llm_calls": {
             "description": "Model call attempts by the judge, alias, semantic, promote and verify tiers, failed ones included.",
@@ -218,6 +230,18 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "ticket_lines": {
+            "description": "Scanned memories that name a ticket key (`KAN-162`).",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "transient": {
+            "description": "Scanned memories tagged `transient`.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "verified": {
             "description": "Notes the verify tier found supported by their source transcript.",
             "format": "uint",
@@ -238,11 +262,15 @@
           }
         },
         "required": [
+          "agent_notes",
           "bank",
           "groups",
+          "live_chars",
           "reinforced",
           "scanned",
-          "superseded"
+          "superseded",
+          "ticket_lines",
+          "transient"
         ],
         "type": "object"
       },

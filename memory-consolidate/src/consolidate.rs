@@ -144,10 +144,14 @@ impl MemoryRow {
     /// A line the learned rule's cap moved back to memories (memory's
     /// `demoted-rule` tag).
     pub(crate) fn is_demoted_rule(&self) -> bool {
+        self.has_tag("demoted-rule")
+    }
+
+    fn has_tag(&self, tag: &str) -> bool {
         self.snapshot
             .get("tags")
             .and_then(Value::as_array)
-            .is_some_and(|tags| tags.iter().any(|t| t == "demoted-rule"))
+            .is_some_and(|tags| tags.iter().any(|t| t == tag))
     }
 
     /// Whether this row, retired by a merge, may reinforce its survivor. An
@@ -182,6 +186,14 @@ pub struct BankReport {
     pub bank: String,
     /// Live memories scanned.
     pub scanned: usize,
+    /// Characters (not bytes) in the scanned memories' texts.
+    pub live_chars: usize,
+    /// Scanned memories that name a ticket key (`KAN-162`).
+    pub ticket_lines: usize,
+    /// Scanned notes an agent saved from inside a turn.
+    pub agent_notes: usize,
+    /// Scanned memories tagged `transient`.
+    pub transient: usize,
     pub groups: Vec<PlannedGroup>,
     /// Supersedes actually applied (0 on dry runs).
     pub superseded: usize,
@@ -262,6 +274,9 @@ pub struct BankReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm_cost_usd: Option<f64>,
 }
+
+/// Memory's `TRANSIENT_TAG` (memory/src/types.rs): keep both alike.
+const TRANSIENT_TAG: &str = "transient";
 
 /// Reason carried on the `memory::on-item-changed` events of a deterministic
 /// merge.
@@ -522,6 +537,13 @@ pub async fn run_bank<T: ConsolidationTransport + ?Sized>(
         }
     };
     report.scanned = rows.len();
+    report.live_chars = rows.iter().map(|r| r.text.chars().count()).sum();
+    report.ticket_lines = rows
+        .iter()
+        .filter(|r| !crate::promote::ticket_keys(&r.text).is_empty())
+        .count();
+    report.agent_notes = rows.iter().filter(|r| r.is_agent_note()).count();
+    report.transient = rows.iter().filter(|r| r.has_tag(TRANSIENT_TAG)).count();
     let groups = plan(&rows);
 
     for group in &groups {
