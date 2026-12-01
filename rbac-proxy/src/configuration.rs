@@ -89,12 +89,24 @@ pub async fn fetch_config(
     iii: &IIIClient,
     default_engine_url: &str,
 ) -> Result<WorkerConfig, String> {
+    fetch_config_sourced(iii, default_engine_url)
+        .await
+        .map(|(cfg, _)| cfg)
+}
+
+/// [`fetch_config`], also saying whether `engine_url` came from the stored
+/// configuration (`true`) or from `default_engine_url` (`false`).
+pub async fn fetch_config_sourced(
+    iii: &IIIClient,
+    default_engine_url: &str,
+) -> Result<(WorkerConfig, bool), String> {
     let value = get_config_value(iii).await?;
     if value.is_null() {
         tracing::info!("no configuration value found; using built-in default configuration");
-        return Ok(default_config(default_engine_url));
+        return Ok((default_config(default_engine_url), false));
     }
-    WorkerConfig::from_json(&value)
+    let configured = value.get("engine_url").is_some_and(|v| !v.is_null());
+    WorkerConfig::from_json_with(&value, default_engine_url).map(|cfg| (cfg, configured))
 }
 
 /// The built-in default, with `engine_url` defaulted to the control

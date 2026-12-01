@@ -127,13 +127,13 @@ workers stay connected; channels need `match("/ws/channels/*")`.
 ## Configuration
 
 Config lives in the `configuration` worker under id `rbac-proxy` (no committed
-`config.yaml`; `WorkerConfig::default()` seeds first boot, with `engine_url`
-defaulting to `--url`). Equivalent YAML an operator would `configuration::set`:
+`config.yaml`; `WorkerConfig::default()` seeds first boot). Equivalent YAML an
+operator would `configuration::set`:
 
 ```yaml
 host: 0.0.0.0
 port: 49200                       # the public RBAC port
-engine_url: ws://127.0.0.1:49134  # the trusted internal engine listener
+engine_url: ws://127.0.0.1:49134  # the trusted internal engine listener (optional)
 expose_worker_internals: false    # strip pid/ip/metrics from engine::workers::* results
 middleware_function_id: my-project::middleware-function
 rbac:
@@ -154,6 +154,15 @@ rbac:
     - match: "orders::*"     # scoped to a namespace (the others answer in `default`)
       namespace: orders
 ```
+
+`engine_url` is optional. The upstream engine is, in order: the `engine_url` in
+the config; else the engine the worker was started against (`--url`, or the
+`III_URL` the engine gives every worker; an empty `III_URL` counts as unset);
+else `ws://127.0.0.1:49134`. A value from any of these must be a `ws://` or
+`wss://` URL with a host. A reload that removes `engine_url` falls back to the
+same default. At startup the worker logs which upstream it chose and from where
+(`config`, `III_URL`, `--url` or `default`), as scheme, host and port only;
+any userinfo, path or query is left out.
 
 Namespaces work as in the engine's RBAC: a rule answers in the namespace it
 names, `default` when it names none. The auth function may return scoped

@@ -48,9 +48,37 @@ pub fn redact_url(s: &str) -> String {
     }
 }
 
+/// `scheme://host[:port]` of `s` and nothing else: no userinfo, path, query
+/// or fragment, any of which can carry a credential. For the startup log.
+pub fn url_origin(s: &str) -> String {
+    match url::Url::parse(s) {
+        Ok(u) => match (u.host_str(), u.port()) {
+            (Some(h), Some(p)) => format!("{}://{h}:{p}", u.scheme()),
+            (Some(h), None) => format!("{}://{h}", u.scheme()),
+            _ => format!("{}://", u.scheme()),
+        },
+        Err(_) => "<unparseable url>".to_string(),
+    }
+}
+
+/// The one startup line naming the upstream the proxy forwards to and why.
+pub fn upstream_notice(engine_url: &str, source: &str) -> String {
+    format!("upstream engine {} (from {source})", url_origin(engine_url))
+}
+
 #[cfg(test)]
 mod redact_tests {
-    use super::redact_url;
+    use super::{redact_url, upstream_notice};
+
+    #[test]
+    fn the_upstream_notice_holds_only_scheme_host_and_port() {
+        let line = upstream_notice("ws://user:secret@host:49134/path?token=x#f", "III_URL");
+        assert_eq!(line, "upstream engine ws://host:49134 (from III_URL)");
+        for leak in ["user", "secret", "path", "token"] {
+            assert!(!line.contains(leak), "{line}");
+        }
+        assert!(!upstream_notice("garbage?token=x", "config").contains("token"));
+    }
 
     #[test]
     fn redact_url_strips_userinfo_only() {
