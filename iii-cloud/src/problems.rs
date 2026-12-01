@@ -150,7 +150,7 @@ pub fn plan_detail(issue: &Value) -> Option<String> {
         }
     }
     let mut parts: Vec<&str> = vec![];
-    for p in ["/context/message", "/message", "/hint"] {
+    for p in ["/context/message", "/context/reason", "/message", "/hint"] {
         if let Some(t) = text(issue, p)
             && !parts.contains(&t)
         {

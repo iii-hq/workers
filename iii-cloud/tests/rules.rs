@@ -1991,3 +1991,14 @@ fn a_lock_the_cloud_wrote_itself_is_a_warning_that_names_what_it_picked() {
         Some("plain")
     );
 }
+
+#[test]
+fn a_refused_worker_version_shows_the_registrys_reason() {
+    let issue = json!({"code": "WORKER_VERSION_REFUSED", "severity": "block", "kind": "fix_in_repo",
+        "context": {"worker": "http", "package": "http", "reason": "container 'http': the registry does not have http@9.9.9", "needs_iii": null, "runs": "0.27.0"}});
+    let detail = iii_cloud::problems::plan_detail(&issue).unwrap();
+    assert!(
+        detail.contains("the registry does not have http@9.9.9"),
+        "{detail}"
+    );
+}
