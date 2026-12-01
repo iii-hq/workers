@@ -47,7 +47,6 @@ export function issueWords(i: PlanIssue): { where: string | null; what: string }
         .replace(/ does not exist$/, " doesn't exist")}.`,
     }
   }
-  if (i.code === 'LOCK_MISSING') return { where, what: "The lock file isn't in the repository." }
   const words = i.code.toLowerCase().replace(/_/g, ' ')
   return { where, what: `${words.charAt(0).toUpperCase()}${words.slice(1)}.` }
 }

@@ -2301,44 +2301,20 @@ export function CheckStage(props: CheckStageProps) {
   }
   const r = shown?.run ?? null
   // The run is held back by something the check already says: not a failure of the run.
-  const lockProblem = shown?.problems.find((x) => x.code === 'LOCK_MISSING' && x.severity === 'block')
-  const lockWait = !!lockProblem
-  // Where the lock file was missed: iii cloud's plan, or the check here (the plan may not have been read).
-  const lockInPlan = lockProblem?.source === 'cloud_plan'
   // The worker's own gate: any unset value of the person's, the ones the page hides (a database's) included.
   const valueWait =
     !!shown &&
     shown.problems.some(
       (x) => x.code === 'LOCAL_VARIABLE_UNSET' && x.owner === 'person' && x.severity === 'block' && !x.skipped,
     )
-  const waitWhy = lockWait
-    ? lockInPlan
-      ? "Waits for the lock file that iii cloud's plan asks for"
-      : 'Waits for the lock file'
-    : valueWait
-      ? 'Waits for a value'
-      : null
+  const waitWhy = valueWait ? 'Waits for a value' : null
   const seeWhy = (
     <div className="iii-cloud-cs-lfoot">
-      <p>
-        {lockWait
-          ? lockInPlan
-            ? "The cause is in iii cloud's plan."
-            : 'The cause is the lock file the check found.'
-          : 'The cause is in the values you set.'}
-      </p>
+      <p>The cause is in the values you set.</p>
       <Button
         size="sm"
         variant="secondary"
-        onClick={() => {
-          if (lockWait) {
-            const lock = found.find((x) => x.item?.code === 'LOCK_MISSING')
-            setPicked(lock ? `row:${lock.id}` : 'stage:plan')
-          }
-          document
-            .getElementById(lockWait ? 'iii-cloud-cs-detail' : 'iii-cloud-values')
-            ?.scrollIntoView?.({ block: 'nearest' })
-        }}
+        onClick={() => document.getElementById('iii-cloud-values')?.scrollIntoView?.({ block: 'nearest' })}
       >
         See why
       </Button>
@@ -2346,7 +2322,6 @@ export function CheckStage(props: CheckStageProps) {
   )
   if (shown && !r && waitWhy && !running) {
     Object.assign(runLine, { mark: 'wait', sub: waitWhy, state: 'waits', foot: seeWhy })
-    if (lockWait) planLine.opens = true
   } else if (!shown || !r) {
     runLine.mark = running ? 'work' : 'wait'
     runLine.sub = running
@@ -2432,10 +2407,6 @@ export function CheckStage(props: CheckStageProps) {
         state: 'replaced',
         body: null,
       })
-    } else if (lockWait && r.error?.code === 'COMPOSE_FAILED') {
-      // The run only found what the plan already said: neutral, with the way to the cause.
-      Object.assign(runLine, { mark: 'wait', sub: waitWhy, state: 'waits', body: null, foot: seeWhy })
-      planLine.opens = true
     } else {
       Object.assign(runLine, {
         mark: 'bad',
