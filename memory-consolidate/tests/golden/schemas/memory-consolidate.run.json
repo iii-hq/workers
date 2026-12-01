@@ -1,5 +1,5 @@
 {
-  "description": "Run one consolidation pass now (all configured banks, or one bank). Deterministic near-duplicate dedup, entity-handle alias merge (a spelling variant retagged through memory::update, a near spelling only once a judge confirms it), plus the optional LLM tiers when enabled (reorder judge; semantic merge/supersede of new memories, each with a reason; verify of notes against their source transcript, replacing a contradicted one), applied strictly through memory::supersede, memory::update and memory::correct; pinned memories are untouchable. dry_run plans without writing.",
+  "description": "Run one consolidation pass now (all configured banks, or one bank). Deterministic near-duplicate dedup, entity-handle alias merge (a spelling variant retagged through memory::update, a near spelling only once a judge confirms it), plus the optional LLM tiers when enabled (reorder judge; semantic merge/supersede of new memories, each with a reason; promotion of a decision written with a ticket key, rewritten without the key, which moves to its entities; verify of notes against their source transcript, replacing a contradicted one), applied strictly through memory::supersede, memory::update and memory::correct; pinned memories are untouchable. dry_run plans without writing.",
   "function_id": "memory-consolidate::run",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -110,6 +110,18 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "decisions_promoted": {
+            "description": "Durable lines the promote tier rewrote without their ticket key through `memory::correct`, the key kept as an entity (each also spends the per-run supersede cap; not counted in `superseded`).",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "decisions_refused": {
+            "description": "Promote-tier rewrites the check refused (more dropped than the ticket keys and the connector words next to them); never written.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "errors": {
             "description": "Real failures (reads, writes). Any error keeps the pass due.",
             "items": {
@@ -124,7 +136,7 @@
             "type": "array"
           },
           "llm_calls": {
-            "description": "Model call attempts by the judge, alias, semantic and verify tiers, failed ones included.",
+            "description": "Model call attempts by the judge, alias, semantic, promote and verify tiers, failed ones included.",
             "format": "uint",
             "minimum": 0.0,
             "type": "integer"

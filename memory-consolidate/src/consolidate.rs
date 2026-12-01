@@ -238,8 +238,17 @@ pub struct BankReport {
     /// (quote, numbers, length), or a reply cut short or never parsed.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub verify_rejected: usize,
-    /// Model call attempts by the judge, alias, semantic and verify tiers, failed
-    /// ones included.
+    /// Durable lines the promote tier rewrote without their ticket key
+    /// through `memory::correct`, the key kept as an entity (each also
+    /// spends the per-run supersede cap; not counted in `superseded`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub decisions_promoted: usize,
+    /// Promote-tier rewrites the check refused (more dropped than the ticket
+    /// keys and the connector words next to them); never written.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub decisions_refused: usize,
+    /// Model call attempts by the judge, alias, semantic, promote and verify
+    /// tiers, failed ones included.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub llm_calls: usize,
     /// Prompt tokens the router reported, cached ones included.

@@ -45,7 +45,7 @@ const MAX_OUTPUT_TOKENS: u32 = 120 * MAX_PAIRS_PER_CALL as u32;
 /// Handles a retag may send: an older memory worker keeps the first eight
 /// of an update and drops the rest, `user` included (extraction writes eight
 /// handles and then `user`), so a longer list is never sent.
-const MAX_HANDLES: usize = 8;
+pub(crate) const MAX_HANDLES: usize = 8;
 
 const REASON_SPELLING: &str = "same letters, separators aside";
 const REASON_TOGETHER: &str = "tagged together on one memory";
