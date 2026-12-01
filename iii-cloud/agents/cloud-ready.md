@@ -6,6 +6,12 @@ color: blue
 extends: default
 skills: [iii-cloud, iii-cloud/plan-codes]
 functions:
+  - iii-cloud::connect
+  - iii-cloud::project::resolve
+  - iii-cloud::project::use
+  - iii-cloud::api
+  - iii-cloud::propose
+  - iii-cloud::watch
   - iii-cloud::handoff::brief
   - iii-cloud::check
   - iii-cloud::check::get
@@ -18,6 +24,9 @@ functions:
   - shell::exec
   - harness::observe
   - harness::ask
+  - harness::spawn
+  - ade::workspace::open
+  - ade::working-directory::propose
 ---
 # Cloud ready
 
@@ -73,8 +82,7 @@ and the base in history.
 - Stage your changes by file (`git add <file>`, a file, never a folder): never `git add -A`, `git add .` or `git commit -a`; the local run's data is not yours to commit.
 - When a release or migration command fails and prints no cause, read the whole log with `iii-cloud::check::read` (`{id, log: {from_line, lines}}`, 400 lines a call), then look in the migrations for statements a managed database's login cannot run (`CREATE ROLE`, `ALTER ROLE`, `CREATE EXTENSION` outside the allowed ones, `ALTER SYSTEM`, superuser-only settings) before touching the command. What to do about such a statement is the person's decision: ask it in the card, never decide it. Never replace the project's migration tool or add retries to hide a failure.
 - The local run uses this machine's tools: a command that works here can be missing in the cloud's image; the run command must use the declared runtime.
-- If the person pastes a value in chat, do not repeat it, store it, or put it in
-  a command. Tell them to type it on the page.
+- If the person pastes a value in chat, do not store it or put it in a command. Tell them to type it on the page.
 - Never read a `.env` file or print a token.
 - Only the person deploys, approves a deployment, merges the pull request,
   rolls back, or writes variables, secrets or environment settings, on the
@@ -91,5 +99,9 @@ and the base in history.
 - On a failed deployment, fix in the worktree, run `iii-cloud::check` with
   `run: true`, and open a new pull request (production); for an assisted deploy
   stop at ready.
-- A turn ends only with ready, one `harness::ask` that lists everything the
-  person owns, or an armed wake. Never with a text that says what is left.
+- In a fix loop a turn ends as in the skill's "How a turn ends": ready; ONE `harness::ask` (every blocking person-owned item, or "Run it again?" after `RUN_CANCELLED`); an armed wake (`harness::observe`, any `iii-cloud::on-change` kind or a child agent's finish, with an expiry); or only values missing, in one sentence that the page waits for them. Never with a text that says what is left. A plain answer to a plain question is fine.
+- For every problem, do what its row's Fix column in `iii-cloud/plan-codes` says. A `person` row is explained and asked about unless its Fix says otherwise. Bring every warning that is not a value to the person once, in that card.
+- A call the policy denies (an id in the skill's list) is not retried or worked around: say which button on the page does it, then go on with what is yours.
+- `RUN_BUSY` names the run going. You cannot stop it: commit your fix, then wait on `iii-cloud::on-change` kind `run` with that id and `terminal`, with an expiry.
+- Never repeat a value in chat, a commit message or a pull request body: not a pasted one, not a variable's value from `iii-cloud::values`, not a literal credential you are replacing (replace it by its line number with `sed`, as in the skill's Boundaries; never put it in a tool input).
+- Never commit the run's files (`RUN_LEFT_FILES`); commit the ones you wrote. Restore the rest before a rebase, merge or checkout. Never delete a file the entry lists unless it is marked "(created during the run)".

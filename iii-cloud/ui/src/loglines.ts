@@ -2,6 +2,7 @@
 // how lines are written down in the person's time, and what one trace's lines say about its workers.
 
 import type { LogLine } from './follow'
+import { ANSI } from './model'
 import { LOG_LEVELS, type LogsFilter } from './route'
 
 const HOUR = 3_600_000
@@ -65,7 +66,8 @@ export const lineKey = (l: LogLine) =>
  * What a row says of a line: the text of a JSON log line (`{"fields":{"message":…}}`, the engine's), or a tracing
  * logger's line without its `<timestamp> LEVEL target: ` (or the http worker's `[time] [LEVEL] target `). The opened line says all of it.
  */
-export function plain(message: string): string {
+export function plain(raw: string): string {
+  const message = raw.replace(ANSI, '')
   if (message.startsWith('{')) {
     try {
       const j = JSON.parse(message) as { fields?: { message?: unknown }; message?: unknown }

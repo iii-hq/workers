@@ -6,7 +6,8 @@
     "description": "`iii-cloud::connect` input.",
     "oneOf": [
       {
-        "description": "Sign in with a code typed in the browser (the main path).",
+        "additionalProperties": false,
+        "description": "Sign in with a code typed in the browser (the main path). A struct variant, so serde refuses a field it does not know (a unit one ignores them).",
         "properties": {
           "method": {
             "enum": [
@@ -21,6 +22,7 @@
         "type": "object"
       },
       {
+        "additionalProperties": false,
         "description": "Use an environment-scoped API key saved in the vault.",
         "properties": {
           "environment_id": {

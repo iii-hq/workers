@@ -3,12 +3,22 @@
 // through `iii-cloud::api`; a read that fails or answers nothing hides its part.
 
 import type { Host } from '@iii-dev/console-ui'
-import { clock } from './asked'
 import { useCloud } from './api'
+import { clock } from './asked'
 import { envPageUrl, plural, when } from './model'
+import { Dot, Mono, NewTabHint, SectionCard } from './parts'
 import type { Route } from './route'
-import { Dot, Mono, SectionCard } from './parts'
-import type { Activity, CloudPlan, Domains, Health, LogHistogram, Machines, PlanIssue, Resources, Status } from './types'
+import type {
+  Activity,
+  CloudPlan,
+  Domains,
+  Health,
+  LogHistogram,
+  Machines,
+  PlanIssue,
+  Resources,
+  Status,
+} from './types'
 
 /** The plan of a branch that deploys by pull request: its blocking issues, or null when it can deploy (or isn't read). */
 export function usePlanBlock(host: Host, status: Status, envId: string, read: boolean) {
@@ -17,7 +27,6 @@ export function usePlanBlock(host: Host, status: Status, envId: string, read: bo
   const issues = p && !p.can_deploy ? [...p.plan.issues, ...(p.plan.deploy_issues ?? [])].filter(blocks) : []
   return { issues: issues.length ? issues : null, source: p?.plan.source ?? null, refetch: plan.refetch }
 }
-export type PlanBlock = ReturnType<typeof usePlanBlock>
 
 const blocks = (i: PlanIssue) => i.severity === 'block'
 
@@ -30,7 +39,13 @@ export function issueWords(i: PlanIssue): { where: string | null; what: string }
     // "container 'http': worker directory api/workers/http does not exist" reads as a sentence.
     const m = said.match(/^container '([^']+)': (.*)$/)
     const s = m ? `Container ${m[1]}: the ${m[2]}` : said
-    return { where, what: `${s.charAt(0).toUpperCase()}${s.slice(1).replace(/\.$/, '').replace(/ does not exist$/, " doesn't exist")}.` }
+    return {
+      where,
+      what: `${s.charAt(0).toUpperCase()}${s
+        .slice(1)
+        .replace(/\.$/, '')
+        .replace(/ does not exist$/, " doesn't exist")}.`,
+    }
   }
   if (i.code === 'LOCK_MISSING') return { where, what: "The lock file isn't in the repository." }
   const words = i.code.toLowerCase().replace(/_/g, ' ')
@@ -112,7 +127,10 @@ export function LogsCell({
               style={h ? { height: `${Math.max(3, Math.round((h / top) * 22))}px` } : undefined}
             >
               {x.error ? (
-                <span className="iii-cloud-spark-err" style={{ height: `${Math.max(2, Math.round((x.error / h) * 100))}%` }} />
+                <span
+                  className="iii-cloud-spark-err"
+                  style={{ height: `${Math.max(2, Math.round((x.error / h) * 100))}%` }}
+                />
               ) : null}
             </span>
           )
@@ -195,6 +213,7 @@ export function WorkersPanel({
         {restartUrl ? (
           <a className="iii-cloud-link" href={restartUrl} target="_blank" rel="noreferrer">
             Restart in iii cloud
+            <NewTabHint />
           </a>
         ) : null}
       </p>
@@ -262,6 +281,7 @@ export function AddressPanel({
         {url ? (
           <a className="iii-cloud-mono iii-cloud-url iii-cloud-link" href={url} target="_blank" rel="noreferrer">
             {url.replace(/^https?:\/\//, '')}
+            <NewTabHint />
           </a>
         ) : null}
         {d?.domains.map((x) => {
@@ -282,6 +302,7 @@ export function AddressPanel({
                 {' '}
                 <a className="iii-cloud-link" href={console} target="_blank" rel="noreferrer">
                   Add one in iii cloud
+                  <NewTabHint />
                 </a>
               </>
             ) : null}

@@ -42,10 +42,8 @@ impl CloudError {
     }
 
     pub fn no_project() -> Self {
-        Self::new(
-            "NO_PROJECT",
-            "No environment is selected. Call iii-cloud::project::use.",
-        )
+        Self::new("NO_PROJECT", "No environment is selected.")
+            .with_fix(Some("Call iii-cloud::project::use.".into()))
     }
 
     pub fn with_status(mut self, status: u16) -> Self {
@@ -96,10 +94,14 @@ impl std::error::Error for CloudError {}
 
 impl From<CloudError> for iii_sdk::errors::Error {
     fn from(error: CloudError) -> Self {
-        let message = match (&error.fix, error.code.as_str()) {
-            (Some(fix), "CLOUD_ERROR") => format!("{} Fix: {fix}", error.message),
-            _ => error.message,
-        };
+        // The agent reads only the message: the HTTP status and the fix go in it.
+        let mut message = error.message;
+        if let Some(status) = error.status {
+            message = format!("{message} (HTTP {status})");
+        }
+        if let Some(fix) = &error.fix {
+            message = format!("{message} Fix: {fix}");
+        }
         iii_sdk::errors::Error::Remote {
             code: error.code,
             message,

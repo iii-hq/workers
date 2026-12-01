@@ -21,10 +21,12 @@ import {
   sha7,
   unwrapDetails,
 } from './model'
-import { Dot, StatusChip } from './parts'
 import { PROPOSE_ID, ProposeCard, ProposeRefused, proposeError } from './ProposeCard'
+import { Dot, StatePill } from './parts'
 import type { Route } from './route'
 import type { Check, Connection, Deploy, Proposal, SecretRequest } from './types'
+
+const CHIP_TONE = { success: 'ok', warning: 'warn', danger: 'alert', neutral: 'edge' } as const
 
 type Line = { tone: 'ok' | 'alert' | 'warn' | 'live' | 'edge' | null; text: ReactNode }
 type CardView = {
@@ -45,9 +47,7 @@ function Shell({ host, view }: { host: Host; view: CardView }) {
         <strong>{view.fn}</strong>
         <MetaRow items={view.meta} />
         <span className="iii-cloud-grow" />
-        <StatusChip tone={view.chip.tone} live={view.chip.live}>
-          {view.chip.label}
-        </StatusChip>
+        <StatePill state={{ label: view.chip.label, tone: view.chip.live ? 'live' : CHIP_TONE[view.chip.tone] }} />
       </div>
       {view.lines.length > 0 ? (
         <div className="iii-cloud-fc-body">
@@ -107,7 +107,7 @@ function checkView(c: Check, env: string): CardView {
       tone: c.here.problems ? 'alert' : 'ok',
       text: `Checks on this machine: ${c.here.problems} ${c.here.problems === 1 ? 'problem' : 'problems'}`,
     })
-    if (decide) lines.push({ tone: 'warn', text: `${decide} need your decision` })
+    if (decide) lines.push({ tone: 'warn', text: `${decide} ${decide === 1 ? 'needs' : 'need'} your decision` })
   } else if (c.run) {
     lines.push({ tone: c.run.status === 'passed' ? 'ok' : 'alert', text: runLine(c.run) })
   }
@@ -207,7 +207,7 @@ function deployView(d: Deploy, fn: string, env: string): CardView {
     // A deployment going is followed in the Deploy place; any other has its record on the environment's page.
     action:
       d.outcome === 'running'
-        ? { label: 'Follow', open: { at: 'deploy', env: d.environment_id, deploy: d.id } }
+        ? { label: `Watch deployment #${d.number}`, open: { at: 'deploy', env: d.environment_id, deploy: d.id } }
         : { label: 'Open the deployment', open: { at: 'env', env: d.environment_id, deploy: d.id } },
   }
 }

@@ -3,6 +3,7 @@
   "function_id": "iii-cloud::values::save",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
     "definitions": {
       "SaveItem": {
         "description": "One value `iii-cloud::values::save` writes. No `Debug`: it can hold a value.",

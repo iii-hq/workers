@@ -10,7 +10,7 @@ import { apiPath, NOW } from '../fixtures/base'
 import { DEV, devDeployments, live6, running6, serving5 } from '../fixtures/deploy'
 import { forgetHubMemory, hubOf } from '../hub'
 import type { BranchRef, Deploy, Status } from '../types'
-import { type Call, fakeHost } from './host'
+import { type Call, fakeHost, push } from './host'
 import {
   board,
   btn,
@@ -28,9 +28,6 @@ import {
   ui,
   usePage,
 } from './util'
-
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
 
 usePage()
 
@@ -228,7 +225,9 @@ describe('the canvas: Change and the deployment', () => {
     )
     expect(marks).toEqual(['ok', 'ok', 'ok', 'bad', 'wait'])
     const open = region('Workers, open')
-    expect([...(open?.querySelectorAll('a') ?? [])].map((a) => a.textContent)).toContain('Full log in iii cloud')
+    expect(
+      [...(open?.querySelectorAll('a') ?? [])].map((a) => a.textContent?.replace(' (opens in a new tab)', '')),
+    ).toContain('Full log in iii cloud')
     const lines = [...el.querySelectorAll('.iii-cloud-cs-cline')]
     expect(lines.at(-1)?.textContent).toContain('not run')
     // One primary on the view.
@@ -280,7 +279,7 @@ describe('Deploying, as the canvas has it (Next1 at 150 s)', () => {
       expect.stringMatching(/^Build2 min 10 susually 1 min 58 s$/),
       expect.stringMatching(/^Database and secrets6 susually 5 s$/),
       expect.stringMatching(/^Workers11 s so far4 of 11 up$/),
-      expect.stringMatching(/^Address and certificatenextusually 11 s$/),
+      expect.stringMatching(/^Addressnextusually 11 s$/),
     ])
     // No to-scale bar any more.
     expect(el.querySelector('.iii-cloud-sbar, .iii-cloud-nx-axis')).toBeNull()
@@ -433,7 +432,7 @@ describe('Deploying, as the canvas has it (Next1 at 150 s)', () => {
       ...cloudAnswers(b.cloud),
     })
     expect(steps().find((s) => s?.startsWith('Workers'))).toContain('next')
-    expect(steps().find((s) => s?.startsWith('Address and certificate'))).toContain('next')
+    expect(steps().find((s) => s?.startsWith('Address'))).toContain('next')
   })
 
   it("what keeps serving comes from iii cloud's list when this machine never recorded it", async () => {
@@ -495,7 +494,7 @@ describe('the deployment', () => {
       'Build',
       'Database and secrets',
       'Workers',
-      'Address and certificate',
+      'Address',
     ])
     expect(cols[4].textContent).toContain('next')
     expect(text()).not.toMatch(/Validation|Config and secrets|Routes and healthcheck/)
@@ -532,7 +531,7 @@ describe('the deployment', () => {
     )
     expect(region('Where the deploy is')?.textContent).toContain('#6 is live: all 11 workers are up')
     expect(region('Where the deploy is')?.textContent).toMatch(
-      /dev moved from #5 to #6 at \d\d:\d\d\. If something's off, roll back to #5 in iii cloud\./,
+      /dev moved from #5 to #6 at \d\d:\d\d\. If something's off, roll back to #5 in iii cloud \(opens in a new tab\)\./,
     )
     expect(text()).not.toContain('You can leave this screen')
     const address = region('After the deploy')
@@ -558,7 +557,9 @@ describe('the deployment', () => {
     const cause = region('Workers, open')
     expect(cause?.textContent).toContain('Machines in the jobs group on dev have 512 MB')
     expect(cause?.textContent).toContain('search: heap 498 MB / 512 MB')
-    const log = [...(cause?.querySelectorAll('a') ?? [])].find((a) => a.textContent === 'Full log in iii cloud')
+    const log = [...(cause?.querySelectorAll('a') ?? [])].find((a) =>
+      a.textContent?.startsWith('Full log in iii cloud'),
+    )
     expect(log?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev/deployments/6')
     expect(btn('Fix with your agent')).toBeTruthy()
   })
@@ -700,10 +701,12 @@ describe('the deployment', () => {
       'Confirm deploy',
     ])
     expect(btn('Cancel deployment #6')).toBeTruthy()
-    expect([...el.querySelectorAll('a')].map((a) => [a.textContent, a.getAttribute('href')])).toContainEqual([
-      'Open it in iii cloud',
-      held.console_url,
-    ])
+    expect(
+      [...el.querySelectorAll('a')].map((a) => [
+        a.textContent?.replace(' (opens in a new tab)', ''),
+        a.getAttribute('href'),
+      ]),
+    ).toContainEqual(['Open it in iii cloud', held.console_url])
     await click(btn('Confirm deploy'))
     expect(h.calls.find((c) => c.id === 'iii-cloud::deploy')?.payload).toEqual({
       check_id: 'chk-dev',
@@ -732,7 +735,11 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
   }
   const at = ctx({ ...route, deploy: 'dep-6' })
   const status = (d: object) => ({ ...boards['deploy-review'].status, agent: null, deploys: [d, serving5] }) as Status
-  const links = () => [...el.querySelectorAll('a')].map((a) => [a.textContent, a.getAttribute('href')])
+  const links = () =>
+    [...el.querySelectorAll('a')].map((a) => [
+      a.textContent?.replace(' (opens in a new tab)', ''),
+      a.getAttribute('href'),
+    ])
   const primaries = () => [...el.querySelectorAll('button[data-variant=primary]')].map((b) => b.textContent)
 
   it("1. a plan with blocking problems: can't start, fix or check, no Confirm, cancel with the confirm", async () => {
@@ -1165,5 +1172,59 @@ describe('a narrow pane', () => {
     await board('deploy-follow-failed')
     expect(el.querySelector('.iii-cloud-recbar')?.textContent).toContain('Fix with your agent')
     expect(el.querySelector('.iii-cloud-rec-head button')).toBeNull()
+  })
+})
+
+describe('what the deploy screen says when things go wrong', () => {
+  it('a stage past its usual time says it takes longer, not "any moment now"', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: NOW + 20 * 60_000 })
+    try {
+      await board('next-deploying')
+      const card = el.querySelector('[aria-label="Where the deploy is"]')?.textContent ?? ''
+      expect(card).toContain('Taking longer than usual (')
+      expect(card).toContain('cancel the deployment')
+      expect(card).not.toContain('Any moment now')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a stream that ends while it runs says why, and Follow again opens it anew', async () => {
+    const h = await board('deploy-follow-running')
+    const follows = () =>
+      h.calls.filter((c) => c.id === 'iii-cloud::stream::follow' && c.payload?.kind === 'deployment')
+    expect(follows()).toHaveLength(1)
+    await act(async () => push(h, 'stream', { kind: 'deployment' }, { type: 'end', reason: 'unreachable' }))
+    expect(text()).toContain('Following stopped')
+    expect(text()).toContain('iii cloud could not be reached.')
+    await click(btn('Follow again'))
+    expect(follows()).toHaveLength(2)
+    expect(text()).not.toContain('Following stopped')
+  })
+
+  it('Cancel the deployment is offered for a deployment this machine started by a merge too', async () => {
+    const merged = { ...running6, pr: 12 }
+    const s = boards['deploy-follow-running'].status
+    await mount({ ...s, deploys: [merged, serving5] }, ctx({ ...route, deploy: 'dep-6' }))
+    expect(btn('Cancel the deployment')).toBeTruthy()
+  })
+
+  it('a lock on Confirm deploy is said in words next to it, not in a tooltip', async () => {
+    const s = boards['deploy-review'].status
+    const held = { ...live6, status: 'needs_action' as const, outcome: 'running' as const, finished_at: null }
+    const signedOut = {
+      ...s,
+      deploys: [held, serving5],
+      check: { ...s.check!, problems: [{ ...s.check!.problems[0], code: 'SIGN_IN_REQUIRED' }] },
+    }
+    await mount(signedOut, ctx({ ...route, deploy: 'dep-6' }))
+    expect((btn('Confirm deploy') as HTMLButtonElement).disabled).toBe(true)
+    expect(text()).toContain('Sign in or refresh first.')
+  })
+
+  it('keeps one polite live region mounted, and puts Failed in it', async () => {
+    await board('deploy-follow-live')
+    const live = el.querySelector('.iii-cloud-sr[aria-live=polite]')
+    expect(live?.textContent).toBe('Deployment #6 is live')
   })
 })

@@ -585,9 +585,23 @@ fn a_taken_postgres_port_is_not_reported_as_a_missing_docker() {
     );
     assert_eq!(code, "PORT_IN_USE");
     assert!(message.contains("49000"), "{message}");
-    assert_eq!(
-        iii_cloud::run::docker_failure(1, "no such image").0,
-        "DOCKER_MISSING"
+}
+
+#[test]
+fn a_docker_failure_is_told_by_what_docker_said() {
+    use iii_cloud::run::docker_failure;
+    let daemon = "docker: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?";
+    assert_eq!(docker_failure(1, daemon).0, "DOCKER_NOT_RUNNING");
+    let socket = "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock";
+    assert_eq!(docker_failure(1, socket).0, "DOCKER_PERMISSION");
+    let (code, message) = docker_failure(
+        1,
+        "Unable to find image 'x' locally\ndocker: Error response from daemon: pull access denied\nSee 'docker run --help'.",
+    );
+    assert_eq!(code, "DOCKER_FAILED");
+    assert!(
+        message.ends_with("Error response from daemon: pull access denied"),
+        "{message}"
     );
 }
 
@@ -631,8 +645,41 @@ async fn begin(
     .await
 }
 
+/// The run the page shows is stopped wherever it goes: in another worktree of the environment,
+/// in the folder of another environment, or by the id the page names.
 #[tokio::test]
-async fn a_new_commit_of_the_workspace_replaces_the_running_run() {
+async fn cancel_finds_the_run_the_page_shows_wherever_it_goes() {
+    for case in ["other_slot", "other_env", "by_id"] {
+        let server = MockServer::start().await;
+        let (h, ws) = with_check(&server, TWO_WORKERS).await;
+        let bin = fake_iii(&h, "");
+        use_iii(&h, &server, &bin).await;
+        let first = start(&h.ctx, "chk".into()).await.unwrap();
+        {
+            let mut runs = h.ctx.runs.lock().unwrap();
+            let slot = ws.to_string_lossy().into_owned();
+            match case {
+                "other_slot" => {
+                    let a = runs.remove(&slot).unwrap();
+                    runs.insert("/a/handoff/worktree".into(), a);
+                }
+                "other_env" => runs.get_mut(&slot).unwrap().env_id = "another-env".into(),
+                _ => {
+                    let mut a = runs.remove(&slot).unwrap();
+                    a.env_id = "another-env".into();
+                    runs.insert("/a/handoff/worktree".into(), a);
+                }
+            }
+        }
+        let by_id = (case == "by_id").then_some(first.id.as_str());
+        let stopped = iii_cloud::run::cancel_run(&h.ctx, by_id).await.unwrap();
+        assert_eq!(stopped.id, first.id, "{case}");
+        assert_eq!(stopped.error.unwrap().code, "RUN_CANCELLED", "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_new_commit_while_a_run_goes_is_refused_and_stopping_it_frees_the_slot() {
     let server = MockServer::start().await;
     let (h, ws) = with_check(&server, TWO_WORKERS).await;
     let bin = fake_iii(&h, "");
@@ -642,20 +689,45 @@ async fn a_new_commit_of_the_workspace_replaces_the_running_run() {
     git(&ws, &["add", "-A"]);
     git(&ws, &["commit", "-m", "fix"]);
     add_check(&h, &ws, "chk2");
-    let second = start(&h.ctx, "chk2".into()).await.unwrap();
-    assert_ne!(first.id, second.id);
-    // The old one was torn down before the new one started.
-    let old = run_of(&h, "chk").unwrap();
-    assert_eq!(old.status, RunStatus::Failed);
-    assert_eq!(old.error.unwrap().code, "RUN_REPLACED");
+    // A person's run is not ended by another request.
+    let err = start(&h.ctx, "chk2".into()).await.unwrap_err();
+    assert_eq!(err.code, "RUN_BUSY");
+    assert!(
+        err.message
+            .starts_with(&format!("A local run (run {}) is going since ", first.id))
+            && err
+                .message
+                .ends_with("Wait for it, or stop it on the page."),
+        "{}",
+        err.message
+    );
+    assert_eq!(run_of(&h, "chk").unwrap().status, RunStatus::Running);
+    // Stopped on purpose: the run ends as stopped, and the next one takes the slot.
+    let stopped = iii_cloud::run::cancel(&h.ctx).await.unwrap();
+    assert_eq!(stopped.id, first.id);
+    let error = stopped.error.unwrap();
+    assert_eq!(
+        (stopped.status, error.code.as_str(), error.message.as_str()),
+        (
+            RunStatus::Failed,
+            "RUN_CANCELLED",
+            "You stopped the local run."
+        )
+    );
+    assert_eq!(
+        iii_cloud::run::cancel(&h.ctx).await.unwrap_err().code,
+        "NO_RUN"
+    );
     let events = h.fake.events.lock().unwrap().clone();
     assert!(
         events.iter().any(|e| e.kind == EventKind::Run
             && e.id == first.id
             && e.terminal
-            && e.record["error"]["code"] == "RUN_REPLACED"),
+            && e.record["error"]["code"] == "RUN_CANCELLED"),
         "{events:?}"
     );
+    let second = start(&h.ctx, "chk2".into()).await.unwrap();
+    assert_ne!(first.id, second.id);
     set_workers(&h, ALL);
     assert_eq!(ended(&h, "chk2").await.status, RunStatus::Passed);
 }
@@ -745,7 +817,7 @@ async fn an_attached_call_returns_when_the_run_says_who_it_waits_on() {
 }
 
 #[tokio::test]
-async fn another_environment_or_another_key_replaces_instead_of_attaching() {
+async fn another_environment_or_another_key_is_refused_instead_of_attached() {
     let server = MockServer::start().await;
     let (h, ws) = with_check(&server, TWO_WORKERS).await;
     let bin = fake_iii(&h, "");
@@ -764,9 +836,10 @@ async fn another_environment_or_another_key_replaces_instead_of_attaching() {
     let a = begin(&h, "chk", &ws, Some("k")).await.unwrap();
     // The same commit and key, another environment (two environments share a checkout path).
     let mut other_env = selected_of(&h, &ws);
+    let a_env = other_env.env.id.clone();
     other_env.env.id = "33333333-3333-4333-8333-333333333333".into();
     let until = Instant::now() + Duration::from_secs(20);
-    let b = iii_cloud::run::start_with(
+    let err = iii_cloud::run::start_with(
         &h.ctx,
         "chk2".into(),
         other_env.clone(),
@@ -774,28 +847,25 @@ async fn another_environment_or_another_key_replaces_instead_of_attaching() {
         until,
     )
     .await
-    .unwrap();
-    assert_ne!(a.id, b.id);
-    assert_eq!(
-        run_of(&h, "chk").unwrap().error.unwrap().code,
-        "RUN_REPLACED"
-    );
+    .unwrap_err();
+    assert_eq!(err.code, "RUN_BUSY");
     // The same environment but not the same key (say, other uncommitted values).
-    let c = iii_cloud::run::start_with(&h.ctx, "chk3".into(), other_env, Some("k2".into()), until)
+    let mut same_env = other_env;
+    same_env.env.id = a_env;
+    let err = iii_cloud::run::start_with(&h.ctx, "chk3".into(), same_env, Some("k2".into()), until)
         .await
-        .unwrap();
-    assert_ne!(b.id, c.id);
-    assert_eq!(
-        run_of(&h, "chk2").unwrap().error.unwrap().code,
-        "RUN_REPLACED"
-    );
+        .unwrap_err();
+    assert_eq!(err.code, "RUN_BUSY");
     // A call with no key never attaches either.
-    let d = begin(&h, "chk", &ws, None).await.unwrap();
-    assert_ne!(c.id, d.id);
+    let err = begin(&h, "chk", &ws, None).await.unwrap_err();
+    assert_eq!(err.code, "RUN_BUSY");
+    // The run that was there goes on.
+    assert_eq!(run_of(&h, "chk").unwrap().id, a.id);
+    assert_eq!(run_of(&h, "chk").unwrap().status, RunStatus::Running);
 }
 
 #[tokio::test]
-async fn the_replacing_run_is_of_the_commit_the_workspace_has_when_it_takes_the_slot() {
+async fn the_run_after_a_stop_is_of_the_commit_the_workspace_has_when_it_takes_the_slot() {
     let server = MockServer::start().await;
     let (h, ws) = with_check(&server, TWO_WORKERS).await;
     // The old run takes a second to stop: a commit made meanwhile must be the new run's.
@@ -811,6 +881,9 @@ async fn the_replacing_run_is_of_the_commit_the_workspace_has_when_it_takes_the_
     // Let compose start and set its trap, or the teardown is instant.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let (hh, sel) = (h.ctx.clone(), selected_of(&h, &ws));
+    let ctx = h.ctx.clone();
+    let stopping = tokio::spawn(async move { iii_cloud::run::cancel(&ctx).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
     let replacing = tokio::spawn(async move {
         let until = Instant::now() + Duration::from_secs(20);
         iii_cloud::run::start_with(&hh, "chk2".into(), sel, Some("k2".into()), until).await
@@ -822,6 +895,7 @@ async fn the_replacing_run_is_of_the_commit_the_workspace_has_when_it_takes_the_
     let late = git(&ws, &["rev-parse", "HEAD"]);
     let run = replacing.await.unwrap().unwrap();
     assert_eq!(run.commit, late);
+    let _ = stopping.await;
 }
 
 fn alive(pid: u32) -> bool {
@@ -840,7 +914,7 @@ fn alive(pid: u32) -> bool {
 }
 
 #[tokio::test]
-async fn a_replaced_run_leaves_no_process_of_its_stage_behind() {
+async fn a_stopped_run_leaves_no_process_of_its_stage_behind() {
     let server = MockServer::start().await;
     let compose = "containers:\n  alpha:\n    worker: package://foo\ncloud:\n  build:\n    command: echo $$ > child.pid; sleep 20 & echo $! > grandchild.pid; wait\n";
     let (h, ws) = with_check(&server, compose).await;
@@ -861,12 +935,11 @@ async fn a_replaced_run_leaves_no_process_of_its_stage_behind() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     assert!(alive(child) && alive(grandchild));
-    add_check(&h, &ws, "chk2");
-    // The replacement returns once the old run's teardown is over.
-    begin(&h, "chk2", &ws, Some("k2")).await.unwrap();
+    // The stop returns once the run's teardown is over.
+    iii_cloud::run::cancel(&h.ctx).await.unwrap();
     assert_eq!(
         run_of(&h, "chk").unwrap().error.unwrap().code,
-        "RUN_REPLACED"
+        "RUN_CANCELLED"
     );
     assert!(!alive(child), "the stage's shell is gone");
     assert!(!alive(grandchild), "what it started is gone too");
@@ -885,6 +958,9 @@ async fn a_slow_teardown_does_not_hold_the_call_past_its_deadline() {
     add_check(&h, &ws, "chk2");
     // Let compose start and set its trap.
     tokio::time::sleep(Duration::from_millis(300)).await;
+    let ctx = h.ctx.clone();
+    tokio::spawn(async move { iii_cloud::run::cancel(&ctx).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
     let begun = Instant::now();
     let until = begun + Duration::from_millis(300);
     let err = iii_cloud::run::start_with(

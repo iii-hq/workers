@@ -3,7 +3,7 @@
 // over the engine's websocket. Nothing here reads on a timer.
 
 import type { Host } from '@iii-dev/console-ui'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Machines } from './types'
 
 export type LogLine = {
@@ -31,7 +31,13 @@ export type LogEvent = {
 export type DeploymentEvent = {
   type: 'stage' | 'log' | 'status' | 'ping'
   at: string
-  stage?: { name: string; status: string; detail?: string | null; started_at?: string | null; finished_at?: string | null }
+  stage?: {
+    name: string
+    status: string
+    detail?: string | null
+    started_at?: string | null
+    finished_at?: string | null
+  }
   status?: string
   log?: LogLine
 }
@@ -86,15 +92,25 @@ export function follow<E>(host: Host, spec: FollowSpec, onEvent: (e: E) => void)
 }
 
 /** Follow while `spec` is set (and while its key is the same); `onEvent` is always the latest one passed. */
-function useFollow<E>(host: Host, spec: FollowSpec | null, onEvent: (e: E) => void) {
+function useFollow<E>(host: Host, spec: FollowSpec | null, onEvent: (e: E) => void, again = 0) {
   const latest = useRef(onEvent)
   latest.current = onEvent
   const key = spec ? JSON.stringify(spec) : null
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `key` is the spec
   useEffect(() => {
     if (!spec) return
     return follow<E>(host, spec, (e) => latest.current(e))
-  }, [host, key])
+  }, [host, key, again])
+}
+
+/** What a stream's `end` says, in words. */
+export const ENDED: Record<string, string> = {
+  stream_ended: 'iii cloud closed the stream.',
+  time_limit: 'Following stops after 30 minutes. Follow again to keep going.',
+  not_connected: 'You are not signed in to iii cloud.',
+  not_allowed: 'Your sign-in is not allowed to follow this environment’s logs.',
+  not_found: 'iii cloud does not know this environment.',
+  unreachable: 'iii cloud could not be reached.',
+  refused: 'The iii cloud worker could not open the follow.',
 }
 
 const MAX_LINES = 500
@@ -105,7 +121,13 @@ const MAX_LINES = 500
  * The stream replays what the cloud kept, so a page that opens late still has the whole log.
  */
 export function useDeploymentEvents(host: Host, envId: string, deploymentId: string | null) {
-  const [state, setState] = useState<{ key: string; lines: LogLine[]; marks: number; status: string | null; ended: string | null }>({
+  const [state, setState] = useState<{
+    key: string
+    lines: LogLine[]
+    marks: number
+    status: string | null
+    ended: string | null
+  }>({
     key: '',
     lines: [],
     marks: 0,
@@ -113,6 +135,7 @@ export function useDeploymentEvents(host: Host, envId: string, deploymentId: str
     ended: null,
   })
   const key = deploymentId ? `${envId}/${deploymentId}` : ''
+  const [again, setAgain] = useState(0)
   useFollow<StreamEvent<DeploymentEvent>>(
     host,
     deploymentId ? { fn: 'stream', kind: 'deployment', environment_id: envId, deployment_id: deploymentId } : null,
@@ -124,11 +147,21 @@ export function useDeploymentEvents(host: Host, envId: string, deploymentId: str
         if (!ev) return mine
         if (ev.type === 'log' && ev.log) return { ...mine, lines: [ev.log, ...mine.lines].slice(0, MAX_LINES) }
         if (ev.type === 'stage' || ev.type === 'status')
-          return { ...mine, marks: mine.marks + 1, status: ev.type === 'status' ? (ev.status ?? mine.status) : mine.status }
+          return {
+            ...mine,
+            marks: mine.marks + 1,
+            status: ev.type === 'status' ? (ev.status ?? mine.status) : mine.status,
+          }
         return mine
       }),
+    again,
   )
-  return state.key === key ? state : { key, lines: [], marks: 0, status: null, ended: null }
+  // The stream replays what the cloud kept: following again starts from nothing.
+  const restart = useCallback(() => {
+    setState({ key, lines: [], marks: 0, status: null, ended: null })
+    setAgain((n) => n + 1)
+  }, [key])
+  return { ...(state.key === key ? state : { key, lines: [], marks: 0, status: null, ended: null }), follow: restart }
 }
 
 /** The environment's machines as the cloud pushes them: the last snapshot, and how many arrived (`snapshots`). */
@@ -138,9 +171,13 @@ export function useMachinesStream(host: Host, envId: string, on: boolean) {
     machines: null,
     snapshots: 0,
   })
-  useFollow<StreamEvent<MachinesEvent>>(host, on ? { fn: 'stream', kind: 'machines', environment_id: envId } : null, (e) => {
-    const m = e.event?.type === 'snapshot' ? e.event.machines : undefined
-    if (m) setState((s) => ({ key: envId, machines: m, snapshots: (s.key === envId ? s.snapshots : 0) + 1 }))
-  })
+  useFollow<StreamEvent<MachinesEvent>>(
+    host,
+    on ? { fn: 'stream', kind: 'machines', environment_id: envId } : null,
+    (e) => {
+      const m = e.event?.type === 'snapshot' ? e.event.machines : undefined
+      if (m) setState((s) => ({ key: envId, machines: m, snapshots: (s.key === envId ? s.snapshots : 0) + 1 }))
+    },
+  )
   return state.key === envId ? state : { key: envId, machines: null, snapshots: 0 }
 }

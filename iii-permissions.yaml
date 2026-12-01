@@ -777,10 +777,13 @@ rules:
   - '!*::shell::kill-session-jobs'
   - '!*::shell::on-config-change'
 
-  # iii-cloud: the agent is not restricted (owner decision, 26/11), except
-  # for what only the person does, on the page: deploy, approve a deployment,
-  # merge the pull request, rollback, and write variables, secrets or
-  # settings. iii-cloud::api only reads; its writes are iii-cloud::api::write.
+  # iii-cloud: the agent may call everything except what the person does on the
+  # page, and what is private. Denied: deploy, promote and every write to iii cloud
+  # (api::write, values, secrets, settings, overrides, config import); making a
+  # project or an environment; signing out (disconnect), handing work to the
+  # agent (handoff, handoff::stop) and stopping a local run (check::cancel); the
+  # page's live streams and alerts; and the internal on-* functions. The agent
+  # reads (api, status, check, values, propose) and prepares; the person confirms.
   # A deny blocks only the agent: the page calls the worker directly.
   - '!iii-cloud::deploy'
   # Opens the pull request from dev into production with the person's gh: the page's.
@@ -792,6 +795,12 @@ rules:
   # Stops the agent's turn for a hand-off: the page's button, never the agent's call
   # (it could stop another session's work).
   - '!iii-cloud::handoff::stop'
+  # Hands work to the agent: the page's button (the agent reads its brief instead).
+  - '!iii-cloud::handoff'
+  # The page's sign-out and cancel of a waiting sign-in.
+  - '!iii-cloud::disconnect'
+  # The person's "Stop" of a local run, on the page.
+  - '!iii-cloud::check::cancel'
   # Making a project or an environment is the person's explicit choice, on the page.
   - '!iii-cloud::project::create'
   - '!iii-cloud::project::create_environment'

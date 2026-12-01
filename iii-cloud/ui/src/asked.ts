@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import type { WorkerError } from './types'
 
 const KEY = (checkId: string) => `iii-cloud:asked:${checkId}`
 const listeners = new Set<() => void>()
@@ -32,6 +33,7 @@ export function clearAsked() {
   memory.clear()
   folderNotes.clear()
   launch = null
+  said = null
   try {
     for (const k of Object.keys(localStorage)) if (k.startsWith('iii-cloud:')) localStorage.removeItem(k)
   } catch {
@@ -72,12 +74,27 @@ export type Launch =
   | { kind: 'waiting'; check?: string }
   | { kind: 'started' }
   | { kind: 'error'; retry: () => void }
+  /** The worker refused the hand-off itself: its answer is shown, and no chat is opened. */
+  | { kind: 'refused'; error: WorkerError }
   | null
 let launch: Launch = null
 
+/** What a launch says to a screen reader (the visible note is `LaunchNote`'s). */
+const LAUNCH_SAYS: Partial<Record<NonNullable<Launch>['kind'], string>> = {
+  sent: "Sent to your agent's chat.",
+  waiting: 'Sent to your agent. Waiting for it to pick this up.',
+}
+
 export function setLaunch(next: Launch) {
   launch = next
+  const says = next ? LAUNCH_SAYS[next.kind] : undefined
+  if (says) announce(says)
   for (const l of [...listeners]) l()
+}
+
+/** Drops a refusal that is still on screen (the person moved on, or dismissed it). */
+export const clearRefusal = () => {
+  if (launch?.kind === 'refused') setLaunch(null)
 }
 
 export const isLaunching = () => launch?.kind === 'launching'
@@ -89,5 +106,28 @@ export function useLaunch(): Launch {
       return () => listeners.delete(l)
     },
     () => launch,
+  )
+}
+
+/** The one polite live region of the check screen (`Announcer`): the last thing it was told. */
+let said: { seq: number; text: string; urgency: 'polite' } | null = null
+
+export function announce(text: string) {
+  said = { seq: (said?.seq ?? 0) + 1, text, urgency: 'polite' }
+  for (const l of [...listeners]) l()
+}
+
+export function clearAnnouncement() {
+  said = null
+  for (const l of [...listeners]) l()
+}
+
+export function useAnnouncement() {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l)
+      return () => listeners.delete(l)
+    },
+    () => said,
   )
 }

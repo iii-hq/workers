@@ -3,6 +3,7 @@
   "function_id": "iii-cloud::project::resolve",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
     "description": "`iii-cloud::project::resolve` input.",
     "properties": {
       "cloud_project_id": {

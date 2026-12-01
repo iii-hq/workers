@@ -56,8 +56,10 @@ pub fn rollup(checks: &Value) -> PrChecks {
 /// Only the pull request of this try counts: open, from the fix branch, whose
 /// head is the worktree's HEAD or a commit of its history, made after the
 /// worktree began. A closed one an earlier try left is nothing; a merged one is
-/// history (it shows in the deploys).
+/// returned too (the status keeps it when it is the checked commit's, so the
+/// deploy can resume).
 pub async fn read_pr(
+    gh_bin: &str,
     ws: &Path,
     repo: &str,
     branch: &str,
@@ -66,7 +68,7 @@ pub async fn read_pr(
     worktree_started: Option<&str>,
 ) -> Res<Option<PullRequest>> {
     let out = tool::run(
-        "gh",
+        gh_bin,
         &["pr", "view", branch, "--repo", repo, "--json", PR_FIELDS],
         Some(ws),
         None,
@@ -77,7 +79,7 @@ pub async fn read_pr(
         if out.stderr.contains("no pull requests found") {
             return Ok(None);
         }
-        return Err(CloudError::new("GH_FAILED", cut(out.stderr.trim(), 2048)));
+        return Err(gh_error("GH_FAILED", &out.stderr));
     }
     let v: Value = serde_json::from_str(&out.stdout)
         .map_err(|_| CloudError::new("GH_FAILED", "gh printed no JSON."))?;
@@ -87,7 +89,8 @@ pub async fn read_pr(
             .unwrap_or_default()
             .to_string()
     };
-    if s("state") != "OPEN" || s("headRefName") != branch {
+    // A merged one stays (status keeps it only when it is this check's); a closed one is nothing.
+    if !matches!(s("state").as_str(), "OPEN" | "MERGED") || s("headRefName") != branch {
         return Ok(None);
     }
     let head_sha = s("headRefOid");
@@ -136,6 +139,25 @@ pub async fn read_pr(
             .map(str::to_owned),
         main_moved,
     }))
+}
+
+/// The person-facing error of a failed `gh` call: not signed in has its own code.
+fn gh_error(code: &str, stderr: &str) -> CloudError {
+    let low = stderr.to_lowercase();
+    if [
+        "gh auth login",
+        "not logged into any github hosts",
+        "authentication",
+    ]
+    .iter()
+    .any(|m| low.contains(m))
+    {
+        return CloudError::new(
+            "GH_NOT_LOGGED_IN",
+            "The GitHub CLI is not signed in. Run `gh auth login` in a terminal, then check again.",
+        );
+    }
+    CloudError::new(code, cut(stderr.trim(), 2048))
 }
 
 fn same_commit(a: &str, b: &str) -> bool {
@@ -521,7 +543,7 @@ pub async fn push_deployment(
         return Err(CloudError::new(
             "CLOUD_ERROR",
             format!(
-                "iii cloud has no deployment of {} waiting for you after 120 s. Call deploy again, or redeploy it from the console.",
+                "iii cloud has no deployment of {} waiting for you after 120 s. Press the deploy button again, or redeploy it on iii cloud's website.",
                 crate::ctx::short(target)
             ),
         ));
@@ -706,8 +728,39 @@ async fn create_deployment(
     }
 }
 
+/// The environments with a deploy being sent.
+static SENDING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Frees the environment when the deploy ends, however it ends.
+struct Sending(String);
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        SENDING.lock().unwrap().retain(|e| *e != self.0);
+    }
+}
+
+/// One deploy of an environment at a time (a second tab's call refuses): two
+/// could read the same manifest and one's switch back would undo the other's.
 pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
-    let mut sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
+    let sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
+    let _sending = {
+        // Keyed with the store's folder: one worker has one, a test process has many.
+        let key = format!("{}:{}", ctx.store.dir().display(), sel.env.id);
+        let mut busy = SENDING.lock().unwrap();
+        if busy.contains(&key) {
+            return Err(CloudError::new(
+                "DEPLOY_BUSY",
+                format!("A deploy of {} is already being sent.", sel.env.name),
+            ));
+        }
+        busy.push(key.clone());
+        Sending(key)
+    };
+    send(ctx, request, sel).await
+}
+
+async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<Deploy> {
     let cfg = ctx.config().await;
     ctx.credential().await?;
     // 1. The check: deployable, the local run aside (`is_deployable`).
@@ -811,6 +864,7 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
         (Some(number), _) => {
             let n = number.to_string();
             let view = gh(
+                &cfg.gh_bin,
                 &sel.workspace,
                 &[
                     "pr",
@@ -823,7 +877,7 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
                 ],
             )
             .await
-            .map_err(|e| CloudError::new("GH_FAILED", e.message))?;
+            .map_err(|e| gh_error("GH_FAILED", &e.message))?;
             let v: Value = serde_json::from_str(&view)
                 .map_err(|_| CloudError::new("GH_FAILED", "gh printed no JSON."))?;
             let state = v.get("state").and_then(Value::as_str).unwrap_or_default();
@@ -906,7 +960,7 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
                         switched = true;
                     }
                     let refused = match tool::run(
-                        "gh",
+                        &cfg.gh_bin,
                         &[
                             "pr",
                             "merge",
@@ -924,10 +978,7 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
                     .await
                     {
                         Ok(out) if out.ok() => None,
-                        Ok(out) => Some(CloudError::new(
-                            "PR_NOT_MERGEABLE",
-                            cut(out.stderr.trim(), 2048),
-                        )),
+                        Ok(out) => Some(gh_error("PR_NOT_MERGEABLE", &out.stderr)),
                         Err(e) => Some(e),
                     };
                     if let Some(e) = refused {
@@ -936,7 +987,8 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
                             None => e,
                         });
                     }
-                    let (target, merged_at) = merge_commit(&sel.workspace, &repo, &n).await?;
+                    let (target, merged_at) =
+                        merge_commit(&cfg.gh_bin, &sel.workspace, &repo, &n).await?;
                     landed = true;
                     since = parse_time(merged_at.as_deref());
                     // Saved right after the merge: a second deploy resumes from the pin.
@@ -1178,7 +1230,10 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
                     if way == Way::PullRequest && !on_branch {
                         return Err(CloudError::new(
                             "MERGE_FIRST",
-                            "Merge the pull request first: Deploy… merges it and deploys the merged commit.",
+                            format!(
+                                "Merge the pull request first: \"Merge to {} and deploy to {}\" merges it and deploys the merged commit.",
+                                sel.env.branch, sel.env.name
+                            ),
                         ));
                     }
                     if !on_branch {
@@ -1241,6 +1296,20 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
         }
         e
     };
+    // A failure after the merge landed: say what is done and how to go on.
+    let after_merge = |mut e: CloudError| {
+        if let (Some(number), true) = (request.pr, landed) {
+            let kept = match (&switch, switched) {
+                (Some(to), true) => format!(" {} now runs {to}.", sel.env.name),
+                _ => String::new(),
+            };
+            e.message = format!(
+                "{} Pull request #{number} is merged into {}.{kept} Press the deploy button again to resume.",
+                e.message, sel.env.branch
+            );
+        }
+        e
+    };
     // 4. Pin: the plan of the target must be the plan that was seen, with the checked file.
     let (status, body) = fetch_plan(ctx, &sel, &target, switch.as_deref())
         .await
@@ -1274,7 +1343,7 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
             return Err(after_move(CloudError::new(
                 "PUSH_STILL_RUNNING",
                 format!(
-                    "The plan changed since the check, and the deployment of {} was not cancelled (it is {}). Follow it in Deploys.{kept}",
+                    "The plan changed since the check, and the deployment of {} was not cancelled (it is {}). Follow it in Deployments.{kept}",
                     crate::ctx::short(&target),
                     running
                         .get("status")
@@ -1333,7 +1402,7 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
     } else {
         push_deployment(ctx, &base, &target, need_confirm, since, old.as_deref())
             .await
-            .map_err(&after_move)?
+            .map_err(|e| after_move(after_merge(e)))?
     };
     let (created, approved) = match adopted {
         Some(adopted) => (adopted, false),
@@ -1354,12 +1423,12 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
                         }
                         Some(to) if late => {
                             e.message = format!(
-                                "{} The answer was lost: {} stays on {to}; see Deploys.",
+                                "{} The answer was lost: {} stays on {to}; see Deployments.",
                                 e.message, sel.env.name
                             );
-                            e
+                            after_merge(e)
                         }
-                        _ => e,
+                        _ => after_merge(e),
                     }));
                 }
             }
@@ -1473,7 +1542,7 @@ async fn push_env_branch(ws: &Path, branch: &str, commit: &str, expected: Option
             "PUSH_UNKNOWN",
             cut(
                 &format!(
-                    "Could not tell whether {} reached {branch}: the push failed and origin did not answer after. See Deploys before deploying again. Git said: {}",
+                    "Could not tell whether {} reached {branch}: the push failed and origin did not answer after. See Deployments before deploying again. Git said: {}",
                     crate::ctx::short(commit),
                     out.stderr.trim()
                 ),
@@ -1539,10 +1608,16 @@ async fn set_branch(
 }
 
 /// The merge commit and the time of the merge, read until they appear (30 s).
-async fn merge_commit(ws: &Path, repo: &str, number: &str) -> Res<(String, Option<String>)> {
+async fn merge_commit(
+    gh_bin: &str,
+    ws: &Path,
+    repo: &str,
+    number: &str,
+) -> Res<(String, Option<String>)> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let out = gh(
+            gh_bin,
             ws,
             &[
                 "pr",

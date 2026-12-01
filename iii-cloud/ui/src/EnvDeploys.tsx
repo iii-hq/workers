@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { useCloud } from './api'
 import { type DeploymentList, StateChip, useBars } from './EnvOverview'
 import { FailureCard, failureTitle } from './FailureCard'
-import { useLocked } from './hub'
+import { LOCKED_WHY, useLocked } from './hub'
 import {
   dealtIn,
   deployOrigin,
@@ -19,7 +19,7 @@ import {
   sha7,
   when,
 } from './model'
-import { Mono, SectionCard } from './parts'
+import { Mono, NewTabHint, SectionCard } from './parts'
 import type { Route } from './route'
 import { StageBar } from './StageBar'
 import type { CloudDeployment, Deploy, Members, Status } from './types'
@@ -122,6 +122,7 @@ export function Deployments({
         url ? (
           <a className="iii-cloud-link" href={url} target="_blank" rel="noreferrer">
             All, with their logs, in iii cloud
+            <NewTabHint />
           </a>
         ) : undefined
       }
@@ -170,7 +171,7 @@ export function Deployments({
                   <button
                     type="button"
                     className="iii-cloud-linkbtn"
-                    aria-label={`Watch #${d.number}`}
+                    aria-label={`Watch deployment #${d.number}`}
                     onClick={() => go({ at: 'deploy', env: envId, deploy: d.id })}
                   >
                     Watch
@@ -209,6 +210,11 @@ export function Deployments({
           })}
         </ul>
       )}
+      {locked && onRollback ? (
+        <p className="iii-cloud-desc iii-cloud-depfoot" role="status">
+          {LOCKED_WHY}
+        </p>
+      ) : null}
       {foot ? <div className="iii-cloud-depfoot">{foot}</div> : null}
     </SectionCard>
   )
@@ -314,12 +320,17 @@ export function DeploymentRecord({
       </div>
       {cells}
       <p className="iii-cloud-desc">
-        <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'logs', env: envId, deploy: d.id })}>
+        <button
+          type="button"
+          className="iii-cloud-linkbtn"
+          onClick={() => go({ at: 'logs', env: envId, deploy: d.id })}
+        >
           {`Open #${d.number}'s lines in Logs`}
         </button>
         {' · '}
         <a className="iii-cloud-link" href={d.console_url} target="_blank" rel="noreferrer">
           Full log in iii cloud
+          <NewTabHint />
         </a>
       </p>
     </div>

@@ -1,13 +1,12 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog } from '@iii-dev/console-ui'
 import { type ReactNode, useState } from 'react'
-import { useLaunch } from './asked'
+import { clearRefusal, useLaunch } from './asked'
 import { canOpenChat, openChatFor } from './handoff'
 import { hubOf, useActions } from './hub'
+import { ACTIVE_AGENT } from './model'
 import { Dot, ErrorPanel, Notice } from './parts'
-import type { AgentRun, AgentState } from './types'
-
-const ACTIVE: AgentState[] = ['starting', 'working', 'waiting_for_you', 'waiting', 'stalled']
+import type { AgentRun } from './types'
 
 export type BarMark = 'alert' | 'warn' | 'live' | 'ok' | 'ring' | 'dashed'
 
@@ -109,7 +108,7 @@ export function AgentControls({
           {chat}
         </Button>
       ) : null}
-      {ACTIVE.includes(agent.state) ? (
+      {ACTIVE_AGENT.includes(agent.state) ? (
         <StopButton host={host} agent={agent} branch={branch} label="Stop" variant="secondary" />
       ) : null}
     </span>
@@ -151,6 +150,16 @@ export function LaunchNote({ check }: { check?: string | null }) {
     return (
       <div className="iii-cloud-body">
         <span className="iii-cloud-psmall">Sent to your agent. Waiting for it to pick this up.</span>
+      </div>
+    )
+  }
+  if (launch?.kind === 'refused') {
+    return (
+      <div className="iii-cloud-body">
+        <ErrorPanel error={launch.error} />
+        <Button size="sm" variant="secondary" onClick={clearRefusal}>
+          Dismiss
+        </Button>
       </div>
     )
   }

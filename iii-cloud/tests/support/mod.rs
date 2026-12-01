@@ -188,10 +188,15 @@ pub fn harness(cloud_url: &str, fake: Arc<Fake>) -> Harness {
     std::fs::write(&iii, "#!/bin/sh\necho 'iii 0.27.0'\nexit 1\n").unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&iii, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A `gh` that is logged in: the checks of a production environment ask, and the machine's is not the test's.
+    let gh = dir.path().join("gh");
+    std::fs::write(&gh, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
     let cfg = Config {
         cloud_url: cloud_url.into(),
         data_dir: dir.path().join("data").to_string_lossy().into_owned(),
         iii_bin: iii.to_string_lossy().into_owned(),
+        gh_bin: gh.to_string_lossy().into_owned(),
         ..Config::default()
     };
     let store = Arc::new(Store::open(&cfg.data_path()));

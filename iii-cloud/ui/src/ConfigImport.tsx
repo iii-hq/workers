@@ -116,6 +116,18 @@ export function ConfigImportDialog({
             action={
               error.code === 'CONFIG_DRAFT_PENDING' && url ? (
                 <LinkButton href={url}>Open in iii cloud</LinkButton>
+              ) : !preview && !busy ? (
+                // The preview itself failed: only Cancel was left.
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setError(null)
+                    void load()
+                  }}
+                >
+                  Retry
+                </Button>
               ) : null
             }
           />

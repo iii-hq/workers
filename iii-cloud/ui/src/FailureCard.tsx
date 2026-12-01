@@ -1,13 +1,14 @@
 import type { Host } from '@iii-dev/console-ui'
-import { Button, Chip } from '@iii-dev/console-ui'
+import { Button, Chip, Skeleton } from '@iii-dev/console-ui'
 import { Braces, FileCode, Terminal } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { AgentBar, AgentControls, type BarMark } from './AgentRow'
 import { useCloud } from './api'
 import { clock, useLaunch } from './asked'
-import { type CheckLine, fixedDeploy, LineList } from './CheckStage'
+import { type CheckLine, fixedDeploy, LineList, TextLink } from './CheckStage'
 import { handOff, openAgentChat } from './handoff'
 import {
+  ANSI,
   agentAsks,
   diagnosed,
   failedStage,
@@ -23,9 +24,13 @@ import {
   waitsFor,
   when,
 } from './model'
-import { Mono, SectionCard, StatePill, useNow } from './parts'
+import { ErrorPanel, Mono, SectionCard, StatePill, useNow } from './parts'
 import type { Route } from './route'
 import type { Deploy, DiagnosisEvidence, DiagnosisView, Status, VariableNames } from './types'
+
+/** Why the agent's button is off, and what to do instead. */
+const NO_CHAT =
+  'This console has no agent chat. Fix the cause in your files and push it, or tell your agent yourself in its own tool.'
 
 /** The failure in one plain sentence: the worker's title, else the stage and what happened there. */
 export function failureTitle(d: Deploy): string {
@@ -34,12 +39,6 @@ export function failureTitle(d: Deploy): string {
   if ((d.failure?.code ?? d.error?.code) === 'BUILD_FAILED' && worker) return `The build of ${worker} failed`
   if (d.failure?.title) return d.failure.title
   return `The deploy failed at ${failedStage(d)}${d.error ? `: ${failureWords(d.error)}` : ''}`
-}
-
-/** "Deployment #7 failed: <cause>": the failure's line where the deployment is named first. */
-export function failedLine(d: Deploy): string {
-  if (d.failure?.title) return `Deployment #${d.number} failed: ${d.failure.title}`
-  return `Deployment #${d.number} failed at ${failedStage(d)}${d.error ? `: ${failureWords(d.error)}` : ''}`
 }
 
 /**
@@ -67,7 +66,7 @@ export function fromFirstError(lines: string[]): string[] {
 
 /** Log lines in the shared pre, from the top: they start at the error. */
 export function LogLines({ lines }: { lines: string[] }) {
-  return <pre className="iii-cloud-log">{lines.join('\n')}</pre>
+  return <pre className="iii-cloud-log">{lines.join('\n').replace(ANSI, '')}</pre>
 }
 
 /** Your agent on this failure: its state, what it says or asks, its chat and Stop; null when it is not on it. */
@@ -159,12 +158,15 @@ export function FixButton({
   deploy,
   go,
   label = 'Fix with your agent',
+  note = true,
 }: {
   host: Host
   status: Status
   deploy: Deploy
   go?: (r: Route) => void
   label?: string
+  /** Say why the button is off when this console has no agent chat (the card that gives its own reason passes false). */
+  note?: boolean
 }) {
   const launching = useLaunch()?.kind === 'launching'
   // Its chat only for the deployment it is on: another failure is handed off too (into the same agent).
@@ -176,17 +178,20 @@ export function FixButton({
     )
   }
   return (
-    <Button
-      variant="primary"
-      disabled={launching || !host.chat?.compose}
-      onClick={() => {
-        void handOff(host, status, 'deploy_fix', deploy).then((ok) => {
-          if (ok) go?.({ at: 'deploy', env: deploy.environment_id, deploy: deploy.id })
-        })
-      }}
-    >
-      {sendLabel(status, 'deploy_fix', label)}
-    </Button>
+    <>
+      <Button
+        variant="primary"
+        disabled={launching || !host.chat?.compose}
+        onClick={() => {
+          void handOff(host, status, 'deploy_fix', deploy).then((ok) => {
+            if (ok) go?.({ at: 'deploy', env: deploy.environment_id, deploy: deploy.id })
+          })
+        }}
+      >
+        {sendLabel(status, 'deploy_fix', label)}
+      </Button>
+      {note && !host.chat?.compose ? <span className="iii-cloud-desc">{NO_CHAT}</span> : null}
+    </>
   )
 }
 
@@ -249,13 +254,14 @@ export function FailureCard({
       {`Set ${missing} in ${env}`}
     </Button>
   ) : bar ? null : (
-    <FixButton host={host} status={status} deploy={deploy} />
+    <FixButton host={host} status={status} deploy={deploy} note={false} />
   )
   // Production deploys through a pull request: the person merges it here.
   const yours = envRow?.production ? 'you merge its pull request here' : 'you confirm the deploy'
   const why = `Your agent gets these log lines and works in a separate copy. Its fix goes through the check, and ${yours}.`
   const only = 'Only you set variables. Your agent never sets or reads their values.'
-  const actNote = missing ? only : why
+  const actNote = missing ? only : host.chat?.compose ? why : NO_CHAT
+  const noteLine = <p className="iii-cloud-desc">{actNote}</p>
   // A check of another commit made after the failure is its fix's: the line leads to it, with or without the agent.
   const fix = fixCheck(status, deploy)
   const line = fix ? (
@@ -309,9 +315,7 @@ export function FailureCard({
       </div>
       <div className="iii-cloud-stopped-foot">
         {readLines}
-        <a className="iii-cloud-link iii-cloud-small" href={deploy.console_url} target="_blank" rel="noreferrer">
-          Full log in iii cloud
-        </a>
+        <TextLink href={deploy.console_url}>Full log in iii cloud</TextLink>
       </div>
     </>
   )
@@ -378,7 +382,7 @@ export function FailureCard({
             {` · started ${when(deploy.created_at)}${origin ? ` · ${origin.origin}` : ''}${origin ? (origin.checked ? ' · checked first' : ' · deployed without a check') : ''}`}
           </p>
           {servingLine}
-          {act && !narrow ? <p className="iii-cloud-desc">{actNote}</p> : null}
+          {act && !narrow ? noteLine : null}
         </div>
         {narrow ? null : act}
       </div>
@@ -396,14 +400,29 @@ export function FailureCard({
         <LineList lines={steps} opened={opened} setOpened={setOpened} />
         {failedRows.length ? null : detail}
       </SectionCard>
+      {!diag && diagnosis.loading ? (
+        <SectionCard title="Likely cause" flush>
+          <Skeleton className="iii-cloud-skeleton" aria-busy />
+        </SectionCard>
+      ) : null}
+      {!diag && diagnosis.error ? (
+        <ErrorPanel
+          error={diagnosis.error}
+          variant="warn"
+          action={
+            <Button size="sm" variant="secondary" onClick={diagnosis.refetch}>
+              Try again
+            </Button>
+          }
+        />
+      ) : null}
       {diag ? (
-        <SectionCard
-          title="Likely cause"
-          end={<Chip className="iii-cloud-diag-pill">iii cloud's guess, not confirmed</Chip>}
-          flush
-        >
+        <SectionCard title="Likely cause" end={<Chip className="iii-cloud-diag-pill">Not confirmed</Chip>} flush>
           <div className="iii-cloud-diag-cols">
             <div className="iii-cloud-diag-cause">
+              <p className="iii-cloud-desc">
+                iii cloud's guess from the log and your code. Nothing was tried to confirm it.
+              </p>
               <p className="iii-cloud-text">{diag.cause}</p>
               <ol className="iii-cloud-diag-chain" aria-label="Evidence">
                 {log ? (
@@ -458,7 +477,7 @@ export function FailureCard({
       {narrow && act ? (
         <div className="iii-cloud-recbar">
           {act}
-          <span className="iii-cloud-desc">{actNote}</span>
+          {noteLine}
         </div>
       ) : null}
     </div>

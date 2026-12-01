@@ -19,6 +19,10 @@ const PHONE = '(max-width: 639px)'
 /** What fails now (a failure, a down engine, a crash loop whose calls fail) is red; waiting for the person, or an engine coming back, is amber. */
 const failing = (a: CloudAlert) => a.kind === 'failed' || a.kind === 'engine_down' || a.kind === 'crashloop'
 const tone = (a: CloudAlert) => (failing(a) ? 'alert' : 'warn')
+/** The most important first (a failure, a dead engine or a crash loop, then a wait for the person, then a restart): on every screen size. */
+const rank = (a: CloudAlert) => (failing(a) ? 0 : a.kind === 'needs_action' ? 1 : 2)
+/** A wait for the person's approval is never dropped by a click that did not read it. */
+const waits = (a: CloudAlert) => a.kind === 'needs_action'
 const action = (a: CloudAlert) => (a.kind === 'needs_action' ? 'Review' : 'Open')
 
 /** Where the alert's action goes: the deployment's screen to approve it, its record when it failed, else the environment. */
@@ -74,14 +78,16 @@ export function AlertOverlay({ host }: { host: Host }) {
     },
     [host],
   )
-  // Open the page where the alert is, and dismiss it: the person has seen it. An environment of another project is
+  // Open the page where the alert is, and dismiss it: the person has seen it (an approval stays until it is decided). An environment of another project is
   // taken up first (`project::use`), as the page does for its own switch.
   const open = useCallback(
     async (a: CloudAlert) => {
-      dismiss({ id: a.id })
+      if (!waits(a)) dismiss({ id: a.id })
       try {
         const s = await host.iii.call<Status>('iii-cloud::status', {})
-        const here = s.project?.environments.some((e) => e.id === a.environment_id) || s.project?.environment?.id === a.environment_id
+        const here =
+          s.project?.environments.some((e) => e.id === a.environment_id) ||
+          s.project?.environment?.id === a.environment_id
         const recent = here ? undefined : s.recent_projects?.find((r) => r.cloud_project_id === a.cloud_project_id)
         if (recent)
           await host.iii.call('iii-cloud::project::use', {
@@ -98,16 +104,16 @@ export function AlertOverlay({ host }: { host: Host }) {
     [host, dismiss],
   )
   if (alerts.length === 0) return null
-  const shown = alerts.slice(0, STACK)
+  const ranked = [...alerts].sort((x, y) => rank(x) - rank(y))
+  const shown = expanded ? ranked : ranked.slice(0, STACK)
+  const dropable = alerts.filter((a) => !waits(a))
   const note = (a: CloudAlert) => `${a.project} · ${a.environment} · ${ago(a.at).replace('just now', 'now')}`
 
   if (phone) {
-    // The most important first (a failure, a dead engine or a crash loop, then a wait for the person, then a restart); "N more" opens the rest.
-    const rank = (a: CloudAlert) => (failing(a) ? 0 : a.kind === 'needs_action' ? 1 : 2)
-    const ranked = [...alerts].sort((x, y) => rank(x) - rank(y))
+    // "N more" opens the rest.
     const list = expanded ? ranked : ranked.slice(0, 1)
     return (
-      <div className="iii-cloud-alerts" data-iii-ui="iii-cloud" data-phone="" role="region" aria-label="From iii cloud">
+      <section className="iii-cloud-alerts" data-iii-ui="iii-cloud" data-phone="" aria-label="From iii cloud">
         {list.map((a, i) => (
           <div className="iii-cloud-alert" key={a.id} role="status">
             <Dot tone={tone(a)} />
@@ -131,17 +137,28 @@ export function AlertOverlay({ host }: { host: Host }) {
             </IconButton>
           </div>
         ))}
-      </div>
+      </section>
     )
   }
   return (
-    <div className="iii-cloud-alerts" data-iii-ui="iii-cloud" role="region" aria-label="From iii cloud">
+    <section className="iii-cloud-alerts" data-iii-ui="iii-cloud" aria-label="From iii cloud">
       {alerts.length > 1 ? (
         <div className="iii-cloud-alerts-head">
-          <span>{alerts.length} from iii cloud</span>
-          <Button size="sm" variant="secondary" onClick={() => dismiss({ all: true })}>
-            Dismiss all
-          </Button>
+          <span>
+            {alerts.length} from iii cloud
+            {dropable.length < alerts.length ? `, ${alerts.length - dropable.length} waiting for you` : ''}
+          </span>
+          {dropable.length ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                for (const a of dropable) dismiss({ id: a.id })
+              }}
+            >
+              {dropable.length < alerts.length ? 'Dismiss the others' : 'Dismiss all'}
+            </Button>
+          ) : null}
         </div>
       ) : null}
       {shown.map((a) => (
@@ -162,6 +179,11 @@ export function AlertOverlay({ host }: { host: Host }) {
           </IconButton>
         </div>
       ))}
-    </div>
+      {alerts.length > STACK ? (
+        <Button size="sm" variant="ghost" onClick={() => setExpanded(!expanded)}>
+          {expanded ? 'Show less' : `${alerts.length - STACK} more`}
+        </Button>
+      ) : null}
+    </section>
   )
 }

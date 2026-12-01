@@ -4,6 +4,7 @@ import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Cloud } from 'lucide-react'
 import { useCallback, useEffect, useRef } from 'react'
 import { LaunchNote } from './AgentRow'
+import { clearRefusal } from './asked'
 import { DeployArea } from './DeployFlow'
 import { useActions, useStatus } from './hub'
 import { ManageArea } from './Manage'
@@ -76,9 +77,15 @@ export function CloudPage({
   }, [ctxId])
 
   const route = status ? shown(stored, status) : null
+  // A refused hand-off belongs to the screen it was pressed on: it does not follow the person to another one.
+  const routeKey = JSON.stringify(route)
+  useEffect(() => clearRefusal, [routeKey])
   // An env or deploy route for another of the project's environments: the person's own move selects it
   // (once per env); a route restored on mount, or one another pane moved the selection away from, goes home.
-  const env = route && (route.at === 'env' || route.at === 'deploy' || route.at === 'secrets' || route.at === 'logs') ? route.env : null
+  const env =
+    route && (route.at === 'env' || route.at === 'deploy' || route.at === 'secrets' || route.at === 'logs')
+      ? route.env
+      : null
   const state = status && env ? envState(status, env) : null
   const want = state === 'switching' ? env : null
   const asked = useRef<string | null>(null)
@@ -89,7 +96,9 @@ export function CloudPage({
       return
     }
     if (!navigated.current) {
-      setStored({ at: 'env', env: '' })
+      // The agent moved the selection: the person lands on the selected environment, and is told.
+      const now = status?.project?.environment?.name
+      setStored(now ? { at: 'env', env: '', note: `Your agent selected ${now}.` } : { at: 'env', env: '' })
       return
     }
     const p = status?.project

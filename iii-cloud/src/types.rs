@@ -13,10 +13,11 @@ use crate::error::WorkerError;
 
 /// `iii-cloud::connect` input.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(tag = "method", rename_all = "snake_case")]
+#[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ConnectRequest {
     /// Sign in with a code typed in the browser (the main path).
-    Browser,
+    /// A struct variant, so serde refuses a field it does not know (a unit one ignores them).
+    Browser {},
     /// Use an environment-scoped API key saved in the vault.
     ApiKey {
         /// The vault secret that holds the key. Never the key itself.
@@ -30,8 +31,23 @@ pub enum ConnectRequest {
     },
 }
 
+/// `iii-cloud::disconnect` input: none.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DisconnectRequest {}
+
+/// `iii-cloud::check::cancel` input.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckCancelRequest {
+    /// The run to stop (the page's run). Without it: any run going in the selected folder or for the selected environment.
+    #[serde(default)]
+    pub run_id: Option<String>,
+}
+
 /// `iii-cloud::status` input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct StatusRequest {
     /// Re-read the checkout, the pull request, the variables and the deployments first.
     #[serde(default)]
@@ -40,6 +56,7 @@ pub struct StatusRequest {
 
 /// `iii-cloud::project::resolve` input.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ResolveRequest {
     /// A local folder inside the repository.
     pub path: String,
@@ -67,6 +84,7 @@ pub enum UseFrom {
 
 /// `iii-cloud::project::use` input.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UseRequest {
     pub path: String,
     /// The environment; or only `cloud_project_id`, for that project's default one.
@@ -95,6 +113,7 @@ pub struct UseRequest {
 
 /// `iii-cloud::project::create` input: import this repository as a new cloud project.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectCreateRequest {
     /// A local folder inside the repository.
     pub path: String,
@@ -110,8 +129,10 @@ pub struct ProjectCreateRequest {
 
 /// `iii-cloud::project::create_environment` input.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct EnvironmentCreateRequest {
     pub cloud_project_id: String,
+    #[serde(alias = "environment_name")]
     pub name: String,
     /// Default: the repository's default branch.
     #[serde(default)]
@@ -143,6 +164,7 @@ pub struct CreateResponse {
 
 /// `iii-cloud::api` input.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ApiRequest {
     pub method: HttpMethod,
     /// Relative to `/api/v1`; starts with `/`, no `..`, `//` or scheme.
@@ -160,10 +182,15 @@ pub struct ApiRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum HttpMethod {
+    #[serde(alias = "get")]
     Get,
+    #[serde(alias = "post")]
     Post,
+    #[serde(alias = "put")]
     Put,
+    #[serde(alias = "patch")]
     Patch,
+    #[serde(alias = "delete")]
     Delete,
 }
 
@@ -176,6 +203,7 @@ pub struct ApiResponse {
 
 /// `iii-cloud::check` input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CheckRequest {
     /// An agent works on its own hand-off: use that one's environment and worktree.
     #[serde(default)]
@@ -209,16 +237,20 @@ pub struct CheckRequest {
 
 /// `iii-cloud::check::get` input.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CheckGetRequest {
     /// A check's id: `status.checks[].id`, a deploy's `check_id`.
+    #[serde(alias = "check_id")]
     pub id: String,
 }
 
 /// `iii-cloud::check::read` input: a slice of a check's run's whole redacted log, and/or a file
 /// the worker kept of that run (`left`).
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CheckReadRequest {
     /// A check's id.
+    #[serde(alias = "check_id")]
     pub id: String,
     /// Lines of the run's log (`run.log_path`'s file), 1-based.
     #[serde(default)]
@@ -265,11 +297,27 @@ pub enum SecretMode {
     #[default]
     Ask,
     NotNeeded,
-    Decide,
+}
+
+/// A stored request's mode: `decide` was a mode of the shipped worker, so stored state may still
+/// carry it. The function's input does not accept it (it would silently become an ask).
+fn stored_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SecretMode, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Stored {
+        Ask,
+        Decide,
+        NotNeeded,
+    }
+    Ok(match Stored::deserialize(d)? {
+        Stored::Ask | Stored::Decide => SecretMode::Ask,
+        Stored::NotNeeded => SecretMode::NotNeeded,
+    })
 }
 
 /// `iii-cloud::secret` input.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SecretAsk {
     #[serde(default)]
     pub handoff_id: Option<String>,
@@ -287,6 +335,7 @@ pub struct SecretAsk {
 
 /// `iii-cloud::secret::provide` input. Page only.
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ProvideRequest {
     pub request_id: String,
     /// The secret value. Never logged, never returned.
@@ -298,6 +347,7 @@ pub struct ProvideRequest {
 
 /// `iii-cloud::deploy` input.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DeployRequest {
     #[serde(default)]
     pub handoff_id: Option<String>,
@@ -313,6 +363,7 @@ pub struct DeployRequest {
 
 /// `iii-cloud::watch` input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct WatchRequest {
     #[serde(default)]
     pub handoff_id: Option<String>,
@@ -323,6 +374,7 @@ pub struct WatchRequest {
 
 /// `iii-cloud::handoff` input: the page hands work to the agent.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HandoffRequest {
     /// Required for every kind but `import`.
     #[serde(default)]
@@ -378,12 +430,15 @@ pub struct HandoffResponse {
 
 /// `iii-cloud::handoff::stop` input.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HandoffStopRequest {
+    #[serde(alias = "handoff_id")]
     pub id: String,
 }
 
 /// `iii-cloud::handoff::worktree` input.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HandoffWorktreeRequest {
     /// The hand-off (default: the selected environment's open one). `id` works too.
     #[serde(default, alias = "id")]
@@ -476,6 +531,7 @@ pub enum QuestionSource {
 
 /// `iii-cloud::handoff::progress` input: the agent says what it starts on.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HandoffProgressRequest {
     /// The hand-off this progress is for, by its id or the 8 characters of the
     /// marker (default: the selected environment's open one).
@@ -567,8 +623,10 @@ impl Handoff {
 
 /// `iii-cloud::handoff::brief` input.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HandoffBriefRequest {
     /// The hand-off's id, or the 8 characters of its marker line.
+    #[serde(alias = "id")]
     pub handoff_id: String,
 }
 
@@ -1342,6 +1400,8 @@ pub struct SecretRequest {
     pub environment_id: String,
     pub name: String,
     pub description: String,
+    #[serde(deserialize_with = "stored_mode")]
+    #[schemars(with = "SecretMode")]
     pub mode: SecretMode,
     pub state: SecretState,
     pub cloud: Option<CloudOutcome>,
@@ -1665,6 +1725,7 @@ pub struct Alert {
 
 /// `iii-cloud::alerts` input: none.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AlertsRequest {}
 
 /// `iii-cloud::alerts` output, and the record of an `alerts` change event: newest first.
@@ -1675,6 +1736,7 @@ pub struct Alerts {
 
 /// `iii-cloud::alerts::dismiss` input: one alert by id, or `all: true`.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AlertDismiss {
     #[serde(default)]
     pub id: Option<String>,
@@ -1702,6 +1764,7 @@ pub enum ValuesFrom {
 
 /// `iii-cloud::values` input.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ValuesRequest {
     /// A `worker-compose*.yaml` from the repository root. Default: the newest
     /// check's file when it is of this environment, else the environment's.
@@ -1895,6 +1958,7 @@ impl SaveItem {
 
 /// `iii-cloud::values::save` input: the page's own. No `Debug`.
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ValuesSave {
     /// The selected environment, as a guard (`ENVIRONMENT_CHANGED`).
     pub environment_id: String,
@@ -1905,6 +1969,7 @@ pub struct ValuesSave {
 
 /// `iii-cloud::values::skip` input: the page's own. Names only.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ValuesSkip {
     /// The selected environment, as a guard (`ENVIRONMENT_CHANGED`).
     pub environment_id: String,
@@ -1925,6 +1990,7 @@ pub enum OverrideChoice {
 
 /// `iii-cloud::override::choose` input: the page's own.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct OverrideChoose {
     /// The selected environment, as a guard (`ENVIRONMENT_CHANGED`).
     pub environment_id: String,
@@ -1943,6 +2009,7 @@ pub struct OverrideChosen {
 
 /// `iii-cloud::config::import` input: the page's own.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ConfigImport {
     /// The selected environment, as a guard (`ENVIRONMENT_CHANGED`).
     pub environment_id: String,
@@ -2015,6 +2082,7 @@ pub enum ConfigSkipReason {
 /// `iii-cloud::problem::skip` input: the page's own. Only the warnings in
 /// `values::SKIPPABLE_PROBLEMS` (`LOCAL_CONFIG_NOT_SET`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ProblemSkip {
     /// The selected environment, as a guard (`ENVIRONMENT_CHANGED`).
     pub environment_id: String,
@@ -2056,6 +2124,7 @@ pub struct ValuesSaved {
 
 /// `iii-cloud::logs::follow` input.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct LogsFollowRequest {
     pub environment_id: String,
     /// Only this worker's lines.
@@ -2078,6 +2147,7 @@ pub enum StreamKind {
 
 /// `iii-cloud::stream::follow` input.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct StreamFollowRequest {
     pub kind: StreamKind,
     pub environment_id: String,
@@ -2097,6 +2167,7 @@ pub struct FollowStarted {
 
 /// `iii-cloud::logs::unfollow` and `iii-cloud::stream::unfollow` input.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UnfollowRequest {
     pub follow_id: String,
 }
@@ -2169,6 +2240,7 @@ pub enum ProposeAction {
 
 /// `iii-cloud::propose` input.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ProposeRequest {
     pub action: ProposeAction,
     /// The environment the deployment belongs to.
@@ -2218,6 +2290,7 @@ pub struct Proposal {
 
 /// `iii-cloud::promote` input: the page's own.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PromoteRequest {
     /// The environment whose branch goes into the other (dev).
     pub from_environment_id: String,

@@ -13,7 +13,7 @@
 /* The sign-in is one narrow column, as the board. */
 [data-iii-ui='iii-cloud'] .iii-cloud-setup[data-step='signin'] {
   max-width: 600px;
-  padding-top: 72px;
+  padding-top: 80px;
 }
 @container iii-cloud (max-width: 640px) {
   [data-iii-ui='iii-cloud'] .iii-cloud-setup,
@@ -69,7 +69,8 @@
   background: transparent;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-device .iii-cloud-code-value {
-  font-size: 28px;
+  font-size: 16px;
+  font-weight: 600;
   letter-spacing: 0.12em;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-device-wait {
@@ -117,7 +118,7 @@
   padding: 0;
 }
 
-/* The copy source's choices: framed cards, an ink border when chosen */
+/* The copy source's choices: framed cards, a fill when chosen (a selection is a surface, not an ink stroke) */
 [data-iii-ui='iii-cloud'] .iii-cloud-ne-choices {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -132,7 +133,7 @@
   background: var(--color-panel);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-choice[aria-checked='true'] {
-  border-color: var(--color-ink);
-  background: var(--color-panel);
+  border-color: var(--color-edge);
+  background: var(--color-surface-selected);
 }
 

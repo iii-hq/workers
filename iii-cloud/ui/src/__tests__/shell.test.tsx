@@ -1,6 +1,6 @@
 // The shell (U1; frozen with CloudPage.tsx): the router, the step rail, the Manage sidebar, env header and tabs.
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { CloudPage } from '../CloudPage'
 import { boards } from '../fixtures'
 import { apiPath, base, ENV, earlierReady, signedOut } from '../fixtures/base'
@@ -27,9 +27,6 @@ import {
   ui,
   usePage,
 } from './util'
-
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
 
 usePage()
 
@@ -86,7 +83,7 @@ describe('Manage', () => {
     // An Owner's New environment opens the dialog; the console stays one link away inside it.
     await click(row('New environment'))
     const link = el.querySelector('[role=dialog] a')
-    expect(link?.textContent).toBe("Set it up in iii cloud's console instead")
+    expect(link?.textContent).toBe("Set it up in iii cloud's console instead (opens in a new tab)")
     expect(link?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/production/new-environment')
   })
 
@@ -157,6 +154,29 @@ describe('Manage', () => {
     expect(selectedTab()).toBe('production')
     // The path bar's back goes to Projects.
     expect(btn('Back to Home')).toBeTruthy()
+  })
+
+  it('a narrow pane: New environment sits beside the tabs, and the tabs say each state in words', async () => {
+    ui.narrow = true
+    await mount(
+      live,
+      ctx({ at: 'env', env: ENV.id }),
+      cloudAnswers({
+        [apiPath('/deployments')]: { deployments: [] },
+        [apiPath('/deployments', 'e-dev')]: { deployments: [] },
+      }),
+    )
+    await flush()
+    await click(btn('New environment'))
+    expect(el.querySelector('[role=dialog]')).not.toBeNull()
+    expect(tabs().every((t) => /, not deployed yet$/.test(t ?? ''))).toBe(true)
+  })
+
+  it('the agent moving the selection to another environment says so on the page it lands on', async () => {
+    const h = await mount(live, ctx({ at: 'env', env: ENV.id }))
+    const project = { ...live.project!, environment: { ...dev, manifest: null, url: null } }
+    await fire(h, { kind: 'project', id: 'p9', terminal: true, summary: '', record: project })
+    expect(text()).toContain('Your agent selected dev.')
   })
 
   it('the header description is who is signed in, in every area', async () => {
@@ -246,7 +266,7 @@ describe('Manage', () => {
 })
 
 describe('no deploy pill in the path bar (no board has one; Projects says which project needs the person)', () => {
-  const pills = () => [...el.querySelectorAll('[role=toolbar] .iii-cloud-pill, [role=toolbar] button[aria-busy]')]
+  const pills = () => [...el.querySelectorAll('[role=toolbar] button[aria-busy]')]
 
   it.each([
     'manage-overview-deploying',
@@ -307,7 +327,9 @@ describe("every project's deploys going on (running_deploys)", () => {
       deploy: { ...here.deploy, environment_id: other.id, status: 'needs_action' as const },
     }
     await mount({ ...withOther, running_deploys: [held, billing] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
-    expect(homeCell('registry', other.name, 'now')).toBe(`Needs youiii cloud holds #${here.deploy.number} until you approve it.`)
+    expect(homeCell('registry', other.name, 'now')).toBe(
+      `Needs youiii cloud holds #${here.deploy.number} until you approve it.`,
+    )
   })
 
   it('the "Projects" crumb carries a warn dot while a held deployment is not on the screen, and not for a running one', async () => {

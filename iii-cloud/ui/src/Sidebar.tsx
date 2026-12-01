@@ -8,6 +8,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  IconButton,
   List,
   ListGroup,
   ListGroupLabel,
@@ -19,7 +20,7 @@ import { ChevronsUpDown, Plus } from 'lucide-react'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from 'react'
 import { type Cloud, Feeds, useCloud } from './api'
 import { useLocked } from './hub'
-import { liveOf, needsAction, projectName, roleOf, sha7, type Tone, tilde, whatWaits } from './model'
+import { liveOf, needsAction, plainMessage, projectName, roleOf, sha7, type Tone, tilde, whatWaits } from './model'
 import { NewEnvDialog, newEnvironmentWhy } from './NewEnvDialog'
 import { Dot, moving, Notice, useSwitch } from './parts'
 import type { Route } from './route'
@@ -188,28 +189,45 @@ export function ProjectShell({
 
   // On a narrow pane the environments are tabs; the page inside puts them under its path bar (`useEnvTabs`).
   const tabs =
-    narrow && project.environments.length > 1 ? (
-      <SegmentedControl
-        variant="tabs"
-        aria-label={`${name} environments`}
-        className="iii-cloud-seg"
-        itemClassName="iii-cloud-seg-item"
-        value={route.env}
-        onChange={(id) => {
-          const e = project.environments.find((x) => x.id === id)
-          if (e) open(e)
-        }}
-        options={envs.map(({ e, line }) => ({
-          value: e.id,
-          label: (
-            <span className="iii-cloud-row">
-              <Dot tone={line.tone} />
-              {e.name}
-            </span>
-          ),
-          icon: false as const,
-        }))}
-      />
+    narrow && (project.environments.length > 1 || !why) ? (
+      <div className="iii-cloud-tabrow">
+        {project.environments.length > 1 ? (
+          <SegmentedControl
+            variant="tabs"
+            aria-label={`${name} environments`}
+            className="iii-cloud-seg"
+            itemClassName="iii-cloud-seg-item"
+            value={route.env}
+            onChange={(id) => {
+              const e = project.environments.find((x) => x.id === id)
+              if (e) open(e)
+            }}
+            options={envs.map(({ e, line }) => ({
+              value: e.id,
+              label: (
+                <span className="iii-cloud-row">
+                  <Dot tone={line.tone} />
+                  {e.name}
+                  {line.text ? (
+                    <span className="iii-cloud-sr">{`, ${line.text.split(' · ')[0].toLowerCase()}`}</span>
+                  ) : null}
+                </span>
+              ),
+              icon: false as const,
+            }))}
+          />
+        ) : null}
+        {why ? null : (
+          // The sidebar is not drawn on a phone: the environments' tabs carry New environment.
+          <IconButton
+            label="New environment"
+            variant="ghost"
+            onClick={() => go({ at: 'env', env: route.env, newEnv: true })}
+          >
+            <Plus />
+          </IconButton>
+        )}
+      </div>
     ) : null
 
   return (
@@ -250,10 +268,17 @@ export function ProjectShell({
                       ))}
                     </DropdownMenuRadioGroup>
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem onSelect={() => go({ at: 'setup', adding: true })}>
+                    {/* An API key reaches one environment: it can't create a project, as Home's button says. */}
+                    <DropdownMenuItem
+                      disabled={!!status.connection.api_key}
+                      onSelect={() => go({ at: 'setup', adding: true })}
+                    >
                       <Plus aria-hidden />
                       Add a project
                     </DropdownMenuItem>
+                    {status.connection.api_key ? (
+                      <DropdownMenuLabel>Adding one needs a browser sign-in, not an API key</DropdownMenuLabel>
+                    ) : null}
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
@@ -261,7 +286,7 @@ export function ProjectShell({
                 <Notice
                   variant="alert"
                   headline={`Couldn't open ${tried || 'the project'}`}
-                  detail={openError.message}
+                  detail={plainMessage(openError)}
                 />
               ) : null}
               <List aria-label={`${name} environments`}>

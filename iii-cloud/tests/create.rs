@@ -854,6 +854,13 @@ fn the_clouds_refusals_of_a_create_are_clear_codes() {
         environment_error(402, &body("PAYMENT_REQUIRED", "Upgrade.")).code,
         "PLAN_LIMIT"
     );
+    // A rate limit is not the plan's limit.
+    let rate = environment_error(429, &body("RATE_LIMITED", "Rate limit hit, slow down."));
+    assert_eq!(
+        (rate.code.as_str(), rate.status),
+        ("CLOUD_ERROR", Some(429))
+    );
+
     // Anything else keeps the cloud's own error.
     let other = environment_error(500, &body("INTERNAL", "down"));
     assert_eq!(
@@ -1916,4 +1923,21 @@ async fn a_repository_that_already_has_a_project_is_not_a_name_clash() {
         .await
         .unwrap_err();
     assert_eq!(err.code, "PROJECT_NAME_TAKEN");
+}
+
+#[tokio::test]
+async fn using_a_project_with_no_environment_says_to_create_one() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = cloud(&server, true).await;
+    get_first(
+        &server,
+        &format!("/teams/{TEAM}/projects/{P1}/environments"),
+        json!({"environments": []}),
+    )
+    .await;
+    let err = use_project(&h.ctx, use_req(&r.checkout, Some(P1), None))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "NO_ENVIRONMENT");
 }

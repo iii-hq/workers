@@ -3,6 +3,7 @@
   "function_id": "iii-cloud::propose",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
     "definitions": {
       "ProposeAction": {
         "description": "What `iii-cloud::propose` prepares for the person to confirm.",

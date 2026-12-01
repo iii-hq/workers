@@ -1,6 +1,6 @@
 // Manage (U5): the project's sidebar around an environment, an environment of another project, the page states (Mng9).
 // The home, the phone home and the env cards are gone: the project opens on its environment.
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { clock } from '../asked'
 import { boards } from '../fixtures'
 import { agent, apiPath, base, ENV, problems, T, TEAM } from '../fixtures/base'
@@ -23,9 +23,6 @@ import {
   ui,
   usePage,
 } from './util'
-
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
 
 usePage()
 
@@ -124,10 +121,10 @@ describe('the sidebar', () => {
     await settle()
     expect(el.querySelector('aside')).toBeNull()
     expect([...el.querySelectorAll('[data-segmented] [role=tab]')].map((t) => t.textContent)).toEqual([
-      'production',
-      'dev',
+      'production, not deployed yet',
+      'dev, live',
     ])
-    expect(el.querySelector('[data-segmented] [aria-selected=true]')?.textContent).toBe('dev')
+    expect(el.querySelector('[data-segmented] [aria-selected=true]')?.textContent).toBe('dev, live')
     expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('registry · dev')
     await click(btn('Back to Home'))
     expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Home')

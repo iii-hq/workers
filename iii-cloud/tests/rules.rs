@@ -1946,3 +1946,36 @@ fn a_value_problem_carries_its_variable_itself() {
         .expect("the fixture has one");
     assert_eq!(secret.variable.as_deref(), Some("SESSION_SECRET"));
 }
+
+#[test]
+fn a_literal_credential_never_leaves_in_the_excerpt_or_the_detail() {
+    let plan = json!({"issues": [{
+        "code": "LITERAL_CREDENTIAL", "kind": "fix_in_repo", "severity": "block",
+        "message": "api has a credential written in the file: sk_live_abc123def456.",
+        "location": {"file": "worker-compose.yaml", "line": 6},
+        "excerpt": {"start_line": 5, "lines": ["    env:", "      API_KEY: \"sk_live_abc123def456\"", "      MODE: prod"]}
+    }]});
+    let problems = plan_problems(&plan);
+    let all = serde_json::to_string(&problems).unwrap();
+    assert!(!all.contains("sk_live_abc123def456"), "{all}");
+    let p = &problems[0];
+    assert_eq!(
+        p.excerpt.as_ref().unwrap().lines[1],
+        "      API_KEY: \"[redacted]\""
+    );
+    // The other lines stay as written: the agent finds the line by them.
+    assert_eq!(p.excerpt.as_ref().unwrap().lines[2], "      MODE: prod");
+    assert_eq!(p.line, Some(6));
+}
+
+/// The fix does not name an iii version that goes stale.
+#[test]
+fn the_lock_missing_fix_names_no_iii_version() {
+    let issue = serde_json::json!({"location": {"file": "worker-compose.lock"}});
+    let fix =
+        iii_cloud::problems::plan_fix("LOCK_MISSING", &issue, &serde_json::json!({})).unwrap();
+    assert!(
+        fix.contains("worker-compose.yaml") && !fix.contains("0.27"),
+        "{fix}"
+    );
+}

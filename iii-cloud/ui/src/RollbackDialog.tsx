@@ -7,14 +7,13 @@ import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { ArrowRight, Lock, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
 import { cloudWrite, useCloud } from './api'
+import { TypedConfirm } from './CheckStage'
 import { servingOf } from './EnvOverview'
-import { useLocked } from './hub'
-import { barParts, barTotal, dealtIn, STAGE_GROUPS, sha7, took, usualOf, wentLiveOf, when } from './model'
+import { dialogWriteKey, LOCKED_WHY, settleWriteKey, useLocked } from './hub'
+import { barParts, barTotal, cap, dealtIn, STAGE_GROUPS, sha7, took, usualOf, wentLiveOf, when } from './model'
 import { Dot, ErrorPanel, Notice } from './parts'
 import { barScale, StageBar } from './StageBar'
 import type { CloudDeployment, DeploymentList, RollbackPreview, Status, WorkerError } from './types'
-
-const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 /** "12 h", "40 min": how long, coarsely. */
 const span = (ms: number) =>
@@ -47,7 +46,9 @@ export function RollbackDialog({
   const serving = servingOf(status, envId, cloud?.deployments)
   const preview = useCloud<RollbackPreview>(host, status, envId, `/deployments/${target.id}/rollback`)
   const [busy, setBusy] = useState(false)
+  const [typing, setTyping] = useState(false)
   const [error, setError] = useState<WorkerError | null>(null)
+  const production = !!status.project?.environments.find((e) => e.id === envId)?.production
   const mine = status.deploys.filter((d) => d.environment_id === envId)
   const usual = usualOf(wentLiveOf(mine))
   const now = Date.now()
@@ -69,9 +70,19 @@ export function RollbackDialog({
     setBusy(true)
     setError(null)
     try {
-      await cloudWrite(host, status, envId, 'POST', `/deployments/${target.id}/rollback`)
+      await cloudWrite(
+        host,
+        status,
+        envId,
+        'POST',
+        `/deployments/${target.id}/rollback`,
+        undefined,
+        dialogWriteKey('rollback', target.id),
+      )
+      settleWriteKey('rollback', target.id)
       onDone()
     } catch (err) {
+      settleWriteKey('rollback', target.id, err)
       setError({ code: errorCode(err) ?? 'ERROR', message: errorMessage(err) })
     } finally {
       setBusy(false)
@@ -171,7 +182,14 @@ export function RollbackDialog({
 
         {preview.error ? (
           <div className="iii-cloud-rb-pad">
-            <ErrorPanel error={preview.error} />
+            <ErrorPanel
+              error={preview.error}
+              action={
+                <Button variant="secondary" size="sm" onClick={preview.refetch}>
+                  Try again
+                </Button>
+              }
+            />
           </div>
         ) : preview.data ? (
           <>
@@ -205,14 +223,35 @@ export function RollbackDialog({
 
         <div className="iii-cloud-rb-foot">
           <span className="iii-cloud-desc iii-cloud-rb-only">Only you can confirm this. Your agent can't.</span>
+          {locked ? (
+            <span className="iii-cloud-desc" role="status">
+              {LOCKED_WHY}
+            </span>
+          ) : null}
           <Button variant="secondary" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={busy || locked || !preview.data} onClick={() => void confirm()}>
+          <Button
+            variant="primary"
+            disabled={busy || locked || !preview.data}
+            onClick={() => (production ? setTyping(true) : void confirm())}
+          >
             <RotateCcw size={16} aria-hidden />
             {`Roll back to #${target.number}`}
           </Button>
         </div>
+        {production ? (
+          <TypedConfirm
+            open={typing}
+            onOpenChange={setTyping}
+            name={env}
+            title={`Roll back ${env} to #${target.number}?`}
+            description={`${env} is production. #${target.number} comes back as a new deployment.`}
+            confirmLabel={`Roll back to #${target.number}`}
+            onConfirm={confirm}
+            locked={locked ? LOCKED_WHY : null}
+          />
+        ) : null}
       </DialogContent>
     </Dialog>
   )

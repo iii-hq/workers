@@ -1,5 +1,5 @@
 // What the check found, as CheckStage's sections show it: one deduplicated list (every count comes from it),
-// split by owner, then grouped by code and file ("21 variables have no value in iii cloud").
+// split by owner. Rows that say the same thing (`groupSame`: same title and words) are one row with a count.
 
 import {
   agentAsks,

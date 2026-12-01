@@ -16,7 +16,7 @@ const APP_STAGES = new Set(['workers', 'healthcheck'])
 const COMMAND_STAGES = new Set(['release', 'compose_up', 'routes'])
 const NO_WRITE = {
   api_key:
-    "An API key can't write secrets and variables. Set them in iii cloud's console, or sign in with the browser.",
+    "An API key can't write secrets and variables. Set them on iii cloud's website, or sign in with the browser.",
   role: "Changing production's secrets and variables takes Owner or Admin.",
 } as const
 

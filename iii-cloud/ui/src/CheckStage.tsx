@@ -14,6 +14,7 @@ import {
   DialogDescription,
   DialogTitle,
   Input,
+  LiveRegion,
   TerminalStream,
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
@@ -21,12 +22,23 @@ import { ChevronDown, CircleAlert, CircleDashed, Check as Done, Info, Loader2 } 
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { AgentBar, AgentControls, StateMark } from './AgentRow'
 import { useDeployments } from './api'
-import { askedAt, clock, FOLDER_NOTE, useFolderNote, useLaunch } from './asked'
+import {
+  announce,
+  askedAt,
+  clearAnnouncement,
+  clock,
+  FOLDER_NOTE,
+  useAnnouncement,
+  useFolderNote,
+  useLaunch,
+} from './asked'
 import { ConfigImportDialog } from './ConfigImport'
+import { servingOf } from './EnvOverview'
 import { configAction, findings, groupSame, type Item, location, needsYou } from './findings'
 import { canOpenChat, handOff, openAgentChat } from './handoff'
 import { hubOf, useActions, useCheckError, useChecking, useLocked, useMovedFrom } from './hub'
 import {
+  ACTIVE_AGENT,
   activeSameKind,
   agentAsks,
   agentWorking,
@@ -46,6 +58,7 @@ import {
   isPersonValue,
   lastWentLive,
   listMayHideServing,
+  mergedAndLive,
   minutesLabel,
   needsAction,
   notConnected,
@@ -85,12 +98,12 @@ import {
   PageAction,
   SectionCard,
   Spinner,
-  StatusChip,
+  StatePill,
   StepHeader,
   useNow,
 } from './parts'
 import type { Route } from './route'
-import type { AgentRun, AgentState, Check, CheckRequest, Deploy, Run, Status, ValuesSaved, WorkerError } from './types'
+import type { AgentRun, Check, CheckRequest, Deploy, Run, Status, ValuesSaved, WorkerError } from './types'
 import { ValuesCard } from './ValuesCard'
 import { useValues, ValuesDialog } from './ValuesEditor'
 
@@ -136,14 +149,22 @@ type Stop = {
 }
 
 const DOCKER_DOCS = 'https://docs.docker.com/get-started/get-docker/'
+/** Where the local run stops for Docker: what each code says first (the worker's own words follow). */
+const DOCKER_HEAD: Record<string, string> = {
+  DOCKER_MISSING: "Docker isn't installed on this machine",
+  DOCKER_NOT_RUNNING: "Docker isn't running on this machine",
+  DOCKER_PERMISSION: "This user isn't allowed to use Docker on this machine",
+  DOCKER_FAILED: 'Docker stopped the local run on this machine',
+}
 const AT_LEAST =
   'iii cloud stops at the first thing it cannot accept, so more can show up after the first round is fixed.'
 const UNLOCKS = 'Unlocks when a check passes'
+/** Rows of "You" and "Your agent" shown before "Show N more". */
+const ROWS_SHOWN = 5
 /** Worker notes about what the local run did to files: a quiet line under Details, never a warning. */
 const QUIET = new Set(['RUN_LEFT_FILES', 'RUN_FILES_RESTORED'])
 /** A sentence with its end mark: the worker's own messages may have none ("iii cloud answered 503"). */
 const sentence = (t: string) => (/[.!?]$/.test(t.trim()) ? t.trim() : `${t.trim()}.`)
-const ACTIVE: AgentState[] = ['starting', 'working', 'waiting_for_you', 'waiting', 'stalled']
 const MARKS = {
   ok: [Done, 'done'],
   bad: [CircleAlert, 'problem'],
@@ -156,7 +177,7 @@ const elapsed = (ms: number) => {
   const t = Math.max(0, Math.round(ms / 1000))
   return t < 60 ? `${t} s` : `${Math.floor(t / 60)} min ${t % 60} s`
 }
-const agentOn = (s: Status) => !!s.agent && ACTIVE.includes(s.agent.state)
+const agentOn = (s: Status) => !!s.agent && ACTIVE_AGENT.includes(s.agent.state)
 
 /**
  * The failed deployment a deploy-fix agent is on: the one its hand-off names (`handoff_brief.deploy`), else the
@@ -290,11 +311,27 @@ export function ActionBar({ narrow, action, note }: { narrow: boolean; action?: 
   )
 }
 
+/** The one polite live region of the check, mounted for the whole check: its outcome and the hand-off are said here. */
+function Announcer() {
+  return <LiveRegion announcement={useAnnouncement()} />
+}
+
+/** Said once where the agent's buttons are greyed: this console has no chat to start the agent in. */
+export function NoChatNote() {
+  return (
+    <p className="iii-cloud-cs-sub iii-cloud-cs-nochat">
+      This console has no agent chat, so the buttons that start your agent are off. Fix this in your files and check
+      again, or tell your agent yourself in its own tool.
+    </p>
+  )
+}
+
 /** A link to GitHub, as the canvas draws it: text, underlined, no button. */
-function TextLink({ href, children }: { href: string; children: ReactNode }) {
+export function TextLink({ href, children }: { href: string; children: ReactNode }) {
   return (
     <a className="iii-cloud-link iii-cloud-small" href={href} target="_blank" rel="noreferrer">
       {children}
+      <span className="iii-cloud-cs-sr"> (opens in a new tab)</span>
     </a>
   )
 }
@@ -406,20 +443,23 @@ export function MergeConflict({ host, status, error }: { host: Host; status: Sta
         : `Merge ${status.project?.checkout.branch ?? 'your branch'} into the worktree and resolve the conflicts${files.length ? ` in ${files.join(', ')}` : ''}, then check again.`,
     )
   return (
-    <ErrorPanel
-      error={error}
-      variant="warn"
-      action={
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={!status.check || !host.chat?.compose || launching}
-          onClick={ask}
-        >
-          {open ? 'Ask your agent to finish the merge' : 'Ask your agent to bring your commits in'}
-        </Button>
-      }
-    />
+    <>
+      <ErrorPanel
+        error={error}
+        variant="warn"
+        action={
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={!status.check || !host.chat?.compose || launching}
+            onClick={ask}
+          >
+            {open ? 'Ask your agent to finish the merge' : 'Ask your agent to bring your commits in'}
+          </Button>
+        }
+      />
+      {host.chat?.compose ? null : <NoChatNote />}
+    </>
   )
 }
 
@@ -615,8 +655,10 @@ function planRows(s: Status, c: Check): { rows: Row[]; foot?: string } {
       {
         key: 'overrides',
         mark: n ? 'bad' : 'ok',
-        label: 'Console settings match your compose file',
-        state: n ? `${n} ${n === 1 ? 'differs' : 'differ'}` : 'none differ',
+        label: n
+          ? `${n === 1 ? 'A console setting differs' : `${n} console settings differ`} from your compose file`
+          : 'Console settings match your compose file',
+        state: n ? 'needs you' : 'none differ',
       },
     )
   }
@@ -693,13 +735,16 @@ export function LineList({
   lines,
   opened,
   setOpened,
+  busy,
 }: {
   lines: CheckLine[]
   opened: Record<string, boolean>
   setOpened: (f: (o: Record<string, boolean>) => Record<string, boolean>) => void
+  /** The lines are still being read: assistive tech waits for them. */
+  busy?: boolean
 }) {
   return (
-    <div className="iii-cloud-cs-lines">
+    <div className="iii-cloud-cs-lines" aria-busy={busy || undefined}>
       {lines.map((l) => (
         <div key={l.key} className="iii-cloud-cs-lineblock">
           <LineButton
@@ -893,6 +938,7 @@ function Acts({ acts, deployLocked }: { acts: Act[]; deployLocked: boolean }) {
           <Button key={act.label} asChild size="sm" variant="secondary">
             <a href={act.href} target="_blank" rel="noreferrer">
               {act.label}
+              <span className="iii-cloud-cs-sr"> (opens in a new tab)</span>
             </a>
           </Button>
         ) : (
@@ -1018,7 +1064,8 @@ function DeployFacts({
             {`${env.name} moves from ${env.branch} to its own branch, ${way.own}. ${env.branch} is not pushed.${serving ? ` After this deploy, a merge into ${env.branch} no longer deploys ${env.name}.` : ''}`}
           </li>
         ) : null}
-        {pr && !pr.main_moved ? <li>{`${pr.base} has not moved since the check.`}</li> : null}
+        {env.production && s.pr_error ? <li>{`The pull request can't be read: ${plainMessage(s.pr_error)}`}</li> : null}
+        {pr && pr.state !== 'MERGED' && !pr.main_moved ? <li>{`${pr.base} has not moved since the check.`}</li> : null}
         {env.production && role && !/^(owner|admin)$/i.test(role) ? (
           <li>{`Deploying to ${env.name} takes Owner or Admin. You are ${role}. iii cloud decides; if it refuses, its answer shows here.`}</li>
         ) : null}
@@ -1063,6 +1110,8 @@ export function CheckStage(props: CheckStageProps) {
   // The check's lines open by themselves when they failed; a click overrides that for the line.
   const [opened, setOpened] = useState<{ plan?: boolean; run?: boolean }>({})
   const [showWarnings, setShowWarnings] = useState(false)
+  // "You" and "Your agent" show the first few rows; the rest opens on request.
+  const [all, setAll] = useState({ you: false, agent: false })
   // The check this page saw running: when it ends not ready, the agent may start (once).
   const watch = useRef<{ base: string | null } | null>(null)
 
@@ -1121,13 +1170,45 @@ export function CheckStage(props: CheckStageProps) {
   const ask = () => void handOff(host, s, 'ready')
   const canAsk = !!host.chat?.compose && !launching
 
+  // Only a merged pull request asks which deployment is serving (its "merged and live").
+  const feed = useDeployments(host, s, usablePr(s)?.state === 'MERGED' ? envId : null)
+  const serving = servingOf(s, envId, feed.data?.deployments)
   const values = useValues(host, s, c ? { manifest: c.manifest || null } : null)
   // The review editor over these names (the values card's "Set values"); null: closed.
   const [editing, setEditing] = useState<string[] | null>(null)
 
+  // The outcome, said once when the check ends: passed, or where it stopped (the page's one live region).
+  // The check and the run on screen when it started running, and whether that run was already going. A real run
+  // ends on the same check and run (the worker updates them in place), so a run seen running ends loudly; only a
+  // refused "Check again" (same ids, the shown run was not running) says nothing, for nothing ran.
+  const wasRunning = useRef<{ check?: string; run?: string; going: boolean } | null>(null)
+  useEffect(() => {
+    if (running) {
+      wasRunning.current ??= { check: c?.id, run: run?.id, going: run?.status === 'running' }
+      return
+    }
+    const began = wasRunning.current
+    if (!began || !c) return
+    wasRunning.current = null
+    if (!began.going && began.check === c.id && began.run === run?.id) return
+    const e = run?.status === 'failed' ? run.error : null
+    announce(
+      c.ready
+        ? `${sha7(c.commit)} passed.`
+        : e?.code === 'RUN_CANCELLED'
+          ? 'You stopped the local run.'
+          : e
+            ? `The check stopped at ${stageLabel(e.stage)}.`
+            : 'The check ended with problems.',
+    )
+  })
+  // What was said belongs to this environment's check: another one's screen starts with nothing said.
+  useEffect(() => () => clearAnnouncement(), [envId])
+
   if (!c && !running) {
     return (
       <div className="iii-cloud-cs" data-narrow={narrow ? '' : undefined}>
+        <Announcer />
         <ScreenHead
           title={`Check ${source} for ${env}`}
           sub={<GoesSub s={s} c={null} env={env} onChange={onChange} />}
@@ -1189,9 +1270,11 @@ export function CheckStage(props: CheckStageProps) {
   const runError = run?.status === 'failed' && !running ? run.error : null
   const agentRun =
     !!runError &&
+    runError.code !== 'RUN_CANCELLED' &&
     (runError.owner
       ? runError.owner === 'agent' && !runError.withheld
-      : !['DOCKER_MISSING', 'RUN_REPLACED'].includes(runError.code) &&
+      : !(runError.code in DOCKER_HEAD) &&
+        !['RUN_REPLACED', 'RUN_CANCELLED'].includes(runError.code) &&
         !openProblems(s, true).some((x) => x.source === 'check_here') &&
         !missing.length)
   // What the person owes first, said for a withheld failure.
@@ -1246,6 +1329,9 @@ export function CheckStage(props: CheckStageProps) {
   const assisted = !!p?.environment && !p.environment.production
   const pr = assisted ? null : usablePr(s)
   const production = !!p?.environment?.production
+  // A merged pull request stays: its deploy resumes from the merged commit, with nothing left to merge.
+  const merged = pr?.state === 'MERGED'
+  const live = !assisted && mergedAndLive(s, serving)
   const deploy = async () => {
     const d = await call<Deploy>(
       'deploy',
@@ -1389,25 +1475,31 @@ export function CheckStage(props: CheckStageProps) {
         acts: [
           { label: `Check ${sha7(tipHere)}`, onClick: () => void useCheckout(), disabled: running },
           ...(deployableCheck(c)
-            ? [{ label: `Deploy ${sha7(c.commit)} without it`, onClick: startDeploy, deploys: true }]
+            ? [
+                {
+                  label: `Deploy the checked commit ${sha7(c.commit)}, leaving out the newer commits on ${source}`,
+                  onClick: startDeploy,
+                  deploys: true,
+                },
+              ]
             : []),
         ],
         lock: `Check ${sha7(tipHere)} first.`,
       })
     }
-    if (err?.code === 'DOCKER_MISSING') {
+    if (err && err.code in DOCKER_HEAD) {
       const cloudN = open.filter((x) => x.source === 'cloud_plan').length
       stops.push({
         key: 'docker',
         variant: 'alert',
-        headline: "Docker isn't running on this machine",
-        detail: `The local run starts a database and your workers in containers.${cloudPending(c) ? '' : ` iii cloud's plan still ran: ${cloudN ? plural(cloudN, 'problem') : 'no problems'}.`}`,
+        headline: DOCKER_HEAD[err.code],
+        detail: `${err.code === 'DOCKER_FAILED' ? `${sentence(plainMessage(err))} ` : ''}The local run starts a database and your workers in containers.${cloudPending(c) ? '' : ` iii cloud's plan still ran: ${cloudN ? plural(cloudN, 'problem') : 'no problems'}.`}`,
         acts: [
           { label: 'Run again', onClick: checkAgain, disabled: running },
-          { label: 'How to start Docker', href: DOCKER_DOCS },
+          { label: err.code === 'DOCKER_MISSING' ? 'How to install Docker' : 'How to start Docker', href: DOCKER_DOCS },
         ],
       })
-    } else if (err?.owner === 'replaced') {
+    } else if (err?.owner === 'replaced' && err.code !== 'RUN_CANCELLED') {
       // When the newer run is another environment's on the same folder, say whose.
       const newer = (s.checks ?? []).find(
         (x) => x.environment_id !== c.environment_id && Date.parse(x.checked_at) > Date.parse(c.checked_at),
@@ -1420,6 +1512,14 @@ export function CheckStage(props: CheckStageProps) {
         headline: `A newer run replaced this one${newerEnv ? ` in ${newerEnv}` : ''}.`,
         detail: '',
         acts: [],
+      })
+    } else if (err?.code === 'RUN_CANCELLED') {
+      stops.push({
+        key: 'run',
+        variant: 'info',
+        headline: 'You stopped the local run',
+        detail: 'Nothing was checked here. Run it again when you want it checked.',
+        acts: [{ label: 'Run again', onClick: checkAgain, disabled: running }],
       })
     } else if (
       err &&
@@ -1510,7 +1610,7 @@ export function CheckStage(props: CheckStageProps) {
             }
           : deployBusy(s, d, env)),
         acts: [
-          { label: `Follow #${d.number}`, onClick: () => go({ at: 'deploy', env: envId, deploy: d.id }) },
+          { label: `Watch deployment #${d.number}`, onClick: () => go({ at: 'deploy', env: envId, deploy: d.id }) },
           ...(held ? openInCloud(d) : []),
         ],
         lock: held
@@ -1529,7 +1629,8 @@ export function CheckStage(props: CheckStageProps) {
     }
     const tip = envHead(s, envId)
     // ponytail: equality only; a check commit that merely contains the tip still warns until the backend reports ancestry.
-    if (tip && sha7(tip) !== sha7(c.base) && sha7(tip) !== sha7(c.commit)) {
+    // A merged pull request moved the branch to its own merge commit: the worker pinned the target (verify_merge).
+    if (tip && pr?.state !== 'MERGED' && sha7(tip) !== sha7(c.base) && sha7(tip) !== sha7(c.commit)) {
       stops.push({
         key: 'moved',
         variant: 'warn',
@@ -1554,7 +1655,7 @@ export function CheckStage(props: CheckStageProps) {
       })
     }
     // A pull request GitHub cannot merge: Deploy would merge it.
-    if (pr && (pr.checks === 'failing' || pr.mergeable === 'CONFLICTING')) {
+    if (pr && pr.state !== 'MERGED' && (pr.checks === 'failing' || pr.mergeable === 'CONFLICTING')) {
       stops.push({
         key: 'prblocked',
         variant: 'warn',
@@ -1582,17 +1683,21 @@ export function CheckStage(props: CheckStageProps) {
     wayNow?.way === 'assisted' && wayNow.taken
       ? {
           title: `${follower ?? 'Another environment'} follows ${targetNow}`,
-          detail: `Deploy will refuse: ${targetNow} cannot be followed by two environments. Change what ${env} or ${follower ?? 'the other one'} follows in iii cloud, then check again.`,
+          detail: `Deploy will refuse: ${targetNow} cannot be tracked by two environments. Change what ${env} or ${follower ?? 'the other one'} follows in iii cloud, then check again.`,
         }
       : null
   // Production deploys through a pull request that merges: without one there is nothing to merge, and one that is
   // behind its branch needs a new check. Every control that deploys obeys it, "without it" and the dialog too.
   const prLock =
-    !assisted && deployable && !pr
-      ? 'Production deploys through a pull request: open it first.'
-      : !assisted && pr?.main_moved
-        ? `${pr.base} moved since the pull request was checked. Check again.`
-        : undefined
+    !assisted && s.pr_error
+      ? `The pull request can't be read: ${plainMessage(s.pr_error)}`
+      : !assisted && deployable && !pr
+        ? 'Production deploys through a pull request: open it first.'
+        : !assisted && pr && live
+          ? `Pull request #${pr.number} is merged and live: nothing new to deploy.`
+          : !assisted && pr?.main_moved && pr.state !== 'MERGED'
+            ? `${pr.base} moved since the pull request was checked. Check again.`
+            : undefined
   const staleDeploy = !!error && CHECK_AGAIN.has(error.code)
   // Every control that deploys obeys these: another deployment going, signed out, an out-of-date page, a deploy being
   // sent, the agent fixing a failed deployment. (Its own stop's lock, "Check X first", is the one it overrides.)
@@ -1613,31 +1718,41 @@ export function CheckStage(props: CheckStageProps) {
   // Deploy is really open: no lock of any kind (the agent's pull request step is the next one in production).
   const canDeployNow = deployable && !running && !(lock ?? takenLock ?? deployLock)
   const cause =
-    err?.code === 'DOCKER_MISSING'
+    err && err.code in DOCKER_HEAD
       ? {
           title: "the local run didn't finish",
-          line: "Docker isn't running, so the local run didn't finish",
-          dialog: "the local run didn't finish (Docker isn't running)",
+          line: `${DOCKER_HEAD[err.code]}, so the local run didn't finish`,
+          dialog: `the local run didn't finish (${DOCKER_HEAD[err.code]})`,
         }
-      : err?.owner === 'replaced'
+      : err?.code === 'RUN_CANCELLED'
         ? {
-            title: "the local run didn't finish",
-            line: 'a newer run replaced the local run',
-            dialog: 'a newer run replaced the local run',
+            title: 'you stopped the local run',
+            line: 'you stopped the local run',
+            dialog: 'you stopped the local run',
           }
-        : err
+        : err?.owner === 'replaced'
           ? {
               title: "the local run didn't finish",
-              line: `the local run failed at ${stageLabel(err.stage)}`,
-              dialog: `the local run failed at ${stageLabel(err.stage)}`,
+              line: 'a newer run replaced the local run',
+              dialog: 'a newer run replaced the local run',
             }
-          : run
+          : err
             ? {
-                title: 'something is open here',
-                line: 'something found here is still open',
-                dialog: 'something found here is still open',
+                title: "the local run didn't finish",
+                line: `the local run failed at ${stageLabel(err.stage)}`,
+                dialog: `the local run failed at ${stageLabel(err.stage)}`,
               }
-            : { title: 'the local run is left', line: "the local run hasn't run", dialog: "the local run hasn't run" }
+            : run
+              ? {
+                  title: 'something is open here',
+                  line: 'something found here is still open',
+                  dialog: 'something found here is still open',
+                }
+              : {
+                  title: "the local run hasn't started",
+                  line: "the local run hasn't run",
+                  dialog: "the local run hasn't run",
+                }
 
   const prWords = pr
     ? { passing: 'passed', failing: 'failed', pending: 'are running', none: 'have not run' }[pr.checks]
@@ -1654,9 +1769,13 @@ export function CheckStage(props: CheckStageProps) {
             !production
               ? `ready to deploy to ${env}`
               : pr
-                ? pr.main_moved
-                  ? `${pr.base} moved since the pull request`
-                  : `pull request #${pr.number} is ready to merge`
+                ? merged
+                  ? live
+                    ? `pull request #${pr.number} is merged and live`
+                    : `pull request #${pr.number} is merged, ready to deploy`
+                  : pr.main_moved
+                    ? `${pr.base} moved since the pull request`
+                    : `pull request #${pr.number} is ready to merge`
                 : `${env} deploys through a pull request`
           }`
         : // Deploy is open and what is listed is not what it waits for (the agent's failed run): say what was not checked.
@@ -1680,7 +1799,7 @@ export function CheckStage(props: CheckStageProps) {
           : deployable
             ? `iii cloud's plan accepts ${sha} · ${cause.title}`
             : `Not ready for ${env} yet`
-  const chip = running ? <StatusChip live>Checking</StatusChip> : null
+  const chip = running ? <StatePill state={{ label: 'Checking', tone: 'live' }} /> : null
 
   const sub = (
     <>
@@ -1695,7 +1814,8 @@ export function CheckStage(props: CheckStageProps) {
       {production && c && !replaced && !running && deployable ? (
         pr ? (
           <p className="iii-cloud-cs-sub">
-            Pull request #{pr.number}, <Mono>{pr.head}</Mono> → {pr.base} · GitHub checks {prWords} ·{' '}
+            Pull request #{pr.number}, <Mono>{pr.head}</Mono> → {pr.base} ·{' '}
+            {merged ? (live ? 'merged and live' : 'merged') : `GitHub checks ${prWords}`} ·{' '}
             <TextLink href={pr.url}>Open on GitHub</TextLink>
           </p>
         ) : (
@@ -1703,6 +1823,12 @@ export function CheckStage(props: CheckStageProps) {
             No pull request yet. Your agent opens it with these commits; merging it here deploys.
           </p>
         )
+      ) : null}
+      {production && s.pr_error ? (
+        <p className="iii-cloud-cs-sub iii-cloud-cs-warnline">
+          <Dot tone="warn" />
+          {plainMessage(s.pr_error)} {plainDetail(s.pr_error)}
+        </p>
       ) : null}
       {unchecked ? (
         <p className="iii-cloud-cs-sub iii-cloud-cs-warnline">
@@ -1720,11 +1846,19 @@ export function CheckStage(props: CheckStageProps) {
 
   // `note` is the reason under the header's action (only a lock says one: the canvas draws no line otherwise);
   // `barNote` is the phone bar's line under the same action.
-  const checkBtn = (
-    <Button variant="secondary" disabled={running} onClick={checkAgain}>
-      Check again
-    </Button>
-  )
+  // When nothing in the header is enabled (Deploy is locked), the panel's first way on is the header's primary.
+  const recovery = running
+    ? undefined
+    : stops
+        .filter((x) => ['signin', 'plan', 'docker', 'run'].includes(x.key))
+        .flatMap((x) => x.acts)
+        .find((x) => x.onClick && !x.href && !x.disabled)
+  const checkBtn =
+    recovery?.onClick === checkAgain ? null : (
+      <Button variant="secondary" disabled={running} onClick={checkAgain}>
+        Check again
+      </Button>
+    )
   const askPr = production && deployable && !pr
   const prAgent = activeSameKind(s, 'pull_request')
   let primary: ReactNode
@@ -1745,21 +1879,27 @@ export function CheckStage(props: CheckStageProps) {
     const off = lock ?? takenLock ?? prLock ?? deployLock
     primary = (
       <PageAction disabled={!!off || running} onClick={startDeploy}>
-        {assisted ? `Deploy to ${env}…` : `Merge and deploy to ${env}…`}
+        {assisted ? `Deploy to ${env}…` : merged ? `Deploy to ${env}…` : `Merge and deploy to ${env}…`}
       </PageAction>
     )
     note = off
     barNote = off ?? barNote
   } else {
-    primary = <PageAction onClick={() => undefined} disabled>{`Deploy to ${env}`}</PageAction>
     // The reason says what the button waits for in this state; the phone bar says the same under it.
-    note = barNote = running
+    const waits = running
       ? 'Unlocks when this check passes'
       : c && problemsN
         ? problemsN === 1
           ? 'Unlocks when the problem below is fixed'
           : `Unlocks when the ${problemsN} problems below are fixed`
         : UNLOCKS
+    if (recovery) {
+      primary = <PageAction onClick={recovery.onClick as () => void}>{recovery.label}</PageAction>
+      note = barNote = `Deploy to ${env}: ${waits.charAt(0).toLowerCase()}${waits.slice(1)}`
+    } else {
+      primary = <PageAction onClick={() => undefined} disabled>{`Deploy to ${env}`}</PageAction>
+      note = barNote = waits
+    }
   }
   const action = (
     <span className="iii-cloud-row">
@@ -1778,7 +1918,7 @@ export function CheckStage(props: CheckStageProps) {
   const progress =
     spentNow != null ? ` · ${elapsed(spentNow)} so far${left >= 1000 ? `, about ${elapsed(left)} left` : ''}` : ''
 
-  // "Skip for now" and its Undo: the workers' config warning (`problem::skip`); then the check runs again.
+  // "Ignore this warning for now" and its Undo: the workers' config warning (`problem::skip`); then the check runs again.
   const skipConfig = async (on: boolean) => {
     const out = await call('skip', 'iii-cloud::problem::skip', {
       environment_id: envId,
@@ -1787,6 +1927,10 @@ export function CheckStage(props: CheckStageProps) {
     })
     if (out !== null) checkAgain()
   }
+  const stopRun = () =>
+    void call('cancel', 'iii-cloud::check::cancel', run?.id ? { run_id: run.id } : {}).then(() =>
+      hubOf(host).refresh(false),
+    )
   const choose = (o: Override, choice: 'file' | 'console') => {
     const done = () =>
       call('choose', 'iii-cloud::override::choose', { environment_id: envId, setting: o.setting, choice })
@@ -2056,6 +2200,14 @@ export function CheckStage(props: CheckStageProps) {
         state: elapsed(now - start),
         opens: true,
       })
+      runLine.foot = (
+        <div className="iii-cloud-cs-lfoot">
+          <p>Started {clock(r.started_at)}. Stopping it leaves nothing running here.</p>
+          <Button size="sm" variant="secondary" disabled={busy === 'cancel'} onClick={stopRun}>
+            Stop the local run
+          </Button>
+        </div>
+      )
     } else if (r.status === 'passed') {
       Object.assign(runLine, {
         mark: 'ok',
@@ -2064,15 +2216,17 @@ export function CheckStage(props: CheckStageProps) {
           ? 'reused'
           : `passed${r.finished_at ? ` · ${duration(Date.parse(r.finished_at) - start)}` : ''}`,
       })
-    } else if (r.error?.code === 'DOCKER_MISSING') {
+    } else if (r.error && r.error.code in DOCKER_HEAD) {
       // Nothing ran: its foot says why (the stages would all read "skipped").
       Object.assign(runLine, {
         mark: 'bad',
-        sub: "Docker isn't running on this machine",
+        sub: DOCKER_HEAD[r.error.code],
         state: 'not run',
         opens: true,
         body: null,
       })
+    } else if (r.error?.code === 'RUN_CANCELLED') {
+      Object.assign(runLine, { mark: 'wait', sub: 'You stopped the local run', state: 'stopped', body: null })
     } else if (r.error?.owner === 'replaced') {
       Object.assign(runLine, {
         mark: 'wait',
@@ -2140,7 +2294,7 @@ export function CheckStage(props: CheckStageProps) {
               {`Copy ${configDir(i.problem) ?? 'the config folder'} to iii cloud`}
             </Button>
             <Button size="sm" variant="ghost" disabled={busy === 'skip'} onClick={() => void skipConfig(true)}>
-              Skip for now
+              Ignore this warning for now
             </Button>
             {envPageUrl(s, 'config') ? (
               <LinkButton href={envPageUrl(s, 'config') as string}>Open in iii cloud</LinkButton>
@@ -2152,35 +2306,67 @@ export function CheckStage(props: CheckStageProps) {
   ))
 
   const showProblems = !replaced && !!c && (problemsN > 0 || warnings.length > 0 || running)
-  const ownRows = !replaced && (
-    <>
-      {groupSame(needItems).map((g) => (
-        <ProblemRow key={g[0].key} owner="you" mark="alert" tag="You">
-          <PlainNeed items={g} />
-        </ProblemRow>
-      ))}
-      {decide.map((o) => (
-        <ProblemRow key={o.setting} owner="you" mark="alert" tag="You">
-          <DecisionRow o={o} env={env} file={appFile(s).path} canAsk={canAsk} pick={(ch) => choose(o, ch)} />
-        </ProblemRow>
-      ))}
-      {takenRow ? (
-        <ProblemRow owner="you" mark="alert" tag="You">
-          <span className="iii-cloud-cs-label">{takenRow.title}</span>
-          <span className="iii-cloud-cs-detail">{takenRow.detail}</span>
-        </ProblemRow>
-      ) : null}
-    </>
-  )
   const agentTag = (l: Line) =>
     asks && l === (leader ?? lines[0])
       ? 'Your agent · asks you'
       : l === leader
         ? 'Your agent · fixing'
         : 'Your agent · next'
+  const youRows: ReactNode[] = replaced
+    ? []
+    : [
+        ...groupSame(needItems).map((g) => (
+          <ProblemRow key={g[0].key} owner="you" mark="alert" tag="You">
+            <PlainNeed items={g} />
+          </ProblemRow>
+        )),
+        ...decide.map((o) => (
+          <ProblemRow key={o.setting} owner="you" mark="alert" tag="You">
+            <DecisionRow o={o} env={env} file={appFile(s).path} canAsk={canAsk} pick={(ch) => choose(o, ch)} />
+          </ProblemRow>
+        )),
+        ...(takenRow
+          ? [
+              <ProblemRow key="taken" owner="you" mark="alert" tag="You">
+                <span className="iii-cloud-cs-label">{takenRow.title}</span>
+                <span className="iii-cloud-cs-detail">{takenRow.detail}</span>
+              </ProblemRow>,
+            ]
+          : []),
+      ]
+  const agentRows = lines.map((l) => {
+    const isNow = l === leader
+    return (
+      <ProblemRow key={l.key} owner="agent" mark={isNow ? 'ring' : 'dashed'} tag={agentTag(l)}>
+        <span className="iii-cloud-cs-label">{l.title}</span>
+        {(isNow ? (a?.note ?? l.detail) : l.detail) ? (
+          <span className="iii-cloud-cs-detail">{isNow ? (a?.note ?? l.detail) : l.detail}</span>
+        ) : null}
+      </ProblemRow>
+    )
+  })
+  /** The first rows, then "Show N more" (the list's own button, aria-expanded). */
+  const capped = (rows: ReactNode[], who: 'you' | 'agent') => (
+    <>
+      {all[who] ? rows : rows.slice(0, ROWS_SHOWN)}
+      {rows.length > ROWS_SHOWN ? (
+        <li className="iii-cloud-cs-pmore">
+          <button
+            type="button"
+            className="iii-cloud-linkbtn iii-cloud-small"
+            aria-expanded={all[who]}
+            onClick={() => setAll({ ...all, [who]: !all[who] })}
+          >
+            {all[who] ? 'Show fewer' : `Show ${rows.length - ROWS_SHOWN} more`}
+          </button>
+        </li>
+      ) : null}
+    </>
+  )
 
   return (
     <div className="iii-cloud-cs" data-narrow={narrow ? '' : undefined}>
+      <Announcer />
       <ScreenHead title={title} chip={chip} sub={sub} action={action} note={note} narrow={narrow} />
       {panel}
       {shownError ? <ActionError host={host} status={s} error={shownError} checkAgain={checkAgain} go={go} /> : null}
@@ -2194,6 +2380,8 @@ export function CheckStage(props: CheckStageProps) {
           action={<Acts acts={x.acts} deployLocked={deployLocked} />}
         />
       ))}
+
+      {host.chat?.compose || replaced || !(lines.length || decide.length || askPr) ? null : <NoChatNote />}
 
       {bar ? <AgentBar {...bar} /> : null}
 
@@ -2216,7 +2404,7 @@ export function CheckStage(props: CheckStageProps) {
           }
           flush
         >
-          <LineList lines={checkLines} opened={opened} setOpened={setOpened} />
+          <LineList lines={checkLines} opened={opened} setOpened={setOpened} busy={running} />
         </SectionCard>
       ) : null}
 
@@ -2234,18 +2422,8 @@ export function CheckStage(props: CheckStageProps) {
           flush
         >
           <ul className="iii-cloud-cs-plist">
-            {ownRows}
-            {lines.map((l) => {
-              const isNow = l === leader
-              return (
-                <ProblemRow key={l.key} owner="agent" mark={isNow ? 'ring' : 'dashed'} tag={agentTag(l)}>
-                  <span className="iii-cloud-cs-label">{l.title}</span>
-                  {(isNow ? (a?.note ?? l.detail) : l.detail) ? (
-                    <span className="iii-cloud-cs-detail">{isNow ? (a?.note ?? l.detail) : l.detail}</span>
-                  ) : null}
-                </ProblemRow>
-              )
-            })}
+            {capped(youRows, 'you')}
+            {capped(agentRows, 'agent')}
             <li className="iii-cloud-cs-pwarn">
               <span>
                 {warnings.length
@@ -2358,13 +2536,19 @@ export function CheckStage(props: CheckStageProps) {
           open={confirming}
           onOpenChange={setConfirming}
           name={env}
-          title={`Deploy ${sha7(c.commit)} of ${p.cloud_project?.name ?? p.repository} to ${env}?`}
-          description={
-            pr
-              ? `This merges pull request #${pr.number} (${pr.head}) into ${pr.base}. The merge starts the deploy in iii cloud, and this page follows it.`
-              : `This pushes ${sha7(c.commit)} to ${targetNow} and starts the deploy in iii cloud; this page follows it.`
+          title={
+            pr && !merged
+              ? `Merge pull request #${pr.number} and deploy to ${env}?`
+              : `Deploy ${sha7(c.commit)} of ${p.cloud_project?.name ?? p.repository} to ${env}?`
           }
-          confirmLabel={pr ? 'Merge and deploy' : 'Deploy'}
+          description={
+            pr && merged
+              ? `Pull request #${pr.number} is already merged into ${pr.base}. This deploys its merged commit to ${env}, and this page follows it.`
+              : pr
+                ? `This merges pull request #${pr.number} (${pr.head}) into ${pr.base}. Afterwards ${env} runs ${c.manifest || appFile(s).path}. ${env} serves your users, and the merge can't be undone here: undoing it is another pull request. The merge starts the deploy in iii cloud, and this page follows it.`
+                : `This pushes ${sha7(c.commit)} to ${targetNow} and starts the deploy in iii cloud; this page follows it.`
+          }
+          confirmLabel={pr && !merged ? 'Merge and deploy' : 'Deploy'}
           onConfirm={deploy}
           typed={production || unchecked}
           facts={<DeployFacts host={host} s={s} c={c} unchecked={unchecked ? cause.dialog : null} />}

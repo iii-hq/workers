@@ -53,14 +53,28 @@ export const activityStatus: Status = {
   deploys: [deploy(58, '7c72cca'), deploy(55, '5d1a2b3'), deploy(53, '7c72cca'), deploy(46, '3a4b5c6')],
 }
 
-const none: Values = { ...devSecretValues, environment_id: ENV.id, environment: ENV.name, manifest: 'worker-compose.yaml', items: [] }
+const none: Values = {
+  ...devSecretValues,
+  environment_id: ENV.id,
+  environment: ENV.name,
+  manifest: 'worker-compose.yaml',
+  items: [],
+}
 const at = (n: number, against?: number) => apiPath(`/config/versions/${n}/diff${against ? `?against=${against}` : ''}`)
 const diffs = {
   [at(1)]: { from: 0, to: 1, changes: [db] },
   [at(2)]: { from: 1, to: 2, changes: [http] },
   [at(2, 1)]: { from: 1, to: 2, changes: [http] },
-  [at(3)]: { from: 2, to: 3, changes: [change('ade', 'http_host', '0.0.0.0', '127.0.0.1'), change('jobs', 'concurrency', 2, 8)] },
-  [at(4)]: { from: 3, to: 4, changes: [change('ade', 'http_host', '127.0.0.1', '0.0.0.0'), change('ade', 'tls', true, null)] },
+  [at(3)]: {
+    from: 2,
+    to: 3,
+    changes: [change('ade', 'http_host', '0.0.0.0', '127.0.0.1'), change('jobs', 'concurrency', 2, 8)],
+  },
+  [at(4)]: {
+    from: 3,
+    to: 4,
+    changes: [change('ade', 'http_host', '127.0.0.1', '0.0.0.0'), change('ade', 'tls', true, null)],
+  },
   [at(4, 1)]: { from: 1, to: 4, changes: [http, change('jobs', 'concurrency', null, 8)] },
 }
 

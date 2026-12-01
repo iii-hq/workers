@@ -30,6 +30,7 @@ fn catalog_lists_the_public_ids_in_registration_order() {
         ids,
         vec![
             "iii-cloud::connect",
+            "iii-cloud::disconnect",
             "iii-cloud::status",
             "iii-cloud::project::resolve",
             "iii-cloud::project::use",
@@ -38,6 +39,7 @@ fn catalog_lists_the_public_ids_in_registration_order() {
             "iii-cloud::api",
             "iii-cloud::api::write",
             "iii-cloud::check",
+            "iii-cloud::check::cancel",
             "iii-cloud::check::get",
             "iii-cloud::check::read",
             "iii-cloud::secret",

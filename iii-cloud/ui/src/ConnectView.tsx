@@ -5,7 +5,7 @@ import { Check, ChevronDown, ChevronRight, Copy } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useActions } from './hub'
 import { deviceLabel, parseEnvironmentIds } from './model'
-import { Dot, ErrorPanel, StepLink, useNow } from './parts'
+import { Dot, ErrorPanel, NewTabHint, StepLink, useNow } from './parts'
 import type { Connection } from './types'
 
 const DEFAULT_SECRET = 'IIICLOUD_API_KEY'
@@ -18,7 +18,7 @@ function DeviceCode({
   renewing,
 }: {
   connection: Connection
-  onCancel?: () => void
+  onCancel: () => void
   /** Starts a new sign-in, with a new code. */
   onRenew: () => void
   renewing: boolean
@@ -34,7 +34,7 @@ function DeviceCode({
   return (
     <>
       <p className="iii-cloud-setup-lead">
-        Your browser opened <span className="iii-cloud-mono">{page}</span>. Check that it shows this code, then approve.
+        Open <span className="iii-cloud-mono">{page}</span>, check that it shows this code, then approve.
       </p>
       <div className="iii-cloud-device">
         <div className="iii-cloud-code">
@@ -43,6 +43,11 @@ function DeviceCode({
             {copy.state === 'copied' ? <Check /> : <Copy />}
           </IconButton>
         </div>
+        {copy.state === 'failed' ? (
+          <span role="alert" className="iii-cloud-desc">
+            Could not copy: select the code.
+          </span>
+        ) : null}
         <span className="iii-cloud-device-wait" aria-live="polite">
           <Dot tone={expired ? 'alert' : 'live'} />
           {expired ? 'This code expired. Get a new one to sign in.' : `Waiting for your approval · ${expiry}`}
@@ -53,13 +58,14 @@ function DeviceCode({
               Get a new code
             </Button>
           ) : (
-            <Button variant="secondary" size="sm" asChild>
+            <Button variant="primary" size="sm" asChild>
               <a href={device.verification_uri} target="_blank" rel="noreferrer">
-                Open the page again
+                Open {page}
+                <NewTabHint />
               </a>
             </Button>
           )}
-          {onCancel ? <StepLink onClick={onCancel}>Cancel</StepLink> : null}
+          <StepLink onClick={onCancel}>Cancel</StepLink>
         </div>
       </div>
     </>
@@ -101,12 +107,21 @@ export function ConnectView({
   const idsOk = ids.trim() === '' || parseEnvironmentIds(ids) !== null
   const shown = connection.error && connection.status !== 'waiting' && !blocked ? connection.error : null
   const browser = () => call('browser', 'iii-cloud::connect', { method: 'browser' })
+  // Cancelling a waiting sign-in ends it in the worker too; then the person goes back where they came from, if anywhere.
+  const cancel = async () => {
+    if ((await call('cancel', 'iii-cloud::disconnect', {})) !== null) onCancel?.()
+  }
 
   async function saveKey() {
     const stored = await call('key', 'secrets::set', { name: secret, value: typed, consumers: ['iii-cloud'] })
     if (stored === null) return
-    setTyped('')
-    await call('key', 'iii-cloud::connect', { method: 'api_key', secret, ...(parseEnvironmentIds(ids) ?? {}) })
+    // The key stays typed until iii cloud takes it: a refusal leaves it there to save again.
+    const out = await call('key', 'iii-cloud::connect', {
+      method: 'api_key',
+      secret,
+      ...(parseEnvironmentIds(ids) ?? {}),
+    })
+    if (out !== null) setTyped('')
   }
 
   return (
@@ -126,7 +141,7 @@ export function ConnectView({
           }
         />
       ) : waiting ? (
-        <DeviceCode connection={connection} onCancel={onCancel} onRenew={browser} renewing={busy === 'browser'} />
+        <DeviceCode connection={connection} onCancel={cancel} onRenew={browser} renewing={busy === 'browser'} />
       ) : (
         <>
           <p className="iii-cloud-setup-lead">
@@ -158,8 +173,9 @@ export function ConnectView({
         {keyOpen ? (
           <div className="iii-cloud-signin-form">
             <p className="iii-cloud-desc">
-              An API key can check and deploy one environment. It can't create projects or environments, so adding a
-              project needs the browser at least once.
+              Create a key in iii cloud's website, under your team's API keys. A key reaches one environment: it can
+              check and deploy it. It can't create projects or environments, so adding a project needs the browser at
+              least once.
             </p>
             <label className="iii-cloud-lbl" htmlFor="iii-cloud-secret-name">
               Secret name
@@ -210,6 +226,15 @@ export function ConnectView({
               >
                 Save key
               </Button>
+              {!typed || !secret || !idsOk ? (
+                <span className="iii-cloud-desc">
+                  {!secret
+                    ? 'Name the secret first.'
+                    : !typed
+                      ? 'Paste the key first.'
+                      : 'Fix the environment ids first.'}
+                </span>
+              ) : null}
             </div>
           </div>
         ) : null}

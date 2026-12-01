@@ -48,7 +48,10 @@ async function send<T>(host: Host, fn: string, input: Record<string, unknown>): 
   try {
     out = await host.iii.call(fn, input, { timeoutMs: 60_000 })
   } catch (err) {
-    throw fail(workerError(err, errorCode(err), errorMessage(err)))
+    const message = errorMessage(err)
+    // The SDK's own "Invocation timeout after 60000ms: …" carries no code.
+    const code = errorCode(err) ?? (/invocation timeout|timed out/i.test(message) ? 'TIMEOUT' : undefined)
+    throw fail(workerError(err, code, message))
   }
   const status = typeof out?.status === 'number' ? out.status : undefined
   if (status !== undefined && status >= 200 && status < 300) return out?.body as T
@@ -77,12 +80,7 @@ const asError = (err: unknown): WorkerError => {
  * on a timer: what changes while the page is open comes by events (`follow.ts`), and a page that wants a new read
  * calls `refetch`. An answer to an older request is dropped. `path` null reads nothing.
  */
-export function useCloud<T>(
-  host: Host,
-  status: Status,
-  envId: string | null,
-  path: string | null,
-): Cloud<T> {
+export function useCloud<T>(host: Host, status: Status, envId: string | null, path: string | null): Cloud<T> {
   const full = path === null ? null : cloudPath(status, envId, path)
   const [state, setState] = useState<{ key: string | null; data: T | null; error: WorkerError | null; busy: boolean }>({
     key: null,
@@ -148,8 +146,9 @@ export function useDeployments(host: Host, status: Status, envId: string | null)
 }
 
 /**
- * One change in iii cloud through `iii-cloud::api::write`, with a fresh `idempotency_key` per call:
- * call it once per click. Resolves the cloud's body; rejects with `code`, `status` and a plain
+ * One change in iii cloud through `iii-cloud::api::write`. `key` is its `idempotency_key`: a call that may be
+ * clicked again (a retry after a timeout) passes the same key each time, so iii cloud does it once; without one,
+ * every call is a new change. Resolves the cloud's body; rejects with `code`, `status` and a plain
  * `message` (read them with `errorCode`/`errorMessage`). Secret values never go here: `iii-cloud::secret`.
  */
 export function cloudWrite<T = unknown>(
@@ -159,11 +158,12 @@ export function cloudWrite<T = unknown>(
   method: CloudWriteMethod,
   path: string,
   body?: unknown,
+  key: string = crypto.randomUUID(),
 ): Promise<T> {
   const full = cloudPath(status, envId, path)
   if (!full) return Promise.reject(fail({ code: 'NO_TEAM', message: 'Choose a project first.' }))
   return send<T>(host, 'iii-cloud::api::write', {
     ...payload(method, full, body),
-    idempotency_key: crypto.randomUUID(),
+    idempotency_key: key,
   })
 }

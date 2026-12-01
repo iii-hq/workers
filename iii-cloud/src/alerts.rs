@@ -220,7 +220,12 @@ impl AlertBook {
         let mut changed = if d.status == "needs_action" {
             false
         } else {
+            // It moved on: if it waits again later, that is a fresh alert, even after a dismissal.
+            let id = format!("needs_action:{}", d.id);
+            let was = self.dismissed.len();
+            self.dismissed.retain(|x| *x != id);
             self.clear(|a| a.kind == AlertKind::NeedsAction && mine(a))
+                | (self.dismissed.len() != was)
         };
         // A newer deployment that is not a dead end is the way on from an older failure: a retry, a ready.
         if !matches!(d.status.as_str(), "failed" | "canceled" | "replaced") {
@@ -967,6 +972,21 @@ mod tests {
         // What was dismissed survives a restart of the worker.
         let mut b2 = AlertBook::new(b.dismissed().to_vec());
         assert!(!b2.deploy(&at("env-dev"), &failed, Some("in_progress"), None, NOW));
+    }
+
+    #[test]
+    fn a_deployment_that_waits_again_after_a_dismissal_alerts_again() {
+        let mut b = AlertBook::default();
+        let waiting = deploy("d22", 22, "env-prod", "needs_action");
+        b.deploy(&at("env-prod"), &waiting, Some("in_progress"), None, NOW);
+        b.dismiss(Some("needs_action:d22"), false);
+        // Still waiting: still dismissed.
+        assert!(!b.deploy(&at("env-prod"), &waiting, Some("needs_action"), None, NOW));
+        // It moved on, then waits again: a fresh alert.
+        let running = deploy("d22", 22, "env-prod", "in_progress");
+        b.deploy(&at("env-prod"), &running, Some("needs_action"), None, NOW);
+        assert!(b.deploy(&at("env-prod"), &waiting, Some("in_progress"), None, NOW));
+        assert_eq!(b.list().len(), 1);
     }
 
     #[test]

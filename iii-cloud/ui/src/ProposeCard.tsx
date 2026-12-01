@@ -4,7 +4,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Card } from '@iii-dev/console-ui'
 import { ArrowRight, Cloud, RotateCcw, RotateCw, X } from 'lucide-react'
-import { PAGE_ID, sha7, when } from './model'
+import { PAGE_ID, sha7, when, workerError } from './model'
 import { Dot, Notice } from './parts'
 import type { Route } from './route'
 import type { Proposal } from './types'
@@ -14,7 +14,6 @@ export const PROPOSE_ID = 'iii-cloud::propose'
 const VERB = { rollback: 'roll back', cancel: 'cancel', retry: 'retry' } as const
 const ICON = { rollback: RotateCcw, cancel: X, retry: RotateCw } as const
 
-const first = (m: string | null | undefined) => m?.split('\n')[0] ?? ''
 const list = (items: string[]) => items.join(', ')
 
 /** The words of an error output (`{error: {code, message}}`, an envelope's text, or the text itself), else null. */
@@ -32,7 +31,8 @@ export function proposeError(output: unknown): string | null {
     return null
   }
   const m = take(output)
-  return m?.replace(/^[A-Z][A-Z0-9_]{3,}:\s*/, '') ?? null
+  // The worker's " (HTTP n)" and " Fix: ..." are for the agent, not the card.
+  return m ? workerError(null, undefined, m.replace(/^[A-Z][A-Z0-9_]{3,}:\s*/, '')).message : null
 }
 
 /** Where the button takes the person: the dialog's page, naming the deployment. */
@@ -61,14 +61,25 @@ export function ProposeCard({ host, p }: { host: Host; p: Proposal }) {
     retry: `iii cloud deploys #${d.number}'s commit again as a new deployment. ${keeps}${s ? ' until it is live.' : ', so nothing changes for your users.'}`,
   }[action]
   const right = {
-    rollback: { label: 'Comes back', tone: 'ok' as const, state: `went live ${d.finished_at ? when(d.finished_at) : 'before'}` },
+    rollback: {
+      label: 'Comes back',
+      tone: 'ok' as const,
+      state: `went live ${d.finished_at ? when(d.finished_at) : 'before'}`,
+    },
     cancel: { label: 'Stops', tone: 'warn' as const, state: STATE[d.status as keyof typeof STATE] ?? d.status },
-    retry: { label: 'Runs again', tone: 'alert' as const, state: `${STATE[d.status as keyof typeof STATE] ?? d.status}, builds from the start` },
+    retry: {
+      label: 'Runs again',
+      tone: 'alert' as const,
+      state: `${STATE[d.status as keyof typeof STATE] ?? d.status}, builds from the start`,
+    },
   }[action]
   const open = (route: Route) => host.panels?.open({ pageId: PAGE_ID, context: route })
 
   return (
-    <Card className="iii-cloud-pc" aria-label={`A ${VERB[action]}, ready for you`}>
+    <Card
+      className="iii-cloud-pc"
+      aria-label={`${action === 'rollback' ? 'A rollback' : `A ${VERB[action]}`}, ready for you`}
+    >
       <div className="iii-cloud-pc-head">
         <Cloud size={16} aria-hidden />
         <span className="iii-cloud-desc">{`iii cloud · ${p.project} · ${env}`}</span>
@@ -77,7 +88,13 @@ export function ProposeCard({ host, p }: { host: Host; p: Proposal }) {
       </div>
       <div className="iii-cloud-pc-body">
         <h3 className="iii-cloud-pc-title">
-          {{ rollback: `Roll back ${env} to #${d.number}`, cancel: `Cancel #${d.number}`, retry: `Retry #${d.number}` }[action]}
+          {
+            {
+              rollback: `Roll back ${env} to #${d.number}`,
+              cancel: `Cancel #${d.number}`,
+              retry: `Retry #${d.number}`,
+            }[action]
+          }
         </h3>
         <p className="iii-cloud-desc">{sentence}</p>
       </div>
@@ -152,4 +169,3 @@ export function ProposeRefused({ message }: { message: string }) {
     </Card>
   )
 }
-

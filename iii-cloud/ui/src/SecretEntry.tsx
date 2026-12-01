@@ -1,14 +1,23 @@
 import type { Host } from '@iii-dev/console-ui'
-import { Button, Input } from '@iii-dev/console-ui'
+import { Button, Input, ShadcnTextarea } from '@iii-dev/console-ui'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { type ReactNode, useId, useState } from 'react'
 import { useActions } from './hub'
-import { envName, envPageUrl } from './model'
-import { ErrorPanel, Mono } from './parts'
+import { envName, envPageUrl, plainMessage } from './model'
+import { ErrorPanel, Mono, NewTabHint, Notice, useDraft } from './parts'
 import type { SecretRequest, Status } from './types'
 
 /** Where the value goes, in the person's words ("Goes to…" until it is saved, "It went to…" after). */
-export function Destinations({ status, saved }: { status: Status; saved: boolean }) {
+export function Destinations({
+  status,
+  saved,
+  localSkipped,
+}: {
+  status: Status
+  saved: boolean
+  /** Saved to iii cloud, but the .env of the agent's copy of the code was not written (a value with line breaks). */
+  localSkipped?: boolean
+}) {
   const env = envName(status)
   const url = envPageUrl(status, 'config')
   const lead = saved ? 'Saved. It went to' : 'Goes to'
@@ -18,12 +27,20 @@ export function Destinations({ status, saved }: { status: Status; saved: boolean
         {lead} the .env of the agent's copy of your code for the local run.{' '}
         {url ? (
           <a href={url} target="_blank" rel="noreferrer">
-            Set it in iii cloud's console too
+            Set it on iii cloud's website too
+            <NewTabHint />
           </a>
         ) : (
-          "Set it in iii cloud's console too"
+          "Set it on iii cloud's website too"
         )}
         : an API key can't write variables.
+      </span>
+    )
+  }
+  if (saved && localSkipped) {
+    return (
+      <span className="iii-cloud-psmall">
+        Saved. It went to iii cloud{env ? ` for ${env}` : ''} only, not to the .env of the agent's copy of your code.
       </span>
     )
   }
@@ -60,6 +77,17 @@ export function SecretEntry({
   const { busy, error, call } = useActions(host)
   const [value, setValue] = useState('')
   const [saved, setSaved] = useState(false)
+  const [localSkipped, setLocalSkipped] = useState(false)
+  // A multi-line secret (a key file) needs a text area; it stays masked until the person shows it.
+  const [multi, setMulti] = useState(false)
+  const [show, setShow] = useState(false)
+  // A paste with line breaks moved the value to the Multi-line field: say so.
+  const [lineBreak, setLineBreak] = useState(false)
+  // Why the value did not go through; it stays typed.
+  const [refused, setRefused] = useState<string | null>(null)
+  // Saved in iii cloud, but the agent's copy of the code did not take it: why.
+  const [localWhy, setLocalWhy] = useState<string | null>(null)
+  useDraft(!!value)
   const [whyOpen, setWhyOpen] = useState(false)
   // One name can be typed in two places at once (the agent's ask and the Settings row).
   const id = useId()
@@ -70,11 +98,25 @@ export function SecretEntry({
       requestId = made?.id
       if (!requestId) return
     }
-    const out = await call('provide', 'iii-cloud::secret::provide', { request_id: requestId, value })
-    if (out !== null) {
+    setRefused(null)
+    setLocalWhy(null)
+    const out = await call<SecretRequest>('provide', 'iii-cloud::secret::provide', { request_id: requestId, value })
+    if (out === null) return
+    // Only `set` is saved: `waiting` (an API key can't write) and `failed` keep the value and say why.
+    // `failed` with `cloud: 'set'` is a .env write that failed: iii cloud has it, so it is saved and cleared.
+    if (out.state === 'set' || out.cloud === 'set') {
       setValue('')
       setSaved(true)
+      setLocalSkipped(out.state === 'set' ? out.local === 'skipped' : true)
+      if (out.state !== 'set')
+        setLocalWhy(out.error ? plainMessage(out.error) : "The .env of the agent's copy of your code was not written.")
+      setShow(false)
       onSaved?.()
+    } else {
+      setSaved(false)
+      setRefused(
+        out.error ? plainMessage(out.error) : "iii cloud didn't take it. Sign in with your browser, then save again.",
+      )
     }
   }
   return (
@@ -94,14 +136,69 @@ export function SecretEntry({
       </button>
       <div className="iii-cloud-row">
         <div className="iii-cloud-grow">
-          <Input id={id} type="password" autoComplete="off" value={value} onChange={setValue} />
+          {multi ? (
+            <ShadcnTextarea
+              id={id}
+              className="iii-cloud-val-area"
+              data-masked={show ? undefined : ''}
+              value={value}
+              rows={4}
+              wrap="off"
+              spellCheck={false}
+              autoComplete="off"
+              onChange={(e) => setValue(e.target.value)}
+            />
+          ) : (
+            <div
+              onPaste={(e) => {
+                // The one-line field would drop the breaks: the text goes to Multi-line whole.
+                const text = e.clipboardData.getData('text')
+                if (!/\n/.test(text.replace(/\s+$/, ''))) return
+                e.preventDefault()
+                setMulti(true)
+                setValue(text)
+                setLineBreak(true)
+              }}
+            >
+              <Input
+                id={id}
+                type={show ? 'text' : 'password'}
+                autoComplete="off"
+                spellCheck={false}
+                value={value}
+                onChange={setValue}
+              />
+            </div>
+          )}
         </div>
         <Button variant="primary" disabled={!value || busy === 'provide'} onClick={save}>
           Save
         </Button>
         {extra}
       </div>
-      <Destinations status={status} saved={saved} />
+      <span className="iii-cloud-val-note">
+        <button type="button" className="iii-cloud-val-link" aria-pressed={show} onClick={() => setShow(!show)}>
+          Show value
+        </button>
+        <button
+          type="button"
+          className="iii-cloud-val-link"
+          onClick={() => {
+            setMulti(!multi)
+            setLineBreak(false)
+          }}
+        >
+          {multi ? 'One line' : 'Multi-line'}
+        </button>
+      </span>
+      {lineBreak && multi ? (
+        <p className="iii-cloud-psmall" role="alert">
+          That value has line breaks, so it went into the Multi-line field to keep them.
+        </p>
+      ) : null}
+      {localWhy ? <p className="iii-cloud-psmall">Not written to the .env: {localWhy}</p> : null}
+      {refused ? <Notice variant="alert" headline="Not saved" detail={refused} /> : null}
+      <Destinations status={status} saved={saved} localSkipped={localSkipped} />
       {error ? <ErrorPanel error={error} /> : null}
     </div>
   )

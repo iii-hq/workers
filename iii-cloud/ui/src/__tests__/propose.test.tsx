@@ -2,18 +2,15 @@
 // button opens on the page, which reads the deployment again before the person confirms.
 import type { FunctionCallMessage } from '@iii-dev/console-ui'
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { createCloudRenderer } from '../cards'
 import { apiPath } from '../fixtures/base'
 import { type Board, boards } from '../fixtures/index'
 import { proposeRoute } from '../ProposeCard'
 import { routeFromContext } from '../route'
 import type { Proposal } from '../types'
-import { btn, cloudAnswers, ctx, el, flush, mount, root, usePage } from './util'
 import { fakeHost } from './host'
-
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
+import { btn, cloudAnswers, ctx, el, flush, mount, root, usePage } from './util'
 
 usePage()
 
@@ -40,7 +37,11 @@ const rollback: Proposal = {
     queue: null,
   },
 }
-const cancel: Proposal = { ...base, action: 'cancel', deployment: dep('dep-18', 18, 'in_progress', { finished_at: null }) }
+const cancel: Proposal = {
+  ...base,
+  action: 'cancel',
+  deployment: dep('dep-18', 18, 'in_progress', { finished_at: null }),
+}
 const retry: Proposal = { ...base, action: 'retry', deployment: dep('dep-20', 20, 'failed') }
 
 const message = (output: unknown): FunctionCallMessage => ({
@@ -119,8 +120,21 @@ describe('the card', () => {
 
   it('a refusal shows its reason, with no confirm button', async () => {
     for (const output of [
-      { error: { code: 'NOT_RUNNING', message: '#17 is not running or waiting on dev (it is ready), so there is nothing to cancel.' } },
-      { isError: true, content: [{ type: 'text', text: 'NOT_RUNNING: #17 is not running or waiting on dev (it is ready), so there is nothing to cancel.' }] },
+      {
+        error: {
+          code: 'NOT_RUNNING',
+          message: '#17 is not running or waiting on dev (it is ready), so there is nothing to cancel.',
+        },
+      },
+      {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: 'NOT_RUNNING: #17 is not running or waiting on dev (it is ready), so there is nothing to cancel.',
+          },
+        ],
+      },
     ]) {
       await draw(output)
       expect(text()).toContain('#17 is not running or waiting on dev (it is ready), so there is nothing to cancel.')
@@ -189,7 +203,7 @@ describe('the page the button opens', () => {
 
   it('rollback to what dev serves now says the proposal no longer holds', async () => {
     const h = await open('dep-17', { action: 'rollback', deploy: 'dep-17' })
-    expect(dialog()).toContain('This rollback no longer holds')
+    expect(dialog()).toContain('This rollback is no longer valid: check again.')
     expect(dialog()).toContain('#17 is what dev serves now')
     expect(dialog()).toContain('Nothing was changed.')
     expect(dialog()).not.toContain('Roll back dev to')
@@ -201,9 +215,21 @@ describe('the page the button opens', () => {
     expect(dialog()).toContain('Retry #20 on dev?')
   })
 
+  it('a refusal drops the "(HTTP n)" and "Fix:" the worker adds for the agent', async () => {
+    await draw({
+      isError: true,
+      content: [
+        { type: 'text', text: 'NO_PROJECT: No project is selected. (HTTP 404) Fix: Call iii-cloud::project::use.' },
+      ],
+    })
+    expect(text()).toContain('No project is selected.')
+    expect(text()).not.toContain('HTTP')
+    expect(text()).not.toContain('Fix:')
+  })
+
   it('retry of a deployment that is not failed any more is refused in words', async () => {
     const h = await open('dep-20', { action: 'retry', deploy: 'dep-20' }, { status: 'ready' })
-    expect(dialog()).toContain('This retry no longer holds')
+    expect(dialog()).toContain('This retry is no longer valid: check again.')
     expect(dialog()).toContain('#20 is not failed or canceled any more (it is ready)')
     expect(writes(h)).toEqual([])
   })

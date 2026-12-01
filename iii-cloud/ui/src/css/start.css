@@ -150,7 +150,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-home-serving .iii-cloud-mono {
   font-size: 12px;
 }
-/* The last deploy: its bar (120 wide, 6 px, one scale for every row) and what it was. */
+/* The last deploy: its bar (up to 120 wide, 6 px, one scale for every row) and what it was. */
 [data-iii-ui='iii-cloud'] .iii-cloud-home-last {
   display: flex;
   align-items: center;
@@ -158,8 +158,8 @@
   min-width: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-last .iii-cloud-sbar {
-  flex-shrink: 0;
-  width: 120px;
+  flex: 0 1 120px;
+  min-width: 48px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-last .iii-cloud-desc {
   min-width: 0;

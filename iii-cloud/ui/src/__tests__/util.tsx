@@ -1,7 +1,5 @@
-// Shared by every page suite. Each suite still declares its two mocks itself (vi.mock is per file):
-//   vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-//   vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
-// then calls `usePage()` once.
+// Shared by every page suite. The console-ui and hooks mocks come from mocks.setup.ts (vitest setupFiles).
+// Each suite calls `usePage()` once.
 import type { JsonValue, PageRenderProps } from '@iii-dev/console-ui'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -40,9 +38,15 @@ export function usePage() {
 export const lastCall = (calls: { id: string }[]) =>
   calls.filter((c) => c.id !== 'iii-cloud::status').at(-1) as { id: string; payload?: Record<string, unknown> }
 export const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))))
-export const text = () => el.textContent ?? ''
+/** The page's text as seen: without the screen-reader live region (it repeats the page) and the links' hidden hints. */
+export const text = () => {
+  const copy = el.cloneNode(true) as HTMLElement
+  for (const n of copy.querySelectorAll('[data-live-region], .iii-cloud-cs-sr')) n.remove()
+  return copy.textContent ?? ''
+}
 export const click = (node: Element | null | undefined) => act(async () => void (node as HTMLElement).click())
-export const byText = (sel: string, t: string) => [...el.querySelectorAll(sel)].find((n) => n.textContent?.trim() === t)
+export const byText = (sel: string, t: string) =>
+  [...el.querySelectorAll(sel)].find((n) => n.textContent?.replace(' (opens in a new tab)', '').trim() === t)
 export const btn = (t: string) => byText('button', t) ?? el.querySelector(`button[aria-label="${t}"]`)
 /** A row of a list (the mock renders ListItem as `[role=row]`) whose text starts with `t`. */
 export const row = (t: string) => [...el.querySelectorAll('[role=row]')].find((r) => r.textContent?.startsWith(t))
@@ -121,8 +125,10 @@ export async function board(id: keyof typeof boards, extra: Partial<PageRenderPr
   )
   // What the worker pushes once the page follows, as the observer delivers it.
   // (a board whose screen follows nothing, like a deployment that is not this environment's, gets none)
-  const follows = (kind: string) => h.calls.some((c) => c.id === 'iii-cloud::stream::follow' && c.payload?.kind === kind)
-  if (follows('deployment')) for (const event of b.stream?.deployment ?? []) await pushEvent(h, { kind: 'deployment' }, event)
+  const follows = (kind: string) =>
+    h.calls.some((c) => c.id === 'iii-cloud::stream::follow' && c.payload?.kind === kind)
+  if (follows('deployment'))
+    for (const event of b.stream?.deployment ?? []) await pushEvent(h, { kind: 'deployment' }, event)
   if (follows('machines')) for (const event of b.stream?.machines ?? []) await pushEvent(h, { kind: 'machines' }, event)
   return h
 }
