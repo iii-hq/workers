@@ -385,7 +385,7 @@ class ProfileContractTests(unittest.TestCase):
             "- **Review:** card check, ticket check; second vote: <V>; branch review: <B>",
             "Here it reads `second vote: pending; branch review: pending`",
             "`none (no Hard card)`", "in the plain flow, `none (plain flow)`",
-            "`<KEY> (Hard: <signal>, marked by <planner | card check>)`",
+            "`<KEY> (Hard: <signal>, marked by <planner | card check | routing>)`",
             "`: held`, `: refuted` or `: not settled (<reason>)`",
             "`will run (<critic=on | Hard ticket <KEY> | the goal asks for <a review | an audit | a thorough pass>>)`",
             "`if two or more tickets are verified (critic=auto)`",
@@ -509,6 +509,35 @@ class ProfileContractTests(unittest.TestCase):
             "a node that changes files never runs on the auto model"])
         # The templates keep the full implementer; only this rule swaps the profile.
         self.assertEqual(self.profile.count('"profile":"workflow-impl-low"'), 1)
+
+    def test_the_routing_judge_call_names_no_provider_and_asks_one_question_per_signal(self):
+        at = self.profile.index("**Routing** (models=mixed, dev flow).")
+        start = self.profile.index("judge::evaluate {", at) + len("judge::evaluate ")
+        call = json.JSONDecoder().raw_decode(self.profile[start:])[0]
+        self.assertNotIn("provider", call)
+        self.assertEqual(call["timeout_ms"], 20000)
+        (evaluation,) = call["evaluations"]
+        self.assertEqual({key: (q["type"], q["instructions"]) for key, q in evaluation["questions"].items()}, {
+            "concurrency": ("noul", "Does this change write state that parallel threads, processes or concurrent requests share?"),
+            "security": ("noul", "Does this change touch a permission check, authentication or a secret?"),
+            "compatibility": ("noul", "Does this change alter a stored data format, migrate data, or change what existing callers of a public interface receive?"),
+            "algorithm": ("noul", "Must this change hold an invariant, such as a parser, a state machine, or date or money arithmetic?"),
+            "mechanical": ("noul", "Is this a mechanical change only (docs, a typo, a config value, a rename) with no new logic?")})
+        self.assertHasAll(self.profile, [
+            "each item cut before its `Verify:`, `Stack:` or `Serve:`, first 600 characters.",
+            "`results.<KEY>.answers.<signal>.noul` is 0.9 or more makes it `hard`, on the highest one; else `mechanical` at 0.9 or more makes it `light`; else `standard`.",
+            "naming no `provider` (skipped when your preloaded functions name `judge::evaluate` as not available)",
+            "You decide a card's tier when the call is skipped or fails, its `status` is not `ok`, or one of that card's five answers is missing or not a number from 0 to 1",
+            "`light` only when every Acceptance item is a mechanical change (docs, a typo, a config value, a rename) with no new logic, else `standard`"])
+        self.assertEqual(self.profile.count("judge::evaluate {"), 2)  # the project choice and this one
+
+    def test_routing_only_raises_and_never_touches_a_hard_bullet(self):
+        self.assertHasAll(self.profile, [
+            "never `hard`, which only the planner, the card check and the judge mark.",
+            "`- **Hard:** <signal>: <the card's own words that meet it> (marked by routing)`",
+            "`- **Light:** mechanical (marked by routing)`",
+            "With no words of the card that meet its signal, a `hard` card stays `standard`.",
+            "Routing never removes or changes a `Hard` bullet, and a card with one is never light."])
 
 if __name__ == "__main__":
     unittest.main()
