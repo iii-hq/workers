@@ -6,7 +6,7 @@
   "app": "conformance/apps/requests.tsx",
   "ns": "browser",
   "toVm": [
-    "[[1,{\"catalog\":1,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:browser\",\"ns\":\"browser\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true}}],[6,1,\"root\",{}]]",
+    "[[1,{\"catalog\":1,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:browser\",\"ns\":\"browser\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true}}],[6,1,\"root\",{}]]",
     "[[2,4,1,[]]]",
     "[[8,8,1,null],[8,7,1,{\"sessions\":[]}]]",
     "[[9,3,{\"session_id\":\"s1\",\"url\":\"about:blank\",\"headless\":true,\"preview\":false,\"timestamp\":1761151200000}]]",
@@ -14,7 +14,7 @@
     "[[8,9,0,{\"code\":\"forbidden\",\"message\":\"browser may only call browser::… functions\"}]]"
   ],
   "fromVm": [
-    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":1,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":1,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
     "[[1,1,40],[2,1,16,\"Browser\"],[1,2,1],[2,2,16,8],[1,3,10],[2,3,16,\"Not loaded\"],[3,2,0,0,3],[1,4,20],[2,4,16,\"Load\"],[2,4,2,2],[3,2,0,1,4],[1,5,20],[2,5,16,\"Engine\"],[2,5,17,4],[2,5,2,2],[3,2,0,2,5],[3,1,0,0,2],[7,1,1]]",
     "[[20,7,1,{\"fn\":\"browser::sessions::list\",\"payload\":{}}],[20,8,2,{\"sub\":3,\"fn\":\"browser::on-session-started\",\"args\":{},\"filters\":{}}]]",
     "[[2,3,16,\"0 tabs\"]]",

@@ -117,6 +117,10 @@ export const SINCE: Readonly<Record<string, number>> = {
   'Card.tone': 3,
   'List.anchor': 3,
   'List.onStartReached': 3,
+  Widget: 4,
+  'List.fit': 4,
+  'Stat.chart': 4,
+  'Chart.curve': 4,
 }
 
 export function sinceOf(key: string): number {
@@ -142,6 +146,12 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     title: 'Dashboards, people, code and progress',
     added:
       'Checkbox, Avatar, Timestamp, CodeView, Stat, Chart, Gauge, Meter, Steps and Waveform; Card.tone; List.anchor and onStartReached; a toast with an action; the icon list every host bundles.',
+  },
+  {
+    version: 4,
+    title: 'Home widgets and the chart style',
+    added:
+      "Widget and List.fit, with the protocol feature widget.v1: an app declares widgets (defineApp({ widgets })) that the iii app's Home shows in S, M, L and XL cells, each with a parameter form whose parameters can follow another's value (when) and the widget's size (sizes). Stat.chart (backdrop: the series fills the Stat below its text) and Chart.curve (smooth by default, or straight); every area fades from its line down to the plot's bottom. Seven icons for machine metrics: arrow-down-up, ethernet-port, fan, gpu, memory-stick, microchip, thermometer.",
   },
 ]
 
@@ -173,6 +183,7 @@ export const GROUPS: { id: string; title: string; types: string[] }[] = [
   { id: 'collection', title: 'Collections', types: ['List', 'ListRow', 'Card', 'Lanes'] },
   { id: 'data', title: 'Data', types: ['Stat', 'Chart', 'Gauge', 'Meter', 'Steps', 'Waveform'] },
   { id: 'chrome', title: 'Pages and overlays', types: ['Page', 'ListDetail', 'Sheet', 'RemoteScreen'] },
+  { id: 'widgets', title: 'Home widgets', types: ['Widget'] },
 ]
 
 export function groupOf(type: string): { id: string; title: string } {
@@ -216,7 +227,7 @@ export const SUMMARY: Record<string, string> = {
   ListRow: "The app's list row: an icon or a leading slot, a title, a subtitle, trailing content and a chevron.",
   Card: "The app's relief card: a column of children on a raised surface, selectable, pressable, with a tone.",
   Lanes: 'Lanes side by side when they fit (a board), else one per page under tabs; the host decides from its width.',
-  Stat: 'A metric tile: a label, a value with its unit, a delta, a detail and a sparkline.',
+  Stat: 'A metric tile: a label, a value with its unit, a delta, a detail and a sparkline, under the text or behind it.',
   Chart: 'A line, area or bar chart of one or more series, with axes, thresholds, a legend and a readout.',
   Gauge: 'A value out of a range as a ring or a half ring, turning warning and danger at its thresholds.',
   Meter: 'A bar split into segments that add up to a whole (disk use, a budget), with a legend.',
@@ -227,6 +238,8 @@ export const SUMMARY: Record<string, string> = {
   Sheet: 'A bottom sheet over the page while it is open, with a title; closing it is an event.',
   RemoteScreen:
     "A remote browser's screen streamed from the engine, with taps and keys going back. The web preview draws a placeholder.",
+  Widget:
+    "A Home widget's root: the frame, the header (icon, title, subtitle, a badge in a tone) and a tap that opens a page; the body fills the cell and never scrolls.",
 }
 
 /** The JSX children that become a type's text. */

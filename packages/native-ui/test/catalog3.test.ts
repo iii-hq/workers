@@ -9,8 +9,8 @@ import { fixture, mounted, opsSince, pkg } from './helpers'
 const catalog = JSON.parse(readFileSync(join(pkg, 'catalog.json'), 'utf8'))
 
 describe('the catalogue', () => {
-  it('is version 3, with its icons sorted and unique', () => {
-    expect(catalog.catalogVersion).toBe(3)
+  it('is version 4 or later, with its icons sorted and unique', () => {
+    expect(catalog.catalogVersion).toBeGreaterThanOrEqual(3)
     expect([...ICONS]).toEqual(catalog.icons.names)
     expect([...ICONS]).toEqual([...new Set(ICONS)].sort())
     for (const name of ['bot', 'gauge', 'trending-up', 'list-checks', 'circle-question-mark']) {

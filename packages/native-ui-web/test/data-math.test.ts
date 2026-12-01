@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   arcPath,
+  areaOpacity,
   barPath,
   chartData,
   chartRange,
@@ -10,8 +11,10 @@ import {
   focusStep,
   gaugeLevel,
   gaugeThresholds,
+  linePath,
   meterEnds,
   meterValues,
+  monotoneTangents,
   nearest,
   placeXLabels,
   resample,
@@ -217,5 +220,102 @@ describe('placeXLabels', () => {
   it('draws nothing without labels, and skips empty ones', () => {
     expect(placeXLabels(null, 10, 0, 300, 300, false, 6.7)).toEqual([])
     expect(placeXLabels(['a', '', 'c'], 3, 0, 300, 300, false, 6.7).map((l) => l.text)).toEqual(['a', 'c'])
+  })
+})
+
+/** The approved prototype's path (SVG, X and Y already scaled), verbatim but for the guard on short runs. */
+function prototypePath(X: number[], Y: number[]): string {
+  const n = X.length
+  const d: number[] = []
+  const m: number[] = []
+  for (let i = 0; i < n - 1; i++) d.push((Y[i + 1] - Y[i]) / (X[i + 1] - X[i]))
+  m[0] = d[0]
+  m[n - 1] = d[n - 2]
+  for (let i = 1; i < n - 1; i++) m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2
+  for (let i = 0; i < n - 1; i++) {
+    if (d[i] === 0) {
+      m[i] = 0
+      m[i + 1] = 0
+      continue
+    }
+    const a = m[i] / d[i]
+    const b = m[i + 1] / d[i]
+    const s = a * a + b * b
+    if (s > 9) {
+      const t = 3 / Math.sqrt(s)
+      m[i] = t * a * d[i]
+      m[i + 1] = t * b * d[i]
+    }
+  }
+  let p = `M${X[0]} ${Y[0]}`
+  for (let i = 0; i < n - 1; i++) {
+    const dx = (X[i + 1] - X[i]) / 3
+    p += `C${X[i] + dx} ${Y[i] + m[i] * dx} ${X[i + 1] - dx} ${Y[i + 1] - m[i + 1] * dx} ${X[i + 1]} ${Y[i + 1]}`
+  }
+  return p
+}
+
+/** The numbers of an SVG path, in order. */
+const numbersOf = (path: string) => (path.match(/-?\d+(\.\d+)?(e-?\d+)?/g) ?? []).map(Number)
+
+/** The y of cubic Bézier segment `i` of a `M…C…` path at t. */
+function bezierY(path: string, i: number, t: number): number {
+  const v = numbersOf(path)
+  const y0 = v[1 + i * 6]
+  const [, c1, , c2, , y1] = v.slice(2 + i * 6, 8 + i * 6)
+  const u = 1 - t
+  return u * u * u * y0 + 3 * u * u * t * c1 + 3 * u * t * t * c2 + t * t * t * y1
+}
+
+describe('curves', () => {
+  const X = [0, 30, 60, 90, 120, 150, 180, 210]
+  const Y = [80, 78, 10, 75, 75, 75, 40, 42]
+
+  it('draws what the approved prototype draws', () => {
+    const ours = numbersOf(linePath(X, Y, true))
+    const theirs = numbersOf(prototypePath(X, Y))
+    expect(ours.length).toBe(theirs.length)
+    for (const [i, v] of ours.entries()) expect(v).toBeCloseTo(theirs[i], 1)
+  })
+
+  it('never overshoots: each segment stays between its two points, and a flat run stays flat', () => {
+    const path = linePath(X, Y, true)
+    for (let i = 0; i < X.length - 1; i++) {
+      const lo = Math.min(Y[i], Y[i + 1])
+      const hi = Math.max(Y[i], Y[i + 1])
+      for (let t = 0; t <= 1; t += 0.05) {
+        const y = bezierY(path, i, t)
+        expect(y).toBeGreaterThanOrEqual(lo - 1e-6)
+        expect(y).toBeLessThanOrEqual(hi + 1e-6)
+      }
+    }
+    // 75, 75, 75: both segments a straight level line.
+    for (const i of [3, 4]) for (const t of [0.25, 0.5, 0.75]) expect(bezierY(path, i, t)).toBeCloseTo(75, 6)
+  })
+
+  it('has level tangents at a peak, a dip and on flat sides, and the same curve in any affine scale', () => {
+    const m = monotoneTangents(X, Y)
+    expect(m[2]).toBe(0) // the dip at 10
+    expect(m[3]).toBe(0) // 75 after a rise, then flat
+    expect(m[4]).toBe(0)
+    expect(m[5]).toBe(0)
+    const scaled = monotoneTangents(
+      X.map((x) => x * 2 + 5),
+      Y.map((y) => 100 - y * 3),
+    )
+    for (const [i, v] of scaled.entries()) expect(v).toBeCloseTo((m[i] * -3) / 2, 9)
+  })
+
+  it('draws one point as a bare move and two as a straight segment, smooth or not', () => {
+    expect(linePath([4], [5], true)).toBe('M4 5')
+    expect(linePath([0, 10], [5, 1], true)).toBe('M0 5L10 1')
+    expect(linePath([], [], true)).toBe('')
+    expect(linePath(X.slice(0, 3), Y.slice(0, 3), false)).toBe('M0 80L30 78L60 10')
+    expect(monotoneTangents([1], [1])).toEqual([0])
+  })
+
+  it('fills an area at 52 % alone and 24 % with others', () => {
+    expect(areaOpacity(1)).toBe(0.52)
+    expect(areaOpacity(2)).toBe(0.24)
   })
 })

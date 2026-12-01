@@ -48,6 +48,7 @@ import type {
   TextProps,
   TimestampProps,
   WaveformProps,
+  WidgetProps,
 } from './generated/props'
 import { insert } from './renderer'
 import {
@@ -361,5 +362,13 @@ export const Waveform = make<WaveformProps>('Waveform')
 
 export const Page = make<PageProps>('Page')
 export const ListDetail = make<ListDetailProps>('ListDetail')
+
+/**
+ * Catalogue 4: a widget view's root, as `Page` is a page's. The host draws
+ * the frame, the header (the declaration's icon, then `title`, `subtitle`,
+ * `badge`) and the tap (`open`, `openParams`); the children are the body,
+ * which never scrolls.
+ */
+export const Widget = make<WidgetProps>('Widget')
 export const Sheet = make<SheetProps>('Sheet')
 export const RemoteScreen = make<RemoteScreenProps>('RemoteScreen')

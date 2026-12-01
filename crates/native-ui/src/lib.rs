@@ -59,6 +59,15 @@ const MAX_TITLE_CHARS: usize = 40;
 const MAX_BLURB_CHARS: usize = 120;
 const MAX_PATH_LEN: usize = 512;
 const MAX_ICON_LEN: usize = 64;
+/// `limits.maxWidgetsPerApp` and `limits.maxWidgetParams` of the catalogue.
+const MAX_WIDGETS: usize = 24;
+const MAX_WIDGET_PARAMS: usize = 12;
+/// The catalogue that added widgets (`Widget`, `widget.v1`).
+const WIDGET_CATALOG: u64 = 4;
+const WIDGET_SIZES: [&str; 4] = ["S", "M", "L", "XL"];
+const PARAM_KINDS: [&str; 6] = ["one", "many", "toggle", "text", "number", "from"];
+/// The file `buildNativeUi` writes the widget declarations to, next to the bundle.
+pub const WIDGETS_FILE: &str = "native.widgets.json";
 /// How often the dev watcher looks at the built bundle. Each look is one
 /// `stat`; the file is read and hashed only when it may have changed.
 const WATCH_POLL: Duration = Duration::from_millis(250);
@@ -105,6 +114,7 @@ pub struct NativeUi {
     bundle_path: Option<String>,
     source: Option<String>,
     catalog: u32,
+    widgets: Option<Value>,
 }
 
 impl NativeUi {
@@ -136,6 +146,7 @@ impl NativeUi {
             bundle_path: None,
             source: None,
             catalog: 1,
+            widgets: None,
         }
     }
 
@@ -176,6 +187,23 @@ impl NativeUi {
         self
     }
 
+    /// The app's widgets (catalogue 4): the declarations `buildNativeUi`
+    /// wrote next to the bundle, typically
+    /// `include_str!("../native-ui/dist/native.widgets.json")`. They go in the
+    /// descriptor (`native_ui.widgets`), so the app lists them without the VM.
+    /// An empty array means none.
+    ///
+    /// Panics when the JSON is not a list of widget declarations (catalog.json
+    /// `widget.declaration`), when a `from` parameter names a function
+    /// outside `<ns>::`, or when a parameter's `sizes` are not some of the
+    /// widget's sizes, in their order.
+    pub fn widgets(mut self, json: &str) -> Self {
+        let widgets = parse_widgets(&self.ns, json)
+            .unwrap_or_else(|e| panic!("NativeUi::new(\"{}\").widgets: {e}", self.ns));
+        self.widgets = widgets;
+        self
+    }
+
     /// Overrides the hot-reload env var (default `III_<NS>_NATIVE_UI_WATCH`).
     pub fn watch_env(mut self, name: impl Into<String>) -> Self {
         self.watch_env = name.into();
@@ -201,7 +229,7 @@ impl NativeUi {
         metadata(
             app,
             path,
-            &BundleState::of(source.to_string(), false),
+            &BundleState::of(source.to_string(), false).with_widgets(self.widgets.clone()),
             self.catalog,
         )
     }
@@ -231,7 +259,8 @@ impl NativeUi {
         // With the watch on, the bundle may change under the app from the first look: the descriptor says
         // `dev: true` from the start, so the app polls it before the first rebuild too.
         let watch = watch_target(&self.watch_env, &self.watch_default_dir);
-        let state = BundleState::of(source.to_string(), watch.is_some());
+        let state =
+            BundleState::of(source.to_string(), watch.is_some()).with_widgets(self.widgets.clone());
         let served = Arc::new(Served {
             path: path.to_string(),
             state: RwLock::new(state.clone()),
@@ -309,6 +338,8 @@ struct BundleState {
     hash: String,
     size: usize,
     dev: bool,
+    /// The widget declarations the descriptor carries (None: no widgets).
+    widgets: Option<Value>,
 }
 
 impl BundleState {
@@ -318,7 +349,13 @@ impl BundleState {
             size: content.len(),
             content,
             dev,
+            widgets: None,
         }
+    }
+
+    fn with_widgets(mut self, widgets: Option<Value>) -> Self {
+        self.widgets = widgets;
+        self
     }
 }
 
@@ -358,16 +395,146 @@ pub fn sha256_hex(content: &str) -> String {
 }
 
 fn metadata(app: &AppInfo, path: &str, state: &BundleState, catalog: u32) -> Value {
-    json!({
-        "internal": true,
-        "native_ui": {
-            "v": DESCRIPTOR_VERSION,
-            "app": { "title": app.title, "icon": app.icon, "blurb": app.blurb },
-            "bundle": { "path": path, "hash": state.hash, "size": state.size },
-            "catalog": catalog,
-            "dev": state.dev,
+    let mut native_ui = json!({
+        "v": DESCRIPTOR_VERSION,
+        "app": { "title": app.title, "icon": app.icon, "blurb": app.blurb },
+        "bundle": { "path": path, "hash": state.hash, "size": state.size },
+        "catalog": catalog,
+        "dev": state.dev,
+    });
+    // Apps before widgets read the descriptor field by field and ignore this key.
+    if let Some(widgets) = &state.widgets {
+        native_ui["widgets"] = widgets.clone();
+    }
+    json!({ "internal": true, "native_ui": native_ui })
+}
+
+/// The widget declarations of `json` (what `buildNativeUi` wrote), checked:
+/// `None` for an empty list.
+fn parse_widgets(ns: &str, json: &str) -> Result<Option<Value>, String> {
+    let value: Value = serde_json::from_str(json).map_err(|e| format!("not JSON: {e}"))?;
+    let list = value
+        .as_array()
+        .ok_or("not a JSON array of widget declarations")?;
+    if list.len() > MAX_WIDGETS {
+        return Err(format!("at most {MAX_WIDGETS} widgets, got {}", list.len()));
+    }
+    let mut ids = std::collections::HashSet::new();
+    for w in list {
+        let id = w["id"]
+            .as_str()
+            .filter(|id| is_widget_key(id))
+            .ok_or_else(|| format!("a widget id must match [a-z][a-z0-9-]{{0,31}}: {}", w["id"]))?;
+        if !ids.insert(id) {
+            return Err(format!("widget \"{id}\" appears twice"));
         }
-    })
+        let text = |key: &str, max: usize, min: usize| -> Result<(), String> {
+            let n = w[key].as_str().map(|s| s.chars().count());
+            match n {
+                Some(n) if n >= min && n <= max => Ok(()),
+                _ => Err(format!(
+                    "widget \"{id}\": {key} must be {min} to {max} characters"
+                )),
+            }
+        };
+        text("title", MAX_TITLE_CHARS, 1)?;
+        text("blurb", MAX_BLURB_CHARS, 0)?;
+        if !w["icon"].as_str().is_some_and(is_icon) {
+            return Err(format!(
+                "widget \"{id}\": icon must be a Lucide name in kebab-case"
+            ));
+        }
+        let sizes: Vec<&str> = w["sizes"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let ordered: Vec<&str> = WIDGET_SIZES
+            .iter()
+            .copied()
+            .filter(|s| sizes.contains(s))
+            .collect();
+        if sizes.is_empty() || ordered != sizes {
+            return Err(format!(
+                "widget \"{id}\": sizes must be some of S, M, L, XL, in that order"
+            ));
+        }
+        if !w["size"].as_str().is_some_and(|s| sizes.contains(&s)) {
+            return Err(format!("widget \"{id}\": size must be one of its sizes"));
+        }
+        if !w["catalog"].as_u64().is_some_and(|c| c >= WIDGET_CATALOG) {
+            return Err(format!(
+                "widget \"{id}\": catalog must be {WIDGET_CATALOG} or more"
+            ));
+        }
+        let params = w["params"]
+            .as_array()
+            .ok_or_else(|| format!("widget \"{id}\": params must be a list"))?;
+        if params.len() > MAX_WIDGET_PARAMS {
+            return Err(format!(
+                "widget \"{id}\": at most {MAX_WIDGET_PARAMS} params"
+            ));
+        }
+        for p in params {
+            let key = p["key"]
+                .as_str()
+                .filter(|k| is_widget_key(k))
+                .ok_or_else(|| {
+                    format!("widget \"{id}\": a param key must match [a-z][a-z0-9-]{{0,31}}")
+                })?;
+            let kind = p["kind"].as_str().unwrap_or_default();
+            if !PARAM_KINDS.contains(&kind) {
+                return Err(format!(
+                    "widget \"{id}\" param \"{key}\": unknown kind \"{kind}\""
+                ));
+            }
+            if kind == "from" {
+                let own = format!("{ns}::");
+                if !p["fn"].as_str().is_some_and(|f| f.starts_with(&own)) {
+                    return Err(format!(
+                        "widget \"{id}\" param \"{key}\": fn must be a function of {ns} ({own}…)"
+                    ));
+                }
+            }
+            // Shown only at these sizes: some of the widget's, in its order.
+            if let Some(given) = p.get("sizes") {
+                // Every entry a string, or none at all.
+                let given: Vec<&str> = given
+                    .as_array()
+                    .and_then(|a| a.iter().map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let ordered: Vec<&str> = sizes
+                    .iter()
+                    .copied()
+                    .filter(|s| given.contains(s))
+                    .collect();
+                if given.is_empty() || ordered != given {
+                    return Err(format!(
+                        "widget \"{id}\" param \"{key}\": sizes must be some of the widget's sizes ({}), in that order",
+                        sizes.join(" ")
+                    ));
+                }
+            }
+        }
+    }
+    Ok((!list.is_empty()).then_some(value))
+}
+
+fn is_widget_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    key.len() <= 32
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn is_icon(icon: &str) -> bool {
+    !icon.is_empty()
+        && icon.len() <= MAX_ICON_LEN
+        && icon.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
 }
 
 fn register_content_function(
@@ -414,16 +581,8 @@ fn validate_text(what: &str, text: &str, max: usize) {
 }
 
 fn validate_icon(icon: &str) {
-    let kebab = !icon.is_empty()
-        && icon.len() <= MAX_ICON_LEN
-        && icon.split('-').all(|part| {
-            !part.is_empty()
-                && part
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        });
     assert!(
-        kebab,
+        is_icon(icon),
         "native ui app icon '{icon}' must be a Lucide name in kebab-case (globe, refresh-cw)"
     );
 }
@@ -590,6 +749,18 @@ fn spawn_watcher(
             let Some(next) = watch.next(&current).await else {
                 continue;
             };
+            // The build writes the widget declarations next to the bundle: a
+            // rebuild may change them too. Unreadable or invalid: keep the last.
+            let widgets_file = watch.file.with_file_name(WIDGETS_FILE);
+            let previous_widgets = served.state.read().await.widgets.clone();
+            let widgets = match tokio::fs::read_to_string(&widgets_file).await {
+                Ok(json) => parse_widgets(&spec.ns, &json).unwrap_or_else(|e| {
+                    tracing::warn!(file = %widgets_file.display(), error = %e, "native ui widgets not reloaded");
+                    previous_widgets
+                }),
+                Err(_) => None,
+            };
+            let next = next.with_widgets(widgets);
             *served.state.write().await = next.clone();
             let mut slot = function.lock().unwrap_or_else(|e| e.into_inner());
             let Some(previous) = slot.take() else {
@@ -668,6 +839,80 @@ mod tests {
                 }
             })
         );
+    }
+
+    const WIDGETS: &str = r#"[{"id":"machine","title":"Machine","icon":"cpu","blurb":"","sizes":["S","M","XL"],"size":"M","catalog":4,
+      "params":[{"key":"metrics","kind":"many","label":"Metrics","default":["cpu"],"options":[{"value":"cpu","label":"CPU"}]},
+                {"key":"volume","kind":"from","label":"Volume","default":"","fn":"browser::volumes"},
+                {"key":"layout","kind":"toggle","label":"Grid","default":false,"sizes":["M","XL"]}]}]"#;
+
+    #[test]
+    fn widgets_go_in_the_descriptor() {
+        let meta = browser().widgets(WIDGETS).metadata();
+        let widgets = &meta["native_ui"]["widgets"];
+        assert_eq!(widgets[0]["id"], "machine");
+        assert_eq!(widgets[0]["params"][1]["fn"], "browser::volumes");
+        assert_eq!(widgets[0]["params"][2]["sizes"], json!(["M", "XL"]));
+        // The rest of the descriptor is what it was: an app before widgets reads it the same.
+        assert_eq!(meta["native_ui"]["v"], 1);
+        assert_eq!(meta["native_ui"]["catalog"], 1);
+        // An empty list is no widgets at all.
+        let meta = browser().widgets("[]").metadata();
+        assert!(meta["native_ui"].get("widgets").is_none());
+    }
+
+    #[test]
+    fn invalid_widgets_are_refused() {
+        let cases = [
+            ("{}", "not a JSON array"),
+            (r#"[{"id":"Bad"}]"#, "widget id must match"),
+            (
+                r#"[{"id":"a","title":"A","icon":"box","blurb":"","sizes":["M","S"],"size":"M","catalog":4,"params":[]}]"#,
+                "in that order",
+            ),
+            (
+                r#"[{"id":"a","title":"A","icon":"box","blurb":"","sizes":["S"],"size":"L","catalog":4,"params":[]}]"#,
+                "size must be one of its sizes",
+            ),
+            (
+                r#"[{"id":"a","title":"A","icon":"box","blurb":"","sizes":["S"],"size":"S","catalog":3,"params":[]}]"#,
+                "catalog must be 4",
+            ),
+            (
+                r#"[{"id":"a","title":"A","icon":"box","blurb":"","sizes":["S"],"size":"S","catalog":4,"params":[{"key":"x","kind":"from","fn":"other::list"}]}]"#,
+                "fn must be a function of browser",
+            ),
+            (
+                r#"[{"id":"a","title":"A","icon":"box","blurb":"","sizes":["S"],"size":"S","catalog":4,"params":[{"key":"x","kind":"slider"}]}]"#,
+                "unknown kind",
+            ),
+            (
+                r#"[{"id":"a","title":"A","icon":"box","blurb":"","sizes":["S","M"],"size":"S","catalog":4,"params":[{"key":"x","kind":"toggle","sizes":["L"]}]}]"#,
+                "param \"x\": sizes must be some of the widget's sizes (S M), in that order",
+            ),
+            (
+                r#"[{"id":"a","title":"A","icon":"box","blurb":"","sizes":["S","M"],"size":"S","catalog":4,"params":[{"key":"x","kind":"toggle","sizes":["M","S"]}]}]"#,
+                "in that order",
+            ),
+            (
+                r#"[{"id":"a","title":"A","icon":"box","blurb":"","sizes":["S","M"],"size":"S","catalog":4,"params":[{"key":"x","kind":"toggle","sizes":[]}]}]"#,
+                "sizes must be some",
+            ),
+            (
+                r#"[{"id":"a","title":"A","icon":"box","blurb":"","sizes":["S","M"],"size":"S","catalog":4,"params":[{"key":"x","kind":"toggle","sizes":["M","M"]}]}]"#,
+                "sizes must be some",
+            ),
+        ];
+        for (json, error) in cases {
+            let err = parse_widgets("browser", json).unwrap_err();
+            assert!(err.contains(error), "{json}: {err}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "widgets: not JSON")]
+    fn widgets_panic_on_garbage() {
+        let _ = browser().widgets("nope");
     }
 
     #[test]

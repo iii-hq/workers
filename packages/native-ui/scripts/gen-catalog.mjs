@@ -71,6 +71,7 @@ const ADDED = {
     'List.anchor',
     'List.onStartReached',
   ],
+  4: ['Widget', 'List.fit', 'Stat.chart', 'Chart.curve'],
 }
 
 /** Props an SDK component owns itself instead of passing straight through. */

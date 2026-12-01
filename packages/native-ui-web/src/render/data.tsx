@@ -2,8 +2,9 @@
  * Catalogue 3's data types (projects/native-ui-catalog-3 design.md): Stat, Chart, Gauge, Meter, Steps and
  * Waveform, drawn whole by the host (no node per point) as SVG and a little HTML. Plots size themselves from their
  * box (ResizeObserver; 320 px wide where nothing measures, as under jsdom). A press or a drag over a Chart or a Stat's
- * sparkline shows the readout and sends `select [index]` on release; a Waveform sends `select [fraction]`; a tap on a
- * step sends `select [index]`.
+ * chart shows the readout and sends `select [index]` on release; a Waveform sends `select [fraction]`; a tap on a
+ * step sends `select [index]`. Catalogue 4's chart style: lines smooth unless a Chart says `curve: straight`, areas
+ * with a fading gradient, and a Stat's series as its backdrop (`chart: backdrop`).
  */
 
 import {
@@ -33,6 +34,8 @@ import {
 } from './core'
 import {
   arcPath,
+  areaOpacity,
+  BACKDROP_MIN,
   barPath,
   type ChartData,
   chartData,
@@ -46,6 +49,7 @@ import {
   gaugeLevel,
   gaugeThresholds,
   limit,
+  linePath,
   meterEnds,
   meterValues,
   nearest,
@@ -201,7 +205,16 @@ interface Plot {
   height: number
 }
 
-/** The series of a Chart or a sparkline as SVG: bars, or lines (and their fill for an area), gaps where null. */
+/** A series' highest value (`floor` when it has none). */
+function topOf(values: (number | null)[], floor: number): number {
+  return values.reduce<number>((m, v) => (v === null ? m : Math.max(m, v)), floor)
+}
+
+/**
+ * The series of a Chart or a Stat as SVG: bars, or lines (smooth or straight) with, for an area, their fills under
+ * every line, each a vertical gradient of its hue from the series' highest point to nothing at the plot's bottom (or
+ * at `fillTo`, where the fills end: a backdrop's bottom edge). Gaps (null) break a line; a lone point is a dot.
+ */
 function SeriesShapes({
   data,
   kind,
@@ -210,6 +223,8 @@ function SeriesShapes({
   colors,
   plot,
   gradient,
+  smooth,
+  fillTo,
 }: {
   data: ChartData
   kind: string
@@ -218,6 +233,8 @@ function SeriesShapes({
   colors: string[]
   plot: Plot
   gradient: string
+  smooth: boolean
+  fillTo?: number
 }): ReactNode {
   if (empty(data)) return null
   const n = data.points
@@ -244,53 +261,80 @@ function SeriesShapes({
       </g>
     ))
   }
-  const px = (i: number) => plot.left + xAt(i, n, plot.width, false)
   const round = (v: number) => Number(v.toFixed(2))
+  const floor = fillTo ?? base
+  const fade = Math.max(floor, plot.top + plot.height)
+  const opacity = areaOpacity(data.series.length)
+  // Each run between gaps: its points' x and y, and its path.
+  // Each series (its gradient's id) and its runs between gaps: their points' x and y, and their paths.
+  const shapes = data.series.map((values, s) => ({
+    s,
+    id: `${gradient}-${s}`,
+    color: colors[s],
+    top: y(topOf(values, lo)),
+    runs: runs(values).map(([from, to]) => {
+      const X: number[] = []
+      const Y: number[] = []
+      for (let k = from; k <= to; k++) {
+        X.push(plot.left + xAt(k, n, plot.width, false))
+        Y.push(y(values[k] as number))
+      }
+      return { key: `${s}-${from}`, X, Y, line: linePath(X, Y, smooth) }
+    }),
+  }))
   return (
     <>
       {kind === 'area' ? (
-        <defs>
-          {colors.map((c, s) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: one gradient per series, by position
-            <linearGradient key={s} id={`${gradient}-${s}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" style={{ stopColor: c, stopOpacity: 0.24 }} />
-              <stop offset="1" style={{ stopColor: c, stopOpacity: 0 }} />
-            </linearGradient>
-          ))}
-        </defs>
-      ) : null}
-      {data.series.map((values, s) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: series are positional
-        <g key={s} className="nui-chart-series" data-series={s}>
-          {runs(values).map(([from, to]) => {
-            if (from === to) {
-              return (
-                <circle
-                  key={from}
-                  className="nui-chart-point"
-                  cx={round(px(from))}
-                  cy={round(y(values[from] as number))}
-                  r={2}
-                  style={{ fill: colors[s] }}
-                />
-              )
-            }
-            let line = ''
-            for (let k = from; k <= to; k++)
-              line += `${k === from ? 'M' : 'L'}${round(px(k))} ${round(y(values[k] as number))}`
-            return (
-              <g key={from}>
-                {kind === 'area' ? (
+        <>
+          <defs>
+            {shapes.map((sh) => (
+              <linearGradient
+                key={sh.id}
+                id={sh.id}
+                gradientUnits="userSpaceOnUse"
+                x1="0"
+                y1={round(Math.min(sh.top, fade - 1))}
+                x2="0"
+                y2={round(fade)}
+              >
+                <stop offset="0" style={{ stopColor: sh.color, stopOpacity: opacity }} />
+                <stop offset="1" style={{ stopColor: sh.color, stopOpacity: 0 }} />
+              </linearGradient>
+            ))}
+          </defs>
+          <g className="nui-chart-fills">
+            {shapes.map((sh) =>
+              sh.runs.map((r) =>
+                r.X.length < 2 ? null : (
                   <path
+                    key={r.key}
                     className="nui-chart-fill"
-                    d={`${line}L${round(px(to))} ${round(base)}L${round(px(from))} ${round(base)}Z`}
-                    style={{ fill: `url(#${gradient}-${s})` }}
+                    data-series={sh.s}
+                    d={`${r.line}L${round(r.X[r.X.length - 1])} ${round(floor)}L${round(r.X[0])} ${round(floor)}Z`}
+                    style={{ fill: `url(#${sh.id})` }}
                   />
-                ) : null}
-                <path className="nui-chart-line" d={line} style={{ stroke: colors[s] }} />
-              </g>
-            )
-          })}
+                ),
+              ),
+            )}
+          </g>
+        </>
+      ) : null}
+      {shapes.map((sh) => (
+        <g key={sh.id} className="nui-chart-series" data-series={sh.s}>
+          {sh.runs.map((r) =>
+            r.X.length < 2 ? (
+              <circle
+                key={r.key}
+                className="nui-chart-point"
+                cx={round(r.X[0])}
+                cy={round(r.Y[0])}
+                r={2}
+                style={{ fill: sh.color }}
+              />
+            ) : (
+              <path key={r.key} className="nui-chart-line" d={r.line} style={{ stroke: sh.color }} />
+            ),
+          )}
         </g>
       ))}
     </>
@@ -390,12 +434,12 @@ function Stat({ p, parent }: NodeProps): ReactNode {
   const fire = useFire()
   const press = subscribed(p, 'press')
   const tile = usePress(press ? () => fire(p.node, 'press') : null, null, { role: press ? 'button' : undefined })
-  // A scrub on a sparkline that selects is not also a press of the tile.
+  // A scrub on a chart that selects is not also a press of the tile.
   const handlers = tile.onClick
     ? {
         ...tile,
         onClick: (e: ReactMouseEvent) => {
-          if ((e.target as Element).closest?.('.nui-stat-spark[data-select]')) return
+          if ((e.target as Element).closest?.('.nui-stat-spark[data-select], .nui-stat-backdrop[data-select]')) return
           tile.onClick?.(e)
         },
       }
@@ -411,65 +455,127 @@ function Stat({ p, parent }: NodeProps): ReactNode {
   const max = limit('maxStatPoints', 120)
   const data = useMemo(() => (raw === null ? null : chartData(raw, 1, max)), [raw, max])
   useCut(data?.cutPoints === true, 'Stat', 'points', 'maxStatPoints', max)
+  const shown = data && !empty(data) ? data : null
+  // The backdrop: the series below the text, edge to edge, down to the bottom edge (never behind the text).
+  const backdrop = shown !== null && p.en('chart') === 'backdrop'
+  const chart = shown
+    ? { p, data: shown, kind: p.en('seriesKind') ?? 'area', color: hue ?? 'var(--nui-hue-blue)', unit }
+    : null
+  const className = `nui-stat${press ? ' nui-pressable' : ''}${backdrop ? ' nui-stat-backdropped' : ''}`
   return (
-    <div {...common(p, parent, press ? 'nui-stat nui-pressable' : 'nui-stat')} {...handlers}>
-      {icon || label ? (
-        <div className="nui-stat-head">
-          {icon ? <Icon name={icon} size={16} color={hue ?? 'var(--nui-muted)'} /> : null}
-          {label ? <span className="nui-t-small nui-stat-label">{label}</span> : null}
-        </div>
-      ) : null}
-      <div className="nui-stat-row">
-        <span className="nui-t-title nui-tnum nui-stat-value">{p.text('value')}</span>
-        {unit ? <span className="nui-t-small nui-stat-unit">{unit}</span> : null}
-        {delta ? (
-          <span
-            className="nui-t-smallStrong nui-stat-delta"
-            style={{ color: deltaTone === 'default' ? 'var(--nui-text-secondary)' : toneColor(deltaTone) }}
-          >
-            {delta}
-          </span>
+    <div {...common(p, parent, className, undefined, backdrop ? { padding: false } : {})} {...handlers}>
+      <div className="nui-stat-text">
+        {icon || label ? (
+          <div className="nui-stat-head">
+            {icon ? <Icon name={icon} size={16} color={hue ?? 'var(--nui-muted)'} /> : null}
+            {label ? <span className="nui-t-small nui-stat-label">{label}</span> : null}
+          </div>
         ) : null}
+        <div className="nui-stat-row">
+          <span className="nui-t-title nui-tnum nui-stat-value">{p.text('value')}</span>
+          {unit ? <span className="nui-t-small nui-stat-unit">{unit}</span> : null}
+          {delta ? (
+            <span
+              className="nui-t-smallStrong nui-stat-delta"
+              style={{ color: deltaTone === 'default' ? 'var(--nui-text-secondary)' : toneColor(deltaTone) }}
+            >
+              {delta}
+            </span>
+          ) : null}
+        </div>
+        {detail ? <div className="nui-t-small nui-stat-detail">{detail}</div> : null}
       </div>
-      {detail ? <div className="nui-t-small nui-stat-detail">{detail}</div> : null}
-      {data && !empty(data) ? (
-        <Sparkline
-          p={p}
-          data={data}
-          kind={p.en('seriesKind') ?? 'area'}
-          color={hue ?? 'var(--nui-hue-blue)'}
-          unit={unit}
-        />
-      ) : null}
+      {chart ? backdrop ? <Backdrop {...chart} /> : <Sparkline {...chart} /> : null}
     </div>
   )
 }
 
-/** A Stat's series: 32 px, its own range, the readout under a pointer, `select [index]` on release. */
-function Sparkline({
-  p,
-  data,
-  kind,
-  color,
-  unit,
-}: {
+interface StatChartProps {
   p: Props
   data: ChartData
   kind: string
   color: string
   unit: string | null
+}
+
+/** A Stat's series under the text: 32 px, its own range, always smooth, the readout under a pointer. */
+function Sparkline({ p, data, kind, color, unit }: StatChartProps): ReactNode {
+  const [ref, box] = useBox({ w: 296, h: 32 })
+  const bars = kind === 'bar'
+  // The line's ends and its round caps inside the tile.
+  const pad = bars ? 0 : 2
+  const plot: Plot = { left: pad, top: pad, width: Math.max(1, box.w - 2 * pad), height: 32 - 2 * pad }
+  return (
+    <StatPlot
+      className="nui-stat-spark"
+      boxRef={ref}
+      box={{ w: box.w, h: 32 }}
+      plot={plot}
+      p={p}
+      data={data}
+      kind={kind}
+      color={color}
+      unit={unit}
+    />
+  )
+}
+
+/**
+ * A Stat's series as its backdrop: across the whole width, from just below the text to the bottom edge, with what
+ * height the text leaves (the CSS gives it 32 px at the Stat's own height); under BACKDROP_MIN it is not drawn.
+ */
+function Backdrop({ p, data, kind, color, unit }: StatChartProps): ReactNode {
+  const [ref, box] = useBox({ w: 296, h: 32 })
+  const bars = kind === 'bar'
+  // Room for the line's stroke at the top and the bottom; bars and fills reach the bottom edge.
+  const plot: Plot = bars
+    ? { left: 0, top: 2, width: Math.max(1, box.w), height: Math.max(1, box.h - 2) }
+    : { left: 0, top: 2, width: Math.max(1, box.w), height: Math.max(1, box.h - 4) }
+  return (
+    <StatPlot
+      className="nui-stat-backdrop"
+      boxRef={ref}
+      box={box}
+      plot={plot}
+      fillTo={box.h}
+      hidden={box.h < BACKDROP_MIN}
+      p={p}
+      data={data}
+      kind={kind}
+      color={color}
+      unit={unit}
+    />
+  )
+}
+
+/** The plot of a Stat's series: the shapes, the readout under a pointer, `select [index]` on release. */
+function StatPlot({
+  className,
+  boxRef,
+  box,
+  plot,
+  fillTo,
+  hidden = false,
+  p,
+  data,
+  kind,
+  color,
+  unit,
+}: StatChartProps & {
+  className: string
+  boxRef: (el: HTMLElement | null) => void
+  box: Box
+  plot: Plot
+  fillTo?: number
+  hidden?: boolean
 }): ReactNode {
   const fire = useFire()
   const select = subscribed(p, 'select')
   const gradient = useSvgId('spark')
-  const [ref, box] = useBox({ w: 296, h: 32 })
   const bars = kind === 'bar'
   const [lo, hi] = sparkRange(data, bars)
-  // The line's ends and its round caps inside the tile.
-  const pad = bars ? 0 : 2
-  const plot: Plot = { left: pad, top: pad, width: Math.max(1, box.w - 2 * pad), height: 32 - 2 * pad }
   const scrub = useScrub(
-    true,
+    !hidden,
     (x) => nearest(x - plot.left, data.points, plot.width, bars),
     select ? (i) => fire(p.node, 'select', [i]) : null,
   )
@@ -477,32 +583,48 @@ function Sparkline({
   const index = scrub.index !== null && scrub.index < data.points ? scrub.index : null
   return (
     <div
-      ref={ref}
-      className="nui-stat-spark"
+      ref={boxRef}
+      className={className}
       role="img"
       aria-label={describe(data, unit, 'Trend')}
-      data-select={select || undefined}
+      aria-hidden={hidden || undefined}
+      data-select={(select && !hidden) || undefined}
+      data-hidden={hidden || undefined}
       {...scrub.handlers}
     >
-      <svg width={box.w} height={32} aria-hidden="true" focusable="false">
-        <SeriesShapes data={data} kind={kind} lo={lo} hi={hi} colors={colors} plot={plot} gradient={gradient} />
-        {index !== null ? (
-          <ReadoutMarks data={data} index={index} kind={kind} lo={lo} hi={hi} colors={colors} plot={plot} />
-        ) : null}
-      </svg>
-      {index !== null ? (
-        <Bubble
-          data={data}
-          index={index}
-          x={plot.left + xAt(index, data.points, plot.width, bars)}
-          top={0}
-          width={box.w}
-          title={null}
-          names={null}
-          unit={unit}
-          colors={colors}
-        />
-      ) : null}
+      {hidden ? null : (
+        <>
+          <svg width={box.w} height={box.h} aria-hidden="true" focusable="false">
+            <SeriesShapes
+              data={data}
+              kind={kind}
+              lo={lo}
+              hi={hi}
+              colors={colors}
+              plot={plot}
+              gradient={gradient}
+              smooth
+              fillTo={fillTo}
+            />
+            {index !== null ? (
+              <ReadoutMarks data={data} index={index} kind={kind} lo={lo} hi={hi} colors={colors} plot={plot} />
+            ) : null}
+          </svg>
+          {index !== null ? (
+            <Bubble
+              data={data}
+              index={index}
+              x={plot.left + xAt(index, data.points, plot.width, bars)}
+              top={0}
+              width={box.w}
+              title={null}
+              names={null}
+              unit={unit}
+              colors={colors}
+            />
+          ) : null}
+        </>
+      )}
     </div>
   )
 }
@@ -519,6 +641,7 @@ function Chart({ p, parent }: NodeProps): ReactNode {
   useCut(data.cutPoints, 'Chart', 'points', 'maxChartPoints', maxPoints)
   const kind = p.en('kind') ?? 'line'
   const bars = kind === 'bar'
+  const smooth = p.en('curve') !== 'straight'
   const hues = p.strs('hues')
   const colors = data.series.map((_, s) => seriesHue(hues, s))
   const labels = p.strs('labels')
@@ -632,7 +755,16 @@ function Chart({ p, parent }: NodeProps): ReactNode {
                 : null}
             </g>
           ) : null}
-          <SeriesShapes data={data} kind={kind} lo={lo} hi={hi} colors={colors} plot={plot} gradient={gradient} />
+          <SeriesShapes
+            data={data}
+            kind={kind}
+            lo={lo}
+            hi={hi}
+            colors={colors}
+            plot={plot}
+            gradient={gradient}
+            smooth={smooth}
+          />
           {marks.map((t, k) => {
             if (t.value < lo || t.value > hi) return null
             const ty = y(t.value)
