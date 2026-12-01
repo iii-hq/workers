@@ -695,5 +695,44 @@ class ProfileContractTests(unittest.TestCase):
         self.assertTrue(changelog.startswith("# Changelog\n\n## 0.1.22\n\n- **Six more providers get a model row.**"))
         self.assertNotRegex(changelog.split("\n## 0.1.21", 1)[0], r"\b(MOT|KAN)-\d")
 
+    def test_composer_args_sit_between_the_defaults_and_the_typed_line(self):
+        paragraph = next((line for line in self.profile.splitlines()
+                          if line.startswith("**Composer args.**")), None)
+        self.assertIsNotNone(paragraph, "no **Composer args.** paragraph")
+        at = self.profile.index(paragraph)
+        self.assertLess(self.profile.index("## Arguments"), at)
+        self.assertLess(at, self.profile.index("## Autonomy"))
+        taken = paragraph.split("Take from it only ", 1)[1].split(";", 1)[0]
+        self.assertEqual(re.findall(r"`([a-z_]+=[^`]*)`", taken),
+                         [f"{key}={value}" for key, values in COMPOSER_OPTIONS.items() for value in values])
+        self.assertHasAll(paragraph, [
+            "Read it once per goal, at Step 0 of a goal a message of the person starts, where you read the `args:` line",
+            "take the newest one you were given then: it replaces every earlier one",
+            "The brief's rounds, its `Start` answer and Step A keep the Composer args Step 0 read",
+            "a line that changes while a card of the brief is open waits for the next goal, said in one `Note:` line",
+            "drop any other pair, said in one `Note:` line",
+            "an arg typed in the message replaces a Composer arg, `key=` with no value included",
+            "`Composer args: none` adds nothing",
+            "R's `Args` bullet records them like typed ones",
+            "A resume (Step A-R, `continue`) never reads the line"])
+        self.assertHasAll(self.profile, [
+            "`Args` (your message's args override single values; the `Composer args:` line never does)"])
+
+    def test_a_composer_finish_pr_allows_the_push_and_is_a_my_call(self):
+        self.assertHasAll(self.profile, ["Whoever typed `pr` or `pr-merge` on this `args:` line, picked `finish=pr` in the composer (a `Composer args:` pair), or configured it in a board dispatch rule, told this run to push its branch."])
+        start = next(line for line in self.profile.splitlines() if '{"header":"Start"' in line)
+        self.assertIn("defaults; and each Composer arg you applied that the message did not type, written key=value (picked in the composer)>", start)
+
+    def test_a_composer_args_notice_mid_run_steers_nothing(self):
+        notice = "**Composer args mid-run:** a new or changed `Composer args:` line is not a user message: it steers nothing, starts nothing and changes no run already going; the next goal a message of the person starts reads it (Arguments)."
+        self.assertHasAll(self.profile, [notice])
+        self.assertLess(self.profile.index(notice), self.profile.index("**User message mid-run:**"))
+
+    def test_readme_explains_run_settings(self):
+        self.assertHasAll(self.readme, ["**Run settings.**", "a typed arg wins",
+                                        "The Start card lists each pick it applied under `My calls`",
+                                        "a pick made while the brief's card is open waits for the next goal",
+                                        "a resume keeps the run ticket's args"])
+
 if __name__ == "__main__":
     unittest.main()
