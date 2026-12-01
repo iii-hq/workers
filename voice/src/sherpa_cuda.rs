@@ -108,9 +108,7 @@ pub(super) fn available_runtimes() -> Vec<Runtime> {
             if status != 0 {
                 const CUDA_ERROR_NO_DEVICE: i32 = 100;
                 if status != CUDA_ERROR_NO_DEVICE {
-                    eprintln!(
-                        "CUDA driver initialization failed (cuInit returned {status}); using CPU"
-                    );
+                    eprintln!("CUDA driver initialization failed (cuInit returned {status})");
                 }
                 return Some(false);
             }
@@ -129,9 +127,6 @@ pub(super) fn available_runtimes() -> Vec<Runtime> {
                 runtimes.push(runtime);
             }
         }
-    }
-    if runtimes.is_empty() && crate::whisper_cpp::vulkan_device_available() {
-        runtimes.push(Runtime::Vulkan);
     }
     runtimes
 }

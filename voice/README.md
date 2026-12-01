@@ -54,12 +54,13 @@ it ahead of time.
 
 Choose a model in **Voice → Setup**. On Linux x86-64, Voice tries CUDA for
 Parakeet and Orukeet when an NVIDIA GPU, its driver, CUDA 12 or 13, and cuDNN 9
-are available to the worker. During model installation or on the first model
-load, Voice downloads and checks the matching ONNX Runtime from the sherpa-onnx
-release and keeps it under `data/voice/runtime` for offline reuse. The bundled
-CPU runtime handles requests when acceleration is unavailable or fails.
+are available to the worker. Voice downloads and checks the matching ONNX
+Runtime from the sherpa-onnx release and keeps it under `data/voice/runtime`
+for offline reuse. During dictation startup, Voice uses an installed runtime
+or its bundled CPU runtime. Missing accelerator files download in the
+background and Voice switches to acceleration when the recognizer is ready.
 
-On Linux x86-64 with a Vulkan GPU and no compatible CUDA runtime, Voice uses
+On Linux x86-64 with a Vulkan GPU, when CUDA is unavailable or fails, Voice uses
 `transcribe.cpp` for Parakeet v2, Parakeet v3, and Orukeet. Voice downloads the
 runtime and the model's verified Q8 GGUF weights automatically. The ONNX
 weights remain available for CPU fallback. The selected model ID stays the

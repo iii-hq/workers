@@ -47,6 +47,13 @@ pub struct ModelFile {
     pub size_bytes: u64,
 }
 
+impl ModelFile {
+    pub(crate) fn is_installed_in(&self, dir: &Path) -> bool {
+        std::fs::metadata(dir.join(self.name))
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == self.size_bytes)
+    }
+}
+
 /// A model the local engine can load.
 #[derive(Debug, Clone)]
 pub struct ModelSpec {
@@ -81,10 +88,7 @@ impl ModelSpec {
     /// boot is not worth the seconds it costs.
     pub fn is_installed(&self, models_dir: &Path) -> bool {
         let dir = self.dir(models_dir);
-        self.files.iter().all(|f| {
-            std::fs::metadata(dir.join(f.name))
-                .is_ok_and(|m| m.is_file() && m.len() == f.size_bytes)
-        })
+        self.files.iter().all(|file| file.is_installed_in(&dir))
     }
 }
 
@@ -484,18 +488,7 @@ pub async fn download(
             continue;
         }
         let result = download_one(&client, spec, file, &target, progress.as_ref()).await;
-        if let Err(e) = &result
-            && let Some(sink) = &progress
-        {
-            sink(Progress {
-                id: spec.id.to_string(),
-                file: file.name.to_string(),
-                received_bytes: 0,
-                total_bytes: file.size_bytes,
-                done: true,
-                error: Some(e.clone()),
-            });
-        }
+        report_download_error(spec, file, progress.as_ref(), &result);
         written += result?;
     }
     Ok(written)
@@ -522,8 +515,32 @@ pub(crate) async fn download_accelerator_weights(
         .user_agent(concat!("iii-voice/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("http client: {e}"))?;
-    download_one(&client, spec, file, &target, progress).await?;
-    Ok(())
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        download_one(&client, spec, file, &target, progress),
+    )
+    .await
+    .unwrap_or_else(|_| Err(format!("download of {} timed out", file.name)));
+    report_download_error(spec, file, progress, &result);
+    result.map(|_| ())
+}
+
+fn report_download_error(
+    spec: &ModelSpec,
+    file: &ModelFile,
+    progress: Option<&ProgressSink>,
+    result: &Result<u64, String>,
+) {
+    if let (Some(sink), Err(error)) = (progress, result) {
+        sink(Progress {
+            id: spec.id.to_string(),
+            file: file.name.to_string(),
+            received_bytes: 0,
+            total_bytes: file.size_bytes,
+            done: true,
+            error: Some(error.clone()),
+        });
+    }
 }
 
 /// Stream one file into `partial`, hashing as it lands. Returns the byte
@@ -641,6 +658,31 @@ pub async fn remove(spec: &ModelSpec, models_dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    ))]
+    #[tokio::test]
+    async fn failed_accelerator_download_emits_terminal_error() {
+        let spec = find(DEFAULT_FINAL_MODEL).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = ModelFile {
+            name: "accelerator.gguf",
+            url: "file:///unsupported-download-scheme",
+            sha256: "",
+            size_bytes: 1,
+        };
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let progress: ProgressSink = Arc::new(move |event| tx.send(event).unwrap());
+        let error = download_accelerator_weights(spec, &file, dir.path(), Some(&progress))
+            .await
+            .unwrap_err();
+        let event = events.try_recv().unwrap();
+        assert_eq!(event.file, file.name);
+        assert!(event.done);
+        assert_eq!(event.error.as_deref(), Some(error.as_str()));
+    }
 
     #[test]
     fn the_default_models_are_in_the_catalog() {

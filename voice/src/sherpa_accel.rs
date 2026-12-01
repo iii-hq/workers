@@ -61,6 +61,8 @@ impl Archive {
 #[derive(Deserialize, Serialize)]
 enum Request {
     Probe,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    ProbeVulkan,
     Load {
         accelerator: platform::Runtime,
         model: String,
@@ -79,6 +81,7 @@ pub(crate) struct Recognizer {
 
 pub(crate) struct Backend {
     executable: PathBuf,
+    runtime_cache: PathBuf,
     runtimes: OnceCell<Vec<platform::Runtime>>,
     install_lock: Mutex<()>,
 }
@@ -87,6 +90,7 @@ impl Backend {
     pub(crate) fn new(executable: PathBuf) -> Self {
         Self {
             executable,
+            runtime_cache: iii_worker_paths::project_path("data/voice/runtime"),
             runtimes: OnceCell::new(),
             install_lock: Mutex::new(()),
         }
@@ -95,12 +99,39 @@ impl Backend {
     async fn runtimes(&self) -> Result<&[platform::Runtime]> {
         let runtimes = self
             .runtimes
-            .get_or_try_init(|| async {
-                let mut child = Recognizer::spawn(&self.executable, None)?;
-                tokio::time::timeout(Duration::from_secs(3), child.request(Request::Probe)).await?
-            })
+            .get_or_try_init(|| self.probe_runtimes())
             .await?;
         Ok(runtimes)
+    }
+
+    async fn probe(&self, request: Request) -> Result<Vec<platform::Runtime>> {
+        let mut child = Recognizer::spawn(&self.executable, None)?;
+        tokio::time::timeout(Duration::from_secs(3), child.request(request)).await?
+    }
+
+    async fn probe_runtimes(&self) -> Result<Vec<platform::Runtime>> {
+        let preferred = self.probe(Request::Probe);
+        #[cfg(target_os = "macos")]
+        {
+            preferred.await
+        }
+
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+        {
+            // A driver crash or timeout must not suppress the other provider.
+            let (cuda, vulkan) = tokio::join!(preferred, self.probe(Request::ProbeVulkan));
+            match (cuda, vulkan) {
+                (Ok(mut cuda), Ok(vulkan)) => {
+                    cuda.extend(vulkan);
+                    Ok(cuda)
+                }
+                (Ok(runtimes), Err(error)) | (Err(error), Ok(runtimes)) => {
+                    tracing::debug!(%error, "optional speech accelerator probe failed");
+                    Ok(runtimes)
+                }
+                (Err(error), Err(_)) => Err(error),
+            }
+        }
     }
 
     async fn prepare_runtime(
@@ -110,17 +141,19 @@ impl Backend {
         model_dir: &Path,
         progress: Option<&ProgressSink>,
     ) -> Result<PathBuf> {
-        let _guard = self.install_lock.lock().await;
-        tokio::time::timeout(Duration::from_secs(120), async {
-            let dir = runtime_dir(runtime.archive()).await?;
-            if let Some(file) = runtime.weights(spec) {
-                models::download_accelerator_weights(spec, &file, model_dir, progress)
-                    .await
-                    .map_err(anyhow::Error::msg)?;
-            }
-            Ok(dir)
-        })
-        .await?
+        let _guard =
+            tokio::time::timeout(Duration::from_secs(120), self.install_lock.lock()).await?;
+        let dir = tokio::time::timeout(
+            Duration::from_secs(120),
+            install_runtime(&self.runtime_cache, runtime.archive()),
+        )
+        .await??;
+        if let Some(file) = runtime.weights(spec) {
+            models::download_accelerator_weights(spec, &file, model_dir, progress)
+                .await
+                .map_err(anyhow::Error::msg)?;
+        }
+        Ok(dir)
     }
 
     pub(crate) async fn prepare(
@@ -129,23 +162,45 @@ impl Backend {
         model_dir: &Path,
         progress: &ProgressSink,
     ) -> Result<()> {
-        if let Some(&version) = self.runtimes().await?.first() {
-            self.prepare_runtime(version, spec, model_dir, Some(progress))
-                .await?;
+        let mut last_error = None;
+        for &version in self.runtimes().await? {
+            match self
+                .prepare_runtime(version, spec, model_dir, Some(progress))
+                .await
+            {
+                Ok(_) => return Ok(()),
+                Err(error) => last_error = Some(error),
+            }
         }
-        Ok(())
+        last_error.map_or(Ok(()), Err)
     }
 
+    /// Try installed runtimes first. Only a background caller may set `download`.
     pub(crate) async fn start(
         &self,
         spec: &ModelSpec,
         dir: &Path,
         threads: usize,
+        download: bool,
+        progress: Option<&ProgressSink>,
     ) -> Result<Option<Recognizer>> {
         let mut last_error = None;
         for &version in self.runtimes().await? {
+            let artifact = version.archive();
+            let cache_path = self.runtime_cache.join(&artifact.stem);
+            let ready = files_present(&cache_path, artifact.files)
+                && version
+                    .weights(spec)
+                    .is_none_or(|file| file.is_installed_in(dir));
+            if !download && !ready {
+                continue;
+            }
             let result = async {
-                let runtime = self.prepare_runtime(version, spec, dir, None).await?;
+                let runtime = if ready {
+                    cache_path
+                } else {
+                    self.prepare_runtime(version, spec, dir, progress).await?
+                };
                 let mut recognizer =
                     Recognizer::spawn(&self.executable, Some((version, &runtime)))?;
                 tokio::time::timeout(
@@ -235,7 +290,11 @@ impl Recognizer {
     }
 }
 
-async fn runtime_dir(artifact: Archive) -> Result<PathBuf> {
+fn files_present(dir: &Path, files: &[&str]) -> bool {
+    files.iter().all(|name| dir.join(name).is_file())
+}
+
+async fn install_runtime(cache: &Path, artifact: Archive) -> Result<PathBuf> {
     let Archive {
         url,
         stem,
@@ -244,14 +303,26 @@ async fn runtime_dir(artifact: Archive) -> Result<PathBuf> {
         digest,
         files,
     } = artifact;
-    let cache = iii_worker_paths::project_path("data/voice/runtime");
     let dir = cache.join(&stem);
-    let files_present = move |dir: &Path| files.iter().all(|name| dir.join(name).is_file());
-    if files_present(&dir) {
+    if files_present(&dir, files) {
         return Ok(dir);
     }
-    tokio::fs::create_dir_all(&cache).await?;
-    let staging = tempfile::tempdir_in(&cache)?;
+    tokio::fs::create_dir_all(cache).await?;
+    let lock_path = cache.join(format!("{stem}.lock"));
+    let install_lock = tokio::task::spawn_blocking(move || -> Result<_> {
+        let file = std::fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)?;
+        file.lock()?;
+        Ok(file)
+    })
+    .await??;
+    if files_present(&dir, files) {
+        return Ok(dir);
+    }
+    let staging = tempfile::tempdir_in(cache)?;
     let archive = staging.path().join("runtime.archive");
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
     let gzip = url.ends_with(".tar.gz");
@@ -286,6 +357,8 @@ async fn runtime_dir(artifact: Archive) -> Result<PathBuf> {
 
     let dest = dir.clone();
     tokio::task::spawn_blocking(move || -> Result<()> {
+        // Keep the cross-process lock until publication even if the caller times out.
+        let _install_lock = install_lock;
         let lib_dir = staging.path().join("lib");
         std::fs::create_dir(&lib_dir)?;
         let archive = std::fs::File::open(archive)?;
@@ -321,18 +394,27 @@ async fn runtime_dir(artifact: Archive) -> Result<PathBuf> {
                 io::copy(&mut entry, &mut out)?;
             }
         }
-        ensure!(
-            files_present(&lib_dir),
-            "speech accelerator runtime archive is missing libraries"
-        );
-        match std::fs::rename(&lib_dir, &dest) {
-            Ok(()) => Ok(()),
-            Err(_) if files_present(&dest) => Ok(()),
-            Err(error) => Err(error.into()),
-        }
+        publish_runtime(&lib_dir, &dest, staging.path(), files)
     })
     .await??;
     Ok(dir)
+}
+
+fn publish_runtime(lib_dir: &Path, dest: &Path, staging: &Path, files: &[&str]) -> Result<()> {
+    ensure!(
+        files_present(lib_dir, files),
+        "speech accelerator runtime archive is missing libraries"
+    );
+    if files_present(dest, files) {
+        return Ok(());
+    }
+    match std::fs::rename(dest, staging.join("incomplete")) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    std::fs::rename(lib_dir, dest)?;
+    Ok(())
 }
 
 fn send(out: &mut impl Write, value: impl Serialize) -> Result<()> {
@@ -348,15 +430,24 @@ pub fn serve() -> Result<()> {
     let mut out = io::stdout().lock();
     let mut line = String::new();
     input.read_line(&mut line)?;
-    let Request::Load {
-        accelerator,
-        model,
-        model_dir,
-        runtime_dir,
-        threads,
-    } = serde_json::from_str(&line)?
-    else {
-        return send(&mut out, platform::available_runtimes());
+    let (accelerator, model, model_dir, runtime_dir, threads) = match serde_json::from_str(&line)? {
+        Request::Probe => return send(&mut out, platform::available_runtimes()),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+        Request::ProbeVulkan => {
+            let runtimes = if crate::whisper_cpp::vulkan_device_available() {
+                &[platform::Runtime::Vulkan][..]
+            } else {
+                &[]
+            };
+            return send(&mut out, runtimes);
+        }
+        Request::Load {
+            accelerator,
+            model,
+            model_dir,
+            runtime_dir,
+            threads,
+        } => (accelerator, model, model_dir, runtime_dir, threads),
     };
     let spec = models::find(&model).context("unknown accelerator transcription model")?;
     ensure!(
@@ -380,5 +471,50 @@ pub fn serve() -> Result<()> {
             samples.push(f32::from_le_bytes(sample));
         }
         send(&mut out, decode(&samples)?)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cache_only_start_skips_missing_runtimes() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut backend = Backend::new(cache.path().join("no-worker"));
+        backend.runtime_cache = cache.path().to_path_buf();
+        #[cfg(target_os = "linux")]
+        let runtime = platform::Runtime::Vulkan;
+        #[cfg(target_os = "macos")]
+        let runtime = platform::Runtime;
+        assert!(backend.runtimes.set(vec![runtime]).is_ok());
+        let model = models::find(models::DEFAULT_FINAL_MODEL).unwrap();
+        assert!(
+            backend
+                .start(model, cache.path(), 2, false, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn publication_replaces_an_incomplete_cache_and_keeps_a_complete_one() {
+        let cache = tempfile::tempdir().unwrap();
+        let dest = cache.path().join("runtime");
+        let staging = tempfile::tempdir_in(cache.path()).unwrap();
+        let libs = staging.path().join("lib");
+        std::fs::create_dir(&dest).unwrap();
+        std::fs::write(dest.join("old.so"), b"incomplete").unwrap();
+        std::fs::create_dir(&libs).unwrap();
+        std::fs::write(libs.join("runtime.so"), b"verified").unwrap();
+
+        publish_runtime(&libs, &dest, staging.path(), &["runtime.so"]).unwrap();
+        assert!(staging.path().join("incomplete/old.so").is_file());
+        std::fs::create_dir(&libs).unwrap();
+        std::fs::write(libs.join("runtime.so"), b"another installer").unwrap();
+        publish_runtime(&libs, &dest, staging.path(), &["runtime.so"]).unwrap();
+        assert_eq!(std::fs::read(dest.join("runtime.so")).unwrap(), b"verified");
     }
 }

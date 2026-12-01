@@ -147,7 +147,8 @@ pub struct DownloadRequest {
 pub struct DownloadResponse {
     pub id: String,
     pub installed: bool,
-    /// Bytes written by this call (0 when everything was already present).
+    /// Bytes written for catalog model files (0 when those files were already present).
+    /// Optional accelerator runtimes and alternate weights are excluded.
     pub bytes: u64,
 }
 

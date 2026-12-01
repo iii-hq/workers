@@ -148,7 +148,7 @@ pub struct FinalLoaded {
         target_os = "macos",
         all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
     ))]
-    accelerator_device: &'static str,
+    accelerator_device: OnceLock<&'static str>,
     pub key: FinalKey,
     pub load_ms: u128,
 }
@@ -165,7 +165,7 @@ impl FinalLoaded {
             .try_lock()
             .map_or(true, |accelerator| accelerator.is_some())
         {
-            return self.accelerator_device;
+            return self.accelerator_device.get().copied().unwrap_or("cpu");
         }
         "cpu"
     }
@@ -503,7 +503,7 @@ pub struct Engine {
         target_os = "macos",
         all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
     ))]
-    accelerator: Option<crate::sherpa_accel::Backend>,
+    accelerator: Option<Arc<crate::sherpa_accel::Backend>>,
     load_lock: Mutex<()>,
     final_download: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -536,7 +536,7 @@ impl Engine {
         all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
     ))]
     pub fn with_accelerator_helper(mut self, executable: PathBuf) -> Self {
-        self.accelerator = Some(crate::sherpa_accel::Backend::new(executable));
+        self.accelerator = Some(Arc::new(crate::sherpa_accel::Backend::new(executable)));
         self
     }
 
@@ -753,7 +753,10 @@ impl Engine {
             all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
         ))]
         let accelerator = if let Some(accelerator) = &self.accelerator {
-            match accelerator.start(spec, &load_dir, key.num_threads).await {
+            match accelerator
+                .start(spec, &load_dir, key.num_threads, false, None)
+                .await
+            {
                 Ok(accelerator) => accelerator,
                 Err(error) => {
                     tracing::warn!(model = spec.id, %error, "accelerated speech model could not load; using CPU");
@@ -770,7 +773,10 @@ impl Engine {
                 target_os = "macos",
                 all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
             ))]
-            accelerator_device: accelerator.as_ref().map_or("cpu", |worker| worker.device),
+            accelerator_device: accelerator
+                .as_ref()
+                .map(|worker| OnceLock::from(worker.device))
+                .unwrap_or_default(),
             #[cfg(any(
                 target_os = "macos",
                 all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
@@ -796,6 +802,36 @@ impl Engine {
         );
         let loaded = Arc::new(loaded);
         *self.final_loaded.lock().await = Some(loaded.clone());
+        #[cfg(any(
+            target_os = "macos",
+            all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+        ))]
+        if loaded.device() == "cpu"
+            && let Some(backend) = self.accelerator.clone()
+        {
+            let threads = loaded.key.num_threads;
+            let loaded = Arc::downgrade(&loaded);
+            tokio::spawn(async move {
+                match backend
+                    .start(spec, &load_dir, threads, true, progress.as_ref())
+                    .await
+                {
+                    Ok(Some(recognizer)) => {
+                        if let Some(loaded) = loaded.upgrade() {
+                            let mut slot = loaded.accelerator.lock().await;
+                            let device = recognizer.device;
+                            let _ = loaded.accelerator_device.set(device);
+                            *slot = Some(recognizer);
+                            tracing::info!(model = spec.id, device, "speech accelerator ready");
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::debug!(model = spec.id, %error, "optional speech accelerator setup did not complete");
+                    }
+                }
+            });
+        }
         Ok(Some(loaded))
     }
 
@@ -1066,7 +1102,7 @@ mod tests {
             config: OfflineRecognizerConfig::default(),
             cpu: OnceLock::from(Err("CPU used for retry".into())),
             accelerator: Mutex::new(Some(crate::sherpa_accel::Recognizer::failed_child())),
-            accelerator_device: "accelerated",
+            accelerator_device: OnceLock::from("accelerated"),
             key: FinalKey::from_config(&WorkerConfig::default()),
             load_ms: 0,
         });
