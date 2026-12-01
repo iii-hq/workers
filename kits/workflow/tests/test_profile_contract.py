@@ -73,7 +73,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.20", "harness: ^1.10.0", "kanban: ^0.2.7"])
+                          ["version: 0.1.21", "harness: ^1.10.0", "kanban: ^0.2.7"])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
         self.assertHasAll(self.readme, [f"`{function}`" for function in NEW_FUNCTIONS])
@@ -561,9 +561,41 @@ class ProfileContractTests(unittest.TestCase):
             "`mixed` takes them from the file's `mixed` row"])
         self.assertIn("once per card check to give its cards a tier", self.manifest)
         changelog = (KIT / "CHANGELOG.md").read_text()
-        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.1.20\n\n- **One run can mix model families.**"))
+        self.assertIn("\n## 0.1.20\n\n- **One run can mix model families.**", changelog)
         self.assertIn("A hosted default judge receives each card's title and Acceptance criteria, at most 600 characters per card.", changelog.split("\n## 0.1.19", 1)[0])
         self.assertNotRegex(changelog.split("\n## 0.1.19", 1)[0], r"\b(MOT|KAN)-\d")
+
+    def test_the_models_file_is_read_whole(self):
+        self.assertHasAll(self.profile, [
+            'Also call `directory::agents::get {"id":"workflow-models"}` directly, never as an entry of `fp::batch` or `fp::pipe`: an entry is cut at a byte cap, and a table cut short loses the rows after the cut.',
+            "A result marked `truncated` is a failed read: call it again, directly.",
+            "A failed call, no table or no row: no listed models."])
+        self.assertLess(self.profile.index("A result marked `truncated` is a failed read"), self.profile.index("**Auto model**"))
+
+    def test_a_plan_past_the_brief_asks_a_scope_card_before_any_check(self):
+        self.assertHasAll(self.profile, [
+            "- **Past the brief** (dev flow). A card is past the brief when it delivers none of the things the `You get` of R's `## Goal` names and changes a file outside the folders of the paths it names (when it names none: a part of the product it does not name, such as another app, package, service or worker).",
+            "Tests, fixtures, documentation and configuration in a named folder are inside it.",
+            '"header":"Scope"',
+            '{"label":"Only what you approved","recommended":true',
+            '{"label":"The whole plan"',
+            '"about":{"ticket":"<R>","blocks":[<their keys>],"class":"scope","why":"The plan adds work the brief did not promise."}',
+            "`Only what you approved` settles each such card as `canceled` with the terminal comment `Left out by the Scope answer: <the plan's reason>`",
+            "drops it from every other card's `Depends on` and rewrites the cards that remain so each holds without it: the answer is the person's.",
+            "Either answer goes to R's `Decided by the user` list; then Step A.9."])
+        past = self.profile.index("- **Past the brief** (dev flow).")
+        self.assertLess(self.profile.index("8. **Tickets.**"), past)
+        self.assertLess(past, self.profile.index("9. **Plan card**"))
+
+    def test_readme_and_changelog_describe_0121(self):
+        self.assertHasAll(self.readme, [
+            "When the plan adds work past what the `Start` answer approved (a card that delivers none of its things and changes another part of the product), a `Scope` card asks before anything is checked or built",
+            "the brief, a Scope card, an Edge cases card and a Moving target card take their recommendations"])
+        self.assertIn("version: 0.1.21", self.manifest)
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.1.21\n\n- **Each stage runs on its listed model again.**"))
+        self.assertIn("- **A plan that goes past the brief asks first.**", changelog.split("\n## 0.1.20", 1)[0])
+        self.assertNotRegex(changelog.split("\n## 0.1.20", 1)[0], r"\b(MOT|KAN)-\d")
 
 if __name__ == "__main__":
     unittest.main()
