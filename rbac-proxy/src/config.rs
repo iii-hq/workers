@@ -28,13 +28,29 @@ fn default_port() -> u16 {
     49200
 }
 
+/// Whether a config value sets `engine_url`: absent, `null` and a blank string
+/// (an unset `${ENGINE_URL}`) all mean unset.
+pub fn engine_url_is_set(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => false,
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(_) => true,
+    }
+}
+
 /// `engine_url` must parse and use `ws` or `wss`; anything else fails every
 /// connection the proxy forwards.
 pub fn validate_engine_url(s: &str) -> Result<(), String> {
     // The value is never echoed: a URL can carry a credential.
     let u = url::Url::parse(s).map_err(|_| "engine_url is not a valid URL".to_string())?;
-    if !matches!(u.scheme(), "ws" | "wss") || u.host_str().is_none() {
-        return Err("engine_url must be a ws:// or wss:// URL with a host".to_string());
+    // The scheme is matched as written: the dialer only knows lowercase `ws`/`wss`.
+    if !(s.starts_with("ws://") || s.starts_with("wss://"))
+        || u.host_str().is_none()
+        || u.fragment().is_some()
+    {
+        return Err(
+            "engine_url must be a ws:// or wss:// URL with a host and no fragment".to_string(),
+        );
     }
     Ok(())
 }
@@ -108,14 +124,14 @@ impl WorkerConfig {
         Self::from_json_with(value, DEFAULT_ENGINE_URL)
     }
 
-    /// [`from_json`](Self::from_json) where an absent (or `null`) `engine_url`
+    /// [`from_json`](Self::from_json) where an unset (absent, `null` or blank) `engine_url`
     /// takes `default_engine_url` — the engine the worker was started against —
     /// instead of the built-in default. Whichever value is used must be a
     /// `ws`/`wss` URL.
     pub fn from_json_with(value: &Value, default_engine_url: &str) -> Result<Self, String> {
         let mut value = value.clone();
         if let Some(map) = value.as_object_mut()
-            && map.get("engine_url").is_none_or(Value::is_null)
+            && !engine_url_is_set(map.get("engine_url"))
         {
             map.insert("engine_url".into(), default_engine_url.into());
         }
@@ -129,6 +145,17 @@ impl WorkerConfig {
 
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).expect("WorkerConfig serializes")
+    }
+
+    /// [`to_json`](Self::to_json) without `engine_url`: what a first boot
+    /// stores. A stored `engine_url` would pin the URL the first instance
+    /// started with; left out, it is resolved at every load.
+    pub fn to_seed_json(&self) -> Value {
+        let mut v = self.to_json();
+        if let Some(map) = v.as_object_mut() {
+            map.remove("engine_url");
+        }
+        v
     }
 
     /// The ids the proxy calls with a session's payload or context
@@ -199,7 +226,17 @@ impl WorkerConfig {
             if !root.definitions.is_empty() {
                 obj.insert("definitions".into(), definitions);
             }
-            obj.insert("example".into(), WorkerConfig::default().to_json());
+            obj.insert("example".into(), WorkerConfig::default().to_seed_json());
+        }
+        // No schema default: a form that fills defaults would store the
+        // loopback URL and pin it. `configuration::set` refuses what
+        // `validate_engine_url` would.
+        if let Some(prop) = schema
+            .pointer_mut("/properties/engine_url")
+            .and_then(Value::as_object_mut)
+        {
+            prop.remove("default");
+            prop.insert("pattern".into(), "^wss?://".into());
         }
         schema
     }
@@ -478,5 +515,35 @@ mod tests {
         assert!(bad(&json!({ "engine_url": "http://x:1" }), "ws://a:1").contains("ws://"));
         assert!(bad(&json!({}), "http://x:1").contains("ws://"));
         assert!(bad(&json!({}), "not a url").contains("not a valid URL"));
+    }
+
+    #[test]
+    fn a_blank_engine_url_is_unset_and_a_bad_one_is_refused() {
+        let env = "ws://engine.internal:49134";
+        for blank in [json!(""), json!("  ")] {
+            let cfg = WorkerConfig::from_json_with(&json!({ "engine_url": blank }), env).unwrap();
+            assert_eq!(cfg.engine_url, env);
+        }
+        assert!(!engine_url_is_set(Some(&json!(" "))));
+        assert!(engine_url_is_set(Some(&json!("ws://x:1"))));
+        for bad in ["ws://h:1/#f", "WS://h:1", "Wss://h:1"] {
+            assert!(validate_engine_url(bad).is_err(), "{bad}");
+        }
+        assert!(validate_engine_url("wss://h:1/p?q=1").is_ok());
+    }
+
+    #[test]
+    fn the_schema_has_no_engine_url_default_and_the_seed_stores_none() {
+        let schema = WorkerConfig::json_schema();
+        let prop = &schema["properties"]["engine_url"];
+        assert!(prop.get("default").is_none(), "{prop}");
+        assert_eq!(prop["pattern"], "^wss?://");
+        assert!(
+            WorkerConfig::default()
+                .to_seed_json()
+                .get("engine_url")
+                .is_none()
+        );
+        assert!(schema["example"].get("engine_url").is_none());
     }
 }

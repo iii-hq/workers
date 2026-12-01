@@ -55,16 +55,13 @@ async fn main() -> Result<()> {
 
     let matches = Cli::command().get_matches();
     let mut cli = Cli::from_arg_matches(&matches)?;
-    // An empty `III_URL` counts as unset.
-    let empty = cli.url.trim().is_empty();
-    if empty {
-        cli.url = config::DEFAULT_ENGINE_URL.to_string();
-    }
-    let url_source = match matches.value_source("url").filter(|_| !empty) {
+    let from = match matches.value_source("url") {
         Some(clap::parser::ValueSource::CommandLine) => "--url",
         Some(clap::parser::ValueSource::EnvVariable) => "III_URL",
         _ => "default",
     };
+    let (url, url_source) = rbac_proxy::start_url(&cli.url, from);
+    cli.url = url;
 
     if cli.manifest {
         let m = manifest::build_manifest();
@@ -104,7 +101,7 @@ async fn main() -> Result<()> {
         None => None,
     };
 
-    configuration::register_config(&iii, &cli.url, seed.as_ref())
+    configuration::register_config(&iii, seed)
         .await
         .map_err(anyhow::Error::msg)
         .context("registering rbac-proxy configuration schema")?;
@@ -163,13 +160,19 @@ async fn main() -> Result<()> {
 /// Load a one-time seed config from a YAML file. It is read like a stored
 /// entry ([`WorkerConfig::from_json`]), so a seed written for an earlier
 /// proxy loads too.
-fn load_seed(path: &str, default_engine_url: &str) -> Result<WorkerConfig> {
+fn load_seed(path: &str, default_engine_url: &str) -> Result<serde_json::Value> {
     let contents = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
     let raw: serde_json::Value =
         serde_yaml_ng::from_str(&contents).with_context(|| format!("parsing {path}"))?;
-    WorkerConfig::from_json_with(&raw, default_engine_url)
+    let cfg = WorkerConfig::from_json_with(&raw, default_engine_url)
         .map_err(anyhow::Error::msg)
-        .with_context(|| format!("parsing {path}"))
+        .with_context(|| format!("parsing {path}"))?;
+    // Stored as the seed file wrote it: an `engine_url` it left out stays out.
+    Ok(if config::engine_url_is_set(raw.get("engine_url")) {
+        cfg.to_json()
+    } else {
+        cfg.to_seed_json()
+    })
 }
 
 /// Wait for SIGINT or, on Unix, SIGTERM (so `docker stop` / `kubectl delete`
@@ -187,5 +190,36 @@ async fn wait_for_shutdown_signal() -> std::io::Result<()> {
     #[cfg(not(unix))]
     {
         tokio::signal::ctrl_c().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_seed;
+
+    fn seed_with(yaml: &str) -> serde_json::Value {
+        let path = std::env::temp_dir().join(format!(
+            "rbac-seed-{}-{}.yaml",
+            std::process::id(),
+            yaml.len()
+        ));
+        std::fs::write(&path, yaml).unwrap();
+        let v = load_seed(path.to_str().unwrap(), "ws://started-with:1").unwrap();
+        std::fs::remove_file(&path).ok();
+        v
+    }
+
+    #[test]
+    fn a_seed_stores_an_engine_url_only_when_the_file_sets_one() {
+        assert!(seed_with("port: 1\n").get("engine_url").is_none());
+        assert!(
+            seed_with("engine_url: \"\"\nport: 2\n")
+                .get("engine_url")
+                .is_none()
+        );
+        assert_eq!(
+            seed_with("engine_url: wss://own:9\n")["engine_url"],
+            "wss://own:9"
+        );
     }
 }

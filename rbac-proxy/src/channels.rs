@@ -83,7 +83,7 @@ pub async fn relay(
             Ok(pair) => pair,
             Err(e) => {
                 tracing::warn!(
-                    error = %e,
+                    error = %crate::dial_error_kind(&e),
                     target = %crate::url_shape(&target),
                     "failed to dial the engine endpoint; closing downstream (1011)"
                 );

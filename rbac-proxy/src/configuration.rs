@@ -61,12 +61,9 @@ const CONFIG_RETRIES: u32 = 3;
 const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
 
 /// Register the schema without replacing a stored value. When absent, use the
-/// optional seed or defaults with `engine_url` from the control connection.
-pub async fn register_config(
-    iii: &IIIClient,
-    default_engine_url: &str,
-    seed: Option<&WorkerConfig>,
-) -> Result<(), String> {
+/// optional seed or the defaults, neither with an `engine_url` unless the seed
+/// file set one: the upstream is resolved at every load.
+pub async fn register_config(iii: &IIIClient, seed: Option<Value>) -> Result<(), String> {
     let mut payload = json!({
         "id": config_id(),
         "name": "RBAC Proxy",
@@ -77,9 +74,7 @@ pub async fn register_config(
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });
     // A seed initializes an absent entry; it never replaces a Compose override.
-    payload["initial_value"] = seed
-        .map(|value| value.to_json())
-        .unwrap_or_else(|| default_config(default_engine_url).to_json());
+    payload["initial_value"] = seed.unwrap_or_else(|| WorkerConfig::default().to_seed_json());
     ensure_configuration(iii, payload).await
 }
 
@@ -105,7 +100,7 @@ pub async fn fetch_config_sourced(
         tracing::info!("no configuration value found; using built-in default configuration");
         return Ok((default_config(default_engine_url), false));
     }
-    let configured = value.get("engine_url").is_some_and(|v| !v.is_null());
+    let configured = crate::config::engine_url_is_set(value.get("engine_url"));
     WorkerConfig::from_json_with(&value, default_engine_url).map(|cfg| (cfg, configured))
 }
 
@@ -560,6 +555,16 @@ mod tests {
         assert!(!stopped.ok, "reload reopened deliberately stopped server");
         assert_eq!(stopped.bound_port, 0);
         rpc.abort();
+    }
+
+    #[test]
+    fn the_configured_flag_follows_the_stored_value() {
+        assert!(crate::config::engine_url_is_set(
+            json!({"engine_url": "ws://h:1"}).get("engine_url")
+        ));
+        assert!(!crate::config::engine_url_is_set(
+            json!({"port": 1}).get("engine_url")
+        ));
     }
 
     #[test]

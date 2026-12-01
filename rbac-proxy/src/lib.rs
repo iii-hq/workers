@@ -40,6 +40,31 @@ pub fn url_shape(s: &str) -> String {
     }
 }
 
+/// The kind of a dial failure, never its text: a TLS error prints the host it
+/// checked, and other errors can print the URL.
+pub fn dial_error_kind(e: &tokio_tungstenite::tungstenite::Error) -> String {
+    use tokio_tungstenite::tungstenite::Error;
+    match e {
+        Error::Io(_) => "io".into(),
+        Error::Tls(_) => "tls".into(),
+        Error::Http(resp) => format!("http status {}", resp.status().as_u16()),
+        Error::Url(_) => "url".into(),
+        Error::Protocol(_) | Error::HttpFormat(_) => "protocol".into(),
+        _ => "other".into(),
+    }
+}
+
+/// The URL the worker was started against, and where it came from: `from`
+/// (`--url`, `III_URL` or `default`), or `default` when the value is blank.
+pub fn start_url(raw: &str, from: &'static str) -> (String, &'static str) {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        (config::DEFAULT_ENGINE_URL.to_string(), "default")
+    } else {
+        (raw.to_string(), from)
+    }
+}
+
 /// The one startup line naming where the upstream engine came from.
 pub fn upstream_notice(engine_url: &str, source: &str) -> String {
     format!("upstream engine from {source} ({})", url_shape(engine_url))
@@ -47,7 +72,28 @@ pub fn upstream_notice(engine_url: &str, source: &str) -> String {
 
 #[cfg(test)]
 mod redact_tests {
-    use super::{upstream_notice, url_shape};
+    use super::{dial_error_kind, start_url, upstream_notice, url_shape};
+
+    #[test]
+    fn a_dial_error_logs_its_kind_not_its_text() {
+        use tokio_tungstenite::tungstenite::Error;
+        let io = Error::Io(std::io::Error::other(
+            "certificate not valid for name tok.eng.example",
+        ));
+        assert_eq!(dial_error_kind(&io), "io");
+    }
+
+    #[test]
+    fn a_blank_start_url_is_the_default_and_whitespace_is_trimmed() {
+        assert_eq!(
+            start_url("  ", "III_URL"),
+            ("ws://127.0.0.1:49134".into(), "default")
+        );
+        assert_eq!(
+            start_url(" ws://h:1 ", "III_URL"),
+            ("ws://h:1".into(), "III_URL")
+        );
+    }
 
     #[test]
     fn the_upstream_notice_holds_only_the_source_scheme_and_port() {
