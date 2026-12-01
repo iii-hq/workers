@@ -241,10 +241,10 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_a_failed_model_reruns_only_its_failed_nodes_once(self):
         self.assertHasAll(self.profile, [
-            "a node on one ends in `node_errors` with an error that names a usage limit or a refused or unknown model",
+            "a node on one ends in `node_errors` with an error that names a usage limit, a failed sign-in (`auth_expired`, `provider <id> not configured`, `Sign in again`) or a refused or unknown model",
             "**A failed model's nodes run again, alone.**",
             "never start the whole run again",
-            "Start one run of only the nodes whose error put a model in `skip_models` (an error that names a usage limit or a refused or unknown model; on a model that failed every node on it, any error but `cancelled` or `node_timeout`) and every node that reads a node of the rerun",
+            "Start one run of only the nodes whose error put a model in `skip_models` (an error that names a usage limit, a failed sign-in or a refused or unknown model; on a model that failed every node on it, any error but `cancelled` or `node_timeout`) and every node that reads a node of the rerun",
             "A rerun node with neither `reads` nor `fanout` (the `baseline`) receives that `input` too",
             "with the failed run's label + `-2`",
             "A rerun node whose `reads` name only nodes outside the rerun drops its `reads`: their results are the run's `input`",
@@ -496,6 +496,10 @@ class ProfileContractTests(unittest.TestCase):
         self.assertEqual(self.profile.count("<vote model>"), 0)  # the second vote stays on the check model
         self.assertLess(self.profile.index("**Auto model**"), self.profile.index("**Mixed models**"))
         self.assertLess(self.profile.index("**Mixed models**"), self.profile.index("**It gets one round.**"))
+
+    def test_a_failed_sign_in_skips_every_id_of_its_provider(self):
+        self.assertIn("add its id to `skip_models` (a failed sign-in: every id of your row whose catalog row has its `provider`) and resolve the models again", self.profile)
+        self.assertEqual(self.profile.count("names a usage limit or a refused or unknown model"), 0)
 
 if __name__ == "__main__":
     unittest.main()
