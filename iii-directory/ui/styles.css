@@ -3654,3 +3654,65 @@
   font-weight: 500;
   color: var(--color-ink-faint);
 }
+
+/* ── composer: profile run settings ── */
+/* The trigger wears the composer toolbar's picker look (judge's session trigger). */
+[data-iii-ui="iii-directory"] .dir-ui-po-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 14rem;
+  height: 36px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--color-ink-faint);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--motion-duration-fast), background-color var(--motion-duration-fast);
+}
+[data-iii-ui="iii-directory"] .dir-ui-po-trigger:hover,
+[data-iii-ui="iii-directory"] .dir-ui-po-trigger[data-popup-open] {
+  background: var(--color-surface-hover);
+  color: var(--color-ink);
+}
+[data-iii-ui="iii-directory"] .dir-ui-po-trigger:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 1px;
+}
+[data-iii-ui="iii-directory"] .dir-ui-po-trigger > svg {
+  flex: 0 0 auto;
+}
+/* A profile without a color has no tone: the fallback keeps the glyph faint. */
+[data-iii-ui="iii-directory"] .dir-ui-po-ico {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--agent-avatar-tone, var(--color-ink-faint)) 16%, var(--color-panel));
+  color: var(--agent-avatar-tone, var(--color-ink-faint));
+}
+[data-iii-ui="iii-directory"] .dir-ui-po-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-iii-ui="iii-directory"] .dir-ui-po-count,
+[data-iii-ui="iii-directory"] .dir-ui-po-help,
+[data-iii-ui="iii-directory"] .dir-ui-po-foot {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+/* The popup is as wide as its widest row: the sentence wraps instead of setting the width. */
+[data-iii-ui="iii-directory"] .dir-ui-po-foot {
+  max-width: 18rem;
+  margin: 0;
+  padding: 6px 8px 2px;
+}
