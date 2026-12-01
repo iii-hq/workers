@@ -45,6 +45,7 @@ type connector struct {
 	db, prefix string
 	timeout    time.Duration
 	dialect    Dialect
+	adapt      func(string, int) (string, error)
 }
 type connection struct {
 	*connector
@@ -80,7 +81,19 @@ func Open(call Call, db, prefix string, timeout time.Duration, dialect Dialect) 
 func (c *connector) Connect(context.Context) (driver.Conn, error) {
 	return &connection{connector: c}, nil
 }
-func (c *connector) Driver() driver.Driver { return remoteDriver{c.dialect, c.prefix} }
+func (c *connector) Driver() driver.Driver { return remoteDriver{c} }
+
+// WithStatementAdapter opens a scoped handle for a library's pinned statement set.
+// The original handle remains independent and must be closed by the caller.
+func WithStatementAdapter(db *sql.DB, adapt func(string, int) (string, error)) (*sql.DB, error) {
+	d, ok := db.Driver().(remoteDriver)
+	if !ok || d.dialect != MySQL {
+		return nil, errors.New("native MySQL storage requires a database worker handle")
+	}
+	c := *d.connector
+	c.adapt = adapt
+	return sql.OpenDB(&c), nil
+}
 
 // ConnectionScope also supports local SQLite handles used by the offline fixtures.
 func ConnectionScope(db *sql.DB) (Dialect, string) {
@@ -90,10 +103,7 @@ func ConnectionScope(db *sql.DB) (Dialect, string) {
 	return SQLite, ""
 }
 
-type remoteDriver struct {
-	dialect Dialect
-	prefix  string
-}
+type remoteDriver struct{ *connector }
 
 func (remoteDriver) Open(string) (driver.Conn, error) {
 	return nil, errors.New("use databasestore.Open")
@@ -224,6 +234,13 @@ func (c *connection) invoke(ctx context.Context, fn string, request, out any) er
 	return nil
 }
 func (c *connection) payload(query string, args []driver.NamedValue) (map[string]any, error) {
+	if c.adapt != nil {
+		var err error
+		query, err = c.adapt(query, len(args))
+		if err != nil {
+			return nil, err
+		}
+	}
 	query, params, err := rewrite(query, c.prefix, c.dialect, args)
 	if err != nil {
 		return nil, err

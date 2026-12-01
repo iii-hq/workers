@@ -511,18 +511,6 @@ func (m *Manager) applyConfigSnapshotContext(ctx context.Context, next Config) (
 	m.config = next
 	return next, pending, nil
 }
-func openStoredDevice(ctx context.Context, dir string, storage storageBackend) (*sqlstore.Container, error) {
-	db, err := storage.Open(ctx, dir, "device")
-	if err != nil {
-		return nil, err
-	}
-	container := sqlstore.NewWithDB(db, "sqlite3", waLog.Noop)
-	if err = container.Upgrade(ctx); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return container, nil
-}
 
 func (m *Manager) Start(ctx context.Context, id string) (SessionSummary, error) {
 	s, err := m.sessionContext(ctx, id)

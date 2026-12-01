@@ -90,7 +90,15 @@ func digit(ch byte) bool  { return ch >= '0' && ch <= '9' }
 // a digest of the scoped name rather than truncating away logical suffixes.
 func (d Dialect) PhysicalName(prefix, logical string) string {
 	name := prefix + logical
-	if d == SQLite || len(name) <= 63 || (d == MySQL && len(name) <= 64) {
+	limit := 63
+	if d == MySQL {
+		limit = 64
+		if strings.HasPrefix(logical, "whatsmeow_") {
+			// InnoDB appends suffixes such as _ibfk_1 and _chk_1.
+			limit = 56
+		}
+	}
+	if d == SQLite || len(name) <= limit {
 		return name
 	}
 	// Prefix is a fixed-width scope hash. Hash the complete physical name to
@@ -129,6 +137,23 @@ func rewrite(query, prefix string, dialect Dialect, args []driver.NamedValue) (s
 		if len(params) > 0 {
 			if name, ok := params[0].(string); ok && owned(name) {
 				params[0] = prefix + name
+			}
+		}
+	}
+	// The pinned SQLStore passes its logical version table to these catalog
+	// probes as a value. Limit the probe to the schema receiving its writes.
+	if dialect == Postgres && len(params) > 0 && params[0] == "whatsmeow_version" {
+		for _, probe := range []string{
+			"SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name=$1)",
+			"SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name=$1 AND column_name=$2)",
+		} {
+			if query == probe {
+				params[0] = dialect.PhysicalName(prefix, "whatsmeow_version")
+				ts, err = tokens(strings.Replace(probe, "WHERE ", "WHERE table_schema=current_schema() AND ", 1))
+				if err != nil {
+					return "", nil, err
+				}
+				break
 			}
 		}
 	}

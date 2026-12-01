@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -79,10 +78,6 @@ func (s *databaseStorage) Open(ctx context.Context, dir, kind string) (*sql.DB, 
 		return nil, err
 	}
 	if s.dialect != databasestore.SQLite {
-		if kind == "device" {
-			db.Close()
-			return nil, errors.New("WhatsApp native device storage requires a SQLite database worker connection")
-		}
 		return db, nil
 	}
 	// These statements target the database worker's single SQLite connection.
@@ -96,38 +91,4 @@ func (s *databaseStorage) Open(ctx context.Context, dir, kind string) (*sql.DB, 
 		return nil, errors.New("database worker requires SQLite 3.41 or later with unhex support")
 	}
 	return db, nil
-}
-func (s *databaseStorage) ClearDevice(ctx context.Context, dir string) error {
-	prefix, err := s.prefix(dir, "device")
-	if err != nil {
-		return err
-	}
-	db := databasestore.Open(s.call, s.db, prefix, s.timeout, s.dialect)
-	defer db.Close()
-	if err = databasestore.CheckLegacy(ctx, db, filepath.Join(dir, "device.db")); err != nil {
-		return err
-	}
-	if s.dialect != databasestore.SQLite {
-		return nil // This backend never opens a native device store.
-	}
-	if err = databasestore.Clear(ctx, db, prefix, "whatsmeow_"); err != nil {
-		return err
-	}
-	// Logout/delete also retires the migrated local credential backup.
-	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
-		path := filepath.Join(dir, "device.db") + suffix
-		if _, err = os.Lstat(path); os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return errors.New("cannot inspect legacy credential backup")
-		}
-		if err = regularPrivateFile(path); err != nil {
-			return err
-		}
-		if err = os.Remove(path); err != nil {
-			return errors.New("cannot remove legacy credential backup")
-		}
-	}
-	return nil
 }
