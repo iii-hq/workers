@@ -739,3 +739,10 @@ describe('the deployment a deploy-fix agent is on', () => {
     expect(fixedDeploy(on('live'), ENV.id)).toBeUndefined()
   })
 })
+
+describe('one name per local-run step', () => {
+  it('the failed stage is named as its step list names it', async () => {
+    const { stageLabel } = await import('../model')
+    expect(stageLabel('build')).toBe('Build the workers')
+  })
+})

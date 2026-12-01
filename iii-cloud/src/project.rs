@@ -36,7 +36,7 @@ pub async fn toplevel(path: &str) -> Res<PathBuf> {
     if !dir.is_dir() {
         return Err(CloudError::new(
             "NOT_A_GIT_REPO",
-            "The folder does not exist.",
+            "The folder does not exist. Pick another one.",
         ));
     }
     let out = tool::run(
@@ -50,7 +50,7 @@ pub async fn toplevel(path: &str) -> Res<PathBuf> {
     if !out.ok() {
         return Err(CloudError::new(
             "NOT_A_GIT_REPO",
-            "The folder is not inside a git repository.",
+            "The folder is not inside a git repository. Pick the folder of your project's code, or run git init in this one and commit first.",
         ));
     }
     Ok(PathBuf::from(out.stdout.trim()))

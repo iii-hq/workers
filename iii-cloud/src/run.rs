@@ -487,6 +487,8 @@ struct Exec {
     /// The run's own `.env` and folder values by name, for the kept copies.
     named: Vec<Named>,
     prep: Option<Prep>,
+    /// Where the install ran, each worker's folder or the root: the build runs there too, like the cloud's.
+    installed: Vec<PathBuf>,
     pg: Vec<String>,
     child: Option<Child>,
     /// What `<manifest dir>/config/` held before the run's compose started:
@@ -1584,6 +1586,7 @@ async fn prepare(
         problems: check.problems.iter().map(|p| p.code.clone()).collect(),
         named: vec![],
         prep: None,
+        installed: vec![],
         pg: vec![],
         child: None,
         config_before: None,
@@ -2045,23 +2048,19 @@ impl Exec {
                 });
         let (manifest_dir_workers, unknown, root) = {
             let p = self.prep.as_ref().unwrap();
-            let mut runtimes: Vec<String> = vec![];
+            // Each path:// worker with its runtime and folder.
+            let mut workers: Vec<(String, String, PathBuf)> = vec![];
             let mut unknown: Vec<String> = vec![];
             for (name, c) in p.manifest.containers() {
                 let Some(dir) = p.manifest.path_worker_dir(c) else {
                     continue;
                 };
                 match worker_runtime(&p.manifest, &name, &dir, planned.as_deref()) {
-                    Some(r) => {
-                        let base = runtime_base(&r).to_string();
-                        if !runtimes.contains(&base) {
-                            runtimes.push(base);
-                        }
-                    }
+                    Some(r) => workers.push((name, runtime_base(&r).to_string(), dir)),
                     None => unknown.push(name),
                 }
             }
-            (runtimes, unknown, p.root.clone())
+            (workers, unknown, p.root.clone())
         };
         // A worker whose runtime is not known would be skipped without a word:
         // say so instead, since nothing would be installed for it.
@@ -2081,13 +2080,25 @@ impl Exec {
             });
         }
         let mut shown = vec![];
-        for runtime in manifest_dir_workers {
-            let lock = lock_for(&runtime, &root).ok_or_else(|| {
-                fail(
-                    "INSTALL_FAILED",
-                    format!("The repository has no lock for {runtime}."),
-                )
-            })?;
+        let mut done: Vec<PathBuf> = vec![];
+        for (name, runtime, dir) in manifest_dir_workers {
+            // Where the cloud installs: the worker's folder when it has a lock of its own, else the root
+            // (`crates/build/src/lib.rs`, `lockfile`).
+            let (lock, at) = lock_for(&runtime, &dir)
+                .map(|l| (l, dir.clone()))
+                .or_else(|| lock_for(&runtime, &root).map(|l| (l, root.clone())))
+                .ok_or_else(|| {
+                    fail(
+                        "INSTALL_FAILED",
+                        format!(
+                            "{name} has no lock for {runtime}: neither its folder nor the repository's root has one."
+                        ),
+                    )
+                })?;
+            if done.contains(&at) {
+                continue;
+            }
+            done.push(at.clone());
             let (cmd, extra) = install_command(lock);
             let bin = cmd.split_whitespace().next().unwrap_or("sh");
             if !on_path(bin) {
@@ -2101,12 +2112,20 @@ impl Exec {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect();
             let limit = Duration::from_secs(self.ctx.config().await.run_timeout_s);
-            let code = self.sh(cmd, &root, &extra, limit).await?;
+            let code = self.sh(cmd, &at, &extra, limit).await?;
+            let place = match at.strip_prefix(&root) {
+                Ok(r) if !r.as_os_str().is_empty() => format!(" in {}", r.display()),
+                _ => String::new(),
+            };
             if code != 0 {
-                return Err(fail("INSTALL_FAILED", format!("`{cmd}` exited {code}.")));
+                return Err(fail(
+                    "INSTALL_FAILED",
+                    format!("`{cmd}`{place} exited {code}."),
+                ));
             }
-            shown.push(cmd.to_string());
+            shown.push(format!("{cmd}{place}"));
         }
+        self.installed = done;
         passed(shown.join("; "))
     }
 
@@ -2125,13 +2144,45 @@ impl Exec {
             });
         };
         let root = p.root.clone();
+        // The cloud runs it in each path:// worker's image, where that worker installed (its folder when it has a
+        // lock of its own, else the root): `crates/build` `install_dir`. No install ran: the root, as before.
+        let dirs = if self.installed.is_empty() {
+            vec![root.clone()]
+        } else {
+            self.installed.clone()
+        };
         let limit = Duration::from_secs(self.ctx.config().await.run_timeout_s);
-        // The cloud's build has no variables: only PATH, HOME, TMPDIR.
-        let code = self.sh(&cmd, &root, &[], limit).await?;
-        if code != 0 {
-            return Err(fail("BUILD_FAILED", format!("`{cmd}` exited {code}.")));
+        let mut shown = vec![];
+        for dir in dirs {
+            let place = match dir.strip_prefix(&root) {
+                Ok(r) if !r.as_os_str().is_empty() => format!(" in {}", r.display()),
+                _ => String::new(),
+            };
+            // A package script the folder doesn't have: say that, not the tool's exit code.
+            if let Some(script) = missing_script(&cmd, &dir) {
+                let at = if place.is_empty() {
+                    " at the repository's root".to_string()
+                } else {
+                    place.clone()
+                };
+                return Err(fail(
+                    "BUILD_FAILED",
+                    format!(
+                        "`{cmd}` can't run{at}: its package.json has no \"{script}\" script. The cloud runs the build in each worker's folder."
+                    ),
+                ));
+            }
+            // The cloud's build has no variables: only PATH, HOME, TMPDIR.
+            let code = self.sh(&cmd, &dir, &[], limit).await?;
+            if code != 0 {
+                return Err(fail(
+                    "BUILD_FAILED",
+                    format!("`{cmd}`{place} exited {code}."),
+                ));
+            }
+            shown.push(format!("{cmd}{place}"));
         }
-        passed(cmd)
+        passed(shown.join("; "))
     }
 
     async fn release(&mut self) -> Result<Done, Fail> {
@@ -3380,6 +3431,28 @@ pub async fn prune(runs: &Path, keep: usize) {
         }
         let _ = std::fs::remove_dir_all(path);
     }
+}
+
+/// The package script a build command runs (`pnpm build`, `npm run build`, `yarn build`, `bun run build`) when
+/// the folder's package.json has none by that name. `None`: another command, no package.json, or the script is there.
+pub fn missing_script(cmd: &str, dir: &Path) -> Option<String> {
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    let script = match words.as_slice() {
+        ["npm" | "pnpm" | "yarn" | "bun", "run", s] => *s,
+        ["pnpm" | "yarn", s]
+            if !s.starts_with('-') && !matches!(*s, "install" | "i" | "add" | "exec" | "dlx") =>
+        {
+            *s
+        }
+        _ => return None,
+    };
+    let text = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    let pkg: Value = serde_json::from_str(&text).ok()?;
+    let has = pkg
+        .get("scripts")
+        .and_then(Value::as_object)
+        .is_some_and(|s| s.contains_key(script));
+    (!has).then(|| script.to_string())
 }
 
 #[cfg(test)]

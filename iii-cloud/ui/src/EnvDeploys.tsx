@@ -315,7 +315,7 @@ export function DeploymentRecord({
       {cells}
       <p className="iii-cloud-desc">
         <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'logs', env: envId, deploy: d.id })}>
-          {`Lines of #${d.number} here`}
+          {`Open #${d.number}'s lines in Logs`}
         </button>
         {' · '}
         <a className="iii-cloud-link" href={d.console_url} target="_blank" rel="noreferrer">

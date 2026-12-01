@@ -238,7 +238,7 @@ describe('New environment (board Home3)', () => {
     )
     expect((d.querySelector('#iii-cloud-ne-branch') as HTMLInputElement).value).toBe('main')
     expect(d.textContent).toContain(
-      'Its first assisted deploy gives it its own branch, iii-cloud/staging. main is never pushed.',
+      'Its first checked deploy gives it its own branch, iii-cloud/staging. main is never pushed.',
     )
     expect([...d.querySelectorAll('[role=radio]')].map((r) => r.textContent)).toEqual([
       'devrecommended for a trial',

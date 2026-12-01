@@ -228,6 +228,9 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
   const rows = secretRows(status, envId, v, vars.data?.variables ?? null)
   const readOnly = !!v && v.save !== 'ok'
   const loading = (vars.loading && !vars.data) || (values.loading && !v)
+  // The names iii cloud sets in every deploy are one line under the list, not a row each.
+  const builtins = rows.filter((r) => r.kind === 'managed' && !r.database)
+  const shown = rows.filter((r) => !builtins.includes(r))
   const optional = rows.filter((r) => !r.set && r.optional).length
   const missing = rows.filter((r) => !r.set && !r.optional && r.kind !== 'managed').length
   const reads = rows.find((r) => r.required_by.length > 0)
@@ -352,7 +355,8 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
           <p className="iii-cloud-desc">
             {v ? (
               <>
-                <Mono>{v.manifest}</Mono> reads {plural(v.items.length, 'name')} in {c.envName}
+                <Mono>{v.manifest}</Mono>{' '}
+                {v.items.length ? `reads ${plural(v.items.length, 'name')}` : 'reads no names'} in {c.envName}
               </>
             ) : (
               `${plural(rows.length, 'name')} in ${c.envName}`
@@ -429,17 +433,17 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
         </Panel>
       ) : null}
       <Panel className="iii-cloud-panel" role="region" aria-label="Secrets and variables">
-        {loading && rows.length === 0 ? (
+        {loading && shown.length === 0 ? (
           <Skeleton className="iii-cloud-set-skel" />
-        ) : rows.length === 0 ? (
+        ) : shown.length === 0 ? (
           <EmptyState
             compact
             title="No secrets or variables yet"
-            description="Add one, paste a .env, or let your agent ask you for the ones the app needs."
+            description="Press Add to type one, press Paste a .env to bring several, or let your agent ask you for the ones the app needs."
           />
         ) : narrow ? (
           <List aria-label="Names">
-            {rows.map((r) => (
+            {shown.map((r) => (
               <Fragment key={r.name}>
                 <ListItem
                   as="div"
@@ -469,7 +473,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map((r) => (
+                {shown.map((r) => (
                   <Fragment key={r.name}>
                     <TableRow>
                       <TableCell>
@@ -494,6 +498,9 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
           </TableViewport>
         )}
       </Panel>
+      {builtins.length ? (
+        <p className="iii-cloud-desc">{`Set by iii cloud at each deploy, nothing to do: ${builtins.map((r) => r.name).join(', ')}.`}</p>
+      ) : null}
       <ConfigHistory host={host} status={status} envId={envId} envName={c.envName} narrow={narrow} go={go} />
       <p className="iii-cloud-desc iii-cloud-set-note">
         This is the only place that lists every name. A value you type, or one read from a .env file, is saved as a

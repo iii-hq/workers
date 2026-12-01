@@ -513,6 +513,24 @@ describe('the deployment', () => {
     expect(path()).toBe('Home / registry · dev / Deploy')
   })
 
+  it('with no agent running, a check of another commit after the failure is still its fix: the line leads to it', async () => {
+    const failed = boards['deploy-follow-failed'].status
+    const d6 = failed.deploys.find((d) => d.id === 'dep-6')!
+    const after = new Date(Date.parse(d6.created_at) + 60_000).toISOString()
+    const st = {
+      ...failed,
+      agent: null,
+      check: failed.check
+        ? { ...failed.check, environment_id: DEV.id, commit: 'f'.repeat(40), checked_at: after }
+        : null,
+    } as Status
+    await mount(st, ctx({ at: 'deploy', env: DEV.id, deploy: 'dep-6' }))
+    expect(text()).toContain('Its fix fffffff was checked at')
+    expect(btn('Fix with your agent')).not.toBeNull()
+    await click(btn('See the check'))
+    expect(path()).toBe('Home / registry · dev / Deploy')
+  })
+
   it('a deployment iii cloud holds: Confirm deploy, with {check_id, deployment_id}', async () => {
     const held = {
       ...live6,

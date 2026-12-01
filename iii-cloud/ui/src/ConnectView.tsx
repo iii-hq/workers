@@ -11,16 +11,25 @@ import type { Connection } from './types'
 const DEFAULT_SECRET = 'IIICLOUD_API_KEY'
 
 /** The code to type at the device page, the wait, and the way to open the page again; the code is never in a link. */
-function DeviceCode({ connection, onCancel }: { connection: Connection; onCancel?: () => void }) {
+function DeviceCode({
+  connection,
+  onCancel,
+  onRenew,
+  renewing,
+}: {
+  connection: Connection
+  onCancel?: () => void
+  /** Starts a new sign-in, with a new code. */
+  onRenew: () => void
+  renewing: boolean
+}) {
   const device = connection.device
   const now = useNow()
   const copy = useCopyFlash(device?.user_code ?? '')
   if (!device) return null
   const left = (Date.parse(device.expires_at) - now) / 1000
-  const expiry =
-    left <= 0
-      ? 'the code expired'
-      : `the code expires in ${left < 60 ? 'under a minute' : `${Math.floor(left / 60)} min`}`
+  const expiry = `the code expires in ${left < 60 ? 'under a minute' : `${Math.floor(left / 60)} min`}`
+  const expired = left <= 0
   const page = deviceLabel(device.verification_uri)
   return (
     <>
@@ -35,15 +44,21 @@ function DeviceCode({ connection, onCancel }: { connection: Connection; onCancel
           </IconButton>
         </div>
         <span className="iii-cloud-device-wait" aria-live="polite">
-          <Dot tone="live" />
-          Waiting for your approval · {expiry}
+          <Dot tone={expired ? 'alert' : 'live'} />
+          {expired ? 'This code expired. Get a new one to sign in.' : `Waiting for your approval · ${expiry}`}
         </span>
         <div className="iii-cloud-row">
-          <Button variant="secondary" size="sm" asChild>
-            <a href={device.verification_uri} target="_blank" rel="noreferrer">
-              Open the page again
-            </a>
-          </Button>
+          {expired ? (
+            <Button variant="primary" size="sm" disabled={renewing} onClick={onRenew}>
+              Get a new code
+            </Button>
+          ) : (
+            <Button variant="secondary" size="sm" asChild>
+              <a href={device.verification_uri} target="_blank" rel="noreferrer">
+                Open the page again
+              </a>
+            </Button>
+          )}
           {onCancel ? <StepLink onClick={onCancel}>Cancel</StepLink> : null}
         </div>
       </div>
@@ -111,7 +126,7 @@ export function ConnectView({
           }
         />
       ) : waiting ? (
-        <DeviceCode connection={connection} onCancel={onCancel} />
+        <DeviceCode connection={connection} onCancel={onCancel} onRenew={browser} renewing={busy === 'browser'} />
       ) : (
         <>
           <p className="iii-cloud-setup-lead">

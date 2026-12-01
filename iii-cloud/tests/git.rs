@@ -57,6 +57,8 @@ async fn resolve_reads_the_raw_remote_and_the_checkout() {
     .await
     .unwrap_err();
     assert_eq!(err.code, "NOT_A_GIT_REPO");
+    // What to do next, not only what is wrong.
+    assert!(err.message.contains("git init"), "{}", err.message);
     let err = resolve(
         &h.ctx,
         ResolveRequest {

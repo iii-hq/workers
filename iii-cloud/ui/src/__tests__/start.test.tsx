@@ -106,6 +106,8 @@ describe('Home (desktop)', () => {
     // registry-3's environment is gone: its project shows what iii cloud lists now, production.
     expect(homeCell('registry-3', 'production', 'now')).toBe('Not deployed yet')
     expect(homeCell('registry-3', 'production', 'serving')).toBe('—')
+    // Nothing live there: the row has its action, as the rows that need the person do.
+    expect(homeCell('registry-3', 'production', 'last')).toBe('Open')
     expect(reads(h)).toContain(`/teams/${ACME.id}/projects/p-billing/environments`)
     expect(reads(h)).toContain(`/teams/${ACME.id}/environments/e-billing-dev/deployments`)
     // The project in use reads only its environments' deployments: its environments are in the status.
@@ -310,7 +312,7 @@ describe('Home (desktop)', () => {
 })
 
 describe('Home (phone)', () => {
-  it('the same rows, stacked: no column heads, a row opens whole, one add button below', async () => {
+  it('the same rows, stacked: no column heads, a row opens whole, one add button above the table', async () => {
     ui.narrow = true
     const h = await board('start')
     await settle()
@@ -322,7 +324,10 @@ describe('Home (phone)', () => {
     expect(homeGroup('billing')?.querySelector('.iii-cloud-home-project .iii-cloud-mono')?.textContent).toBe(
       '~/workspaces/billing',
     )
-    // The only add button is below the table, not in the bar.
+    // The only add button is above the table (not at the end of it), not in the bar.
+    const adds = el.querySelector('.iii-cloud-start-adds')
+    const table = el.querySelector('[role=table]')
+    expect(adds && table && adds.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect([...el.querySelectorAll('[role=toolbar] button')].map((b) => b.textContent)).not.toContain('Add a project')
     expect([...el.querySelectorAll('.iii-cloud-start-adds button')].map((b) => b.textContent)).toEqual([
       'Add a project',

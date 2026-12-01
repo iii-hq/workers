@@ -42,6 +42,18 @@ export function failedLine(d: Deploy): string {
   return `Deployment #${d.number} failed at ${failedStage(d)}${d.error ? `: ${failureWords(d.error)}` : ''}`
 }
 
+/**
+ * The hint where the page offers the agent's fix: the sentences that send the person to fix and push by hand are
+ * dropped, and the step says where the cause is instead.
+ */
+export function agentHint(hint: string | null | undefined, lines: string[]): string | null {
+  if (!hint) return null
+  const kept = hint.split(/(?<=[.!?])\s+/).filter((x) => !/\bpush\b/i.test(x))
+  if (kept.length === hint.split(/(?<=[.!?])\s+/).length) return hint
+  // ponytail: iii cloud's hint is matched by its words ("…and push"); a code from it would be sturdier.
+  return [...kept, ...(lines.length ? ['The cause is in the lines below.'] : [])].join(' ') || null
+}
+
 /** The failing stage's last lines, as the worker kept them. */
 export function failureTail(d: Deploy): string[] {
   return d.failure ? d.failure.log_tail : d.log_tail
@@ -130,6 +142,17 @@ function Evidence({ icon, label, children }: { icon: ReactNode; label: ReactNode
  * failed deployment's page, where the agent's bar is; without, the person stays where they are. While the agent is on
  * it, the way into its chat.
  */
+/** The check of a commit other than the failed one's, made after it failed: its fix's, when there is one. */
+export function fixCheck(status: Status, deploy: Deploy) {
+  const c = status.check
+  return c &&
+    c.environment_id === deploy.environment_id &&
+    c.commit !== deploy.commit.sha &&
+    Date.parse(c.checked_at) > Date.parse(deploy.created_at)
+    ? c
+    : null
+}
+
 export function FixButton({
   host,
   status,
@@ -193,7 +216,7 @@ export function FailureCard({
   origin?: Origin
 }) {
   const f = deploy.failure
-  const hint = f ? f.hint : deploy.error?.hint
+  const rawHint = f ? f.hint : deploy.error?.hint
   const envRow = status.project?.environments.find((e) => e.id === deploy.environment_id)
   const env = envRow?.name ?? 'the environment'
   const lines = failureTail(deploy)
@@ -214,6 +237,8 @@ export function FailureCard({
       )
     : null
   const worker = deploy.error?.worker ?? f?.worker
+  // Where the agent's fix is offered, the step doesn't also say "fix it by hand and push".
+  const hint = missing ? rawHint : agentHint(rawHint, lines)
   const secrets = () => go?.({ at: 'secrets', env: deploy.environment_id })
   // The agent's bar only on the deployment it fixes: the page stays (it never jumps to an older check); another
   // failure keeps its own button.
@@ -231,35 +256,25 @@ export function FailureCard({
   const why = `Your agent gets these log lines and works in a separate copy. Its fix goes through the check, and ${yours}.`
   const only = 'Only you set variables. Your agent never sets or reads their values.'
   const actNote = missing ? only : why
-  // The agent's fix is checked once a check of another commit exists after the failure: the line leads to it.
-  const c = status.check
-  const fix =
-    c &&
-    c.environment_id === deploy.environment_id &&
-    c.commit !== deploy.commit.sha &&
-    Date.parse(c.checked_at) > Date.parse(deploy.created_at)
-      ? c
-      : null
-  const next = bar ? (
-    <p className="iii-cloud-desc">
-      {fix ? (
-        <>
-          Its fix <Mono>{sha7(fix.commit)}</Mono>
-          {fix.run?.status === 'running' ? ' is being checked. ' : ` was checked at ${clock(fix.checked_at)}. `}
-          <button
-            type="button"
-            className="iii-cloud-linkbtn"
-            onClick={() => go?.({ at: 'deploy', env: deploy.environment_id })}
-          >
-            See the check
-          </button>
-          {`, then ${yours}.`}
-        </>
-      ) : (
-        `Next: its fix is checked, then ${yours}.`
-      )}
-    </p>
+  // A check of another commit made after the failure is its fix's: the line leads to it, with or without the agent.
+  const fix = fixCheck(status, deploy)
+  const line = fix ? (
+    <>
+      Its fix <Mono>{sha7(fix.commit)}</Mono>
+      {fix.run?.status === 'running' ? ' is being checked. ' : ` was checked at ${clock(fix.checked_at)}. `}
+      <button
+        type="button"
+        className="iii-cloud-linkbtn"
+        onClick={() => go?.({ at: 'deploy', env: deploy.environment_id })}
+      >
+        See the check
+      </button>
+      {bar ? `, then ${yours}.` : '.'}
+    </>
+  ) : bar ? (
+    `Next: its fix is checked, then ${yours}.`
   ) : null
+  const next = line ? <p className="iii-cloud-desc">{line}</p> : null
   // From iii cloud's list (the worker keeps only its latest records): until it is read, no line says either way.
   const servingLine =
     servingNumber === undefined ? null : (
@@ -275,7 +290,7 @@ export function FailureCard({
       className="iii-cloud-linkbtn iii-cloud-small"
       onClick={() => go({ at: 'logs', env: deploy.environment_id, deploy: deploy.id })}
     >
-      {`Lines of #${deploy.number} here`}
+      {`Open #${deploy.number}'s lines in Logs`}
     </button>
   ) : null
   // What went wrong, with its lines and the way to the whole log: in the failed step, or under the steps when none is
@@ -360,7 +375,7 @@ export function FailureCard({
           <p className="iii-cloud-desc">
             {`#${deploy.number} · `}
             <Mono>{sha7(deploy.commit.sha)}</Mono>
-            {` · started ${when(deploy.created_at)}${origin ? ` · ${origin.origin}` : ''}${origin ? (origin.checked ? ' · checked first' : ' · not checked first') : ''}`}
+            {` · started ${when(deploy.created_at)}${origin ? ` · ${origin.origin}` : ''}${origin ? (origin.checked ? ' · checked first' : ' · deployed without a check') : ''}`}
           </p>
           {servingLine}
           {act && !narrow ? <p className="iii-cloud-desc">{actNote}</p> : null}
@@ -384,7 +399,7 @@ export function FailureCard({
       {diag ? (
         <SectionCard
           title="Likely cause"
-          end={<Chip className="iii-cloud-diag-pill">iii cloud's diagnosis, not tried yet</Chip>}
+          end={<Chip className="iii-cloud-diag-pill">iii cloud's guess, not confirmed</Chip>}
           flush
         >
           <div className="iii-cloud-diag-cols">
@@ -433,6 +448,9 @@ export function FailureCard({
               <p className="iii-cloud-diag-step-text">
                 {missing ? `Set ${missing} in ${env}, then deploy #${deploy.number} again.` : diag.nextStep}
               </p>
+              {missing || !act ? null : (
+                <p className="iii-cloud-desc">Your agent can do this: use Fix with your agent.</p>
+              )}
             </div>
           </div>
         </SectionCard>

@@ -149,7 +149,7 @@ describe('the environment page on a phone (Phone-Env)', () => {
     expect(el.querySelector('.iii-cloud-dep-title .iii-cloud-dep-num')?.textContent).toMatch(/^#\d+ · $/)
     expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toContain('Secrets and variables')
     // How the environment gets a deploy is in the card too (the desktop "Deploys from" words, in one line).
-    expect(card?.textContent).toMatch(/Deploys from (a pull request|an assisted deploy), /)
+    expect(card?.textContent).toMatch(/Deploys from (a pull request|a checked deploy), /)
   })
 })
 

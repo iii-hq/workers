@@ -155,6 +155,24 @@ describe('the list', () => {
     await open({}, { ...devSecretValues, items: [] }, { [apiPath('/variables', DEV.id)]: { variables: [] } })
     await settle()
     expect(text()).toContain('No secrets or variables yet')
+    expect(text()).toContain('Press Add to type one')
+  })
+
+  it('only built-ins: the empty state is for the names the person adds, and the file reads no names', async () => {
+    const builtin = {
+      name: 'IIICLOUD_GIT_BRANCH',
+      type: 'builtin',
+      value: null,
+      status: 'set',
+      required_by: [],
+      applies: null,
+      updated_at: null,
+    }
+    await open({}, { ...devSecretValues, items: [] }, { [apiPath('/variables', DEV.id)]: { variables: [builtin] } })
+    await settle()
+    expect(text()).toContain('No secrets or variables yet')
+    expect(text()).toContain('reads no names')
+    expect(text()).not.toContain('reads 0 names')
   })
 })
 
@@ -173,8 +191,10 @@ describe('names iii cloud sets', () => {
       [apiPath('/variables', DEV.id)]: { variables: [...devVariables.variables, builtin] },
     })
     await settle()
-    expect(cells('IIICLOUD_GIT_BRANCH')[2]).toBe('iii cloud fills this in at each deploy. Nothing to do.')
-    expect(cells('IIICLOUD_GIT_BRANCH')[3]).toBe('')
+    // The built-ins are one line, not a row each.
+    expect(rowOf('IIICLOUD_GIT_BRANCH')).toBeUndefined()
+    expect(text()).toContain('Set by iii cloud at each deploy, nothing to do: IIICLOUD_GIT_BRANCH.')
+    expect(text()).not.toContain('iii cloud fills this in at each deploy')
     expect(cells('DATABASE_PRIMARY_URL')[2]).toBe('iii cloud makes the database and fills this in. Nothing to do.')
   })
 })

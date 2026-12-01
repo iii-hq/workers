@@ -439,7 +439,7 @@ export function nextAction(
       title: `Nothing is live on ${name} yet`,
       detail: env?.production
         ? `It deploys when a pull request into ${env.branch} is merged.`
-        : 'An assisted deploy puts the first version live. It starts with the check.',
+        : 'Deploying puts the first version live. It starts with the check.',
       action: { label: 'Open the check', kind: 'go', to: { at: 'deploy', env: envId } },
     }
   }
@@ -629,7 +629,7 @@ export function deploysFrom(status: Status, env: { name: string; production: boo
   const way = wayOf(status, env)
   // The board's words for an assisted deploy that is already on its branch; the other ways keep theirs.
   const board = way.way === 'assisted' && !way.own
-  const value = way.way === 'assisted' ? 'an assisted deploy' : 'a pull request'
+  const value = way.way === 'assisted' ? 'a checked deploy' : 'a pull request'
   const detail =
     way.way === 'pull_request'
       ? `when one into ${status.pr?.base ?? env.branch} is merged`
