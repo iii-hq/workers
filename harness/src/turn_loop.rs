@@ -6888,7 +6888,7 @@ mod tests {
 
     /// Prevents: composer run settings missing from the model's session
     /// context, sitting anywhere but right after the response language, or
-    /// changing an aid that has none (byte-identical prompts, MOT-6000).
+    /// changing an aid that has none (byte-identical prompts).
     #[test]
     fn runtime_context_names_composer_args_after_the_response_language() {
         let english = super::ResponseLanguage {
