@@ -574,15 +574,19 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_a_plan_past_the_brief_asks_a_scope_card_before_any_check(self):
         self.assertHasAll(self.profile, [
-            "- **Past the brief** (dev flow). A card is past the brief when it delivers none of the things the `You get` of R's `## Goal` names and changes a file outside the folders of the paths it names (when it names none: a part of the product it does not name, such as another app, package, service or worker).",
-            "Tests, fixtures, documentation and configuration in a named folder are inside it.",
+            "- **Past the brief** (dev flow). A card is past the brief when nothing the person approved covers it: it delivers none of the things R's `## Goal` holds (the goal's own words, the brief's `You get` things and `My calls`, and `Decided by the user`), and it changes a file outside the folders of the paths those name (when they name none: a part of the product they do not name, such as another app, package, service or worker).",
+            "A card that only adds tests, fixtures, documentation or configuration for a thing they name is covered, wherever the repository keeps those.",
             '"header":"Scope"',
+            "<each such card: its title, the plan's reason for it in one clause, and the approved cards that depend on it>",
             '{"label":"Only what you approved","recommended":true',
+            "the <n> extra cards are canceled with the plan's reason and not built, and the cards that depend on them are rewritten to stand without them",
             '{"label":"The whole plan"',
             '"about":{"ticket":"<R>","blocks":[<their keys>],"class":"scope","why":"The plan adds work the brief did not promise."}',
-            "`Only what you approved` settles each such card as `canceled` with the terminal comment `Left out by the Scope answer: <the plan's reason>`",
+            "`Only what you approved` settles each such card as `canceled`, its terminal comment's sentence `Left out by the Scope answer: <the plan's reason>.`",
             "drops it from every other card's `Depends on` and rewrites the cards that remain so each holds without it: the answer is the person's.",
             "Either answer goes to R's `Decided by the user` list; then Step A.9."])
+        self.assertNotIn("stay on the board as canceled", self.profile)
+        self.assertIn("Step C's Edge cases card (it takes its recommendations), Step A.8's Scope card (it takes its recommendation) and Step E's Moving target card (it takes its recommendation) go on past a refused card", self.profile)
         past = self.profile.index("- **Past the brief** (dev flow).")
         self.assertLess(self.profile.index("8. **Tickets.**"), past)
         self.assertLess(past, self.profile.index("9. **Plan card**"))
