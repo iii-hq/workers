@@ -56,8 +56,8 @@ def test_rust_frontends_are_explicit_workspace_locked_builds():
         for worker in document["workers"].values()
         for frontend in worker["artifact"].get("frontends", [])
     ]
-    assert sum(bool(worker["artifact"].get("frontends")) for worker in document["workers"].values()) == 45
-    assert len(frontends) == 49
+    assert sum(bool(worker["artifact"].get("frontends")) for worker in document["workers"].values()) == 46
+    assert len(frontends) == 50
     for frontend in frontends:
         assert set(frontend) == {
             "workspace_root", "source_path", "runtime", "package_manager", "lockfile",
@@ -267,6 +267,7 @@ def test_every_rust_worker_ships_windows_or_justifies_its_absence():
         "ide",
         "ios-simulator",  # Drives Xcode's iOS Simulators; macOS only.
         "tmux",  # Drives the host's tmux server; tmux has no Windows build.
+        "system",  # Reads Linux's /proc and /sys or macOS's IOKit; no Windows reader.
         # New workers, never published for Windows: llama.cpp from source.
         "judge-semif",
         "judge-decider",
