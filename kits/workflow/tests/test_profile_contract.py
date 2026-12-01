@@ -501,5 +501,14 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn("add its id to `skip_models` (a failed sign-in: every id of your row whose catalog row has its `provider`) and resolve the models again", self.profile)
         self.assertEqual(self.profile.count("names a usage limit or a refused or unknown model"), 0)
 
+    def test_a_light_card_codes_on_the_work_model_at_low_effort_for_one_round(self):
+        self.assertHasAll(self.profile, [
+            "a code node keeps `<code model>`, but a light card's `<k>-code` node or solo `batch-work` (Step C, Routing) is a node on the listed work model:",
+            'it passes `<work model>` and `"profile":"workflow-impl-low"`, and `"profile":"workflow-impl"` again whenever this rule gives it another model.',
+            "With no listed work model, a light card runs as a standard one.",
+            "a node that changes files never runs on the auto model"])
+        # The templates keep the full implementer; only this rule swaps the profile.
+        self.assertEqual(self.profile.count('"profile":"workflow-impl-low"'), 1)
+
 if __name__ == "__main__":
     unittest.main()
