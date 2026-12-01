@@ -68,7 +68,9 @@
 }
 /* A phone: the band is white across the top edge, and each target is 44px. */
 [data-iii-ui='iii-cloud'].iii-cloud-alerts[data-phone] {
-  top: 0;
+  top: var(--overlay-inset-top, 0px);
+  max-height: calc(100dvh - var(--overlay-inset-top, 0px));
+  overflow-y: auto;
   right: 0;
   left: 0;
   width: auto;

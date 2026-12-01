@@ -3,6 +3,7 @@
   "function_id": "iii-cloud::handoff::progress",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
     "description": "`iii-cloud::handoff::progress` input: the agent says what it starts on.",
     "properties": {
       "handoff_id": {

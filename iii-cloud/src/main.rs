@@ -68,13 +68,11 @@ async fn run() -> Result<()> {
         },
     ));
 
-    let seed = match Config::load(&cli.config) {
-        Ok(cfg) => Some(cfg),
-        Err(e) => {
-            tracing::warn!(path = %cli.config, error = %e, "failed to load seed config; relying on the configuration worker");
-            None
-        }
-    };
+    // A missing file is the defaults; one that exists and does not parse stops the worker.
+    let seed = Some(
+        Config::load(&cli.config)
+            .map_err(|e| anyhow::anyhow!("config {} does not parse: {e}", cli.config))?,
+    );
     if let Err(e) = configuration::register_config(&iii, seed.as_ref()).await {
         tracing::warn!(error = %e, "configuration::register failed; continuing with the seed");
     }

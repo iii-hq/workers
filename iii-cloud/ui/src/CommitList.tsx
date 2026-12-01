@@ -2,7 +2,7 @@
 
 import { authorOf, stampOf } from './commits'
 import { plural } from './model'
-import { Mono } from './parts'
+import { Mono, NewTabHint } from './parts'
 import type { CloudCommit, Status } from './types'
 
 export const COMMITS_SHOWN = 5
@@ -23,7 +23,7 @@ export function CommitList({
   const rest = commits ? commits.length - shown.length : 0
   const oldest = commits?.[commits.length - 1]
   return (
-    <div className="iii-cloud-commits" role="region" aria-label="Commits">
+    <section className="iii-cloud-commits" aria-label="Commits">
       <span className="iii-cloud-commits-head">{heading}</span>
       <ul>
         {shown.map((c) => {
@@ -45,10 +45,11 @@ export function CommitList({
           {compare ? (
             <a className="iii-cloud-link" href={compare} target="_blank" rel="noreferrer">
               Compare in GitHub
+              <NewTabHint />
             </a>
           ) : null}
         </div>
       ) : null}
-    </div>
+    </section>
   )
 }

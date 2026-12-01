@@ -313,6 +313,47 @@ async fn a_check_something_still_points_at_is_never_pruned() {
 }
 
 #[tokio::test]
+async fn a_check_whose_run_is_going_is_never_pruned() {
+    let (h, _s, _r, _ws) = setup().await;
+    let mut old = a_check("running", "c0", None);
+    old.run = Some(Run {
+        id: "r".into(),
+        check_id: "running".into(),
+        commit: "c0".into(),
+        engine: "0.27.0".into(),
+        status: RunStatus::Running,
+        started_at: "t".into(),
+        finished_at: None,
+        stages: vec![],
+        workers: WorkerCount { ready: 0, total: 1 },
+        routes: RouteCount {
+            count: 0,
+            prefix: None,
+        },
+        healthcheck: None,
+        not_covered: vec![],
+        log_tail: vec![],
+        error: None,
+        reused: false,
+        waiting_on: None,
+        restored: vec![],
+        moved: vec![],
+        log_path: None,
+        left_redacted: false,
+    });
+    h.ctx.store.update(|s| {
+        s.put_check_for(old, false);
+        for i in 1..=25 {
+            s.put_check_for(a_check(&format!("c{i}"), &format!("sha{i}"), None), false);
+        }
+    });
+    h.ctx.store.read(|s| {
+        assert!(s.find_check("running").is_some());
+        assert!(s.find_check("c1").is_none());
+    });
+}
+
+#[tokio::test]
 async fn a_done_handoff_is_retired_after_30_minutes_idle_and_the_record_stays() {
     let (h, _s, _r, _ws) = setup().await;
     let a = create(&h.ctx, ready_req()).await.unwrap();
@@ -659,7 +700,10 @@ async fn a_second_run_keeps_what_the_first_left_and_a_run_that_writes_nothing_dr
     assert!(
         d.contains("3 files")
             && d.contains("README.md")
-            && d.contains("Created or edited during the run: if one is the run's own, delete it; if it is yours, commit it."),
+            // Both data files are the run's: created while it went, and said so.
+            && d.contains("api/data/a.db (created during the run)")
+            && !d.contains("README.md (created")
+            && d.contains("did not exist when the run began: it is the run's, so delete it"),
         "{d}"
     );
     // The agent edits one of those files afterwards: it counts again, by name, with no `git add -A`.
@@ -1236,8 +1280,8 @@ async fn only_the_runs_own_data_directories_are_moved_a_new_file_beside_existing
         .expect("what stays is named");
     let d = left.detail.as_deref().unwrap();
     assert!(
-        d.contains("src/api/new-route.ts")
-            && d.contains("if one is the run's own, delete it; if it is yours, commit it"),
+        d.contains("src/api/new-route.ts (created during the run)")
+            && d.contains("did not exist when the run began: it is the run's, so delete it"),
         "{d}"
     );
     // The second run's file in the now-known run directory is moved (an earlier run moved that path).

@@ -52,7 +52,7 @@ Not in the workflow kit 0.1: judges, a second critic pass, `isolation=shared`, `
 | `workflow-worker` | research, reading, analysis | optional |
 | `workflow-impl` | implements a card, implements and tests a card that runs alone, or writes the tests and repairs of a batch | a strong one |
 | `workflow-planner` | explores the goal, writes a design proposal, turns the findings or the proposals into the plan | a strong one, or `plan_model=` |
-| `workflow-verifier` | checks a result or a batch, runs the baseline, refutes designs, new cards and review findings, and reviews the branch | none: the run picks it. A pin here runs all of these, the critic and every refuter included, and wins over `check_model` and `work_model` |
+| `workflow-verifier` | checks a result or a batch, runs the baseline, refutes designs, new cards and review findings, and reviews the branch, starts a private stack for live criteria and casts the second vote on a hard card's pass | none: the run picks it. A pin here runs all of these, the critic and every refuter included, and wins over `check_model` and `work_model` |
 
 Every profile except `workflow` is hidden. A node's model is the first of: its profile's pin, the run's `work_model` / `check_model` / `plan_model`, the model listed for its stage in `agents/workflow-models.md`, the model the kit picks for its role, the orchestrator's model.
 
@@ -71,6 +71,18 @@ A ticket the plan marks hard never runs on the work model. The planner writes a 
 ## Pages
 
 When the `browser` worker is installed and finds a Chromium, a card that changes what a person sees on a web page gets a page check: the check starts the project's server in the worktree, opens the page in a private tab, types and clicks as the card says, and reads the visible text and the page's console. An uncaught exception on the page fails the card. Research tickets read a page that renders with JavaScript through `browser::dynamic-fetch`. Install it with `iii call compose::add worker=browser`. Without it, or without a Chromium, the run goes on: page criteria are marked `(not checked in a browser)` and the run ticket's Notes say why. A run never downloads a browser.
+
+## Live checks
+
+A card whose behaviour is a function of a worker in the repository (a folder with an `iii.worker.yaml`) is checked on a running copy, never on yours. Its Acceptance item names the stack it needs, complete with what each listed folder's `dependencies` names, and a build command for a worker that runs from built files (for example `Stack: path://ide (build cargo build --locked), path://claude-code (build pnpm install --frozen-lockfile && npm run -s build:bundle), package://state, package://configuration, package://ade`), and the call to make on it (`Verify on the stack:`). The batch check starts that stack itself, from the worktree: its own engine on a port in 47000-47999, its own HOME, data and package cache in a folder per worktree under `/tmp/wf-stack-<uid>`, the changed workers as `path://` entries started after the workers they depend on, and every other one as a published package. It makes the calls, then stops the stack, in the same run as the work, so a failing live criterion goes back to the work like any other. The run never builds, copies or restarts anything on your engine to check a card, and never splits a batch's work and check to do so.
+
+It needs the `iii` CLI, 0.24.6 or later, on the PATH of the `ide` worker; without it, live criteria are marked `(not checked live: …)` and the run ticket's Notes say why. A worker that runs only in a VM is not started there: its criteria are marked `(not checked live: needs the sandbox)`.
+
+Workers that sign in with your account run on the stack without it: a live criterion that needs the sign-in ends unverified, its reason under Needs you, never as a failure of the code.
+
+Each stack stops when its check ends; one a check could not stop is stopped by the next check and by the orchestrator, which names anything left under Needs you. `/tmp/wf-stack-<uid>` may be deleted when no run is active.
+
+Every pass on a card marked hard also gets a second vote: a refuter on the check model attacks only the card's hard signal and holds the card only with a concrete failing input. The card check may add a missing hard mark, quoting the card's words, and never removes one. The run ticket's `Review` bullet says what review the run gives and why.
 
 ## Projects
 
@@ -116,10 +128,10 @@ args: max_rounds=2 concurrency=4 budget_usd=5
 | `flow` | `auto` | `dev` or `plain` to force one |
 | `approve` | `auto` | `on` adds a Plan card, a Design card when the design run leaves questions, and the `Merge into <base branch>` option and the typed `Discard` answer of the Finish card; `auto` gets the Finish card only when a push needs an answer |
 | `finish` | none | `pr`, `pr-merge` or `keep`: the Finish answer given up front, with no card |
-| `deadline_min` / `verify_deadline_min` | 20 / 40 | node timeouts of work and check nodes; a check that ran out of time runs again with twice the check deadline |
+| `deadline_min` / `verify_deadline_min` | 20 / 40 | node timeouts of work and check nodes; a check that ran out of time runs again with twice the check deadline; a check with live criteria gets 15 more minutes for its stack |
 | `board` | `auto` | every run is on the board, focused or full; `on` also makes a small goal a run; `off` keeps a run off it: plan, results and report in the chat, no resume |
 | `design` | `auto` | the design run before planning, sized by the goal: none when the agent can write the tickets from what it read, explorers and a planner when it cannot, and the panel of three competing designs with a refuter each only when the approach is a real choice that is costly to reverse or the goal asks for a design. `on` forces the panel, `off` none. The run ticket's `Design` bullet says which and why |
-| `critic` / `synthesize` | `auto` / `on` | the final review (`auto`: with two or more verified tickets, a hard ticket, or a goal that asks for a review; `on` always, `off` never) / the merged report |
+| `critic` / `synthesize` | `auto` / `on` | the final review (`auto`: with two or more verified tickets, a hard ticket, or a goal that asks for a review; `on` always, `off` never) / the merged report; a hard card's pass also gets a second vote, and the run ticket's `Review` bullet says what review ran and why |
 | `models` | `auto` | `auto` takes each stage's model from `agents/workflow-models.md`, and for a provider with no row there runs the explore, baseline and plain work nodes one size below the orchestrator's model, never on its provider's smallest; `own` keeps every node without a pin or a model arg on the orchestrator's model |
 | `skip_models` | none | model ids, comma-separated, that `models=auto` never picks; the run adds a picked model that fails, and the run ticket keeps the list for a resume |
 | `work_model` / `check_model` | picked by `models` | models of unpinned work and check nodes; the check nodes include the critic and every refuter |

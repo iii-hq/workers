@@ -2,15 +2,15 @@
 // a trace is drawn from its lines alone, and the places that lead here.
 import { act } from 'react'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { LOGS_NOW, TRACE } from '../fixtures/logs'
 import { DEV } from '../fixtures/deploys'
-import { type LogsFilter, pathOf, routeFromContext } from '../route'
+import { boards } from '../fixtures/index'
+import { LOGS_NOW, TRACE } from '../fixtures/logs'
+import { hubOf } from '../hub'
 import { keeps, lanesOf, logsQuery, offsetOf, plain, windowOf } from '../loglines'
-import { board, btn, byText, click, el, flush, root, text, type, ui, usePage } from './util'
+import { type LogsFilter, pathOf, routeFromContext } from '../route'
+import type { Status } from '../types'
 import { push } from './host'
-
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
+import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, root, text, type, ui, usePage } from './util'
 
 usePage()
 // The boards are in the person's time of the canvas (UTC−3).
@@ -40,7 +40,9 @@ const choose = (label: string, value: string) =>
     select.dispatchEvent(new Event('change', { bubbles: true }))
   })
 const pushLine = (h: H, line: Record<string, unknown>) =>
-  act(async () => push(h, 'logs', {}, { type: 'line', line: { deployment_id: 'dep-17', group: 'app', source: 'worker', ...line } }))
+  act(async () =>
+    push(h, 'logs', {}, { type: 'line', line: { deployment_id: 'dep-17', group: 'app', source: 'worker', ...line } }),
+  )
 const rows = () => [...el.querySelectorAll('.iii-cloud-lrow, .iii-cloud-logs-gap')].map((r) => r.textContent ?? '')
 
 describe('the filter, as iii cloud is asked', () => {
@@ -60,7 +62,14 @@ describe('the filter, as iii cloud is asked', () => {
   })
 
   it('keeps the pushed lines the page is filtered to, and none of a window that ended', () => {
-    const l = { worker: 'http', source: 'worker', level: 'warn', message: 'Took 2 s', deployment_id: 'd1', time: '2026-11-29T03:00:00Z' }
+    const l = {
+      worker: 'http',
+      source: 'worker',
+      level: 'warn',
+      message: 'Took 2 s',
+      deployment_id: 'd1',
+      time: '2026-11-29T03:00:00Z',
+    }
     const f: LogsFilter = { level: 'warn', worker: 'http', q: 'took' }
     expect(keeps(l, f, {})).toBe(true)
     expect(keeps({ ...l, level: 'info' }, f, {})).toBe(false)
@@ -79,10 +88,19 @@ describe('the filter, as iii cloud is asked', () => {
       '[CALLED] Endpoint GET /health 200 (2ms)',
     )
     expect(plain('GET /v1 took 2 s')).toBe('GET /v1 took 2 s')
-    expect(plain('{"timestamp":"2026-11-27T10:59:30.5Z","level":"WARN","fields":{"message":"Worker WebSocket read failed","peer":"10.0.0.1"},"target":"iii::engine"}')).toBe('Worker WebSocket read failed')
+    expect(plain(`${String.fromCharCode(27)}[31mfailed${String.fromCharCode(27)}[0m to start`)).toBe('failed to start')
+    expect(
+      plain(
+        '{"timestamp":"2026-11-27T10:59:30.5Z","level":"WARN","fields":{"message":"Worker WebSocket read failed","peer":"10.0.0.1"},"target":"iii::engine"}',
+      ),
+    ).toBe('Worker WebSocket read failed')
     expect(plain('{not json')).toBe('{not json')
     const t = (time: string, worker: string) => ({ time, worker, message: 'm' })
-    const { lanes, start, end } = lanesOf([t('2026-11-27T10:00:01.500Z', 'b'), t('2026-11-27T10:00:00Z', 'a'), t('2026-11-27T10:00:03Z', 'b')])
+    const { lanes, start, end } = lanesOf([
+      t('2026-11-27T10:00:01.500Z', 'b'),
+      t('2026-11-27T10:00:00Z', 'a'),
+      t('2026-11-27T10:00:03Z', 'b'),
+    ])
     expect(end - start).toBe(3000)
     expect(lanes).toEqual([
       { name: 'a', lines: 1, from: 0, to: 0 },
@@ -92,7 +110,9 @@ describe('the filter, as iii cloud is asked', () => {
   })
 
   it('has a route that reads from a context and a path that ends in Logs', () => {
-    expect(routeFromContext({ at: 'logs', env: 'e1', level: 'warn', trace: TRACE, period: 'bogus', source: 'nope' })).toMatchObject({
+    expect(
+      routeFromContext({ at: 'logs', env: 'e1', level: 'warn', trace: TRACE, period: 'bogus', source: 'nope' }),
+    ).toMatchObject({
       at: 'logs',
       env: 'e1',
       level: 'warn',
@@ -118,12 +138,16 @@ describe('the page', () => {
     expect(rows()[3]).toContain('GET /v1/workers/storage took 2.41 s')
     expect(rows()[3]).toContain('trace 4f1c9a2e')
     // The row says the line's text, not the logger's prefix; the opened line says all of it.
-    expect(rows()[4]).toBe('27 Nov 07:56:51errorsecretsengine WebSocket connect failed: Connection refused (os error 111)#17')
+    expect(rows()[4]).toBe(
+      '27 Nov 07:56:51errorsecretsengine WebSocket connect failed: Connection refused (os error 111)#17',
+    )
     expect(text()).toContain('your time (UTC−3)')
     expect(text()).toContain('6 errors · 198 warnings')
     expect(text()).toContain('#17 live · 07:55')
     expect(text()).toContain('10 of 204 lines')
-    expect(byText('a', 'These lines in iii cloud')?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev/logs')
+    expect(byText('a', 'These lines in iii cloud')?.getAttribute('href')).toBe(
+      'https://cloud.iii.dev/iii/registry/dev/logs',
+    )
     // Nothing reads on a timer: the page answers once for the lines and once for the histogram.
     expect(reads(h, '/logs')).toHaveLength(1)
     expect(reads(h, '/logs/histogram')).toHaveLength(1)
@@ -263,16 +287,76 @@ describe('Follow', () => {
     await click(btn('Follow'))
     for (const e of [
       { type: 'gap', missed: 12 },
-      { type: 'line', line: { time: '2026-11-27T10:59:03Z', worker: 'engine', source: 'engine', level: 'warn', message: 'dropping frames', deployment_id: 'dep-17' } },
-      { type: 'line', line: { time: '2026-11-27T10:59:30Z', worker: 'engine', source: 'engine', level: 'warn', message: 'Worker WebSocket read failed', deployment_id: 'dep-17' } },
+      {
+        type: 'line',
+        line: {
+          time: '2026-11-27T10:59:03Z',
+          worker: 'engine',
+          source: 'engine',
+          level: 'warn',
+          message: 'dropping frames',
+          deployment_id: 'dep-17',
+        },
+      },
+      {
+        type: 'line',
+        line: {
+          time: '2026-11-27T10:59:30Z',
+          worker: 'engine',
+          source: 'engine',
+          level: 'warn',
+          message: 'Worker WebSocket read failed',
+          deployment_id: 'dep-17',
+        },
+      },
     ])
       await act(async () => push(h, 'logs', {}, e))
-    expect(el.querySelector('[role=status]')?.textContent).toContain('Followinglive from iii cloud · last line 07:59:30')
+    expect(el.querySelector('[role=status]')?.textContent).toContain(
+      'Followinglive from iii cloud · last line 07:59:30',
+    )
     expect(btn('Stop')).toBeTruthy()
     expect(text()).toContain('iii cloud dropped 12 lines here')
     expect(el.querySelector('.iii-cloud-logs-day')).toBeNull()
     await click(btn('Stop'))
     expect(unfollows(h)).toHaveLength(1)
+  })
+})
+
+describe('the phone bar while iii cloud does not answer', () => {
+  it('says following is not live, instead of "live from iii cloud"', async () => {
+    ui.narrow = true
+    const b = boards['env-logs-phone']
+    let down = false
+    const status = () => {
+      if (down) throw new Error('worker gone')
+      return b.status
+    }
+    const h = await mount(status as unknown as Status, ctx(b.context), cloudAnswers(b.cloud ?? {}))
+    await click(btn('Follow'))
+    await act(async () =>
+      push(
+        h,
+        'logs',
+        {},
+        {
+          type: 'line',
+          line: {
+            time: '2026-11-27T10:59:30Z',
+            worker: 'engine',
+            source: 'engine',
+            level: 'warn',
+            message: 'x',
+            deployment_id: 'dep-17',
+          },
+        },
+      ),
+    )
+    expect(el.querySelector('[role=status]')?.textContent).toContain('live from iii cloud')
+    down = true
+    await act(async () => void (await hubOf(h.host).refresh(true)))
+    const bar = el.querySelector('.iii-cloud-logs-bar')?.textContent ?? ''
+    expect(bar).toContain("iii cloud isn't answering")
+    expect(bar).not.toContain('live from iii cloud')
   })
 })
 
@@ -337,7 +421,7 @@ describe('the places that lead here', () => {
 
   it('a failed deployment’s record reads its own lines', async () => {
     const h = await board('manage-deploys-failed')
-    await click(byText('button', 'Lines of #2 here'))
+    await click(byText('button', "Open #2's lines in Logs"))
     expect(logsRead(h)?.deployment_id).toBe('dep-2')
     expect(logsRead(h)?.since).toBeUndefined()
   })

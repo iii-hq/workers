@@ -379,6 +379,16 @@ export const boards = {
     status: { ...reviewed, deploys: [live6, serving5] },
     context: follow(live6),
     cloud: {
+      [apiPath('/machines', DEV.id)]: {
+        ...machines,
+        groups: [
+          {
+            name: 'app',
+            workers: Array.from({ length: 11 }, (_, i) => `w${i}`),
+            replicas: { min: 2, max: 2, current: 2 },
+          },
+        ],
+      },
       [apiPath('/health', DEV.id)]: {
         status: 'healthy',
         checked_at: T(0),

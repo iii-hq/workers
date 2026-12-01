@@ -6,6 +6,7 @@ import type { Host } from '@iii-dev/console-ui'
 import {
   Button,
   Chip,
+  ConfirmDialog,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -22,45 +23,65 @@ import { Fragment, type ReactNode, useCallback, useEffect, useId, useRef, useSta
 import { preselected } from './findings'
 import { useActions } from './hub'
 import { ago, envPageUrl, plainMessage, plural, valueMessage, workerError } from './model'
-import { Dot, ErrorPanel, Mono, Notice, Spinner, StepHeader, StepLink } from './parts'
+import { Dot, ErrorPanel, Mono, NewTabHint, Notice, Spinner, StepHeader, StepLink, useDraft } from './parts'
 import type { SaveItem, Status, ValueItem, Values, ValuesSaved, ValuesSkipped, WorkerError } from './types'
 
 /**
  * The lines of a .env file, as iii cloud's console reads them (`env-import.tsx`): `NAME=value`, `export NAME=value`,
- * a value in single or double quotes up to the first closing one (inside double quotes `\"` doesn't close it, and
- * reads as a quote, `\n` as a new line), a `#` comment on its own line or after a value. A quote that never closes
- * reads as unquoted text. The last line of a name wins.
+ * a value in single or double quotes up to the first closing one, across lines when it has a line break (a PEM)
+ * (inside double quotes `\"` doesn't close it, and reads as a quote, `\n` as a new line), a `#` comment on its own
+ * line or after a value. A quote never closed by the end of the text gives `unread: true` and no value: never a
+ * truncated one. The last line of a name wins.
  */
-// ponytail: no raw multi-line quoted values
-export function parseEnv(text: string): { name: string; value: string }[] {
-  const found = new Map<string, string>()
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim()
+// iii cloud's variable names (the same rule as the Add form): anything else is not a name, so never listed.
+export const isVariableName = (name: string) => /^[A-Z_][A-Z0-9_]*$/.test(name)
+// A later `NAME=value` line is a new entry, never the closing line of an earlier value (`==` is base64 padding).
+const ASSIGNMENT = /^\s*(?:export\s+)?[A-Z_][A-Z0-9_]*\s*=(?!=)/
+export function parseEnv(text: string): { name: string; value: string; unread?: boolean }[] {
+  const found = new Map<string, { value: string; unread?: boolean }>()
+  const lines = text.split(/\r?\n/)
+  for (let n = 0; n < lines.length; n++) {
+    const line = lines[n].trim()
     if (!line || line.startsWith('#')) continue
     const match = /^(?:export\s+)?([^=\s]+)\s*=\s*(.*)$/.exec(line)
     if (!match) continue
     const [, name, rest] = match
     let value = rest
     const quote = value[0]
-    let end = quote === "'" ? value.indexOf("'", 1) : -1
-    if (quote === '"')
-      for (let i = 1; i < value.length; i++) {
-        if (value[i] === '\\') i++
-        else if (value[i] === '"') {
-          end = i
-          break
-        }
+    const closing = (v: string) => {
+      if (quote === "'") return v.indexOf("'", 1)
+      for (let i = 1; i < v.length; i++) {
+        if (v[i] === '\\') i++
+        else if (v[i] === '"') return i
       }
+      return -1
+    }
+    let end = quote === "'" || quote === '"' ? closing(value) : -1
+    // A quote still open: read on to the line that closes it, only when nothing but a comment follows the quote
+    // there. Otherwise the name is unread and parsing resumes at the line after the opening one.
+    const open = n
+    while ((quote === "'" || quote === '"') && end < 0 && n + 1 < lines.length && !ASSIGNMENT.test(lines[n + 1])) {
+      value += `\n${lines[++n]}`
+      end = closing(value)
+    }
+    if (end > 0 && n > open && !/^\s*(#.*)?$/.test(value.slice(end + 1).split('\n')[0] ?? '')) {
+      end = -1
+    }
+    if (end < 0) n = open
+    found.delete(name)
+    if ((quote === "'" || quote === '"') && end < 0) {
+      found.set(name, { value: '', unread: true })
+      continue
+    }
     if (end > 0) {
       value = value.slice(1, end)
       if (quote === '"') value = value.replaceAll('\\n', '\n').replaceAll('\\"', '"')
     } else {
       value = value.replace(/\s+#.*$/, '').trim()
     }
-    found.delete(name)
-    found.set(name, value)
+    found.set(name, { value })
   }
-  return [...found].map(([name, value]) => ({ name, value }))
+  return [...found].map(([name, x]) => ({ name, ...x }))
 }
 
 /** A name with no value in iii cloud the person is asked about (a default in the file is not asked). */
@@ -168,6 +189,8 @@ export type ValuesEditorProps = {
   describe?: string
   /** Only these names (the check's "values the local run needs"); every name the file reads when none of them is listed. */
   only?: string[]
+  /** Told when a row or the pasted text holds something typed that is not saved (the dialog asks before it closes). */
+  onDraft?: (has: boolean) => void
   /** step: the line under the step's title (its header holds the forward action: Save N values and check, or Check). */
   lead?: ReactNode
 }
@@ -232,10 +255,10 @@ function initial(i: ValueItem): Pick {
   return { source: 'typed', value: '' }
 }
 
-/** `skip`: "Skip for now" on a row the cloud or the local run needs. */
+/** `skip`: "Skip this value for now" on a row the cloud or the local run needs. */
 function options(i: ValueItem, skip: boolean): { value: string; label: string }[] {
   // iii cloud already has it: the only choice from here is to skip it on this machine.
-  if (missingHere(i)) return skip ? [{ value: 'skip', label: 'Skip for now' }] : []
+  if (missingHere(i)) return skip ? [{ value: 'skip', label: 'Skip this value for now' }] : []
   const out: { value: string; label: string }[] = []
   if (i.in_cloud === 'set') out.push({ value: 'keep', label: 'Keep' })
   out.push({ value: 'typed', label: i.in_cloud === 'set' ? 'Replace' : 'Type a value' })
@@ -247,7 +270,7 @@ function options(i: ValueItem, skip: boolean): { value: string; label: string }[
   }
   // The worker accepts it for any name; a name with a default keeps its default.
   if (i.need !== 'has_default') out.push({ value: 'leave_empty', label: 'Leave empty' })
-  if (skip && (notSet(i) || i.skipped)) out.push({ value: 'skip', label: 'Skip for now' })
+  if (skip && (notSet(i) || i.skipped)) out.push({ value: 'skip', label: 'Skip this value for now' })
   return out
 }
 
@@ -298,7 +321,7 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
   const [showAll, setShowAll] = useState(false)
   const [paste, setPaste] = useState<string | null>(null)
   // What the last Apply filled, and the pasted names the file doesn't read (names only; the text is gone).
-  const [report, setReport] = useState<{ filled: number; other: string[] } | null>(null)
+  const [report, setReport] = useState<{ filled: number; other: string[]; unread: string[] } | null>(null)
   const pasteId = useId()
 
   const env = v?.environment ?? status.project?.environment?.name ?? 'this environment'
@@ -334,7 +357,15 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
   // "Skip the rest": every "Not set" row still without a choice (and with a picker).
   const rest = canSkip
     ? items.filter(
-        (i) => notSet(i) && !i.database && !i.invalid_name && !i.skipped && !toSave(i) && pickOf(i).source !== 'skip',
+        // Only what the deploy can go without: a required name never (as in the card), unless it is the local run's.
+        (i) =>
+          notSet(i) &&
+          (i.need !== 'required' || missingHere(i)) &&
+          !i.database &&
+          !i.invalid_name &&
+          !i.skipped &&
+          !toSave(i) &&
+          pickOf(i).source !== 'skip',
       )
     : []
   const skipHere = async (name: string) => {
@@ -410,16 +441,19 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
     if (paste === null) return
     const listed = new Map(items.map((i) => [i.name, i]))
     const other: string[] = []
+    const unread: string[] = []
     const next: Record<string, Pick> = {}
     for (const e of parseEnv(paste)) {
       const i = listed.get(e.name)
-      if (!i) other.push(e.name)
+      if (!i) {
+        if (isVariableName(e.name)) other.push(e.name)
+      } else if (e.unread) unread.push(e.name)
       else if (!i.database || outside[i.name])
         next[i.name] = { source: 'typed', value: e.value, multi: /\n/.test(e.value) }
     }
     setPicks((p) => ({ ...p, ...next }))
     setPaste(null)
-    setReport({ filled: Object.keys(next).length, other })
+    setReport({ filled: Object.keys(next).length, other, unread })
   }
 
   // Read-only lists every name (nothing to choose); else what isn't set comes first.
@@ -430,6 +464,13 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
   const groups = new Set(listed.map(first)).size > 1
   const order = groups ? [...new Set(listed.map(first))] : ['']
 
+  const drafted = paste !== null ? !!paste.trim() : Object.values(picks).some((p) => p.source === 'typed' && !!p.value)
+  useDraft(drafted)
+  const onDraft = props.onDraft
+  useEffect(() => {
+    onDraft?.(drafted)
+    return () => onDraft?.(false)
+  }, [drafted, onDraft])
   const saving = busy === 'save' || busy === 'skip'
   const off = !!props.disabled || saving
   // "Save 12 values", "Save 3 · skip 7", "Skip 7".
@@ -685,7 +726,7 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
           ) : null}
           {report ? (
             <Notice
-              variant="success"
+              variant={report.unread.length ? 'warn' : 'success'}
               headline={
                 <>
                   Filled {report.filled} of {items.length}.
@@ -694,6 +735,19 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
                       {' '}
                       Not read by <Mono>{v.manifest}</Mono>:{' '}
                       {report.other.map((name, i) => (
+                        <Fragment key={name}>
+                          {i ? ', ' : null}
+                          <Mono>{name}</Mono>
+                        </Fragment>
+                      ))}
+                      .
+                    </>
+                  ) : null}
+                  {report.unread.length ? (
+                    <>
+                      {' '}
+                      Multi-line value not read (its closing quote is missing):{' '}
+                      {report.unread.map((name, i) => (
                         <Fragment key={name}>
                           {i ? ', ' : null}
                           <Mono>{name}</Mono>
@@ -729,12 +783,13 @@ export function ReadOnly({ host, status, values }: { host: Host; status: Status;
   return (
     <Notice
       variant="info"
-      headline="An API key can't write secrets and variables. Set them in iii cloud's console, or sign in with the browser."
+      headline="An API key can't write secrets and variables. Set them on iii cloud's website, or sign in with the browser."
       detail={
         <span className="iii-cloud-row iii-cloud-val-roacts">
           {url ? (
             <a className="iii-cloud-val-link" href={url} target="_blank" rel="noreferrer">
               Open {values.environment}'s values in iii cloud
+              <NewTabHint />
             </a>
           ) : null}
           <Button
@@ -1010,19 +1065,37 @@ export function ValuesDialog({
   onSaved,
   ...p
 }: Omit<ValuesEditorProps, 'mode' | 'onSkip'> & { onClose: () => void }) {
+  // Esc, a click outside and Cancel ask first while a row holds a typed value.
+  const [draft, setDraft] = useState(false)
+  const [ask, setAsk] = useState(false)
+  const close = () => (draft ? setAsk(true) : onClose())
   return (
-    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent showCloseButton={false} className="iii-cloud-vdialog" data-narrow={p.narrow ? '' : undefined}>
-        <ValuesEditor
-          {...p}
-          mode="dialog"
-          onSkip={onClose}
-          onSaved={(results) => {
-            onClose()
-            onSaved?.(results)
-          }}
-        />
-      </DialogContent>
-    </Dialog>
+    <>
+      <Dialog open onOpenChange={(open) => (open ? undefined : close())}>
+        <DialogContent showCloseButton={false} className="iii-cloud-vdialog" data-narrow={p.narrow ? '' : undefined}>
+          <ValuesEditor
+            {...p}
+            mode="dialog"
+            onDraft={setDraft}
+            onSkip={close}
+            onSaved={(results) => {
+              onClose()
+              onSaved?.(results)
+            }}
+          />
+        </DialogContent>
+      </Dialog>
+      <ConfirmDialog
+        open={ask}
+        onOpenChange={(open) => {
+          if (!open) setAsk(false)
+        }}
+        title="Close without saving?"
+        description="What you typed is not saved, and it is gone once this closes."
+        confirmLabel="Close and discard"
+        cancelLabel="Keep editing"
+        onConfirm={onClose}
+      />
+    </>
   )
 }

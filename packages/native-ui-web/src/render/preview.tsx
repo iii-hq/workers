@@ -1,7 +1,8 @@
 /**
  * The public face: `<NativeUiPreview>` runs a bundle in a Web Worker and draws it in its box, following the
  * box's width (wide at 720 px and up), the page's theme, the tab's visibility and the network; and
- * `mountNativeUi(el, options)`, the same for a page without React of its own.
+ * `mountNativeUi(el, options)`, the same for a page without React of its own. With `widget` it draws one of
+ * the app's widgets in a Home cell instead of a page.
  */
 
 import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -14,6 +15,7 @@ import {
   type ObserverHandler,
   WebHost,
   type WebHostOptions,
+  type WidgetMount,
 } from '../host/host'
 import { HostView } from './view'
 
@@ -30,6 +32,11 @@ export interface NativeUiPreviewProps {
   /** The page the first card shows (default `root`), and its params. */
   page?: string
   params?: JsonObject
+  /**
+   * One of the app's widgets, in a cell, instead of the page: another id restarts the app; another size, box
+   * or params goes to the running widget in place (`surface`, `params`).
+   */
+  widget?: WidgetMount
   /** Env over the defaults (`platform: 'web'`, the browser's locale). */
   env?: Partial<Env>
   /** `dark` or `light`; by default the page's (`<html data-theme>` or `class="dark"`, else the system's). */
@@ -123,7 +130,7 @@ function live<T>(ref: { current: Record<string, T> | undefined }): Record<string
 
 /** Runs a native-ui bundle and draws it, filling its box (give the box a height). */
 export function NativeUiPreview(props: NativeUiPreviewProps): ReactNode {
-  const { bundle, src, ns, page, params, env, theme, windowClass, storage, className, style } = props
+  const { bundle, src, ns, page, params, widget, env, theme, windowClass, storage, className, style } = props
   const { text, error } = useBundle(bundle, src)
   const box = useRef<HTMLDivElement>(null)
   const [host, setHost] = useState<WebHost | null>(null)
@@ -141,10 +148,12 @@ export function NativeUiPreview(props: NativeUiPreviewProps): ReactNode {
   extraRef.current = props.hostOptions
   const envRef = useRef({ env, shownTheme, windowClass })
   envRef.current = { env, shownTheme, windowClass }
-  // What restarts the app: another bundle, namespace, page or params (or initial storage).
+  const widgetRef = useRef(widget)
+  widgetRef.current = widget
+  // What restarts the app: another bundle, namespace, page or params (or initial storage), or another widget.
   const identity = useMemo(
-    () => JSON.stringify([ns, page ?? null, params ?? null, storage ?? null]),
-    [ns, page, params, storage],
+    () => JSON.stringify([ns, page ?? null, params ?? null, storage ?? null, widget?.id ?? null]),
+    [ns, page, params, storage, widget?.id],
   )
 
   useLayoutEffect(() => {
@@ -164,6 +173,7 @@ export function NativeUiPreview(props: NativeUiPreviewProps): ReactNode {
       page: page0 ?? undefined,
       params: params0 ?? undefined,
       storage: storage0 ?? undefined,
+      widget: widgetRef.current,
       env: {
         ...e.env,
         theme: e.shownTheme,
@@ -203,6 +213,23 @@ export function NativeUiPreview(props: NativeUiPreviewProps): ReactNode {
   useEffect(() => {
     host?.setEnv({ theme: shownTheme })
   }, [host, shownTheme])
+
+  // The widget's cell and params go to the running widget in place.
+  const cellKey = JSON.stringify(widget ? [widget.size ?? null, widget.w ?? null, widget.h ?? null] : null)
+  useEffect(() => {
+    const cur = host?.getState().widget
+    if (!host || !cur || cellKey === 'null') return
+    const [size, w, h] = JSON.parse(cellKey) as [WidgetMount['size'] | null, number | null, number | null]
+    const next = size ?? cur.size
+    if (next !== cur.size || (w !== null && w !== cur.w) || (h !== null && h !== cur.h))
+      host.resizeWidget(next, w ?? undefined, h ?? undefined)
+  }, [host, cellKey])
+  const paramsKey = JSON.stringify(widget?.params ?? null)
+  useEffect(() => {
+    const cur = host?.getState().widget
+    if (!host || !cur || paramsKey === 'null' || paramsKey === JSON.stringify(cur.params)) return
+    host.setWidgetParams(JSON.parse(paramsKey) as JsonObject)
+  }, [host, paramsKey])
 
   // Env the caller gives later goes to the running app.
   const envKey = JSON.stringify(env ?? null)

@@ -8,13 +8,11 @@ import { agent, apiPath, base, check, DEPLOY_BASE, ENV, pr, problems, ready, req
 import { DEV, devDeploys } from '../fixtures/deploys'
 import { NEW_SHA } from '../fixtures/manage'
 import { envPageStatus } from '../fixtures/overview'
+import { hubOf } from '../hub'
 import { appFile, withAppFile } from '../model'
 import { secretsNote } from '../parts'
 import type { Deploy, Status } from '../types'
 import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, text, usePage } from './util'
-
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
 
 usePage()
 
@@ -89,6 +87,30 @@ const agentOnly = {
 }
 
 describe('the next-action card: one state for each combination of Env2', () => {
+  it('after a rollback, deploying the branch says it brings back the deployment rolled away from', () => {
+    const cloud = (n: number, sha: string, over = {}) =>
+      ({
+        id: `c${n}`,
+        number: n,
+        environment_id: DEV.id,
+        type: 'push',
+        status: 'ready',
+        current: false,
+        commit: { sha },
+        triggered_by: { user_id: null, api_key_id: null },
+        created_at: T(1),
+        finished_at: T(2),
+        ...over,
+      }) as never
+    const sha = NEW_SHA
+    const n = next(dev(), {
+      live: { id: 'c7', sha: 'a'.repeat(40) },
+      cloud: [cloud(7, 'a'.repeat(40), { type: 'rollback', current: true }), cloud(6, sha), cloud(5, 'b'.repeat(40))],
+    })
+    expect(n.detail).toContain('Deploying feat/search-rank brings back deployment #6')
+    expect(next(dev()).detail).not.toContain('brings back')
+  })
+
   it('something to deploy: the folder has a commit the environment does not serve', () => {
     const n = next(dev())
     expect(n).toMatchObject({
@@ -147,12 +169,12 @@ describe('the next-action card: one state for each combination of Env2', () => {
     expect(n.detail).toContain('It waits for you.')
   })
 
-  it('a deployment is running: Follow, to that deployment on the Deploy place', () => {
+  it('a deployment is running: Watch deployment #7, to that deployment on the Deploy place', () => {
     const n = next(dev({ deploys: [running7, ...devDeploys] }))
     expect(n).toMatchObject({
       state: 'running',
       wait: false,
-      action: { label: 'Follow', kind: 'go', to: { at: 'deploy', env: DEV.id, deploy: 'dep-7' } },
+      action: { label: 'Watch deployment #7', kind: 'go', to: { at: 'deploy', env: DEV.id, deploy: 'dep-7' } },
     })
     expect(n.title).toBe('Deployment #7 is deploying')
     expect(n.detail).toContain('Workers: 2 of 3 ready')
@@ -172,8 +194,10 @@ describe('the next-action card: one state for each combination of Env2', () => {
     const n = next(dev({ deploys: [failed7, ...devDeploys] }, clean))
     expect(n).toMatchObject({ state: 'failed', wait: false, primary: true, deployId: 'dep-7' })
     expect(n.action).toBeUndefined()
-    expect(n.title).toBe('#7 failed at Config and secrets; dev still serves #6')
-    expect(n.detail).toBe("iii cloud stopped it after 2 min: a migration needs rights iii cloud doesn't give. The last three deploys of dev took about 2 min in all.")
+    expect(n.title).toBe('#7 failed at Database and secrets; dev still serves #6')
+    expect(n.detail).toBe(
+      "iii cloud stopped it after 2 min: a migration needs rights iii cloud doesn't give. The last three deploys of dev took about 2 min in all.",
+    )
   })
 
   it('secret-like files are not counted and never advised, but said by number; templates and certificates count', () => {
@@ -418,6 +442,21 @@ describe('the environment page', () => {
     expect(path()).toBe('Home / registry · dev')
   })
 
+  it("Secrets and variables counts only the person's names, not iii cloud's built-ins, and none when there are none", async () => {
+    const vars = (variables: object[]) =>
+      mount(base, ctx({ at: 'env', env: ENV.id }), cloudAnswers({ [apiPath('/variables')]: { variables } }))
+    await vars([
+      { name: 'IIICLOUD_GIT_BRANCH', type: 'builtin' },
+      { name: 'IIICLOUD_API_KEY', type: 'builtin' },
+      { name: 'MINE', type: 'variable' },
+    ])
+    await settle()
+    expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toContain('Secrets and variables · 1')
+    await vars([{ name: 'IIICLOUD_GIT_BRANCH', type: 'builtin' }])
+    await settle()
+    expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toMatch(/Secrets and variables$/)
+  })
+
   it('an environment that deploys from a pull request says when: Deploys from', async () => {
     await mount(base, ctx({ at: 'env', env: ENV.id }), cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }))
     await settle()
@@ -442,7 +481,7 @@ describe('the environment page', () => {
       return el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
     }
     expect(await liveNow(as('test', 'main'))).toContain(
-      'Deploys fromAn assisted deploythe first one moves test from main to its own branch, iii-cloud/test',
+      'Deploys fromA checked deploythe first one moves test from main to its own branch, iii-cloud/test',
     )
     expect(await liveNow(as('test', 'iii-cloud/test'))).toContain(
       "Deploys fromThis machine, after the checka push to test's branch deploys without it",
@@ -463,6 +502,17 @@ describe('the environment page', () => {
     expect(text()).toContain('Commit something first')
   })
 
+  it('Deploy to dev checks the compose file picked when the project was put on iii cloud', async () => {
+    const h = await board('env-page')
+    hubOf(h.host).setPickedManifest(envPageStatus.project!.environment!.id, 'worker-compose-picked.yaml')
+    await settle()
+    await click(btn('Deploy to dev'))
+    expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({
+      manifest: 'worker-compose-picked.yaml',
+    })
+    hubOf(h.host).setPickedManifest(envPageStatus.project!.environment!.id, null)
+  })
+
   it('Deploy to dev starts the check and goes to the Deploy place', async () => {
     const h = await board('env-page')
     await settle()
@@ -474,7 +524,7 @@ describe('the environment page', () => {
   it.each([
     ['Open the check', { check: needsYou }, 'Home / registry · dev / Deploy'],
     ['Review and deploy', { check: passed }, 'Home / registry · dev / Deploy'],
-    ['Follow', { deploys: [running7, ...devDeploys] }, 'Home / registry · dev / Deploy'],
+    ['Watch deployment #7', { deploys: [running7, ...devDeploys] }, 'Home / registry · dev / Deploy'],
   ] as [
     string,
     Partial<Status>,
@@ -609,7 +659,11 @@ describe('the plan blocks the branch while something else comes first', () => {
   it('Next keeps what waits for you; what blocks main follows as Also, with Check again and no second action', async () => {
     const { boards } = await import('../fixtures')
     const b = boards['env-blocked']
-    const status = { ...b.status, secrets: [request('SESSION_SECRET', 'ask', 'waiting', '')], check: check(false, false) }
+    const status = {
+      ...b.status,
+      secrets: [request('SESSION_SECRET', 'ask', 'waiting', '')],
+      check: check(false, false),
+    }
     await mount(status as Status, ctx({ at: 'env', env: ENV.id }), cloudAnswers(b.cloud ?? {}))
     await settle()
     expect(el.querySelector('section[aria-label=Next]')?.getAttribute('data-state')).not.toBe('blocked')

@@ -1,12 +1,9 @@
 // Configuration history (Config1, Phone-Config): the versions, a row's diff, the "against" choice, the Restore rule,
 // the empty state, "You" and "a teammate", and a failed read.
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { apiPath } from '../fixtures/base'
 import { activityStatus } from '../fixtures/config'
-import { board as mountBoard, byText, click, el, flush, text, ui, usePage } from './util'
-
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
+import { byText, click, el, flush, board as mountBoard, text, ui, usePage } from './util'
 
 usePage()
 
@@ -21,7 +18,10 @@ const section = () => el.querySelector('[aria-label="Configuration history"]') a
 const reads = (h: { calls: { id: string; payload?: Record<string, unknown> }[] }) =>
   h.calls
     .filter((c) => c.id === 'iii-cloud::api')
-    .map((c) => `${c.payload?.path}${c.payload?.query ? `?${new URLSearchParams(c.payload.query as Record<string, string>)}` : ''}`)
+    .map(
+      (c) =>
+        `${c.payload?.path}${c.payload?.query ? `?${new URLSearchParams(c.payload.query as Record<string, string>)}` : ''}`,
+    )
 const rowOf = (v: string) => section().querySelector(`[aria-label="${v}"]`) as HTMLElement
 const toggle = (v: string) => section().querySelector(`[aria-label$="what ${v} changed"]`) as HTMLElement
 const changeSelect = async (label: string, value: string) => {
@@ -31,7 +31,7 @@ const changeSelect = async (label: string, value: string) => {
   await flush()
   await flush()
 }
-const links = () => [...section().querySelectorAll('a')].map((a) => a.textContent)
+const links = () => [...section().querySelectorAll('a')].map((a) => a.textContent?.replace(' (opens in a new tab)', ''))
 
 describe('the list', () => {
   it('shows each version with its status, deploy, who, when and the groups it restarted, newest first', async () => {
@@ -130,12 +130,16 @@ describe('no version yet', () => {
 
 describe('a failed read', () => {
   it('shows the usual warning, and the rest of the page stays', async () => {
-    await board('config-history', {}, {
-      'iii-cloud::api': (p: Record<string, unknown>) =>
-        String(p.path).endsWith('/config/versions')
-          ? { status: 500, body: { code: 'CLOUD_ERROR', message: '' } }
-          : { status: 200, body: { variables: [] } },
-    })
+    await board(
+      'config-history',
+      {},
+      {
+        'iii-cloud::api': (p: Record<string, unknown>) =>
+          String(p.path).endsWith('/config/versions')
+            ? { status: 500, body: { code: 'CLOUD_ERROR', message: '' } }
+            : { status: 200, body: { variables: [] } },
+      },
+    )
     expect(text()).toContain("Couldn't read the configuration history from iii cloud")
     expect(text()).toContain('Secrets and variables')
   })
@@ -148,7 +152,9 @@ describe('on a phone', () => {
     expect(section().textContent).toContain('2 versions')
     expect(rowOf('v2').textContent).toMatch(/Now in production.*#53 · You · 19 Nov 14:23 · restarted app.*Against/)
     expect(rowOf('v1').textContent).toContain('Restore in iii cloud')
-    expect(section().textContent).toContain("Restoring applies a Good version's values again as a new version, in iii cloud's console.")
+    expect(section().textContent).toContain(
+      "Restoring applies a Good version's values again as a new version, on iii cloud's website.",
+    )
   })
 })
 

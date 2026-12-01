@@ -19,15 +19,34 @@ pub struct RealEngine {
 }
 
 impl RealEngine {
+    /// The engine binary, or `None` when the test may skip. Under `CI=true` an
+    /// unset `III_ENGINE_BIN` fails the test unless `III_CLOUD_SKIP_REAL_ENGINE`
+    /// is set to a non-empty value, so a CI run never passes green by not running.
+    pub fn binary() -> Option<PathBuf> {
+        if let Some(binary) = std::env::var_os("III_ENGINE_BIN") {
+            return Some(PathBuf::from(binary));
+        }
+        if std::env::var("CI").is_ok_and(|v| v == "true")
+            && std::env::var("III_CLOUD_SKIP_REAL_ENGINE")
+                .unwrap_or_default()
+                .is_empty()
+        {
+            panic!(
+                "III_ENGINE_BIN is unset under CI=true: install the engine, or set III_CLOUD_SKIP_REAL_ENGINE=1 to skip the real-engine tests"
+            );
+        }
+        None
+    }
+
     /// Starts `III_ENGINE_BIN` with only its worker manager listening, on
-    /// 127.0.0.1. `None` when the variable is not set.
+    /// 127.0.0.1. `None` when the test may skip (see `binary`).
     pub async fn start() -> Option<Self> {
         Self::start_with_env(&[]).await
     }
 
     /// Like `start`, with extra environment for the engine process.
     pub async fn start_with_env(extra: &[(&str, &str)]) -> Option<Self> {
-        let binary = PathBuf::from(std::env::var_os("III_ENGINE_BIN")?);
+        let binary = Self::binary()?;
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()

@@ -4,7 +4,8 @@
  * exact output of `buildNativeUi`) in a Web Worker and draws it;
  * `mountNativeUi` does the same into a DOM element without React in the
  * caller; `NativeUiStill` draws a tree in named form with no VM (a
- * thumbnail). Import `@iii-dev/native-ui-web/styles.css` once.
+ * thumbnail). With `widget`, the preview draws one of the app's Home
+ * widgets in its cell. Import `@iii-dev/native-ui-web/styles.css` once.
  */
 
 export * from './host'

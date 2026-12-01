@@ -53,7 +53,10 @@ export function push(
 ) {
   const follows = h.calls.filter((c) => c.id === `iii-cloud::${fn}::follow`)
   const mine = follows.filter((c) => Object.entries(match).every(([k, v]) => c.payload?.[k] === v)).at(-1)
-  if (!mine) throw new Error(`no ${fn} follow for ${JSON.stringify(match)}; have ${JSON.stringify(follows.map((f) => f.payload))}`)
+  if (!mine)
+    throw new Error(
+      `no ${fn} follow for ${JSON.stringify(match)}; have ${JSON.stringify(follows.map((f) => f.payload))}`,
+    )
   const id = String(mine.payload?.follow_id)
   const handler = h.handlers.get(`iii::iii-cloud-ui::${fn}::${id}::console-test`)
   if (!handler) throw new Error(`the page does not listen to follow ${id}`)

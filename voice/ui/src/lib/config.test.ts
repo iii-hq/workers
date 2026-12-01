@@ -1,8 +1,10 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExtensionIii } from '@iii-dev/console-ui'
-import { patchConfig, readConfig } from './config'
+import { type JsonObject, patchConfig, readConfig, setPath } from './config'
 
 describe('voice configuration identity', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
   it('reads the entry owned by the addressed voice worker', async () => {
     const call = vi.fn(async (fn: string) => fn === 'voice::configuration-id'
       ? { id: 'project-voice-hash' } : { value: { stt: { backend: 'router' } } })
@@ -26,6 +28,32 @@ describe('voice configuration identity', () => {
     const call = vi.fn().mockRejectedValue(new Error('worker disconnected'))
     await expect(patchConfig({ call } as unknown as ExtensionIii, () => ({}))).rejects.toThrow('worker disconnected')
     expect(call).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([false, true])('queues model edits without Web Locks when the first write fails: %s', async (firstFails) => {
+    vi.stubGlobal('navigator', {})
+    const initial = { models_dir: '${VOICE_MODELS_DIR}' }
+    let stored: JsonObject = initial
+    let writes = 0
+    const call = vi.fn(async (fn: string, payload: { value?: JsonObject }) => {
+      if (fn === 'voice::configuration-id') return { id: 'custom-voice' }
+      if (fn === 'configuration::get') return { value: stored }
+      const first = ++writes === 1
+      // Keep the first write in flight while the second action starts.
+      if (first) await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      if (first && firstFails) throw new Error('write failed')
+      stored = payload.value!
+      return {}
+    })
+    const iii = { call } as unknown as ExtensionIii
+    const first = patchConfig(iii, (value) => setPath(value, ['stt', 'whisper_cpp', 'custom_models'], ['/models/custom.bin']))
+    const second = patchConfig(iii, (value) => setPath(value, ['stt', 'whisper_cpp', 'model'], 'whisper-base'))
+    const [result] = await Promise.allSettled([first, second])
+    expect(result.status).toBe(firstFails ? 'rejected' : 'fulfilled')
+    expect(await second).toEqual({ ...initial, stt: { whisper_cpp: firstFails
+      ? { model: 'whisper-base' }
+      : { model: 'whisper-base', custom_models: ['/models/custom.bin'] } } })
+    expect(stored).toEqual(await second)
   })
 })
 

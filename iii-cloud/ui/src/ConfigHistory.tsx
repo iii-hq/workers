@@ -1,5 +1,5 @@
 // Configuration history (Config1, Phone-Config): the versions iii cloud applied to an environment's worker
-// settings, newest first, each opening its diff. Reads only; restoring is a link to iii cloud's console.
+// settings, newest first, each opening its diff. Reads only; restoring is a link to iii cloud's website.
 
 import type { Host } from '@iii-dev/console-ui'
 import { Badge, Chip, IconButton, Panel, Select, Skeleton } from '@iii-dev/console-ui'
@@ -8,7 +8,7 @@ import { useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { clock } from './asked'
 import { envPageUrl, plainMessage, plural, shortDate } from './model'
-import { Dot, Notice, SectionCard } from './parts'
+import { Dot, NewTabHint, Notice, SectionCard } from './parts'
 import type { Route } from './route'
 import type { Status } from './types'
 
@@ -31,7 +31,8 @@ const STATUS = {
 } as const
 
 /** A value as the diff shows it: "not set" for null, text as is, anything else as JSON. */
-const shown = (v: unknown) => (v === null || v === undefined ? 'not set' : typeof v === 'string' ? v : JSON.stringify(v))
+const shown = (v: unknown) =>
+  v === null || v === undefined ? 'not set' : typeof v === 'string' ? v : JSON.stringify(v)
 
 type Ctx = { host: Host; status: Status; envId: string; envName: string; narrow: boolean }
 
@@ -57,6 +58,7 @@ export function ConfigHistory({ host, status, envId, envName, narrow, go }: Ctx 
       <a className="iii-cloud-link iii-cloud-hist-ext" href={console_} target="_blank" rel="noreferrer">
         {text}
         <ExternalLink aria-hidden />
+        <NewTabHint />
       </a>
     ) : null
 
@@ -120,6 +122,7 @@ export function ConfigHistory({ host, status, envId, envName, narrow, go }: Ctx 
         </Panel>
       )
     return (
+      // biome-ignore lint/a11y/useSemanticElements: <fieldset> would add its own border, padding and min-width
       <div key={v.number} data-open={isOpen || undefined} aria-label={prefix} role="group">
         <div className="iii-cloud-vrow">
           <span className="iii-cloud-mono iii-cloud-hist-num">{prefix}</span>
@@ -170,7 +173,7 @@ export function ConfigHistory({ host, status, envId, envName, narrow, go }: Ctx 
         </div>
         {versions.map(row)}
         <p className="iii-cloud-desc iii-cloud-set-note">
-          Restoring applies a Good version's values again as a new version, in iii cloud's console.
+          Restoring applies a Good version's values again as a new version, on iii cloud's website.
         </p>
       </section>
     )
@@ -181,7 +184,7 @@ export function ConfigHistory({ host, status, envId, envName, narrow, go }: Ctx 
       flush
       note={
         narrow ? undefined : (
-          <span className="iii-cloud-desc">{envName}'s worker settings, as iii cloud applied them · newest first</span>
+          <span className="iii-cloud-desc">{envName}'s configuration, as iii cloud applied it · newest first</span>
         )
       }
       end={link('Configuration in iii cloud')}
@@ -199,7 +202,7 @@ export function ConfigHistory({ host, status, envId, envName, narrow, go }: Ctx 
           </div>
           {versions.map(row)}
           <p className="iii-cloud-desc iii-cloud-hist-foot">
-            Restoring a Good version applies its values again as a new version, in iii cloud's console
+            Restoring a Good version applies its values again as a new version, on iii cloud's website
             {production ? `; ${envName} needs an Owner or Admin` : ''}. A failed version can't be restored.
           </p>
         </div>
@@ -229,10 +232,12 @@ function Diff({
   )
   const options = [
     { value: '', label: before === null ? 'the start' : `v${before}, the one before` },
-    ...versions.filter((x) => x.number !== v.number && x.number !== before).map((x) => ({
-      value: String(x.number),
-      label: `v${x.number}`,
-    })),
+    ...versions
+      .filter((x) => x.number !== v.number && x.number !== before)
+      .map((x) => ({
+        value: String(x.number),
+        label: `v${x.number}`,
+      })),
   ]
   const changes = diff.data?.changes ?? []
   const workers = [...new Set(changes.map((x) => x.worker))]
@@ -240,16 +245,13 @@ function Diff({
     <div className="iii-cloud-vdiff">
       <div className="iii-cloud-hist-line">
         <span className="iii-cloud-desc">{c.narrow ? 'Against' : `What v${v.number} changed, against`}</span>
-        <Select
-          aria-label={`Compare v${v.number} against`}
-          value={against}
-          options={options}
-          onChange={setAgainst}
-        />
+        <Select aria-label={`Compare v${v.number} against`} value={against} options={options} onChange={setAgainst} />
         <span className="iii-cloud-grow" />
         {diff.data ? (
           <span className="iii-cloud-desc">
-            {changes.length === 0 ? 'No changes' : `${plural(changes.length, 'change')} in ${plural(workers.length, 'worker')}`}
+            {changes.length === 0
+              ? 'No changes'
+              : `${plural(changes.length, 'change')} in ${plural(workers.length, 'worker')}`}
           </span>
         ) : null}
       </div>
@@ -268,6 +270,7 @@ function Diff({
         <Skeleton className="iii-cloud-set-skel" />
       ) : (
         workers.map((w) => (
+          // biome-ignore lint/a11y/useSemanticElements: <fieldset> would add its own border, padding and min-width
           <div key={w} className="iii-cloud-dtab" role="group" aria-label={w}>
             <div className="iii-cloud-dwk">{w}</div>
             {changes
@@ -281,7 +284,11 @@ function Diff({
                   <span className="iii-cloud-faint" aria-hidden>
                     →
                   </span>
-                  <span className="iii-cloud-dval iii-cloud-mono" data-side="after" data-unset={x.after == null || undefined}>
+                  <span
+                    className="iii-cloud-dval iii-cloud-mono"
+                    data-side="after"
+                    data-unset={x.after == null || undefined}
+                  >
                     {shown(x.after)}
                   </span>
                 </div>

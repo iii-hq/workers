@@ -10,9 +10,6 @@ import type { Status, Values } from '../types'
 import type { Call } from './host'
 import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, text, type, ui, usePage } from './util'
 
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
-
 usePage()
 
 const settle = async () => {
@@ -83,7 +80,9 @@ describe('the list', () => {
     }
     const reads = h.calls.filter((c) => c.id === 'iii-cloud::api').map((c) => String(c.payload?.path))
     expect(reads).toContain(apiPath('/variables', DEV.id))
-    expect(reads.filter((p) => /resources|config(?!\/versions$)|machines|domains/.test(p) || p.endsWith(DEV.id))).toEqual([])
+    expect(
+      reads.filter((p) => /resources|config(?!\/versions$)|machines|domains/.test(p) || p.endsWith(DEV.id)),
+    ).toEqual([])
   })
 
   it('name, kind, value or where it came from, when it takes effect, and one action', async () => {
@@ -155,6 +154,24 @@ describe('the list', () => {
     await open({}, { ...devSecretValues, items: [] }, { [apiPath('/variables', DEV.id)]: { variables: [] } })
     await settle()
     expect(text()).toContain('No secrets or variables yet')
+    expect(text()).toContain('Press Add to type one')
+  })
+
+  it('only built-ins: the empty state is for the names the person adds, and the file reads no names', async () => {
+    const builtin = {
+      name: 'IIICLOUD_GIT_BRANCH',
+      type: 'builtin',
+      value: null,
+      status: 'set',
+      required_by: [],
+      applies: null,
+      updated_at: null,
+    }
+    await open({}, { ...devSecretValues, items: [] }, { [apiPath('/variables', DEV.id)]: { variables: [builtin] } })
+    await settle()
+    expect(text()).toContain('No secrets or variables yet')
+    expect(text()).toContain('reads no names')
+    expect(text()).not.toContain('reads 0 names')
   })
 })
 
@@ -173,20 +190,24 @@ describe('names iii cloud sets', () => {
       [apiPath('/variables', DEV.id)]: { variables: [...devVariables.variables, builtin] },
     })
     await settle()
-    expect(cells('IIICLOUD_GIT_BRANCH')[2]).toBe('iii cloud fills this in at each deploy. Nothing to do.')
-    expect(cells('IIICLOUD_GIT_BRANCH')[3]).toBe('')
+    // The built-ins are one line, not a row each.
+    expect(rowOf('IIICLOUD_GIT_BRANCH')).toBeUndefined()
+    expect(text()).toContain('Set by iii cloud at each deploy, nothing to do: IIICLOUD_GIT_BRANCH.')
+    expect(text()).not.toContain('iii cloud fills this in at each deploy')
     expect(cells('DATABASE_PRIMARY_URL')[2]).toBe('iii cloud makes the database and fills this in. Nothing to do.')
   })
 })
 
 describe('the restart notice', () => {
   it('shows when a value reached iii cloud after the serving deployment started, with its two actions', async () => {
+    // `when` is a clock time only on the same day as now: pin now to the change, so midnight cannot move it.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.parse(devVariables.variables[0].updated_at as string))
     const h = await board('manage-settings')
     await settle()
-    const note = byText(
-      '[role=status] b',
-      /* the headline */ `STRIPE_SECRET_KEY changed at ${when(devVariables.variables[0].updated_at as string)}`,
-    )
+    const headline = `STRIPE_SECRET_KEY changed at ${when(devVariables.variables[0].updated_at as string)}`
+    vi.useRealTimers()
+    const note = byText('[role=status] b', headline)
     expect(note).not.toBeUndefined()
     expect(note?.parentElement?.textContent).toContain(
       'The app and jobs groups keep the old value until they restart. The next deploy restarts them too.',
@@ -282,7 +303,7 @@ describe('saving from a row', () => {
 
   it("an agent's ask for the name is the one the value answers", async () => {
     const ask = { ...request('ASSET_BUCKET_KEY', 'ask', 'waiting', 'Where uploads go.'), environment_id: DEV.id }
-    const h = await open({ secrets: [ask] }, devSecretValues, {}, { 'iii-cloud::secret::provide': {} })
+    const h = await open({ secrets: [ask] }, devSecretValues, {}, { 'iii-cloud::secret::provide': { state: 'set' } })
     await settle()
     await click(action('ASSET_BUCKET_KEY'))
     await type(el.querySelector('input[type="password"]'), 'bucket-1')
@@ -324,19 +345,121 @@ describe('saving from a row', () => {
   })
 })
 
+describe('a refused secret', () => {
+  it('keeps the typed value and says why unless the answer is set', async () => {
+    const waiting = { state: 'waiting', error: { code: 'NEEDS_BROWSER_SIGN_IN', message: 'x' } }
+    const h = await board(
+      'manage-settings',
+      {},
+      { 'iii-cloud::secret': { id: 'sr-1' }, 'iii-cloud::secret::provide': waiting },
+    )
+    await settle()
+    await click(action('STRIPE_SECRET_KEY'))
+    await type(el.querySelector('input[type="password"]'), 'sk_live_9f8e7d6c')
+    await click(btn('Save'))
+    await settle()
+    expect(of(h, 'iii-cloud::secret::provide')).toHaveLength(1)
+    expect((el.querySelector('input[type="password"]') as HTMLInputElement).value).toBe('sk_live_9f8e7d6c')
+    expect(text()).toContain('Not saved')
+    expect(text()).not.toContain('Saved. It went to')
+  })
+
+  it('a pasted value with line breaks moves whole to the Multi-line field', async () => {
+    await board('manage-settings', {}, { 'iii-cloud::secret': { id: 'sr-1' } })
+    await settle()
+    await click(action('STRIPE_SECRET_KEY'))
+    const input = el.querySelector('input[type="password"]') as HTMLInputElement
+    const pem = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg=\n-----END PRIVATE KEY-----\n'
+    const e = new Event('paste', { bubbles: true, cancelable: true })
+    Object.assign(e, { clipboardData: { getData: () => pem } })
+    await act(async () => {
+      input.dispatchEvent(e)
+    })
+    expect(e.defaultPrevented).toBe(true)
+    expect((el.querySelector('textarea') as HTMLTextAreaElement).value).toBe(pem)
+    expect(text()).toContain('That value has line breaks')
+  })
+
+  it('saved in iii cloud but the .env failed: says saved, gives the .env reason, clears the value', async () => {
+    await board(
+      'manage-settings',
+      {},
+      {
+        'iii-cloud::secret': { id: 'sr-1' },
+        'iii-cloud::secret::provide': {
+          state: 'failed',
+          cloud: 'set',
+          local: null,
+          error: { code: 'ENV_WRITE_FAILED', message: 'x' },
+        },
+      },
+    )
+    await settle()
+    await click(action('STRIPE_SECRET_KEY'))
+    await type(el.querySelector('input[type="password"]'), 'sk_live_9f8e7d6c')
+    await click(btn('Save'))
+    await settle()
+    expect(text()).toContain('Saved. It went to iii cloud')
+    expect(text()).toContain('Not written to the .env')
+    expect(text()).not.toContain('Not saved')
+    expect((el.querySelector('input[type="password"]') as HTMLInputElement).value).toBe('')
+  })
+
+  it('says plainly when a multi-line value went to iii cloud only, and hides the value again', async () => {
+    await board(
+      'manage-settings',
+      {},
+      {
+        'iii-cloud::secret': { id: 'sr-1' },
+        'iii-cloud::secret::provide': { state: 'set', cloud: 'set', local: 'skipped' },
+      },
+    )
+    await settle()
+    await click(action('STRIPE_SECRET_KEY'))
+    await click(btn('Show value'))
+    await click(btn('Multi-line'))
+    await act(async () => {
+      const ta = el.querySelector('textarea') as HTMLTextAreaElement
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(ta, 'a\nb')
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click(btn('Save'))
+    await settle()
+    expect(text()).toContain('Saved. It went to iii cloud for registry · dev only, not to the .env')
+    expect(btn('Show value')?.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('a multi-line secret has a masked text area and a Show value toggle', async () => {
+    await board('manage-settings', {}, { 'iii-cloud::secret': { id: 'sr-1' } })
+    await settle()
+    await click(action('STRIPE_SECRET_KEY'))
+    await click(btn('Multi-line'))
+    const area = el.querySelector('textarea') as HTMLTextAreaElement
+    expect(area.hasAttribute('data-masked')).toBe(true)
+    await click(btn('Show value'))
+    expect(btn('Show value')?.getAttribute('aria-pressed')).toBe('true')
+    expect(area.hasAttribute('data-masked')).toBe(false)
+  })
+})
+
 describe('Add', () => {
   it('a secret first: the name is constrained, the value goes only to secret::provide', async () => {
     const h = await board('manage-settings', {}, { 'iii-cloud::secret': { id: 'sr-add' } })
     await settle()
     await click(btn('Add'))
     await type(el.querySelector('.iii-cloud-set-add input'), 'new token-1')
-    expect(text()).toContain('NEWTOKEN1')
+    // Nothing is stripped: the rule and the rejected characters are said under the field, and no value field opens.
+    expect(el.querySelector('.iii-cloud-set-add [role=alert]')?.textContent).toContain('Not allowed in a name: “ ” “-”')
+    expect(el.querySelector('.iii-cloud-set-add input[type="password"]')).toBeNull()
+    await type(el.querySelector('.iii-cloud-set-add input'), '1pass')
+    expect(el.querySelector('.iii-cloud-set-add [role=alert]')?.textContent).toContain("can't start with a digit")
+    await type(el.querySelector('.iii-cloud-set-add input'), 'new_token1')
     const value = 'tok_9f8e7d6c5b4a'
     await type(el.querySelector('.iii-cloud-set-add input[type="password"]'), value)
     await click(saveInAdd())
     await settle()
     expect(of(h, 'iii-cloud::secret')).toEqual([
-      { name: 'NEWTOKEN1', description: 'Added on the Secrets and variables page.' },
+      { name: 'NEW_TOKEN1', description: 'Added on the Secrets and variables page.' },
     ])
     expect(of(h, 'iii-cloud::secret::provide')).toEqual([{ request_id: 'sr-add', value }])
   })
@@ -396,10 +519,10 @@ describe('Paste a .env', () => {
     expect(el.querySelector('[role=dialog]')?.textContent).toContain(
       '1 name already set in dev will be replaced: STRIPE_SECRET_KEY.',
     )
-    expect((btn('Save 2 secrets') as HTMLButtonElement).disabled).toBe(true)
+    expect((btn('Save 2 values') as HTMLButtonElement).disabled).toBe(true)
     await click(el.querySelector('[role=dialog] input[type=checkbox]'))
-    expect((btn('Save 2 secrets') as HTMLButtonElement).disabled).toBe(false)
-    await click(btn('Save 2 secrets'))
+    expect((btn('Save 2 values') as HTMLButtonElement).disabled).toBe(false)
+    await click(btn('Save 2 values'))
     await settle()
     expect(of(h, 'iii-cloud::values::save')).toEqual([
       {
@@ -434,12 +557,38 @@ describe('Paste a .env', () => {
     await click(btn('Paste a .env'))
     await typeArea(pasted)
     await click(el.querySelector('[role=dialog] input[type=checkbox]'))
-    await click(btn('Save 2 secrets'))
+    await click(btn('Save 2 values'))
     await settle()
     expect(el.querySelector('[role=dialog]')?.textContent).toContain(
       "ASSET_BUCKET_KEY did not saveiii cloud didn't take it.",
     )
-    expect(area().value).toBe('ASSET_BUCKET_KEY=b-1')
+    expect(el.querySelector('[role=dialog]')?.textContent).toContain('Kept for another try: ASSET_BUCKET_KEY.')
+    expect(area().value).toBe('')
+  })
+
+  it('a retry sends the failed value exactly as parsed, backslashes and line breaks intact', async () => {
+    const key = '{"private_key":"-----BEGIN-----\\nabc\\n-----END-----"}'
+    const h = await board(
+      'manage-settings',
+      {},
+      {
+        'iii-cloud::values::save': {
+          environment_id: DEV.id,
+          results: [{ name: 'ASSET_BUCKET_KEY', ok: false, error: { code: 'NOT_SAVED', message: 'no' } }],
+        },
+      },
+    )
+    await settle()
+    await click(btn('Paste a .env'))
+    await typeArea(`ASSET_BUCKET_KEY='${key}'`)
+    await click(btn('Save 1 value'))
+    await settle()
+    await click(btn('Save 1 value'))
+    await settle()
+    const sent = of(h, 'iii-cloud::values::save') as { items: { value: string }[] }[]
+    expect(sent).toHaveLength(2)
+    expect(sent[1].items).toEqual(sent[0].items)
+    expect(sent[1].items[0].value).toBe(key)
   })
 
   it('is off while there is no list of names to read', async () => {
@@ -561,7 +710,7 @@ describe('values that can come from env files', () => {
     expect(btn('From api/.env')).toBeNull()
     await click(btn('From api/.env.test'))
     expect(of(h, 'iii-cloud::values::save')).toEqual([])
-    const input = el.querySelector('input') as HTMLInputElement
+    const input = el.querySelector('.iii-cloud-set-offers input') as HTMLInputElement
     expect(input.value).toBe('From api/.env.test')
     // Cancel writes nothing and brings the choices back.
     await click(btn('Cancel'))
@@ -642,6 +791,36 @@ describe('values that can come from env files', () => {
   })
 })
 
+describe('the list controls', () => {
+  it('Delete is destructive; a search narrows the names', async () => {
+    await board('manage-settings', {}, { 'iii-cloud::api::write': () => ok() })
+    await settle()
+    await click(action('GITHUB_CLIENT_ID'))
+    expect(btn('Delete')?.getAttribute('data-variant')).toBe('destructive')
+    await type(el.querySelector('input[type=search]'), 'github')
+    expect(
+      rows()
+        .filter((r) => r.querySelectorAll('td').length > 1)
+        .map((r) => r.querySelector('td')?.textContent),
+    ).toEqual(['GITHUB_CLIENT_SECRET', 'GITHUB_CLIENT_ID'])
+  })
+
+  it('failed reads show their notice, never "No secrets or variables yet"', async () => {
+    const down = () => {
+      throw new Error('down')
+    }
+    await open(
+      { variables: [], secrets: [] },
+      devSecretValues,
+      {},
+      { 'iii-cloud::values': down, 'iii-cloud::api': down },
+    )
+    await settle()
+    expect(text()).toContain("Couldn't read")
+    expect(text()).not.toContain('No secrets or variables yet')
+  })
+})
+
 describe('on a narrow pane', () => {
   it('rows are a list with the kind, the value and the action', async () => {
     ui.narrow = true
@@ -649,6 +828,9 @@ describe('on a narrow pane', () => {
     await settle()
     const row = [...el.querySelectorAll('[role=row]')].find((r) => r.textContent?.startsWith('SEARCH_WEIGHT_STARS'))
     expect(row?.textContent).toContain('variable · 0.35 · next deploy')
-    expect(row?.querySelector('button')?.textContent).toBe('Edit')
+    const buttons = [...(row?.querySelectorAll('button') ?? [])]
+    const labels = buttons.map((b) => b.textContent || b.getAttribute('aria-label'))
+    expect(labels).toContain('Make SEARCH_WEIGHT_STARS a secret')
+    expect(labels).toContain('Edit')
   })
 })

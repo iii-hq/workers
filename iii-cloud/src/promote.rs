@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
+use crate::propose::text;
 use crate::tool;
 use crate::types::{PromoteRequest, Promoted};
 
@@ -47,7 +48,9 @@ pub async fn promote(ctx: &Arc<Ctx>, request: PromoteRequest) -> Res<Promoted> {
     let (head, base, repo) = (&from.branch, &to.branch, &project.repository);
 
     // One already open for this head and base: that one.
+    let gh_bin = ctx.config().await.gh_bin.clone();
     let open = tool::gh(
+        &gh_bin,
         dir,
         &[
             "pr",
@@ -72,8 +75,8 @@ pub async fn promote(ctx: &Arc<Ctx>, request: PromoteRequest) -> Res<Promoted> {
     if let Some(pr) = found.first() {
         return Ok(Promoted {
             number: pr.get("number").and_then(Value::as_u64).unwrap_or(0),
-            url: text(pr, "url"),
-            title: text(pr, "title"),
+            url: text(pr, "url").unwrap_or_default(),
+            title: text(pr, "title").unwrap_or_default(),
             head: head.clone(),
             base: base.clone(),
             created: false,
@@ -101,6 +104,7 @@ pub async fn promote(ctx: &Arc<Ctx>, request: PromoteRequest) -> Res<Promoted> {
     }
     body.push_str("\nOpened from the iii cloud page.");
     let out = tool::gh(
+        &gh_bin,
         dir,
         &[
             "pr", "create", "--repo", repo, "--head", head, "--base", base, "--title", &title,
@@ -129,13 +133,6 @@ pub async fn promote(ctx: &Arc<Ctx>, request: PromoteRequest) -> Res<Promoted> {
         base: base.clone(),
         created: true,
     })
-}
-
-fn text(v: &Value, k: &str) -> String {
-    v.get(k)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
 }
 
 /// `abc1234 subject` for each commit of `head` that `base` doesn't have, newest first, as origin has them.

@@ -28,6 +28,9 @@ describe('buildNativeUi', () => {
     expect(source).toMatch(/^("use strict";)?\(\(\)=>\{/)
     expect(source).not.toMatch(/\bimport\b|\brequire\(/)
     expect(r.bytes).toBeLessThan(64 * 1024)
+    // No defineWidget, no widget code: the declaration checks and the icon list stay out.
+    expect(source).not.toContain('kebab-case Lucide name')
+    expect(source).not.toContain('"trending-up"')
   })
 
   it('refuses a bad namespace', async () => {

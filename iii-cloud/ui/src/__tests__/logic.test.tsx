@@ -6,12 +6,14 @@ import { describe, expect, it, vi } from 'vitest'
 import wayCases from '../../../tests/fixtures/deploy-way.json'
 import setup from '../../page'
 import { clock } from '../asked'
+import { fixedDeploy } from '../CheckStage'
 import { CloudPage } from '../CloudPage'
 import { cardRecords } from '../fixtures'
-import { base, ENV, following, ready, secretRequests } from '../fixtures/base'
+import { base, ENV, following, problems, ready, secretRequests } from '../fixtures/base'
 import { forgetHubMemory, hubOf, useActions } from '../hub'
 import {
   configDir,
+  deployableCheck,
   deployOrigin,
   deployState,
   deployWay,
@@ -29,9 +31,6 @@ import type { ChangeEvent, CloudDeployment, Deploy, Status } from '../types'
 import { fakeHost } from './host'
 import { btn, click, ctx, el, flush, mount, root, text, ui, usePage } from './util'
 
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
-
 usePage()
 
 describe('how an environment deploys', () => {
@@ -44,6 +43,18 @@ describe('how an environment deploys', () => {
         c.way === 'pull_request' ? { way: 'pull_request' } : { way: 'assisted', own: c.own, taken: c.taken },
       )
     }
+  })
+})
+
+describe("what Deploy needs (the worker's check::is_deployable)", () => {
+  it("iii cloud's plan and no blocking check here; the local run and the run-only checks inform", () => {
+    const here = (code: string) => ({ ...problems[0], source: 'check_here' as const, severity: 'block' as const, code })
+    const notRun = { ...ready, ready: false, run: null, problems: [] }
+    expect(deployableCheck(notRun)).toBe(true)
+    for (const code of ['LOCAL_ENGINE_VERSION', 'LOCAL_VARIABLE_UNSET', 'UNCOMMITTED_CHANGES'])
+      expect(deployableCheck({ ...notRun, problems: [here(code)] }), code).toBe(true)
+    expect(deployableCheck({ ...notRun, problems: [here('COMMAND_PRINTS_ENVIRONMENT')] })).toBe(false)
+    expect(deployableCheck({ ...notRun, plan: { ...notRun.plan, status: 'blocked' } })).toBe(false)
   })
 })
 
@@ -202,9 +213,9 @@ describe('check events', () => {
       problems: [],
     }
     const title = () => el.querySelector('h2.iii-cloud-h')?.textContent
-    expect(title()).toBe('2 things need you · 2 for your agent to fix')
+    expect(title()).toBe('4 problems before production · 2 are yours')
     await fire(older)
-    expect(title()).toBe('2 things need you · 2 for your agent to fix')
+    expect(title()).toBe('4 problems before production · 2 are yours')
     await fire({
       ...cur,
       id: 'chk-newer',
@@ -212,12 +223,12 @@ describe('check events', () => {
       ready: true,
       problems: [],
     })
-    expect(title()).toBe('Ready to deploy to production')
+    expect(title()).toBe('3c4d2e0 passed · production deploys through a pull request')
   })
 })
 
 describe('final core fields', () => {
-  it('the new codes read as plain sentences; RUN_BUSY reads its start from the message', () => {
+  it('the new codes read as plain sentences', () => {
     for (const code of ['NO_COMMITS', 'WRONG_WORKTREE', 'NEEDS_BROWSER_SIGN_IN']) {
       const m = plainMessage({ code, message: `${code}: raw` })
       expect(m).not.toContain(code)
@@ -229,9 +240,32 @@ describe('final core fields', () => {
     expect(plainMessage({ code: 'PR_HEAD_CHANGED', message: 'x' })).toBe(
       'The pull request changed after the check. Check again.',
     )
-    expect(workerError(null, 'RUN_BUSY', 'run run-1a2b3c is running since 2026-11-25T14:03:00.000Z').started_at).toBe(
-      '2026-11-25T14:03:00.000Z',
+    // RUN_BUSY keeps the worker's own sentence, with the clock in it.
+    expect(
+      plainMessage({
+        code: 'RUN_BUSY',
+        message: 'A local run (run r-1a2b3c) is going since 14:03. Wait for it, or stop it on the page.',
+      }),
+    ).toBe('A local run (run r-1a2b3c) is going since 14:03. Wait for it, or stop it on the page.')
+    expect(plainMessage({ code: 'RUN_TIMEOUT_SETUP', message: 'x' })).toContain('ran out of time while installing')
+    expect(plainMessage({ code: 'ENGINE_VERSION_NOT_COMPARED', message: 'x' })).toContain('compared')
+  })
+
+  it('workerError strips the agent-facing " (HTTP n)" and " Fix: ..." from the message', () => {
+    const e = workerError(
+      null,
+      'NO_ENVIRONMENT',
+      'No environment is selected. (HTTP 409) Fix: Call iii-cloud::project::use.',
     )
+    expect(e).toEqual({
+      code: 'NO_ENVIRONMENT',
+      message: 'No environment is selected.',
+      status: 409,
+      fix: 'Call iii-cloud::project::use.',
+    })
+    const own = workerError(null, 'NO_ACCESS', 'You are not a member of team acme. (HTTP 403)')
+    expect(plainMessage(own)).toBe('You are not a member of team acme.')
+    expect(workerError(null, 'X', 'Plain.').fix).toBeUndefined()
   })
 })
 
@@ -392,7 +426,7 @@ describe('board 11: chat cards', () => {
     expect(text()).toContain('Workers: 2 of 3 ready')
     expect(text()).toMatch(/Release command · 22(\.0)?s/)
     // A deployment going is followed in the Deploy place.
-    await click(btn('Follow'))
+    await click(btn(`Watch deployment #${cardRecords.watch.number}`))
     expect(h.open).toHaveBeenCalledWith({
       pageId: 'iii-cloud',
       context: { at: 'deploy', env: cardRecords.watch.environment_id, deploy: cardRecords.watch.id },
@@ -706,6 +740,29 @@ describe('Host without optional slots', () => {
       root.render(<CloudPage host={bare} panelSide="left" tabId="" {...ctx({ at: 'deploy', env: ENV.id })} />),
     )
     await flush()
-    expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe('2 things need you · 2 for your agent to fix')
+    expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe('4 problems before production · 2 are yours')
+  })
+})
+
+describe('the deployment a deploy-fix agent is on', () => {
+  const d = (id: string, outcome: string) => ({ id, environment_id: ENV.id, outcome, number: 1, commit: { sha: id } })
+  const on = (named: string) =>
+    ({
+      ...base,
+      agent: { state: 'working', kind: 'deploy_fix' },
+      handoff_brief: { kind: 'deploy_fix', deploy: { id: named } },
+      deploys: [d('live', 'ready'), d('old', 'failed')],
+    }) as unknown as Status
+
+  it('is the failed one its hand-off names; one that serves ("keeps restarting") is no failure to fix', () => {
+    expect(fixedDeploy(on('old'), ENV.id)?.id).toBe('old')
+    expect(fixedDeploy(on('live'), ENV.id)).toBeUndefined()
+  })
+})
+
+describe('one name per local-run step', () => {
+  it('the failed stage is named as its step list names it', async () => {
+    const { stageLabel } = await import('../model')
+    expect(stageLabel('build')).toBe('Build the workers')
   })
 })

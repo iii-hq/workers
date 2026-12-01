@@ -1,0 +1,59 @@
+{
+  "function_id": "browser::obscura::install",
+  "description": "Download the pinned Obscura release (about 70 MB) into the worker's cache (~/.cache/iii/browser/obscura) for `engine: obscura`, refusing an archive whose sha256 does not match. Waits until installed (pass a timeout_ms of a few minutes). The worker also runs this on its own the first time an Obscura browser launches with no binary found; an `obscura` on PATH or a configured `executable` still takes precedence. Does nothing when the pinned version is already installed, unless force=true.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ObscuraInstallInput",
+    "type": "object",
+    "properties": {
+      "force": {
+        "description": "Download again even when the pinned version is already installed.",
+        "default": false,
+        "type": "boolean"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ObscuraInstallOutput",
+    "type": "object",
+    "required": [
+      "path",
+      "status",
+      "version"
+    ],
+    "properties": {
+      "path": {
+        "description": "The installed binary.",
+        "type": "string"
+      },
+      "status": {
+        "$ref": "#/definitions/ObscuraInstallStatus"
+      },
+      "version": {
+        "description": "Its `--version` line, e.g. `obscura 0.2.8`.",
+        "type": "string"
+      }
+    },
+    "definitions": {
+      "ObscuraInstallStatus": {
+        "oneOf": [
+          {
+            "description": "Downloaded, checked against its pinned digest, and unpacked now.",
+            "type": "string",
+            "enum": [
+              "installed"
+            ]
+          },
+          {
+            "description": "Nothing to do: the pinned version was already in the cache.",
+            "type": "string",
+            "enum": [
+              "already-installed"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

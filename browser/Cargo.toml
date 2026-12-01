@@ -4,7 +4,7 @@ exclude = ["vendor/cssselect", "vendor/curl_impersonate_sys", "vendor/rustpython
 
 [package]
 name = "browser"
-version = "0.3.9"
+version = "0.3.10"
 edition = "2024"
 publish = false
 
@@ -85,6 +85,8 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 jpeg-encoder = "0.7.1"
 siphasher = "1.0.3"
+# browser::obscura::install checks the pinned release archive digests.
+sha2 = "0.10"
 
 [dev-dependencies]
 serde_json = "1"

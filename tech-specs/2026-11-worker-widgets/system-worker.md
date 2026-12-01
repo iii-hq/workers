@@ -1,0 +1,230 @@
+# System worker
+
+Status: proposed 2026-11-29. Part of [worker widgets](README.md), milestone 3.
+The name is `system` (W17).
+
+## Why
+
+Nothing in iii measures the machine the engine runs on. The engine reports
+each worker's own process (`WorkerMetrics`, shown in the ADE's worker view),
+not the machine. A person running agents on a workstation wants to see, at a
+glance, whether the machine keeps up: CPU, memory, temperature, GPU, disk
+and network, now and over the last minutes or hours.
+
+A monitor must not become a cost. The worker reads the kernel's counters
+directly, samples fast only while someone looks, and keeps its history in a
+fixed amount of memory.
+
+## Goals and non-goals
+
+Goals:
+
+- Linux and macOS (W18): CPU, memory and swap, load, CPU temperature (and the other
+  sensors), GPU (AMD through sysfs and NVIDIA through NVML on Linux, the Apple GPU
+  on macOS; W19), disk I/O, space per
+  volume, network.
+- History for 1 minute, 15 minutes, 1 hour and 24 hours.
+- One sample a second while something observes it; one every 10 seconds
+  otherwise.
+- Under 8 MB of RSS, under 0.2 % of one core at 1 Hz, under 5 MB of binary.
+- A System page in the app and the Machine widget.
+
+Non-goals:
+
+- Processes (no process table, no top list): the tmux worker already reads
+  the processes it cares about, and a scan is the expensive part of every
+  monitor.
+- Subprocesses of any kind (`nvidia-smi`, `sensors`, `iostat`).
+- Alerts and thresholds that act on their own. The page draws a threshold
+  line; acting on it is a later question.
+- Windows (no `/proc`; `windows_exception` in the deploy catalogue).
+- Other machines of the mesh (README W7).
+
+## Functions
+
+| Function | Request | Response |
+|---|---|---|
+| `system::snapshot` | `{}` | everything now, plus what does not change (below) |
+| `system::history` | `{series: string[], window: "1m" \| "15m" \| "1h" \| "24h"}` | `{window, step_s, end_at, series: {<key>: (number \| null)[]}}` |
+| `system::on-sample` | observable | each sample: `{at, values: {<key>: number}}` |
+| `system::volumes` | `{}` | `{options: [{value, label, detail}]}` (the `param.from` contract) |
+| `system::native-ui` | (the crate's) | the System page and the Machine widget |
+
+`system::snapshot`:
+
+```json
+{
+  "at": 1764400000000,
+  "host": { "name": "workstation", "os": "Ubuntu 26.04", "kernel": "7.0.0-43-generic",
+            "arch": "x86_64", "uptime_s": 381200 },
+  "cpu": { "model": "AMD Ryzen 9 …", "threads": 16, "usage": 24.1, "mhz": 4900,
+           "load": [0.28, 2.08, 4.02] },
+  "memory": { "total": 67108864000, "used": 28991029248, "available": 38117834752,
+              "swap_total": 8589934592, "swap_used": 0 },
+  "temps": [ { "id": "cpu", "label": "CPU (Tctl)", "c": 61.5 },
+             { "id": "nvme0", "label": "NVMe (Composite)", "c": 44.9 } ],
+  "gpus": [ { "id": "card1", "name": "AMD Radeon …", "busy": 1, "vram_used": 2384576512,
+              "vram_total": 17095983104, "c": 52.0 } ],
+  "disks": [ { "id": "nvme0n1", "read_bps": 0, "write_bps": 81920, "busy": 0.4 } ],
+  "volumes": [ { "mount": "/", "fs": "ext4", "total": 1967317549056, "used": 1203982336000 } ],
+  "net": [ { "id": "enp8s0", "rx_bps": 12400, "tx_bps": 3100 } ]
+}
+```
+
+Series keys (what `history` and `on-sample` carry):
+
+| Key | Unit | What |
+|---|---|---|
+| `cpu` | % | all cores busy |
+| `ram`, `swap` | % | used of total |
+| `load` | — | 1-minute load average |
+| `temp` | °C | the CPU sensor (see Readers) |
+| `gpu`, `vram` | % | the first GPU; `gpu:<id>`, `vram:<id>` for each |
+| `disk.read`, `disk.write` | B/s | all physical disks; `disk.read:<id>` for each |
+| `space` | % | `/`; `space:<mount>` for each volume |
+| `net.rx`, `net.tx` | B/s | all physical interfaces; `net.rx:<id>` for each |
+
+Rates are computed from consecutive counters over the time actually
+elapsed, so a late tick does not make a spike.
+
+## Sampling and observers
+
+- The worker counts observers of `system::on-sample` with the SDK's hooks
+  (`on_observer_added_for` / `on_observer_removed_for`, iii-sdk 0.27
+  `hooks.rs:964,990`), set before the function is registered. No polling of
+  `is_observed`.
+- One loop: with a count above zero it samples every second; at zero, every
+  10 seconds. A new observer wakes the loop and gets the current sample at
+  once, sent to that observer only (the tmux pattern,
+  `tmux/src/events.rs:174-187`).
+- Publishing is a Void call to the worker's own function:
+  `CallRequest { action: Some(CallAction::Void), ..CallRequest::new(ID, sample) }`
+  (as `cron/src/on_tick.rs:183-186`; `CallRequest` has no `.action()` in
+  0.27). Skipped unless the connection is up, so samples do not pile up in
+  the SDK's buffer while the engine is away (`cron/src/on_tick.rs:164-173`).
+- Device lists (disks, interfaces, volumes, sensors, GPUs) are rediscovered
+  every 60 seconds and on a snapshot, not on every sample.
+
+## History
+
+Fixed rings per series, `f32`, `NaN` for a gap:
+
+| Tier | Step | Points | Covers | Filled |
+|---|---|---|---|---|
+| 1 | 1 s | 120 | 2 min | only while observed |
+| 2 | 10 s | 90 | 15 min | always (the mean of the tier-1 points, or the 10 s sample) |
+| 3 | 1 min | 60 | 1 h | the mean of 6 tier-2 points |
+| 4 | 15 min | 96 | 24 h | the mean of 15 tier-3 points |
+
+`window` maps to a tier: `1m` → tier 1 (the last 60), `15m` → 2, `1h` → 3,
+`24h` → 4. A 1-minute history asked right after the first observer arrives
+is mostly gaps; the widget draws what exists and fills as it goes.
+
+366 points × 4 bytes is about 1.5 KB per series. This workstation has about
+30 series (two GPUs, one disk, two interfaces, two volumes, the sensors),
+about 45 KB in all. History lives in memory only; a restart starts empty.
+
+## Readers (Linux)
+
+Each source file is opened once and re-read from offset 0 into a reusable
+buffer, parsed over byte slices: no allocation per sample.
+
+| Metric | Source | Notes |
+|---|---|---|
+| CPU | `/proc/stat` (the `cpu` line) | busy = user + nice + system + irq + softirq + steal; iowait is idle. The parser of `sandbox-libkrun/crates/iii-loadtest/src/sample.rs:75-100` already does this. |
+| Frequency | `/sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq` | the highest core; snapshot only. |
+| Memory | `/proc/meminfo` | `MemTotal`, `MemAvailable`, `SwapTotal`, `SwapFree`; used = total − available. |
+| Load | `/proc/loadavg` | |
+| Temperature | `/sys/class/hwmon/*` | CPU: `k10temp` `Tctl`, `coretemp` `Package id 0`, `cpu_thermal` (ARM), else a `thermal_zone` of type `x86_pkg_temp`. Others go in the snapshot's `temps`: `nvme` `Composite`, `amdgpu` `edge`/`junction`, `spd5118` (memory), the board. This workstation: `k10temp`, `nvme`, `asusec`, two `spd5118`, two `amdgpu`. |
+| GPU, AMD | `/sys/class/drm/card*/device/` | `gpu_busy_percent`, `mem_info_vram_used`, `mem_info_vram_total`, the card's hwmon for its temperature. This workstation: `card1` (16 GB) and `card2` (2 GB). |
+| GPU, NVIDIA | NVML, `libnvidia-ml.so.1` through `dlopen`, only if present | utilisation, memory, temperature. Never `nvidia-smi`. |
+| GPU, Intel | — | i915 has no busy figure in sysfs (it needs the perf PMU); left out of v1. |
+| Disk I/O | `/proc/diskstats` | sectors read and written (× 512) and io_ticks for busy; whole physical disks only (`/sys/block/<dev>/device` exists), so no partitions, `loop`, `ram`, `zram`. |
+| Space | `statvfs` on `/proc/self/mountinfo` | real filesystems only (`ext4`, `xfs`, `btrfs`, `zfs`, `f2fs`, `bcachefs`, `vfat`, `exfat`, `ntfs3`), one per device; no `tmpfs`, `overlay`, `squashfs` or snaps. `libc::statvfs` as in `ide/src/turn_snapshot.rs:714-733`. |
+| Network | `/proc/net/dev` | physical interfaces only (`/sys/class/net/<if>/device` exists). This workstation has over 100 `veth*` and `br-*` interfaces from Docker plus `docker0` and `tailscale0`: they are listed in the snapshot as virtual and left out of `net`. |
+
+Inside a container or a libkrun microVM, `/proc` describes that sandbox (and
+libkrun rewrites `/proc/meminfo`). The worker reports what it reads and says
+so in `host` (`"virtual": "container" | "vm"` when it can tell).
+
+## macOS
+
+- `sysinfo` 0.38 is already in every worker's dependency graph through
+  `iii-helpers` 0.27 (`cron/Cargo.lock`). On macOS it covers CPU, memory,
+  disks, networks and temperatures (Apple Silicon included) without a
+  subprocess. Its refresh cost is measured before it is adopted.
+- Load through `getloadavg`; the GPU through IOKit's `IOAccelerator`
+  `PerformanceStatistics` ("Device Utilization %", and the in-use memory).
+- Tested on the Mac mini (Apple Silicon, macOS 27).
+- The readers sit behind `cfg(target_os)`; the rings, the functions and the
+  page are shared.
+
+## Configuration
+
+A YAML seed passed with `--config` (the engine's `config:` block for the
+worker), as tmux does (`tmux/src/main.rs:44-55`). No `configuration` worker
+in v1.
+
+```yaml
+observed_interval_ms: 1000
+idle_interval_ms: 10000
+net:     { include: [], exclude: [] }   # globs over interface names
+disks:   { include: [], exclude: [] }
+volumes: { exclude: [] }                # mount points
+```
+
+## The page and the widget
+
+- The System page (catalogue 3): the host, uptime and OS; a CPU `Chart`
+  with the GPU as a second line and the 85 % threshold; `Stat` tiles with
+  sparklines for memory, temperature, GPU, disk and network; volumes with a
+  `Meter`; a window picker (1 min, 15 min, 1 h, 24 h).
+- The Machine widget (milestone 1's API): S one metric; M up to four; L up
+  to six; XL a chart and six numbers (Mac and tablet). Parameters: Metrics
+  (ordered, limited per size), History, Volume (when Space is chosen). The
+  widget reads `system::history` once and then follows `system::on-sample`.
+
+## Layout
+
+```
+system/
+  Cargo.toml  Cargo.lock  iii.worker.yaml  README.md  config.yaml  build.rs
+  skills/SKILL.md
+  src/main.rs  boot.rs  config.rs  functions.rs  native_ui.rs
+  src/sampler.rs  ring.rs  series.rs
+  src/linux/{mod,cpu,mem,load,hwmon,gpu_amd,nvml,disk,volumes,net}.rs
+  src/macos/mod.rs
+  native-ui/{package.json,build.mjs,src/app.tsx,src/machine.tsx,test/}
+  tests/fixtures/linux/…   tests/common/engine.rs   tests/e2e_*.rs
+```
+
+- From `cron/`: its own `[workspace]`, edition 2024, `iii-sdk = "=0.27.0"`,
+  the clap CLI (`--config`, `--url` from `III_URL`, `--manifest`), the boot
+  that watches for `WORKER_NAMESPACE_CONFLICT`, and the e2e harness. Not its
+  `ui/` or `iii-console-ui`.
+- Release profile for size: `opt-level = "s"`, `lto = "fat"`,
+  `codegen-units = 1`, `strip = true` (as `memory/Cargo.toml:49-60`, which
+  went from 14.3 to 6.3 MiB).
+- `.deploy/workers.yaml`: a `rust-binary` entry with the Linux and macOS
+  targets and a `windows_exception` (as tmux, `:2283-2292`); `publish: true`.
+  The root `README.md` modules table and `iii-permissions.yaml` if agents
+  should not call it. The checklist is `docs/sops/new-worker.md`
+  (`docs/sops/binary-worker.md` is out of date: edition 2021 and a
+  `validation:` block the deploy compiler now refuses).
+
+## Validation
+
+- Parsers, on fixtures captured from this workstation (AMD, two GPUs,
+  Docker), a laptop with `coretemp` and an Intel GPU, an ARM board, and a
+  container: values, missing files, a counter that wraps, an interface that
+  comes and goes.
+- Rings: roll-ups between tiers, gaps while unobserved, each window's slice.
+- Observers (e2e against an engine, `tests/common/engine.rs`): no observer →
+  a sample every 10 s; one observer → every second, the first at once; the
+  observer leaves → back to 10 s.
+- Cost, a 10-minute run on this workstation with one observer at 1 Hz: RSS
+  from `/proc/<pid>/status`, CPU from `/proc/<pid>/stat` (utime + stime over
+  wall time), the stripped binary's size. The numbers go on this page and in
+  the pull request; the targets are 8 MB, 0.2 % of one core and 5 MB.
+- The page and the widget in the native-ui test host (every size, every
+  parameter), and in the app once milestone 2 lands.

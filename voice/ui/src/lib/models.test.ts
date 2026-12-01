@@ -35,7 +35,7 @@ describe('voice model choices', () => {
   it('does not duplicate the selected catalog model', () => {
     expect(modelOptions([model], model.id)).toHaveLength(1)
   })
-  it('switches Whisper backend without losing language, command or unrelated settings', () => {
+  it('preserves the configured Whisper command when selecting a catalog model', () => {
     const current = { tts: { backend: 'host' }, stt: { backend: 'local', model: 'zipformer-en-20m',
       whisper_cpp: { model: '/custom.bin', language: 'pt', command: '/bin/whisper-cli' } } }
     expect(useModelConfig(current, model)).toEqual({ ...current, stt: { ...current.stt,

@@ -1,13 +1,47 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog } from '@iii-dev/console-ui'
-import { useState } from 'react'
-import { useLaunch } from './asked'
+import { type ReactNode, useState } from 'react'
+import { clearRefusal, useLaunch } from './asked'
 import { canOpenChat, openChatFor } from './handoff'
 import { hubOf, useActions } from './hub'
-import { ErrorPanel, Notice } from './parts'
-import type { AgentRun, AgentState } from './types'
+import { ACTIVE_AGENT } from './model'
+import { Dot, ErrorPanel, Notice } from './parts'
+import type { AgentRun } from './types'
 
-const ACTIVE: AgentState[] = ['starting', 'working', 'waiting_for_you', 'waiting', 'stalled']
+export type BarMark = 'alert' | 'warn' | 'live' | 'ok' | 'ring' | 'dashed'
+
+/** The mark of a bar or a row: a status dot, or a ring (solid: starting or on it now; dashed: next). */
+export function StateMark({ mark }: { mark: BarMark }) {
+  return mark === 'ring' || mark === 'dashed' ? (
+    <span className="iii-cloud-cs-ring" data-mark={mark} aria-hidden />
+  ) : (
+    <Dot tone={mark} />
+  )
+}
+
+/** Your agent's bar, under a screen's title: its state, what it says or asks, and its actions together on the right. */
+export function AgentBar({
+  mark,
+  title,
+  sub,
+  acts,
+}: {
+  mark: BarMark
+  title: string
+  sub?: ReactNode
+  acts?: ReactNode
+}) {
+  return (
+    <section className="iii-cloud-cs-agent" aria-label="Your agent">
+      <StateMark mark={mark} />
+      <span className="iii-cloud-cs-agenttext">
+        <span className="iii-cloud-cs-agenttitle">{title}</span>
+        {sub ? <span className="iii-cloud-cs-detail">{sub}</span> : null}
+      </span>
+      <span className="iii-cloud-cs-agentacts">{acts}</span>
+    </section>
+  )
+}
 
 /** Stop, which asks first: the agent's commits so far stay where they are. */
 function StopButton({
@@ -27,7 +61,7 @@ function StopButton({
   const [confirm, setConfirm] = useState(false)
   return (
     <>
-      <Button size="sm" variant={variant} disabled={busy === 'stop'} onClick={() => setConfirm(true)}>
+      <Button variant={variant} disabled={busy === 'stop'} onClick={() => setConfirm(true)}>
         {label}
       </Button>
       {error ? <ErrorPanel error={error} /> : null}
@@ -52,29 +86,29 @@ function StopButton({
   )
 }
 
-/** "Open chat" and a visible "Stop": the end of the Your agent card's header. */
+/** The agent's two actions, together: its chat (`chat` is the button's words; false: none) and a visible "Stop". */
 export function AgentControls({
   host,
   agent,
   branch,
-  chat = true,
+  chat = 'Open chat',
 }: {
   host: Host
   agent: AgentRun
   branch?: string | null
-  /** The "Open chat" link (false: the screen already has a button for it). */
-  chat?: boolean
+  /** The chat button's label; false when the screen already has a button for it. */
+  chat?: string | false
 }) {
   const open =
     chat && agent.session_id && canOpenChat(host) ? () => openChatFor(host, agent.session_id as string) : null
   return (
     <span className="iii-cloud-agent-acts">
       {open ? (
-        <button type="button" className="iii-cloud-linkbtn iii-cloud-small" onClick={open}>
-          Open chat
-        </button>
+        <Button variant="secondary" onClick={open}>
+          {chat}
+        </Button>
       ) : null}
-      {ACTIVE.includes(agent.state) ? (
+      {ACTIVE_AGENT.includes(agent.state) ? (
         <StopButton host={host} agent={agent} branch={branch} label="Stop" variant="secondary" />
       ) : null}
     </span>
@@ -116,6 +150,16 @@ export function LaunchNote({ check }: { check?: string | null }) {
     return (
       <div className="iii-cloud-body">
         <span className="iii-cloud-psmall">Sent to your agent. Waiting for it to pick this up.</span>
+      </div>
+    )
+  }
+  if (launch?.kind === 'refused') {
+    return (
+      <div className="iii-cloud-body">
+        <ErrorPanel error={launch.error} />
+        <Button size="sm" variant="secondary" onClick={clearRefusal}>
+          Dismiss
+        </Button>
       </div>
     )
   }

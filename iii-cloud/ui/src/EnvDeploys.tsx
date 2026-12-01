@@ -3,8 +3,8 @@ import { EmptyState } from '@iii-dev/console-ui'
 import type { ReactNode } from 'react'
 import { useCloud } from './api'
 import { type DeploymentList, StateChip, useBars } from './EnvOverview'
-import { FailureCard, failureTitle, stoppedAt } from './FailureCard'
-import { useLocked } from './hub'
+import { FailureCard, failureTitle } from './FailureCard'
+import { LOCKED_WHY, useLocked } from './hub'
 import {
   dealtIn,
   deployOrigin,
@@ -15,10 +15,11 @@ import {
   needsAction,
   rollbackTarget,
   servingId,
+  servingNumberOf,
   sha7,
   when,
 } from './model'
-import { Mono, SectionCard } from './parts'
+import { Mono, NewTabHint, SectionCard } from './parts'
 import type { Route } from './route'
 import { StageBar } from './StageBar'
 import type { CloudDeployment, Deploy, Members, Status } from './types'
@@ -121,6 +122,7 @@ export function Deployments({
         url ? (
           <a className="iii-cloud-link" href={url} target="_blank" rel="noreferrer">
             All, with their logs, in iii cloud
+            <NewTabHint />
           </a>
         ) : undefined
       }
@@ -169,7 +171,7 @@ export function Deployments({
                   <button
                     type="button"
                     className="iii-cloud-linkbtn"
-                    aria-label={`Watch #${d.number}`}
+                    aria-label={`Watch deployment #${d.number}`}
                     onClick={() => go({ at: 'deploy', env: envId, deploy: d.id })}
                   >
                     Watch
@@ -208,6 +210,11 @@ export function Deployments({
           })}
         </ul>
       )}
+      {locked && onRollback ? (
+        <p className="iii-cloud-desc iii-cloud-depfoot" role="status">
+          {LOCKED_WHY}
+        </p>
+      ) : null}
       {foot ? <div className="iii-cloud-depfoot">{foot}</div> : null}
     </SectionCard>
   )
@@ -262,11 +269,7 @@ export function DeploymentRecord({
     )
   }
   const live = servingId(status, envId, feed?.deployments)
-  const servingNumber = live
-    ? (status.deploys.find((x) => x.id === live)?.number ??
-      feed?.deployments.find((x) => x.id === live)?.number ??
-      null)
-    : null
+  const servingNumber = servingNumberOf(status, envId, feed)
   const o = deployOrigin(
     status,
     d,
@@ -283,7 +286,6 @@ export function DeploymentRecord({
     ],
     ['Started', `${when(d.created_at)} · ${o.origin}`],
     ['Checked first', o.checked ? 'Yes, before it was deployed.' : 'No.'],
-    ...(narrow && failed ? ([['Stopped at', stoppedAt(d)]] as [string, string][]) : []),
   ]
   const cells = (
     <dl className="iii-cloud-cells">
@@ -305,9 +307,7 @@ export function DeploymentRecord({
         narrow={narrow}
         go={go}
         origin={o}
-      >
-        {cells}
-      </FailureCard>
+      />
     )
   }
   return (
@@ -320,12 +320,17 @@ export function DeploymentRecord({
       </div>
       {cells}
       <p className="iii-cloud-desc">
-        <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'logs', env: envId, deploy: d.id })}>
-          {`Lines of #${d.number} here`}
+        <button
+          type="button"
+          className="iii-cloud-linkbtn"
+          onClick={() => go({ at: 'logs', env: envId, deploy: d.id })}
+        >
+          {`Open #${d.number}'s lines in Logs`}
         </button>
         {' · '}
         <a className="iii-cloud-link" href={d.console_url} target="_blank" rel="noreferrer">
           Full log in iii cloud
+          <NewTabHint />
         </a>
       </p>
     </div>

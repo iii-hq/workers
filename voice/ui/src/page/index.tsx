@@ -1,6 +1,6 @@
 /**
  * The voice page (page `voice`): the standard page chrome with a section
- * sidebar (Overview, Dictate, Transcribe, Models, Read aloud) over one
+ * sidebar (Setup, Overview, Dictate, Transcribe, Models, Read aloud) over one
  * `voice::doctor` snapshot that every section reads. The header refreshes
  * the snapshot; notices and errors land as status panels above the section.
  * A palette command's `panelContext` (`{ action: 'dictate' | 'transcribe' }`)
@@ -21,7 +21,7 @@ import {
   WorkerConfigurationDialog,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Activity, FileMusic, Layers, type LucideIcon, Mic, RefreshCw, Volume2 } from 'lucide-react'
+import { Activity, AudioLines, FileMusic, Layers, type LucideIcon, Mic, RefreshCw, Volume2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { dictationList, doctor, modelsList } from '../lib/client'
 import type { DictationController } from '../lib/dictation'
@@ -33,12 +33,14 @@ import { ModelsSection } from './ModelsSection'
 import { type Notice, Overview } from './Overview'
 import { ReadAloudSection } from './ReadAloudSection'
 import { SectionNav } from '../ui/section-nav'
+import { SetupSection } from './SetupSection'
 import { LoadingRows } from './shared'
 import { TranscribeSection } from './TranscribeSection'
 
-type SectionId = 'overview' | 'dictate' | 'transcribe' | 'models' | 'speak'
+type SectionId = 'overview' | 'setup' | 'dictate' | 'transcribe' | 'models' | 'speak'
 
 const SECTIONS: { id: SectionId; label: string; icon: LucideIcon }[] = [
+  { id: 'setup', label: 'Setup', icon: AudioLines },
   { id: 'overview', label: 'Overview', icon: Activity },
   { id: 'dictate', label: 'Dictate', icon: Mic },
   { id: 'transcribe', label: 'Transcribe', icon: FileMusic },
@@ -61,7 +63,8 @@ export function VoicePage({
   onRequestClose,
   panelContext,
 }: { host: Host; controller: DictationController } & PageRenderProps) {
-  const [section, setSection] = useState<SectionId>('overview')
+  const [selectedSection, setSection] = useState<SectionId | null>(null)
+  const section = selectedSection ?? 'setup'
   const [report, setReport] = useState<DoctorResponse | null>(null)
   const [reportError, setReportError] = useState<string | null>(null)
   const [models, setModels] = useState<ModelsListResponse | null>(null)
@@ -80,6 +83,7 @@ export function VoicePage({
     try {
       const [nextReport, nextSessions] = await Promise.all([doctor(host.iii), dictationList(host.iii)])
       setReport(nextReport)
+      setSection((selected) => selected ?? (nextReport.setup_completed ? 'overview' : 'setup'))
       setSessions(nextSessions.sessions)
       setReportError(null)
       // Dictation always uses a local live model, even with a remote final pass.
@@ -180,6 +184,18 @@ export function VoicePage({
             onConfigure={() => setConfiguring(true)}
             onNotice={setNotice}
             onChanged={() => void refresh()}
+          />
+        )
+      case 'setup':
+        return (
+          <SetupSection
+            host={host}
+            models={models?.models ?? null}
+            liveModel={report.stt.live_model}
+            progress={progress}
+            microphoneBusy={listening}
+            onChanged={() => void refresh()}
+            onContinue={() => setSection('dictate')}
           />
         )
       case 'dictate':

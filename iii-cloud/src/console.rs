@@ -111,6 +111,23 @@ fn secret_key(key: &str) -> bool {
     SECRET_WORDS.iter().any(|w| last.contains(w))
 }
 
+/// The string values set in the console (`source: ui`) of a `ConfigView` (`GET …/config`) under
+/// a secret-shaped key: what a run that applies the console config redacts.
+pub fn secret_values(view: &Value) -> Vec<String> {
+    let workers = view.get("workers").and_then(Value::as_array);
+    workers
+        .into_iter()
+        .flatten()
+        .filter_map(|w| w.get("fields").and_then(Value::as_array))
+        .flatten()
+        .filter(|f| f.get("source").and_then(Value::as_str) == Some("ui"))
+        .filter(|f| f.get("key").and_then(Value::as_str).is_some_and(secret_key))
+        .filter_map(|f| f.get("value").and_then(Value::as_str))
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// `${NAME}`: a reference to the vault, the form iii cloud wants for a secret.
 fn reference(value: &Value) -> bool {
     value

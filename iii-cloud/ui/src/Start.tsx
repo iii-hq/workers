@@ -42,6 +42,7 @@ import {
   LinkButton,
   Mono,
   moving,
+  NewTabHint,
   Notice,
   PathBar,
   Spinner,
@@ -263,7 +264,13 @@ function envLine(s: Status, place: Place, e: Snapshot['envs'][number], needs: Ne
   if (!chip) return { ...base, tone: 'ghost', word: '', detail: null, rank: 2 }
   // A deployment iii cloud holds that the worker doesn't follow (started elsewhere).
   if (chip.word === 'needs you')
-    return { ...base, tone: 'warn', word: 'Needs you', detail: `iii cloud holds #${chip.n} until you approve it.`, rank: 0 }
+    return {
+      ...base,
+      tone: 'warn',
+      word: 'Needs you',
+      detail: `iii cloud holds #${chip.n} until you approve it.`,
+      rank: 0,
+    }
   const p = s.project
   const here = place.current && e.id === p?.environment?.id
   if (chip.word === 'live') {
@@ -338,7 +345,7 @@ function PlaceRow({
   const list = deploys.data?.deployments
   // A read that failed over an answer we still hold keeps the answer; the list's notice says the rest.
   const readError = deploys.data ? null : ((envs.error && !gone ? envs.error : deploys.error) ?? null)
-  const failure = readError ? readError.message : null
+  const failure = readError ? plainMessage(readError) : null
   const rowKey = place.key
   const refetchEnvs = envs.refetch
   const refetchDeploys = deploys.refetch
@@ -409,6 +416,7 @@ function PlaceRow({
     </Button>
   )
   // The project's one line when it has no rows to show: deleted, signed out, unknown or still read.
+  // biome-ignore-start lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the home list is a CSS-grid table; native table elements would change its layout
   const message = (word: ReactNode, detail: ReactNode, action: ReactNode, envName?: string | null) => (
     <div role="row" className="iii-cloud-home-row iii-cloud-home-msg">
       <span role="cell" className="iii-cloud-home-env">
@@ -423,6 +431,7 @@ function PlaceRow({
       </span>
     </div>
   )
+  // biome-ignore-end lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the home list is a CSS-grid table; native table elements would change its layout
   let body: ReactNode
   if (gone) {
     const rec = deletions.data?.deletions.find((d) => d.kind === 'project' && d.project?.id === place.cp)
@@ -440,7 +449,26 @@ function PlaceRow({
   // Only the folder and the names are known: say what exists, and how to see the rest.
   else if (!team) body = message(null, "Open it to see what's live", openButton, place.envName)
   else if (readError) body = message(null, "What is live isn't known yet", openButton, env?.name)
-  else if (listed && !listed.length) body = message(null, 'No environment yet', openButton)
+  else if (listed && !listed.length)
+    body = message(
+      null,
+      'No environment yet',
+      <Button
+        size="sm"
+        variant="secondary"
+        aria-label={`Add an environment to ${name}`}
+        disabled={off}
+        onClick={() =>
+          go(
+            place.current
+              ? { at: 'setup', open: 'env' }
+              : { at: 'setup', adding: true, open: 'env', path: place.path, ...(place.cp ? { cp: place.cp } : {}) },
+          )
+        }
+      >
+        Add one
+      </Button>,
+    )
   else if (!lines) body = message(<Skeleton className="iii-cloud-skeleton-row" />, null, openButton)
   else
     body = lines.map((l) => {
@@ -451,7 +479,13 @@ function PlaceRow({
       let last: ReactNode = null
       if (l.need)
         last = (
-          <Button size="sm" variant="secondary" className="iii-cloud-home-act" disabled={l.need.off} onClick={l.need.onClick}>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="iii-cloud-home-act"
+            disabled={l.need.off}
+            onClick={l.need.onClick}
+          >
             {l.need.label}
           </Button>
         )
@@ -486,6 +520,24 @@ function PlaceRow({
           </>
         )
       }
+      // Nothing is live there: the row says how to start it, as a row that needs the person does.
+      if (!l.need && !l.going && l.word === 'Not deployed yet')
+        last = (
+          <>
+            {last}
+            <Button
+              size="sm"
+              variant="secondary"
+              className="iii-cloud-home-act"
+              aria-label={`Open ${name} · ${l.name} to start it`}
+              disabled={!!switching || (!place.current && locked)}
+              onClick={() => openAt(l.id, l.name)}
+            >
+              Open
+            </Button>
+          </>
+        )
+      // biome-ignore-start lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the home list is a CSS-grid table; native table elements would change its layout
       return (
         <div key={l.id} role="row" className="iii-cloud-home-row" data-tone={l.need?.tone}>
           <span role="cell" className="iii-cloud-home-env">
@@ -523,11 +575,13 @@ function PlaceRow({
           <ChevronRight className="iii-cloud-home-chev" aria-hidden />
         </div>
       )
+      // biome-ignore-end lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the home list is a CSS-grid table; native table elements would change its layout
     })
 
   const readers = others.map((e) => (
     <EnvFeed key={e.id} host={host} status={status} team={team ?? ''} envId={e.id} onRead={onMore} />
   ))
+  // biome-ignore-start lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the home list is a CSS-grid table; native table elements would change its layout
   return (
     <div role="rowgroup" aria-label={name} className="iii-cloud-home-group">
       {readers}
@@ -541,6 +595,7 @@ function PlaceRow({
       {body}
     </div>
   )
+  // biome-ignore-end lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the home list is a CSS-grid table; native table elements would change its layout
 }
 
 /** Who is signed in, and on which teams: the path bar's words. */
@@ -564,6 +619,16 @@ function Account({ host, status }: { host: Host; status: Status }) {
       {label}
     </Button>
   )
+  // Sign out ends the session in the worker; Switch account signs out, then starts the browser sign-in again.
+  const signOut = () => call('signout', 'iii-cloud::disconnect', {})
+  const switchAccount = async () => {
+    if ((await signOut()) !== null) await call('connect', 'iii-cloud::connect', { method: 'browser' })
+  }
+  const leave = (
+    <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => void signOut()}>
+      Sign out
+    </Button>
+  )
   if (c.status === 'waiting') return <ConnectView host={host} connection={c} />
   if (c.status !== 'connected') {
     const expired = c.status === 'expired'
@@ -579,12 +644,25 @@ function Account({ host, status }: { host: Host; status: Status }) {
       </>
     )
   }
-  if (!c.api_key) return error ? <ErrorPanel error={error} /> : null
+  if (!c.api_key)
+    return (
+      <>
+        <div className="iii-cloud-start-account">
+          <span className="iii-cloud-grow">{`Signed in as ${whoIs(status)}`}</span>
+          {leave}
+          <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => void switchAccount()}>
+            Switch account
+          </Button>
+        </div>
+        {error ? <ErrorPanel error={error} /> : null}
+      </>
+    )
   return (
     <>
       <div className="iii-cloud-start-account">
         <span className="iii-cloud-grow">{`API key ${c.api_key.secret} · reaches one environment`}</span>
         {signIn('Sign in with your browser', 'secondary')}
+        {leave}
       </div>
       {error ? <ErrorPanel error={error} /> : null}
     </>
@@ -715,10 +793,11 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
   const places = placesOf(status)
   const key = status.connection.api_key
   const offline = status.connection.status !== 'connected'
-  // Adding starts clean and keeps the project in use until the confirmation's button; with no project on this
-  // machine at all, it is the first time.
-  const addRoute: Route =
-    status.project?.workspace || places.length ? { at: 'setup', adding: true } : { at: 'setup', step: 'confirm' }
+  // Adding starts clean and keeps the project in use until the confirmation's button. The first project too: its
+  // first choice is a project already in iii cloud or a new one.
+  const addRoute: Route = { at: 'setup', adding: true }
+  // Adding needs iii cloud: an API key reaches one environment, and signed out the sign-in comes first.
+  const canAdd = !key && !offline
   const open: RowProps['open'] = (k, name, payload, envName) => {
     setTried(name)
     switchTo(k, name, payload, envName)
@@ -738,7 +817,9 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
   const lines: Record<string, EnvLine[]> = {}
   for (const [k, sn] of Object.entries(snaps))
     lines[k] = sn.envs
-      .map((e) => envLine(status, sn.place, e, needs, going.find((m) => m.deploy.environment_id === e.id)?.deploy ?? null))
+      .map((e) =>
+        envLine(status, sn.place, e, needs, going.find((m) => m.deploy.environment_id === e.id)?.deploy ?? null),
+      )
       .sort((a, b) => a.rank - b.rank)
   const all = Object.values(lines).flat()
   const usual = usualOf(
@@ -787,7 +868,7 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
         end={
           <>
             <Fresh host={host} status={status} narrow={narrow} />
-            {narrow || key || !places.length ? null : add('sm', 'primary')}
+            {narrow || !canAdd || !places.length ? null : add('sm', 'primary')}
           </>
         }
       >
@@ -815,9 +896,9 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
             }
           />
         ) : null}
-        {narrow && !offline && !key ? <p className="iii-cloud-desc">{`Signed in as ${whoIs(status)}`}</p> : null}
         {places.length ? (
           <>
+            {narrow && canAdd ? <div className="iii-cloud-start-adds">{add('lg', 'secondary')}</div> : null}
             {counts.length ? (
               <div role="status" aria-label="Environments" className="iii-cloud-home-counts">
                 {counts.map((c) => (
@@ -831,6 +912,7 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
               </div>
             ) : null}
             <div className="iii-cloud-home">
+              {/* biome-ignore-start lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the home list is a CSS-grid table; native table elements would change its layout */}
               <div role="table" aria-label="Projects on this machine">
                 {narrow ? null : (
                   <div role="row" className="iii-cloud-home-cols">
@@ -840,6 +922,7 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
                     <span role="columnheader">Last deploy</span>
                   </div>
                 )}
+                {/* biome-ignore-end lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the home list is a CSS-grid table; native table elements would change its layout */}
                 {rows}
               </div>
               <div className="iii-cloud-home-foot">
@@ -855,17 +938,17 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
                   rel="noreferrer"
                 >
                   All deployments in iii cloud
+                  <NewTabHint />
                 </a>
               </div>
             </div>
-            {narrow && !key ? <div className="iii-cloud-start-adds">{add('lg', 'secondary')}</div> : null}
           </>
         ) : (
           <EmptyState
             icon={Cloud}
             title="No projects on this machine yet"
             description="Add the folder of a project. The page reads it and checks it before the first deploy."
-            action={key ? undefined : { label: 'Add a project', onClick: () => go(addRoute) }}
+            action={canAdd ? { label: 'Add a project', onClick: () => go(addRoute) } : undefined}
           />
         )}
       </div>

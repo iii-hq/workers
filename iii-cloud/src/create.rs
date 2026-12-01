@@ -54,7 +54,17 @@ pub fn create_error(status: u16, body: &Value, name_taken: &str) -> CloudError {
         )
         .with_status(status)
     };
-    if text.contains("limit") || status == 402 {
+    // Only the plan's own limit: a rate limit ("too many requests") is another thing.
+    let code = body
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_lowercase();
+    let plan_limit = code == "limit_exceeded"
+        || code.contains("plan_limit")
+        || text.contains("plan limit")
+        || text.contains("limit of the plan");
+    if status == 402 || (status != 429 && plan_limit) {
         return with("PLAN_LIMIT", "The team's plan limit is reached.");
     }
     match status {

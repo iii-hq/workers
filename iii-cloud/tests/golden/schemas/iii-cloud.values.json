@@ -3,6 +3,7 @@
   "function_id": "iii-cloud::values",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
     "definitions": {
       "ValuesFrom": {
         "description": "Where `iii-cloud::values` reads the compose file.",

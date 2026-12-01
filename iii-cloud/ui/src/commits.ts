@@ -30,4 +30,6 @@ export const stampOf = (iso: string) => `${shortDate(iso)} ${clock(iso)}`
 
 /** GitHub's own comparison of two commits of the repository. */
 export const compareUrl = (s: Status, base: string, head: string): string | null =>
-  s.project?.repository ? `https://github.com/${s.project.repository}/compare/${base.slice(0, 7)}...${head.slice(0, 7)}` : null
+  s.project?.repository
+    ? `https://github.com/${s.project.repository}/compare/${base.slice(0, 7)}...${head.slice(0, 7)}`
+    : null

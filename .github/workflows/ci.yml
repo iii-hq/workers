@@ -210,7 +210,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          shared-key: worker-${{ matrix.worker }}
+          shared-key: worker-${{ matrix.worker }}${{ matrix.worker == 'voice' && format('-{0}', hashFiles('.cargo/config.toml', 'voice/cmake/whisper.cmake')) || '' }}
           # PRs restore the trusted default-branch cache but never publish a
           # branch-scoped copy. The push after merge advances the canonical key.
           save-if: ${{ github.event_name == 'push' }}
@@ -302,11 +302,17 @@ jobs:
 
       # memory: the rule editor's save merges and retries; workflow: the chat
       # cards and the Context section; mcp-client: the page's rules
-      # (presentation, access, schema form). Installed by the pre-build.
+      # (presentation, access, schema form); iii-cloud: the page's model and
+      # components, plus its biome lint. Installed by the pre-build.
       - name: UI tests
-        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client'
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud'
         working-directory: ${{ matrix.worker }}/ui
         run: pnpm test
+
+      - name: UI lint (iii-cloud)
+        if: matrix.worker == 'iii-cloud'
+        working-directory: iii-cloud/ui
+        run: pnpm lint
 
       # The worker's web/, ui/ and native-ui/ projects are members of the root
       # pnpm workspace, which the pre-build above installed. Warning only.
@@ -368,6 +374,10 @@ jobs:
           sudo apt-get update && sudo apt-get install -y cmake libvulkan-dev glslc spirv-headers
           find target -xtype l -print -delete 2>/dev/null || true
 
+      - name: Provision Whisper build tools (Voice)
+        if: matrix.worker == 'voice'
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
+
       - name: Run clippy
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
@@ -384,6 +394,22 @@ jobs:
           docker run -d --name redis -p 6379:6379 valkey/valkey:8.1.10-alpine
           for _ in $(seq 1 30); do docker exec redis valkey-cli ping 2>/dev/null | grep -q PONG && break; sleep 1; done
           echo "III_REDIS_REQUIRE=1" >> "$GITHUB_ENV"
+
+      # iii-cloud: its real-engine tests (delivery, traces: a secret value is
+      # not recorded) need III_ENGINE_BIN. Under CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud)
+        if: matrix.worker == 'iii-cloud'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
+          iii --version
 
       - name: Run tests
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
@@ -1523,7 +1549,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
         with:
-          shared-key: worker-${{ matrix.worker }}
+          shared-key: worker-${{ matrix.worker }}${{ matrix.worker == 'voice' && format('-{0}', hashFiles('.cargo/config.toml', 'voice/cmake/whisper.cmake')) || '' }}
           save-if: false
           workspaces: ${{ matrix.worker }} -> target
 
@@ -1606,12 +1632,40 @@ jobs:
           sudo apt-get install -y libcap-ng-dev \
             || { sudo apt-get update && sudo apt-get install -y libcap-ng-dev; }
 
+      - name: Provision Whisper build tools (Voice)
+        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
+
       # Build with default features so we boot the same artifact that ships
       # in the GitHub Release (the release build uses default features).
       - name: Build worker binary
-        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
+        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary' && matrix.worker != 'voice'
         working-directory: ${{ matrix.worker }}
         run: cargo build --locked
+
+      - name: Build Voice release archive
+        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
+        env:
+          SKIP_UI_BUILD: '1'
+          SOURCE_DATE_EPOCH: '0'
+          COMPILER_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/deployment_compiler.py compile-index \
+            --root . --source-sha "$(git rev-parse HEAD)" \
+            --compiler-repository "$COMPILER_REPO" --output-dir voice-descriptors
+          python3 .github/scripts/deployment_train.py build \
+            --descriptor voice-descriptors/descriptors/voice.json \
+            --unit voice-x86_64-unknown-linux-gnu --out voice-release
+          sh voice/scripts/verify-linux-build.sh voice/target/x86_64-unknown-linux-gnu/release/voice
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
+        with:
+          name: voice-linux-x86_64-release
+          path: voice-release/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Build Go worker binary
         if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'go-binary'
@@ -1689,6 +1743,9 @@ jobs:
             collect_args+=(--config ./config.collect.yaml)
           fi
           executable="./target/debug/$bin"
+          if [[ "$WORKER" == voice ]]; then
+            executable="./target/x86_64-unknown-linux-gnu/release/$bin"
+          fi
           if [[ "$KIND" == go-binary ]]; then
             executable="./bin/$bin"
             collect_args+=(--local-config --collect-interface)

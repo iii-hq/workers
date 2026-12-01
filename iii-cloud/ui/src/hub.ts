@@ -344,12 +344,33 @@ export function useStale(host: Host): boolean {
   return useSyncExternalStore(hub.subscribe, () => hub.get().error !== null)
 }
 
+/** Said next to a control `useLocked` disables. */
+export const LOCKED_WHY = 'The page is out of date or signed out. Sign in or refresh first.'
+
 /** Out of date, or iii cloud wants a fresh sign-in: deploy, rollback and every save stay locked. */
 export const useLocked = (host: Host, status: Status) => useStale(host) || signInRequired(status)
 
 const LONG = 20 * 60_000
 
 /** Runs one worker call at a time per key, keeping the busy key and the worker's error. */
+/** A timeout or a lost connection: the worker may have done it already, so it is not a refusal. */
+export const isTransportError = (e: { code?: string; message?: string }) =>
+  /timeout|timed out|abort|network|connection|closed|disconnect/i.test(`${e.code} ${e.message}`)
+
+const dialogKeys = new Map<string, string>()
+/** The idempotency key of a write on one deployment ('retry', 'rollback'), kept outside the dialog so a reopened one after a timeout repeats the same write. */
+export const dialogWriteKey = (action: string, deploymentId: string) => {
+  const k = `${action}:${deploymentId}`
+  if (!dialogKeys.has(k)) dialogKeys.set(k, crypto.randomUUID())
+  return dialogKeys.get(k) as string
+}
+/** After a definitive answer (done, or a 4xx refusal): the next write is a new one. Anything else may have been done already, so the key stays. */
+export const settleWriteKey = (action: string, deploymentId: string, err?: unknown) => {
+  const status = (err as { status?: unknown } | undefined)?.status
+  if (err === undefined || (typeof status === 'number' && status >= 400 && status < 500))
+    dialogKeys.delete(`${action}:${deploymentId}`)
+}
+
 export function useActions(host: Host) {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<WorkerError | null>(null)
@@ -407,11 +428,7 @@ export function useActions(host: Host) {
         const refused = workerError(err, errorCode(err), errorMessage(err))
         if (alive.current) setError(refused)
         // The worker answered (it is not a timeout or a lost connection): it refused the `use`, nothing was replaced.
-        if (
-          marksMove &&
-          !/timeout|timed out|abort|network|connection|closed|disconnect/i.test(`${refused.code} ${refused.message}`)
-        )
-          hubOf(host).restoreMove(useEnv, before)
+        if (marksMove && !isTransportError(refused)) hubOf(host).restoreMove(useEnv, before)
         // The card that asked may be gone (the page went to the Deploy screen): the hub keeps the refusal.
         if (isCheck) hubOf(host).setCheckError(checkEnv, refused)
         return null

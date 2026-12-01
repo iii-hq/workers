@@ -47,6 +47,10 @@
   gap: 8px;
   padding: 0 0 8px;
 }
+/* The names filter above the list. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set-search {
+  margin: 8px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-set-skel {
   display: block;
   height: 120px;

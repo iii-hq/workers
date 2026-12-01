@@ -906,7 +906,7 @@ async fn a_secret_request_is_for_a_secret_the_compose_file_reads() {
     assert_eq!(e.code, "NOT_A_SECRET");
     assert_eq!(
         e.message,
-        "`iii-cloud::secret` asks the person for the value of one secret the compose file reads. `video-editor` is not a variable name. A decision goes to the person with `harness::ask`."
+        "`iii-cloud::secret` asks the person for the value of one secret the compose file reads. `name` is not a variable name. A decision goes to the person with `harness::ask`."
     );
     // A variable name the file does not read: refused too.
     let e = ask(&w.h.ctx, ask_of("NOT_IN_THE_FILE", None))

@@ -2,11 +2,12 @@
 // does not fill in by itself, as counts (never a list of twenty names), and the person's three ways out: set them in
 // the review editor, skip the optional ones for now, or carry on. It locks nothing: the worker's check decides that.
 
-import { Button, Skeleton } from '@iii-dev/console-ui'
+import { Button, Input, Skeleton } from '@iii-dev/console-ui'
 import { useState } from 'react'
 import { valuesPlan } from './findings'
-import { plainMessage } from './model'
-import { Mono, SectionCard } from './parts'
+import { plainMessage, plural } from './model'
+import { Dot, Mono, SectionCard } from './parts'
+import type { ValueItem } from './types'
 import type { ValuesRead } from './ValuesEditor'
 
 /** Where the application starts: the stages a missing value can make fail. */
@@ -15,19 +16,92 @@ const APP_STAGES = new Set(['workers', 'healthcheck'])
 const COMMAND_STAGES = new Set(['release', 'compose_up', 'routes'])
 const NO_WRITE = {
   api_key:
-    "An API key can't write secrets and variables. Set them in iii cloud's console, or sign in with the browser.",
+    "An API key can't write secrets and variables. Set them on iii cloud's website, or sign in with the browser.",
   role: "Changing production's secrets and variables takes Owner or Admin.",
 } as const
 
+/** At most this many required names are set in place, each with its own field; more go through "Set values". */
+const INLINE = 2
+
+/** A required name's own field: the value is typed here and goes to `values::save`; it is never kept past it. */
+function RequiredField({
+  item,
+  env,
+  disabled,
+  onSave,
+}: {
+  item: ValueItem
+  env: string
+  disabled: boolean
+  onSave: (item: ValueItem, value: string) => Promise<string | null>
+}) {
+  const [value, setValue] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  return (
+    <div className="iii-cloud-cs-vfact">
+      <p className="iii-cloud-cs-vline">
+        <span>
+          <Mono>{item.name}</Mono> {`has no value in ${env}`}
+        </span>
+      </p>
+      <p className="iii-cloud-cs-sub">
+        {item.containers.length ? `Read by ${item.containers.join(', ')}, with no default. ` : ''}
+        {`Saved to ${env} only; your agent never sees it.`}
+      </p>
+      <p className="iii-cloud-cs-vneeds">
+        <Dot tone="alert" />
+        {`iii cloud needs a value before it deploys ${env}`}
+      </p>
+      <div className="iii-cloud-cs-field">
+        <Input
+          type="password"
+          aria-label={`Value of ${item.name}`}
+          placeholder="Paste the secret"
+          value={value}
+          onChange={setValue}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={disabled || busy || !value}
+          onClick={() => {
+            setBusy(true)
+            void onSave(item, value)
+              .then((failed) => {
+                setError(failed)
+                if (!failed) setValue('')
+              })
+              .finally(() => setBusy(false))
+          }}
+        >
+          Save
+        </Button>
+      </div>
+      {error ? (
+        <p className="iii-cloud-cs-err" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
 export function ValuesCard({
+  env,
   read,
   onSet,
+  onSave,
   onSkip,
   onRunWithout,
   onAll,
   failedAt,
   linesShown,
 }: {
+  /** The environment a deploy goes to: a required secret says it needs its value before this one deploys. */
+  env: string
   read: ValuesRead
   /** The check's local run failed: "deploy without them" is not a thing to say then. */
   failedAt: { stage: string; label: string } | null
@@ -35,6 +109,8 @@ export function ValuesCard({
   linesShown: boolean
   /** "Set values": the review editor over these names (required first, then asked, then optional). */
   onSet: (names: string[]) => void
+  /** A required name typed in its own field: `values::save`, then a new check; null when it went through, else why not. */
+  onSave: (item: ValueItem, value: string) => Promise<string | null>
   /** `values::skip` for these names; resolves when it went through. */
   onSkip: (names: string[], skip: boolean) => Promise<void>
   /** "Run without them here": skip these names, then check (the check makes the title and the lock true again). */
@@ -62,6 +138,7 @@ export function ValuesCard({
     <SectionCard
       title="Secrets and variables"
       count={v && !unreadable ? plan.required.length + plan.asked.length + plan.local.length : undefined}
+      note="Optional, except a secret iii cloud needs"
       end={
         <button type="button" className="iii-cloud-linkbtn iii-cloud-small" onClick={onAll}>
           All names
@@ -85,19 +162,24 @@ export function ValuesCard({
           </p>
         ) : (
           <>
-            {plan.required.length ? (
+            {plan.required.length && plan.required.length <= INLINE
+              ? plan.required.map((i) => (
+                  <RequiredField key={i.name} item={i} env={env} disabled={!!noWrite} onSave={onSave} />
+                ))
+              : null}
+            {plan.required.length > INLINE ? (
               <div className="iii-cloud-cs-vfact">
-                <p className="iii-cloud-cs-vline" data-tone="alert">
-                  {`${plan.required.length} required by ${file} and not set`}
-                </p>
+                <p className="iii-cloud-cs-vline">{`${plan.required.length} required by ${file} and not set`}</p>
                 <p className="iii-cloud-cs-vnames">
                   {plan.required.map((i) => (
                     <Mono key={i.name}>{i.name}</Mono>
                   ))}
                 </p>
-                <p className="iii-cloud-cs-sub">
-                  iii cloud does not deploy without them: set them, or leave them empty on purpose.
+                <p className="iii-cloud-cs-vneeds">
+                  <Dot tone="alert" />
+                  {`iii cloud needs a value before it deploys ${env}`}
                 </p>
+                <p className="iii-cloud-cs-sub">Set them, or leave them empty on purpose. They cannot be skipped.</p>
               </div>
             ) : null}
             {plan.asked.length ? (
@@ -144,7 +226,11 @@ export function ValuesCard({
             ) : null}
             {plan.skipped.length ? (
               <p className="iii-cloud-cs-vline">
-                <span>{`${plan.skipped.length} skipped for now`}</span>
+                <span>
+                  {toSet.length
+                    ? `${plan.skipped.length} skipped for now`
+                    : `Nothing to set. ${plural(plan.skipped.length, 'name')} skipped for now: ${env} runs without ${plan.skipped.length === 1 ? 'it' : 'them'}.`}
+                </span>
                 <button
                   type="button"
                   className="iii-cloud-linkbtn iii-cloud-small"

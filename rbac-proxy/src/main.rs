@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser};
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 use tokio::sync::RwLock;
@@ -21,7 +21,7 @@ use tokio::sync::RwLock;
 use rbac_proxy::config::{self, WorkerConfig};
 use rbac_proxy::configuration::{self, ConfigCell};
 use rbac_proxy::server::{ProxyState, ServerHandle};
-use rbac_proxy::{functions, manifest, redact_url};
+use rbac_proxy::{functions, manifest};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -53,7 +53,15 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    let mut cli = Cli::from_arg_matches(&matches)?;
+    let from = match matches.value_source("url") {
+        Some(clap::parser::ValueSource::CommandLine) => "--url",
+        Some(clap::parser::ValueSource::EnvVariable) => "III_URL",
+        _ => "default",
+    };
+    let (url, url_source) = rbac_proxy::start_url(&cli.url, from);
+    cli.url = url;
 
     if cli.manifest {
         let m = manifest::build_manifest();
@@ -80,7 +88,7 @@ async fn main() -> Result<()> {
 
     // 3. Register schema + fetch authoritative config (REQUIRED).
     let seed = match cli.config.as_deref() {
-        Some(path) => match load_seed(path) {
+        Some(path) => match load_seed(path, &cli.url) {
             Ok(c) => {
                 tracing::info!(path = %path, "loaded seed config for initial registration");
                 Some(c)
@@ -93,19 +101,31 @@ async fn main() -> Result<()> {
         None => None,
     };
 
-    configuration::register_config(&iii, &cli.url, seed.as_ref())
+    configuration::register_config(&iii, seed)
         .await
-        .map_err(anyhow::Error::msg)
+        .map_err(|e| anyhow::anyhow!(configuration::config_error_summary(&e)))
         .context("registering rbac-proxy configuration schema")?;
-    let cfg = configuration::fetch_config(&iii, &cli.url)
+    let (cfg, configured) = configuration::fetch_config_sourced(&iii, &cli.url)
         .await
-        .map_err(anyhow::Error::msg)
+        .map_err(|e| anyhow::anyhow!(configuration::config_error_summary(&e)))
         .context("loading rbac-proxy configuration")?;
+    if configured && !rbac_proxy::same_upstream(&cfg.engine_url, &cli.url) {
+        tracing::warn!(
+            "the stored engine_url differs from the URL this worker was started with and wins; \
+             if you did not set engine_url yourself, remove it from the configuration to follow the start URL"
+        );
+    }
 
+    tracing::info!(
+        "{}",
+        rbac_proxy::upstream_notice(
+            &cfg.engine_url,
+            if configured { "config" } else { url_source }
+        )
+    );
     tracing::info!(
         host = %cfg.host,
         port = cfg.port,
-        engine_url = %redact_url(&cfg.engine_url),
         rbac_enabled = cfg.rbac_enabled(),
         auth = ?cfg.rbac.auth_mode(),
         "starting rbac-proxy"
@@ -146,13 +166,19 @@ async fn main() -> Result<()> {
 /// Load a one-time seed config from a YAML file. It is read like a stored
 /// entry ([`WorkerConfig::from_json`]), so a seed written for an earlier
 /// proxy loads too.
-fn load_seed(path: &str) -> Result<WorkerConfig> {
+fn load_seed(path: &str, default_engine_url: &str) -> Result<serde_json::Value> {
     let contents = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
     let raw: serde_json::Value =
         serde_yaml_ng::from_str(&contents).with_context(|| format!("parsing {path}"))?;
-    WorkerConfig::from_json(&raw)
+    let cfg = WorkerConfig::from_json_with(&raw, default_engine_url)
         .map_err(anyhow::Error::msg)
-        .with_context(|| format!("parsing {path}"))
+        .with_context(|| format!("parsing {path}"))?;
+    // Stored as the seed file wrote it: an `engine_url` it left out stays out.
+    Ok(if config::engine_url_is_set(raw.get("engine_url")) {
+        cfg.to_json()
+    } else {
+        cfg.to_seed_json()
+    })
 }
 
 /// Wait for SIGINT or, on Unix, SIGTERM (so `docker stop` / `kubectl delete`
@@ -170,5 +196,36 @@ async fn wait_for_shutdown_signal() -> std::io::Result<()> {
     #[cfg(not(unix))]
     {
         tokio::signal::ctrl_c().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_seed;
+
+    fn seed_with(yaml: &str) -> serde_json::Value {
+        let path = std::env::temp_dir().join(format!(
+            "rbac-seed-{}-{}.yaml",
+            std::process::id(),
+            yaml.len()
+        ));
+        std::fs::write(&path, yaml).unwrap();
+        let v = load_seed(path.to_str().unwrap(), "ws://started-with:1").unwrap();
+        std::fs::remove_file(&path).ok();
+        v
+    }
+
+    #[test]
+    fn a_seed_stores_an_engine_url_only_when_the_file_sets_one() {
+        assert!(seed_with("port: 1\n").get("engine_url").is_none());
+        assert!(
+            seed_with("engine_url: \"\"\nport: 2\n")
+                .get("engine_url")
+                .is_none()
+        );
+        assert_eq!(
+            seed_with("engine_url: wss://own:9\n")["engine_url"],
+            "wss://own:9"
+        );
     }
 }

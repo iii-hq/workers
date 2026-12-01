@@ -1026,6 +1026,7 @@ mod productive {
             }
             let deps = Deps {
                 hook_binding: Arc::default(),
+                closed_tickets: Default::default(),
                 emitter: Arc::new(memory::events::Emitter::new(iii.clone())),
                 iii,
                 store: Arc::new(tokio::sync::RwLock::new(Arc::new(

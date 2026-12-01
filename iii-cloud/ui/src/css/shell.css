@@ -11,13 +11,6 @@
   min-height: 100%;
   padding: 12px 10px;
 }
-/* The project at the top of its sidebar: the name, then repository and team (faint). */
-[data-iii-ui='iii-cloud'] .iii-cloud-side-head {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 0 10px;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-side-name {
   font-size: 13px;
   font-weight: 500;
@@ -120,7 +113,7 @@
   width: 600px;
   max-width: calc(100vw - 32px);
   gap: 0;
-  padding: 22px 24px;
+  padding: 24px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-ned-form {
   display: flex;
@@ -184,11 +177,6 @@
   background: var(--color-surface);
   font-size: 13px;
   font-weight: 600;
-}
-/* Home1's Add a project: 28 px in the 40 px header, 6 px clear on top, bottom and right (the header pads 12). */
-[data-iii-ui='iii-cloud'] .iii-cloud-panel-head .iii-cloud-head-btn {
-  height: 28px;
-  margin-right: -6px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-panel-end {
   display: inline-flex;
@@ -356,13 +344,33 @@
     width: 100%;
   }
 }
-/* Home3: the title at 16/600, and the copy source chosen by its surface (selection is a fill, not an ink stroke). */
+/* Home3: the title at 16/600. */
 [data-iii-ui='iii-cloud'] .iii-cloud-ned .iii-cloud-ned-title {
   font-size: 16px;
   font-weight: 600;
   line-height: 1.4;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-ned .iii-cloud-choice[aria-checked='true'] {
-  border-color: var(--color-edge);
-  background: var(--color-surface-selected);
+
+/* The narrow environment tabs and New environment beside them; a word only a screen reader reads. */
+[data-iii-ui='iii-cloud'] .iii-cloud-tabrow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding-right: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-tabrow .iii-cloud-seg {
+  flex: 1;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-tabrow > button {
+  margin-top: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

@@ -106,6 +106,20 @@ impl Ctx {
         }
         let cfg = self.config().await;
         let conn = self.connection(&cfg);
+        if conn.status == ConnStatus::Waiting
+            && let Some(device) = &conn.device
+        {
+            return Err(CloudError::new(
+                "NOT_CONNECTED",
+                format!(
+                    "Sign-in is waiting for approval of code {}.",
+                    device.user_code
+                ),
+            )
+            .with_fix(Some(
+                "Once the code is approved in the browser, call the function again.".into(),
+            )));
+        }
         if conn.status != ConnStatus::Connected {
             return Err(CloudError::not_connected());
         }
@@ -178,6 +192,9 @@ impl Ctx {
         let body = serde_json::from_str(&text).unwrap_or_else(|_| {
             if text.trim().is_empty() {
                 Value::Null
+            } else if status >= 400 {
+                // A proxy's HTML page is not the cloud's message.
+                serde_json::json!({ "message": "iii cloud answered with an error page. Try again in a moment." })
             } else {
                 serde_json::json!({ "message": cut(text.trim(), 200) })
             }

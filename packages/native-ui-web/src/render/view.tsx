@@ -1,11 +1,12 @@
 /**
  * A host's whole UI: the deck of page cards (the top one shown, the others
- * kept mounted underneath so they keep their scroll), the failure screen,
- * the toast and the dialogs, inside a `.nui-root` that carries the theme.
+ * kept mounted underneath so they keep their scroll), or a widget in its
+ * cell while the deck is empty, the failure screen, the toast and the
+ * dialogs, inside a `.nui-root` that carries the theme.
  */
 
 import { type ReactNode, useCallback, useState } from 'react'
-import type { Card, WebHost } from '../host/host'
+import type { Card, MountedWidget, WebHost } from '../host/host'
 import { ALL_COMPONENTS } from './components'
 import {
   CardElementContext,
@@ -17,6 +18,8 @@ import {
   ParentContext,
   TopCardContext,
   WideContext,
+  type WidgetFrame,
+  WidgetFrameContext,
 } from './core'
 import { NodeView, register } from './node'
 import { Overlays } from './overlays'
@@ -53,6 +56,13 @@ export function HostView({ host, className }: HostViewProps): ReactNode {
               <div className="nui-loading">
                 <span className="nui-spinner" style={{ width: 20, height: 20 }} />
               </div>
+            ) : state.widget && !state.deck.length ? (
+              <WidgetCell
+                key={state.generation}
+                host={host}
+                widget={state.widget}
+                root={state.roots.get(state.widget.inst)}
+              />
             ) : (
               <div className="nui-deck" key={state.generation}>
                 {state.deck.map((card, i) => (
@@ -118,6 +128,44 @@ function CardView({
         </TopCardContext.Provider>
       )}
     </section>
+  )
+}
+
+/** A widget in its cell: the box the Home grid gives it, and a tap that opens its page. */
+function WidgetCell({
+  host,
+  widget,
+  root,
+}: {
+  host: WebHost
+  widget: MountedWidget
+  root: number | undefined
+}): ReactNode {
+  const frame: WidgetFrame = {
+    title: widget.declaration.title,
+    icon: widget.declaration.icon,
+    size: widget.size,
+    onOpen: (page, params) => host.openFromWidget(page, params),
+  }
+  return (
+    <div
+      className="nui-widget-cell"
+      style={{ width: widget.w, height: widget.h }}
+      data-widget={widget.declaration.id}
+      data-size={widget.size}
+    >
+      {root === undefined ? (
+        <div className="nui-loading">
+          <span className="nui-spinner" style={{ width: 20, height: 20 }} />
+        </div>
+      ) : (
+        <WidgetFrameContext.Provider value={frame}>
+          <ParentContext.Provider value="column">
+            <NodeView id={root} />
+          </ParentContext.Provider>
+        </WidgetFrameContext.Provider>
+      )}
+    </div>
   )
 }
 
