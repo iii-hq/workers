@@ -73,7 +73,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.21", "harness: ^1.10.0", "kanban: ^0.2.7"])
+                          ["version: 0.1.22", "harness: ^1.10.0", "kanban: ^0.2.7"])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
         self.assertHasAll(self.readme, [f"`{function}`" for function in NEW_FUNCTIONS])
@@ -601,12 +601,43 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll(self.readme, [
             "When the plan adds work past what you approved (a card that nothing in your goal, the `Start` answer or your later answers covers, and that changes another part of the product, or an approved card that also changes another app, package, service or worker), a `Scope` card asks before anything is checked or built",
             "the brief, a Scope card, an Edge cases card and a Moving target card take their recommendations"])
-        self.assertIn("version: 0.1.21", self.manifest)
         changelog = (KIT / "CHANGELOG.md").read_text()
-        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.1.21\n\n- **Each stage runs on its listed model again.**"))
+        self.assertIn("\n## 0.1.21\n\n- **Each stage runs on its listed model again.**", changelog)
         self.assertIn("- **A plan that goes past the brief asks first.**", changelog.split("\n## 0.1.20", 1)[0])
         self.assertIn("Now a card that nothing you approved covers (your goal's words, the brief's `You get` and `My calls`, your later answers) and that changes a file outside the folders those name is past the brief; a card that only adds tests, fixtures, docs or config for an approved thing is covered wherever the repository keeps them.", changelog)
         self.assertNotRegex(changelog.split("\n## 0.1.20", 1)[0], r"\b(MOT|KAN)-\d")
+
+    def test_more_providers_have_a_row(self):
+        table = (KIT / "agents/workflow-models.md").read_text()
+        rows = {cells[0]: [[model.strip() for model in cell.split(",")] for cell in cells[1:]] for cells in (
+            [c.strip() for c in line.strip("|").split("|")]
+            for line in table.splitlines() if line.startswith("| "))}
+        providers = ("gemini", "xai", "deepseek", "zai", "kimi", "openrouter")
+        self.assertEqual({p: [cell[0] for cell in rows[p]] for p in providers}, {
+            "gemini": ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-hydrogen", "gemini-4-hydrogen", "gemini-3.8-flash"],
+            "xai": ["grok-4.7"] * 5,
+            "deepseek": ["deepseek-flash"] * 5,
+            "zai": ["glm-5.3"] * 5,
+            "kimi": ["kimi-k3.1-pro"] * 5,
+            "openrouter": ["openrouter/anthropic/claude-fable-5.2", "openrouter/openai/gpt-6.2-sol",
+                           "openrouter/openai/gpt-6.1-terra", "openrouter/openai/gpt-6.1-terra",
+                           "openrouter/anthropic/claude-haiku-5.5"]})
+        for model in sum(rows["openrouter"], []):  # the catalog prefixes OpenRouter ids
+            self.assertRegex(model, r"^openrouter/[a-z0-9-]+/[a-z0-9.-]+$")
+        native = [m for p in providers[:-1] for cell in rows[p] for m in cell]
+        self.assertEqual([m for m in native if "/" in m], [], "native providers list bare ids")
+        # Static catalogs: an id the provider does not ship would never be picked.
+        repo = KIT.parents[1]
+        for provider, pattern in (("deepseek", 'id: "{}"'), ("zai", 'id: "{}"'), ("gemini", '("{}",')):
+            curated = (repo / f"provider-{provider}/src/curated.rs").read_text()
+            for model in {m for cell in rows[provider] for m in cell}:
+                self.assertIn(pattern.format(model), curated, f"{provider}: {model}")
+
+    def test_readme_and_changelog_describe_0122(self):
+        self.assertIn("It ships rows for `claude-code`, `anthropic`, `openai-codex`, `openai`, `gemini`, `xai`, `deepseek`, `zai`, `kimi` and `openrouter`, and the `mixed` row.", self.readme)
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.1.22\n\n- **Six more providers get a model row.**"))
+        self.assertNotRegex(changelog.split("\n## 0.1.21", 1)[0], r"\b(MOT|KAN)-\d")
 
 if __name__ == "__main__":
     unittest.main()
