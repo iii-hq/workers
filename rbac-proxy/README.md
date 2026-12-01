@@ -168,15 +168,16 @@ from where (`config`, `III_URL`, `--url` or `default`). A URL can carry a
 credential in its userinfo, host, path or query, so the proxy's own log lines
 and `rbac-proxy::status` report only its scheme and port, a refused
 `engine_url` is reported without its value, a stored configuration the engine
-refuses is logged as its error code only (the engine's message quotes the
-value), and a failed dial logs the kind of error (`io: <kind>`, `tls`,
+refuses as `SCHEMA_INVALID` is logged as that code only (the engine's message
+quotes the value; other errors keep their message), and a failed dial logs the kind of error (`io: <kind>`, `tls`,
 `http status`, ...), not its text. Lines logged by the iii
 SDK itself are outside the proxy's control.
 
 Upgrading: an entry first written by an rbac-proxy older than this version
 holds the `engine_url` of the instance that wrote it, and it still wins. If
-you never set `engine_url` yourself, remove the key with `configuration::set`
-so the upstream follows the start URL. The startup line `upstream engine from
+you did not set `engine_url` yourself, remove it with `configuration::set` so
+the upstream follows the start URL (a manager that writes `engine_url` on
+purpose would write it back). The startup line `upstream engine from
 config` shows a stored value is in force, and a warning says when it differs
 from the start URL.
 

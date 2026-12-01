@@ -112,7 +112,7 @@ async fn main() -> Result<()> {
     if configured && !rbac_proxy::same_upstream(&cfg.engine_url, &cli.url) {
         tracing::warn!(
             "the stored engine_url differs from the URL this worker was started with and wins; \
-             remove engine_url from the configuration to follow the start URL"
+             if you did not set engine_url yourself, remove it from the configuration to follow the start URL"
         );
     }
 

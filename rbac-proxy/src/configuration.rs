@@ -62,14 +62,13 @@ const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
 
 /// A config load/refresh failure for logs and fatal errors: the schema
 /// validator quotes the offending value (`"<url>" does not match ...`) and the
-/// engine passes it back, so a remote failure is reduced to its code.
+/// engine passes it back, so a `SCHEMA_INVALID` failure is reduced to its
+/// code. Other failures (an unexpandable variable, say) keep their message.
 pub fn config_error_summary(e: &str) -> String {
-    match e.split_once("remote error (").map(|(_, r)| r) {
-        Some(rest) => {
-            let code = rest.split(')').next().unwrap_or("unknown");
-            format!("the stored configuration was refused (code {code})")
-        }
-        None => e.to_string(),
+    if e.contains("remote error (SCHEMA_INVALID)") {
+        "the stored configuration was refused (code SCHEMA_INVALID)".to_string()
+    } else {
+        e.to_string()
     }
 }
 
@@ -580,6 +579,8 @@ mod tests {
         );
         assert!(!s.contains("tok3n"));
         assert_eq!(config_error_summary("json parse: bad"), "json parse: bad");
+        let kept = "remote error (EXPAND_FAILED): variable ENGINE_URL is not set";
+        assert_eq!(config_error_summary(kept), kept);
     }
 
     #[test]
