@@ -73,8 +73,8 @@ pub fn fix_for(code: &str, here: bool) -> Option<String> {
 pub fn title_for(code: &str) -> String {
     let named = match code {
         "MISSING_WORKER_DIRECTORY" => "A worker directory is missing",
-        "LOCK_MISSING" => "The lock file is missing",
-        "COMPOSE_LOCK_OUT_OF_DATE" => "The lock file is out of date",
+        "LOCK_MISSING" => "iii cloud picked the worker versions",
+        "WORKER_VERSION_REFUSED" => "iii cloud could not use a worker version",
         "INVALID_COMPOSE_FILE" => "The compose file is not valid",
         "MANIFEST_NOT_FOUND" => "The compose file was not found",
         "INVALID_CLOUD_BLOCK" => "The cloud: block is not valid",
@@ -130,8 +130,27 @@ fn text<'a>(v: &'a Value, pointer: &str) -> Option<&'a str> {
 /// What is wrong, in the cloud's words: its `context.message`, `message` and
 /// `hint`, then where in the YAML (`location.path`). Never "CODE · file".
 pub fn plan_detail(issue: &Value) -> Option<String> {
+    if text(issue, "/code") == Some("LOCK_MISSING")
+        && let Some(resolved) = issue
+            .pointer("/context/resolved")
+            .and_then(Value::as_object)
+    {
+        let list: Vec<String> = resolved
+            .iter()
+            .filter_map(|(k, v)| Some(format!("{k}: {}", v.as_str()?)))
+            .collect();
+        if !list.is_empty() {
+            let n = list.len();
+            return Some(format!(
+                "iii cloud locked {n} package{} itself ({}). Commit a lock to pin {}.",
+                if n == 1 { "" } else { "s" },
+                list.join(", "),
+                if n == 1 { "it" } else { "them" }
+            ));
+        }
+    }
     let mut parts: Vec<&str> = vec![];
-    for p in ["/context/message", "/message", "/hint"] {
+    for p in ["/context/message", "/context/reason", "/message", "/hint"] {
         if let Some(t) = text(issue, p)
             && !parts.contains(&t)
         {
@@ -160,9 +179,7 @@ pub fn plan_detail(issue: &Value) -> Option<String> {
 
 /// What a missing lock file is, in plain words.
 pub fn lock_detail(file: &str) -> String {
-    format!(
-        "{file} is not in the repository. It pins the exact version of every worker, so iii cloud installs what you tested; your agent creates it."
-    )
+    format!("iii cloud picked the worker versions itself. Commit {file} to pin them.")
 }
 
 /// The directory a `MISSING_WORKER_DIRECTORY` message names.
@@ -246,7 +263,7 @@ pub fn plan_fix(code: &str, issue: &Value, plan: &Value) -> Option<String> {
             if let Some(f) = file {
                 let manifest = format!("{}.yaml", f.trim_end_matches(".lock"));
                 return Some(format!(
-                    "Create the lock: run `iii compose build -f {manifest}` with the iii version iii cloud's engine runs, in the worktree, and commit {f} next to it."
+                    "Optional: run `iii compose build -f {manifest}` and commit {f} to pin the versions iii cloud picked."
                 ));
             }
         }

@@ -165,7 +165,6 @@ export function cloudStageLabel(name: string): string {
 const PLAIN: Record<string, string> = {
   WORKTREE_FAILED: 'A separate copy of your code could not be prepared. Nothing was changed in your own files.',
   RUN_WAITS_FOR_VALUES: 'The local run starts once the value is saved.',
-  RUN_WAITS_FOR_LOCK: 'The local run starts once the lock file is in the repository.',
   RUN_BUSY: 'A local run is already going. Wait for it to end, or stop it.',
   RUN_CANCELLED: 'You stopped the local run.',
   NO_RUN: 'No local run is going.',

@@ -2,8 +2,8 @@
   {
     "code": "LOCK_MISSING",
     "kind": "fix_in_repo",
-    "owner": "agent",
-    "severity": "block"
+    "owner": "person",
+    "severity": "warn"
   },
   {
     "code": "INVALID_COMPOSE_FILE",

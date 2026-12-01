@@ -649,9 +649,9 @@ describe('the review: what a check that is not ready still offers', () => {
   const noAgent = (s: Status) => ({ ...s, agent: null, handoff_brief: null })
   const deployButtons = () => [...el.querySelectorAll('button')].filter((b) => /^Deploy\b/.test(b.textContent ?? ''))
 
-  it('a run that waits for a value or the lock file is not a failure: no error is shown', async () => {
+  it('a run that waits for a value is not a failure: no error is shown', async () => {
     const blocked = { ...passed, ready: false, plan: { ...passed.plan, status: 'blocked' as const } }
-    for (const code of ['RUN_WAITS_FOR_VALUES', 'RUN_WAITS_FOR_LOCK']) {
+    for (const code of ['RUN_WAITS_FOR_VALUES']) {
       const waits = Object.assign(new Error('The local run waits.'), { code })
       const h = await stage(noAgent({ ...B('deploy-passed'), check: blocked }), { 'iii-cloud::check': waits })
       await click(btn('Check again'))
@@ -2666,55 +2666,6 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
     expect(region('Your agent')).toBeNull()
     expect(btn('Fix all with your agent')).toBeTruthy()
     expect(btn('Fix this with your agent')?.getAttribute('data-variant')).toBe('primary')
-  })
-
-  it("a run held back by the missing lock file is not 'failed': it waits, points at the plan, and the lock row is in evidence", async () => {
-    const s = B('deploy-problems')
-    const lock = problems.filter((p) => p.code === 'LOCK_MISSING')
-    const held = { ...s, check: { ...s.check!, problems: lock, run: null } }
-    await stage(held)
-    expect(lineOf('Local run').textContent).toContain("Waits for the lock file that iii cloud's plan asks for")
-    expect(lineOf('Local run').textContent).not.toContain('failed')
-    // The lock is what locks Deploy, so it is the row in evidence by default.
-    expect(foundRows()[0].getAttribute('aria-current')).toBe('true')
-    // The run the worker really stored when it failed on the lock (COMPOSE_FAILED) reads the same.
-    const run = {
-      ...s.check!.run!,
-      status: 'failed' as const,
-      error: {
-        stage: 'workers',
-        code: 'COMPOSE_FAILED',
-        message: '`iii compose` exited 1 before the workers connected.',
-      },
-    }
-    await stage({ ...held, check: { ...held.check, run } } as unknown as Status)
-    expect(lineOf('Local run').textContent).toContain('Waits for the lock file')
-    expect(lineOf('Local run').textContent).not.toContain('Stopped at')
-    await openStage('Local run')
-    expect(foundRows()[0].getAttribute('aria-current')).toBeNull()
-    await click(btn('See why'))
-    expect(foundRows()[0].getAttribute('aria-current')).toBe('true')
-  })
-
-  it('a lock file missed by the check here (the plan not read) is not said to be in the plan', async () => {
-    const s = B('deploy-problems')
-    const lock = { ...problems.find((p) => p.code === 'LOCK_MISSING')!, source: 'check_here' as const }
-    const held = {
-      ...s,
-      agent: null,
-      check: {
-        ...s.check!,
-        problems: [lock],
-        run: null,
-        plan: { ...s.check!.plan, status: 'commit_not_planned' as const },
-      },
-    }
-    await stage(held as unknown as Status)
-    expect(lineOf('Local run').textContent).toContain('Waits for the lock file')
-    expect(lineOf('Local run').textContent).not.toContain("iii cloud's plan asks")
-    await openStage('Local run')
-    expect(pane()?.textContent).toContain('The cause is the lock file the check found.')
-    expect(pane()?.textContent).not.toContain("The cause is in iii cloud's plan")
   })
 
   it('a value of the person that the page hides (a database name) still holds the run: it waits for a value', async () => {

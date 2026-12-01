@@ -399,7 +399,7 @@ export const blockedPlan = {
     deploy_issues: [],
     issues: [
       {
-        code: 'LOCK_MISSING',
+        code: 'MANIFEST_NOT_FOUND',
         kind: 'fix_in_repo',
         severity: 'block',
         location: { file: 'api/worker-compose-prod.lock' },

@@ -12,7 +12,7 @@ comes from the cloud's plan for the commit. A `check_here` problem comes from
 the fast checks on this machine.
 
 - `severity`: `block` stops a deploy. `warn` and `info` do not. Bring each
-  warning that is not a value to the person anyway, once, with a recommendation.
+  warning that is not a value (`LOCK_MISSING` excepted) to the person anyway, once, with a recommendation.
 - `kind`: `fix_in_repo` is a change in the files. `resolve_here` is a choice.
 - `owner`: `agent` means you fix it. `person` means you explain it in one
   sentence, recommend, and let them decide, in the ask card, in your own
@@ -23,7 +23,7 @@ the fast checks on this machine.
 
 The owner column follows `kind`, except these, which always go to the person:
 `RUNTIME_UNSUPPORTED`, `LITERAL_CREDENTIAL`,
-`SECRET_MISSING`, `MULTIPLE_HTTP_GROUPS`, every `WEB_*` code,
+`SECRET_MISSING`, `MULTIPLE_HTTP_GROUPS`, `LOCK_MISSING`, every `WEB_*` code,
 `LOCAL_CONFIG_NOT_SET`, `ENV_FILE_MISSING` and `EMPTY_DEFAULT_VARIABLE`.
 A warning with no kind goes to the person too. Except: `SECRET_MISSING`,
 `EMPTY_DEFAULT_VARIABLE` and `LOCAL_VARIABLE_UNSET` about a database URL
@@ -43,13 +43,12 @@ directory and fixes the path, and asks the person only when no such directory ex
 | `MANIFEST_NOT_FOUND` | block | fix_in_repo | agent | Edit: the checked compose file (the environment's, or the one the check named) is not at the commit, or is outside the root directory. Create the file there, or ask the person to pick another file or fix the environment on the page (only the person writes settings). Verify: `check` again. |
 | `PLURAL_FILENAME` | block | fix_in_repo | agent | Rename `worker-composes.yaml` and its lock to the singular `worker-compose.yaml` and `worker-compose.lock` with `git mv`. Verify: `check` again. |
 | `PATH_OUTSIDE_BUNDLE` | block | fix_in_repo | agent | Edit: a `path://` leaves the repository. Move that folder inside the repository, or use a `package://` worker. Verify: the path stays under the repo root. |
-| `INVALID_COMPOSE_FILE` | block | fix_in_repo | agent | Edit the compose file at the issue's file and line, as its `message` says. `MISSING_WORKER_DIRECTORY` is one case. Verify: `iii compose build -f <manifest>`, then `check`. |
+| `INVALID_COMPOSE_FILE` | block | fix_in_repo | agent | Edit the compose file at the issue's file and line, as its `message` says. `MISSING_WORKER_DIRECTORY` is one case. Verify: `check` (and `iii compose build -f <manifest>`, only when the repository already has a lock). |
 | `INVALID_CLOUD_BLOCK` | block | fix_in_repo | agent | Edit the `cloud:` block at the issue's line: keep only `web`, `build`, `release`, `healthcheck` and `runtimes`, with the types the message names. Verify: `check` again. |
-| `COMPOSE_LOCK_OUT_OF_DATE` | block | fix_in_repo | agent | Regenerate the lock: run `iii compose build -f <manifest>` with the iii version iii cloud's engine runs, in the worktree, and commit the `.lock`. Verify: the same command with `--frozen` succeeds. |
-| `LOCK_MISSING` | block | fix_in_repo | agent | Create the lock: run `iii compose build -f <manifest>` with the iii version iii cloud's engine runs, in the worktree, and commit `<manifest stem>.lock` next to the manifest. Verify: the same command with `--frozen` succeeds. |
+| `LOCK_MISSING` | warn | fix_in_repo | person | Nothing to fix: iii cloud picked the worker versions itself (`context.resolved`) and deploys. The person may pin them by running `iii compose build -f <manifest>` and committing `<manifest stem>.lock`; the agent does not do this unasked and does not ask the person about it. |
 | `ENGINE_SECTION_UNSUPPORTED` | block | fix_in_repo | agent | Edit the compose file: remove the `engine:` setting the message names (the cloud runs its own engine). Verify: `check` again. |
-| `MISSING_DEPENDENCY` | block | fix_in_repo | agent | Edit the compose file: add the worker the message names as a dependency (a `package://` entry), then regenerate the lock with `iii compose build -f <manifest>`. |
-| `UNSUPPORTED_ARCH` | block | fix_in_repo | agent | Edit: pin the worker to a version published for linux x86_64 and regenerate the lock with `iii compose build -f <manifest>`. Verify: `check` again. |
+| `MISSING_DEPENDENCY` | block | fix_in_repo | agent | Edit the compose file: add the worker the message names as a dependency (a `package://` entry), then, only when the repository already has a lock, refresh it with `iii compose build -f <manifest>`. |
+| `UNSUPPORTED_ARCH` | block | fix_in_repo | agent | Edit: pin the worker to a version published for linux x86_64 and, only when the repository already has a lock, refresh it with `iii compose build -f <manifest>`. Verify: `check` again. |
 | `UNSUPPORTED_PACKAGE_KIND` | block | fix_in_repo | agent | Edit the compose file: the entry uses a package kind the cloud cannot run. Use `path://` or a registry `package://` worker. Verify: `check` again. |
 | `RUNTIME_UNSUPPORTED` | block | fix_in_repo | person | Person decides: the worker's runtime is not one the cloud builds (see `runtimes` in `GET /support-matrix`). Offer to port it or run it elsewhere. Verify: `check` again. |
 | `UNGROUPED_WORKER` | block | resolve_here | person | Person decides which group the worker joins. Then edit `cloud.groups` (or the group settings) so the worker is in one. Verify: `check` again. |
@@ -86,9 +85,9 @@ directory and fixes the path, and asks the person only when no such directory ex
 | `SQLITE_DEFAULT_REPLACED` | warn | none | person | Note only: the cloud replaces the SQLite default with Postgres. Tell the person. No fix needed. |
 | `STORAGE_DEFAULT_REPLACED` | warn | none | person | Note only: the cloud replaces the local storage default. Tell the person. No fix needed. |
 | `QUEUE_SEMANTICS_CHANGED` | warn | none | person | Note only: queue behavior differs in the cloud. Tell the person what the message says. No fix needed. |
-| `QUEUE_WORKER_OUTDATED` | warn | fix_in_repo | agent | Edit the compose file: raise the queue worker to the version the message names, then run `iii compose build -f <manifest>` to refresh the lock. |
-| `WORKER_OUTDATED` | block | fix_in_repo | agent | Edit the compose file: raise the worker to the version the message names, then run `iii compose build -f <manifest>` to refresh the lock. |
-| `WORKER_VERSION_REFUSED` | block | fix_in_repo | agent | Edit the compose file: pick another version of the worker, then run `iii compose build -f <manifest>`. Verify: `check` again. |
+| `QUEUE_WORKER_OUTDATED` | warn | fix_in_repo | agent | Edit the compose file: raise the queue worker to the version the message names, then, only when the repository already has a lock, run `iii compose build -f <manifest>` to refresh it. |
+| `WORKER_OUTDATED` | block | fix_in_repo | agent | Edit the compose file: raise the worker to the version the message names, then, only when the repository already has a lock, run `iii compose build -f <manifest>` to refresh it. |
+| `WORKER_VERSION_REFUSED` | block | fix_in_repo | agent | iii cloud could not use a worker the compose file asks for; `context.reason` says why and the container is in the place. A version the registry refused: edit that `version:` to one it offers, then, only when the repository already has a lock, run `iii compose build -f <manifest>` to refresh it. A package of another registry (the reason says iii cloud locks only its own, named plainly): run `iii compose build -f <manifest>` and commit the `.lock`. Verify: `check` again. |
 | `EMPTY_DEFAULT_VARIABLE` | warn | none | person | `${NAME:-}` defaults to empty. It is a value: the page asks the person for it. Do not edit it, ask for it or list it; say in one sentence that the page waits for values. An empty string is a value: an app that parses the name as a number or a boolean, or validates it, exits on `""`. Exception: a database URL is yours (`DATABASE_FROM_CLOUD` rule). |
 | `COMMAND_VARIABLE_EMPTY` | warn | none | person | A `${NAME}` in a `cloud:` command is empty when it runs. Map it in the release worker's `environment`, or remove it from the command; a build command never gets it. |
 | `ENGINE_SECTION_IGNORED` | info | none | none | Info only: the cloud ignores the `engine:` section. No fix needed. |
@@ -131,7 +130,6 @@ These come from the checks on this machine. All block, except where noted. Ready
 | `PROJECT_DELETED` | person | The selected project was removed in iii cloud (`status.problems`). Tell the person; they choose another with `iii-cloud::project::use`. |
 | `ENVIRONMENT_DELETED` | person | The selected environment was removed in iii cloud (`status.problems`). The person picks another environment. |
 | `REPOSITORY_MISMATCH` | person | `project::use` stopped on a project that deploys another repository. Open that repository's folder, or pick a project of this one (`project.cloud_projects`). |
-| `LOCK_MISSING` | agent | Create the lock: run `iii compose build -f <manifest>` with the iii version iii cloud's engine runs, in the worktree, and commit `<manifest stem>.lock` next to the manifest. Verify: the same command with `--frozen` succeeds. |
 
 ## Local run failures
 
@@ -172,7 +170,6 @@ The cloud table above also lists `BUILD_FAILED`, `RELEASE_FAILED`,
 Besides problems, a call can fail with a code:
 
 - `RUN_BUSY`: "A local run (run <id>) is going since HH:MM. Wait for it, or stop it on the page." You cannot stop it: commit your fix, then wait on `iii-cloud::on-change` kind `run` with that id and `terminal`, with an expiry.
-- `RUN_WAITS_FOR_LOCK`: the local run did not start: the lock file is missing (the message names it). Create it as `LOCK_MISSING` says, commit it, then check with `run: true` again.
 - `RUN_WAITS_FOR_VALUES`: the local run did not start: a value it needs is missing (the message names it). The page asks the person for it and checks again once it is saved. Do not ask for it and do not start the run again; check without `run`.
 - `DATABASE_FROM_CLOUD`: `iii-cloud::secret` answers this for a database URL. iii cloud creates the database: follow `DATABASE_NOT_MANAGED`. Pass `external: true` only when the person chose a database outside iii cloud.
 - `OWN_BRANCH_TAKEN`: GitHub already has `iii-cloud/<env>` with other commits, so the first assisted deploy stopped before changing anything. The person deletes that branch or sets the environment's branch in iii cloud.

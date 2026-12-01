@@ -631,7 +631,7 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
     )
     const issues = [...el.querySelectorAll('.iii-cloud-planissue')].map((r) => r.textContent)
     expect(issues).toEqual([
-      "api/worker-compose-prod.lockThe lock file isn't in the repository.fix in the repo",
+      'api/worker-compose-prod.lockManifest not found.fix in the repo',
       "api/worker-compose-prod.yaml:21Container http: the worker directory api/workers/http doesn't exist.fix in the repo",
     ])
     // Check again reads the plan again; the agent's way is the check, run here.
