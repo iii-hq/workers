@@ -505,6 +505,7 @@ class ProfileContractTests(unittest.TestCase):
             "a code node keeps `<code model>`, but a light card's `<k>-code` node or solo `batch-work` (Step C, Routing), when the card has no `Hard` bullet, is a node on the listed work model:",
             'it passes `<work model>` and `"profile":"workflow-impl-low"`, and `"profile":"workflow-impl"` again whenever this rule gives it another model.',
             "With no listed work model, a light card runs as a standard one.",
+            "A pass the check loop repeats inside that run is no retry: it keeps `<work model>` and `workflow-impl-low` (a node keeps its model for its run), and the next round's `Retry:` line moves the card to `<code model>`.",
             "a node that changes files never runs on the auto model"])
         # The templates keep the full implementer; only this rule swaps the profile.
         self.assertEqual(self.profile.count('"profile":"workflow-impl-low"'), 1)
