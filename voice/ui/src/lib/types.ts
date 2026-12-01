@@ -87,6 +87,12 @@ export interface TranscribeResponse {
   backend: 'local' | 'whisper_cpp' | 'openai' | 'router'
 }
 
+export interface SetupLanguageResponse {
+  language: string
+  model: string
+  piper_available: boolean
+}
+
 export type SpeakRequest = {
   text: string
   /** Markdown prose by default; plain preserves already-rendered selections. */
@@ -129,8 +135,15 @@ export interface ModelsListResponse {
   active: string
   models_dir: string
   models: ModelInfo[]
+  whisper_languages?: string[]
+  custom_models?: CustomModelEntry[]
 }
 
+export interface CustomModelEntry {
+  path: string
+  name: string
+  size_bytes: number | null
+}
 export type ModelsDownloadRequest = {
   id?: string
 }
@@ -151,6 +164,8 @@ export interface ModelsRemoveResponse {
 }
 
 export interface DoctorResponse {
+  /** Saved by Voice Setup after the selected models are ready. */
+  setup_completed?: boolean
   /** The fn key as the dictation key (macOS; needs Input Monitoring). Absent on older workers. */
   fn_key?: { available: boolean; problem?: string }
   stt: {
@@ -158,6 +173,7 @@ export interface DoctorResponse {
     model: string
     installed: boolean
     loaded: boolean
+    whisper_device?: 'cpu' | 'vulkan' | 'metal'
     live_model: string
     live_installed: boolean
     live_loaded: boolean
@@ -166,6 +182,7 @@ export interface DoctorResponse {
     problem?: string
     final_model: string
     final_state: 'off' | 'missing' | 'downloading' | 'installed' | 'loaded' | 'unknown'
+    final_device?: 'cpu' | 'cuda' | 'coreml' | 'vulkan'
     final_load_ms?: number
   }
   tts: {

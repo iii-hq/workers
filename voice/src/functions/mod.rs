@@ -1,4 +1,4 @@
-//! The worker's public surface: twelve functions over one engine, one session
+//! The worker's public surface: functions over one engine, one session
 //! registry and one speaker.
 //!
 //! Every handler reads the live config snapshot per call so a configuration
@@ -9,6 +9,7 @@
 pub mod catalog;
 pub mod dictation;
 pub mod doctor;
+pub mod setup;
 pub mod speak;
 pub mod speech_prepare;
 pub mod transcribe;
@@ -84,6 +85,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             dictation::LIST_DESC,
         ),
         spec::<transcribe::Request, transcribe::Response>(transcribe::ID, transcribe::DESC),
+        spec::<setup::Request, setup::Response>(setup::ID, setup::DESC),
         spec::<speak::Request, speak::Response>(speak::ID, speak::DESC),
         spec::<speech_prepare::Request, speech_prepare::Response>(
             speech_prepare::ID,
@@ -91,6 +93,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<speak::StopRequest, speak::StopResponse>(speak::STOP_ID, speak::STOP_DESC),
         spec::<catalog::ListRequest, catalog::ListResponse>(catalog::LIST_ID, catalog::LIST_DESC),
+        spec::<catalog::InspectCustomRequest, catalog::CustomModelEntry>(
+            catalog::INSPECT_CUSTOM_ID,
+            catalog::INSPECT_CUSTOM_DESC,
+        ),
         spec::<catalog::DownloadRequest, catalog::DownloadResponse>(
             catalog::DOWNLOAD_ID,
             catalog::DOWNLOAD_DESC,
@@ -154,6 +160,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
         transcribe::DESC,
         transcribe::handle
     );
+    register!(iii, state, setup::ID, setup::DESC, setup::detect_language);
     register!(iii, state, speak::ID, speak::DESC, speak::handle);
     register!(
         iii,
@@ -169,6 +176,13 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
         catalog::LIST_ID,
         catalog::LIST_DESC,
         catalog::list
+    );
+    register!(
+        iii,
+        state,
+        catalog::INSPECT_CUSTOM_ID,
+        catalog::INSPECT_CUSTOM_DESC,
+        catalog::inspect_custom
     );
     register!(
         iii,
@@ -194,7 +208,7 @@ mod tests {
     #[test]
     fn every_function_id_is_namespaced_and_unique() {
         let ids: Vec<&str> = catalog().iter().map(|s| s.function_id).collect();
-        assert_eq!(ids.len(), 12);
+        assert_eq!(ids.len(), 14);
         for id in &ids {
             assert!(id.starts_with("voice::"), "{id}");
         }

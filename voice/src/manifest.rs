@@ -16,8 +16,8 @@ pub struct ModuleManifest {
     pub supported_targets: Vec<String>,
 }
 
-pub const DESCRIPTION: &str = "Speak to the console: local streaming speech-to-text for dictation and file \
-     transcription, read-aloud of replies, and an optional OpenAI-compatible audio \
+pub const DESCRIPTION: &str = "Speak to the console: local streaming speech-to-text for dictation, embedded Whisper \
+     for final-pass and file transcription, read-aloud of replies, and an optional OpenAI-compatible audio \
      endpoint, with a mic chip in every chat and a voice page.";
 
 pub fn build_manifest() -> ModuleManifest {

@@ -2383,6 +2383,7 @@ workers:
         name: rust
         version: 1.97.1
       binary: voice
+      # Whisper uses embedded Metal on macOS and Vulkan on Linux.
       targets:
       - x86_64-apple-darwin
       - aarch64-apple-darwin
