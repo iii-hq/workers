@@ -41,7 +41,7 @@ describe('WebHost', () => {
     const first = JSON.parse(host.wire.find((w) => w.dir === 'toVm')!.text)
     expect(first[0][0]).toBe(1)
     expect(first[0][1].env.platform).toBe('web')
-    expect(first[0][1].catalog).toBe(3)
+    expect(first[0][1].catalog).toBe(4)
     expect(first[1]).toEqual([6, 1, 'root', {}])
     const root = host.tree.view(state.roots.get(1)!)!
     expect(root.type).toBe('Page')

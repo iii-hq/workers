@@ -83,8 +83,8 @@ pub async fn relay(
             Ok(pair) => pair,
             Err(e) => {
                 tracing::warn!(
-                    error = %e,
-                    target = %crate::redact_url(&target),
+                    error = %crate::dial_error_kind(&e),
+                    target = %crate::url_shape(&target),
                     "failed to dial the engine endpoint; closing downstream (1011)"
                 );
                 let mut client = client;

@@ -37,6 +37,7 @@ pub const PRE_GENERATE_FN: &str = "memory::hook::pre-generate";
 pub const TURN_COMPLETED_FN: &str = "memory::on-turn-completed";
 pub const EXTRACT_JOB_FN: &str = "memory::extract-job";
 pub const SESSION_DELETED_FN: &str = "memory::on-session-deleted";
+pub const TICKET_CHANGED_FN: &str = "memory::on-ticket-changed";
 
 pub const PRE_GENERATE_DESC: &str = "Internal: target of the harness::hook::on-pre-generate observer — injects the session \
      bank's rules into the system prompt and its pinned and recalled memories as one appended \
@@ -50,6 +51,9 @@ pub const EXTRACT_JOB_DESC: &str = "Internal: target of the queue::on-message ob
      queue is refused, whoever calls it.";
 pub const SESSION_DELETED_DESC: &str = "Internal: target of the session::on-deleted observer — drops the session's extraction \
      cursor and state. A direct call is refused.";
+pub const TICKET_CHANGED_DESC: &str = "Internal: target of the kanban::on-change observer — keeps the board's closed \
+     (done or canceled) ticket keys, whose memory lines turns are no longer given. A direct call \
+     is refused.";
 /// Durable queue (the queue worker, in this worker's namespace) carrying
 /// one extraction job per completed turn: retries + DLQ instead of a lost
 /// pass when this worker restarts mid-extraction.
@@ -740,8 +744,10 @@ pub(crate) async fn injection(
     // would lift a layer's weak match level with the bank's strong hits,
     // in the ranking and against `select`'s relevance cut.
     let mut bm25_max = 0.0_f32;
+    // Untold lines (see `untold`) are told to no one, so they set no scale either.
+    let now = now_ms();
     for (name, b, layered) in &sources {
-        let keep = |m: &Memory| keeps(name, *layered, m);
+        let keep = |m: &Memory| keeps(name, *layered, m) && !untold(deps, m, now);
         bm25_max = bm25_max.max(b.bm25_max(&query, keep).await);
     }
     let (mut hits, mut held) = (Vec::new(), HashMap::new());
@@ -787,12 +793,11 @@ pub(crate) async fn injection(
         }
         ranked.push((m, s));
     }
-    // An expired line (see `Memory::expired`) is never told, but ranks like a pinned one:
+    // An untold line (see `untold`) is never told, but ranks like a pinned one:
     // the older line it supersedes stays hidden, and it takes no slot.
-    let now = now_ms();
     let hidden: HashSet<String> = ranked
         .iter()
-        .filter(|(m, _)| m.expired(now))
+        .filter(|(m, _)| untold(deps, m, now))
         .map(|(m, _)| m.id.clone())
         .chain(pinned_ids)
         .collect();
@@ -808,7 +813,7 @@ pub(crate) async fn injection(
     let mut tagged = Vec::new();
     for &(name, b, layered) in &sources {
         for m in b.tagged(&linked).await {
-            if keeps(name, layered, &m) && !m.expired(now) {
+            if keeps(name, layered, &m) && !untold(deps, &m, now) {
                 held.entry(m.id.clone()).or_insert(name);
                 tagged.push(m);
             }
@@ -828,6 +833,13 @@ pub(crate) async fn injection(
         .collect();
     tell(&mut out, bank_name, pinned, recalled, cfg, reminder);
     out
+}
+
+/// A line no turn is told: expired ([`Memory::expired`]), or live, unpinned
+/// and naming only tickets the kanban board closed
+/// ([`crate::resolved::ClosedTickets::hides`]). Hidden, not retired.
+fn untold(deps: &Deps, m: &Memory, now: u64) -> bool {
+    m.expired(now) || (m.is_live() && !m.pinned && deps.closed_tickets.hides(&m.text))
 }
 
 /// Fills `out`'s message: the `pinned` lines, the `recalled` ones that fit
@@ -1072,11 +1084,12 @@ fn two_subjects(a: &Memory, b: &Memory) -> bool {
 /// the current statement takes its place, whatever the newer's own rank or
 /// relevance. `seen` holds the memory lines the window shows: a rewording of
 /// one is not sent again. `pinned` holds the ids of the pinned lines the turn
-/// opens with, and of the expired lines it never tells (unpinned): they rank
-/// like any hit, so a line they supersede is still not told, but take no place
-/// in the pool (up to as many again) or a slot, and an expired one sets no bar
-/// or subject. Those that stand come last, so [`with_updates`] still links
-/// their newer statements; the caller drops them.
+/// opens with, and of the expired lines it never tells (unpinned). A pinned
+/// line ranks like any hit but takes no place in the quota or a slot; those
+/// that stand come last, so [`with_updates`] still links their newer
+/// statements, and the caller drops them. An expired line stays out of the
+/// pool and sets no bar or subject: it only hides the older lines it
+/// supersedes, or passes them on to its own newer statement.
 pub fn select(
     hits: Vec<(Memory, f32)>,
     evidence: &HashMap<String, Evidence>,
@@ -1089,15 +1102,11 @@ pub fn select(
     // Every question word `a` matched, `b` matched too.
     let within = |a: &Evidence, b: &Evidence| a.matched.iter().all(|t| b.matched.contains(t));
     // Evidence: a word of the question, or a meaning above the model's floor.
-    // An expired line (in `pinned`, not pinned) is never told: it sets no bar or subject.
-    let told = |m: &Memory| m.pinned || !pinned.contains(&m.id);
-    // A pinned or expired line takes no place in the quota, so neither crowds
-    // recall out; expired ones up to as many again, so the pool stays bounded.
-    // shortcut: past that, an older line an expired one supersedes can be told;
-    // raise the bound if a bank of stale lines shows it.
+    // A pinned line takes no place in the quota, so pins never crowd recall out.
+    // An expired line (in `pinned`, not pinned) is never told: it stays out of
+    // `pool`, setting no bar or subject, and only hides the older lines it supersedes.
     let mut room = POOL_PER_SLOT.saturating_mul(limit);
-    let mut spare = room;
-    let mut pool: Vec<(Memory, f32)> = Vec::new();
+    let (mut pool, mut expired): (Vec<(Memory, f32)>, Vec<Memory>) = (Vec::new(), Vec::new());
     for (m, s) in hits
         .into_iter()
         .filter(|(m, _)| !ev(m).matched.is_empty() || ev(m).cosine.is_some())
@@ -1105,42 +1114,44 @@ pub fn select(
         if room == 0 {
             break;
         }
-        if !told(&m) {
-            if spare == 0 {
-                continue;
-            }
-            spare -= 1;
-        } else if !pinned.contains(&m.id) {
+        if !m.pinned && pinned.contains(&m.id) {
+            expired.push(m);
+            continue;
+        }
+        if !pinned.contains(&m.id) {
             room -= 1;
         }
         pool.push((m, s));
     }
-    // Each stale line's newest superseder in `pool` (reversed: a tie goes to the better-ranked).
-    let newest: Vec<Option<usize>> = pool
-        .iter()
-        .map(|(old, _)| {
-            if old.pinned {
-                return None;
-            }
-            let newer = pool.iter().enumerate().filter(|(_, (new, _))| {
-                new.last_stated() > old.last_stated()
-                    && !unrelated(old, new)
-                    // An older line answering a word the newer lacks stays.
-                    && within(ev(old), ev(new))
-                    && extract::supersedes(&old.text, &new.text)
-            });
-            newer
-                .rev()
-                .max_by_key(|(_, (new, _))| new.last_stated())
-                .map(|(j, _)| j)
-        })
-        .collect();
+    // `pool`, then the expired lines: an index past `pool` is a line told to no one.
+    let lines: Vec<&Memory> = pool.iter().map(|(m, _)| m).chain(&expired).collect();
+    // A stale line's newest superseder in `lines` (reversed: a tie goes to the better-ranked).
+    let superseder = |k: usize| {
+        let old = lines[k];
+        if old.pinned {
+            return None;
+        }
+        let newer = lines.iter().enumerate().filter(|(_, new)| {
+            new.last_stated() > old.last_stated()
+                && !unrelated(old, new)
+                // An older line answering a word the newer lacks stays.
+                && within(ev(old), ev(new))
+                && extract::supersedes(&old.text, &new.text)
+        });
+        newer
+            .rev()
+            .max_by_key(|(_, new)| new.last_stated())
+            .map(|(j, _)| j)
+    };
+    // For the pool only: an expired line's superseder is looked up when a chain
+    // reaches it, so the expired lines are never compared with one another.
+    let newest: Vec<Option<usize>> = (0..pool.len()).map(superseder).collect();
     // Without the stale lines, so a stale best hit never sets the bar. Visible
     // hits count: a strong one already shown still sets it.
     let best = pool
         .iter()
         .zip(&newest)
-        .filter(|((m, _), newer)| newer.is_none() && told(m))
+        .filter(|(_, newer)| newer.is_none())
         .map(|((m, _), _)| ev(m).relevance)
         .fold(0.0, f32::max);
     // Holds two of the question's words, or its one; or two of those it uses
@@ -1174,15 +1185,11 @@ pub fn select(
     // one word with each ("great, carry on" beside a "great" and a "carry" memory)
     // anchors itself; per-hit anchors alone lose two needed lines in the MiniLM hybrid
     // eval (q-id-apelido, q-evt-next-week): revisit when a per-hit signal delivers them.
-    let covered: HashSet<&String> = pool
-        .iter()
-        .filter(|(m, _)| told(m))
-        .flat_map(|(m, _)| &ev(m).matched)
-        .collect();
+    let covered: HashSet<&String> = pool.iter().flat_map(|(m, _)| &ev(m).matched).collect();
     // The question's term count, the same on every hit.
     let terms = pool.first().map_or(0, |(m, _)| ev(m).terms);
     let anchored = (!covered.is_empty() && covered.len() >= terms.min(2))
-        || pool.iter().filter(|(m, _)| told(m)).any(|(m, _)| {
+        || pool.iter().any(|(m, _)| {
             let e = ev(m);
             alone(e) || (e.cosine.is_some() && e.z.is_none())
         });
@@ -1190,7 +1197,6 @@ pub fn select(
     // that hit matched.
     let named: HashSet<String> = pool
         .iter()
-        .filter(|(m, _)| told(m))
         .flat_map(|(m, _)| {
             let e = ev(m);
             subjects(m).into_iter().filter(move |s| {
@@ -1220,10 +1226,15 @@ pub fn select(
     let mut order: Vec<usize> = Vec::new();
     for (i, (m, _)) in pool.iter().enumerate() {
         let mut current = i;
-        while let Some(newer) = newest[current] {
+        // Each step is a newer statement, so the chain ends.
+        while let Some(newer) = newest
+            .get(current)
+            .copied()
+            .unwrap_or_else(|| superseder(current))
+        {
             current = newer;
         }
-        if stands(m) && !order.contains(&current) {
+        if current < pool.len() && stands(m) && !order.contains(&current) {
             order.push(current);
         }
     }
@@ -1751,6 +1762,28 @@ pub async fn extract_job(deps: &Arc<Deps>, input: ExtractJobInput) -> Result<Ack
 pub struct SessionDeletedInput {
     #[serde(default)]
     pub session_id: String,
+}
+
+/// What memory reads of a `kanban::on-change` delivery: a ticket event's name,
+/// key, status and time, or `config.updated` (no ticket). The rest of the
+/// event is ignored.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TicketChangedInput {
+    #[serde(default)]
+    pub event: String,
+    #[serde(default)]
+    pub ticket_key: Option<String>,
+    #[serde(default)]
+    pub ticket: Option<TicketState>,
+    #[serde(default)]
+    pub at: Option<String>,
+}
+
+/// The ticket's column, the only field of it memory reads.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TicketState {
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 /// GC the per-session extraction cursor and state (pending slot, ranges,
@@ -5296,6 +5329,30 @@ Formal."
     }
 
     #[tokio::test]
+    async fn an_expired_line_sets_no_lexical_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = Arc::new(offline_deps(dir.path(), offline_cfg(6)));
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        for m in [
+            // On both question words, far above the durable line's one.
+            Memory {
+                stated_at: Some(now_ms() - 8 * 86_400_000),
+                ..memory(
+                    "fp-round",
+                    "KAN-158 nightly backups: nightly backups round, nightly backups retry.",
+                )
+            },
+            memory("fp-key", "Backups are encrypted with the ops key."),
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let out = asked_turn(&deps, "expired-scale", "user", "main", "nightly backups?").await;
+        let block = memory_block(&out);
+        assert!(block.contains("ops key"), "{block}");
+        assert!(!block.contains("KAN-158"), "{block}");
+    }
+
+    #[tokio::test]
     async fn an_expired_note_never_joins_a_told_line() {
         let dir = tempfile::tempdir().unwrap();
         let deps = Arc::new(offline_deps(dir.path(), offline_cfg(6)));
@@ -5321,6 +5378,175 @@ Formal."
         let block = memory_block(&out);
         assert!(block.contains("dana"), "{block}");
         assert!(!block.contains("kai"), "{block}");
+    }
+
+    /// Offline deps whose kanban board closed `keys`.
+    fn closed_board(dir: &std::path::Path, cfg: WorkerConfig, keys: &[&str]) -> Arc<Deps> {
+        Arc::new(Deps {
+            closed_tickets: crate::resolved::ClosedTickets::of(keys),
+            ..offline_deps(dir, cfg)
+        })
+    }
+
+    /// A line stated now: a work item's is far from expiring.
+    fn fresh(id: &str, text: &str) -> Memory {
+        Memory {
+            stated_at: Some(now_ms()),
+            ..memory(id, text)
+        }
+    }
+
+    #[test]
+    fn a_retired_or_pinned_line_on_closed_tickets_is_not_untold() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = closed_board(dir.path(), offline_cfg(6), &["KAN-158"]);
+        let line = fresh("fp-done", "KAN-158 shipped.");
+        assert!(untold(&deps, &line, now_ms()));
+        // A retired line still leads recall to its live successor.
+        let retired = Memory {
+            invalid_at: Some(now_ms()),
+            ..line.clone()
+        };
+        assert!(!untold(&deps, &retired, now_ms()));
+        let pinned = Memory {
+            pinned: true,
+            ..line
+        };
+        assert!(!untold(&deps, &pinned, now_ms()));
+    }
+
+    #[tokio::test]
+    async fn a_line_naming_only_closed_tickets_leaves_turns_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        // No pinned line opens the turn, so recall ranks the pinned one.
+        let cfg = WorkerConfig {
+            pinned_limit: 0,
+            ..offline_cfg(6)
+        };
+        let deps = closed_board(dir.path(), cfg, &["KAN-158", "KAN-159"]);
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        let line = |id: &str, subject: &str, key: &str| {
+            let text = format!("The {subject} review round of {key} is waiting on Dana.");
+            Memory {
+                entities: vec![subject.into()],
+                ..fresh(id, &text)
+            }
+        };
+        for m in [
+            line("fp-done", "ledger", "KAN-158"),
+            line("fp-canceled", "billing", "KAN-159"),
+            line("fp-open", "search", "KAN-160"),
+            line("fp-mixed", "payouts", "KAN-158 and KAN-161"),
+            Memory {
+                pinned: true,
+                ..line("fp-pin", "refunds", "KAN-158")
+            },
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let question = "which review round is waiting?";
+        let out = asked_turn(&deps, "closed-user", "user", "main", question).await;
+        let ids = out.annotations.unwrap()["memory_ids"].clone();
+        let mut told: Vec<&str> = ids
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        told.sort_unstable();
+        assert_eq!(told, ["fp-mixed", "fp-open", "fp-pin"]);
+
+        let preview = crate::functions::preview::preview(
+            &deps,
+            crate::functions::preview::PreviewRequest {
+                bank: Some("main".into()),
+                query: question.into(),
+            },
+        )
+        .await
+        .unwrap();
+        let previewed: Vec<&str> = preview
+            .memories
+            .iter()
+            .map(|p| p.memory.id.as_str())
+            .collect();
+        assert_eq!(json!(previewed), ids);
+        // Hidden, not retired.
+        assert!(bank.get("fp-done").await.unwrap().is_live());
+    }
+
+    #[tokio::test]
+    async fn a_closed_tickets_line_sets_no_lexical_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = closed_board(dir.path(), offline_cfg(6), &["KAN-158"]);
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        for m in [
+            fresh(
+                "fp-round",
+                "KAN-158 nightly backups: nightly backups round, nightly backups retry.",
+            ),
+            memory("fp-key", "Backups are encrypted with the ops key."),
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let out = asked_turn(&deps, "closed-scale", "user", "main", "nightly backups?").await;
+        let block = memory_block(&out);
+        assert!(block.contains("ops key"), "{block}");
+        assert!(!block.contains("KAN-158"), "{block}");
+    }
+
+    #[tokio::test]
+    async fn a_closed_tickets_line_still_hides_what_it_supersedes() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = closed_board(dir.path(), offline_cfg(6), &["KAN-158"]);
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        for m in [
+            Memory {
+                entities: vec!["export".into()],
+                stated_at: Some(now_ms() - 20 * 86_400_000),
+                ..memory("fp-02", "The nightly export runs at 02:00.")
+            },
+            Memory {
+                entities: vec!["export".into()],
+                ..fresh("fp-04", "The nightly export now runs at 04:00 (KAN-158).")
+            },
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let question = "when does the nightly export run?";
+        let out = asked_turn(&deps, "closed-newer", "user", "main", question).await;
+        let block = memory_block(&out);
+        assert!(
+            !block.contains("02:00") && !block.contains("04:00"),
+            "{block}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_closed_tickets_note_never_joins_a_told_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = closed_board(dir.path(), offline_cfg(6), &["KAN-191"]);
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        for m in [
+            Memory {
+                entities: vec!["payments-api".into(), "dana".into()],
+                stated_at: Some(now_ms() - 20 * 86_400_000),
+                ..memory("fp-oncall", "dana is on call for payments-api")
+            },
+            // Newer, on one of its subjects, sharing no word of the question:
+            // recall never ranks it, only the told line's subject links it.
+            Memory {
+                entities: vec!["dana".into()],
+                ..fresh("fp-left", "dana left the company in KAN-191.")
+            },
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let question = "who is on call for payments-api?";
+        let out = asked_turn(&deps, "closed-note", "user", "main", question).await;
+        let block = memory_block(&out);
+        assert!(block.contains("on call"), "{block}");
+        assert!(!block.contains("left the company"), "{block}");
     }
 
     #[tokio::test]
@@ -5538,11 +5764,102 @@ Formal."
             .into_iter()
             .map(|(m, _)| m.id)
             .collect();
-        assert_eq!(ids[..2], ["fp-alone", "fp-share"], "{ids:?}");
-        assert_eq!(
-            ids.len() - 2,
-            2 * POOL_PER_SLOT,
-            "the expired ones kept: {ids:?}"
+        assert_eq!(ids, ["fp-alone", "fp-share"], "never told: {ids:?}");
+    }
+
+    #[test]
+    fn an_expired_line_hides_what_it_supersedes_behind_any_number_of_expired_lines() {
+        let at = |days: u64| Some(now_ms() - days * 86_400_000);
+        // More expired lines ranked first than the pool holds told ones.
+        let mut hits: Vec<(Memory, f32)> = (0..10)
+            .map(|n| {
+                (
+                    memory(&format!("fp-old{n}"), &format!("old status {n}")),
+                    1.0,
+                )
+            })
+            .collect();
+        hits.push((
+            Memory {
+                stated_at: at(8),
+                ..memory("fp-04", "The nightly backup now runs at 04:00.")
+            },
+            0.9,
+        ));
+        hits.push((
+            Memory {
+                stated_at: at(20),
+                ..memory("fp-02", "The nightly backup runs at 02:00.")
+            },
+            0.8,
+        ));
+        let evidence: HashMap<String, Evidence> = hits
+            .iter()
+            .map(|(m, _)| (m.id.clone(), words(3, 3, 1.0)))
+            .collect();
+        let hidden: HashSet<String> = hits[..11].iter().map(|(m, _)| m.id.clone()).collect();
+        let told = select(hits, &evidence, &HashSet::new(), &hidden, 1);
+        assert!(told.is_empty(), "{told:?}");
+    }
+
+    #[test]
+    fn a_change_told_through_an_expired_line_reaches_its_current_statement() {
+        let at = |days: u64| Some(now_ms() - days * 86_400_000);
+        let (old, mid, new) = (
+            "The nightly backup runs at 02:00.",
+            "KAN-158 moved the nightly backup job to 04:00 now.",
+            "The backup job now starts at 05:00.",
+        );
+        // Only through the expired line does the oldest reach the newest.
+        assert!(extract::supersedes(old, mid) && extract::supersedes(mid, new));
+        assert!(!extract::supersedes(old, new));
+        let hits = vec![
+            (
+                memory(
+                    "fp-coffee",
+                    "The office coffee machine is on the third floor.",
+                ),
+                1.0,
+            ),
+            (
+                Memory {
+                    stated_at: at(30),
+                    ..memory("fp-02", old)
+                },
+                0.9,
+            ),
+            (
+                Memory {
+                    stated_at: at(10),
+                    ..memory("fp-04", mid)
+                },
+                0.8,
+            ),
+            (
+                Memory {
+                    stated_at: at(2),
+                    ..memory("fp-05", new)
+                },
+                0.3,
+            ),
+        ];
+        // The newest line is too weak to stand on its own beside the coffee line.
+        let evidence: HashMap<String, Evidence> = hits
+            .iter()
+            .map(|(m, _)| {
+                let relevance = if m.id == "fp-05" { 0.1 } else { 1.0 };
+                (m.id.clone(), words(1, 3, relevance))
+            })
+            .collect();
+        let hidden: HashSet<String> = HashSet::from(["fp-04".to_string()]);
+        let ids: Vec<String> = select(hits, &evidence, &HashSet::new(), &hidden, 2)
+            .into_iter()
+            .map(|(m, _)| m.id)
+            .collect();
+        assert!(ids.contains(&"fp-05".to_string()), "{ids:?}");
+        assert!(
+            !ids.iter().any(|id| id == "fp-02" || id == "fp-04"),
+            "{ids:?}"
         );
     }
 

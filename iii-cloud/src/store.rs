@@ -28,6 +28,9 @@ pub struct PendingMerge {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunWrote {
     pub files: std::collections::BTreeMap<String, String>,
+    /// The paths of `files` that the run created (untracked, not there when it began).
+    #[serde(default)]
+    pub created: Vec<String>,
     /// The tracked files the last run rewrote that were put back, and the folder holding their
     /// rewritten versions (inside that run's folder).
     #[serde(default)]
@@ -238,6 +241,8 @@ impl State {
                 })
                 || s.pr.as_ref().is_some_and(|p| p.head_sha == c.commit)
                 || s.deploys.iter().any(|d| d.commit.sha == c.commit)
+                // The run going is held by this check: pruning it would lose the run's record.
+                || c.run.as_ref().is_some_and(|r| r.status == RunStatus::Running)
         };
         let mut kept = 0;
         let all = std::mem::take(&mut self.checks);

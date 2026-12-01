@@ -10,7 +10,7 @@ use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::types::*;
 
-fn text(v: &Value, k: &str) -> Option<String> {
+pub(crate) fn text(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(Value::as_str).map(str::to_owned)
 }
 

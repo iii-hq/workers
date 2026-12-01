@@ -145,6 +145,7 @@ async fn change_functions_register_private_and_deliver_writes_to_bank_filtered_o
     };
     let deps = Arc::new(Deps {
         hook_binding: Arc::default(),
+        closed_tickets: Default::default(),
         iii: worker.clone(),
         store: Arc::new(RwLock::new(Arc::new(
             Store::open(dir.path().to_path_buf()).unwrap(),

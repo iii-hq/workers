@@ -3,12 +3,22 @@
 // through `iii-cloud::api`; a read that fails or answers nothing hides its part.
 
 import type { Host } from '@iii-dev/console-ui'
-import { clock } from './asked'
 import { useCloud } from './api'
+import { clock } from './asked'
 import { envPageUrl, plural, when } from './model'
+import { Dot, Mono, NewTabHint, SectionCard } from './parts'
 import type { Route } from './route'
-import { Dot, Mono, SectionCard } from './parts'
-import type { Activity, CloudPlan, Domains, Health, LogHistogram, Machines, PlanIssue, Resources, Status } from './types'
+import type {
+  Activity,
+  CloudPlan,
+  Domains,
+  Health,
+  LogHistogram,
+  Machines,
+  PlanIssue,
+  Resources,
+  Status,
+} from './types'
 
 /** The plan of a branch that deploys by pull request: its blocking issues, or null when it can deploy (or isn't read). */
 export function usePlanBlock(host: Host, status: Status, envId: string, read: boolean) {
@@ -17,7 +27,6 @@ export function usePlanBlock(host: Host, status: Status, envId: string, read: bo
   const issues = p && !p.can_deploy ? [...p.plan.issues, ...(p.plan.deploy_issues ?? [])].filter(blocks) : []
   return { issues: issues.length ? issues : null, source: p?.plan.source ?? null, refetch: plan.refetch }
 }
-export type PlanBlock = ReturnType<typeof usePlanBlock>
 
 const blocks = (i: PlanIssue) => i.severity === 'block'
 
@@ -30,7 +39,13 @@ export function issueWords(i: PlanIssue): { where: string | null; what: string }
     // "container 'http': worker directory api/workers/http does not exist" reads as a sentence.
     const m = said.match(/^container '([^']+)': (.*)$/)
     const s = m ? `Container ${m[1]}: the ${m[2]}` : said
-    return { where, what: `${s.charAt(0).toUpperCase()}${s.slice(1).replace(/\.$/, '').replace(/ does not exist$/, " doesn't exist")}.` }
+    return {
+      where,
+      what: `${s.charAt(0).toUpperCase()}${s
+        .slice(1)
+        .replace(/\.$/, '')
+        .replace(/ does not exist$/, " doesn't exist")}.`,
+    }
   }
   if (i.code === 'LOCK_MISSING') return { where, what: "The lock file isn't in the repository." }
   const words = i.code.toLowerCase().replace(/_/g, ' ')
@@ -112,7 +127,10 @@ export function LogsCell({
               style={h ? { height: `${Math.max(3, Math.round((h / top) * 22))}px` } : undefined}
             >
               {x.error ? (
-                <span className="iii-cloud-spark-err" style={{ height: `${Math.max(2, Math.round((x.error / h) * 100))}%` }} />
+                <span
+                  className="iii-cloud-spark-err"
+                  style={{ height: `${Math.max(2, Math.round((x.error / h) * 100))}%` }}
+                />
               ) : null}
             </span>
           )
@@ -164,16 +182,26 @@ export function WorkersPanel({
         ? plural(groups.length, 'group')
         : undefined
   const workers = [...health.workers].sort((a, b) => a.worker.localeCompare(b.worker))
+  // Several groups run workers of the same name (database, queue, state): each tile sits under its group's name.
+  const names = [...new Set(workers.map((w) => w.group ?? ''))].sort()
+  const byGroup = names.length > 1 ? names : ['*']
   return (
     <SectionCard title="Workers" end={end ? <span className="iii-cloud-desc">{end}</span> : undefined}>
-      <ul className="iii-cloud-workers">
-        {workers.map((w) => (
-          <li key={`${w.group ?? ''}/${w.worker}`} className="iii-cloud-worker">
-            <Dot tone={!w.ready ? 'alert' : w.crashloop || (w.restarts ?? 0) > 0 ? 'warn' : 'ok'} />
-            {w.worker}
-          </li>
-        ))}
-      </ul>
+      {byGroup.map((g) => (
+        <div key={g}>
+          {g === '*' ? null : <p className="iii-cloud-lbl iii-cloud-faint">{g ? `Group ${g}` : 'No group'}</p>}
+          <ul className="iii-cloud-workers">
+            {workers
+              .filter((w) => g === '*' || (w.group ?? '') === g)
+              .map((w) => (
+                <li key={`${w.group ?? ''}/${w.worker}`} className="iii-cloud-worker">
+                  <Dot tone={!w.ready ? 'alert' : w.crashloop || (w.restarts ?? 0) > 0 ? 'warn' : 'ok'} />
+                  {w.worker}
+                </li>
+              ))}
+          </ul>
+        </div>
+      ))}
       <p className="iii-cloud-desc iii-cloud-workers-foot">
         <span className="iii-cloud-grow">
           {down.length
@@ -185,6 +213,7 @@ export function WorkersPanel({
         {restartUrl ? (
           <a className="iii-cloud-link" href={restartUrl} target="_blank" rel="noreferrer">
             Restart in iii cloud
+            <NewTabHint />
           </a>
         ) : null}
       </p>
@@ -252,6 +281,7 @@ export function AddressPanel({
         {url ? (
           <a className="iii-cloud-mono iii-cloud-url iii-cloud-link" href={url} target="_blank" rel="noreferrer">
             {url.replace(/^https?:\/\//, '')}
+            <NewTabHint />
           </a>
         ) : null}
         {d?.domains.map((x) => {
@@ -272,6 +302,7 @@ export function AddressPanel({
                 {' '}
                 <a className="iii-cloud-link" href={console} target="_blank" rel="noreferrer">
                   Add one in iii cloud
+                  <NewTabHint />
                 </a>
               </>
             ) : null}

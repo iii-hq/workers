@@ -1,0 +1,114 @@
+//! Detect the language of a short microphone sample with embedded Whisper.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{AppState, catalog};
+use crate::{audio, models, whisper_cpp};
+
+pub const ID: &str = "voice::setup::detect_language";
+pub const DESC: &str = "Detect spoken language from a short 16 kHz mono PCM16 sample. Downloads \
+                        Whisper tiny if needed. Uses embedded Whisper and leaves settings alone.";
+
+const MODEL: &str = "whisper-tiny";
+const SAMPLE_RATE: usize = audio::TARGET_SAMPLE_RATE as usize;
+const MAX_SAMPLE_BYTES: usize = 10 * SAMPLE_RATE * size_of::<i16>();
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Request {
+    /// Two to ten seconds of little-endian 16 kHz mono PCM16, encoded as base64.
+    pub pcm16_base64: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Response {
+    pub language: String,
+    pub model: String,
+    /// Whether the configured Piper executable is available on the worker.
+    pub piper_available: bool,
+}
+
+pub async fn detect_language(state: &AppState, req: Request) -> Result<Response, String> {
+    let mut cfg = state.cfg.read().await.as_ref().clone();
+    let cap = MAX_SAMPLE_BYTES.min(cfg.max_audio_bytes);
+    let samples = speech_sample(&req.pcm16_base64, cap)?;
+    whisper_cpp::check_embedded_cpu()?;
+
+    let model = models::find(MODEL).ok_or("Whisper tiny is missing from the model catalog")?;
+    models::download(
+        model,
+        &cfg.models_path(),
+        Some(catalog::progress_sink(state)),
+    )
+    .await?;
+    cfg.stt.whisper_cpp.command.clear();
+    cfg.stt.whisper_cpp.model = model.id.to_owned();
+    let transcript = state
+        .engine
+        .whisper
+        .transcribe(&cfg, samples, Some("auto"))
+        .await?;
+    let language = transcript
+        .detected_language
+        .filter(|_| transcript.text.chars().any(char::is_alphanumeric))
+        .ok_or("No speech was recognized. Record a sentence and try again.")?;
+
+    let piper_available =
+        tokio::task::spawn_blocking(move || which::which(cfg.tts.piper.command).is_ok())
+            .await
+            .map_err(|err| format!("Could not check for Piper: {err}"))?;
+    Ok(Response {
+        language,
+        model: model.id.to_owned(),
+        piper_available,
+    })
+}
+
+fn speech_sample(encoded: &str, cap: usize) -> Result<Vec<f32>, String> {
+    if encoded.trim().len() > cap.div_ceil(3) * 4 {
+        return Err("The recording exceeds the audio size limit.".into());
+    }
+    let samples = audio::decode_pcm16_base64(encoded, cap)?;
+    if samples.len() < 2 * SAMPLE_RATE {
+        return Err("Record a sentence of at least two seconds.".into());
+    }
+    if samples
+        .iter()
+        .filter(|sample| sample.abs() > 0.002)
+        .take(SAMPLE_RATE / 10)
+        .count()
+        < SAMPLE_RATE / 10
+    {
+        return Err("The recording is too quiet. Speak into the microphone and try again.".into());
+    }
+    Ok(samples)
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    use super::*;
+
+    #[test]
+    fn rejects_silence_before_downloading_the_detection_model() {
+        let silence = STANDARD.encode(vec![0_u8; MAX_SAMPLE_BYTES]);
+        assert!(
+            speech_sample(&silence, MAX_SAMPLE_BYTES)
+                .unwrap_err()
+                .contains("too quiet")
+        );
+    }
+
+    #[test]
+    fn rejects_short_and_oversize_samples() {
+        let short = STANDARD.encode([100_u8; 32]);
+        assert!(
+            speech_sample(&short, MAX_SAMPLE_BYTES)
+                .unwrap_err()
+                .contains("two seconds")
+        );
+        let oversize = STANDARD.encode(vec![100_u8; MAX_SAMPLE_BYTES + 2]);
+        assert!(speech_sample(&oversize, MAX_SAMPLE_BYTES).is_err());
+    }
+}

@@ -27,7 +27,7 @@ fn secret_name_ok(name: &str) -> bool {
 
 pub async fn connect(ctx: &Arc<Ctx>, request: ConnectRequest) -> Res<Connection> {
     match request {
-        ConnectRequest::Browser => start_browser(ctx).await,
+        ConnectRequest::Browser {} => start_browser(ctx).await,
         ConnectRequest::ApiKey {
             secret,
             team_id,
@@ -64,6 +64,24 @@ pub fn device_name(host: &str) -> String {
 
 async fn start_browser(ctx: &Arc<Ctx>) -> Res<Connection> {
     let cfg = ctx.config().await;
+    // A sign-in still waiting on a live code: answer it again, so a second connect
+    // does not void the approval the person is giving.
+    let waiting = ctx.connection(&cfg);
+    let live = waiting.status == ConnStatus::Waiting
+        && waiting
+            .device
+            .as_ref()
+            .and_then(|d| chrono::DateTime::parse_from_rfc3339(&d.expires_at).ok())
+            .is_some_and(|t| t > chrono::Utc::now())
+        && ctx
+            .poller
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|h| !h.is_finished());
+    if live {
+        return Ok(waiting);
+    }
     if let Some(handle) = ctx.poller.lock().unwrap().take() {
         handle.abort();
     }
@@ -139,6 +157,21 @@ async fn start_browser(ctx: &Arc<Ctx>) -> Res<Connection> {
         .update(|s| s.pending_device = Some((device_code.clone(), interval)));
     let task = tokio::spawn(poll(ctx.clone(), device_code, expires_in, interval));
     *ctx.poller.lock().unwrap() = Some(task);
+    Ok(conn)
+}
+
+/// `iii-cloud::disconnect`: stop a waiting sign-in and forget the credential in
+/// use. The vault's secret stays: the person owns it.
+pub async fn disconnect(ctx: &Arc<Ctx>, _request: DisconnectRequest) -> Res<Connection> {
+    let cfg = ctx.config().await;
+    if let Some(handle) = ctx.poller.lock().unwrap().take() {
+        handle.abort();
+    }
+    *ctx.cred.lock().unwrap() = None;
+    ctx.unlink();
+    let conn = Connection::signed_out(&cfg.cloud_url);
+    ctx.set_connection(conn.clone());
+    crate::alerts::reconcile(ctx);
     Ok(conn)
 }
 
@@ -323,7 +356,8 @@ async fn connect_key(
         .secret_resolve(&secret)
         .await?
         .filter(|t| !t.is_empty())
-        .ok_or_else(|| CloudError::invalid(format!("the vault has no secret named {secret}")))?;
+        // Never echo the field: a key pasted as the name can match the name's shape.
+        .ok_or_else(|| CloudError::invalid("No secret with that name in the vault."))?;
     let cred = Credential {
         method: Method::ApiKey,
         token,

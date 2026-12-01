@@ -9,7 +9,7 @@ export function ExampleBlock({ id }: { id: string }) {
   return (
     <section className="example" aria-label={ex.title} id={`example-${ex.id}`}>
       <p className="example-description">{ex.description}</p>
-      <Preview id={ex.id} title={ex.title} bundle={ex.bundle} height={ex.height} wide={ex.wide} />
+      <Preview id={ex.id} title={ex.title} bundle={ex.bundle} height={ex.height} wide={ex.wide} widget={ex.widget} />
       <details className="example-source" open>
         <summary>
           <span>Source</span>

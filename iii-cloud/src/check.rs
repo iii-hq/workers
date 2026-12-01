@@ -74,6 +74,53 @@ fn severity_of(issue: &Value) -> Severity {
     }
 }
 
+/// The literal a `LITERAL_CREDENTIAL` issue shows: the value of its line in the excerpt (or of
+/// every excerpt line when the issue has no line), and the cloud's own `context.value`.
+fn literals_of(issue: &Value) -> Vec<String> {
+    let value_of = |line: &str| -> Option<String> {
+        let line = line.trim().trim_start_matches("- ").trim();
+        let at = line.find([':', '='])?;
+        let value = line[at + 1..].split(" #").next().unwrap_or("");
+        let value = value.trim().trim_matches(['"', '\'']).trim();
+        (!value.is_empty() && !value.starts_with('$')).then(|| value.to_string())
+    };
+    let mut out: Vec<String> = issue
+        .pointer("/context/value")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
+    if let Some(e) = issue.get("excerpt") {
+        let start = e.get("start_line").and_then(Value::as_u64);
+        let at = issue.pointer("/location/line").and_then(Value::as_u64);
+        for (i, l) in e
+            .get("lines")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .enumerate()
+        {
+            if at.is_none() || start.is_some_and(|s| s + i as u64 == at.unwrap_or(0)) {
+                out.extend(value_of(l));
+            }
+        }
+    }
+    out
+}
+
+/// The plan's excerpt and detail show the credential as written in the file: it never leaves
+/// this worker (the page, the agent's brief, the report).
+fn hide_literal(p: &mut Problem, issue: &Value) {
+    let secrets = literals_of(issue);
+    let hide = |t: &str| crate::run::redact(t, &secrets);
+    if let Some(e) = p.excerpt.as_mut() {
+        e.lines = e.lines.iter().map(|l| hide(l)).collect();
+    }
+    p.detail = p.detail.as_deref().map(hide);
+    p.fix = p.fix.as_deref().map(hide);
+}
+
 /// `issues[]` and `deploy_issues[]` of a plan as problems.
 pub fn plan_problems(plan: &Value) -> Vec<Problem> {
     ["issues", "deploy_issues"]
@@ -136,6 +183,9 @@ pub fn plan_problems(plan: &Value) -> Vec<Problem> {
             };
             if let Some(name) = crate::problems::issue_variable(issue) {
                 crate::problems::database_value_owner(&mut problem, name);
+            }
+            if problem.code == "LITERAL_CREDENTIAL" {
+                hide_literal(&mut problem, issue);
             }
             problem
         })
@@ -392,6 +442,27 @@ fn empty_plan(status: PlanStatus, error: Option<CloudError>) -> PlanPart {
     }
 }
 
+/// Codes of the checks here that are about the local run only: none changes what a deployment
+/// does. Mirrored by `RUN_ONLY` in the page's `model.ts`.
+pub const RUN_ONLY: [&str; 3] = [
+    "LOCAL_ENGINE_VERSION",
+    "LOCAL_VARIABLE_UNSET",
+    "UNCOMMITTED_CHANGES",
+];
+
+/// What Deploy needs: iii cloud's plan accepts the commit and no check here blocks it, the
+/// run-only ones aside. The local run informs: iii cloud runs its own stages and keeps what is
+/// live when a deployment fails them. A ready check is always deployable.
+pub fn is_deployable(c: &Check) -> bool {
+    c.ready
+        || (c.plan.status == PlanStatus::Clean
+            && !c.problems.iter().any(|p| {
+                p.source == Source::CheckHere
+                    && p.severity == Severity::Block
+                    && !RUN_ONLY.contains(&p.code.as_str())
+            }))
+}
+
 /// `ready = plan clean, no blocking problem here, and a passed run for this commit`.
 pub fn is_ready(plan: &PlanPart, problems: &[Problem], run: Option<&Run>, commit: &str) -> bool {
     plan.status == PlanStatus::Clean
@@ -408,11 +479,24 @@ fn lower_first(s: &str) -> String {
         .unwrap_or_default()
 }
 
-fn join_and(items: &[String]) -> String {
+pub fn join_and(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),
         [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+/// A run stage in plain words.
+fn stage_words(stage: StageName) -> &'static str {
+    match stage {
+        StageName::Install => "the install",
+        StageName::Build => "the build",
+        StageName::Release => "the release command",
+        StageName::ComposeUp => "compose up",
+        StageName::Workers => "starting the workers",
+        StageName::Routes => "checking the routes",
+        StageName::Healthcheck => "the health check",
     }
 }
 
@@ -440,10 +524,10 @@ pub fn report(commit: &str, plan: &PlanPart, run: Option<&Run>) -> String {
         Some(r) if r.status == RunStatus::Running => "Running here like the cloud.".to_string(),
         Some(r) if r.status == RunStatus::Failed => match &r.error {
             Some(e) => format!(
-                "Ran here like the cloud and failed at {:?}: {}.",
-                e.stage, e.code
-            )
-            .replace("Install", "install"),
+                "Ran here like the cloud and failed at {}: {}.",
+                stage_words(e.stage),
+                e.code
+            ),
             None => "Ran here like the cloud and failed.".to_string(),
         },
         Some(r) => {
@@ -798,10 +882,46 @@ pub async fn base_is_ancestor(
 }
 
 pub async fn local_iii_version(iii_bin: &str) -> Option<String> {
+    local_iii_probe(iii_bin).await.ok()
+}
+
+/// `iii_bin --version`: the version, or why it could not be read.
+pub async fn local_iii_probe(iii_bin: &str) -> Result<String, String> {
     let out = tool::run(iii_bin, &["--version"], None, None, "TOOL_MISSING")
         .await
-        .ok()?;
-    parse_version(&out.stdout)
+        .map_err(|e| {
+            e.message
+                .trim_start_matches(&format!("`{iii_bin}` "))
+                .trim_end_matches('.')
+                .to_string()
+        })?;
+    parse_version(&out.stdout).ok_or_else(|| match out.code {
+        Some(0) => "it printed no version".to_string(),
+        Some(c) => format!("it exited {c}"),
+        None => "it was stopped by a signal".to_string(),
+    })
+}
+
+/// Whether `gh` has an active account on github.com, the host the merge uses (`gh auth status
+/// --hostname github.com --active`, 5 s at most): an account with a problem on another host does
+/// not count. `Err(Some(reason))` when not signed in; `Err(None)` when it did not answer in time.
+async fn gh_login(gh_bin: &str) -> Result<(), Option<String>> {
+    let asked = tokio::time::timeout(Duration::from_secs(5), async {
+        let ask = |args: &'static [&'static str]| tool::run(gh_bin, args, None, None, "GH_FAILED");
+        let first = ask(&["auth", "status", "--hostname", "github.com", "--active"]).await?;
+        // A gh older than 2.40 does not know `--active`: ask again without it.
+        if !first.ok() && first.stderr.contains("unknown flag") {
+            return ask(&["auth", "status", "--hostname", "github.com"]).await;
+        }
+        Ok(first)
+    })
+    .await;
+    match asked {
+        Err(_) => Err(None),
+        Ok(Err(e)) => Err(Some(e.message)),
+        Ok(Ok(out)) if out.ok() => Ok(()),
+        Ok(Ok(_)) => Err(Some("`gh auth status` says you are not logged in".into())),
+    }
 }
 
 #[derive(
@@ -1193,12 +1313,22 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             .await
         }
     };
-    let ((is_pushed, base_head, ancestor), env_body, matrix, iii_version) = tokio::join!(
+    // Production ships through a pull request: `gh` must be signed in before the merge needs it.
+    let gh_part = async {
+        if sel.env.production {
+            gh_login(&cfg.gh_bin).await.err()
+        } else {
+            None
+        }
+    };
+    let ((is_pushed, base_head, ancestor), env_body, matrix, iii_probe, gh_missing) = tokio::join!(
         git_part,
         env_part,
         support_matrix(ctx),
-        local_iii_version(&cfg.iii_bin)
+        local_iii_probe(&cfg.iii_bin),
+        gh_part
     );
+    let iii_version = iii_probe.as_ref().ok().cloned();
     let env_body = env_body?;
     // The cloud's answer when there is one (a null manifest is none); the
     // stored record only when signed out.
@@ -1328,6 +1458,70 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         plan_workers: plan_workers.as_deref(),
     });
     let mut here_problems = here_problems;
+    // Why the local `iii` is missing, with the setting that fixes it.
+    if let Err(why) = &iii_probe
+        && let Some(p) = here_problems
+            .iter_mut()
+            .find(|p| p.code == "LOCAL_ENGINE_VERSION")
+    {
+        let engine = matrix
+            .as_ref()
+            .and_then(|m| m.get("engine"))
+            .and_then(Value::as_str)
+            .unwrap_or("the cloud's version");
+        p.title = "iii can't be run here".into();
+        p.detail = Some(format!(
+            "iii_bin ({}) can't be run: {why}. Install iii {engine} or set iii_bin in this worker's settings.",
+            cfg.iii_bin
+        ));
+    }
+    // The cloud's engine version could not be read: the run goes on, and says so.
+    if iii_probe.is_ok()
+        && matrix
+            .as_ref()
+            .and_then(|m| m.get("engine"))
+            .and_then(Value::as_str)
+            .is_none()
+    {
+        let mut info = crate::local::here(
+            "ENGINE_VERSION_NOT_COMPARED",
+            "The iii version here was not compared with the cloud's".into(),
+            Some("iii cloud's engine version could not be read, so the check did not compare it with the iii on this machine.".into()),
+            Owner::None,
+            None,
+        );
+        info.severity = Severity::Info;
+        here_problems.push(info);
+    }
+    if let Some(why) = gh_missing {
+        // No answer in 5 s is a doubt, not a refusal: a warning, and the merge says if it fails.
+        let problem = match why {
+            Some(why) => crate::local::here(
+                "GH_NOT_LOGGED_IN",
+                "GitHub's `gh` is not logged in".into(),
+                Some(format!(
+                    "{why}. The pull request needs it to merge. Run `gh auth login` in a terminal."
+                )),
+                Owner::Person,
+                None,
+            ),
+            None => {
+                let mut p = crate::local::here(
+                    "GH_NOT_LOGGED_IN",
+                    "Couldn't confirm the GitHub CLI login".into(),
+                    Some(
+                        "Couldn't confirm the GitHub CLI login in time; the merge may still work."
+                            .into(),
+                    ),
+                    Owner::Person,
+                    None,
+                );
+                p.severity = Severity::Warn;
+                p
+            }
+        };
+        here_problems.push(problem);
+    }
     // A rebase, merge or checkout stops on the files a local run left in tracked paths.
     let restore_first = crate::run::tracked_aside_dirty(ctx, &sel.workspace).await;
     let restore_note = if restore_first {
@@ -1493,26 +1687,49 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             std::path::Path::new(&dir),
         ));
     }
-    // What a local run left is not counted; one of those could still be the agent's own edit.
+    // What a local run left is not counted. The run says which of them it created: those are
+    // its own; the others were rewritten by it in a tracked path.
     if !set_aside.is_empty() {
+        let created: Vec<String> = ctx.store.read(|s| {
+            s.run_wrote
+                .get(&sel.workspace.to_string_lossy().into_owned())
+                .map(|w| w.created.clone())
+                .unwrap_or_default()
+        });
+        let secrets = crate::handoff::env_values(ctx);
+        let mut aside: Vec<(bool, String)> = set_aside
+            .iter()
+            .map(|p| (created.contains(p), crate::run::redact(p, &secrets)))
+            .collect();
+        aside.sort_by_key(|(made, _)| !made);
+        let made = aside.iter().filter(|(made, _)| *made).count();
         let mut info = crate::local::here(
             "RUN_LEFT_FILES",
             "The local run left files changed in the worktree".into(),
             Some(format!(
-                "The local run left {} {} changed in the agent's copy; they do not count as uncommitted: {}{}. Created or edited during the run: if one is the run's own, delete it; if it is yours, commit it. Before a rebase, merge or checkout, restore them (`git checkout -- <file>`; delete an untracked one); never commit them.",
+                "The local run left {} {} changed in the agent's copy; they do not count as uncommitted: {}{}.{} Before a rebase, merge or checkout, restore the unmarked ones (`git checkout -- <file>`); never commit the run's files; commit the ones you wrote.",
                 set_aside.len(),
                 if set_aside.len() == 1 {
                     "file"
                 } else {
                     "files"
                 },
-                set_aside
+                aside
                     .iter()
                     .take(5)
-                    .map(|p| crate::run::redact(p, &crate::handoff::env_values(ctx)))
+                    .map(|(made, p)| if *made {
+                        format!("{p} (created during the run)")
+                    } else {
+                        p.clone()
+                    })
                     .collect::<Vec<_>>()
                     .join(", "),
-                if set_aside.len() > 5 { " and more" } else { "" }
+                if set_aside.len() > 5 { " and more" } else { "" },
+                if made > 0 {
+                    " A file marked \"created during the run\" did not exist when the run began: it is the run's, so delete it (unless you wrote it yourself while the run went)."
+                } else {
+                    ""
+                },
             )),
             Owner::None,
             None,
@@ -1557,24 +1774,9 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         }),
         commits,
     };
-    ctx.store.update(|s| {
-        // The latest of the environment only when it is the selected one.
-        let latest = s.environment_id() == Some(check.environment_id.as_str());
-        s.put_check_for(check.clone(), latest);
-        s.check_sources.insert(check.id.clone(), made_for);
-    });
-    if let Some(plan) = &plan_value {
-        crate::deploy::save_plan(ctx, &check.id, plan);
-    }
-    prune_plans(ctx);
-    // What the compose file needs, including what the plan flags with empty defaults.
-    let rows = ctx.store.read(|s| s.variables.clone());
-    let merged = crate::status::merged_variables(ctx, &sel, rows);
-    crate::status::put_variables(ctx, &sel, merged);
-    emit_check(ctx, &check);
-    if request.run.unwrap_or(false) {
-        // The run reads the saved plan's runtimes and this check's problems as it
-        // starts, so it starts here, once both are stored, and not before.
+    // A call the running run would refuse is refused before anything is stored: a refused check
+    // is not the environment's latest, and it takes no slot of the history.
+    let run_plan = if request.run.unwrap_or(false) {
         let key = run_key(
             &ctx.config().await.postgres_image,
             &sel.workspace,
@@ -1601,6 +1803,29 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             }
             _ => None,
         };
+        if reusable.is_none() {
+            crate::run::refuse_if_busy(ctx, &sel, key.clone().filter(|_| !dirty))?;
+        }
+        Some((key, reusable))
+    } else {
+        None
+    };
+    ctx.store.update(|s| {
+        // The latest of the environment only when it is the selected one.
+        let latest = s.environment_id() == Some(check.environment_id.as_str());
+        s.put_check_for(check.clone(), latest);
+        s.check_sources.insert(check.id.clone(), made_for);
+    });
+    if let Some(plan) = &plan_value {
+        crate::deploy::save_plan(ctx, &check.id, plan);
+    }
+    prune_plans(ctx);
+    // What the compose file needs, including what the plan flags with empty defaults.
+    let rows = ctx.store.read(|s| s.variables.clone());
+    let merged = crate::status::merged_variables(ctx, &sel, rows);
+    crate::status::put_variables(ctx, &sel, merged);
+    emit_check(ctx, &check);
+    if let Some((key, reusable)) = run_plan {
         if let Some(old) = reusable {
             let id = check.id.clone();
             update_check(ctx, &id, |c| {
@@ -1784,9 +2009,14 @@ pub fn emit_check(ctx: &Ctx, check: &Check) {
         format!("check {} is ready", short(&check.commit))
     } else {
         format!(
-            "check {} is not ready: {} problems",
+            "check {} is not ready: {} {}",
             short(&check.commit),
-            check.problems.len()
+            check.problems.len(),
+            if check.problems.len() == 1 {
+                "problem"
+            } else {
+                "problems"
+            }
         )
     };
     ctx.emit(EventKind::Check, &check.id, true, summary, check);

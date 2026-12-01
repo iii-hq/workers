@@ -18,9 +18,18 @@ export type Route =
   /**
    * First time: sign in, then confirm what the page read (folder, project, environment, compose file).
    * `adding`: Start's "Add a project": the steps read `status.candidate`, and nothing is selected before
-   * Continue. `newProject`: confirm opens with the new cloud project form.
+   * Continue. `newProject`: confirm opens with the new cloud project form. `open`: the row that starts open
+   * (Home's "No environment yet" opens `env`); `path` and `cp` read that folder for that cloud project on arrival.
    */
-  | { at: 'setup'; step?: SetupStep; newProject?: boolean; adding?: boolean }
+  | {
+      at: 'setup'
+      step?: SetupStep
+      newProject?: boolean
+      adding?: boolean
+      open?: 'env'
+      path?: string
+      cp?: string
+    }
   /** The check and the deploy of an environment, one screen driven by state; `deploy` follows that deployment. */
   | { at: 'deploy'; env: string; deploy?: string; cancel?: boolean }
   /** An environment; `deploy` opens that deployment's record. `note`: a line shown on arrival, never in a context. `newEnv`: the sidebar's New environment dialog is open (a string: the name already typed). */
@@ -107,7 +116,12 @@ export function routeFromContext(ctx: unknown): Route | null {
     case 'new-env':
       return { at: 'env', env: '' }
     case 'deploy':
-      return { at: 'deploy', env: str(c.env) ?? '', deploy: str(c.deploy), ...(c.cancel === true ? { cancel: true } : {}) }
+      return {
+        at: 'deploy',
+        env: str(c.env) ?? '',
+        deploy: str(c.deploy),
+        ...(c.cancel === true ? { cancel: true } : {}),
+      }
     case 'secrets':
       return { at: 'secrets', env: str(c.env) ?? '' }
     case 'logs':
@@ -157,7 +171,9 @@ export function legacyRoute(c: { tab?: unknown; deployId?: unknown; pr?: unknown
 
 const proposed = (v: unknown): { propose?: Proposed } => {
   const p = v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
-  return (p.action === 'rollback' || p.action === 'retry') && str(p.deploy) ? { propose: { action: p.action, deploy: p.deploy as string } } : {}
+  return (p.action === 'rollback' || p.action === 'retry') && str(p.deploy)
+    ? { propose: { action: p.action, deploy: p.deploy as string } }
+    : {}
 }
 
 /** A project is known on this machine: one in use, or one used before. */
@@ -193,6 +209,9 @@ export function pathOf(r: Route, s: Status, narrow = false): PathItem[] {
       return [projects, env(r.env), { label: n ? `Deployment #${n}` : 'Deployment' }]
     }
     case 'deploy': {
+      // A failed deployment's page is its record: "Deployment #68", on a phone too.
+      const failed = s.deploys.find((d) => d.id === r.deploy && (d.outcome === 'failed' || d.outcome === 'no_route'))
+      if (failed) return [projects, env(r.env), { label: `Deployment #${failed.number}` }]
       // A phone's bar names only the place, so it carries the environment: "Deploy to dev".
       const name = p?.environments.find((e) => e.id === r.env)?.name
       return [projects, env(r.env), { label: narrow && name ? `Deploy to ${name}` : 'Deploy' }]

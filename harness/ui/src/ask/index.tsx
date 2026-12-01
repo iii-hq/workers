@@ -4,7 +4,6 @@ import {
   Badge,
   Button,
   Checkbox,
-  Chip,
   type FunctionCallMessage,
   type FunctionCallRenderer,
   type Host,
@@ -12,9 +11,10 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check } from 'lucide-react'
-import { type FocusEvent, type FormEvent, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { type FocusEvent, type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
   askCardState,
+  DETAIL_FOLD_CHARS,
   type AskEntry,
   mayDismiss,
   readAskEntry,
@@ -32,6 +32,7 @@ import {
   sendLanded,
   type SendPhase,
   settlementsOf,
+  splitQuestion,
   turnPositionOf,
   watchAskSession,
 } from '../lib/ask'
@@ -141,13 +142,67 @@ function useTurnPosition(host: Host, sessionId: string) {
   return [turn, known, read] as const
 }
 
+/**
+ * Where a question starts: "Question 2 of 3 · Header" over the question as a
+ * heading. Only the heading sits in the legend; the context after it is its
+ * own paragraph, folded when long.
+ */
+function QuestionTitle({ question, index, total }: { question: AskQuestionView; index: number; total: number }) {
+  const { lead } = splitQuestion(question.question)
+  return (
+    <>
+      <span className="harness-ui-ask-eyebrow">
+        {total > 1 ? (
+          <span className="harness-ui-ask-count">
+            Question {index + 1} of {total}
+          </span>
+        ) : null}
+        <span className="harness-ui-ask-header" title={question.header}>
+          {question.header}
+        </span>
+      </span>
+      <span className="harness-ui-ask-question">{lead}</span>
+    </>
+  )
+}
+
+function QuestionDetail({ question }: { question: AskQuestionView }) {
+  const { detail } = splitQuestion(question.question)
+  const [open, setOpen] = useState(false)
+  const detailId = useId()
+  if (!detail) return null
+  const folds = detail.length > DETAIL_FOLD_CHARS
+  return (
+    <div className="harness-ui-ask-detail-wrap">
+      <p id={detailId} className="harness-ui-ask-detail" data-folded={(folds && !open) || undefined}>
+        {detail}
+      </p>
+      {folds ? (
+        <button
+          type="button"
+          className="harness-ui-ask-more"
+          aria-expanded={open}
+          aria-controls={detailId}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? 'Show less' : 'Show more'}
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
 function QuestionFields({
   question,
+  index,
+  total,
   selection,
   disabled,
   onChange,
 }: {
   question: AskQuestionView
+  index: number
+  total: number
   selection: AskSelection
   disabled: boolean
   onChange: (next: AskSelection) => void
@@ -176,11 +231,9 @@ function QuestionFields({
   return (
     <fieldset className="harness-ui-ask-q" data-skipped={skipped || undefined}>
       <legend className="harness-ui-ask-legend">
-        <Chip className="harness-ui-ask-header" title={question.header}>
-          <span className="harness-ui-ask-header-text">{question.header}</span>
-        </Chip>
-        <span className="harness-ui-ask-question">{question.question}</span>
+        <QuestionTitle question={question} index={index} total={total} />
       </legend>
+      <QuestionDetail question={question} />
       <div className="harness-ui-ask-row">
         <p className="harness-ui-ask-note" role="status">
           {skipped
@@ -247,18 +300,26 @@ function QuestionFields({
 }
 
 /** Read-only question: every option listed, the chosen ones checked. */
-function QuestionSummary({ question, selection }: { question: AskQuestionView; selection?: AskSelection }) {
+function QuestionSummary({
+  question,
+  index,
+  total,
+  selection,
+}: {
+  question: AskQuestionView
+  index: number
+  total: number
+  selection?: AskSelection
+}) {
   const headingId = useId()
   const skipped = selection?.skipped === true
   const other = skipped ? '' : selection?.other?.trim()
   return (
     <div className="harness-ui-ask-q" role="group" aria-labelledby={headingId}>
       <div id={headingId} className="harness-ui-ask-legend">
-        <Chip className="harness-ui-ask-header" title={question.header}>
-          <span className="harness-ui-ask-header-text">{question.header}</span>
-        </Chip>
-        <span className="harness-ui-ask-question">{question.question}</span>
+        <QuestionTitle question={question} index={index} total={total} />
       </div>
+      <QuestionDetail question={question} />
       {skipped ? <p className="harness-ui-ask-note">Skipped: the agent decides this one.</p> : null}
       <ul className="harness-ui-ask-summary">
         {question.options.map((option) => {
@@ -465,23 +526,28 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
           {about.blocks?.length ? `Blocks: ${about.blocks.join(', ')}.` : ''}
         </p>
       ) : null}
-      {view.questions.map((question, index) =>
-        interactive ? (
-          <QuestionFields
-            key={`${index}:${question.header}`}
-            question={question}
-            selection={selections[index] ?? { picked: [] }}
-            disabled={sending || loading}
-            onChange={(next) => update(index, next)}
-          />
-        ) : (
-          <QuestionSummary
-            key={`${index}:${question.header}`}
-            question={question}
-            selection={state === 'answered' ? answeredSelections?.[index] : undefined}
-          />
-        ),
-      )}
+      {view.questions.map((question, index) => (
+        <Fragment key={`${index}:${question.header}`}>
+          {index > 0 ? <hr className="harness-ui-ask-divider" /> : null}
+          {interactive ? (
+            <QuestionFields
+              question={question}
+              index={index}
+              total={view.questions.length}
+              selection={selections[index] ?? { picked: [] }}
+              disabled={sending || loading}
+              onChange={(next) => update(index, next)}
+            />
+          ) : (
+            <QuestionSummary
+              question={question}
+              index={index}
+              total={view.questions.length}
+              selection={state === 'answered' ? answeredSelections?.[index] : undefined}
+            />
+          )}
+        </Fragment>
+      ))}
       <div className="harness-ui-ask-foot">
         <span id={hintId} className="harness-ui-ask-note" role="status">
           {note}
@@ -516,7 +582,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
               disabled={text === null || sending || loading}
               aria-describedby={hintId}
             >
-              Send
+              {view.questions.length > 1 ? `Send ${view.questions.length} answers` : 'Send'}
             </Button>
           </>
         ) : null}

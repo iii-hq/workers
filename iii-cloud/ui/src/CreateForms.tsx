@@ -3,7 +3,7 @@
 
 import { Checkbox, Input, ListItem, Select, Selector } from '@iii-dev/console-ui'
 import { Circle, CircleDot } from 'lucide-react'
-import { composeFile, deployWay, plainDetail, plainMessage } from './model'
+import { composeFile, deployWay, plainDetail, plainMessage, pullRequestWay } from './model'
 import { Mono, Notice } from './parts'
 import type { CloudProjectChoice, WorkerError } from './types'
 
@@ -48,14 +48,18 @@ export function NewProjectFields({
   teams,
   value,
   onChange,
+  branch = 'main',
 }: {
   /** The Project row asks for the team; the Environment row for the first environment. */
   part: 'team' | 'env'
   teams: { id: string; name: string }[]
   value: NewProject
   onChange: (v: NewProject) => void
+  /** The branch the project deploys from. */
+  branch?: string
 }) {
   if (part === 'team' && teams.length < 2) return null
+  const badEnv = value.env.trim() !== '' && !validName(value.env.trim())
   return (
     <fieldset className="iii-cloud-form" aria-label="New project in iii cloud">
       {part === 'team'
@@ -76,13 +80,27 @@ export function NewProjectFields({
           {field(
             'iii-cloud-np-env',
             'Name',
-            <Input id="iii-cloud-np-env" value={value.env} onChange={(env) => onChange({ ...value, env })} />,
+            <>
+              <Input
+                id="iii-cloud-np-env"
+                value={value.env}
+                onChange={(env) => onChange({ ...value, env })}
+                aria-invalid={badEnv || undefined}
+                aria-describedby="iii-cloud-np-env-hint"
+              />
+              <span id="iii-cloud-np-env-hint" className="iii-cloud-psmall">
+                Lowercase letters, digits and hyphens, at most 30.
+              </span>
+            </>,
           )}
           <Checkbox
             label="Production environment"
             checked={value.production}
             onChange={(e) => onChange({ ...value, production: e.target.checked })}
           />
+          <p className="iii-cloud-desc">
+            {value.production ? pullRequestWay(branch) : 'Not production: you confirm each deploy here.'}
+          </p>
         </>
       ) : null}
     </fieldset>
@@ -100,7 +118,7 @@ export const createProject = (call: Call, path: string, manifest: string, v: New
   })
 
 /** The environment name rule of iii cloud (`valid_env_name`): checked here so the person sees it before Create. */
-const validName = (n: string) => n.length <= 30 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(n)
+export const validName = (n: string) => n.length <= 30 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(n)
 /** The "Start empty" choice: environment ids are UUIDs, so it never names one. */
 const START_EMPTY = 'start-empty'
 type Choice = { value: string; label: string; description: string }
@@ -191,7 +209,7 @@ export function NewEnvironmentFields({
   const b = value.branch.trim()
   const badName = n !== '' && !validName(n)
   const where = n !== '' && !badName ? address?.(n) : null
-  // A new environment is never production here: it gets an assisted deploy, on its own branch when this one is shared.
+  // A new environment is never production here: it is deployed after a check, on its own branch when this one is shared.
   const way = deployWay(
     baseBranch ?? null,
     { name: n || '…', production: false, branch: b },
@@ -200,8 +218,8 @@ export function NewEnvironmentFields({
   const how = !b
     ? null
     : way.way === 'assisted' && way.own
-      ? `Its first assisted deploy gives it its own branch, ${way.own}. ${b} is never pushed.`
-      : `An assisted deploy sends the checked commit to ${b}. A push to ${b} from anywhere else deploys without the check.`
+      ? `Its first checked deploy gives it its own branch, ${way.own}. ${b} is never pushed.`
+      : `A deploy sends the checked commit to ${b}. A push to ${b} from anywhere else deploys without the check.`
   const choices: Choice[] = [
     ...sources.map((e) => ({
       value: e.id,

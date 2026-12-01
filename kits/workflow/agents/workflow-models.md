@@ -9,14 +9,18 @@ This file is data for the workflow kit, not an agent: the Workflow agent reads t
 
 One row per provider, named as the `provider` field of `router::models::list` names it. A run uses the row of the provider the Workflow agent's own model belongs to. Each cell lists model ids, best first, separated by commas: the first one the catalog has, with tools, is that stage's model, and an id the catalog does not have is skipped. With a row, nothing outside it is picked: a stage whose cell matches nothing runs on the Workflow agent's own model. A provider with no row keeps the kit's automatic choice.
 
-- `plan`: the design, refute and plan nodes, the review's refuters, the work or code node of a ticket the plan marks hard, and the repair of a batch whose check stalled.
-- `check`: every ticket and batch check, and the critic.
-- `work`: the explore nodes, the baseline and the plain flow's work nodes: reading, running commands and reporting.
-- `code`: every node that changes files: the code and solo nodes and the batch's tests and repairs. A row with no `code` cell uses its `check` cell.
+Each stage gets the smallest model that does its job well:
+- `plan`: the design and plan nodes and the one repair of a batch whose check stalled: decomposing the goal, design choices that are costly to undo, a root cause the code model missed twice. The most expensive model, on these nodes only.
+- `code`: every node that changes files (the code and solo nodes, the batch's tests and repairs), a hard ticket's work, and the nodes the work model gets one round on: a retry, every ticket of the last round and the synthesis. A row with no `code` cell uses its `check` cell.
+- `check`: every ticket, batch and card check, the critic, every refuter and the second vote on a Hard pass, the design's and the review's: adversarial review.
+- `work`: the baseline and the plain flow's work nodes: running commands, reading and reporting.
+- `read`: the explore nodes: reading and summarizing the repository. A row with no `read` cell uses its `work` cell.
 
-| provider | plan | check | work | code |
-|---|---|---|---|---|
-| claude-code | claude-code/claude-fable-5-2, claude-code/claude-opus-5-5 | claude-code/claude-opus-5-5 | claude-code/claude-sonnet-5-5, claude-code/claude-opus-5-5 | claude-code/claude-opus-5-5 |
-| openai-codex | codex/gpt-6.2-astra, codex/gpt-6-astra, codex/gpt-6.2-sol, codex/gpt-6.1-sol | codex/gpt-6.2-sol, codex/gpt-6.1-sol, codex/gpt-6-sol | codex/gpt-6.2-terra, codex/gpt-6.1-terra | codex/gpt-6.2-sol, codex/gpt-6.1-sol, codex/gpt-6-sol |
+| provider | plan | code | check | work | read |
+|---|---|---|---|---|---|
+| claude-code | claude-code/claude-fable-5-2, claude-code/claude-opus-5-5 | claude-code/claude-opus-5-5 | claude-code/claude-sonnet-5-5, claude-code/claude-opus-5-5 | claude-code/claude-sonnet-5-5, claude-code/claude-opus-5-5 | claude-code/claude-haiku-5-5, claude-code/claude-sonnet-5-5 |
+| anthropic | claude-fable-5-2, claude-opus-5-5 | claude-opus-5-5 | claude-sonnet-5-5, claude-opus-5-5 | claude-sonnet-5-5, claude-opus-5-5 | claude-haiku-5-5, claude-sonnet-5-5 |
+| openai-codex | codex/gpt-6.2-astra, codex/gpt-6-astra, codex/gpt-6.2-sol | codex/gpt-6.2-sol, codex/gpt-6.1-sol, codex/gpt-6-sol | codex/gpt-6.1-terra, codex/gpt-6.2-sol | codex/gpt-6.1-terra, codex/gpt-6.2-sol | codex/gpt-6-luna, codex/gpt-6.1-terra |
+| openai | gpt-6.2-astra, gpt-6-astra, gpt-6.2-sol | gpt-6.2-sol, gpt-6.1-sol, gpt-6-sol | gpt-6.1-terra, gpt-6.2-sol | gpt-6.1-terra, gpt-6.2-sol | gpt-6-luna, gpt-6.1-terra |
 
-Edit, add or remove rows freely; kit updates keep your edits. An id that fails when a run uses it is skipped for the rest of that run: its stages move to the next id of their cell, else to the Workflow agent's own model. Every new run tries it again, so remove an id your account cannot run, or pass `skip_models=<id>`. A profile pin and the `work_model`, `check_model` and `plan_model` args win over this table, and `models=own` turns it off.
+Edit, add or remove rows freely; kit updates keep your edits. An id that fails when a run uses it is skipped for the rest of that run: its stages move to the next id of their cell, else to the Workflow agent's own model. Every new run tries it again, so remove an id your account cannot run, or pass `skip_models=<id>`. A profile pin and the `work_model`, `check_model` and `plan_model` args win over this table, and `models=own` turns it off. The reasoning effort is not set here: it is each profile's `reasoning_effort` (planner, verifier and implementer `high`, worker `medium`).

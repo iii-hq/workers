@@ -21,12 +21,13 @@ export function createConfigForm(host: Host) {
   return function IiiCloudConfigForm({ value, onChange, errors }: ConfigFormProps) {
     const cfg = asCfg(value)
     const [status, setStatus] = useState<Status | null>(null)
+    const [failed, setFailed] = useState(false)
     useEffect(() => {
       let live = true
       host.iii
         .call<Status>('iii-cloud::status', {})
         .then((s) => live && setStatus(s))
-        .catch(() => undefined)
+        .catch(() => live && setFailed(true))
       return () => {
         live = false
       }
@@ -44,7 +45,11 @@ export function createConfigForm(host: Host) {
     const signedIn =
       c?.status === 'connected'
         ? `Signed in as ${c.user?.email ?? 'you'} · ${c.method === 'api_key' ? 'API key' : 'browser'}${c.expires_at ? ` · expires ${expiresIn(c)}` : ''}`
-        : 'Not signed in'
+        : status
+          ? 'Not signed in'
+          : failed
+            ? "Couldn't read whether you're signed in. Reopen this page to try again."
+            : 'Checking…'
     return (
       <>
         <SettingsSection title="iii cloud" description="Where you sign in and which iii the local run uses.">
@@ -53,7 +58,7 @@ export function createConfigForm(host: Host) {
               id="iii-cloud-url"
               field="cloud_url"
               label="Cloud URL"
-              description="The console. A change signs you out: the token belongs to one cloud."
+              description="The address of iii cloud's website. A change signs you out: the token belongs to one cloud."
               error={errors?.get('/cloud_url')}
               renderControl={(p) => <Input {...p} value={text('cloud_url')} onChange={(v) => set('cloud_url', v)} />}
             />

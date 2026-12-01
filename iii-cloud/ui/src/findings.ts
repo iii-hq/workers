@@ -1,5 +1,5 @@
 // What the check found, as CheckStage's sections show it: one deduplicated list (every count comes from it),
-// split by owner, then grouped by code and file ("21 variables have no value in iii cloud").
+// split by owner. Rows that say the same thing (`groupSame`: same title and words) are one row with a count.
 
 import {
   agentAsks,
@@ -76,6 +76,13 @@ function excerptKey(p: Problem | null): string | null {
 export function location(file: string | null, line: number | null, target: string | null): string | null {
   const at = file ? (line != null ? `${file}:${line}` : file) : null
   return [at, target].filter(Boolean).join(' · ') || null
+}
+
+/** Problems that say the same thing (same title and words) are one row: the first, with all of them. */
+export function groupSame(items: Item[]): Item[][] {
+  const by = new Map<string, Item[]>()
+  for (const i of items) by.set(`${i.title}|${i.detail ?? ''}`, [...(by.get(`${i.title}|${i.detail ?? ''}`) ?? []), i])
+  return [...by.values()]
 }
 
 const RANK: Record<Problem['severity'], number> = { block: 0, warn: 1, info: 2 }

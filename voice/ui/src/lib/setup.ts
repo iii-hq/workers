@@ -1,0 +1,69 @@
+import { DEFAULTS, type JsonObject, setPath } from './config'
+import { isTranscriptionModel, supportsLanguage, useModelConfig } from './models'
+import type { ModelInfo, SetupLanguageResponse } from './types'
+
+export interface VoiceSetupPlan {
+  language: string
+  transcription: ModelInfo
+  live: ModelInfo
+  piper?: ModelInfo
+  piperAvailable: boolean
+}
+
+const WHISPER_OPTIONS = [
+  { id: 'whisper-base', description: 'Recommended' },
+  { id: 'whisper-tiny', description: 'Smallest model' },
+  { id: 'whisper-large-v3-turbo', description: 'Larger model' },
+] as const
+
+export function voiceSetupTranscriptionOptions(models: readonly ModelInfo[], language: string) {
+  const supported = models.filter((model) => isTranscriptionModel(model) && supportsLanguage(model, language))
+  const native = supported.filter((model) => model.kind === 'offline_nemo_transducer')
+  const whisper = WHISPER_OPTIONS.flatMap(({ id, description }) => {
+    const model = supported.find((entry) => entry.id === id && entry.kind === 'whisper_ggml')
+    return model ? [{ model, description: native.length > 0 && id === 'whisper-base' ? 'Multilingual' : description }] : []
+  })
+  return [
+    ...native.map((model, index) => ({ model, description: index === 0 ? 'Recommended' : 'Local transcription' })),
+    ...whisper,
+  ]
+}
+
+export function voiceSetupPlan(
+  detection: SetupLanguageResponse,
+  models: readonly ModelInfo[],
+  liveModel: string,
+  locales: readonly string[],
+): VoiceSetupPlan {
+  const language = detection.language.toLowerCase()
+  const transcription = voiceSetupTranscriptionOptions(models, language)[0]?.model
+  const liveModels = models.filter((m) => m.kind === 'streaming_transducer')
+  const live = liveModels.find((m) => m.id === liveModel) ?? liveModels.find((m) => m.id === DEFAULTS.model)
+  if (!transcription || !live) throw new Error('The setup models are missing from the Voice catalog.')
+
+  const preferredLocale = locales.find((locale) => locale.toLowerCase().split('-')[0] === language)
+  const region = new Intl.Locale(preferredLocale ?? language).maximize().region
+  const regionalCode = `${language}-${region?.toLowerCase() ?? ''}`
+  const voices = models.filter((m) => m.kind === 'piper_onnx' &&
+    m.languages.some((code) => code.toLowerCase().split('-')[0] === language))
+  const matchesRegion = (m: ModelInfo) => m.languages.some((code) => code.toLowerCase() === regionalCode)
+  voices.sort((a, b) => Number(matchesRegion(b)) - Number(matchesRegion(a)) ||
+    Number(b.installed) - Number(a.installed) || a.size_bytes - b.size_bytes || a.id.localeCompare(b.id))
+
+  return {
+    language,
+    transcription,
+    live,
+    piper: detection.piper_available ? voices[0] : undefined,
+    piperAvailable: detection.piper_available,
+  }
+}
+
+export function voiceSetupConfig(current: JsonObject, plan: VoiceSetupPlan): JsonObject {
+  let next = useModelConfig(useModelConfig(current, plan.live), plan.transcription)
+  if (plan.transcription.kind === 'whisper_ggml') {
+    next = setPath(next, ['stt', 'whisper_cpp', 'language'], 'auto')
+    next = setPath(next, ['stt', 'whisper_cpp', 'command'], '')
+  }
+  return { ...(plan.piper ? useModelConfig(next, plan.piper) : next), setup_completed: true }
+}

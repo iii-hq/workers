@@ -56,13 +56,18 @@ impl Manifest {
         })
     }
 
+    /// The official registry's package `name`: `package://name` or
+    /// `package://api.workers.iii.dev/name` (a version after `@` either way), the
+    /// cloud's rule (`iii_plan::official_package`). Another registry's is not it.
     pub fn is_package(container: &Value, name: &str) -> bool {
         container
             .get("worker")
             .and_then(Value::as_str)
-            .is_some_and(|w| {
-                w.strip_prefix("package://")
-                    .is_some_and(|n| n.split(['@', '/']).next() == Some(name))
+            .and_then(|w| w.strip_prefix("package://"))
+            .map(|r| r.split('@').next().unwrap_or(r))
+            .is_some_and(|r| {
+                let (host, n) = r.rsplit_once('/').unwrap_or(("", r));
+                n == name && (host.is_empty() || host == "api.workers.iii.dev")
             })
     }
 
@@ -1016,7 +1021,8 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
             .matrix
             .and_then(|m| m.get("minimum_sdk"))
             .and_then(Value::as_str);
-        let mut seen_runtimes: Vec<String> = vec![];
+        // Per runtime, the workers with no lock where the cloud looks for one.
+        let mut unlocked: Vec<(String, Vec<(String, PathBuf)>)> = vec![];
         for (name, container) in m.containers() {
             let Some(dir) = m.path_worker_dir(container) else {
                 continue;
@@ -1082,35 +1088,49 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
                     ));
                 }
             }
-            if seen_runtimes.contains(&base) || accepted_locks(&base).is_empty() {
+            // The cloud installs in the worker's folder when it has a lock of its own, else at the root
+            // (`crates/build/src/lib.rs`, `lockfile`): a repository of workers each with its own lock has none at the root.
+            if accepted_locks(&base).is_empty()
+                || lock_for(&base, &dir).is_some()
+                || lock_for(&base, &root).is_some()
+            {
                 continue;
             }
-            seen_runtimes.push(base.clone());
-            if lock_for(&base, &root).is_none() {
-                let found = Lock::ALL
-                    .iter()
-                    .find(|l| l.present(&root))
-                    .map(|l| l.file());
-                out.push(here(
-                    "RUNTIME_LOCK_MISSING",
-                    match found {
-                        Some(f) => {
-                            format!("Runs with {base}, but the repository has only a {f} lock")
-                        }
-                        None => format!("Runs with {base}, but the repository has no lock"),
-                    },
-                    Some(format!(
-                        "The cloud installs {base} projects from {}: nothing would be installed.",
-                        accepted_locks(&base)
-                            .iter()
-                            .map(|l| l.file())
-                            .collect::<Vec<_>>()
-                            .join(" or ")
-                    )),
-                    Owner::Person,
-                    None,
-                ));
+            match unlocked.iter_mut().find(|(b, _)| *b == base) {
+                Some((_, ws)) => ws.push((name.clone(), dir.clone())),
+                None => unlocked.push((base.clone(), vec![(name.clone(), dir.clone())])),
             }
+        }
+        for (base, ws) in unlocked {
+            let names: Vec<String> = ws.iter().map(|(n, _)| n.clone()).collect();
+            let who = match names.len() {
+                1..=3 => crate::check::join_and(&names),
+                n => format!("{} and {} more", names[..2].join(", "), n - 2),
+            };
+            let has = if names.len() == 1 { "has" } else { "have" };
+            let found = Lock::ALL
+                .iter()
+                .find(|l| l.present(&ws[0].1) || l.present(&root))
+                .map(|l| l.file());
+            out.push(here(
+                "RUNTIME_LOCK_MISSING",
+                match found {
+                    Some(f) => format!("Runs with {base}, but {who} {has} only a {f} lock"),
+                    None => format!("Runs with {base}, but {who} {has} no lock"),
+                },
+                Some(format!(
+                    "The cloud installs {base} workers from {}, in the worker's folder or else at the repository's root: nothing would be installed.",
+                    accepted_locks(&base)
+                        .iter()
+                        .map(|l| l.file())
+                        .collect::<Vec<_>>()
+                        .join(" or ")
+                )),
+                // The agent's: the install of the package manager the repository already uses
+                // writes it; changing the runtime is the only decision, and it has that default.
+                Owner::Agent,
+                (ws.len() == 1).then(|| rel(i.workspace, &ws[0].1)),
+            ));
         }
         if let Some(command) = m.cloud_build()
             && let Some(part) = prints_environment(&command)
@@ -1142,7 +1162,7 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
             out.push(here(
                 "HEALTHCHECK_MISSING",
                 "No healthcheck".into(),
-                Some("Without one, a deploy is Ready even when nothing answers.".into()),
+                Some("iii cloud can't tell when your app is up: a deploy shows Ready even when nothing answers. Your agent adds a health path (for example /health) to the compose file.".into()),
                 Owner::Agent,
                 None,
             ));

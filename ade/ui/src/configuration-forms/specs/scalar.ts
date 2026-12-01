@@ -488,6 +488,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           number('pinned_limit', 'Pinned memories per turn', 'Over the cap, the most recently updated are shown.', { min: 0 }),
           number('pinned_max_chars', 'Pinned character budget', undefined, { min: 0 }),
           number('decay_half_life_days', 'Recency half-life (days)', undefined, { min: 1 }),
+          number('retire_expired_after_days', 'Retire finished work after (days)', 'A ticket, pull request or commit line is retired this many days after it was last stated, unless tagged transient or stating a change. 0 keeps them.', { min: 0 }),
         ],
       },
       {
@@ -532,6 +533,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'max_rule_chars',
       'learned_max_chars',
       'decay_half_life_days',
+      'retire_expired_after_days',
       'embeddings_enabled',
       'embedding_model',
     ],

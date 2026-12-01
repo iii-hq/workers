@@ -1,6 +1,6 @@
 // The shell (U1; frozen with CloudPage.tsx): the router, the step rail, the Manage sidebar, env header and tabs.
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { CloudPage } from '../CloudPage'
 import { boards } from '../fixtures'
 import { apiPath, base, ENV, earlierReady, signedOut } from '../fixtures/base'
@@ -27,9 +27,6 @@ import {
   ui,
   usePage,
 } from './util'
-
-vi.mock('@iii-dev/console-ui', async () => await import('./console-ui-mock'))
-vi.mock('@iii-dev/console-ui/hooks', async () => await import('./hooks-mock'))
 
 usePage()
 
@@ -86,7 +83,7 @@ describe('Manage', () => {
     // An Owner's New environment opens the dialog; the console stays one link away inside it.
     await click(row('New environment'))
     const link = el.querySelector('[role=dialog] a')
-    expect(link?.textContent).toBe("Set it up in iii cloud's console instead")
+    expect(link?.textContent).toBe("Set it up in iii cloud's console instead (opens in a new tab)")
     expect(link?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/production/new-environment')
   })
 
@@ -157,6 +154,29 @@ describe('Manage', () => {
     expect(selectedTab()).toBe('production')
     // The path bar's back goes to Projects.
     expect(btn('Back to Home')).toBeTruthy()
+  })
+
+  it('a narrow pane: New environment sits beside the tabs, and the tabs say each state in words', async () => {
+    ui.narrow = true
+    await mount(
+      live,
+      ctx({ at: 'env', env: ENV.id }),
+      cloudAnswers({
+        [apiPath('/deployments')]: { deployments: [] },
+        [apiPath('/deployments', 'e-dev')]: { deployments: [] },
+      }),
+    )
+    await flush()
+    await click(btn('New environment'))
+    expect(el.querySelector('[role=dialog]')).not.toBeNull()
+    expect(tabs().every((t) => /, not deployed yet$/.test(t ?? ''))).toBe(true)
+  })
+
+  it('the agent moving the selection to another environment says so on the page it lands on', async () => {
+    const h = await mount(live, ctx({ at: 'env', env: ENV.id }))
+    const project = { ...live.project!, environment: { ...dev, manifest: null, url: null } }
+    await fire(h, { kind: 'project', id: 'p9', terminal: true, summary: '', record: project })
+    expect(text()).toContain('Your agent selected dev.')
   })
 
   it('the header description is who is signed in, in every area', async () => {
@@ -237,7 +257,8 @@ describe('Manage', () => {
     await click(btn('Add a project'))
     expect(el.querySelector('aside[aria-label="Setup steps"]')).toBeNull()
     expect(path()).toBe('Home / Add a project')
-    expect(text()).toContain('Use a project already in iii cloud')
+    expect(el.querySelector('.iii-cloud-setup-title')?.textContent).toBe("Choose your project's folder")
+    expect(text()).not.toContain('Choose how to start')
     await click(btn('Cancel'))
     expect(path()).toBe('Home')
     expect(uses(h)).toEqual([])
@@ -245,7 +266,7 @@ describe('Manage', () => {
 })
 
 describe('no deploy pill in the path bar (no board has one; Projects says which project needs the person)', () => {
-  const pills = () => [...el.querySelectorAll('[role=toolbar] .iii-cloud-pill, [role=toolbar] button[aria-busy]')]
+  const pills = () => [...el.querySelectorAll('[role=toolbar] button[aria-busy]')]
 
   it.each([
     'manage-overview-deploying',
@@ -306,7 +327,9 @@ describe("every project's deploys going on (running_deploys)", () => {
       deploy: { ...here.deploy, environment_id: other.id, status: 'needs_action' as const },
     }
     await mount({ ...withOther, running_deploys: [held, billing] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
-    expect(homeCell('registry', other.name, 'now')).toBe(`Needs youiii cloud holds #${here.deploy.number} until you approve it.`)
+    expect(homeCell('registry', other.name, 'now')).toBe(
+      `Needs youiii cloud holds #${here.deploy.number} until you approve it.`,
+    )
   })
 
   it('the "Projects" crumb carries a warn dot while a held deployment is not on the screen, and not for a running one', async () => {
@@ -417,7 +440,7 @@ describe('the hand-over between places, end to end', () => {
     for (let i = 0; i < 5; i++) await flush()
   }
 
-  it('first time: Confirm takes the project up, starts the check, then opens the Deploy screen', async () => {
+  it('first time: Confirm takes the project up, checks nothing, then opens the environment', async () => {
     const b = boards['setup-existing']
     // The worker takes the project up on project::use: the status carries its environment from then on.
     let used = false
@@ -439,23 +462,15 @@ describe('the hand-over between places, end to end', () => {
         used = true
         return {}
       },
-      // The local run takes minutes: nothing waits for it before the Deploy screen opens.
-      'iii-cloud::check': () => new Promise(() => undefined),
     })
     // An older pick (a refused Change picked another file) must not outlive this Confirm.
     hubOf(h.host).setPickedManifest(DEV.id, 'api/old-pick.yaml')
     await click(el.querySelector('button[data-variant=primary]'))
     await settle()
     expect(hubOf(h.host).pickedManifest(DEV.id)).not.toBe('api/old-pick.yaml')
-    expect(calls(h, 'iii-cloud::project::use', 'iii-cloud::check')).toEqual([
-      'iii-cloud::project::use',
-      'iii-cloud::check',
-    ])
-    expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({
-      run: true,
-      manifest: expect.any(String),
-    })
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(calls(h, 'iii-cloud::project::use', 'iii-cloud::check')).toEqual(['iii-cloud::project::use'])
+    expect(hubOf(h.host).pickedManifest(DEV.id)).toBe(FILE)
+    expect(path()).toBe('Home / registry · dev')
   })
 
   it('the Deploy screen: Go to <env> returns to the environment', async () => {
@@ -466,7 +481,15 @@ describe('the hand-over between places, end to end', () => {
 
   it('one count and one source label: the environment card and the Deploy screen say the same', async () => {
     const b = boards['deploy-problems']
+    // The card says "N things need you"; the screen counts the same: the "You N" of its problems, and the values iii cloud
+    // needs as one more thing (the title says them).
     const count = (s: string | null | undefined) => /^(\d+) (?:things?|values?) /.exec(s ?? '')?.[1]
+    const onScreen = () =>
+      String(
+        Number(
+          /You (\d+)/.exec(el.querySelector('[role=region][aria-label="Problems"]')?.textContent ?? '')?.[1] ?? 0,
+        ) + (/values? iii cloud needs/.test(el.querySelector('h2.iii-cloud-h')?.textContent ?? '') ? 1 : 0),
+      )
     const ws = b.status.project!.workspace!
     const status = {
       ...b.status,
@@ -486,8 +509,8 @@ describe('the hand-over between places, end to end', () => {
       },
     }
     await mount(status, ctx({ at: 'deploy', env: '' }), answers)
-    const onDeploy = count(el.querySelector('h2.iii-cloud-h')?.textContent)
-    expect(onDeploy).toBeDefined()
+    const onDeploy = onScreen()
+    expect(Number(onDeploy)).toBeGreaterThan(0)
     expect(text()).not.toContain('iii-cloud/ready-')
     await mount(status, ctx({ at: 'env', env: '' }, 2), answers)
     await settle()
@@ -511,7 +534,7 @@ describe('the hand-over between places, end to end', () => {
     expect(path()).toBe('Home / registry · dev / Secrets and variables')
   })
 
-  it("a failed deployment's record: Fix with your agent hands off, then opens the Deploy screen", async () => {
+  it("a failed deployment's record: Fix with your agent hands off, and the record stays", async () => {
     const h = await board('manage-deploys-failed')
     await settle()
     expect(path()).toBe('Home / registry · dev / Deployment #2')
@@ -521,7 +544,7 @@ describe('the hand-over between places, end to end', () => {
       kind: 'deploy_fix',
       deployment_id: 'dep-2',
     })
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Deployment #2')
   })
 
   it('chat cards open routes that exist: the check, the secrets page, a deployment followed, a deployment recorded', async () => {

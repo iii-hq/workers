@@ -22,6 +22,7 @@ pub mod history;
 pub mod history_list;
 pub mod navigate;
 pub mod network;
+pub mod obscura;
 pub mod pdf;
 pub mod pick;
 pub mod recording;
@@ -89,6 +90,47 @@ pub const NAVIGATE_DESC: &str = "Navigate a tab to a URL and wait for the page t
      call returns once the download begins, with `download` set, and the tab stays on its \
      page. Element refs from earlier snapshots are invalidated by navigation.";
 pub const SNAPSHOT_ID: &str = "browser::snapshot";
+/// A full-page capture without chromiumoxide's `full_page` path: Obscura
+/// sends `Page.getLayoutMetrics` integers as floats (`0.0`), which that path
+/// refuses to parse. Clip to the document's scroll size instead and let the
+/// engine paint beyond the viewport; no device-metrics override is touched.
+async fn clipped_full_page(
+    page: &chromiumoxide::Page,
+    png: bool,
+    quality: u64,
+) -> Result<Vec<u8>, String> {
+    let size: [f64; 2] = page
+        .evaluate("[document.documentElement.scrollWidth, document.documentElement.scrollHeight]")
+        .await
+        .map_err(|e| e.to_string())?
+        .into_value()
+        .map_err(|e| e.to_string())?;
+    let clip = cdp_page::Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: size[0].max(1.0),
+        height: size[1].max(1.0),
+        scale: 1.0,
+    };
+    let mut params = cdp_page::CaptureScreenshotParams::builder()
+        .clip(clip)
+        .capture_beyond_viewport(true);
+    params = if png {
+        params.format(CaptureScreenshotFormat::Png)
+    } else {
+        params
+            .format(CaptureScreenshotFormat::Jpeg)
+            .quality(quality as i64)
+    };
+    let shot = page
+        .execute(params.build())
+        .await
+        .map_err(|e| e.to_string())?;
+    STANDARD
+        .decode(String::from(shot.result.data))
+        .map_err(|e| format!("screenshot data: {e}"))
+}
+
 pub const SNAPSHOT_DESC: &str = "Read the page as an accessibility-tree outline. Lines carry [ref=eN] handles that \
      browser::act accepts; refs stay valid until the next navigation. Prefer this over \
      browser::screenshot; it is cheaper and machine-readable.";
@@ -144,6 +186,13 @@ pub const CHROMIUM_INSTALL_DESC: &str = "Download Chromium (Chrome for Testing, 
      with a job_id; progress arrives as calls of browser::on-chromium-install-progress (observe \
      it) and in browser::chromium::status. A Chrome installed on the system still takes \
      precedence. Does nothing when a Chromium is already found, unless force=true.";
+pub const OBSCURA_INSTALL_ID: &str = "browser::obscura::install";
+pub const OBSCURA_INSTALL_DESC: &str = "Download the pinned Obscura release (about 70 MB) into the worker's cache \
+     (~/.cache/iii/browser/obscura) for `engine: obscura`, refusing an archive whose sha256 does \
+     not match. Waits until installed (pass a timeout_ms of a few minutes). The worker also runs \
+     this on its own the first time an Obscura browser launches with no binary found; an \
+     `obscura` on PATH or a configured `executable` still takes precedence. Does nothing when \
+     the pinned version is already installed, unless force=true.";
 pub const HANDOFF_ID: &str = "browser::handoff";
 pub const HANDOFF_DESC: &str = "Pause a session for a step only a human can do (CAPTCHA, 2FA, payment): show an in-page \
      continue banner and block until the human clicks it, a browser::handoff::confirm call \
@@ -294,6 +343,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             CHROMIUM_INSTALL_ID,
             CHROMIUM_INSTALL_DESC,
         ),
+        spec::<obscura::ObscuraInstallInput, obscura::ObscuraInstallOutput>(
+            OBSCURA_INSTALL_ID,
+            OBSCURA_INSTALL_DESC,
+        ),
         spec::<navigate::NavigateInput, navigate::NavigateOutput>(NAVIGATE_ID, NAVIGATE_DESC),
         spec::<snapshot::SnapshotInput, snapshot::SnapshotOutput>(SNAPSHOT_ID, SNAPSHOT_DESC),
         spec::<elements::ElementsInput, elements::ElementsOutput>(ELEMENTS_ID, ELEMENTS_DESC),
@@ -399,6 +452,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_doctor(iii, sessions);
     register_chromium_status(iii, sessions);
     register_chromium_install(iii, sessions);
+    register_obscura_install(iii);
     register_navigate(iii, sessions);
     register_snapshot(iii, sessions);
     register_elements(iii, sessions);
@@ -946,7 +1000,7 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let png = matches!(
                     req.format.as_deref().map(str::trim),
                     Some("png") | Some("PNG")
-                ) || cfg.engine == crate::config::BrowserEngine::Lightpanda;
+                ) || session.engine() == crate::config::BrowserEngine::Lightpanda;
                 let mut params =
                     ScreenshotParams::builder().full_page(req.full_page.unwrap_or(false));
                 params = if png {
@@ -959,12 +1013,21 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let params = params.build();
                 let full_page = req.full_page.unwrap_or(false);
                 let emulation = session.emulation.lock().await;
-                let shot = session.page.screenshot(params).await;
-                // A full-page capture sizes the page to its content and then
-                // clears every device-metrics override: put back the tab's
-                // own (a phone stays a phone, a pane-fitted tab keeps its
-                // size).
-                if full_page && cfg.engine != crate::config::BrowserEngine::Lightpanda {
+                let engine = session.engine();
+                let shot = if full_page && engine == crate::config::BrowserEngine::Obscura {
+                    clipped_full_page(&session.page, png, cfg.screenshot_quality).await
+                } else {
+                    session
+                        .page
+                        .screenshot(params)
+                        .await
+                        .map_err(|e| e.to_string())
+                };
+                // Chromium's full-page capture sizes the page to its content
+                // and then clears every device-metrics override: put back the
+                // tab's own (a phone stays a phone, a pane-fitted tab keeps
+                // its size).
+                if full_page && engine == crate::config::BrowserEngine::Chromium {
                     let _ = session.page.execute(session.device_metrics()).await;
                 }
                 drop(emulation);
@@ -1455,8 +1518,11 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
             let (x, y) = action_point(session, req, group).await?;
             let button = req.button.as_deref().unwrap_or("left");
             let clicks = req.clicks();
-            // A phone has no mouse: its left click is a tap.
-            let tap = button == "left" && session.is_mobile();
+            // A phone has no mouse: its left click is a tap. Lightpanda and
+            // Obscura answer touch events without dispatching them, so their
+            // phone mode (a viewport resize only) keeps the mouse.
+            let tap =
+                button == "left" && session.is_mobile() && !session.engine().is_spawned_server();
             if tap {
                 dispatch_tap(session, x, y, clicks).await?;
             } else {
@@ -2205,6 +2271,27 @@ fn register_chromium_install(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(CHROMIUM_INSTALL_DESC),
+    );
+}
+
+fn register_obscura_install(iii: &Arc<IIIClient>) {
+    iii.register_function(
+        OBSCURA_INSTALL_ID,
+        RegisterFunction::new_async(move |req: obscura::ObscuraInstallInput| async move {
+            let done = crate::obscura::install(req.force)
+                .await
+                .map_err(|e| handler_err(format!("obscura install failed: {e}")))?;
+            Ok::<_, Error>(obscura::ObscuraInstallOutput {
+                status: if done.downloaded {
+                    obscura::ObscuraInstallStatus::Installed
+                } else {
+                    obscura::ObscuraInstallStatus::AlreadyInstalled
+                },
+                path: done.path.display().to_string(),
+                version: done.version,
+            })
+        })
+        .description(OBSCURA_INSTALL_DESC),
     );
 }
 

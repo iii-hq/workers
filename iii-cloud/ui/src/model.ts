@@ -2,6 +2,7 @@ import { formatDuration, formatRelative, unwrapEnvelope } from '@iii-dev/console
 import { clock } from './asked'
 import type { BarPart } from './StageBar'
 import type {
+  AgentState,
   Check,
   CloudDeployment,
   Connection,
@@ -54,11 +55,6 @@ export function deviceLabel(uri: string): string {
   }
 }
 
-export function mmss(totalSeconds: number): string {
-  const s = Math.max(0, Math.floor(totalSeconds))
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-}
-
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
 /** `<team_id>/<environment_id>`, or the two UUIDs separated by anything. */
 export function parseEnvironmentIds(text: string): { team_id: string; environment_id: string } | null {
@@ -105,7 +101,7 @@ export function runLine(r: Run): string {
 
 const RUN_LABELS: Record<Stage['name'], string> = {
   install: 'Frozen install',
-  build: 'Build command',
+  build: 'Build the workers',
   release: 'Release command',
   compose_up: 'Compose up',
   workers: 'Workers registered their functions',
@@ -168,7 +164,17 @@ export function cloudStageLabel(name: string): string {
 
 const PLAIN: Record<string, string> = {
   WORKTREE_FAILED: 'A separate copy of your code could not be prepared. Nothing was changed in your own files.',
-  RUN_BUSY: 'A run is already in progress.',
+  RUN_BUSY: 'A local run is already going. Wait for it to end, or stop it.',
+  RUN_CANCELLED: 'You stopped the local run.',
+  NO_RUN: 'No local run is going.',
+  DOCKER_MISSING: "Docker isn't installed on this machine. Install it, then run again.",
+  DOCKER_NOT_RUNNING: "Docker isn't running on this machine. Start it, then run again.",
+  DOCKER_PERMISSION:
+    "This user isn't allowed to use Docker. Add it to the docker group (or fix the socket's permissions), then run again.",
+  DOCKER_FAILED: 'Docker stopped the local run.',
+  POSTGRES_NOT_READY: "The local database didn't start in time. Run again.",
+  RUN_TIMEOUT_SETUP: 'The run ran out of time while installing or starting on this machine. Run it again.',
+  ENGINE_VERSION_NOT_COMPARED: "The iii version here wasn't compared with iii cloud's. Check again in a moment.",
   IDEMPOTENCY_KEY_REUSED: 'That request was already sent with different content. Try again.',
   WORKER_RESTARTED: 'A restart stopped this while it was running. Run it again.',
   DEVICE_CODE_EXPIRED: 'The sign-in code expired before it was approved. Start the sign-in again.',
@@ -193,6 +199,7 @@ const PLAIN: Record<string, string> = {
   OWN_BRANCH_TAKEN: "GitHub already has a branch of the environment's own name with other commits. Nothing changed.",
   BRANCH_NOT_MOVED: 'The environment could not move to its own branch. Nothing was deployed. Deploy again to retry.',
   CLOUD_ERROR: 'iii cloud had a problem. Try again in a moment.',
+  TIMEOUT: 'This is taking longer than expected. Check again in a moment before you try once more.',
   PROJECT_DELETED: 'That project no longer exists in iii cloud.',
   ENVIRONMENT_DELETED: 'That environment no longer exists in iii cloud.',
   NO_COMMITS: 'Commit something first: this folder has no commits yet, so there is nothing to put in iii cloud.',
@@ -211,10 +218,16 @@ const PLAIN: Record<string, string> = {
   NOT_FOUND: "iii cloud can't find that: it may have been deleted, or you can't see it.",
   ENVIRONMENT_CHANGED: 'Another environment was selected while you chose. Nothing was saved: check the values again.',
   ROLE_REQUIRED: "Changing this environment's values takes Owner or Admin. Nothing was saved.",
-  INVALID_REQUEST:
-    "Nothing was saved: one of the values can't be taken. Check the names and the values, then save again.",
+  INVALID_REQUEST: "That request can't be taken.",
+  NO_PROJECT: 'No project is open here yet. Open one from Home, or add one.',
+  NO_ENVIRONMENT: 'This project has no environment yet. Add one first.',
+  NO_GITHUB_REMOTE: "This folder isn't connected to a GitHub repository. Set GitHub as its origin, then try again.",
+  DEPLOY_BUSY: 'A deployment is already going on in this environment. Wait for it to finish, then try again.',
+  GH_NOT_LOGGED_IN: "GitHub isn't signed in on this machine.",
+  PROJECT_EXISTS: 'This repository already has a project in that team. Open that one instead.',
 }
 const PLAIN_DETAIL: Record<string, string> = {
+  GH_NOT_LOGGED_IN: 'Run gh auth login in a terminal, then try again.',
   BROWSER_SIGN_IN_UNAVAILABLE: 'Use an API key below. Browser sign-in arrives with the next iii cloud release.',
   MERGE_IN_PROGRESS: 'Your agent can finish it in its copy, then check again. Nothing was checked.',
   MERGE_CONFLICT:
@@ -225,12 +238,15 @@ const PLAIN_DETAIL: Record<string, string> = {
 const GENERIC = 'Something went wrong. Try again in a moment.'
 /** Codes whose worker message is already the plain sentence ("billing no longer exists in iii cloud."). */
 const OWN_WORDS = new Set([
+  'RUN_BUSY',
+  'DOCKER_FAILED',
   'PROJECT_DELETED',
   'MERGE_IN_PROGRESS',
   'WORKTREE_PATH_TAKEN',
   'NO_ACCESS',
   'OWN_BRANCH_TAKEN',
   'BRANCH_NOT_MOVED',
+  'INVALID_REQUEST',
 ])
 /**
  * `values::save`, per value: what happened to it, after "Not saved." (`LOCAL_NOT_SAVED` comes with a saved one:
@@ -313,12 +329,27 @@ export function activeSameKind(s: Status, kind: HandoffKind): boolean {
   return (a.kind ?? s.handoff_brief?.kind ?? 'ready') === kind
 }
 
+/** The deploy-fix agent is on this deployment (an older worker's brief names none: then it is). */
+export const fixingThis = (s: Status, d: Deploy) =>
+  activeSameKind(s, 'deploy_fix') && (s.handoff_brief?.deploy?.id ?? d.id) === d.id
+
 /** The pull request that counts: a merged one, or an open one for the commit that was checked. A closed one is no pull request. */
 export function usablePr(s: Status): Status['pr'] {
   const p = s.pr
   if (!p) return null
   if (p.state === 'MERGED') return p
   return p.state === 'OPEN' && s.check && p.head_sha === s.check.commit ? p : null
+}
+
+/** A merged pull request whose deployment is already live: there is nothing new to deploy from it. */
+export function mergedAndLive(s: Status, serving?: { id: string; sha: string } | null): boolean {
+  const p = usablePr(s)
+  if (p?.state !== 'MERGED') return false
+  // Only the deployment serving the environment now (`servingOf`): an older one keeps `ready` after it is replaced.
+  const d = serving ?? servingDeploy(s)
+  if (!d) return false
+  const sha = 'sha' in d ? d.sha : d.commit.sha
+  return s.deploys.find((x) => x.id === d.id)?.pr === p.number || sha === p.head_sha || sha === s.check?.commit
 }
 
 /** The repository's default branch, as the worker reports it. */
@@ -394,6 +425,21 @@ export function servingNamed(
   const number = c?.number ?? l?.number
   const sha = l?.commit.sha ?? c?.commit.sha
   return id && number != null && sha ? { number, sha } : null
+}
+
+/**
+ * The number serving an environment, for a failure's line ("production still serves #56"): by iii cloud's list (the
+ * worker keeps only its latest records); null when the list says nothing is live; undefined until it is read, or
+ * when its first page may hide it.
+ */
+export function servingNumberOf(
+  s: Status,
+  envId: string,
+  list: DeploymentList | null | undefined,
+): number | null | undefined {
+  if (!list) return undefined
+  const named = servingNamed(s, envId, list.deployments)
+  return named ? named.number : listMayHideServing(list) ? undefined : null
 }
 
 /** The word of a local deployment record; pass `serving` to tell Live from Replaced. */
@@ -506,23 +552,30 @@ export function deployOrigin(
 }
 
 // Colour codes (with or without their escape character), and the lines that are only drawing.
-const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]|\\[[0-9;]*m`, 'g')
+export const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]|\\[[0-9;]*m(?![\\w.-]*\\])`, 'g')
 const DRAWING = /^[\s\-=_*#~.\u2500-\u257f]+$/
-const BARE_CODE = new RegExp(`(?<!${String.fromCharCode(27)})\\[[0-9;]*m`, 'g')
+// Not the `[m` that starts a container's prefix (`[mcp-server]`).
+const BARE_CODE = new RegExp(`(?<!${String.fromCharCode(27)})\\[[0-9;]*m(?![\\w.-]*\\])`, 'g')
 /** An identifier that names a variable: upper case with an underscore (`JWT_SECRET`), not a node error code or an HTTP status (`ERR_*`, `HTTP_*`). */
 const VARIABLE = /\b(?!ERR_|HTTP_)[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/
-const FAILURE = /invalid|missing|required|not set|error/i
+const FAILURE = /invalid|missing|required|not set|error|refus|forbidden|denied|not allowed|fatal|panic/i
 
 /** Each name as a whole word, any case: `port` is not in "report". */
 const wholeWords = (names: string[]) =>
   names.filter(Boolean).map((n) => new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'))
+
+/** The containers a failure of the workers stage names (the worker's `… Did not connect: a, b.`). */
+export const notConnected = (e: { message: string } | null | undefined): string[] =>
+  /Did not connect: ([^.]+)\./.exec(e?.message ?? '')?.[1].split(', ') ?? []
 
 /**
  * The run's last lines that say something, for a stop: no blanks or separators (`[worker] ` prefixes and colour codes
  * do not hide them), at most `max`, from the start of the last run of lines that name the failure.
  */
 export function runTail(log: string[], max = 6, names: string[] = []): string[] {
-  const kept = log
+  // A container that did not connect: its own lines (`[name] …`) say why, the compose file's progress lines do not.
+  const own = log.filter((raw) => names.some((n) => raw.startsWith(`[${n}] `)))
+  const kept = (own.length ? own : log)
     .map((raw) => ({
       raw: raw.replace(BARE_CODE, ''),
       plain: raw.replace(ANSI, '').replace(/^(?:\s*\[[^\]]*\])+\s*/, ''),
@@ -675,10 +728,11 @@ export function deployWay(
 export const wayOf = (s: Status, env: { name: string; production: boolean; branch: string }): DeployWay =>
   deployWay(defaultBranch(s), env, s.project?.environments ?? [])
 
-export const ASSISTED = 'Assisted deploy'
-/** The one sentence that says what an assisted deploy is. */
-export const assistedHow = (env: string) =>
-  `This page checks a commit in a clean copy of your code (what is committed, plus your agent's fixes) and, when you confirm, sends that commit to ${env}'s own branch, where iii cloud deploys it.`
+export const ASSISTED = 'Check, then deploy'
+/** What an assisted deploy is, for the person. */
+export const assistedHow = () => 'Each deploy is checked here first, then goes live when you confirm it.'
+/** What a production environment is, for the person. */
+export const pullRequestWay = (branch: string) => `Deploys when a pull request into ${branch} is merged.`
 
 /** The head of an environment's branch on GitHub, as the last refresh read it (`null` when unknown). */
 export function envHead(s: Status, envId = s.project?.environment?.id): string | null {
@@ -828,6 +882,12 @@ export function stageRows(d: Deploy): StageRow[] {
   })
 }
 
+/** First letter upper-cased. */
+export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
+/** The agent states that count as the agent being at work. */
+export const ACTIVE_AGENT: AgentState[] = ['starting', 'working', 'waiting_for_you', 'waiting', 'stalled']
+
 /** "2 min 50 s", "3 min", "11 s": a length of time to the second, as the canvas writes it. */
 export function lapse(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000))
@@ -908,8 +968,11 @@ const FAILURE_WORDS: Record<string, string> = {
 export const failureWords = (e: { worker: string | null; code: string }) =>
   `${e.worker ? `${e.worker} ` : ''}${FAILURE_WORDS[e.code] ?? `failed (${e.code})`}`
 
+// One label per stage: the five of `STAGE_GROUPS` (Plan, Build, Database and secrets, Workers, Address), whichever screen says it.
+const groupLabel = (stage: string) =>
+  STAGE_GROUPS.find(([, , names]) => names.includes(stage))?.[1] ?? cloudStageLabel(stage)
 export const failedStage = (d: Deploy) =>
-  d.error ? cloudStageLabel(d.error.stage) : d.failure ? cloudStageLabel(d.failure.stage) : 'a stage'
+  d.error ? groupLabel(d.error.stage) : d.failure ? groupLabel(d.failure.stage) : 'a stage'
 
 export const isFailedDeploy = (d: Deploy) => d.outcome === 'failed' || d.outcome === 'no_route'
 
@@ -964,6 +1027,20 @@ export const VALUE_CODES = new Set(['EMPTY_DEFAULT_VARIABLE', 'SECRET_MISSING', 
  */
 export const isPersonValue = (p: { code: string; owner: Problem['owner'] }) =>
   VALUE_CODES.has(p.code) && p.owner === 'person'
+
+/** Codes of the checks here about the local run only: none changes what a deployment does. Mirrors `RUN_ONLY` in the
+ * worker's `check.rs`. */
+const RUN_ONLY = new Set(['LOCAL_ENGINE_VERSION', 'LOCAL_VARIABLE_UNSET', 'UNCOMMITTED_CHANGES'])
+
+/** Deploy can go: iii cloud's plan accepts the commit and no check here blocks it, the run-only ones aside; the local
+ * run informs. Mirrors the worker's `check::is_deployable`, which `iii-cloud::deploy` applies. */
+export function deployableCheck(c: Check): boolean {
+  return (
+    c.ready ||
+    (c.plan.status === 'clean' &&
+      !c.problems.some((p) => p.source === 'check_here' && p.severity === 'block' && !RUN_ONLY.has(p.code)))
+  )
+}
 
 /**
  * The one list every count comes from: the current check's problems that still need someone, without the person's
@@ -1068,17 +1145,20 @@ export function unwrapDetails(output: unknown): Record<string, unknown> | null {
   return d && typeof d === 'object' && !Array.isArray(d) ? (d as Record<string, unknown>) : null
 }
 
+/**
+ * The worker adds " (HTTP n)" and " Fix: ..." to every message for the agent: they go into `status` and `fix`,
+ * and the message stays the sentence the person can read.
+ */
 export const workerError = (err: unknown, code: string | undefined, message: string): WorkerError => {
-  const e = err as { fix?: unknown; started_at?: unknown; run_id?: unknown } | null
-  // `RUN_BUSY` puts the run id and its start time in the message: read them when they are not fields.
-  const startedInMessage = message.match(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:?\d{2})?/)?.[0]
-  const runInMessage = message.match(/run[ _-]?(?:id)?[ :=]+([\w-]{6,})/i)?.[1]
+  const e = err as { fix?: unknown; status?: unknown } | null
+  const fix = message.match(/\s+Fix: ([\s\S]*)$/)
+  const rest = fix ? message.slice(0, fix.index) : message
+  const http = rest.match(/\s+\(HTTP (\d{3})\)$/)
   return {
     code: code ?? 'ERROR',
-    message,
-    fix: typeof e?.fix === 'string' ? e.fix : undefined,
-    started_at: typeof e?.started_at === 'string' ? e.started_at : code === 'RUN_BUSY' ? startedInMessage : undefined,
-    run_id: typeof e?.run_id === 'string' ? e.run_id : code === 'RUN_BUSY' ? runInMessage : undefined,
+    message: (http ? rest.slice(0, http.index) : rest).trim(),
+    status: typeof e?.status === 'number' ? e.status : http ? Number(http[1]) : undefined,
+    fix: typeof e?.fix === 'string' ? e.fix : fix?.[1].trim(),
   }
 }
 
@@ -1155,7 +1235,9 @@ export type CheckRow = {
   detail: string | null
 }
 
-const briefKey = (title: string, file: string | null, line: number | null) => `${title}|${file ?? ''}|${line ?? ''}`
+/** A problem's identity across checks: title, file and the YAML path its detail names; never the line (it shifts). */
+const briefKey = (title: string, file: string | null, detail: string | null) =>
+  `${title}|${file ?? ''}|${detail?.match(/\(at ([^()]+)\)\s*$/)?.[1] ?? ''}`
 
 /**
  * "N of M fixed": the problems the hand-off was made for (from `status.handoff_brief`) marked fixed once
@@ -1183,7 +1265,13 @@ export function checklist(s: Status): { rows: CheckRow[]; fixed: number; counted
   }
   // The comparison includes the person's values (the brief holds them): one still open is not "fixed", and the
   // values card shows it, so its row is dropped below.
-  const now = new Map(openProblems(s, true).map((p) => [briefKey(problemTitle(p), p.file, p.line), p]))
+  // Two problems may share a key (the same title in one file): each brief row takes one of them, in order.
+  const now = new Map<string, Problem[]>()
+  for (const p of openProblems(s, true)) {
+    const k = briefKey(problemTitle(p), p.file, p.detail)
+    now.set(k, [...(now.get(k) ?? []), p])
+  }
+  const taken = new Map<string, number>()
   const rows: CheckRow[] = [
     ...brief.agent_problems.map((b) => ({ b, owner: 'agent' })),
     ...brief.person_problems.map((b) => ({ b, owner: 'person' })),
@@ -1191,11 +1279,13 @@ export function checklist(s: Status): { rows: CheckRow[]; fixed: number; counted
     // The person's values are the values card's, whatever became of them since: not rows to match, never "fixed".
     .filter(({ b, owner }) => !(b.code && VALUE_CODES.has(b.code) && owner === 'person'))
     .map(({ b, owner }) => {
-      const key = briefKey(b.title, b.file, b.line)
-      const p = now.get(key)
-      now.delete(key)
+      const key = briefKey(b.title, b.file, b.detail)
+      const p = now.get(key)?.shift()
+      // Two rows of one key stay two rows (the id is a React key).
+      const n = (taken.get(key) ?? 0) + 1
+      taken.set(key, n)
       return {
-        id: key,
+        id: n > 1 ? `${key}|${n}` : key,
         pid: p?.id ?? null,
         title: b.title,
         code: p?.code ?? null,
@@ -1206,10 +1296,11 @@ export function checklist(s: Status): { rows: CheckRow[]; fixed: number; counted
         detail: p?.detail ?? b.detail,
       }
     })
-  for (const [key, p] of now)
-    if (!isPersonValue(p))
+  for (const left of now.values())
+    for (const p of left) {
+      if (isPersonValue(p)) continue
       rows.push({
-        id: key,
+        id: p.id,
         pid: p.id,
         title: problemTitle(p),
         code: p.code,
@@ -1219,6 +1310,7 @@ export function checklist(s: Status): { rows: CheckRow[]; fixed: number; counted
         line: p.line,
         detail: p.detail,
       })
+    }
   const shown = rows.filter((r) => !(r.code && VALUE_CODES.has(r.code) && r.owner === 'person'))
   return { rows: shown, fixed: shown.filter((r) => r.fixed).length, counted: true }
 }
@@ -1229,17 +1321,22 @@ export const tilde = (path: string) => path.replace(/^\/(?:home|Users)\/[^/]+(?=
 /** The cloud project's name, else the repository: what the person calls the selected project. */
 export const projectName = (s: Status) => s.project?.cloud_project?.name ?? s.project?.repository ?? ''
 
+/** Fields holding a typed value nobody saved yet (`useDraft`): leaving the page asks first. */
+export const drafts = new Set<symbol>()
+
 /**
  * What waits on the person in the selected project, as clauses: the agent's question, a secret to enter, a
  * deploy of the selected environment that iii cloud holds. Leaving keeps them; the page just stops showing them.
  */
 export function whatWaits(s: Status): string[] {
+  const typed = drafts.size > 0
   const secrets = s.secrets.filter((r) => r.state === 'waiting').length
   const held = s.deploys.find((d) => d.environment_id === s.project?.environment?.id && needsAction(d))
   return [
     s.agent?.state === 'waiting_for_you' ? 'your agent has a question' : null,
     secrets ? `${plural(secrets, 'secret')} ${secrets === 1 ? 'is' : 'are'} waiting` : null,
     held ? `deploy #${held.number} needs your action` : null,
+    typed ? 'what you typed is not saved' : null,
   ].filter((w): w is string => !!w)
 }
 
@@ -1286,10 +1383,12 @@ type Timed = Pick<Deploy, 'created_at' | 'finished_at'> & {
   outcome?: string
 }
 const groupMs = (d: Timed, names: string[]) =>
-  (d.stages ?? []).filter((x) => names.includes(x.name)).reduce(
-    (sum, x) => sum + (x.started_at && x.finished_at ? Date.parse(x.finished_at) - Date.parse(x.started_at) : 0),
-    names.includes('release') ? (d.release_row?.duration_ms ?? 0) : 0,
-  )
+  (d.stages ?? [])
+    .filter((x) => names.includes(x.name))
+    .reduce(
+      (sum, x) => sum + (x.started_at && x.finished_at ? Date.parse(x.finished_at) - Date.parse(x.started_at) : 0),
+      names.includes('release') ? (d.release_row?.duration_ms ?? 0) : 0,
+    )
 
 /**
  * A deployment's stages as the bar draws them: what each took; the one going, to what it usually takes (or what

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LogEntry } from '../src/host/host'
 import { type Rendered, renderApp } from './render-helpers'
 
@@ -129,6 +129,63 @@ describe('Chart', () => {
     expect(r.byTag('c').querySelector('.nui-chart-legend')?.textContent).toContain('picked 4')
   })
 
+  it('joins its points smoothly by default, and straight with curve straight (bars ignore it)', async () => {
+    const r = await app(
+      ['Chart', 'Column'],
+      `defineApp({ catalog: 4, pages: { root: () => (
+        <Column>
+          <Chart testTag="smooth" series={[1, 5, 2, 2, 2, 8]} />
+          <Chart testTag="straight" series={[1, 5, 2, 2, 2, 8]} curve="straight" />
+          <Chart testTag="bars" kind="bar" series={[1, 5, 2]} curve="straight" />
+        </Column>
+      ) } })`,
+    )
+    const d = (tag: string) => r.byTag(tag).querySelector('.nui-chart-line')?.getAttribute('d') ?? ''
+    expect(d('smooth')).toMatch(/^M[\d.]+ [\d.]+C/)
+    expect(d('smooth')).not.toContain('L')
+    expect(d('smooth').match(/C/g)).toHaveLength(5)
+    expect(d('straight')).not.toContain('C')
+    expect(d('straight').match(/L/g)).toHaveLength(5)
+    expect(all(r.byTag('bars'), '.nui-chart-bar').length).toBe(3)
+  })
+
+  it('fills each area with its own fading gradient, lighter with several series, under every line', async () => {
+    const r = await app(
+      ['Chart', 'Column'],
+      `defineApp({ catalog: 4, pages: { root: () => (
+        <Column>
+          <Chart testTag="one" kind="area" series={[2, 6, 4, 8]} />
+          <Chart testTag="two" kind="area" series={[[2, 6, 4, 8], [1, 2, 3, 2]]} />
+        </Column>
+      ) } })`,
+    )
+    const stops = (el: Element) => all(el, 'stop').map((s) => s.getAttribute('style'))
+    const one = r.byTag('one')
+    const gradient = one.querySelector('linearGradient') as SVGLinearGradientElement
+    expect(gradient.getAttribute('gradientUnits')).toBe('userSpaceOnUse')
+    // From the series' top (8, the top of the plot at 4) to nothing at the plot's bottom (120 - 2).
+    expect(Number(gradient.getAttribute('y1'))).toBe(4)
+    expect(Number(gradient.getAttribute('y2'))).toBe(118)
+    expect(stops(one)[0]).toContain('stop-opacity: 0.52')
+    expect(stops(one)[1]).toContain('stop-opacity: 0')
+    const fill = one.querySelector('.nui-chart-fill') as SVGPathElement
+    expect(fill.style.fill.replace(/"/g, '')).toBe(`url(#${gradient.id})`)
+    // The fill follows the smooth line, then closes along the bottom.
+    expect(fill.getAttribute('d')).toContain('C')
+
+    const two = r.byTag('two')
+    expect(all(two, 'linearGradient').length).toBe(2)
+    expect(stops(two).filter((st) => st?.includes('stop-opacity: 0.24'))).toHaveLength(2)
+    // Unique per instance: no gradient id is used twice on the page.
+    const ids = all(r.container, 'linearGradient').map((g) => g.id)
+    expect(new Set(ids).size).toBe(3)
+    // Both fills come before both lines.
+    const fills = two.querySelector('.nui-chart-fills') as Element
+    expect(all(fills, '.nui-chart-fill').length).toBe(2)
+    const firstLine = two.querySelector('.nui-chart-line') as Element
+    expect(fills.compareDocumentPosition(firstLine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('keeps the first series and the last points past the limits, logged once', async () => {
     const logs: LogEntry[] = []
     const r = await app(
@@ -203,6 +260,89 @@ describe('Stat', () => {
     await r.settle()
     expect(r.byTag('s').querySelector('.nui-stat-value')?.textContent).toBe('picked 3')
     expect(r.byTag('s').querySelector('.nui-stat-label')?.textContent).toBe('presses 1')
+  })
+})
+
+describe('Stat chart', () => {
+  it('draws its series smooth under the text by default', async () => {
+    const r = await app(
+      ['Stat'],
+      `defineApp({ pages: { root: () => <Stat testTag="s" value="1" series={[1, 4, 2, 5]} /> } })`,
+    )
+    const s = r.byTag('s')
+    expect(s.querySelector('.nui-stat-spark .nui-chart-line')?.getAttribute('d')).toContain('C')
+    expect(s.querySelector('.nui-stat-backdrop')).toBeNull()
+  })
+
+  it('draws a backdrop below the text, edge to edge and down to the bottom edge, scrubbing like the sparkline', async () => {
+    const r = await app(
+      ['Stat', 'createSignal'],
+      `function Root() {
+        const [picked, setPicked] = createSignal(-1)
+        return (
+          <Stat testTag="s" label="CPU" value={'picked ' + picked()} unit="%" detail="4 cores" hue="blue"
+            series={[20, 45, 30, 60]} chart="backdrop" onSelect={(i) => setPicked(i)} />
+        )
+      }
+      defineApp({ catalog: 4, pages: { root: Root } })`,
+    )
+    const s = r.byTag('s')
+    expect(s.classList.contains('nui-stat-backdropped')).toBe(true)
+    expect(s.querySelector('.nui-stat-spark')).toBeNull()
+    const text = s.querySelector('.nui-stat-text') as HTMLElement
+    const backdrop = s.querySelector('.nui-stat-backdrop') as HTMLElement
+    // In the flow after the text, not around or behind it.
+    expect(text.parentElement).toBe(s)
+    expect(backdrop.parentElement).toBe(s)
+    expect(text.compareDocumentPosition(backdrop) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(backdrop.contains(text)).toBe(false)
+    expect(text.querySelector('.nui-stat-detail')?.textContent).toBe('4 cores')
+    // 296 × 32 where nothing measures: the line from x 0 to 296, 2 px inside the top for its stroke.
+    const line = backdrop.querySelector('.nui-chart-line')?.getAttribute('d') ?? ''
+    expect(line.startsWith('M0 ')).toBe(true)
+    expect(line).toContain('C')
+    const nums = line.match(/-?[\d.]+/g)?.map(Number) ?? []
+    expect(nums.at(-2)).toBe(296)
+    expect(nums.at(-1)).toBe(2)
+    // The area's fill closes along the bottom edge.
+    expect(backdrop.querySelector('.nui-chart-fill')?.getAttribute('d')).toMatch(/L296 32L0 32Z$/)
+    expect(Number(backdrop.querySelector('linearGradient')?.getAttribute('y2'))).toBe(32)
+    expect(backdrop.getAttribute('aria-label')).toBe('Trend, 4 points, from 20 to 60 %')
+
+    pointer(backdrop, 'pointerdown', 290)
+    expect(backdrop.querySelector('.nui-chart-bubble')?.textContent).toContain('60')
+    pointer(backdrop, 'pointerup', 290)
+    await r.settle()
+    expect(r.byTag('s').querySelector('.nui-stat-value')?.textContent).toBe('picked 3')
+  })
+
+  it('drops the backdrop when the text leaves it under 24 px, and keeps the text', async () => {
+    const rect = (width: number, height: number) =>
+      ({ width, height, top: 0, left: 0, right: width, bottom: height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('nui-stat-backdrop') ? rect(200, 20) : rect(0, 0)
+    })
+    const r = await app(
+      ['Stat'],
+      `defineApp({ catalog: 4, pages: { root: () => (
+        <Stat testTag="s" label="CPU" value="44" series={[1, 2, 3]} seriesKind="bar" chart="backdrop" />
+      ) } })`,
+    )
+    const backdrop = r.byTag('s').querySelector('.nui-stat-backdrop') as HTMLElement
+    expect(backdrop.dataset.hidden).toBe('true')
+    expect(backdrop.querySelector('svg')).toBeNull()
+    expect(backdrop.getAttribute('aria-hidden')).toBe('true')
+    expect(r.byTag('s').querySelector('.nui-stat-value')?.textContent).toBe('44')
+    vi.restoreAllMocks()
+  })
+
+  it('changes nothing without a series', async () => {
+    const r = await app(
+      ['Stat'],
+      `defineApp({ catalog: 4, pages: { root: () => <Stat testTag="s" value="1" chart="backdrop" /> } })`,
+    )
+    expect(r.byTag('s').classList.contains('nui-stat-backdropped')).toBe(false)
+    expect(r.byTag('s').querySelector('.nui-stat-backdrop')).toBeNull()
   })
 })
 

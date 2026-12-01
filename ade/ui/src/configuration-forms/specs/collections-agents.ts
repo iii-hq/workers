@@ -321,7 +321,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           model(
             'llm_model',
             'Model',
-            'Used by the judge, alias, semantic and verify tiers. Automatic uses the default model of the first usable provider.',
+            'Used by the judge, alias, semantic, promote and verify tiers. Automatic uses the default model of the first usable provider.',
             { automatic: true },
           ),
           toggle('llm_assist_enabled', 'Judge tier', 'Confirms reorder merges and promotes standing instructions.'),
@@ -331,6 +331,11 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           toggle('semantic_enabled', 'Semantic tier', 'Merges paraphrases and outdated states among new memories.', {
             defaultValue: true,
           }),
+          toggle(
+            'promote_decisions_enabled',
+            'Promote tier',
+            'Rewrites a decision tied to a ticket without the ticket key, which moves to its entities, so it outlives the ticket.',
+          ),
           toggle('verify_enabled', 'Verify tier', 'Checks each note against the transcript it came from.'),
           toggle(
             'alias_merge_enabled',
@@ -352,6 +357,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'llm_model',
       'promote_corroboration_threshold',
       'semantic_enabled',
+      'promote_decisions_enabled',
       'verify_enabled',
       'alias_merge_enabled',
     ],

@@ -26,7 +26,7 @@ import {
 import { Fragment, type ReactNode, useEffect, useState } from 'react'
 import { clock } from './asked'
 import { hubOf, useActions, useLocked, useStale } from './hub'
-import { envName, needsAction, plainDetail, plainMessage, type RowTone, type Tone, whatWaits } from './model'
+import { drafts, envName, needsAction, plainDetail, plainMessage, type RowTone, type Tone, whatWaits } from './model'
 import type { PathItem, Route } from './route'
 import type { Deploy, Project, Status, WorkerError } from './types'
 
@@ -103,27 +103,6 @@ const DOT: Record<RowTone, { tone: 'ok' | 'alert' | 'warn' | 'ghost' | 'accent';
 export function Dot({ tone }: { tone: RowTone | 'ghost' }) {
   const d = tone === 'ghost' ? DOT.edge : DOT[tone]
   return <StatusDot tone={d.tone} pulse={d.pulse} aria-hidden />
-}
-
-const CHIP_TONE = { success: 'ok', warning: 'warn', danger: 'alert', neutral: null } as const
-
-/** A neutral chip with a status dot: the word stays ink, only the dot carries the status (AA). */
-export function StatusChip({
-  tone = 'neutral',
-  live,
-  children,
-}: {
-  tone?: 'success' | 'warning' | 'danger' | 'neutral'
-  live?: boolean
-  children: ReactNode
-}) {
-  const dot = live ? 'live' : CHIP_TONE[tone]
-  return (
-    <Chip>
-      {dot ? <Dot tone={dot} /> : null}
-      {children}
-    </Chip>
-  )
 }
 
 /** Spinner for a running check (the shared spin recipe). */
@@ -227,6 +206,7 @@ export function DetailRow({
   note,
   action,
   onChange,
+  changeLabel,
   children,
 }: {
   label: string
@@ -234,6 +214,8 @@ export function DetailRow({
   action?: ReactNode
   /** Shorthand for the "Change" action. */
   onChange?: () => void
+  /** What a screen reader says for "Change" ("Change folder"). */
+  changeLabel?: string
   children: ReactNode
 }) {
   return (
@@ -245,7 +227,12 @@ export function DetailRow({
       </span>
       {action ??
         (onChange ? (
-          <button type="button" className="iii-cloud-linkbtn iii-cloud-small" onClick={onChange}>
+          <button
+            type="button"
+            className="iii-cloud-linkbtn iii-cloud-small"
+            aria-label={changeLabel}
+            onClick={onChange}
+          >
             Change
           </button>
         ) : null)}
@@ -270,13 +257,17 @@ export function PageAction({
   )
 }
 
+/** The hidden words a screen reader needs after a link that opens a new tab. */
+export const NewTabHint = () => <span className="iii-cloud-cs-sr"> (opens in a new tab)</span>
+
 /** A small secondary button that opens `href` in a new tab (GitHub, iii cloud, the app). */
 export function LinkButton({ href, children }: { href: string; children: ReactNode }) {
   return (
     <Button size="sm" variant="secondary" asChild>
       <a href={href} target="_blank" rel="noreferrer">
         {children}
-        <ExternalLink />
+        <ExternalLink aria-hidden />
+        <NewTabHint />
       </a>
     </Button>
   )
@@ -539,6 +530,16 @@ const sentence = (parts: string[]) => {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
+/** While `has`, this component holds a typed value that is not saved: `useLeave` counts it. */
+export function useDraft(has: boolean) {
+  useEffect(() => {
+    if (!has) return
+    const me = Symbol('draft')
+    drafts.add(me)
+    return () => void drafts.delete(me)
+  }, [has])
+}
+
 /**
  * Leaving the selected environment while something waits on the person asks first (`whatWaits`): the
  * agent's question, a secret, a held deploy. `leave(to, run)` runs at once when nothing waits; render `dialog`.
@@ -547,9 +548,8 @@ const sentence = (parts: string[]) => {
 export function useLeave(host: Host, status: Status) {
   const locked = useLocked(host, status)
   const [ask, setAsk] = useState<{ to: string; run: () => void } | null>(null)
-  const waits = whatWaits(status)
   const here = envName(status) || status.project?.repository || 'this project'
-  const leave = (to: string, run: () => void) => (waits.length ? setAsk({ to, run }) : run())
+  const leave = (to: string, run: () => void) => (whatWaits(status).length ? setAsk({ to, run }) : run())
   const dialog = (
     <ConfirmDialog
       open={!!ask}
@@ -557,7 +557,7 @@ export function useLeave(host: Host, status: Status) {
         if (!open) setAsk(null)
       }}
       title={`Leave ${here} while it waits for you?`}
-      description={`${sentence(waits)}. It keeps waiting; open it again to answer.`}
+      description={`${sentence(whatWaits(status))}. It keeps waiting; open it again to answer.${drafts.size ? ' What you typed is lost.' : ''}`}
       confirmLabel={`Open ${ask?.to ?? ''}`}
       cancelLabel="Stay"
       onConfirm={() => {

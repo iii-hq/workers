@@ -5,7 +5,7 @@
  */
 
 import { type CSSProperties, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
-import { common, InVerticalScrollContext, ItemContext, subscribed, useHost } from './core'
+import { common, InVerticalScrollContext, InWidgetContext, ItemContext, subscribed, useHost } from './core'
 import { Children, type NodeComponent, type NodeProps } from './node'
 
 const CROSS: Record<string, CSSProperties['alignItems']> = {
@@ -145,6 +145,7 @@ export function RefreshRow(): ReactNode {
 function Scroll({ p, parent }: NodeProps): ReactNode {
   const host = useHost()
   const scope = useContext(ItemContext)
+  const inWidget = useContext(InWidgetContext)
   const [el, setEl] = useState<HTMLDivElement | null>(null)
   const horizontal = p.en('axis') === 'horizontal'
   const refreshes = !horizontal && !scope && subscribed(p, 'refresh')
@@ -155,6 +156,14 @@ function Scroll({ p, parent }: NodeProps): ReactNode {
     host.emit(id, 'refresh')
   })
   const gap = p.num('gap') || undefined
+  // In a widget nothing scrolls: a plain column, cut at the cell's edge.
+  if (inWidget && !horizontal) {
+    return (
+      <div {...common(p, parent, 'nui-column nui-stretch nui-widget-cut', { gap })}>
+        <Children node={p.node} slot={0} parent="column" />
+      </div>
+    )
+  }
   const attrs = common(
     p,
     parent,

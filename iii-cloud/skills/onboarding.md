@@ -23,14 +23,17 @@ A chat message with the marker `iii-cloud hand-off <id8>` comes from the page. C
 
 Call `iii-cloud::status`. When `connection.status` is `connected`, go on.
 
-Otherwise call `iii-cloud::connect {method: "browser"}`. The answer has a
-`user_code`. Tell the person to type it at the cloud's device page. Never
+Otherwise call `iii-cloud::connect {method: "browser"}`. The answer has
+`device.user_code`. Tell the person to type it at the cloud's device page. Never
 build a link with the code in it. Then wait for the sign-in:
 
 ```
 harness::observe {function_id: "iii-cloud::on-change",
-  filters: {"input.kind": {"$eq": "connection"}, "input.terminal": {"$eq": true}}}
+  filters: {"input.kind": {"$eq": "connection"}, "input.terminal": {"$eq": true}},
+  lifecycle: {expires_in_ms: 600000}}
 ```
+
+When it expires, observe again.
 
 With `BROWSER_SIGN_IN_UNAVAILABLE`, the cloud is too old for browser sign-in.
 Offer an API key. The person saves it on the page. Then call
@@ -51,7 +54,7 @@ Call `iii-cloud::project::resolve {path}` with the project's folder. Read
 - Not imported, `importable` set: the person imports it on the page, choosing
   the environment name, whether it is production (production deploys by pull
   request; any other environment gets an assisted deploy), and one of the listed
-  `manifests`. When several were detected, recommend one with the cloud's
+  `manifests`. Wait for the project to show in `project::resolve`: observe `iii-cloud::on-change` kind `project` with an expiry, and when it fires or expires call `project::resolve` again; never import it yourself. When several were detected, recommend one with the cloud's
   `suggested_environment`. Each environment has one manifest; see "Several
   compose files" in `iii-cloud`.
 
@@ -90,7 +93,7 @@ Call `iii-cloud::check`. Read `plan`, `here` and every problem.
 ## 5. Write the `cloud:` block
 
 Put `web`, `build`, `release` and `healthcheck` in the production compose
-file, so they are versioned with the code. The block needs iii 0.27.0 on this machine:
+file, so they are versioned with the code. The block needs the iii version iii cloud's engine runs on this machine:
 iii 0.26 refuses it. `LOCAL_ENGINE_VERSION` says when it is the wrong one.
 Only iii cloud's plan checks the block's content.
 
@@ -106,11 +109,10 @@ if the environment is public or team only, and which path is the health path.
 A database URL is not a secret. Follow the "Databases" rule of `iii-cloud`: add the `database` worker and bind `DATABASE_URL: ${DATABASE_PRIMARY_URL}`. Never ask for it (`DATABASE_FROM_CLOUD`).
 
 Values are the person's, set on the page (Secrets and variables, and its
-"values need you" row). Do not ask for them or list them: fix only the compose
-file (`EMPTY_DEFAULT_VARIABLE`). A secret the person types goes to iii cloud and
+"values need you" row). Do not ask for them or list them: say in one sentence that the page waits for values. A secret the person types goes to iii cloud and
 to the local `.env`; you only see `set`, `left_empty` or `failed`.
 
-`NOT_SAVED` means the secret went nowhere (an API key cannot write to the cloud, and the `.env` is tracked): tell the person to set it in the console. `local: "skipped"` means nothing was written to the `.env`: either git tracks it, or the cloud took the value and the compose file does not read `${NAME}`. Never ask for a value in chat, even when the person offers.
+With an API key, `secret::provide` answers `NEEDS_BROWSER_SIGN_IN` and the state stays `waiting`: the person signs in with the browser on the page, or sets the value on iii cloud's website. `local: "skipped"` means nothing was written to the `.env`: git tracks it, or the cloud took the value and the compose file does not read `${NAME}`; a multi-line value is stored in iii cloud and skips the `.env` too. Never ask for a value in chat, even when the person offers, and never repeat one.
 
 ## 8. The local run
 
@@ -126,7 +128,7 @@ harness::observe {function_id: "iii-cloud::on-change",
   lifecycle: {expires_in_ms: 900000}}
 ```
 
-On a failed stage, read `run.error` and `run.log_tail`, and the code in `iii-cloud/plan-codes` ("Local run failures"). Fix in the worktree and run again. The run copy moves every engine, http and ade port to a free one, and never uses 3111, 3112, 3113 or 49134. One run per workspace: a run of the same environment and inputs attaches to the going one, and any other replaces it.
+On a failed stage, read `run.error` and `run.log_tail`, and the code in `iii-cloud/plan-codes` ("Local run failures"). Fix in the worktree and run again. The run copy moves every engine, http and ade port to a free one, and never uses 3111, 3112, 3113 or 49134. One run per workspace: a run of the same environment and inputs attaches to the going one, and any other answers `RUN_BUSY` ("A local run (run <id>) is going since HH:MM. Wait for it, or stop it on the page."): wait for it, you cannot stop it.
 
 ## 9. Commit, push, and for production open the pull request
 
@@ -174,10 +176,11 @@ watch it.
 ```
 harness::observe {function_id: "iii-cloud::on-change",
   filters: {"input.kind": {"$eq": "deploy"}, "input.id": {"$eq": "<deploy id>"},
-            "input.terminal": {"$eq": true}}}
+            "input.terminal": {"$eq": true}},
+  lifecycle: {expires_in_ms: 1800000}}
 ```
 
-Use the id of the person's deployment (`status.deploys`). When iii-cloud's own confirmed
+When it expires, observe again. Use the id of the person's deployment (`status.deploys`). When iii-cloud's own confirmed
 deployment replaces it, that is not the end. When a deployment iii-cloud did
 not create replaces it (a push by someone else), the deployment ends with
 `outcome: "replaced"` and `replaced_by: <id>`. iii-cloud follows the

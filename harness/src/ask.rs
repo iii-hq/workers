@@ -117,12 +117,14 @@ impl AskExpiry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AskQuestion {
-    /// Short chip label such as `Approach`; prefixes the answer line
-    /// (`Approach: <label>`). No length limit: the card shows a long one
-    /// with an ellipsis and the whole text on hover.
+    /// Short label such as `Approach`, shown above the question; prefixes
+    /// the answer line (`Approach: <label>`). No length limit: the card shows
+    /// a long one with an ellipsis and the whole text on hover.
     #[schemars(length(min = 1))]
     pub header: String,
-    /// The full question text shown above the options.
+    /// The question, shown as a heading above the options. Lead with the
+    /// question itself in one short sentence; any context after it is shown
+    /// smaller and folds when long.
     #[schemars(length(min = 1))]
     pub question: String,
     /// Let the user pick several options (checkboxes) instead of one.

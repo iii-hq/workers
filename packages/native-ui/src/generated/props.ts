@@ -22,6 +22,7 @@ import type {
   ChartKind,
   ChipTone,
   CrossAlign,
+  Curve,
   DotTone,
   GaugeKind,
   Hue,
@@ -32,6 +33,7 @@ import type {
   MainArrange,
   Overflow,
   RemoteMode,
+  StatChart,
   StatusVariant,
   TextAlign,
   TextRole,
@@ -311,6 +313,8 @@ export interface ListBaseProps extends CommonProps {
   dragGroup?: Prop<string>
   /** bottom: the List opens at its end and stays there as items arrive while the person is at the end (a chat log, a feed of events); scrolled up, it stays put. startReached asks for older items. */
   anchor?: Prop<ListAnchor>
+  /** Catalogue 4, in a Widget: no scrolling; the host draws the items that fit in the List's box and ends with one "+N more" line for the rest (the app's widget rule, D30). Ignored outside a Widget. */
+  fit?: Prop<boolean>
   onRefresh?: (item?: any) => void
   onEndReached?: (item?: any) => void
   onDrop?: (key: string | number, index: number, source: NodeRef | null) => void
@@ -427,15 +431,19 @@ export interface StatProps extends CommonProps {
   deltaTone?: Prop<Tone>
   /** One muted line under the value. */
   detail?: Prop<string>
-  /** Numbers for a sparkline under the value, at most limits.maxStatPoints (the host keeps the last); null entries are gaps. */
+  /** Numbers for the Stat's chart (where it goes: chart), at most limits.maxStatPoints (the host keeps the last); null entries are gaps. Its y range is the data's own (bars from 0), so the shape fills the chart's height; a flat series sits in the middle. A line or an area is always smooth (Chart.curve smooth: the monotone curve that never overshoots). */
   series?: Prop<readonly (number | null)[]>
+  /** line, area or bar, drawn as Chart.kind draws them: an area is the line over its gradient (the hue at about 52 % opacity at the series' highest point, fading to 0 at the bottom of the chart; the same in light and dark). */
   seriesKind?: Prop<ChartKind>
+  /** Catalogue 4: where the series goes. under: a sparkline about 32 dp tall under the text, inside the Stat's padding. backdrop: the series across the bottom of the Stat, edge to edge (no padding at the sides or the bottom, no rounded box of its own: the Stat's own edge and corners clip it), from about 4 dp below the text block (label, value, unit, delta, detail) down to the Stat's bottom edge. The chart sits below the text in the layout, never behind it: no text is drawn over the line or the strong top of the gradient. The Stat takes the height its parent gives it (weight, height, a stretching Row) and the chart takes what the text leaves; at the Stat's own height (nothing gives it more) the chart is about 32 dp. With less than about 24 dp left the chart is not drawn and the text stays. The points span the whole width (bars share it in slots); the line's top keeps about 2 dp inside the chart for its stroke, and an area's fill reaches the bottom edge. A press or a drag on the chart shows the readout and sends select, as under. Without series it changes nothing. */
+  chart?: Prop<StatChart>
   onPress?: (item?: any) => void
   onSelect?: (index: number) => void
 }
 
 /** Chart (74). */
 export interface ChartProps extends CommonProps {
+  /** line: each series a 2 dp line in its hue. area: the line over a fill that fades down, a vertical gradient of the series' hue from about 52 % opacity at the series' highest point to 0 at the bottom of the plot; with two or more series about 24 %, so they read through each other. Every line is drawn over every fill. The gradient is the same in light and dark (a host may tune it slightly for its platform, never per theme). bar: bars from 0, several series side by side in each point's slot. curve says how a line or an area joins its points. */
   kind?: Prop<ChartKind>
   /** number[] (one series) or number[][] (one array per series, all the same length), at most limits.maxChartSeries series of limits.maxChartPoints points (the host keeps the last); null entries are gaps. Bars of several series stand side by side. */
   series?: Prop<ChartSeries>
@@ -455,6 +463,8 @@ export interface ChartProps extends CommonProps {
   unit?: Prop<string>
   /** Series names: a legend row under the chart, and the readout's names. */
   legend?: Prop<readonly string[]>
+  /** Catalogue 4: how a line or an area joins its points (bar ignores it). smooth: a monotone cubic curve (Fritsch-Carlson) through every point: it never overshoots, so it never rises above the higher or dips below the lower of the two points it joins, and a flat run stays flat. straight: straight segments. A gap (null) breaks the line as before: each run between gaps is its own curve, a run of one point is a dot and a run of two a straight segment. The tangents, from the points (x_i, y_i) of a run (data or screen coordinates: the curve is the same): d_i = (y_i+1 - y_i) / (x_i+1 - x_i); m_0 = d_0, m_last = the last d; an inner m_i = 0 when d_i-1 and d_i differ in sign or either is 0, else (d_i-1 + d_i) / 2. Then for each i in order: when d_i = 0, m_i = m_i+1 = 0; else with a = m_i / d_i and b = m_i+1 / d_i, when a² + b² > 9 both are scaled by t = 3 / sqrt(a² + b²) (m_i = t·a·d_i, m_i+1 = t·b·d_i). Segment i is the cubic Bézier from point i to point i+1 with the control points (x_i + h/3, y_i + m_i·h/3) and (x_i+1 - h/3, y_i+1 - m_i+1·h/3), h = x_i+1 - x_i (Compose: Path.cubicTo; Swift Charts' interpolationMethod(.monotone) draws the same kind of curve). */
+  curve?: Prop<Curve>
   onSelect?: (index: number) => void
 }
 
@@ -540,6 +550,25 @@ export interface ListDetailProps extends CommonProps {
   list?: JSX.Element
   detail?: JSX.Element
   emptyDetail?: JSX.Element
+}
+
+/** Widget (42). */
+export interface WidgetProps extends CommonProps {
+  /** null: the declaration's title. */
+  title?: Prop<string>
+  /** One muted line after the title (the context: a host, a project, a window). */
+  subtitle?: Prop<string>
+  /** A short text at the header's end (a count, a state), formatted by the script. */
+  badge?: Prop<string>
+  /** The badge's tone, and the frame's accent when it is attention or danger. */
+  tone?: Prop<Tone>
+  /** The page a tap on the widget opens (null: root), pushed on the worker app's deck. */
+  open?: Prop<string>
+  /** The params of that page. */
+  openParams?: Prop<JsonValue>
+  body?: JSX.Element
+  /** Slot 0 (`body`). */
+  children?: JSX.Element
 }
 
 /** Sheet (50). */

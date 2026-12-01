@@ -11,6 +11,28 @@ use crate::error::{CloudError, Res};
 use crate::tool::{self, git};
 use crate::types::*;
 
+/// The person's words for a failed `git worktree` step; git's first line is the `fix`, for the
+/// agent (the page shows its own words for the code).
+fn worktree_failed(e: CloudError) -> CloudError {
+    tracing::warn!(error = %e.message, "git worktree step failed");
+    let lines: Vec<&str> = e
+        .message
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    // `git worktree add` prints a progress line first; the reason is the `fatal:` line.
+    let why = lines
+        .iter()
+        .find(|l| l.starts_with("fatal:") || l.starts_with("error:"))
+        .or(lines.last());
+    CloudError::new(
+        "WORKTREE_FAILED",
+        "Couldn't make your agent's copy of the code. Check that the folder is a clean git repository with room on disk, then try again.",
+    )
+    .with_fix(why.map(|l| crate::error::cut(l, 300)))
+}
+
 /// `owner/name` from the `https://github.com/`, `git@github.com:` and
 /// `ssh://git@github.com/` forms.
 pub fn parse_remote(url: &str) -> Option<String> {
@@ -36,7 +58,7 @@ pub async fn toplevel(path: &str) -> Res<PathBuf> {
     if !dir.is_dir() {
         return Err(CloudError::new(
             "NOT_A_GIT_REPO",
-            "The folder does not exist.",
+            "The folder does not exist. Pick another one.",
         ));
     }
     let out = tool::run(
@@ -50,7 +72,7 @@ pub async fn toplevel(path: &str) -> Res<PathBuf> {
     if !out.ok() {
         return Err(CloudError::new(
             "NOT_A_GIT_REPO",
-            "The folder is not inside a git repository.",
+            "The folder is not inside a git repository. Pick the folder of your project's code, or run git init in this one and commit first.",
         ));
     }
     Ok(PathBuf::from(out.stdout.trim()))
@@ -62,7 +84,17 @@ pub async fn checkout_facts(dir: &Path) -> Res<Checkout> {
         .ok()
         .map(|b| b.trim().to_string())
         .filter(|b| b != "HEAD");
-    let head = git(dir, &["rev-parse", "HEAD"]).await?.trim().to_string();
+    // An unborn HEAD (no commit yet) is the person's to fix, not git's own words.
+    let head = git(dir, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .await
+        .map_err(|_| {
+            CloudError::new(
+                "NO_COMMITS",
+                "This folder has no commits yet. Commit something, then pick the folder again.",
+            )
+        })?
+        .trim()
+        .to_string();
     let changed_files = git(dir, &["status", "--porcelain"])
         .await?
         .lines()
@@ -198,7 +230,7 @@ async fn read_project(ctx: &Arc<Ctx>, request: ResolveRequest) -> Res<Project> {
         .ok_or_else(|| {
             CloudError::new(
                 "NO_GITHUB_REMOTE",
-                "remote.origin.url is not a GitHub repository.",
+                "This folder's origin remote is not on GitHub. Add one (git remote add origin <url>) and pick the folder again.",
             )
         })?;
     let checkout = checkout_facts(&top).await?;
@@ -760,6 +792,12 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     let environment_id = match (&environment_id, project.environment.as_ref()) {
         (Some(e), _) => e.clone(),
         (None, Some(default)) => default.id.clone(),
+        (None, None) if project.cloud_project.is_some() => {
+            return Err(CloudError::new(
+                "NO_ENVIRONMENT",
+                "This project has no environment yet. Create one first.",
+            ));
+        }
         (None, None) => {
             return Err(CloudError::invalid(
                 "environment_id (or a cloud_project_id with environments) is required",
@@ -824,6 +862,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
         },
         WorkspaceMode::Worktree => {
             let (workspace, how) = prepare_worktree(
+                &cfg.gh_bin,
                 &top,
                 &env,
                 &project
@@ -901,6 +940,14 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
         &project,
     );
     crate::watch::resume(ctx);
+    // The environment's recent deployments, console deploys included: its page lists them as they arrive (each
+    // is recorded and emitted). Until now only the page's full refresh read them, and a fresh machine knows none.
+    if let Some(team) = project.team.as_ref() {
+        let (ctx, team, env) = (ctx.clone(), team.id.clone(), env.clone());
+        tokio::spawn(async move {
+            crate::watch::refresh_recent(&ctx, &team, &env.id, &env.name).await;
+        });
+    }
     project.fell_back_from = fell_back_from;
     Ok(project)
 }
@@ -1016,6 +1063,7 @@ pub async fn handoff_worktree(
         _ => (vec![env.branch.clone()], None),
     });
     let ours = ctx.store.read(worktrees_made);
+    let gh_bin = ctx.config().await.gh_bin.clone();
     let before = parse_worktrees(&git(top, &["worktree", "list", "--porcelain"]).await?);
     exclude_run_files(top).await?;
     let label = match &source {
@@ -1030,9 +1078,10 @@ pub async fn handoff_worktree(
         from: Some(UseFrom::Checkout),
         source,
     };
-    let (env_branches, default_branch, ours) = (&env_branches, default_branch.as_deref(), &ours);
+    let (env_branches, default_branch, ours, gh_bin) =
+        (&env_branches, default_branch.as_deref(), &ours, &gh_bin);
     let prepare = |r: UseRequest| async move {
-        prepare_worktree(top, env, env_branches, default_branch, &r, ours).await
+        prepare_worktree(gh_bin, top, env, env_branches, default_branch, &r, ours).await
     };
     let (mut w, start, conflict) = match prepare(request.clone()).await {
         Ok((w, start)) => (w, start, None),
@@ -1143,6 +1192,7 @@ pub fn tracks_other_branch(default: Option<&str>, env_branch: &str) -> bool {
 /// The workspace, and whether this is a fresh start (a new worktree, or a reused
 /// one that began again from the base).
 async fn prepare_worktree(
+    gh_bin: &str,
     top: &Path,
     env: &EnvironmentInfo,
     env_branches: &[String],
@@ -1272,20 +1322,17 @@ async fn prepare_worktree(
     };
     let add = |args: Vec<String>| async move {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        git(top, &args)
-            .await
-            .map(|_| ())
-            .map_err(|e| CloudError::new("WORKTREE_FAILED", e.message))
+        git(top, &args).await.map(|_| ()).map_err(worktree_failed)
     };
     let (path, start) = match (found, older) {
         (Found::Worktree(path), _) => {
-            let reset = refresh_merged_worktree(top, &path, &branch, &origin).await;
+            let reset = refresh_merged_worktree(gh_bin, top, &path, &branch, &origin).await;
             (path, if reset { Start::Fresh } else { Start::Reused })
         }
         (Found::New, Some(path)) => {
             git(&path, &["checkout", "-b", &branch])
                 .await
-                .map_err(|e| CloudError::new("WORKTREE_FAILED", e.message))?;
+                .map_err(worktree_failed)?;
             // Not a fresh start: its commits are the agent's work, not an earlier try's.
             (path, Start::Reused)
         }
@@ -1543,7 +1590,13 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
-async fn refresh_merged_worktree(top: &Path, wt: &Path, branch: &str, origin: &str) -> bool {
+async fn refresh_merged_worktree(
+    gh_bin: &str,
+    top: &Path,
+    wt: &Path,
+    branch: &str,
+    origin: &str,
+) -> bool {
     // Never the person's own checkout, even when it sits on this branch.
     if same_path(top, wt) {
         return false;
@@ -1563,7 +1616,7 @@ async fn refresh_merged_worktree(top: &Path, wt: &Path, branch: &str, origin: &s
         return false;
     };
     let merged = tool::run(
-        "gh",
+        gh_bin,
         &[
             "pr",
             "list",

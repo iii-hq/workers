@@ -1,15 +1,27 @@
 /**
  * The app: the page table `defineApp` declares (sent in `ready`), page
  * instances the host mounts and unmounts, and the events the host sends to
- * nodes (design §5.3, §5.6, §10.2, §10.4).
+ * nodes (design §5.3, §5.6, §10.2, §10.4). Widgets (catalogue 4, `widget.v1`)
+ * are declared here too and mount as instances with a surface.
  */
 
-import { catchError, createComponent, createContext, createRenderEffect, createRoot, type JSX } from 'solid-js'
-import { CATALOG_VERSION, FEATURES, IN, OP, ROOT_PAGE } from './generated/catalog'
+import {
+  batch,
+  catchError,
+  createComponent,
+  createContext,
+  createRenderEffect,
+  createRoot,
+  createSignal,
+  type JSX,
+} from 'solid-js'
+import { CATALOG_VERSION, FEATURES, IN, LIMITS, OP, ROOT_PAGE } from './generated/catalog'
 import { appCatalog, clearPage, ElementNode, hasPageRoot, nodeById, setPageRoot, warnOnce } from './runtime/tree'
+import { widgetSupport } from './runtime/widget-support'
 import { isVmStop, onEntry, push, reportError, run } from './runtime/wire'
 import type { JsonObject } from './types'
 import { SDK_VERSION } from './version'
+import type { WidgetDeclaration, WidgetDefinition, WidgetHandle } from './widget'
 
 /** A mounted page instance. */
 export interface PageRef {
@@ -38,6 +50,13 @@ export interface AppDefinition {
    */
   catalog?: number
   pages: Record<string, PageComponent | PageOptions>
+  /**
+   * The app's widgets (catalogue 4), by id (`[a-z][a-z0-9-]{0,31}`, at most
+   * `LIMITS.maxWidgetsPerApp`): `defineWidget(…)` results. Their
+   * declarations go in `ready`, and the build writes them next to the bundle
+   * for the worker's descriptor (`NativeUi::widgets`).
+   */
+  widgets?: Record<string, WidgetDefinition<any>>
 }
 
 interface PageDef {
@@ -50,6 +69,9 @@ interface PageDef {
 export const declaredPages = new Map<string, PageDef>()
 
 export const PageContext = createContext<PageRef>()
+
+/** The widgets `defineApp` declared, by id: the definition and its wire declaration. */
+export const declaredWidgets = new Map<string, { def: WidgetDefinition; decl: WidgetDeclaration }>()
 
 /**
  * Declares the app's pages and tells the host the bundle is ready. Call it
@@ -68,7 +90,18 @@ export function defineApp(app: AppDefinition): void {
     if (!name || typeof def?.component !== 'function') throw new Error(`defineApp: page "${name}" has no component`)
     declaredPages.set(name, { component: def.component, modal: !!def.modal, fullScreen: !!def.fullScreen })
   }
+  const widgets = Object.entries(app?.widgets ?? {})
+  if (widgets.length > LIMITS.maxWidgetsPerApp) {
+    throw new Error(`defineApp: at most ${LIMITS.maxWidgetsPerApp} widgets, got ${widgets.length}`)
+  }
+  for (const [id, def] of widgets) {
+    // Installed by defineWidget (runtime/widget-support): without it, this is not one of its results.
+    const support = widgetSupport.current
+    if (!support) throw new Error(`defineApp: widget "${id}": is not a defineWidget(…) result`)
+    declaredWidgets.set(id, { def, decl: support.declaration(id, def, catalog) })
+  }
   appCatalog.version = catalog
+  appCatalog.widgets = declaredWidgets.size ? Math.max(...[...declaredWidgets.values()].map((w) => w.decl.catalog)) : 0
   push([
     OP.ready,
     {
@@ -76,11 +109,19 @@ export function defineApp(app: AppDefinition): void {
       catalog,
       features: [...FEATURES],
       pages: [...declaredPages].map(([name, d]) => ({ name, modal: d.modal, fullScreen: d.fullScreen })),
-    },
+      ...(declaredWidgets.size ? { widgets: [...declaredWidgets.values()].map((w) => w.decl) } : {}),
+    } as unknown as JsonObject,
   ])
 }
 
-const instances = new Map<number, { dispose: () => void; ref: PageRef }>()
+interface Instance {
+  dispose: () => void
+  ref: PageRef
+  /** A widget's in-place updates (`surface`, `params`); absent for a page. */
+  widget?: { surface(value: unknown): void; params(value: unknown): void }
+}
+
+const instances = new Map<number, Instance>()
 
 /** The single node a page's component rendered (functions are read in a tracking scope). */
 function rootNode(value: unknown): ElementNode | null {
@@ -126,6 +167,70 @@ function mount(inst: number, name: string, params: JsonObject): void {
   })
 }
 
+/** A widget's view rendered a root other than `Widget`. */
+function checkWidgetRoot(node: ElementNode | null): ElementNode | null {
+  if (node && node.typeName !== 'Widget') warnOnce('a widget view renders a Widget as its root')
+  return node
+}
+
+function mountWidget(inst: number, id: string, given: JsonObject, surfaceValue: unknown): void {
+  if (instances.has(inst)) unmount(inst)
+  const widget = declaredWidgets.get(id)
+  if (!widget) {
+    reportError(new Error(`the host mounted widget "${id}", which defineApp did not declare`))
+    return
+  }
+  const { def, decl } = widget
+  // Declared, so defineWidget installed the support.
+  const { readSurface, resolveParams, maxOf, context } = widgetSupport.current as NonNullable<
+    typeof widgetSupport.current
+  >
+  const first = readSurface(surfaceValue, decl.size)
+  const [size, setSize] = createSignal(first.size)
+  const [box, setBox] = createSignal({ w: first.w, h: first.h }, { equals: (a, b) => a.w === b.w && a.h === b.h })
+  const [params, setParams] = createSignal(resolveParams(decl, given))
+  const ref: PageRef = Object.freeze({ inst, name: id, params: Object.freeze({ ...params() }) })
+  const handle: WidgetHandle = {
+    inst,
+    widget: id,
+    size,
+    box,
+    params: params as unknown as WidgetHandle['params'],
+    max: (key) => maxOf(decl, key, size()),
+  }
+  createRoot((dispose) => {
+    instances.set(inst, {
+      dispose,
+      ref,
+      widget: {
+        surface: (value) => {
+          const next = readSurface(value, size())
+          batch(() => {
+            setSize(next.size)
+            setBox({ w: next.w, h: next.h })
+          })
+        },
+        params: (value) => setParams(resolveParams(decl, value)),
+      },
+    })
+    catchError(
+      () => {
+        const content = createComponent(context.Provider, {
+          value: handle,
+          get children() {
+            return createComponent(def.view, {})
+          },
+        })
+        createRenderEffect(() => setPageRoot(inst, checkWidgetRoot(rootNode(content))))
+      },
+      (err) => {
+        if (isVmStop(err)) throw err
+        reportError(err, { fatal: !hasPageRoot(inst) })
+      },
+    )
+  })
+}
+
 function unmount(inst: number): void {
   const instance = instances.get(inst)
   if (!instance) return
@@ -134,9 +239,16 @@ function unmount(inst: number): void {
   clearPage(inst)
 }
 
-onEntry(IN.mount, ([, page, name, params]) => {
-  mount(page as number, String(name), (params && typeof params === 'object' ? params : {}) as JsonObject)
+onEntry(IN.mount, ([, page, name, params, surface]) => {
+  const given = (params && typeof params === 'object' ? params : {}) as JsonObject
+  if (surface && typeof surface === 'object' && (surface as JsonObject).kind === 'widget') {
+    mountWidget(page as number, String(name), given, surface)
+  } else mount(page as number, String(name), given)
 })
+
+onEntry(IN.surface, ([, page, surface]) => instances.get(page as number)?.widget?.surface(surface))
+
+onEntry(IN.params, ([, page, params]) => instances.get(page as number)?.widget?.params(params))
 
 onEntry(IN.unmount, ([, page]) => unmount(page as number))
 

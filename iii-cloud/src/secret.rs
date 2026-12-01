@@ -30,10 +30,7 @@ pub async fn ask(ctx: &Arc<Ctx>, request: SecretAsk) -> Res<SecretRequest> {
     if !valid_name(&request.name) {
         return Err(CloudError::new(
             "NOT_A_SECRET",
-            format!(
-                "`iii-cloud::secret` asks the person for the value of one secret the compose file reads. `{}` is not a variable name. A decision goes to the person with `harness::ask`.",
-                request.name
-            ),
+            "`iii-cloud::secret` asks the person for the value of one secret the compose file reads. `name` is not a variable name. A decision goes to the person with `harness::ask`.",
         ));
     }
     // A database URL is never the person's to give: iii cloud makes the database.
@@ -49,7 +46,7 @@ pub async fn ask(ctx: &Arc<Ctx>, request: SecretAsk) -> Res<SecretRequest> {
     }
     let sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
     let mode = request.mode.unwrap_or_default();
-    // Asking for a value is for a name the compose file reads. A note (not needed, decide) may name
+    // Asking for a value is for a name the compose file reads. A note (not needed) may name
     // one the file no longer reads, so only an ask is checked. No readable file: nothing to check.
     if mode == SecretMode::Ask
         && let Ok(manifest) = crate::values::manifest_of(ctx, &sel, None)
@@ -147,9 +144,6 @@ pub async fn provide(ctx: &Arc<Ctx>, request: ProvideRequest) -> Res<SecretReque
     let mut next = current.clone();
     next.error = None;
     if let Some(value) = request.value.as_deref() {
-        if value.contains(['\n', '\r', '\0']) {
-            return Err(CloudError::invalid("the value must fit on one line"));
-        }
         if value.len() >= 3 {
             ctx.known_secrets.lock().unwrap().push(value.to_string());
         }
@@ -209,18 +203,6 @@ pub async fn provide(ctx: &Arc<Ctx>, request: ProvideRequest) -> Res<SecretReque
         if let Some(e) = written.local_error {
             next.error.get_or_insert(e);
         }
-        // Saved nowhere is a failure, not "set".
-        let took = next.cloud == Some(CloudOutcome::Set) || next.local == Some(LocalOutcome::Set);
-        if !took && next.error.is_none() && !key_refused {
-            next.error = Some(WorkerError {
-                code: "NOT_SAVED".into(),
-                message:
-                    "Neither iii cloud nor a local .env took the value. Set it in the console."
-                        .into(),
-                status: None,
-                fix: None,
-            });
-        }
         let failed = next.cloud == Some(CloudOutcome::Failed) || next.error.is_some();
         next.state = if key_refused {
             // Never "set" when the cloud did not take it: the request stays open.
@@ -258,8 +240,7 @@ pub struct Written {
 /// Write `value` for `name` (`secret` or `variable`) in `sel`'s environment:
 /// one PUT to iii cloud, then the run's `.env` in `manifest`'s folder of the
 /// workspace when the compose file reads `${NAME}` (with `local_fallback`,
-/// also when the cloud did not take it). Never into a tracked `.env`; without
-/// `local_fallback`, never a value of several lines. The value is not logged,
+/// also when the cloud did not take it). Never into a tracked `.env`, never a value of several lines. The value is not logged,
 /// kept or returned.
 pub async fn write_value(
     ctx: &Ctx,
@@ -302,8 +283,8 @@ pub async fn write_value(
         None => run_needs,
         Some(_) => local_fallback,
     };
-    // `provide` keeps reporting a value `.env` can't hold; the page's save skips it.
-    let skip_multiline = !local_fallback && value.contains(['\n', '\r', '\0']);
+    // A value of several lines (a key file) is for iii cloud only: `.env` can't hold it.
+    let skip_multiline = value.contains(['\n', '\r', '\0']);
     // Exit 1 is "not tracked"; anything else (tracked, no repository, no git) keeps it out.
     let untracked = || async {
         tool::run(

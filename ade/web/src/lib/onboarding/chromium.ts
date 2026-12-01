@@ -102,7 +102,7 @@ export interface ChromiumState {
   path?: string
   version?: string
   source?: ChromiumSource
-  /** `chromium` or `lightpanda`; Lightpanda needs no Chromium. */
+  /** `chromium`, `lightpanda`, or `obscura`; only `chromium` needs Chromium. */
   engine: string
   /** The worker can download Chromium itself (a supported platform). */
   canInstall: boolean

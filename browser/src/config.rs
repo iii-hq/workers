@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 pub type SharedConfig = Arc<ArcSwap<WorkerConfig>>;
 
-/// Which browser engine the worker drives for interactive sessions. Both
+/// Which browser engine the worker drives for interactive sessions. All
 /// speak the Chrome DevTools Protocol, so every `browser::*` function works
 /// the same; what differs is what has to be installed and how it launches.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -30,6 +30,14 @@ pub enum BrowserEngine {
     /// layout or paint, so screencast, pick mode, and computed styles are
     /// unavailable, and `file://` pages cannot be opened.
     Lightpanda,
+    /// [Obscura](https://github.com/h4ckf0r0day/obscura): a single Rust
+    /// binary (V8 plus its own layout and paint engine), no browser install.
+    /// Always headless; `obscura serve` is spawned on a loopback port and
+    /// driven over CDP. It paints, so screenshots and the live view work,
+    /// but long-tail CSS and web APIs can differ from Chromium, phone
+    /// emulation only resizes the viewport, and `file://` pages cannot be
+    /// opened.
+    Obscura,
 }
 
 impl BrowserEngine {
@@ -37,7 +45,14 @@ impl BrowserEngine {
         match self {
             BrowserEngine::Chromium => "chromium",
             BrowserEngine::Lightpanda => "lightpanda",
+            BrowserEngine::Obscura => "obscura",
         }
+    }
+
+    /// An engine the worker spawns as its own `serve` child and only
+    /// connects to, rather than one chromiumoxide launches.
+    pub fn is_spawned_server(self) -> bool {
+        self != BrowserEngine::Chromium
     }
 }
 
@@ -253,14 +268,15 @@ pub const DEFAULT_FRAME_DENSITY: f64 = 2.0;
 #[serde(default)]
 pub struct WorkerConfig {
     /// Browser engine for interactive sessions: `chromium` (default, a
-    /// system Chrome/Chromium/Edge) or `lightpanda` (the standalone
-    /// Lightpanda binary, always headless, no rendering). Applies the next
-    /// time the browser process launches.
+    /// system Chrome/Chromium/Edge), `lightpanda` (the standalone
+    /// Lightpanda binary, always headless, no rendering), or `obscura` (the
+    /// standalone Obscura binary, always headless, renders). Applies the
+    /// next time the browser process launches.
     pub engine: BrowserEngine,
     /// Absolute path to the engine's executable — a Chromium/Chrome binary,
-    /// or the `lightpanda` binary when `engine` is `lightpanda`. Empty
-    /// string auto-detects: a system install (Chrome, Chromium, Edge) or
-    /// `lightpanda` on PATH.
+    /// or the `lightpanda` / `obscura` binary for those engines. Empty
+    /// string auto-detects: a system install (Chrome, Chromium, Edge), or
+    /// `lightpanda` / `obscura` on PATH.
     pub executable: String,
     /// Where the browser keeps its state, like a browser's profile folder:
     /// `profile/` (cookies, localStorage, logins — shared by every regular
@@ -532,6 +548,9 @@ mod tests {
         let c = WorkerConfig::from_json(&serde_json::json!({ "engine": "lightpanda" })).unwrap();
         assert_eq!(c.engine, BrowserEngine::Lightpanda);
         assert_eq!(c.to_json()["engine"], "lightpanda");
+        let c = WorkerConfig::from_json(&serde_json::json!({ "engine": "obscura" })).unwrap();
+        assert_eq!(c.engine, BrowserEngine::Obscura);
+        assert_eq!(c.to_json()["engine"], "obscura");
         let error =
             WorkerConfig::from_json(&serde_json::json!({ "engine": "firefox" })).unwrap_err();
         assert!(error.contains("unknown variant `firefox`"), "{error}");

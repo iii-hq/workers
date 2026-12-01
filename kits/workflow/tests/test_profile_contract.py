@@ -73,7 +73,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.17", "harness: ^1.10.0", "kanban: ^0.2.7"])
+                          ["version: 0.1.19", "harness: ^1.10.0", "kanban: ^0.2.7"])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
         self.assertHasAll(self.readme, [f"`{function}`" for function in NEW_FUNCTIONS])
@@ -264,6 +264,194 @@ class ProfileContractTests(unittest.TestCase):
             self.assertEqual(self.profile.count(gone), 0, gone)
         self.assertIn("runs only those nodes once more, on the next model", self.readme)
         self.assertEqual(self.readme.count("runs once more before the orchestrator plans"), 0)
+
+    def test_each_node_runs_on_the_stage_its_job_needs(self):
+        slots = dict(re.findall(
+            r'"([a-z<>-]+)":\{"profile":"workflow-[a-z]+","model":"<([a-z]+) model>"', self.profile))
+        self.assertEqual(slots, {
+            "explore-<angle>": "read", "design-<stance>": "plan", "refute-<stance>": "check",
+            "plan": "plan", "cards": "check", "<k>-work": "work", "<k>-check": "check",
+            "<k>-code": "code", "batch-work": "code", "batch-check": "check", "batch-vote": "check",
+            "critic": "check", "refute": "check"})
+        self.assertIn('one node `baseline` = `{"profile":"workflow-verifier","model":"<work model>"',
+                      self.profile)
+        # The work model's one round goes up to the code model; only a stalled repair reaches plan.
+        self.assertHasAll(self.profile, [
+            "passes `<plan model>` instead when its task carries a `Retry: Stalled:` line",
+            "passes `<code model>` instead (your own when `workflow-impl` is pinned) when it is the `<k>-work` node of a ticket whose card has a `Hard` bullet",
+            "- `plan_model`: the model of the design and plan nodes and of a stalled batch's repair; empty = the listed model, else your own.",
+            "one with no `read` cell its `work` cell",
+            # Refute and explore nodes no longer share the plan node's model.
+            "A plan stands when explore or refute nodes failed (they read `null`): nothing runs again",
+            "when the failure just put a model of this run's nodes in `skip_models` (Models: the `<plan model>`, or the `<check model>` of its refute nodes or the `<read model>` of its explore nodes)"])
+
+        table = (KIT / "agents/workflow-models.md").read_text()
+        rows = {cells[0]: cells for cells in (
+            [c.strip() for c in line.strip("|").split("|")]
+            for line in table.splitlines() if line.startswith("| "))}
+        self.assertEqual(rows["provider"][1:], ["plan", "code", "check", "work", "read"])
+        first = {provider: [cell.split(",")[0].split("/")[-1] for cell in rows[provider][1:]]
+                 for provider in ("claude-code", "anthropic", "openai-codex", "openai")}
+        claude = ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5",
+                  "claude-sonnet-5-5", "claude-haiku-5-5"]
+        openai = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-terra", "gpt-6-luna"]
+        self.assertEqual(first, {"claude-code": claude, "anthropic": claude,
+                                 "openai-codex": openai, "openai": openai})
+    def test_stack_recipe_classifies_what_stopped_the_stack(self):
+        self.assertHasAll(self.verifier, [
+            "## Stack recipe",
+            "never on one that is already running",
+            "Never make that call as a call of your own (the run denies it)",
+            '"III_URL":"ws://127.0.0.1:1"',
+            "an `iii` without `--engine` then reaches no engine",
+            "escape each double quote and each backslash of the line",
+            "its key the `name:` of `<folder>/iii.worker.yaml`",
+            "`start_after` the listed containers that file's `dependencies` names",
+            "Keep its `job_id`, never observe it and never wait on it: it runs until DOWN.",
+            "`<KEY>: live: build <command>: <its key line>`",
+            "`<KEY>: live: <container> did not start: <the key line> (log: <that log>)`",
+            "`MANAGED_ENGINE_LISTENER_UNAVAILABLE`, `cannot listen at` or `Address already in use`",
+            "`<KEY>: live not checked: <cause>: <the key line>`",
+            "each Stack item is `unsure`, reason `not finished: stack`",
+            "`<KEY>: stack: <function id> is in no listed container`",
+            "No `compose::stop`: that port may answer for another worktree's stack.",
+            "`stack: down` (UP's job had ended) or `stack: killed`"])
+    STACK_ITEM = ("- [ ] <criterion>. Stack: <entry>, <entry>…. Verify on the stack: "
+                  "`<function id> <JSON args>` → <expected result>.")
+
+    def test_cards_that_call_a_worker_carry_a_complete_stack(self):
+        start = "When a dev card's user calls a function that a worker folder of the repository registers"
+        end = "(`curl --retry 10 --retry-connrefused --retry-delay 1 …`)."
+        spans = []
+        for name, text in (("workflow", self.profile), ("planner", self.planner)):
+            with self.subTest(profile=name):
+                self.assertHasAll(text, [start, self.STACK_ITEM, "The list is complete:",
+                                         "A key or a secret is never written on a card.",
+                                         "`(not checked live: <the reason on that line>)`", end])
+                at = text.index(start)
+                spans.append(text[at:text.index(end, at) + len(end)])
+        self.assertEqual(spans[0], spans[1], "the Stack rule differs between workflow.md and the planner")
+        self.assertHasAll(self.profile, [
+            "a change that has to be checked on a running copy (a worker's function called on an engine: a run's check starts a private one)",
+            "the `Stack:` line when the Stack probe below gives one",
+            "**Stack** (dev flow, once, after Browser)",
+            "git ls-files '*iii.worker.yaml' | grep -q . || exit 3",
+            "v=$(iii --version 2>&1 | head -n 1 | grep -oE '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1)",
+            "is older than 0.24.6",
+            "`Stack: available (iii <version>)`",
+            "`Stack: unavailable (<what it printed, ≤80 chars>)`",
+            "`- Live criteria are not checked on a running copy: <reason>. Install the iii CLI, then resume.`",
+            "`joined: item <n>`, `verify: item <n>`, `stack: item <n>` and `vague:` are fixed in the card's own words"])
+        self.assertHasAll(self.verifier, [
+            "`<KEY>: stack: item <n>: <what is wrong>`",
+            "a worker a listed folder's `dependencies` names that the list lacks",
+            "git grep -n '<function id>' -- $(git ls-files '*iii.worker.yaml' | xargs -n1 dirname)",
+            "An item with a `Serve:` call and a command for its Verify call"])
+        self.assertIn("gets that compile as its build, locked (`cargo build --locked`)", self.profile)
+    def test_live_items_are_checked_in_the_batch_run_and_never_on_the_users_engine(self):
+        self.assertHasAll(self.profile, [
+            "and one with a live item gets 15 more minutes for its stack (CD, Step E)",
+            "a `batch-check` node of a batch with a `Stack:` item also has `functions` (Step E)",
+            "plus 15 when a B card has a `Stack:` item (the stack's start), and twice that when the pointer's `batch.timeouts` is 1 or more",
+            '<a B card has a Stack: item: ,"functions":{"allow":["*"],"deny":<DL, plus each function id of its Verify on the stack: calls that the verifier\'s own functions list does not name>}>',
+            "**Live not checked.** A B card whose `cards` entry is `unsure` and whose every reason opens `<KEY>: live not checked:`",
+            "To check a card, never build, copy or install a change into a copy the run did not start, never edit its compose file, never call `compose::*` or `configuration::set` on its engine, and never split a batch run's work and check into separate runs to change something between them: a card's live item is checked on the stack (Step E). `test it live`, `check it live` and the like ask for that stack, never for a change to the user's engine."])
+        self.assertIn("compose::*", self.dl)
+        self.assertHasAll(self.verifier, [
+            "A `Verify on the stack:` call is no command either: after them, check every Stack item of the Batch on one stack, by the Stack recipe.",
+            "Never start, call or stop an engine but the Stack recipe's, and never point `iii` at one without its `--engine`."])
+        self.assertHasAll((KIT / "agents/workflow-impl.md").read_text(), [
+            "Never start an engine or a stack, and never make a `Verify on the stack:` call",
+            "A reason that opens `live:` names the stack's log: read that log before you change code."])
+    def test_every_way_out_stops_the_stack(self):
+        self.assertHasAll(self.verifier, [
+            "DOWN runs on every way out, before you submit, whatever the verdict",
+            "on a `wake expired unfired` of WAIT, a build or a long CALL",
+            "the next pass's SWEEP, and the orchestrator's end sweep, stop the rest"])
+        self.assertHasAll(self.profile, [
+            "When it ends, and a B card has a `Stack:` item, first the end sweep: `shell::exec ",
+            "`- A test stack of <W> still runs: <what it printed>. Stop it with: iii kill --compose <the folder it printed>/worker-compose.yaml`",
+            "the stacks your run's checks started are your run's (Step E's end sweep)"])
+        for name, text in (("workflow", self.profile), ("verifier", self.verifier)):
+            self.assertEqual((text.count("pkill"), text.count("killall")), (0, 0), name)
+    def test_a_check_without_a_login_ends_live_not_checked(self):
+        # The stack runs on a private HOME: a worker that signs in with the user's login never is.
+        self.assertHasAll(self.verifier, [
+            "   - a container whose log says it is not signed in (no login, no credentials, unauthorized): each item whose list has it is `unsure`, its card too, reason `<KEY>: live not checked: <container> has no login`;\n   - an error in a `path://` container's own log",
+            "A call whose output says a container is not signed in is `unsure`, reason `<KEY>: live not checked: <container> has no login`, never a reason."])
+    def test_the_run_ticket_says_what_review_ran_and_why(self):
+        self.assertHasAll(self.profile, [
+            "followed on the direct path by `Review: none (direct: no independent check)`",
+            "- **Review:** card check, ticket check; second vote: <V>; branch review: <B>",
+            "Here it reads `second vote: pending; branch review: pending`",
+            "`none (no Hard card)`", "in the plain flow, `none (plain flow)`",
+            "`<KEY> (Hard: <signal>, marked by <planner | card check>)`",
+            "`: held`, `: refuted` or `: not settled (<reason>)`",
+            "`will run (<critic=on | Hard ticket <KEY> | the goal asks for <a review | an audit | a thorough pass>>)`",
+            "`if two or more tickets are verified (critic=auto)`",
+            "`not run (critic=off)`",
+            "`ran (<reason>): <pass | fail>, <kept> of <found> findings kept`",
+            "`not run (<one verified ticket, no Hard card | no verified ticket | critic=off | stopped: <reason>>)`",
+            "3. Rewrite R's `Review` bullet with its end form (Step A.4), then comment the report on R",
+            "and R's `Review` bullet as it ends, one bullet each",
+            "and a new card with one rewrites R's `Review` bullet",
+            ": not voted (<the card ended <outcome> before a pass>)`",
+            "Each rewrite is one `kanban::ticket::update` of R's description, as Step A.10 records the Baseline bullet",
+            "a resume keeps the bullet it reads",
+            "With the board off there is no R: the plan message carries the bullet as one line `Review: …`"])
+        self.assertEqual(self.profile.count("review: not run (<one verified ticket | critic=off>)"), 0)
+    def test_the_card_check_may_add_a_hard_mark_and_never_removes_one(self):
+        self.assertHasAll(self.profile, [
+            "(marked by card check)", "A card check never removes or changes a `Hard` bullet."])
+        self.assertHasAll(self.verifier, [
+            "`<KEY>: hard: <signal>: \"<the card's words that meet it>\"`",
+            "Never a reason to remove a `Hard` bullet."])
+    def test_a_hard_pass_gets_a_second_vote_that_holds_only_with_proof(self):
+        self.assertHasAll(self.profile, [
+            '"batch-vote":{"profile":"workflow-verifier","model":"<check model>","schema":VERDICT,"filesystem_root":"<W>","reads":"batch-check"',
+            "The input is a check's verdict; the claim is its `pass` entry for each Hard card.",
+            '"label":"refute:pass r<N>w<b>","phase":"verify"',
+            '`["batch-check","batch-vote"]`', '`["batch-check","batch-work","batch-vote"]`',
+            "and the second vote, when the run has one, is not `fail`",
+            "a card whose `cards` entry is `pass` and that no `vote:` reason names",
+            "`batch-vote` runs after the check whatever its verdict",
+            "`vote: <reason>`", '"on_error":"continue","read_only":true<a B card has a Stack: item', "`Vote: <reasons>`", "`second vote: not settled (<reason>)`",
+            "a run with a `batch-vote` node adds verify_deadline_min + 2"])
+        self.assertHasAll(self.verifier, [
+            "**A pass** (the task says `The input is a check's verdict`)",
+            "whatever that verdict's own `verdict`",
+            "`no pass to vote on`", "Start no stack and run no suite.",
+            "`<KEY>: <file>:<line>: <input>: expected <…>, observed <…>`",
+            "a flaw you cannot show that way is a `note:` line in `checks`",
+            "A `Vote: <reasons>` line in your task"])
+        self.assertIn("the critic, every refuter and the second vote on a Hard pass",
+                      (KIT / "agents/workflow-models.md").read_text())
+    def test_readme_and_changelog_describe_live_checks(self):
+        self.assertHasAll(self.readme, [
+            "## Live checks", "`Verify on the stack:`", "47000-47999", "`/tmp/wf-stack-<uid>`",
+            "package://state, package://configuration, package://ade",
+            "never builds, copies or restarts anything on your engine",
+            "Workers that sign in with your account run on the stack without it",
+            "second vote", "`Review` bullet", "(not checked live: needs the sandbox)"])
+        self.assertIn("the iii CLI", self.manifest)
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertTrue(changelog.startswith(
+            "# Changelog\n\n## 0.1.19\n\n- **A live criterion is checked inside the batch run, on a private stack.**"))
+        self.assertNotRegex(changelog.split("\n## 0.1.18", 1)[0], r"\b(MOT|KAN)-\d")
+    def test_review_fixes_hold(self):
+        self.assertIn('"timeout_ms":…,"on_error":"continue","read_only":true<a B card has a Stack: item: ,"functions": the batch-check\'s>}', self.profile)
+        self.assertIn("Its end is read by this step's rules like a batch run's end (`status.result` is the verdict, or with the vote the object keyed by node id whose `batch-check` entry is):", self.profile)
+        self.assertHasAll(self.verifier, [
+            "Never call a worker's function, as a call of your own or through `iii`: show a flaw by the code and a test run by its name.",
+            "`<KEY>: verify: item <n>: no Verify call of its own` (a `Verify on the stack:` call is one)",
+            "or Compose's error names a listed `path://` folder (its manifest or its start command)"])
+        port, panic = (self.verifier.index("`MANAGED_ENGINE_LISTENER_UNAVAILABLE`, `cannot listen at`"),
+                       self.verifier.index("an error in a `path://` container's own log"))
+        self.assertLess(port, panic, "a taken port is read before the containers' logs, which may be an earlier pass's")
+    def test_coderabbit_round_one(self):
+        self.assertIn("CALL, the time the call needs: at most 110000 in a `shell::exec`, and by the Long run recipe up to (Left − 2) × 60000.", self.verifier)
+        self.assertIn("SWEEP exits 7 when `/tmp/wf-stack-<uid>` is not a folder of this user (a symlink, another account's): start nothing; each Stack item is `unsure`, reason `<KEY>: live not checked: /tmp/wf-stack-<uid> is not this user's`.", self.verifier)
+        self.assertIn("`workflow::stop {\"run_id\":\"<active.run_id>\"}` when one is set, then, when that run is a batch run whose cards have a `Stack:` item, Step E's end sweep,", self.profile)
 
 if __name__ == "__main__":
     unittest.main()

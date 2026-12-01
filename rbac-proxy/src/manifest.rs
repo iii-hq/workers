@@ -25,7 +25,7 @@ pub fn build_manifest() -> ModuleManifest {
         name: env!("CARGO_PKG_NAME").to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         description: DESCRIPTION.to_string(),
-        default_config: WorkerConfig::default().to_json(),
+        default_config: WorkerConfig::default().to_seed_json(),
         supported_targets: vec![env!("TARGET").to_string()],
     }
 }
@@ -59,7 +59,7 @@ mod tests {
     #[test]
     fn default_config_mirrors_worker_config_default() {
         let m = build_manifest();
-        assert_eq!(m.default_config, WorkerConfig::default().to_json());
+        assert_eq!(m.default_config, WorkerConfig::default().to_seed_json());
         // Spot-check the public port surfaces.
         assert_eq!(m.default_config["port"], 49200);
     }

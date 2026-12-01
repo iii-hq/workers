@@ -1,8 +1,10 @@
 import type { Host } from '@iii-dev/console-ui'
+import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { isLaunching, markAsked, markFolderNote, setLaunch } from './asked'
-import { hubOf } from './hub'
+import { hubOf, isTransportError } from './hub'
 import {
   activeSameKind,
+  fixingThis,
   fixMessage,
   followUp,
   HANDOFF_POINTER,
@@ -10,6 +12,7 @@ import {
   type ImportChoice,
   importMessage,
   pullRequestMessage,
+  workerError,
 } from './model'
 import type { Deploy, HandoffKind, HandoffResult, Status } from './types'
 
@@ -36,7 +39,13 @@ export async function handOff(
   if (!compose) return false
   // One launch at a time, and never a second session for a hand-off the agent is already on.
   if (isLaunching()) return false
-  if (!text && !more.call && activeSameKind(status, kind)) {
+  // The same hand-off is open: its chat. A deploy fix of another deployment is a new request, sent on.
+  if (
+    !text &&
+    !more.call &&
+    activeSameKind(status, kind) &&
+    (kind !== 'deploy_fix' || !deploy || fixingThis(status, deploy))
+  ) {
     openAgentChat(host, status)
     return true
   }
@@ -62,8 +71,14 @@ export async function handOff(
       ...(deploy ? { deployment_id: deploy.id } : {}),
       ...(more.candidate ? { candidate: true } : {}),
     })
-  } catch {
-    // an older worker has no hand-off: the message still goes
+  } catch (e) {
+    // An older worker has no hand-off function, and a timeout or a lost connection may have come after the worker
+    // registered it: the message still goes. Any other answer is a refusal: say it, open no chat.
+    const error = workerError(e, errorCode(e), errorMessage(e))
+    if (!isMissingFunction(e) && !isTransportError(error)) {
+      setLaunch({ kind: 'refused', error })
+      return false
+    }
   }
   if (status.check) {
     markAsked(status.check.id)
@@ -119,6 +134,12 @@ export async function handOff(
     setLaunch({ kind: 'error', retry })
   }
   return true
+}
+
+/** The engine's answer for a function no worker registers (an older iii-cloud has no `handoff`). */
+const isMissingFunction = (e: unknown) => {
+  const { code, message } = (e ?? {}) as { code?: string; message?: string }
+  return /function_not_found/i.test(code ?? '') || /function[^.]*not found|not found[^.]*function/i.test(message ?? '')
 }
 
 /** Starts the chat; false when the console could not take it (never silent). */

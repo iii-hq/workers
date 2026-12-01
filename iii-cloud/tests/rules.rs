@@ -631,6 +631,80 @@ fn write(dir: &Path, file: &str, text: &str) {
 }
 
 #[test]
+fn a_build_script_the_folder_lacks_is_named() {
+    // `pnpm build` in a worker whose package.json has only test and start: rbac-auth in activity-report.
+    let ws = tempfile::tempdir().unwrap();
+    let dir = ws.path();
+    write(
+        dir,
+        "package.json",
+        r#"{"scripts": {"test": "tsx --test", "start": "tsx src/index.ts"}}"#,
+    );
+    for cmd in [
+        "pnpm build",
+        "pnpm run build",
+        "npm run build",
+        "yarn build",
+        "bun run build",
+    ] {
+        assert_eq!(missing_script(cmd, dir).as_deref(), Some("build"), "{cmd}");
+    }
+    // Not a script call, a script that is there, or no package.json: nothing to say before it runs.
+    assert_eq!(missing_script("make build", dir), None);
+    assert_eq!(missing_script("pnpm install", dir), None);
+    assert_eq!(missing_script("pnpm start", dir), None);
+    assert_eq!(missing_script("pnpm build", &dir.join("none")), None);
+}
+
+#[test]
+fn a_worker_with_its_own_lock_needs_none_at_the_root() {
+    // Like the cloud's build: the worker's folder when it has a lock of its own, else the root. A repository of
+    // workers each with its own pnpm-lock.yaml (activity-report) has none at the root and is fine.
+    let ws = tempfile::tempdir().unwrap();
+    let dir = ws.path();
+    write(
+        dir,
+        "worker-compose.yaml",
+        "containers:\n  a:\n    worker: path://./workers/a\n  b:\n    worker: path://./workers/b\n  c:\n    worker: path://./workers/c\n",
+    );
+    for w in ["a", "b", "c"] {
+        write(dir, &format!("workers/{w}/package.json"), "{}");
+        write(
+            dir,
+            &format!("workers/{w}/iii.worker.yaml"),
+            "language: typescript\n",
+        );
+    }
+    write(dir, "workers/a/pnpm-lock.yaml", "");
+    write(dir, "workers/b/package-lock.json", "{}");
+    let manifest = Manifest::load(dir, None).unwrap();
+    let settings = json!({});
+    let check = || {
+        local_checks(&LocalInput {
+            workspace: dir,
+            manifest: Some(&manifest),
+            filled: &[],
+            cloud_set: &[],
+            settings: &settings,
+            matrix: None,
+            local_iii: None,
+            plan_status: PlanStatus::Unavailable,
+            plan_workers: None,
+        })
+    };
+    let lock = |ps: Vec<Problem>| ps.into_iter().find(|p| p.code == "RUNTIME_LOCK_MISSING");
+    // c alone has none, in its folder or at the root: named, with its folder.
+    let missing = lock(check()).expect("c has no lock");
+    assert_eq!(missing.title, "Runs with node, but c has no lock");
+    assert_eq!(missing.file.as_deref(), Some("workers/c"));
+    write(dir, "workers/c/yarn.lock", "");
+    assert!(
+        lock(check()).is_none(),
+        "every worker has a lock of its own"
+    );
+}
+
+#[test]
 fn the_checks_here_find_what_the_cloud_would_trip_on() {
     let ws = tempfile::tempdir().unwrap();
     let dir = ws.path();
@@ -682,8 +756,10 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
     assert_eq!(by("SDK_TOO_OLD").owner, Owner::Agent);
     assert_eq!(
         by("RUNTIME_LOCK_MISSING").title,
-        "Runs with node, but the repository has only a bun.lock lock"
+        "Runs with node, but api has only a bun.lock lock"
     );
+    // Its install writes it: the agent's, not a decision of the person's.
+    assert_eq!(by("RUNTIME_LOCK_MISSING").owner, Owner::Agent);
     assert_eq!(
         by("RELEASE_IN_CI").detail.as_deref(),
         Some(".github/workflows/ci.yml runs db:migrate; it moves to cloud.release.")
@@ -1794,6 +1870,73 @@ fn the_stream_worker_moves_even_without_a_port_in_the_file() {
     );
 }
 
+/// An official package is one by its bare name or by the official registry's host,
+/// as the cloud reads it; another registry's package of the same name is not.
+#[test]
+fn an_official_package_is_known_with_or_without_the_registry_host() {
+    let c = |w: &str| json!({ "worker": w });
+    for w in [
+        "package://ade",
+        "package://ade@1.10.0",
+        "package://api.workers.iii.dev/ade",
+        "package://api.workers.iii.dev/ade@1.10.0",
+    ] {
+        assert!(Manifest::is_package(&c(w), "ade"), "{w}");
+    }
+    for w in [
+        "package://example.com/ade",
+        "package://api.workers.iii.dev/ade-x",
+        "path://./ade",
+    ] {
+        assert!(!Manifest::is_package(&c(w), "ade"), "{w}");
+    }
+}
+
+/// The environment's console config reaches the run as iii cloud lays it: an applied
+/// field set in the console, by its dotted key; never a default, a manifest or a draft-only
+/// field; and the run keeps the console it starts on loopback.
+#[test]
+fn the_run_reads_the_environments_console_config() {
+    let mut yaml: Value = serde_yaml_ng::from_str(
+        "containers:\n  app:\n    worker: path://./app\n  ade:\n    worker: package://ade\n  database:\n    worker: package://api.workers.iii.dev/database\n",
+    )
+    .unwrap();
+    let view = json!({"version": 2, "workers": [
+        {"name": "app", "fields": [
+            {"key": "database", "value": "primary", "source": "ui"},
+            {"key": "sync.every", "value": 5, "source": "ui"},
+            {"key": "cohort", "value": "Real Users", "source": "default"},
+            {"key": "mode", "value": "fast", "source": "manifest"},
+            {"key": "draft_only", "value": null, "source": "ui"},
+            {"key": "api_key", "value": "${OPENAI_API_KEY}", "source": "ui"}
+        ]},
+        {"name": "database", "fields": [{"key": "databases.primary.url", "value": "postgres://prod/db", "source": "ui"}]},
+        {"name": "ade", "fields": [{"key": "http_host", "value": "0.0.0.0", "source": "ui"}]},
+        {"name": "gone", "fields": [{"key": "x", "value": 1, "source": "ui"}]}
+    ]});
+    apply_console(&mut yaml, &view);
+    assert_eq!(
+        yaml["containers"]["app"]["config_override"],
+        json!({"database": "primary", "sync": {"every": 5}})
+    );
+    assert!(yaml["containers"].get("gone").is_none());
+    // A resource worker keeps the run's own connections, never the environment's.
+    assert!(
+        yaml["containers"]["database"]
+            .get("config_override")
+            .is_none()
+    );
+    let copy = rewrite_run_copy(&yaml, 41_000, &[], &[], &mut || 50_001).unwrap();
+    assert_eq!(
+        copy["containers"]["ade"]["config_override"]["http_host"],
+        "127.0.0.1"
+    );
+    // No view (iii cloud did not answer): the file as it is.
+    let before = yaml.clone();
+    apply_console(&mut yaml, &Value::Null);
+    assert_eq!(yaml, before);
+}
+
 #[test]
 fn a_value_problem_carries_its_variable_itself() {
     let problems = plan_problems(&plan_fixture()["plan"]);
@@ -1802,4 +1945,37 @@ fn a_value_problem_carries_its_variable_itself() {
         .find(|p| p.code == "SECRET_MISSING")
         .expect("the fixture has one");
     assert_eq!(secret.variable.as_deref(), Some("SESSION_SECRET"));
+}
+
+#[test]
+fn a_literal_credential_never_leaves_in_the_excerpt_or_the_detail() {
+    let plan = json!({"issues": [{
+        "code": "LITERAL_CREDENTIAL", "kind": "fix_in_repo", "severity": "block",
+        "message": "api has a credential written in the file: sk_live_abc123def456.",
+        "location": {"file": "worker-compose.yaml", "line": 6},
+        "excerpt": {"start_line": 5, "lines": ["    env:", "      API_KEY: \"sk_live_abc123def456\"", "      MODE: prod"]}
+    }]});
+    let problems = plan_problems(&plan);
+    let all = serde_json::to_string(&problems).unwrap();
+    assert!(!all.contains("sk_live_abc123def456"), "{all}");
+    let p = &problems[0];
+    assert_eq!(
+        p.excerpt.as_ref().unwrap().lines[1],
+        "      API_KEY: \"[redacted]\""
+    );
+    // The other lines stay as written: the agent finds the line by them.
+    assert_eq!(p.excerpt.as_ref().unwrap().lines[2], "      MODE: prod");
+    assert_eq!(p.line, Some(6));
+}
+
+/// The fix does not name an iii version that goes stale.
+#[test]
+fn the_lock_missing_fix_names_no_iii_version() {
+    let issue = serde_json::json!({"location": {"file": "worker-compose.lock"}});
+    let fix =
+        iii_cloud::problems::plan_fix("LOCK_MISSING", &issue, &serde_json::json!({})).unwrap();
+    assert!(
+        fix.contains("worker-compose.yaml") && !fix.contains("0.27"),
+        "{fix}"
+    );
 }

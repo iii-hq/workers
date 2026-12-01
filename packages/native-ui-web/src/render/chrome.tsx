@@ -1,6 +1,6 @@
 /**
- * Page chrome (design §6.6): Page, ListDetail, Sheet, and RemoteScreen (a static frame here: the web host
- * streams no remote browser).
+ * Page chrome (design §6.6): Page, ListDetail, Sheet, RemoteScreen (a static frame here: the web host
+ * streams no remote browser), and Widget (catalogue 4): a widget's frame, header and tap.
  */
 
 import { type ReactNode, useContext, useEffect } from 'react'
@@ -10,15 +10,20 @@ import {
   common,
   Icon,
   InVerticalScrollContext,
+  InWidgetContext,
   ItemContext,
+  mix,
   OverlayContext,
   type PageFrame,
   PageFrameContext,
   ParentContext,
   subscribed,
   TopCardContext,
+  toneColor,
   useHost,
+  usePress,
   WideContext,
+  WidgetFrameContext,
 } from './core'
 import { Children, type NodeComponent, type NodeProps, NodeView } from './node'
 
@@ -258,4 +263,65 @@ function RemoteScreen({ p, parent }: NodeProps): ReactNode {
   )
 }
 
-export const CHROME_COMPONENTS: Record<string, NodeComponent> = { Page, ListDetail, Sheet, RemoteScreen }
+// ── Widget ───────────────────────────────────────────────────────────────────
+
+/** A tone that tints the frame, not only the badge. */
+const FRAME_TONES = new Set(['attention', 'danger'])
+
+/**
+ * A widget's root (catalogue 4): the frame, the header (the declaration's icon, the title, the subtitle, the
+ * badge in its tone) and the body, which fills the rest of the cell and never scrolls. A tap opens the `open`
+ * page (null: root). Outside a cell (a page, a still) it draws the same frame at its content's height.
+ */
+function Widget({ p, parent }: NodeProps): ReactNode {
+  const frame = useContext(WidgetFrameContext)
+  const node = p.node
+  const tone = p.en('tone') ?? 'default'
+  const title = p.str('title') ?? frame?.title ?? ''
+  const subtitle = p.str('subtitle')
+  const badge = p.str('badge')
+  const open = p.str('open') ?? 'root'
+  const given = p.raw('openParams')
+  const params = given && typeof given === 'object' && !Array.isArray(given) ? given : {}
+  const onOpen = frame?.onOpen
+  const handlers = usePress(onOpen ? () => onOpen(open, params) : null, null, {
+    role: onOpen ? 'button' : undefined,
+  })
+  const tint = FRAME_TONES.has(tone) ? toneColor(tone) : null
+  const style = tint
+    ? { borderColor: mix(tint, 55), background: `color-mix(in srgb, ${tint} 5%, var(--nui-card))` }
+    : {}
+  const attrs = common(p, parent, onOpen ? 'nui-widget nui-pressable' : 'nui-widget', style)
+  return (
+    <div {...attrs} {...handlers} data-size={frame?.size} data-cell={frame ? true : undefined}>
+      <header className="nui-widget-head">
+        {frame?.icon ? <Icon name={frame.icon} size={16} color="var(--nui-muted)" /> : null}
+        {/* The whole title and subtitle on hover, where a narrow cell cuts them. */}
+        <div className="nui-widget-titles" title={subtitle ? `${title} · ${subtitle}` : title || undefined}>
+          <span className="nui-t-strong nui-one-line">{title}</span>
+          {subtitle !== null ? <span className="nui-t-small nui-one-line nui-faint">{subtitle}</span> : null}
+        </div>
+        {badge !== null ? (
+          <span
+            className="nui-t-smallStrong nui-widget-badge"
+            style={{
+              color: tone === 'default' ? 'var(--nui-text-secondary)' : toneColor(tone),
+              background: mix(tone === 'default' ? 'var(--nui-text)' : toneColor(tone), 10),
+            }}
+          >
+            {badge}
+          </span>
+        ) : null}
+      </header>
+      <div className="nui-widget-body">
+        <InWidgetContext.Provider value={true}>
+          <InVerticalScrollContext.Provider value={false}>
+            <Children node={node} slot={0} parent="column" />
+          </InVerticalScrollContext.Provider>
+        </InWidgetContext.Provider>
+      </div>
+    </div>
+  )
+}
+
+export const CHROME_COMPONENTS: Record<string, NodeComponent> = { Page, ListDetail, Sheet, RemoteScreen, Widget }

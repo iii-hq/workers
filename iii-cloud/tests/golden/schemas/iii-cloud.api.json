@@ -3,6 +3,7 @@
   "function_id": "iii-cloud::api",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
     "definitions": {
       "HttpMethod": {
         "enum": [

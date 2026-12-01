@@ -6,7 +6,7 @@
   "app": "conformance/apps/text-handshake.tsx",
   "ns": "demo",
   "toVm": [
-    "[[1,{\"catalog\":1,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true}}],[6,1,\"root\",{}]]",
+    "[[1,{\"catalog\":1,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true}}],[6,1,\"root\",{}]]",
     "[[8,1,1,null]]",
     "[[4,3,1,\"Ab\"]]",
     "[[9,1,{\"text\":\"filled\"}]]",
@@ -14,7 +14,7 @@
     "[[2,3,4,[\"abc\"]]]"
   ],
   "fromVm": [
-    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":1,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":1,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
     "[[1,1,40],[2,1,16,\"Form\"],[1,2,1],[2,2,16,8],[2,2,8,16],[1,3,22],[2,3,18,\"Name\"],[2,3,2,24],[2,3,3,\"name\"],[3,2,0,0,3],[1,4,10],[2,4,16,\"Nothing sent\"],[2,4,3,\"echo\"],[3,2,0,1,4],[3,1,0,0,2],[7,1,1],[20,1,2,{\"sub\":1,\"fn\":\"demo::on-fill\",\"args\":{},\"filters\":{}}]]",
     "[[2,3,16,[\"ab\",1]]]",
     "[[2,3,16,[\"filled\",1]]]",

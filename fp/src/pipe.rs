@@ -351,6 +351,16 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::logs::unfollow"
             | "iii-cloud::promote"
             | "iii-cloud::alerts::dismiss"
+            | "iii-cloud::handoff"
+            | "iii-cloud::disconnect"
+            | "iii-cloud::check::cancel"
+            | "iii-cloud::stream::follow"
+            | "iii-cloud::stream::unfollow"
+            | "iii-cloud::on-change"
+            | "iii-cloud::on-config-change"
+            | "iii-cloud::ui-content"
+            | "iii-cloud::on-log"
+            | "iii-cloud::on-stream"
     ) {
         return Some(
             "iii cloud's page actions (deploy, values, secrets, a new project or environment) \
@@ -1509,6 +1519,21 @@ mod tests {
                     assert!(forbidden_step(&id, gate).is_some(), "{id}, gate={gate}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_pipe_refuses_every_iii_cloud_id_the_policy_denies_to_agents() {
+        let policy = include_str!("../../iii-permissions.yaml");
+        let denied: Vec<&str> = policy
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("- '!iii-cloud::"))
+            .filter_map(|l| l.strip_suffix('\''))
+            .collect();
+        assert!(denied.len() >= 20, "policy read wrong: {denied:?}");
+        for id in denied {
+            let id = format!("iii-cloud::{id}");
+            assert!(forbidden_step(&id, false).is_some(), "{id} is not refused");
         }
     }
 

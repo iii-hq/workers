@@ -612,7 +612,11 @@ async fn follow_loop(ctx: &Arc<Ctx>, id: &str) {
     // The deployment's own event stream says when a stage or the status moved: the record is read then,
     // not on a timer. The reader stops with this loop.
     let mut changes = changes_of(ctx, &team_id, &env_id, id);
+    let deadline = std::time::Instant::now() + ctx.secs(3600);
     loop {
+        // Not following for ever: after an hour the deployment is read one last time (a final status is
+        // recorded), then the person is told to look at it on the website.
+        let expired = std::time::Instant::now() >= deadline;
         let cfg = ctx.config().await;
         let req = Req::get(format!(
             "/teams/{team_id}/environments/{env_id}/deployments/{id}"
@@ -683,9 +687,26 @@ async fn follow_loop(ctx: &Arc<Ctx>, id: &str) {
         // A read that failed is tried again soon; otherwise the next event of the stream says when to read.
         // ponytail: with the stream gone (the cloud refused it or kept it down) this reads every 5 s as it
         // always did; the stream has no one to ask but the cloud.
-        if failed || !changes.next().await {
-            tokio::time::sleep(ctx.secs(5)).await;
+        if expired {
+            let running = ctx
+                .store
+                .read(|st| st.deploys.iter().find(|d| d.id == id).cloned());
+            if let Some(mut d) = running.filter(|d| d.outcome == Outcome::Running) {
+                d.status_detail = Some(
+                    "This deployment is taking longer than an hour. Check it on iii cloud's website."
+                        .into(),
+                );
+                record(ctx, &d);
+            }
+            return;
         }
+        // The stream stays open on heartbeats: the wait ends at the deadline whatever arrives.
+        let wait = async {
+            if failed || !changes.next().await {
+                tokio::time::sleep(ctx.secs(5)).await;
+            }
+        };
+        let _ = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), wait).await;
     }
 }
 

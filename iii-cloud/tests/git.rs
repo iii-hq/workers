@@ -57,6 +57,8 @@ async fn resolve_reads_the_raw_remote_and_the_checkout() {
     .await
     .unwrap_err();
     assert_eq!(err.code, "NOT_A_GIT_REPO");
+    // What to do next, not only what is wrong.
+    assert!(err.message.contains("git init"), "{}", err.message);
     let err = resolve(
         &h.ctx,
         ResolveRequest {
@@ -83,6 +85,23 @@ async fn resolve_reads_the_raw_remote_and_the_checkout() {
     .await
     .unwrap_err();
     assert_eq!(err.code, "NO_GITHUB_REMOTE");
+    // What to do next, in the person's words.
+    assert!(
+        err.message.contains("git remote add origin"),
+        "{}",
+        err.message
+    );
+}
+
+#[tokio::test]
+async fn a_repository_without_commits_says_so_in_the_persons_words() {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q"]);
+    let err = iii_cloud::project::checkout_facts(dir.path())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "NO_COMMITS");
+    assert!(!err.message.contains("fatal"));
 }
 
 #[tokio::test]
@@ -177,7 +196,7 @@ async fn use_never_copies_what_is_not_committed() {
     let status = git(&r.checkout, &["status", "--porcelain"]);
     let main = git(&r.origin, &["rev-parse", "main"]);
     let old_page = |env: &str, from: Option<&str>| -> UseRequest {
-        serde_json::from_value(serde_json::json!({
+        iii_cloud::functions::parse_request(serde_json::json!({
             "path": r.checkout,
             "environment_id": env,
             "mode": "worktree",
@@ -216,6 +235,25 @@ async fn a_path_taken_by_something_else_is_refused() {
     std::fs::create_dir_all(r.checkout.parent().unwrap().join("hello-iii-iii-cloud")).unwrap();
     let err = use_project(&h.ctx, use_req(&r.checkout)).await.unwrap_err();
     assert_eq!(err.code, "WORKTREE_PATH_TAKEN");
+}
+
+/// The words are the person's; git's first line is the `fix`, for the agent.
+#[tokio::test]
+async fn a_failed_worktree_keeps_gits_first_line_as_the_fix() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    let parent = r.checkout.parent().unwrap().to_path_buf();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let err = use_project(&h.ctx, use_req(&r.checkout)).await;
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let err = err.unwrap_err();
+    assert_eq!(err.code, "WORKTREE_FAILED");
+    assert!(err.message.starts_with("Couldn't make your agent's copy"));
+    let fix = err.fix.expect("git's reason");
+    // Not the "Preparing worktree" progress line: the reason is git's `fatal:` line.
+    assert!(fix.starts_with("fatal:") && !fix.contains('\n'), "{fix}");
 }
 
 /// `iii-cloud/ready-production` pushed with the agent's `commits` on top of

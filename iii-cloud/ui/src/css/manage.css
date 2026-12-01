@@ -148,13 +148,6 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-seg-item {
   flex: 1 1 0;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-phonelist .iii-ui-list-item__title {
-  font-size: 16px;
-  font-weight: 600;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-phonelist .iii-cloud-row {
-  flex-wrap: nowrap;
-}
 
 /* The environment page: the next-action card, Live now, and the footer line. */
 [data-iii-ui='iii-cloud'] .iii-cloud-next {
@@ -261,21 +254,6 @@
   padding: 12px 14px;
   border-radius: var(--radius-xl);
   flex-shrink: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-envfoot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 16px;
-  font-size: 13px;
-}
-/* A phone's footer links are 44 px touch targets. */
-@container iii-cloud-mng (max-width: 639px) {
-  [data-iii-ui='iii-cloud'] .iii-cloud-envfoot > * {
-    display: inline-flex;
-    align-items: center;
-    min-height: 44px;
-  }
 }
 
 /* The warn dot on the "Projects" crumb: a deployment waits for the person elsewhere. */

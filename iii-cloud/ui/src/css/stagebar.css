@@ -27,9 +27,10 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-sbar[data-past] .iii-cloud-sbar-part[data-state='done'] {
   background: color-mix(in oklab, var(--color-ink-ghost) 35%, var(--color-edge));
 }
+/* Not run yet: the edge token, which reads against the card (the surface fill nearly vanished). */
 [data-iii-ui='iii-cloud'] .iii-cloud-sbar-part[data-state='next'],
 [data-iii-ui='iii-cloud'] .iii-cloud-sbar-part[data-state='run'] {
-  background: var(--color-surface);
+  background: var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-sbar-part[data-state='failed'] {
   background: var(--color-alert);

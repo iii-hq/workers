@@ -8,9 +8,6 @@ export type WorkerError = {
   message: string
   status?: number
   fix?: string
-  /** `RUN_BUSY`: the run that is already going, and when it started. */
-  run_id?: string
-  started_at?: string
 }
 
 export type Status = {
@@ -164,7 +161,7 @@ export type Project = {
     manifest: string | null
     url: string | null
   } | null
-  environments: { id: string; name: string; production: boolean; branch: string; manifest?: string | null }[]
+  environments: { id: string; name: string; production: boolean; branch: string }[]
   importable: {
     team_id: string
     repository_id: number
@@ -214,6 +211,8 @@ export type Problem = {
   fix: string | null
   /** The person skipped its name for now (`values::skip`). `EMPTY_DEFAULT_VARIABLE` then has severity `info`; `SECRET_MISSING` stays `block` (iii cloud needs a value, even an empty one). */
   skipped?: boolean
+  /** The variable a value problem is about (`SECRET_MISSING`, `EMPTY_DEFAULT_VARIABLE`, `LOCAL_VARIABLE_UNSET`). */
+  variable?: string | null
 }
 
 /** `iii-cloud::check`'s request. `from_page`: the person asked for it on this page (the worker wakes a waiting agent only for such a check). */
@@ -301,6 +300,14 @@ export type Run = {
   routes: { count: number; prefix: string | null }
   healthcheck: { path: string; status: number | null } | null
   not_covered: string[]
+  /** The workers stage went a minute with no new worker: who it waits for. The run is still `running`. */
+  waiting_on?: { containers: string[]; since: string } | null
+  /** The tracked files the run rewrote and the worker put back as committed (at most 500). */
+  restored?: string[]
+  /** The untracked files the run created, moved into the run's `left/` folder (at most 500). */
+  moved?: string[]
+  /** The copies under `left/` were written with the run's secret values replaced. */
+  left_redacted?: boolean
   /** The commit's run had already passed and this answer is that run. A worker that does not send it: false. */
   reused?: boolean
   log_tail: string[]
@@ -322,7 +329,7 @@ export type SecretRequest = {
   environment_id: string
   name: string
   description: string
-  mode: 'ask' | 'not_needed' | 'decide'
+  mode: 'ask' | 'not_needed'
   state: 'waiting' | 'set' | 'left_empty' | 'noted' | 'failed'
   cloud: 'set' | 'skipped' | 'failed' | null
   local: 'set' | 'skipped' | null
@@ -331,6 +338,8 @@ export type SecretRequest = {
   error: WorkerError | null
   /** Asked for a database URL the person chose to keep outside iii cloud. */
   external: boolean
+  /** Where the value goes: the workspace, environment and team the request was asked for. */
+  target?: { workspace: string; env: Project['environment']; team_id: string } | null
 }
 
 export type PullRequest = {
@@ -392,7 +401,11 @@ export type DeployFailure = {
   silent?: boolean
   /** The release command from the manifest, for a release failure. */
   release_command?: string | null
+  /** iii cloud's read-only diagnosis of the failure: a lead, not proof. */
+  diagnosis?: Diagnosis | null
 }
+
+export type Diagnosis = { cause: string; next_step: string; evidence: string[] }
 
 export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent' | 'alerts'
 
@@ -489,8 +502,13 @@ export type HandoffBrief = {
     stage: string | null
     worker: string | null
     code: string | null
+    title?: string | null
     hint: string | null
     log_tail: string[]
+    /** The release command from the manifest, when the failure is the release's. */
+    release_command?: string | null
+    silent?: boolean
+    diagnosis?: Diagnosis | null
   } | null
   next_step: string
   /** Not production: an assisted deploy, no pull request; the person's deploy sends the checked commit to the environment's own branch. (The page decides the way from `production`, not from this.) */

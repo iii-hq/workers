@@ -1340,16 +1340,44 @@ async fn a_clean_workspace_attaches_to_its_run_and_a_dirty_one_never_does() {
         first_run.id,
         "the same key attaches"
     );
-    // Uncommitted work: the key does not see it, so the call must not attach.
+    // Uncommitted work: the key does not see it, so the call must not attach, and it must
+    // not end the run going either: it is refused.
     std::fs::write(ws.join("dirty.txt"), "x").unwrap();
-    let dirty = check(&h.ctx, run_req()).await.unwrap();
-    assert_ne!(running(dirty.run.as_ref()).id, first_run.id);
-    let old = h
+    let busy = check(&h.ctx, run_req()).await.unwrap_err();
+    assert_eq!(busy.code, "RUN_BUSY");
+    assert!(
+        busy.message.contains("A local run (run ") && busy.message.contains("stop it on the page"),
+        "{}",
+        busy.message
+    );
+    // Refused calls store nothing: the running check stays the latest and is never pruned.
+    let before = h.ctx.store.read(|s| s.checks.len());
+    let latest = h.ctx.store.read(|s| s.check.as_ref().map(|c| c.id.clone()));
+    for _ in 0..25 {
+        assert_eq!(check(&h.ctx, run_req()).await.unwrap_err().code, "RUN_BUSY");
+    }
+    assert_eq!(h.ctx.store.read(|s| s.checks.len()), before);
+    assert_eq!(
+        h.ctx.store.read(|s| s.check.as_ref().map(|c| c.id.clone())),
+        latest
+    );
+    let still = h
         .ctx
         .store
         .read(|s| s.find_check(&first.id).and_then(|c| c.run.clone()))
         .unwrap();
-    assert_eq!(old.error.unwrap().code, "RUN_REPLACED");
+    assert_eq!(still.status, RunStatus::Running);
+    // Stopped, the slot is free for the next one.
+    let stopped = iii_cloud::run::cancel(&h.ctx).await.unwrap();
+    assert_eq!(stopped.status, RunStatus::Failed);
+    assert_eq!(stopped.error.unwrap().code, "RUN_CANCELLED");
+    let dirty = check(&h.ctx, run_req()).await.unwrap();
+    assert_ne!(running(dirty.run.as_ref()).id, first_run.id);
+    iii_cloud::run::cancel(&h.ctx).await.unwrap();
+    assert_eq!(
+        iii_cloud::run::cancel(&h.ctx).await.unwrap_err().code,
+        "NO_RUN"
+    );
 }
 
 /// The call's deadline starts with the call: a slow plan read leaves the run's wait
@@ -1380,10 +1408,10 @@ async fn a_slow_plan_read_takes_its_time_from_the_calls_deadline() {
     );
 }
 
-/// A replaced run that is still stopping at the deadline is not this call's run: the
+/// A stopped run that is still stopping at the deadline is not this call's run: the
 /// call fails, and no reuse key is saved for the old run.
 #[tokio::test]
-async fn a_replaced_run_still_stopping_at_the_deadline_gets_no_reuse_key() {
+async fn a_stopped_run_still_stopping_at_the_deadline_gets_no_reuse_key() {
     let server = MockServer::start().await;
     let (h, _repo, ws) = ready(&server, 200).await;
     waiting_runs_stopping_as(&h, &ws, "trap 'sleep 4; exit 0' TERM; sleep 20 & wait").await;
@@ -1392,7 +1420,10 @@ async fn a_replaced_run_still_stopping_at_the_deadline_gets_no_reuse_key() {
     assert!(old.waiting_on.is_some());
     let key_before = h.ctx.store.read(|s| s.run_keys.get(&old.id).cloned());
     assert!(key_before.is_some());
-    // Another value: another key, so the old run is replaced, and it takes 4 s to stop.
+    // Stopped by the person: it takes 4 s to stop; the next check waits for the slot and runs out.
+    let ctx = h.ctx.clone();
+    let stopping = tokio::spawn(async move { iii_cloud::run::cancel(&ctx).await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     std::fs::write(ws.join(".env"), "A=changed-value-0099\n").unwrap();
     let err = check(&h.ctx, run_req()).await.unwrap_err();
     assert_eq!(err.code, "RUN_TIMEOUT");
@@ -1401,6 +1432,7 @@ async fn a_replaced_run_still_stopping_at_the_deadline_gets_no_reuse_key() {
         key_before,
         "the new key was saved for the old run"
     );
+    let _ = stopping.await;
 }
 
 /// A `use` that lands while a check is in flight does not make the check of the new source.
@@ -1562,6 +1594,15 @@ async fn a_plan_the_cloud_cannot_read_yet_is_asked_again_up_to_three_times() {
     .up_to_n_times(2)
     .mount(&server)
     .await;
+    // Set up before the first check: the minute starts there, and a slow setup under load must not outlast it.
+    let server2 = MockServer::start().await;
+    let (h2, _repo2, _ws2) = ready(&server2, 200).await;
+    plan_mock(
+        503,
+        json!({"code": "SOURCE_UNAVAILABLE", "message": "The repository can't be read right now.", "fix": "Try again in a moment."}),
+    )
+    .mount(&server2)
+    .await;
     let started = std::time::Instant::now();
     let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
     assert_ne!(c.plan.status, PlanStatus::Unavailable, "{:?}", c.plan.error);
@@ -1578,14 +1619,7 @@ async fn a_plan_the_cloud_cannot_read_yet_is_asked_again_up_to_three_times() {
 
     // Rationed: the same environment a moment later gets no retry (a suspended installation answers
     // the same code, and must not cost 4 s on every check).
-    let server = MockServer::start().await;
-    let (h, _repo, _ws) = ready(&server, 200).await;
-    plan_mock(
-        503,
-        json!({"code": "SOURCE_UNAVAILABLE", "message": "The repository can't be read right now.", "fix": "Try again in a moment."}),
-    )
-    .mount(&server)
-    .await;
+    let (server, h) = (server2, h2);
     let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
     assert_eq!(c.plan.status, PlanStatus::Unavailable);
     assert_eq!(
@@ -1637,4 +1671,213 @@ async fn a_plan_that_does_not_say_its_file_is_not_taken_for_the_asked_one() {
             "iii cloud planned the environment's file instead of worker-compose-next.yaml."
         )
     );
+}
+
+/// Point the worker's `gh` and `iii` at scripts (or paths that are not there).
+async fn tools(h: &Harness, gh: Option<&str>, iii: Option<&str>) {
+    let cfg = h.ctx.config().await;
+    let mut next = (*cfg).clone();
+    for (name, body, slot) in [("gh", gh, 0), ("iii-x", iii, 1)] {
+        if let Some(body) = body {
+            let path = h.dir.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let value = path.to_string_lossy().into_owned();
+            if slot == 0 {
+                next.gh_bin = value;
+            } else {
+                next.iii_bin = value;
+            }
+        }
+    }
+    *h.ctx.cfg.write().await = std::sync::Arc::new(next);
+}
+
+/// `gh auth status` alone exits 1 when any account on any host has a problem: only the active
+/// github.com account matters; and a probe that does not answer is a warning, not a block.
+#[tokio::test]
+async fn the_gh_probe_asks_only_about_github_com_and_a_timeout_only_warns() {
+    let server = MockServer::start().await;
+    let (h, _repo, _ws) = ready(&server, 200).await;
+    tools(
+        &h,
+        Some("#!/bin/sh\ncase \"$*\" in \"auth status --hostname github.com --active\") exit 0;; esac\nexit 1\n"),
+        None,
+    )
+    .await;
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    assert!(!c.problems.iter().any(|p| p.code == "GH_NOT_LOGGED_IN"));
+    tools(&h, Some("#!/bin/sh\nexec sleep 30\n"), None).await;
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    let p = c
+        .problems
+        .iter()
+        .find(|p| p.code == "GH_NOT_LOGGED_IN")
+        .expect("the doubt is said");
+    assert_eq!(p.severity, Severity::Warn);
+    let said = p.detail.as_deref().unwrap();
+    assert!(
+        said.contains("in time") && !said.contains("gh auth login"),
+        "{said}"
+    );
+}
+
+/// A gh older than 2.40 answers "unknown flag: --active" and exits 1: ask again without it.
+#[tokio::test]
+async fn an_old_gh_without_the_active_flag_is_asked_again_without_it() {
+    let server = MockServer::start().await;
+    let (h, _repo, _ws) = ready(&server, 200).await;
+    tools(
+        &h,
+        Some("#!/bin/sh\ncase \"$*\" in\n  *--active*) echo 'unknown flag: --active' >&2; exit 1;;\n  \"auth status --hostname github.com\") exit 0;;\nesac\nexit 1\n"),
+        None,
+    )
+    .await;
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    assert!(!c.problems.iter().any(|p| p.code == "GH_NOT_LOGGED_IN"));
+}
+
+#[tokio::test]
+async fn a_production_check_says_when_gh_is_not_logged_in() {
+    let server = MockServer::start().await;
+    let (h, _repo, _ws) = ready(&server, 200).await;
+    let ok = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    assert!(!ok.problems.iter().any(|p| p.code == "GH_NOT_LOGGED_IN"));
+    tools(&h, Some("#!/bin/sh\nexit 1\n"), None).await;
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    let p = c
+        .problems
+        .iter()
+        .find(|p| p.code == "GH_NOT_LOGGED_IN")
+        .expect("gh is not logged in");
+    assert_eq!((p.owner, p.severity), (Owner::Person, Severity::Block));
+    assert!(p.detail.as_deref().unwrap().contains("gh auth login"));
+    assert!(!c.ready);
+    // The event counts its problems with the right plural.
+    let summary = h
+        .fake
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.kind == EventKind::Check)
+        .map(|e| e.summary.clone())
+        .unwrap();
+    let n = c.problems.len();
+    assert!(
+        summary.ends_with(&format!(
+            "is not ready: {n} {}",
+            if n == 1 { "problem" } else { "problems" }
+        )),
+        "{summary}"
+    );
+    // A `gh` that is not installed says the same, once.
+    let cfg = h.ctx.config().await;
+    *h.ctx.cfg.write().await = std::sync::Arc::new(iii_cloud::config::Config {
+        gh_bin: h.dir.path().join("no-gh").to_string_lossy().into(),
+        ..(*cfg).clone()
+    });
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    assert_eq!(
+        c.problems
+            .iter()
+            .filter(|p| p.code == "GH_NOT_LOGGED_IN")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_iii_that_cannot_run_says_why_and_which_setting_fixes_it() {
+    let server = MockServer::start().await;
+    let (h, _repo, _ws) = ready(&server, 200).await;
+    let cfg = h.ctx.config().await;
+    let missing = h.dir.path().join("no-iii").to_string_lossy().into_owned();
+    *h.ctx.cfg.write().await = std::sync::Arc::new(iii_cloud::config::Config {
+        iii_bin: missing.clone(),
+        ..(*cfg).clone()
+    });
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    let p = c
+        .problems
+        .iter()
+        .find(|p| p.code == "LOCAL_ENGINE_VERSION")
+        .expect("the engine is not compared");
+    let d = p.detail.as_deref().unwrap();
+    assert!(
+        d.starts_with(&format!("iii_bin ({missing}) can't be run: "))
+            && d.ends_with("Install iii 0.27.0 or set iii_bin in this worker's settings."),
+        "{d}"
+    );
+    assert!(!d.contains("none"), "{d}");
+}
+
+#[tokio::test]
+async fn an_engine_version_the_cloud_does_not_give_is_said_not_compared() {
+    let server = MockServer::start().await;
+    // `connected` has no support matrix: the cloud's version cannot be read.
+    let repo = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    use_project(
+        &h.ctx,
+        UseRequest {
+            path: repo.checkout.to_string_lossy().into(),
+            environment_id: Some(ENV.into()),
+            mode: WorkspaceMode::Worktree,
+            cloud_project_id: None,
+            from: None,
+            source: None,
+        },
+    )
+    .await
+    .unwrap();
+    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
+    let p = c
+        .problems
+        .iter()
+        .find(|p| p.code == "ENGINE_VERSION_NOT_COMPARED")
+        .expect("said");
+    assert_eq!((p.severity, p.owner), (Severity::Info, Owner::None));
+    let blocking = c
+        .problems
+        .iter()
+        .filter(|p| p.source == Source::CheckHere && p.severity == Severity::Block)
+        .count() as u32;
+    assert_eq!(
+        c.here.problems, blocking,
+        "an info line is not a problem to count"
+    );
+}
+
+#[test]
+fn the_report_says_the_stage_in_plain_words() {
+    let plan = serde_json::from_value::<PlanPart>(json!({"status": "clean", "fingerprint": null, "digest": null, "blocking": 0, "warnings": 0, "at_least": false,
+        "confirmations": {"resources": [], "overrides": []}, "web_candidates": null, "error": null})).unwrap();
+    let run = |stage| {
+        let mut r: Run = serde_json::from_value(json!({
+            "id": "r", "check_id": "c", "commit": "abcdef1234", "engine": "0.27.0", "status": "failed",
+            "started_at": "t", "finished_at": "t", "stages": [], "workers": {"ready": 0, "total": 0},
+            "routes": {"count": 0, "prefix": null}, "healthcheck": null, "not_covered": [], "log_tail": [],
+            "error": null, "reused": false, "waiting_on": null, "restored": [], "moved": [], "log_path": null, "left_redacted": false
+        }))
+        .unwrap();
+        r.error = Some(RunError {
+            stage,
+            code: "BUILD_FAILED".into(),
+            message: "x".into(),
+            owner: None,
+            withheld: false,
+        });
+        r
+    };
+    let said = iii_cloud::check::report("abcdef1234", &plan, Some(&run(StageName::ComposeUp)));
+    assert!(
+        said.contains("failed at compose up: BUILD_FAILED."),
+        "{said}"
+    );
+    let said = iii_cloud::check::report("abcdef1234", &plan, Some(&run(StageName::Install)));
+    assert!(said.contains("failed at the install:"), "{said}");
+    assert!(!said.contains("ComposeUp") && !said.contains("Install"));
 }

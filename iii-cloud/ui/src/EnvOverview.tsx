@@ -4,25 +4,27 @@ import { RotateCcw, TriangleAlert } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useEffect } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
+import { retryPayload } from './CheckStage'
 import { sameCommit } from './commits'
 import { useMembers } from './EnvDeploys'
-import { useMachinesStream } from './follow'
+import { LogsCell, MachinesCell } from './EnvSide'
 import { needsYou } from './findings'
+import { useMachinesStream } from './follow'
 import { handOff } from './handoff'
-import { useActions, useLocked } from './hub'
+import { LOCKED_WHY, useActions, useLocked } from './hub'
 import {
   agentAsks,
   agentWorking,
   barLeft,
   barParts,
   barTotal,
+  cap,
   cloudStageLabel,
   DOING,
   deployOrigin,
   deployRows,
   failedStage,
   failureWords,
-  fixBranch,
   isFailedDeploy,
   LIST_SHOWN,
   liveOf,
@@ -44,7 +46,6 @@ import {
   wayOf,
   wentLiveOf,
   when,
-  withAppFile,
   workingOnIds,
 } from './model'
 import {
@@ -52,6 +53,7 @@ import {
   ErrorPanel,
   Mono,
   monoShas,
+  NewTabHint,
   SectionCard as Section,
   StatePill,
   secretsNote,
@@ -60,7 +62,6 @@ import {
 } from './parts'
 import type { EnvTabProps, Route } from './route'
 import { barScale, StageBar } from './StageBar'
-import { LogsCell, MachinesCell } from './EnvSide'
 import type {
   CloudCommit,
   CloudDeployment,
@@ -154,9 +155,7 @@ export type Next = {
   elsewhere?: { initial: string | null; deployId: string }
 }
 
-
 const FIVE = ['none', 'one', 'two', 'three', 'four', 'five']
-const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 const stays = (n: number) => `${plural(n, 'uncommitted change')} ${n === 1 ? 'stays' : 'stay'} in your folder`
 
@@ -253,7 +252,11 @@ export function nextAction(
         primary: true,
         title: `${o.by ?? 'Someone'} pushed to ${name}'s branch, and it's deploying without a check`,
         detail: `${sha7(running.commit.sha)}${said ? ` ${said}` : ''}, as deployment #${running.number}.${serves ? ` ${name} serves #${liveNumber} until it's live.` : ''}`,
-        action: { label: `Watch #${running.number}`, kind: 'go', to: { at: 'deploy', env: envId, deploy: running.id } },
+        action: {
+          label: `Watch deployment #${running.number}`,
+          kind: 'go',
+          to: { at: 'deploy', env: envId, deploy: running.id },
+        },
         elsewhere: { initial: o.by ? o.by.charAt(0).toLowerCase() : null, deployId: running.id },
       }
     }
@@ -264,7 +267,11 @@ export function nextAction(
       primary: false,
       title: `Deployment #${running.number} is deploying`,
       detail: `${stage ? `${stage.label}${stage.detail ? `: ${stage.detail}` : ''} · ` : ''}${minutesLabel(now - Date.parse(running.created_at))} so far.${serves ? ` ${serves} until it's live.` : ''}`,
-      action: { label: 'Follow', kind: 'go', to: { at: 'deploy', env: envId, deploy: running.id } },
+      action: {
+        label: `Watch deployment #${running.number}`,
+        kind: 'go',
+        to: { at: 'deploy', env: envId, deploy: running.id },
+      },
     }
   }
 
@@ -419,6 +426,19 @@ export function nextAction(
 
   if (notServed.length > 0) {
     const top = notServed[0]
+    // After a rollback the branch still holds what was rolled away from: deploying it brings that deployment back.
+    const liveCloud = live ? opts.cloud?.find((d) => d.id === live.id) : undefined
+    const away =
+      liveCloud?.type === 'rollback'
+        ? opts.cloud
+            ?.filter(
+              (d) =>
+                d.type !== 'rollback' &&
+                d.number < liveCloud.number &&
+                notServed.some((c) => sameCommit(c.sha, d.commit.sha)),
+            )
+            .sort((x, y) => y.number - x.number)[0]
+        : undefined
     const rest = [files ? stays(files) : secrets ? null : 'nothing uncommitted in your folder', secrets]
       .filter(Boolean)
       .join(' · ')
@@ -427,7 +447,7 @@ export function nextAction(
       wait: true,
       primary: true,
       title: `${plural(notServed.length, 'commit')} on ${branch ?? 'your branch'} ${notServed.length === 1 ? "isn't" : "aren't"} on ${name}`,
-      detail: `${sha7(top.sha)} ${top.message.split('\n')[0]}${rest ? ` · ${rest}` : ''}`,
+      detail: `${sha7(top.sha)} ${top.message.split('\n')[0]}${rest ? ` · ${rest}` : ''}${away ? `. Deploying ${branch ?? 'the branch'} brings back deployment #${away.number}, which the rollback replaced.` : ''}`,
       action: { label: `Deploy to ${name}`, kind: 'check' },
     }
   }
@@ -440,7 +460,7 @@ export function nextAction(
       title: `Nothing is live on ${name} yet`,
       detail: env?.production
         ? `It deploys when a pull request into ${env.branch} is merged.`
-        : 'An assisted deploy puts the first version live. It starts with the check.',
+        : 'Deploying puts the first version live. It starts with the check.',
       action: { label: 'Open the check', kind: 'go', to: { at: 'deploy', env: envId } },
     }
   }
@@ -502,15 +522,13 @@ export function NextCard({
   const left = barLeft(parts)
   const locked = useLocked(host, status)
   const act = next.action
+  const blocked = locked && !!act && (act.kind === 'check' || next.state === 'passed' || next.state === 'held')
   const press = () => {
     if (act?.kind === 'go') return go(act.to)
     if (act?.kind !== 'check') return
     // The check runs on; the Deploy place shows it from the hub's `checking` count.
-    void call(
-      'check',
-      'iii-cloud::check',
-      withAppFile(status, { run: true, from_page: true, ...(fixBranch(status) ? { push: true } : {}) }),
-    )
+    // The compose file picked when the project was put on iii cloud, until a newer check answers it.
+    void call('check', 'iii-cloud::check', retryPayload(host, status))
     go({ at: 'deploy', env: envId })
   }
   const variant = next.primary ? 'primary' : 'secondary'
@@ -534,6 +552,11 @@ export function NextCard({
         <p className="iii-cloud-desc">{monoShas(next.detail)}</p>
       </div>
       {aside ? <p className="iii-cloud-desc iii-cloud-next-aside">{aside}</p> : null}
+      {blocked ? (
+        <p className="iii-cloud-desc iii-cloud-next-aside" role="status">
+          {LOCKED_WHY}
+        </p>
+      ) : null}
       {onAgain ? (
         <Button variant="secondary" onClick={onAgain}>
           Check again
@@ -545,14 +568,11 @@ export function NextCard({
         <Button variant={variant} asChild>
           <a href={act.href} target="_blank" rel="noreferrer">
             {act.label}
+            <NewTabHint />
           </a>
         </Button>
       ) : act ? (
-        <Button
-          variant={variant}
-          disabled={locked && (act.kind === 'check' || next.state === 'passed' || next.state === 'held')}
-          onClick={press}
-        >
+        <Button variant={variant} disabled={blocked} onClick={press}>
           {act.label}
         </Button>
       ) : null}
@@ -633,7 +653,7 @@ export function deploysFrom(status: Status, env: { name: string; production: boo
   const way = wayOf(status, env)
   // The board's words for an assisted deploy that is already on its branch; the other ways keep theirs.
   const board = way.way === 'assisted' && !way.own
-  const value = way.way === 'assisted' ? 'an assisted deploy' : 'a pull request'
+  const value = way.way === 'assisted' ? 'a checked deploy' : 'a pull request'
   const detail =
     way.way === 'pull_request'
       ? `when one into ${status.pr?.base ?? env.branch} is merged`
@@ -688,6 +708,8 @@ export function LiveNow({
   const health = reads.health
   const members = useMembers(host, status, feed.data)
   if (!env) return null
+  // The worker names the compose file of the selected environment only.
+  const manifest = p?.environment?.id === env.id ? p.environment.manifest : null
   const h = health.data ? healthOf(health.data, env.name) : null
   const from = deploysFrom(status, env)
   // The two sentences of the "Deploys from" cell; a phone's card says them in one line.
@@ -702,6 +724,7 @@ export function LiveNow({
           {url ? (
             <a className="iii-cloud-mono iii-cloud-url iii-cloud-link" href={url} target="_blank" rel="noreferrer">
               {url.replace(/^https?:\/\//, '')}
+              <NewTabHint />
             </a>
           ) : null}
         </span>
@@ -736,9 +759,12 @@ export function LiveNow({
     )
   }
   // iii cloud's list when it is read (the worker's records keep the latest of the project only).
-  const mine: { created_at: string }[] = feed.data?.deployments ?? status.deploys.filter((d) => d.environment_id === envId)
+  const mine: { created_at: string }[] =
+    feed.data?.deployments ?? status.deploys.filter((d) => d.environment_id === envId)
   const oldest = mine[mine.length - 1]
-  const cells = serving ? 2 + (reads.machines?.groups.length ? 1 : 0) + (reads.histogram?.buckets.length ? 1 : 0) : 2 + (env.manifest ? 1 : 0)
+  const cells = serving
+    ? 2 + (reads.machines?.groups.length ? 1 : 0) + (reads.histogram?.buckets.length ? 1 : 0)
+    : 2 + (manifest ? 1 : 0)
   return (
     <Panel
       className="iii-cloud-panel iii-cloud-live"
@@ -802,11 +828,11 @@ export function LiveNow({
             <span className="iii-cloud-cell-value">{from.cell.value}</span>
             <span className="iii-cloud-desc">{from.cell.detail}</span>
           </div>
-          {env.manifest ? (
+          {manifest ? (
             <div className="iii-cloud-cell">
               <span className="iii-cloud-cell-label">Compose file</span>
               <span className="iii-cloud-cell-value">
-                <Mono>{env.manifest}</Mono>
+                <Mono>{manifest}</Mono>
               </span>
             </div>
           ) : null}
@@ -892,6 +918,11 @@ export function WatchWarn({
       <Button variant="secondary" disabled={locked || !host.chat?.compose} onClick={fix}>
         {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
       </Button>
+      {locked ? (
+        <p className="iii-cloud-desc iii-cloud-warncard-detail" role="status">
+          {LOCKED_WHY}
+        </p>
+      ) : null}
       {target ? (
         <Button variant="primary" disabled={locked} onClick={() => onRollback(target)}>
           <RotateCcw size={16} aria-hidden />

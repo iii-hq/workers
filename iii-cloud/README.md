@@ -27,8 +27,10 @@ The worker needs these on the machine:
   The worker uses it to read and merge your pull request with your own login.
 - Docker, only when your app has a database resource. The run here starts a
   local Postgres in it. Without a database resource, no Docker is needed.
-- The same iii version as the cloud's engine (0.27.0 today). The run here
-  uses it, and 0.26 refuses the `cloud:` block. `iii --version` shows yours.
+- The worker itself runs on engine 0.26 or newer (`iii.worker.yaml`). The run
+  here needs the iii version iii cloud's engine runs: the worker reads it from
+  iii cloud (`LOCAL_ENGINE_VERSION` says when yours differs), and 0.26 refuses
+  the `cloud:` block. `iii --version` shows yours.
 
 ## Quickstart
 
@@ -53,10 +55,21 @@ iii call iii-cloud::project::use path=/path/to/your/project \
 iii call iii-cloud::check run=true
 ```
 
+`check run=true` waits up to 240 s. When the run is still going then, the call
+returns with `run.status: "running"`: follow it with `iii-cloud::check::get id=<check id>`
+(or observe `iii-cloud::on-change`, below). `iii-cloud::check::cancel` stops
+the local run going for the selected environment (`RUN_CANCELLED`; `NO_RUN`
+when none is going).
+
 The answer of `check` lists each problem with its file, line and who fixes it,
-and a `ready` flag. When it is ready, open a pull request (production) and press "Merge and
-deploy" on the `iii cloud` page. Any other environment gets an assisted deploy:
-press "Deploy <commit> to <env>".
+and a `ready` flag. Deploy needs only iii cloud's plan to accept the commit: the
+local run and the checks here inform, iii cloud runs its own stages and keeps what
+is live when a deployment fails them. For production, open the pull request
+from your fix branch (`gh pr create --base <environment branch> --head <fix branch>`)
+and press
+"Merge and deploy" on the `iii cloud` page. Any other environment gets an assisted
+deploy: press "Deploy <commit> to <env>". The local run reads the environment's
+console config over the compose file, as a deployment does.
 
 `manifest=<path>` checks another `worker-compose*.yaml` of the repository
 instead of the environment's; iii cloud changes nothing. Deploying a ready
@@ -71,17 +84,23 @@ page, then pass only its name:
 iii call iii-cloud::connect method=api_key secret=<secret name>
 ```
 
+`iii-cloud::disconnect` signs out: it stops a sign-in that is waiting and
+forgets the stored credential. It never deletes the secret from the vault.
+
 The worker finds the key's team and environment through the cloud. Older
 clouds cannot do that: pass `team_id` and `environment_id` too. A key can check
 and deploy one environment. It cannot import a project or change settings.
 
 ## Configuration
 
-The entry is `iii-cloud`. Changes apply without a restart.
+The entry is `iii-cloud`. `config.yaml` only seeds the first start: after that
+the live values are the ones in the console's configuration for the worker,
+and a change there applies without a restart.
 
 ```yaml
 cloud_url: https://cloud.iii.dev   # the console; calls go to its functions at <cloud_url>/_iii/ws (<cloud_url>/api/v1 while that socket is down). A change signs you out
-iii_bin: iii                       # the iii the run here uses; it must match the cloud's engine
+iii_bin: iii                       # the iii the run here uses; it must be the version iii cloud's engine runs
+gh_bin: gh                         # the GitHub CLI the check asks whether you are logged in (`gh auth status`)
 merge_method: squash               # merge, squash or rebase: the gh pr merge flag
 postgres_image: pgvector/pgvector:pg17        # the local Postgres for a database resource
 run_timeout_s: 900                 # the whole run here, from install to healthcheck
@@ -93,7 +112,7 @@ auto_fix: true                     # a check the person starts hands the agent t
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `iii-cloud::on-change` | none; filter on `input.kind`, `input.id`, `input.terminal` | After every change to a record | `{ "kind": "connection" \| "project" \| "check" \| "run" \| "secret" \| "deploy", "id", "terminal", "summary", "record" }` |
+| `iii-cloud::on-change` | none; filter on `input.kind`, `input.id`, `input.terminal` | After every change to a record | `{ "kind": "agent" \| "connection" \| "project" \| "check" \| "run" \| "secret" \| "deploy" \| "alerts", "id", "terminal", "summary", "record" }` |
 
 `terminal` is true when a run or deploy finished, a secret was answered, or a
 sign-in settled. Wake an agent only on the end of something:
@@ -107,9 +126,11 @@ The page observes the same function to stay live. Filter a deploy on its
 `input.id`. A deploy replaced by the worker's own confirmation is not the end, one replaced by someone else's deployment ends with `replaced_by`, and `needs_action` means the
 cloud waits for a confirmation.
 
-A failed call returns a code, such as `WORKTREE_FAILED`, `IDEMPOTENCY_KEY_REUSED`,
-`WORKER_RESTARTED`, `DEVICE_CODE_EXPIRED` or `ACCOUNT_BLOCKED`. The message
-says what to do. When `secret::provide` answers `local: "skipped"`, your `.env`
+A failed call returns a code, such as `NOT_CONNECTED`, `CLOUD_ERROR`,
+`WORKTREE_FAILED`, `IDEMPOTENCY_KEY_REUSED` or `DEPLOY_BUSY`. The message says
+what to do. Some codes arrive in a record instead of a call's error:
+`WORKER_RESTARTED` and `RUN_PANIC` on a run, `DEVICE_CODE_EXPIRED` and
+`ACCOUNT_BLOCKED` on a connection. When `secret::provide` answers `local: "skipped"`, your `.env`
 is tracked by git and the worker did not write it.
 
 ## What the run here does not cover
@@ -138,3 +159,16 @@ The skill and the profile ship in this worker: see the
 [skill](https://github.com/iii-hq/workers/blob/main/iii-cloud/skills/SKILL.md)
 and the
 [`cloud-ready` profile](https://github.com/iii-hq/workers/blob/main/iii-cloud/agents/cloud-ready.md).
+
+## The UI (for contributors)
+
+The `iii cloud` page is built from `ui/`:
+
+```bash
+cd ui && pnpm typecheck && pnpm test && pnpm build
+pnpm watch                      # rebuild on every save
+```
+
+`III_III_CLOUD_UI_WATCH=1` makes the ADE reload the page on a rebuild (hot
+reload). `SKIP_UI_BUILD=1` makes `cargo build` use the existing `ui/dist/` instead of
+building the UI, for Rust-only work. CI runs `pnpm test` and `pnpm lint` for `ui/`.

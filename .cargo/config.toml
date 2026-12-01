@@ -1,0 +1,4 @@
+[env]
+# The bundled bindings match the pinned whisper.cpp source.
+WHISPER_DONT_GENERATE_BINDINGS = "1"
+"CMAKE_PROJECT_whisper.cpp_INCLUDE" = { value = "voice/cmake/whisper.cmake", relative = true }

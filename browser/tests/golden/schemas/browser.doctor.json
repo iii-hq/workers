@@ -56,14 +56,14 @@
         "type": "boolean"
       },
       "chromium_path": {
-        "description": "The engine binary the worker would launch (a Chromium/Chrome, or the `lightpanda` binary). The field name predates the `engine` setting.",
+        "description": "The engine binary the worker would launch (a Chromium/Chrome, or the `lightpanda` / `obscura` binary). The field name predates the `engine` setting.",
         "type": [
           "string",
           "null"
         ]
       },
       "chromium_source": {
-        "description": "Where the Chromium came from: `configured`, `env`, `system`, `managed` (downloaded by browser::chromium::install), `playwright`, or `puppeteer`. Absent for Lightpanda or when nothing was found.",
+        "description": "Where the Chromium came from: `configured`, `env`, `system`, `managed` (downloaded by browser::chromium::install), `playwright`, or `puppeteer`. Absent for Lightpanda, Obscura, or when nothing was found.",
         "anyOf": [
           {
             "$ref": "#/definitions/Source"
@@ -93,7 +93,7 @@
         "type": "boolean"
       },
       "engine": {
-        "description": "Configured engine: `chromium` or `lightpanda`.",
+        "description": "Configured engine: `chromium`, `lightpanda`, or `obscura`.",
         "type": "string"
       },
       "headless_default": {

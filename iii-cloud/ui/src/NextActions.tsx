@@ -8,7 +8,7 @@ import { useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { between } from './commits'
 import { type Promote, servingOf } from './EnvOverview'
-import { FixButton } from './FailureCard'
+import { FixButton, fixCheck } from './FailureCard'
 import { hubOf, useActions, useLocked } from './hub'
 import { ErrorPanel, Mono } from './parts'
 import type { Route } from './route'
@@ -86,16 +86,22 @@ export function FailedActions({
   onRetry: (d: Deploy) => void
 }) {
   const locked = useLocked(host, status)
+  const fix = fixCheck(status, deploy)
   return (
     <>
+      {fix ? (
+        <Button variant="secondary" onClick={() => go({ at: 'deploy', env: deploy.environment_id })}>
+          Open the check
+        </Button>
+      ) : null}
       <Button variant="secondary" onClick={() => go({ at: 'logs', env: deploy.environment_id, deploy: deploy.id })}>
         {`Read #${deploy.number}'s logs`}
       </Button>
-      <Button variant="secondary" disabled={locked} onClick={() => onRetry(deploy)}>
+      <FixButton host={host} status={status} deploy={deploy} go={go} />
+      <Button variant="ghost" disabled={locked} onClick={() => onRetry(deploy)}>
         <RotateCw size={16} aria-hidden />
         {`Retry #${deploy.number}`}
       </Button>
-      <FixButton host={host} status={status} deploy={deploy} go={go} label="Ask your agent to fix it" />
     </>
   )
 }
@@ -125,6 +131,7 @@ export function PromoteAction({ host, status, promote }: { host: Host; status: S
           <a href={made.url} target="_blank" rel="noreferrer">
             <GitPullRequest size={16} aria-hidden />
             {`Open pull request #${made.number}`}
+            <span className="iii-cloud-cs-sr"> (opens in a new tab)</span>
           </a>
         </Button>
       ) : (
@@ -137,9 +144,7 @@ export function PromoteAction({ host, status, promote }: { host: Host; status: S
         {made ? (made.created ? 'Opened from ' : 'Already open, from ') : 'From '}
         <Mono>{promote.from.branch}</Mono>
         {` into ${promote.to.branch}`}
-        {made ? '.' : ', with your '}
-        {made ? null : <Mono>gh</Mono>}
-        {made ? null : '.'}
+        {made ? '.' : ', with your GitHub CLI login.'}
         <br />
         Merging it and the deploy stay yours.
       </span>

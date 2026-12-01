@@ -22,7 +22,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[test]
 fn the_cloud_s_functions_are_called_in_its_namespace_whatever_the_process_s() {
-    if std::env::var_os("III_ENGINE_BIN").is_none() {
+    if RealEngine::binary().is_none() {
         return;
     }
     // As `iii compose` sets them for the worker it starts, before any thread of
