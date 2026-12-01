@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use iii_sdk::IIIClient;
 use iii_sdk::protocol::CallRequest;
+use iii_sdk::runtime::IIIConnectionState;
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -30,6 +31,8 @@ const PAGE: u64 = 500;
 const RETRY: Duration = Duration::from_secs(60);
 /// The wait between reads of the board once one succeeded.
 const REFRESH: Duration = Duration::from_secs(300);
+/// How often a wait checks whether the connection came back.
+const TICK: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct Board {
@@ -243,8 +246,9 @@ pub async fn kanban_call(
 
 /// Reads the board at boot and every [`REFRESH`] after, every [`RETRY`] while
 /// kanban is absent or failing (logged at debug only: a deployment without
-/// kanban is normal). The refresh catches up on events missed while
-/// disconnected and on a failed read after a column change.
+/// kanban is normal), and at once when the connection comes back: events
+/// sent while it was down are not replayed. The refresh also catches up on a
+/// failed read after a column change.
 pub fn read_at_boot(iii: Arc<IIIClient>, tickets: ClosedTickets) {
     tokio::spawn(async move {
         let mut first = true;
@@ -266,9 +270,29 @@ pub fn read_at_boot(iii: Arc<IIIClient>, tickets: ClosedTickets) {
                     RETRY
                 }
             };
-            tokio::time::sleep(wait).await;
+            rest(wait, TICK, || {
+                iii.get_connection_state() == IIIConnectionState::Connected
+            })
+            .await;
         }
     });
+}
+
+/// Sleeps `wait`, checking `connected` every `tick`, and returns early once
+/// the connection is back after it dropped.
+async fn rest(wait: Duration, tick: Duration, connected: impl Fn() -> bool) {
+    let mut dropped = false;
+    let mut left = wait;
+    while !left.is_zero() {
+        let step = left.min(tick);
+        tokio::time::sleep(step).await;
+        left -= step;
+        let up = connected();
+        if dropped && up {
+            return;
+        }
+        dropped |= !up;
+    }
 }
 
 #[cfg(test)]
@@ -563,6 +587,24 @@ mod tests {
         tickets.rebuild(kanban).await.unwrap();
         assert!(tickets.hides("KAN-8 shipped."));
         assert!(!tickets.hides("KAN-5 shipped."));
+    }
+
+    #[tokio::test]
+    async fn a_wait_ends_when_the_connection_comes_back() {
+        let tick = Duration::from_millis(1);
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let started = std::time::Instant::now();
+        // Down on the second check, back on the third.
+        rest(Duration::from_secs(30), tick, || {
+            checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) != 1
+        })
+        .await;
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(checks.into_inner(), 3);
+        // Never dropped: the whole wait.
+        let started = std::time::Instant::now();
+        rest(Duration::from_millis(30), tick, || true).await;
+        assert!(started.elapsed() >= Duration::from_millis(30));
     }
 
     #[tokio::test]
