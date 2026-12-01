@@ -502,7 +502,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_a_light_card_codes_on_the_work_model_at_low_effort_for_one_round(self):
         self.assertHasAll(self.profile, [
-            "a code node keeps `<code model>`, but a light card's `<k>-code` node or solo `batch-work` (Step C, Routing) is a node on the listed work model:",
+            "a code node keeps `<code model>`, but a light card's `<k>-code` node or solo `batch-work` (Step C, Routing), when the card has no `Hard` bullet, is a node on the listed work model:",
             'it passes `<work model>` and `"profile":"workflow-impl-low"`, and `"profile":"workflow-impl"` again whenever this rule gives it another model.',
             "With no listed work model, a light card runs as a standard one.",
             "a node that changes files never runs on the auto model"])
@@ -536,7 +536,9 @@ class ProfileContractTests(unittest.TestCase):
             "`- **Hard:** <signal>: <the card's own words that meet it> (marked by routing)`",
             "`- **Light:** mechanical (marked by routing)`",
             "With no words of the card that meet its signal, a `hard` card stays `standard`.",
-            "Routing never removes or changes a `Hard` bullet, and a card with one is never light."])
+            "Routing never removes or changes a `Hard` bullet, and a card with one is never light.",
+            "unless it has a `Hard` or a `Light` bullet or this card check's verdict gives it a `hard:` reason",
+            "but a light card's `<k>-code` node or solo `batch-work` (Step C, Routing), when the card has no `Hard` bullet, is a node on the listed work model:"])
 
     def test_the_run_ticket_shows_the_routing_only_under_mixed(self):
         self.assertHasAll(self.profile, [
@@ -558,6 +560,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn("once per card check to give its cards a tier", self.manifest)
         changelog = (KIT / "CHANGELOG.md").read_text()
         self.assertTrue(changelog.startswith("# Changelog\n\n## 0.1.20\n\n- **One run can mix model families.**"))
+        self.assertIn("A hosted default judge receives each card's title and Acceptance criteria, at most 600 characters per card.", changelog.split("\n## 0.1.19", 1)[0])
         self.assertNotRegex(changelog.split("\n## 0.1.19", 1)[0], r"\b(MOT|KAN)-\d")
 
 if __name__ == "__main__":
