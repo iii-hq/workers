@@ -3,10 +3,20 @@
 // Only the person deploys: every push to an environment's branch, merge and deploy here is one of their clicks.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Button, ConfirmDialog, EmptyState, List, ListItem, PageMain, Panel, Skeleton } from '@iii-dev/console-ui'
+import {
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  IconButton,
+  List,
+  ListItem,
+  PageMain,
+  Panel,
+  Skeleton,
+} from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Check, Circle, CircleDot, Copy } from 'lucide-react'
-import { Fragment, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import { Check, ChevronDown, ChevronUp, Circle, CircleCheck, CircleDot, Copy, TriangleAlert, X } from 'lucide-react'
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import { type Cloud, cloudWrite, useCloud } from './api'
 import { clock, useLaunch } from './asked'
 import {
@@ -27,6 +37,7 @@ import { FailureCard } from './FailureCard'
 import { type LogLine, useDeploymentEvents } from './follow'
 import { handOff } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
+import { logsQuery, plain } from './loglines'
 import { Deleted } from './Manage'
 import {
   ago,
@@ -48,7 +59,7 @@ import {
   planCodeWords,
   plural,
   RESOURCE_KIND,
-  STAGE_KEYS,
+  STAGE_GROUPS,
   type StageRow,
   sendLabel,
   servingId,
@@ -68,14 +79,14 @@ import {
   PageAction,
   PathBar,
   SectionCard,
+  Spinner,
   StatePill,
   secretsNote,
   uncommittedCount,
   useNow,
 } from './parts'
 import { type AreaProps, envState, pathOf, type RouteAt } from './route'
-import { barScale, StageBar } from './StageBar'
-import type { BranchRef, Deploy, Health, Machines, Status } from './types'
+import type { BranchRef, CloudLogPage, Deploy, Health, Machines, Status } from './types'
 
 type Act = ReturnType<typeof useActions>
 
@@ -496,46 +507,76 @@ const Tick = () => (
   </span>
 )
 
+/** What each running stage says, in the present tense, for the status card's headline. */
+const RUNNING_SAYS: Record<string, string> = {
+  plan: 'Checking the plan',
+  build: 'Building the workers',
+  data: 'Setting up the database and secrets',
+  routes: 'Setting up the address and certificate',
+}
+
 /**
- * Hero, the stages to scale against the last deploys that went live, the workers by machine group, the latest log
- * lines and the foot. Times come from the stages' own timestamps and from iii cloud's list; "usually" is the median
- * of each stage over the last deploys that went live; a worker the cloud's health does not list yet is waiting.
+ * Hero, the status card (what is going on, then one cell per stage), the workers by machine group, the latest lines
+ * (all of the deployment's, or one worker's from iii cloud's logs). Times come from the stages' own timestamps and from
+ * iii cloud's list; "usually" is the median of each stage over the last deploys that went live; a worker the cloud's
+ * health does not list yet is waiting.
  */
 function Watching({
+  host,
   status,
   d,
   go,
+  narrow,
   now,
   live,
   past,
   health,
   machines,
   logs,
+  marks,
   prev,
   onCancel,
 }: {
+  host: Host
   status: Status
   d: Deploy
   go: AreaProps['go']
+  narrow: boolean
   now: number
   live: boolean
   past: WentLive[]
   health: Health | null
   machines: Cloud<Machines>
   logs: { lines: LogLine[] }
-  prev: Deploy | undefined
+  /** How many events the deployment's stream has delivered: the picked worker's lines are read again as it grows. */
+  marks: number
+  prev: { number: number } | undefined
   onCancel: (() => void) | null
 }) {
   const env = status.project?.environment
-  if (!env) return null
+  // undefined: nothing picked or cleared yet (a worker in trouble is picked for the person); null: cleared.
+  const [picked, setPicked] = useState<string | null | undefined>(undefined)
+  const [opened, setOpened] = useState<Record<string, boolean>>({})
   const origin = deployOrigin(status, d)
   const started = Date.parse(d.created_at)
   const end = live && d.finished_at ? Date.parse(d.finished_at) : now
   const usual = usualOf(past)
 
-  // The stage bar: what each stage took, the one going on at what it usually takes (or longer), the rest at usual.
+  // The stages: what each took, the one going on at what it usually takes (or longer), the rest at usual.
   let left = 0
-  const rows = stageRows(d).map((r) => {
+  const begun = stageRows(d)
+  const ahead: StageRow[] = live
+    ? []
+    : STAGE_GROUPS.filter(([key]) => !begun.some((r) => r.key === key)).map(([key, short]) => ({
+        key,
+        short,
+        tone: 'edge',
+        detail: null,
+        time: '',
+        ms: null,
+        from: null,
+      }))
+  const rows = [...begun, ...ahead].map((r) => {
     const state = r.tone === 'ok' ? 'done' : r.tone === 'live' ? 'run' : r.tone === 'alert' ? 'failed' : 'next'
     const u = usual[r.key]
     const el = state === 'run' ? Math.max(0, now - (r.from ?? now)) : 0
@@ -543,51 +584,117 @@ function Watching({
     if (state === 'next') left += u ?? 0
     const ms =
       state === 'done' || state === 'failed' ? (r.ms ?? u ?? 0) : state === 'run' ? Math.max(u ?? 0, el) : (u ?? 0)
-    return { ...r, state, u, el, ms, fill: state === 'run' ? (ms ? el / ms : 1) : undefined } as const
+    return { ...r, state, u, el, ms } as const
   })
-  const scale = barScale([rows.reduce((n, r) => n + r.ms, 0), ...past.map((p) => p.total)])
-  const ticks = Array.from({ length: Math.floor(scale / 60_000) }, (_, i) => (i + 1) * 60_000)
-
-  const sha = sha7(d.commit.sha)
-  const clockAt = (ms: number) => clock(new Date(ms).toISOString())
-  const eta = live
-    ? `Live at ${clock(d.finished_at ?? new Date(end).toISOString())}`
-    : !past.length
-      ? 'No estimate yet'
-      : left > 50_000
-        ? `About ${Math.round(left / 60_000)} min left`
-        : left > 0
-          ? `About ${Math.max(10, Math.ceil(left / 10_000) * 10)} s left`
-          : 'Any moment now'
-  const etaSub = live
-    ? `took ${lapse(end - started)}`
-    : past.length
-      ? `live around ${clockAt(now + left)}`
-      : 'no earlier deploy went live to compare with'
 
   // Workers, by the machine group the deploy runs them in: listed ready is up, listed not ready is starting.
   const workersStage = rows.find((r) => r.key === 'workers')
   const trusted = !!health && !!workersStage && workersStage.state !== 'next'
-  const groups = (machines.data?.groups ?? []).map((g) => ({
-    name: g.name,
-    machines: g.replicas ? plural(g.replicas.current || g.replicas.min, 'machine') : '',
-    workers: g.workers.map((name) => {
+  const groups = (machines.data?.groups ?? []).map((g) => {
+    const workers = g.workers.map((name) => {
       const w = trusted ? health?.workers.find((x) => x.group === g.name && x.worker === name) : undefined
-      return { name, state: w ? (w.ready ? 'up' : 'starting') : 'waiting' }
-    }),
-  }))
+      const restarts =
+        w && !w.ready && workersStage?.state === 'run' && (w.crashloop || (w.restarts ?? 0) > 0)
+          ? (w.restarts ?? 0)
+          : null
+      return { name, state: w ? (w.ready ? 'up' : 'starting') : 'waiting', restarts }
+    })
+    return {
+      name: g.name,
+      machines: g.replicas ? plural(g.replicas.current || g.replicas.min, 'machine') : '',
+      workers,
+      up: workers.filter((w) => w.state === 'up').length,
+      trouble: workers.filter((w) => w.restarts !== null),
+    }
+  })
   const total = groups.reduce((n, g) => n + g.workers.length, 0)
-  const up = groups.reduce((n, g) => n + g.workers.filter((w) => w.state === 'up').length, 0)
+  const up = groups.reduce((n, g) => n + g.up, 0)
+  const trouble = groups.flatMap((g) => g.trouble)
+  const worker = picked === undefined ? (trouble[0]?.name ?? null) : picked
 
-  const lines = (logs?.lines ?? []).slice(0, 7).reverse()
+  // The picked worker's lines of this deployment, as the Logs page reads them; again when the deployment moves.
+  const read = useCloud<CloudLogPage>(
+    host,
+    status,
+    d.environment_id,
+    worker ? `/logs${logsQuery({ worker, deploy: d.id }, {})}` : null,
+  )
+  const { refetch: readLines } = read
+  useEffect(() => {
+    if (!marks) return
+    const t = setTimeout(readLines, 300)
+    return () => clearTimeout(t)
+  }, [marks, readLines])
+
+  if (!env) return null
+  const sha = sha7(d.commit.sha)
+  const clockAt = (ms: number) => clock(new Date(ms).toISOString())
+  const serves = prev ? `${env.name} keeps serving #${prev.number} until #${d.number} is live.` : ''
+  const estimate = past.length
+    ? `${left > 50_000 ? `About ${Math.round(left / 60_000)} min left` : left > 0 ? `About ${Math.max(10, Math.ceil(left / 10_000) * 10)} s left` : 'Any moment now'}, live around ${clockAt(now + left)}.`
+    : ''
+  const going = rows.find((r) => r.state === 'run') ?? rows.find((r) => r.state === 'next')
+  const notUp = groups.filter((g) => g.up < g.workers.length)
+  const notUpN = total - up
+  const names = trouble.map((t) => t.name)
+  const most = Math.max(0, ...trouble.map((t) => t.restarts ?? 0))
+
+  let icon: ReactNode = <Spinner />
+  let headline: string
+  let detail: ReactNode
+  if (live) {
+    icon = <CircleCheck className="iii-cloud-nx-ok" aria-hidden />
+    headline = total ? `#${d.number} is live: all ${total} workers are up` : `#${d.number} is live`
+    const at = clockAt(d.finished_at ? Date.parse(d.finished_at) : now)
+    const back = prev ? envPageUrl(status, `deployments/${prev.number}`, env.name) : null
+    detail = (
+      <>
+        {prev
+          ? `${env.name} moved from #${prev.number} to #${d.number} at ${at}.`
+          : `${env.name} went live with #${d.number} at ${at}.`}
+        {back ? (
+          <>
+            {" If something's off, "}
+            <a href={back} target="_blank" rel="noreferrer">
+              {`roll back to #${prev?.number} in iii cloud`}
+            </a>
+            .
+          </>
+        ) : null}
+      </>
+    )
+  } else if (trouble.length) {
+    icon = <TriangleAlert className="iii-cloud-nx-warn" aria-hidden />
+    const one = trouble.length === 1
+    headline = one
+      ? `${names[0]} exits as it starts: restarted ${plural(most, 'time')} so far`
+      : `${names.join(', ')} exit as they start: restarted up to ${plural(most, 'time')} so far`
+    detail = `The other ${up} workers are up. The deploy waits for ${one ? names[0] : 'them'} and fails if ${one ? 'it' : 'they'} never register${one ? 's' : ''}; ${env.name} keeps serving ${prev ? `#${prev.number}` : 'what it served'} either way. ${one ? 'Its lines' : 'Their lines'} below say why ${one ? 'it stops' : 'they stop'}.`
+  } else if (workersStage?.state === 'run') {
+    headline = total ? `Starting the workers: ${up} of ${total} up` : 'Starting the workers'
+    const not =
+      notUp.length === 1
+        ? `The ${notUp[0].name} group's ${plural(notUpN, 'worker')} ${notUpN === 1 ? "isn't" : "aren't"} up yet.`
+        : notUp.length
+          ? `${plural(notUpN, 'worker')} in ${plural(notUp.length, 'group')} aren't up yet.`
+          : ''
+    detail = [not, serves, estimate].filter(Boolean).join(' ')
+  } else {
+    headline = (going && (RUNNING_SAYS[going.key] ?? `${going.short}`)) || 'Finishing the deploy'
+    detail = [serves, estimate].filter(Boolean).join(' ')
+  }
+
   const cloudLog = d.console_url || envPageUrl(status, 'deployments', env.name)
-  const meta = `Deployment #${d.number}, started at ${clock(d.created_at)}${
-    origin.from === 'machine' ? ' from this machine' : `, ${origin.origin}`
-  }${live ? '' : `, ${lapse(now - started)} so far`}`
-  const rollback = prev ? envPageUrl(status, `deployments/${prev.number}`, env.name) : null
+  const startedAt = clock(d.created_at)
+  const meta = live
+    ? `#${d.number} · ${origin.origin} · started ${startedAt} · live at ${clock(d.finished_at ?? new Date(end).toISOString())} · took ${lapse(end - started)}`
+    : `#${d.number} · ${origin.origin} · started ${startedAt} · ${lapse(now - started)} so far`
+  const lines = (logs?.lines ?? []).slice(0, 8).reverse()
+  const picks = (name: string) => setPicked(worker === name ? null : name)
+  const shown = (read.data?.lines ?? []).slice(0, 8).reverse()
 
   return (
-    <div className="iii-cloud-nx">
+    <div className="iii-cloud-nx" data-narrow={narrow ? '' : undefined}>
       <div className="iii-cloud-nx-hero">
         <div className="iii-cloud-nx-herol">
           <div className="iii-cloud-nx-title">
@@ -600,177 +707,256 @@ function Watching({
           </div>
           <span className="iii-cloud-nx-meta">{meta}</span>
         </div>
-        <div className="iii-cloud-nx-eta">
-          <span>{eta}</span>
-          <span className="iii-cloud-nx-faint">{etaSub}</span>
-        </div>
-      </div>
-
-      <SectionCard
-        title="Stages"
-        note={
-          past.length
-            ? `To scale, against the last ${past.length === 1 ? 'deploy' : `${past.length} deploys`} that went live`
-            : 'To scale; no earlier deploy went live to compare with'
-        }
-        flush
-      >
-        <div className="iii-cloud-nx-scale">
-          <span className="iii-cloud-nx-no">#{d.number}</span>
-          <StageBar
-            label={`Deployment #${d.number}, stage by stage`}
-            scaleMs={scale}
-            parts={rows.map((r) => ({ key: r.key, ms: r.ms, state: r.state, fill: r.fill }))}
-          />
-          <span className="iii-cloud-nx-sum">{lapse(end - started)}</span>
-          {past.map((p) => (
-            <Fragment key={p.number}>
-              <span className="iii-cloud-nx-no" data-past>{`#${p.number}`}</span>
-              <StageBar
-                size="row"
-                past
-                label={`Deployment #${p.number}, ${lapse(p.total)}`}
-                scaleMs={scale}
-                parts={STAGE_KEYS.map((key) => ({ key, ms: p.ms[key], state: 'done' as const }))}
-              />
-              <span className="iii-cloud-nx-sum" data-past>
-                {lapse(p.total)}
-              </span>
-            </Fragment>
-          ))}
-          <span />
-          <div className="iii-cloud-nx-axis" aria-hidden>
-            <span style={{ left: 0 }}>0</span>
-            {ticks.map((t) => (
-              <span key={t} style={{ left: `${(t / scale) * 100}%`, transform: 'translateX(-50%)' }}>
-                {lapse(t)}
-              </span>
-            ))}
-          </div>
-          <span />
-        </div>
-        <ol className="iii-cloud-nx-legend" style={{ gridTemplateColumns: `repeat(${rows.length}, minmax(0, 1fr))` }}>
-          {rows.map((r) => (
-            <li key={r.key} data-state={r.state}>
-              <span className="iii-cloud-nx-lname">
-                {r.state === 'done' ? (
-                  <Tick />
-                ) : r.state === 'run' ? (
-                  <span className="iii-cloud-nx-run" aria-hidden>
-                    <span />
-                  </span>
-                ) : (
-                  <span className="iii-cloud-nx-next" aria-hidden />
-                )}
-                {STAGE_NAME[r.key] ?? r.short}
-              </span>
-              <span className="iii-cloud-nx-lval">
-                {r.state === 'run' ? `${lapse(r.el)} so far` : r.state === 'next' ? 'next' : lapse(r.ms)}
-              </span>
-              <span className="iii-cloud-nx-faint">{r.u != null ? `usually ${lapse(r.u)}` : ''}</span>
-              <span className="iii-cloud-nx-faint">
-                {r.state === 'next' ? '' : r.key === 'workers' && total ? `${up} of ${total} up` : (r.detail ?? '')}
-              </span>
-            </li>
-          ))}
-        </ol>
-      </SectionCard>
-
-      <div className="iii-cloud-nx-two">
-        <SectionCard
-          title="Workers"
-          note={total ? <span className="iii-cloud-nx-count">{`${up} of ${total} up`}</span> : null}
-          flush
-        >
-          <div className="iii-cloud-nx-groups">
-            {machines.data ? (
-              groups.map((g) => (
-                <div key={g.name} className="iii-cloud-nx-group">
-                  <span className="iii-cloud-nx-gname">
-                    <span>{g.name}</span>
-                    <span className="iii-cloud-nx-faint">{g.machines}</span>
-                  </span>
-                  <div className="iii-cloud-nx-chips">
-                    {g.workers.map((w) => (
-                      <span key={w.name} className="iii-cloud-nx-chip" data-state={w.state}>
-                        <span aria-hidden />
-                        {w.name}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ))
-            ) : machines.error ? (
-              <p className="iii-cloud-cs-sub">{machines.error.message}</p>
-            ) : (
-              <Skeleton className="iii-cloud-cs-skel" />
-            )}
-          </div>
-        </SectionCard>
-        <SectionCard
-          title="Latest lines"
-          note={
-            <span className="iii-cloud-row">
-              <button
-                type="button"
-                className="iii-cloud-linkbtn"
-                onClick={() => go({ at: 'logs', env: d.environment_id, deploy: d.id })}
-              >
-                Read the logs
-              </button>
-              {cloudLog ? (
-                <a className="iii-cloud-link" href={cloudLog} target="_blank" rel="noreferrer">
-                  Full log in iii cloud
-                </a>
-              ) : null}
-            </span>
-          }
-          flush
-        >
-          <div className="iii-cloud-nx-lines">
-            {lines.map((l, i) => (
-              <div key={i}>
-                <span>{l.time ? seconds(l.time) : ''}</span>
-                <span>{l.worker ?? l.source ?? ''}</span>
-                <span>{l.message}</span>
-              </div>
-            ))}
-          </div>
-        </SectionCard>
-      </div>
-
-      <div className="iii-cloud-nx-foot">
-        <span>
-          {live ? (
-            <>
-              {`#${d.number} is live. `}
-              <button
-                type="button"
-                className="iii-cloud-linkbtn"
-                onClick={() => go({ at: 'env', env: d.environment_id })}
-              >
-                {`Go to ${env.name}`}
-              </button>
-              {rollback ? (
-                <>
-                  {" If something's off, "}
-                  <a href={rollback} target="_blank" rel="noreferrer">
-                    {`roll back to #${prev?.number} in iii cloud`}
-                  </a>
-                  .
-                </>
-              ) : null}
-            </>
-          ) : (
-            `${prev ? `${env.name} serves #${prev.number} until #${d.number} is live. ` : ''}You can leave this screen; the console tells you when it's done.`
-          )}
-        </span>
         {onCancel ? (
           <Button variant="secondary" size="sm" onClick={onCancel}>
             Cancel the deployment
           </Button>
         ) : null}
       </div>
+
+      <Panel className="iii-cloud-panel" role="region" aria-label="Where the deploy is">
+        <div className="iii-cloud-nx-status">
+          <div className="iii-cloud-nx-say">
+            <span className="iii-cloud-nx-icon">{icon}</span>
+            <div className="iii-cloud-nx-saytext">
+              <p className="iii-cloud-nx-headline">{headline}</p>
+              {detail ? <p className="iii-cloud-nx-faint">{detail}</p> : null}
+            </div>
+            {live ? (
+              <Button variant="primary" onClick={() => go({ at: 'env', env: d.environment_id })}>
+                {`Go to ${env.name}`}
+              </Button>
+            ) : null}
+          </div>
+          <ol className="iii-cloud-nx-steps" style={{ gridTemplateColumns: `repeat(${rows.length}, minmax(0, 1fr))` }}>
+            {rows.map((r) => {
+              const fill =
+                r.state === 'done'
+                  ? 1
+                  : r.state === 'run'
+                    ? r.key === 'workers' && total
+                      ? up / total
+                      : r.u
+                        ? Math.min(1, r.el / r.u)
+                        : 1
+                    : 0
+              return (
+                <li key={r.key} data-state={r.state}>
+                  <span className="iii-cloud-nx-bar" aria-hidden>
+                    <span style={{ width: `${Math.round(fill * 100)}%` }} />
+                  </span>
+                  <span className="iii-cloud-nx-lname">
+                    {r.state === 'done' ? (
+                      <Tick />
+                    ) : r.state === 'run' ? (
+                      <Spinner />
+                    ) : (
+                      <span className="iii-cloud-nx-next" aria-hidden />
+                    )}
+                    {STAGE_NAME[r.key] ?? r.short}
+                  </span>
+                  <span className="iii-cloud-nx-lval">
+                    {r.state === 'run' ? `${lapse(r.el)} so far` : r.state === 'next' ? 'next' : lapse(r.ms)}
+                  </span>
+                  <span className="iii-cloud-nx-faint">
+                    {r.key === 'workers' && total && r.state !== 'next'
+                      ? `${up} of ${total} up`
+                      : r.u != null
+                        ? `usually ${lapse(r.u)}`
+                        : ''}
+                  </span>
+                </li>
+              )
+            })}
+          </ol>
+        </div>
+        {live ? null : (
+          <p className="iii-cloud-nx-cardfoot">You can leave this screen: the console tells you when it's done.</p>
+        )}
+      </Panel>
+
+      <SectionCard
+        title="Workers"
+        note={total ? <span className="iii-cloud-nx-count">{`${up} of ${total} up`}</span> : null}
+        flush
+      >
+        <div className="iii-cloud-nx-groups">
+          {machines.data ? (
+            groups.map((g) => {
+              const open = opened[g.name] ?? g.trouble.length > 0
+              const toggle = () => setOpened({ ...opened, [g.name]: !open })
+              const label = open
+                ? `Hide the workers of ${g.name}`
+                : `Show the ${plural(g.workers.length, 'worker')} of ${g.name}`
+              const allUp = g.up === g.workers.length
+              const head = (
+                <>
+                  <span className="iii-cloud-nx-gname">
+                    <span>{g.name}</span>
+                    <span className="iii-cloud-nx-faint">{g.machines}</span>
+                  </span>
+                  <span
+                    className="iii-cloud-nx-bar"
+                    data-tone={g.trouble.length ? 'warn' : allUp ? 'ok' : 'ink'}
+                    aria-hidden
+                  >
+                    <span style={{ width: `${g.workers.length ? Math.round((g.up / g.workers.length) * 100) : 0}%` }} />
+                  </span>
+                  <span className="iii-cloud-nx-gcount">
+                    {allUp && g.workers.length ? (
+                      <>
+                        <Check aria-hidden />
+                        All up
+                      </>
+                    ) : (
+                      `${g.up} of ${g.workers.length} up`
+                    )}
+                  </span>
+                </>
+              )
+              const chip = (w: (typeof g.workers)[number]) => (
+                <button
+                  key={w.name}
+                  type="button"
+                  className="iii-cloud-nx-chip"
+                  data-state={w.state}
+                  aria-pressed={worker === w.name}
+                  onClick={() => picks(w.name)}
+                >
+                  <span aria-hidden />
+                  {w.name}
+                </button>
+              )
+              const notUpHere = g.workers.filter((w) => w.state !== 'up')
+              const upHere = g.workers.filter((w) => w.state === 'up')
+              return (
+                <div key={g.name} className="iii-cloud-nx-group" data-open={open ? '' : undefined}>
+                  {narrow ? (
+                    <button
+                      type="button"
+                      className="iii-cloud-nx-ghead iii-cloud-nx-gtoggle"
+                      aria-expanded={open}
+                      aria-label={label}
+                      onClick={toggle}
+                    >
+                      {head}
+                      {open ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
+                    </button>
+                  ) : (
+                    <div className="iii-cloud-nx-ghead">
+                      {head}
+                      <IconButton
+                        variant="ghost"
+                        className="iii-cloud-nx-chev"
+                        label={label}
+                        title={label}
+                        aria-expanded={open}
+                        onClick={toggle}
+                      >
+                        {open ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
+                      </IconButton>
+                    </div>
+                  )}
+                  {open ? (
+                    <div className="iii-cloud-nx-gpanel">
+                      {g.trouble.map((t) => (
+                        <div key={t.name} className="iii-cloud-nx-trouble">
+                          <TriangleAlert className="iii-cloud-nx-warn" aria-hidden />
+                          <span>{`${t.name} · exits as it starts · restarted ${plural(t.restarts ?? 0, 'time')}`}</span>
+                          <Button variant="secondary" size="sm" onClick={() => setPicked(t.name)}>
+                            Its lines
+                          </Button>
+                        </div>
+                      ))}
+                      {notUpHere.length ? (
+                        <>
+                          <span className="iii-cloud-nx-faint">{`Not up yet · ${notUpHere.length}`}</span>
+                          <div className="iii-cloud-nx-chips">{notUpHere.map(chip)}</div>
+                        </>
+                      ) : null}
+                      {upHere.length ? (
+                        <>
+                          <span className="iii-cloud-nx-faint">{`Up · ${upHere.length}`}</span>
+                          <div className="iii-cloud-nx-chips">{upHere.map(chip)}</div>
+                        </>
+                      ) : null}
+                      <span className="iii-cloud-nx-faint">Pick a worker to see only its lines below.</span>
+                    </div>
+                  ) : null}
+                </div>
+              )
+            })
+          ) : machines.error ? (
+            <p className="iii-cloud-cs-sub">{machines.error.message}</p>
+          ) : (
+            <Skeleton className="iii-cloud-cs-skel" />
+          )}
+        </div>
+      </SectionCard>
+
+      <SectionCard
+        title="Latest lines"
+        note={
+          <span className="iii-cloud-row">
+            {worker ? (
+              <span className="iii-cloud-nx-pill">
+                {worker}
+                <button
+                  type="button"
+                  aria-label="Show every worker's lines"
+                  title="Show every worker's lines"
+                  onClick={() => setPicked(null)}
+                >
+                  <X aria-hidden />
+                </button>
+              </span>
+            ) : null}
+            <button
+              type="button"
+              className="iii-cloud-linkbtn"
+              onClick={() => go({ at: 'logs', env: d.environment_id, deploy: d.id, ...(worker ? { worker } : {}) })}
+            >
+              {worker ? `Open ${worker}'s lines in Logs` : 'Open in Logs'}
+            </button>
+            {cloudLog ? (
+              <a className="iii-cloud-link" href={cloudLog} target="_blank" rel="noreferrer">
+                Full log in iii cloud
+              </a>
+            ) : null}
+          </span>
+        }
+        flush
+      >
+        <div className="iii-cloud-nx-lines">
+          {worker ? (
+            read.data ? (
+              shown.length ? (
+                shown.map((l, i) => (
+                  <div key={i}>
+                    <span>{l.time ? seconds(l.time) : ''}</span>
+                    <span>{l.worker ?? l.source ?? ''}</span>
+                    <span>{plain(l.message)}</span>
+                  </div>
+                ))
+              ) : (
+                <p className="iii-cloud-cs-sub">{`No lines from ${worker} in #${d.number} yet.`}</p>
+              )
+            ) : read.error ? (
+              <p className="iii-cloud-cs-sub">{read.error.message}</p>
+            ) : (
+              <Skeleton className="iii-cloud-cs-skel" />
+            )
+          ) : (
+            lines.map((l, i) => (
+              <div key={i}>
+                <span>{l.time ? seconds(l.time) : ''}</span>
+                <span>{l.worker ?? l.source ?? ''}</span>
+                <span>{l.message}</span>
+              </div>
+            ))
+          )}
+        </div>
+      </SectionCard>
     </div>
   )
 }
@@ -926,6 +1112,9 @@ function Follow({
   )
   // What stays live is iii cloud's list (a rollback in the console moves it), never the worker's memory.
   const serving = servingNamed(status, envId, feed.data?.deployments)
+  // While this one runs, what keeps serving is that one; once this one is live it is the current one, so what it
+  // replaced is this machine's record.
+  const before = serving && serving.number !== d.number ? serving : prev
   const servingSays = serving
     ? `${env.name} keeps serving #${serving.number}.`
     : feed.data
@@ -1064,16 +1253,19 @@ function Follow({
 
       {watching ? (
         <Watching
+          host={host}
           status={status}
           d={d}
           go={go}
+          narrow={narrow}
           now={now}
           live={live}
           past={lastWentLive(feed.data?.deployments, d.id)}
           health={health.data}
           machines={machines}
           logs={logs}
-          prev={prev}
+          marks={events.marks}
+          prev={before}
           onCancel={running && deployOrigin(status, d).from === 'machine' ? () => setCanceling(true) : null}
         />
       ) : (

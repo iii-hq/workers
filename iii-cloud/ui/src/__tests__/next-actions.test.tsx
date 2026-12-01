@@ -291,7 +291,7 @@ describe('Logs and the deploy that follows', () => {
   it('the screen that follows a deploy reads the logs', async () => {
     await board('deploy-follow-running')
     await settle()
-    await click(btn('Read the logs'))
+    await click(btn('Open in Logs'))
     expect(path()).toContain('Logs')
   })
 })

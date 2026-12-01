@@ -7,7 +7,7 @@ import { CloudPage } from '../CloudPage'
 import { failureTitle } from '../FailureCard'
 import { boards } from '../fixtures'
 import { apiPath, NOW } from '../fixtures/base'
-import { DEV, live6, running6, serving5 } from '../fixtures/deploy'
+import { DEV, devDeployments, live6, running6, serving5 } from '../fixtures/deploy'
 import { forgetHubMemory, hubOf } from '../hub'
 import type { BranchRef, Deploy, Status } from '../types'
 import { type Call, fakeHost } from './host'
@@ -246,75 +246,167 @@ describe('Deploying, as the canvas has it (Next1 at 150 s)', () => {
   // The fixture starts #6 150 s before it loads: the clock stands there (only Date, timers run).
   beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'], now: NOW }))
   afterEach(() => void vi.useRealTimers())
-  const legend = () => [...el.querySelectorAll('.iii-cloud-nx-legend li')].map((c) => c.textContent)
-  const chips = (group: string) =>
-    [...(el.querySelectorAll('.iii-cloud-nx-group') ?? [])]
-      .find((g) => g.querySelector('.iii-cloud-nx-gname')?.textContent?.startsWith(group))
-      ?.querySelectorAll('.iii-cloud-nx-chip')
+  const steps = () => [...el.querySelectorAll('.iii-cloud-nx-steps li')].map((c) => c.textContent)
+  const group = (name: string) =>
+    [...el.querySelectorAll('.iii-cloud-nx-group')].find((g) =>
+      g.querySelector('.iii-cloud-nx-gname')?.textContent?.startsWith(name),
+    ) as HTMLElement
+  const toggle = (name: string) => click(group(name).querySelector('button[aria-expanded]'))
+  const chips = (name: string) =>
+    [...group(name).querySelectorAll('.iii-cloud-nx-chip')].map(
+      (c) => `${c.textContent}:${c.getAttribute('data-state')}`,
+    )
+  const workerLogs = `${apiPath('/logs', DEV.id)}?worker=billing&deployment_id=dep-6`
+  // The board's cloud answers, and these.
+  const answers = (more: Record<string, unknown>) => cloudAnswers({ ...boards['next-deploying'].cloud, ...more })
+  const logs = (h: { calls: Call[] }) =>
+    h.calls.filter((c) => c.id === 'iii-cloud::api' && String(c.payload?.path).endsWith('/logs'))
 
-  it('the hero, the eta and the stages with "usually", from the last three deploys that went live', async () => {
+  it('the hero says what, when and for how long; the status card the stages with "usually"', async () => {
     await board('next-deploying')
     expect(title()).toBe('Deploying 9c04e7f to dev')
-    expect(text()).toMatch(/Deployment #6, started at \d\d:\d\d from this machine, 2 min 30 s so far/)
-    expect(text()).toContain('About 1 min left')
-    expect(text()).toMatch(/live around \d\d:\d\d/)
-    expect(region('Stages')?.textContent).toContain('To scale, against the last 3 deploys that went live')
-    expect(legend()).toEqual([
-      expect.stringMatching(/^Plan3 susually 3 s11 workers, 3 groups$/),
-      expect.stringMatching(/^Build2 min 10 susually 1 min 58 sdependencies from the cache$/),
-      expect.stringMatching(/^Database and secrets6 susually 5 s1 migration$/),
-      expect.stringMatching(/^Workers11 s so farusually 52 s4 of 11 up$/),
+    expect(el.querySelector('.iii-cloud-nx-meta')?.textContent).toMatch(
+      /^#6 · you, from this machine · started \d\d:\d\d · 2 min 30 s so far$/,
+    )
+    expect(text()).not.toContain('No estimate yet')
+    expect(el.querySelector('.iii-cloud-nx-eta')).toBeNull()
+    const card = region('Where the deploy is')?.textContent
+    expect(card).toContain('Starting the workers: 4 of 11 up')
+    expect(card).toContain("7 workers in 3 groups aren't up yet.")
+    expect(card).toMatch(/dev keeps serving #5 until #6 is live\. About 1 min left, live around \d\d:\d\d\./)
+    expect(card).toContain("You can leave this screen: the console tells you when it's done.")
+    expect(steps()).toEqual([
+      expect.stringMatching(/^Plan3 susually 3 s$/),
+      expect.stringMatching(/^Build2 min 10 susually 1 min 58 s$/),
+      expect.stringMatching(/^Database and secrets6 susually 5 s$/),
+      expect.stringMatching(/^Workers11 s so far4 of 11 up$/),
       expect.stringMatching(/^Address and certificatenextusually 11 s$/),
     ])
-    // The bar of this deploy, then #5, #3 and #1 (not #4, which failed, nor #2, which was replaced), on one scale.
-    expect([...el.querySelectorAll('.iii-cloud-nx-no')].map((n) => n.textContent)).toEqual(['#6', '#5', '#3', '#1'])
-    expect([...el.querySelectorAll('.iii-cloud-nx-sum')].map((n) => n.textContent)).toEqual([
-      '2 min 30 s',
-      '3 min 12 s',
-      '2 min 50 s',
-      '3 min 20 s',
-    ])
-    expect([...el.querySelectorAll('.iii-cloud-nx-axis span')].map((n) => n.textContent)).toEqual([
-      '0',
-      '1 min',
-      '2 min',
-      '3 min',
-    ])
-    const bars = [...el.querySelectorAll('.iii-cloud-sbar')]
-    expect(bars.map((b) => b.getAttribute('data-size'))).toEqual(['main', 'row', 'row', 'row'])
-    expect([...bars[0].children].map((p) => p.getAttribute('data-state'))).toEqual([
-      'done',
-      'done',
-      'done',
-      'run',
-      'next',
-    ])
-    // The stage going on: 11 s of the 52 s it usually takes.
-    expect(bars[0].querySelector('.iii-cloud-sbar-fill')?.getAttribute('style')).toContain('width: 21%')
+    // No to-scale bar any more.
+    expect(el.querySelector('.iii-cloud-sbar, .iii-cloud-nx-axis')).toBeNull()
+    // The stage going on is filled by what it usually takes: 4 of 11 workers up.
+    expect(el.querySelectorAll('.iii-cloud-nx-steps .iii-cloud-nx-bar > span')[3].getAttribute('style')).toContain(
+      'width: 36%',
+    )
   })
 
-  it('workers by machine group: up, starting, and waiting for the ones the cloud has not started', async () => {
+  it('workers: a row per machine group; its disclosure splits the workers into not up yet and up', async () => {
     await board('next-deploying')
     expect(region('Workers')?.textContent).toContain('4 of 11 up')
     expect(region('Workers')?.textContent).toContain('2 machines')
-    const states = (g: string) => [...(chips(g) ?? [])].map((c) => `${c.textContent}:${c.getAttribute('data-state')}`)
-    expect(states('api')).toEqual(['http:up', 'registry:up', 'auth:up', 'billing:starting'])
-    expect(states('search')).toEqual(['search:waiting', 'indexer:waiting', 'ranker:waiting'])
-    expect(states('jobs')).toEqual(['queue:up', 'cron:starting', 'mailer:waiting', 'webhooks:waiting'])
+    // Closed to begin with: nothing in trouble.
+    expect(el.querySelectorAll('.iii-cloud-nx-chip')).toHaveLength(0)
+    const open = group('api').querySelector('button[aria-expanded]') as HTMLElement
+    expect(open.getAttribute('aria-expanded')).toBe('false')
+    expect(open.getAttribute('aria-label')).toBe('Show the 4 workers of api')
+    await toggle('api')
+    expect(open.getAttribute('aria-expanded')).toBe('true')
+    expect(open.getAttribute('aria-label')).toBe('Hide the workers of api')
+    expect(chips('api')).toEqual(['billing:starting', 'http:up', 'registry:up', 'auth:up'])
+    const panel = group('api').textContent
+    expect(panel).toContain('Not up yet · 1')
+    expect(panel).toContain('Up · 3')
+    expect(panel).toContain('Pick a worker to see only its lines below.')
+    await toggle('search')
+    expect(chips('search')).toEqual(['search:waiting', 'indexer:waiting', 'ranker:waiting'])
+    expect(group('search').textContent).not.toContain('Up ·')
+    await toggle('api')
+    expect(chips('api')).toEqual([])
   })
 
-  it('the log tail: the last seven lines, oldest first, with a clock and where each came from', async () => {
+  it('a group that is all up opens too, with every worker under Up', async () => {
+    await board('deploy-follow-live')
+    expect(group('app').textContent).toContain('All up')
+    await toggle('app')
+    expect(group('app').textContent).toContain('Up · 11')
+    expect(group('app').textContent).not.toContain('Not up yet')
+    expect(chips('app')).toHaveLength(11)
+  })
+
+  it('picking a worker reads its lines of this deployment from iii cloud; the × shows every worker again', async () => {
+    const lines = [
+      { time: '2026-01-01T10:00:02Z', worker: 'billing', message: 'second line', level: 'info' },
+      { time: '2026-01-01T10:00:01Z', worker: 'billing', message: 'first line', level: 'info' },
+    ]
+    const h = await board('next-deploying', {}, answers({ [workerLogs]: { lines } }))
+    expect(logs(h)).toHaveLength(0)
+    await toggle('api')
+    await click(btn('billing'))
+    await flush()
+    expect(logs(h).at(-1)?.payload).toMatchObject({ query: { worker: 'billing', deployment_id: 'dep-6' } })
+    expect(btn('billing')?.getAttribute('aria-pressed')).toBe('true')
+    const rows = () =>
+      [...el.querySelectorAll('.iii-cloud-nx-lines > div')].map((r) =>
+        [...r.children].map((c) => c.textContent).slice(1),
+      )
+    expect(rows()).toEqual([
+      ['billing', 'first line'],
+      ['billing', 'second line'],
+    ])
+    expect(el.querySelector('.iii-cloud-nx-pill')?.textContent).toBe('billing')
+    await click(btn("Show every worker's lines"))
+    expect(el.querySelector('.iii-cloud-nx-pill')).toBeNull()
+    expect(rows()[0]).toEqual(['build', 'building 3 images'])
+    await click(btn('billing'))
+    await click(btn('billing'))
+    expect(el.querySelector('.iii-cloud-nx-pill')).toBeNull()
+  })
+
+  it('a picked worker with no lines says so, and a failed read says why', async () => {
     await board('next-deploying')
-    const rows = [...el.querySelectorAll('.iii-cloud-nx-lines > div')].map((r) =>
-      [...r.children].map((c) => c.textContent),
+    await toggle('api')
+    await click(btn('billing'))
+    await flush()
+    // The fake cloud answers 404 for a path it was not given.
+    expect(region('Latest lines')?.textContent).toContain("iii cloud can't find that")
+    await board('next-deploying', {}, answers({ [workerLogs]: { lines: [] } }))
+    await toggle('api')
+    await click(btn('billing'))
+    await flush()
+    expect(region('Latest lines')?.textContent).toContain('No lines from billing in #6 yet.')
+  })
+
+  it("Open {worker}'s lines in Logs routes with the worker; unpicked, it is Open in Logs", async () => {
+    await board('next-deploying')
+    expect(btn('Open in Logs')).toBeTruthy()
+    await toggle('api')
+    await click(btn('billing'))
+    await click(btn("Open billing's lines in Logs"))
+    expect(path()).toContain('Logs')
+    expect(el.textContent).toContain('billing')
+  })
+
+  it('a worker that keeps restarting: the warning, its group open, its lines picked', async () => {
+    const b = boards['next-deploying']
+    const sick = {
+      ...(b.cloud[apiPath('/health', DEV.id)] as { workers: object[] }),
+    }
+    sick.workers = (sick.workers as { worker: string; restarts: number; crashloop: boolean }[]).map((w) =>
+      w.worker === 'billing' ? { ...w, restarts: 4, crashloop: true } : w,
     )
-    expect(rows).toHaveLength(7)
-    expect(rows[0].slice(1)).toEqual(['build', 'dependency layer from the cache, 580 MB'])
-    expect(rows[6].slice(1)).toEqual(['auth', 'registered 4 functions'])
-    expect(rows[6][0]).toMatch(/^\d\d:\d\d:\d\d$/)
-    expect(byText('a', 'Full log in iii cloud')?.getAttribute('href')).toBe(
-      'https://cloud.iii.dev/iii/registry/dev/deployments/6',
+    const h = await mount(b.status, ctx(b.context), {
+      ...cloudAnswers({
+        ...b.cloud,
+        [apiPath('/health', DEV.id)]: sick,
+        [workerLogs]: {
+          lines: [{ time: '2026-01-01T10:00:01Z', worker: 'billing', message: 'panic: no config', level: 'error' }],
+        },
+      }),
+    })
+    const card = region('Where the deploy is')?.textContent
+    expect(card).toContain('billing exits as it starts: restarted 4 times so far')
+    expect(card).toContain(
+      'The other 4 workers are up. The deploy waits for billing and fails if it never registers; dev keeps serving #5 either way. Its lines below say why it stops.',
     )
+    expect(group('api').textContent).toContain('billing · exits as it starts · restarted 4 times')
+    expect(btn('billing')?.getAttribute('aria-pressed')).toBe('true')
+    expect(logs(h).at(-1)?.payload).toMatchObject({ query: { worker: 'billing' } })
+    expect(region('Latest lines')?.textContent).toContain('panic: no config')
+    // Clearing sticks: it is not picked for them again.
+    await click(btn("Show every worker's lines"))
+    expect(el.querySelector('.iii-cloud-nx-pill')).toBeNull()
+    await click(btn('Its lines'))
+    expect(el.querySelector('.iii-cloud-nx-pill')?.textContent).toBe('billing')
   })
 
   it('before the Workers stage starts, every worker waits, whatever the old deployment reports', async () => {
@@ -325,19 +417,69 @@ describe('Deploying, as the canvas has it (Next1 at 150 s)', () => {
     await mount({ ...b.status, deploys: [{ ...b.status.deploys[0], stages }, serving5] }, ctx(b.context), {
       ...cloudAnswers(b.cloud),
     })
+    await toggle('api')
+    await toggle('search')
+    await toggle('jobs')
     const waiting = [...el.querySelectorAll('.iii-cloud-nx-chip')].map((c) => c.getAttribute('data-state'))
     expect(waiting).toHaveLength(11)
     expect(new Set(waiting)).toEqual(new Set(['waiting']))
+    expect(region('Where the deploy is')?.textContent).not.toContain('Starting the workers')
   })
 
-  it('with no deploy that went live before, it says so and makes no estimate', async () => {
+  it('the stages that have not started yet are listed too, as next', async () => {
+    const b = boards['next-deploying']
+    const stages = b.status.deploys[0].stages.filter((s) => s.name !== 'workers' && s.name !== 'routes_tls')
+    await mount({ ...b.status, deploys: [{ ...b.status.deploys[0], stages }, serving5] }, ctx(b.context), {
+      ...cloudAnswers(b.cloud),
+    })
+    expect(steps().find((s) => s?.startsWith('Workers'))).toContain('next')
+    expect(steps().find((s) => s?.startsWith('Address and certificate'))).toContain('next')
+  })
+
+  it("what keeps serving comes from iii cloud's list when this machine never recorded it", async () => {
+    const b = boards['next-deploying']
+    await mount({ ...b.status, deploys: [b.status.deploys[0]] }, ctx(b.context), { ...cloudAnswers(b.cloud) })
+    expect(region('Where the deploy is')?.textContent).toContain('dev keeps serving #5 until #6 is live.')
+  })
+
+  it("what keeps serving is the list's current one, not the newest that went live (#65 replaced, #56 current)", async () => {
+    const b = boards['next-deploying']
+    const deployments = devDeployments.deployments.map((x) =>
+      x.number === 5
+        ? { ...x, status: 'replaced' as const, current: false }
+        : x.number === 3
+          ? { ...x, current: true }
+          : x,
+    )
+    await mount({ ...b.status, deploys: [b.status.deploys[0]] }, ctx(b.context), {
+      ...cloudAnswers({ ...b.cloud, [apiPath('/deployments', DEV.id)]: { deployments } }),
+    })
+    expect(region('Where the deploy is')?.textContent).toContain('dev keeps serving #3 until #6 is live.')
+  })
+
+  it('with no deploy that went live before, there is no estimate and no "No estimate yet"', async () => {
     const b = boards['next-deploying']
     await mount(b.status, ctx(b.context), {
       ...cloudAnswers({ ...b.cloud, [apiPath('/deployments', DEV.id)]: { deployments: [] } }),
     })
-    expect(text()).toContain('No estimate yet')
-    expect(region('Stages')?.textContent).toContain('no earlier deploy went live to compare with')
-    expect(legend().join()).not.toContain('usually')
+    expect(text()).not.toContain('No estimate yet')
+    expect(text()).not.toMatch(/left|live around/)
+    expect(region('Where the deploy is')?.textContent).toContain('Starting the workers: 4 of 11 up')
+    expect(steps().join()).not.toContain('usually')
+  })
+
+  it('the log tail: the last eight lines, oldest first, with a clock and where each came from', async () => {
+    await board('next-deploying')
+    const rows = [...el.querySelectorAll('.iii-cloud-nx-lines > div')].map((r) =>
+      [...r.children].map((c) => c.textContent),
+    )
+    expect(rows).toHaveLength(8)
+    expect(rows[0].slice(1)).toEqual(['build', 'building 3 images'])
+    expect(rows[7].slice(1)).toEqual(['auth', 'registered 4 functions'])
+    expect(rows[7][0]).toMatch(/^\d\d:\d\d:\d\d$/)
+    expect(byText('a', 'Full log in iii cloud')?.getAttribute('href')).toBe(
+      'https://cloud.iii.dev/iii/registry/dev/deployments/6',
+    )
   })
 })
 
@@ -345,9 +487,9 @@ describe('the deployment', () => {
   it('running: the hero, the stages in five columns, the live log from the cloud, and dev keeps serving #5', async () => {
     await board('deploy-follow-running')
     expect(title()).toBe('Deploying 9c04e7f to dev')
-    expect(text()).toMatch(/Deployment #6, started at \d\d:\d\d from this machine, \d+ min( \d+ s)? so far/)
+    expect(text()).toMatch(/#6 · you, from this machine · started \d\d:\d\d · \d+ min( \d+ s)? so far/)
     // Five stages in the canvas's words; config, secrets and the release command are one of them.
-    const cols = [...(region('Stages')?.querySelectorAll('.iii-cloud-nx-legend li') ?? [])]
+    const cols = [...(region('Where the deploy is')?.querySelectorAll('.iii-cloud-nx-steps li') ?? [])]
     expect(cols.map((c) => c.querySelector('.iii-cloud-nx-lname')?.textContent)).toEqual([
       'Plan',
       'Build',
@@ -358,13 +500,15 @@ describe('the deployment', () => {
     expect(cols[4].textContent).toContain('next')
     expect(text()).not.toMatch(/Validation|Config and secrets|Routes and healthcheck/)
     expect(text()).toContain('applying migration 0008_trgm.sql · done')
-    expect(text()).toContain('dev serves #5 until #6 is live. You can leave this screen')
+    expect(text()).toContain('dev keeps serving #5 until #6 is live.')
+    expect(text()).toContain('You can leave this screen')
     expect(btn('Go to dev')).toBeNull()
   })
 
   it('running from this machine: Cancel the deployment asks first, then posts the cancel to iii cloud', async () => {
     const h = await board('deploy-follow-running', {}, { 'iii-cloud::api::write': { status: 202, body: {} } })
     const writes = () => h.calls.filter((c) => c.id === 'iii-cloud::api::write')
+    expect(btn('Cancel the deployment')?.closest('.iii-cloud-nx-hero')).toBeTruthy()
     await click(btn('Cancel the deployment'))
     expect(writes()).toEqual([])
     expect(text()).toContain('Cancel deployment #6?')
@@ -383,14 +527,19 @@ describe('the deployment', () => {
   it('live: dev is serving it, took how long, the address with Open and Copy, and Go to dev', async () => {
     await board('deploy-follow-live')
     expect(title()).toBe('dev is serving 9c04e7f')
-    expect(text()).toMatch(/Deployment #6, started at \d\d:\d\d from this machine/)
-    expect(text()).toMatch(/Live at \d\d:\d\dtook 4 min/)
+    expect(el.querySelector('.iii-cloud-nx-meta')?.textContent).toMatch(
+      /^#6 · you, from this machine · started \d\d:\d\d · live at \d\d:\d\d · took 4 min/,
+    )
+    expect(region('Where the deploy is')?.textContent).toContain('#6 is live: all 11 workers are up')
+    expect(region('Where the deploy is')?.textContent).toMatch(
+      /dev moved from #5 to #6 at \d\d:\d\d\. If something's off, roll back to #5 in iii cloud\./,
+    )
+    expect(text()).not.toContain('You can leave this screen')
     const address = region('After the deploy')
     // The address is the card's first line, in mono; Open is a link to it.
     expect(address?.querySelector('.iii-cloud-cs-addr')?.textContent).toBe('https://registry-2-dev.iii.cloud')
     expect(address?.querySelector('a')?.getAttribute('href')).toBe('https://registry-2-dev.iii.cloud')
     expect(address?.textContent).toContain('Copy')
-    expect(text()).toContain('#6 is live.')
     expect(byText('a', 'roll back to #5 in iii cloud')?.getAttribute('href')).toBe(
       'https://cloud.iii.dev/iii/registry/dev/deployments/5',
     )
