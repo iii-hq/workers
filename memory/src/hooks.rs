@@ -37,6 +37,7 @@ pub const PRE_GENERATE_FN: &str = "memory::hook::pre-generate";
 pub const TURN_COMPLETED_FN: &str = "memory::on-turn-completed";
 pub const EXTRACT_JOB_FN: &str = "memory::extract-job";
 pub const SESSION_DELETED_FN: &str = "memory::on-session-deleted";
+pub const TICKET_CHANGED_FN: &str = "memory::on-ticket-changed";
 
 pub const PRE_GENERATE_DESC: &str = "Internal: target of the harness::hook::on-pre-generate observer — injects the session \
      bank's rules into the system prompt and its pinned and recalled memories as one appended \
@@ -50,6 +51,9 @@ pub const EXTRACT_JOB_DESC: &str = "Internal: target of the queue::on-message ob
      queue is refused, whoever calls it.";
 pub const SESSION_DELETED_DESC: &str = "Internal: target of the session::on-deleted observer — drops the session's extraction \
      cursor and state. A direct call is refused.";
+pub const TICKET_CHANGED_DESC: &str = "Internal: target of the kanban::on-change observer — keeps the board's closed \
+     (done or canceled) ticket keys, whose memory lines turns are no longer given. A direct call \
+     is refused.";
 /// Durable queue (the queue worker, in this worker's namespace) carrying
 /// one extraction job per completed turn: retries + DLQ instead of a lost
 /// pass when this worker restarts mid-extraction.
@@ -740,10 +744,10 @@ pub(crate) async fn injection(
     // would lift a layer's weak match level with the bank's strong hits,
     // in the ranking and against `select`'s relevance cut.
     let mut bm25_max = 0.0_f32;
-    // Expired lines (see `Memory::expired`) are told to no one, so they set no scale either.
+    // Untold lines (see `untold`) are told to no one, so they set no scale either.
     let now = now_ms();
     for (name, b, layered) in &sources {
-        let keep = |m: &Memory| keeps(name, *layered, m) && !m.expired(now);
+        let keep = |m: &Memory| keeps(name, *layered, m) && !untold(deps, m, now);
         bm25_max = bm25_max.max(b.bm25_max(&query, keep).await);
     }
     let (mut hits, mut held) = (Vec::new(), HashMap::new());
@@ -789,11 +793,11 @@ pub(crate) async fn injection(
         }
         ranked.push((m, s));
     }
-    // An expired line (see `Memory::expired`) is never told, but ranks like a pinned one:
+    // An untold line (see `untold`) is never told, but ranks like a pinned one:
     // the older line it supersedes stays hidden, and it takes no slot.
     let hidden: HashSet<String> = ranked
         .iter()
-        .filter(|(m, _)| m.expired(now))
+        .filter(|(m, _)| untold(deps, m, now))
         .map(|(m, _)| m.id.clone())
         .chain(pinned_ids)
         .collect();
@@ -809,7 +813,7 @@ pub(crate) async fn injection(
     let mut tagged = Vec::new();
     for &(name, b, layered) in &sources {
         for m in b.tagged(&linked).await {
-            if keeps(name, layered, &m) && !m.expired(now) {
+            if keeps(name, layered, &m) && !untold(deps, &m, now) {
                 held.entry(m.id.clone()).or_insert(name);
                 tagged.push(m);
             }
@@ -829,6 +833,13 @@ pub(crate) async fn injection(
         .collect();
     tell(&mut out, bank_name, pinned, recalled, cfg, reminder);
     out
+}
+
+/// A line no turn is told: expired ([`Memory::expired`]), or live, unpinned
+/// and naming only tickets the kanban board closed
+/// ([`crate::resolved::ClosedTickets::hides`]). Hidden, not retired.
+fn untold(deps: &Deps, m: &Memory, now: u64) -> bool {
+    m.expired(now) || (m.is_live() && !m.pinned && deps.closed_tickets.hides(&m.text))
 }
 
 /// Fills `out`'s message: the `pinned` lines, the `recalled` ones that fit
@@ -1751,6 +1762,28 @@ pub async fn extract_job(deps: &Arc<Deps>, input: ExtractJobInput) -> Result<Ack
 pub struct SessionDeletedInput {
     #[serde(default)]
     pub session_id: String,
+}
+
+/// What memory reads of a `kanban::on-change` delivery: a ticket event's name,
+/// key, status and time, or `config.updated` (no ticket). The rest of the
+/// event is ignored.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TicketChangedInput {
+    #[serde(default)]
+    pub event: String,
+    #[serde(default)]
+    pub ticket_key: Option<String>,
+    #[serde(default)]
+    pub ticket: Option<TicketState>,
+    #[serde(default)]
+    pub at: Option<String>,
+}
+
+/// The ticket's column, the only field of it memory reads.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TicketState {
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 /// GC the per-session extraction cursor and state (pending slot, ranges,
@@ -5345,6 +5378,175 @@ Formal."
         let block = memory_block(&out);
         assert!(block.contains("dana"), "{block}");
         assert!(!block.contains("kai"), "{block}");
+    }
+
+    /// Offline deps whose kanban board closed `keys`.
+    fn closed_board(dir: &std::path::Path, cfg: WorkerConfig, keys: &[&str]) -> Arc<Deps> {
+        Arc::new(Deps {
+            closed_tickets: crate::resolved::ClosedTickets::of(keys),
+            ..offline_deps(dir, cfg)
+        })
+    }
+
+    /// A line stated now: a work item's is far from expiring.
+    fn fresh(id: &str, text: &str) -> Memory {
+        Memory {
+            stated_at: Some(now_ms()),
+            ..memory(id, text)
+        }
+    }
+
+    #[test]
+    fn a_retired_or_pinned_line_on_closed_tickets_is_not_untold() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = closed_board(dir.path(), offline_cfg(6), &["KAN-158"]);
+        let line = fresh("fp-done", "KAN-158 shipped.");
+        assert!(untold(&deps, &line, now_ms()));
+        // A retired line still leads recall to its live successor.
+        let retired = Memory {
+            invalid_at: Some(now_ms()),
+            ..line.clone()
+        };
+        assert!(!untold(&deps, &retired, now_ms()));
+        let pinned = Memory {
+            pinned: true,
+            ..line
+        };
+        assert!(!untold(&deps, &pinned, now_ms()));
+    }
+
+    #[tokio::test]
+    async fn a_line_naming_only_closed_tickets_leaves_turns_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        // No pinned line opens the turn, so recall ranks the pinned one.
+        let cfg = WorkerConfig {
+            pinned_limit: 0,
+            ..offline_cfg(6)
+        };
+        let deps = closed_board(dir.path(), cfg, &["KAN-158", "KAN-159"]);
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        let line = |id: &str, subject: &str, key: &str| {
+            let text = format!("The {subject} review round of {key} is waiting on Dana.");
+            Memory {
+                entities: vec![subject.into()],
+                ..fresh(id, &text)
+            }
+        };
+        for m in [
+            line("fp-done", "ledger", "KAN-158"),
+            line("fp-canceled", "billing", "KAN-159"),
+            line("fp-open", "search", "KAN-160"),
+            line("fp-mixed", "payouts", "KAN-158 and KAN-161"),
+            Memory {
+                pinned: true,
+                ..line("fp-pin", "refunds", "KAN-158")
+            },
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let question = "which review round is waiting?";
+        let out = asked_turn(&deps, "closed-user", "user", "main", question).await;
+        let ids = out.annotations.unwrap()["memory_ids"].clone();
+        let mut told: Vec<&str> = ids
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        told.sort_unstable();
+        assert_eq!(told, ["fp-mixed", "fp-open", "fp-pin"]);
+
+        let preview = crate::functions::preview::preview(
+            &deps,
+            crate::functions::preview::PreviewRequest {
+                bank: Some("main".into()),
+                query: question.into(),
+            },
+        )
+        .await
+        .unwrap();
+        let previewed: Vec<&str> = preview
+            .memories
+            .iter()
+            .map(|p| p.memory.id.as_str())
+            .collect();
+        assert_eq!(json!(previewed), ids);
+        // Hidden, not retired.
+        assert!(bank.get("fp-done").await.unwrap().is_live());
+    }
+
+    #[tokio::test]
+    async fn a_closed_tickets_line_sets_no_lexical_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = closed_board(dir.path(), offline_cfg(6), &["KAN-158"]);
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        for m in [
+            fresh(
+                "fp-round",
+                "KAN-158 nightly backups: nightly backups round, nightly backups retry.",
+            ),
+            memory("fp-key", "Backups are encrypted with the ops key."),
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let out = asked_turn(&deps, "closed-scale", "user", "main", "nightly backups?").await;
+        let block = memory_block(&out);
+        assert!(block.contains("ops key"), "{block}");
+        assert!(!block.contains("KAN-158"), "{block}");
+    }
+
+    #[tokio::test]
+    async fn a_closed_tickets_line_still_hides_what_it_supersedes() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = closed_board(dir.path(), offline_cfg(6), &["KAN-158"]);
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        for m in [
+            Memory {
+                entities: vec!["export".into()],
+                stated_at: Some(now_ms() - 20 * 86_400_000),
+                ..memory("fp-02", "The nightly export runs at 02:00.")
+            },
+            Memory {
+                entities: vec!["export".into()],
+                ..fresh("fp-04", "The nightly export now runs at 04:00 (KAN-158).")
+            },
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let question = "when does the nightly export run?";
+        let out = asked_turn(&deps, "closed-newer", "user", "main", question).await;
+        let block = memory_block(&out);
+        assert!(
+            !block.contains("02:00") && !block.contains("04:00"),
+            "{block}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_closed_tickets_note_never_joins_a_told_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = closed_board(dir.path(), offline_cfg(6), &["KAN-191"]);
+        let (bank, _) = deps.store().await.ensure_bank("main", None).await.unwrap();
+        for m in [
+            Memory {
+                entities: vec!["payments-api".into(), "dana".into()],
+                stated_at: Some(now_ms() - 20 * 86_400_000),
+                ..memory("fp-oncall", "dana is on call for payments-api")
+            },
+            // Newer, on one of its subjects, sharing no word of the question:
+            // recall never ranks it, only the told line's subject links it.
+            Memory {
+                entities: vec!["dana".into()],
+                ..fresh("fp-left", "dana left the company in KAN-191.")
+            },
+        ] {
+            bank.commit(m).await.unwrap();
+        }
+        let question = "who is on call for payments-api?";
+        let out = asked_turn(&deps, "closed-note", "user", "main", question).await;
+        let block = memory_block(&out);
+        assert!(block.contains("on call"), "{block}");
+        assert!(!block.contains("left the company"), "{block}");
     }
 
     #[tokio::test]

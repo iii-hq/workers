@@ -135,6 +135,7 @@ mod tests {
         };
         Deps {
             hook_binding: Arc::default(),
+            closed_tickets: Default::default(),
             emitter: Arc::new(crate::events::Emitter::new(iii.clone())),
             iii,
             store: Arc::new(tokio::sync::RwLock::new(Arc::new(store))),
@@ -176,6 +177,7 @@ mod tests {
             crate::hooks::PRE_GENERATE_FN,
             crate::hooks::TURN_COMPLETED_FN,
             crate::hooks::SESSION_DELETED_FN,
+            crate::hooks::TICKET_CHANGED_FN,
             crate::hooks::EXTRACT_JOB_FN,
             crate::events::ON_ITEM_CHANGED_FN,
             REST_ID,

@@ -15,8 +15,10 @@
 //!      internal hook handlers.
 //!   6. Observe the harness seams (`harness::hook::on-pre-generate`
 //!      fail-OPEN — memory must never block a turn — and
-//!      `harness::on-turn-completed` for extraction), `session::on-deleted`
-//!      and the extraction queue's `queue::on-message`, the last under a
+//!      `harness::on-turn-completed` for extraction), `session::on-deleted`,
+//!      `kanban::on-change` (closed tickets leave turns, see
+//!      [`memory::resolved`]) and the extraction queue's
+//!      `queue::on-message`, the last under a
 //!      stable id ([`hooks::extraction_observer_id`]) so a restarted worker
 //!      consumes the jobs its previous process left unacked. An observer
 //!      stays `pending` until its function registers, so in a deployment
@@ -100,8 +102,8 @@ fn reobserve_waits() -> impl Iterator<Item = std::time::Duration> {
 
 /// The functions this worker observes, each with its target and observer
 /// options. Every observer stays `pending` until its function registers and
-/// its host accepts it, so the harness, session-manager and queue can boot
-/// in any order. The extraction consumer observes under `extraction_id`
+/// its host accepts it, so the harness, session-manager, kanban and queue
+/// can boot in any order. The extraction consumer observes under `extraction_id`
 /// ([`hooks::extraction_observer_id`]).
 fn seam_observers(extraction_id: String) -> Vec<(Source, &'static str, ObserverOptions)> {
     vec![
@@ -119,6 +121,12 @@ fn seam_observers(extraction_id: String) -> Vec<(Source, &'static str, ObserverO
         (
             Source::function("session::on-deleted").capture([Capture::Output]),
             hooks::SESSION_DELETED_FN,
+            ObserverOptions::default(),
+        ),
+        // Only the status matters: the board-card ticket is enough.
+        (
+            Source::function("kanban::on-change").args(json!({ "ticket": "summary" })),
+            hooks::TICKET_CHANGED_FN,
             ObserverOptions::default(),
         ),
         (
@@ -312,6 +320,7 @@ async fn main() -> Result<()> {
         store: store_cell.clone(),
         config: cell.clone(),
         emitter,
+        closed_tickets: Default::default(),
     });
 
     functions::register_all(&iii, &deps);
@@ -349,6 +358,8 @@ async fn main() -> Result<()> {
         ));
     }
     ensure_extraction_queue(iii.clone());
+    // The kanban observer misses what changed while this worker was down.
+    memory::resolved::read_at_boot(iii.clone(), deps.closed_tickets.clone());
 
     // Catch-up vector backfill for memories saved while embeddings were
     // unavailable (delayed so the router and providers finish booting).
@@ -419,6 +430,7 @@ mod tests {
                     hooks::TURN_COMPLETED_FN
                 ),
                 ("session::on-deleted".to_string(), hooks::SESSION_DELETED_FN),
+                ("kanban::on-change".to_string(), hooks::TICKET_CHANGED_FN),
                 ("queue::on-message".to_string(), hooks::EXTRACT_JOB_FN),
             ]
         );
@@ -440,6 +452,10 @@ mod tests {
             seams[2].0,
             Source::function("session::on-deleted").capture([Capture::Output])
         );
+        assert_eq!(
+            seams[3].0,
+            Source::function("kanban::on-change").args(json!({ "ticket": "summary" }))
+        );
     }
 
     #[test]
@@ -448,6 +464,7 @@ mod tests {
             hooks::PRE_GENERATE_FN => hooks::PRE_GENERATE_DESC,
             hooks::TURN_COMPLETED_FN => hooks::TURN_COMPLETED_DESC,
             hooks::SESSION_DELETED_FN => hooks::SESSION_DELETED_DESC,
+            hooks::TICKET_CHANGED_FN => hooks::TICKET_CHANGED_DESC,
             hooks::EXTRACT_JOB_FN => hooks::EXTRACT_JOB_DESC,
             other => panic!("no description for {other}"),
         };
