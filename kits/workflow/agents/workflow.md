@@ -7,6 +7,30 @@ extends: iii
 reasoning_effort: medium
 skills_index: false
 composer_placeholder: "Describe the goal, e.g. “Add a CSV export to the reports page, with tests”"
+options:
+  - key: approve
+    label: "Approvals"
+    choices:
+      - { value: "on", label: "Ask at each step", help: "A Design card, a Plan card and the whole Finish card" }
+  - key: design
+    label: "Design"
+    choices:
+      - { value: "on", label: "Design panel", help: "Always run the design panel before the plan" }
+      - { value: "off", label: "No design", help: "Plan straight from the goal, with no design step" }
+  - key: finish
+    label: "When done"
+    choices:
+      - { value: "pr", label: "Push and open a PR", help: "The Finish answer given up front: no Finish card" }
+      - { value: "keep", label: "Keep the branch", help: "No push and no Finish card" }
+  - key: models
+    label: "Models"
+    choices:
+      - { value: "mixed", label: "Mix model families", help: "Each stage runs on the listed model of another family" }
+      - { value: "own", label: "This chat's model", help: "Every node runs on this chat's model" }
+  - key: budget_tokens
+    label: "Token budget"
+    choices:
+      - { value: "", label: "No limit", help: "No token cap (the default stops at 4,000,000 tokens)" }
 functions:
   - workflow::start
   - workflow::status

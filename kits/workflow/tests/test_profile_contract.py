@@ -7,6 +7,38 @@ import unittest
 KIT = Path(__file__).resolve().parents[1]
 NEW_FUNCTIONS = ("harness::ask::withdraw", "harness::ask::list", "harness::link-card",
                  "harness::status", "kanban::question::record")
+OPTION_LINES = (
+    re.compile(r'  - key: (?P<key>\S+)'),
+    re.compile(r'    label: "(?P<label>[^"]*)"'),
+    re.compile(r'    choices:'),
+    re.compile(r'      - \{ value: "(?P<value>[^"]*)", label: "(?P<label>[^"]*)"(?:, help: "(?P<help>[^"]*)")? \}'),
+)
+OPTION_KEY = re.compile(r"[a-z][a-z0-9_]{0,31}")
+OPTION_VALUE = re.compile(r"[A-Za-z0-9_.,:/@+-]{0,64}")
+COMPOSER_OPTIONS = {"approve": ["on"], "design": ["on", "off"], "finish": ["pr", "keep"],
+                    "models": ["mixed", "own"], "budget_tokens": [""]}
+
+
+def frontmatter_options(profile):
+    """The frontmatter `options:` block as [{key, label, choices}]. A line in no known shape fails
+    the test instead of being skipped (an unquoted on/off would be a YAML 1.1 boolean)."""
+    head = profile.split("\n---\n", 1)[0]
+    if "\noptions:\n" not in head:
+        raise AssertionError("no `options:` block in the frontmatter")
+    block = re.split(r"\n(?=\S)", head.split("\noptions:\n", 1)[1], maxsplit=1)[0]
+    options = []
+    for line in block.splitlines():
+        match = next((m for m in (p.fullmatch(line) for p in OPTION_LINES) if m), None)
+        if match is None:
+            raise AssertionError(f"options line in no known shape: {line!r}")
+        fields = match.groupdict()
+        if "key" in fields:
+            options.append({"key": fields["key"], "choices": []})
+        elif "value" in fields:
+            options[-1]["choices"].append(fields)
+        elif "label" in fields:
+            options[-1]["label"] = fields["label"]
+    return options
 
 
 class ProfileContractTests(unittest.TestCase):
@@ -37,6 +69,30 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll(lines, [f"  - {function}"
                                   for function in NEW_FUNCTIONS + ("state::compare-and-set",)])
         self.assertEqual(lines.count("  - state::set"), 0)
+
+    def test_composer_options_follow_the_contract(self):
+        options = frontmatter_options(self.profile)
+        self.assertIn(len(options), range(1, 9))
+        self.assertEqual(len({option["key"] for option in options}), len(options))
+        for option in options:
+            with self.subTest(key=option["key"]):
+                self.assertTrue(OPTION_KEY.fullmatch(option["key"]))
+                self.assertIn(len(option.get("label", "")), range(1, 41))
+                self.assertIn(len(option["choices"]), range(1, 9))
+                values = [choice["value"] for choice in option["choices"]]
+                self.assertEqual(len(values), len(set(values)))
+                for choice in option["choices"]:
+                    self.assertTrue(OPTION_VALUE.fullmatch(choice["value"]), choice["value"])
+                    self.assertIn(len(choice["label"]), range(1, 41))
+                    self.assertLessEqual(len(choice["help"] or ""), 200)
+
+    def test_composer_options_are_the_five_run_settings(self):
+        # The exact dict also keeps out pr-merge, resume, project and plan_only.
+        options = {option["key"]: [choice["value"] for choice in option["choices"]]
+                   for option in frontmatter_options(self.profile)}
+        self.assertEqual(options, COMPOSER_OPTIONS)
+        defaults = self.profile.split("Defaults:\n`", 1)[1].split("`", 1)[0].split()
+        self.assertHasAll([arg.split("=", 1)[0] for arg in defaults], list(options))
 
     def test_no_recommended_label_and_state_set_only_denied(self):
         self.assertEqual(self.profile.count("(Recommended)\""), 0)
