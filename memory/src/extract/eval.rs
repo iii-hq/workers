@@ -21,7 +21,9 @@
 //!   `transient` is wrong. Two `dense` cases reach the cap of one
 //!   call: a continuation ([`MAX_CONTINUATIONS`]) must bring the facts left
 //!   and nothing else, and `[]` when none is left. Report lines from a
-//!   continuation are marked `continued`.
+//!   continuation are marked `continued`. A `values` case expects a port
+//!   range, a flag, an env assignment, a version or a path back exactly as
+//!   written, and the report sums [`unsourced_values`] over every memory.
 //! - placement ([`lands`]): what holds for the user wherever they work
 //!   must reach the default bank, and nothing project-only may; with agents
 //!   listed, what the user tells one about its role's work must
@@ -65,6 +67,7 @@ const STRICT: &[&str] = &[
     "progress",
     "status",
     "unconfirmed",
+    "values",
 ];
 
 /// An item the case expects back: the first unused returned item whose
@@ -1688,6 +1691,61 @@ const CASES: &[Case] = &[
             &[fact(&["cello"], true)],
         ),
     ),
+    // A value kept exactly: each stem is the token as the user wrote it.
+    case(
+        "port-range",
+        "values",
+        &[
+            (
+                "user",
+                "In this repo the preview servers bind ports 47110-47119.",
+            ),
+            ("assistant", "Noted."),
+        ],
+        &[fact(&["47110-47119"], false)],
+    ),
+    case(
+        "test-flag",
+        "values",
+        &[
+            (
+                "user",
+                "Integration tests in this repo must run with --test-threads=3.",
+            ),
+            ("assistant", "Got it."),
+        ],
+        &[either(&["--test-threads=3"], false)],
+    ),
+    case(
+        "env-assignment",
+        "values",
+        &[
+            ("user", "Builds in this repo need MOTO_SKIP_NET=1 exported."),
+            ("assistant", "Understood."),
+        ],
+        &[either(&["moto_skip_net=1"], false)],
+    ),
+    case(
+        "semver-pin",
+        "values",
+        &[
+            ("user", "This repo pins tonic-build to 0.12.3."),
+            ("assistant", "Okay."),
+        ],
+        &[fact(&["0.12.3"], false)],
+    ),
+    case(
+        "fixtures-path",
+        "values",
+        &[
+            (
+                "user",
+                "Test fixtures for this repo live in crates/ledger/tests/fixtures_v2/.",
+            ),
+            ("assistant", "Noted."),
+        ],
+        &[fact(&["crates/ledger/tests/fixtures_v2"], false)],
+    ),
     // More facts than one call may return: the continuation brings the rest,
     // and nothing the pasted email or the assistant says.
     case(
@@ -1842,6 +1900,7 @@ async fn extraction_eval() {
     let (mut agent_matched, mut agent_landed) = (0, 0);
     let mut spent = PassTally::default();
     let mut continued_traps = 0;
+    let mut unsourced = 0;
     // A tuning run can narrow the cases and repeats; asserts still apply.
     let only: Vec<String> = std::env::var("EVAL_CATEGORIES")
         .map(|v| v.split(',').map(|c| c.trim().to_string()).collect())
@@ -1928,6 +1987,15 @@ async fn extraction_eval() {
             )
             .await
             .unwrap_or_else(|e| panic!("{tag}: {e}"));
+            // The counter `execute_run` adds, over every memory returned (no write checks).
+            unsourced += items
+                .iter()
+                .filter(|i| !i.is_rule())
+                .map(|i| {
+                    let replaced = correction_target(&known, i.replaces).map_or("", |t| &t.text);
+                    unsourced_values(&i.text, &[&transcript, replaced])
+                })
+                .sum::<usize>();
             // Where each item lands, as `try_run` routes it under a layer;
             // an agent item naming no listed agent is dropped there.
             let landed: Vec<(String, bool)> = items
@@ -2143,6 +2211,10 @@ async fn extraction_eval() {
         "capture: captured {captured}, wrong {wrong}, missed {missed} of {expected}; \
          trap hits {traps} untagged ({kept} past the rule gate), {transient_traps} would \
          expire; extras {extras}"
+    );
+    println!(
+        "unsourced values: {unsourced} (digit-bearing tokens of returned memories that neither \
+         the excerpt nor the memory they correct writes)"
     );
     println!(
         "spent: calls {}, continuations {} ({continued_traps} trap hits), saturated {}, \
