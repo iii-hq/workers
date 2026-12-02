@@ -189,8 +189,9 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // expected_revision set, a mismatch writes nothing, fires nothing, and
 // returns { updated: false, revision: current }. details only for
 // function_result / custom roles. Message entries only; entry timestamp
-// never changes.
-{ session_id, entry_id, content: ContentBlock[], details?, expected_revision?, origin? }
+// never changes (it stays the append time). timestamp, when set, replaces
+// message.timestamp (the final write of a streamed reply stamps its end).
+{ session_id, entry_id, content: ContentBlock[], details?, usage?, timestamp?, expected_revision?, origin? }
   -> { updated: boolean, revision }
 
 // session::messages — the active path, oldest first (the parent chain IS
