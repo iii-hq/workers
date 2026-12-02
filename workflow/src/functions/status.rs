@@ -69,8 +69,8 @@ pub struct StatusResponse {
     pub phases: BTreeMap<String, PhaseCounts>,
     /// Usage summed over every node and attempt: the stored total of the ended
     /// attempts plus, with `details: true`, the live usage of the sent ones still
-    /// running. Without details a running attempt is left out and `complete` is
-    /// false.
+    /// running. Without details a running attempt is left out; with them its read
+    /// is a snapshot. Either way `complete` is false while an attempt runs.
     pub usage: Usage,
     /// Only with `details: true`: per-node detail keyed by node uid.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -368,15 +368,12 @@ pub(crate) fn build_status(
 }
 
 /// One attempt's usage from its live read: nothing counted and incomplete when
-/// there is none. A `running` attempt's read is a live snapshot, not a lower
-/// bound. Pure.
-fn attempt_usage(live: Option<&LiveNode>, running: bool) -> Usage {
-    let Some(usage) = live.and_then(|live| live.usage.as_ref()) else {
-        return Usage::default();
-    };
-    let mut usage = Usage::from_metrics(usage);
-    usage.complete |= running;
-    usage
+/// there is none. A running attempt's read is incomplete until its turns settle,
+/// which keeps the run's total a lower bound. Pure.
+fn attempt_usage(live: Option<&LiveNode>) -> Usage {
+    live.and_then(|live| live.usage.as_ref())
+        .map(Usage::from_metrics)
+        .unwrap_or_default()
 }
 
 /// The run's stored total plus the live usage of each sent attempt that has not
@@ -384,8 +381,8 @@ fn attempt_usage(live: Option<&LiveNode>, running: bool) -> Usage {
 fn run_usage(record: &WorkflowRunRecord, live: &BTreeMap<String, LiveNode>) -> Usage {
     let mut total = record.usage.clone();
     for (uid, cp) in &record.nodes {
-        if !cp.state.has_ended() && cp.pending_at.is_some() && cp.session_id.is_some() {
-            total.add(&attempt_usage(live.get(uid), true));
+        if !cp.state.has_ended() && cp.was_sent() && cp.session_id.is_some() {
+            total.add(&attempt_usage(live.get(uid)));
         }
     }
     total
@@ -517,7 +514,7 @@ pub(crate) async fn record_usage(
     let uids: Vec<String> = ended.iter().map(|(uid, ..)| uid.clone()).collect();
     let live = fetch_live(deps, ended).await;
     for uid in &uids {
-        record.usage.add(&attempt_usage(live.get(uid), false));
+        record.usage.add(&attempt_usage(live.get(uid)));
     }
 }
 
@@ -854,7 +851,7 @@ mod tests {
                 "plan".to_string(),
                 live(json!({"input_tokens": 1_000, "complete": true})),
             ),
-            // Reads of running attempts are partial snapshots, never a bound.
+            // Reads of running attempts are partial snapshots: the total is a bound.
             (
                 "read#0".to_string(),
                 live(
@@ -870,12 +867,33 @@ mod tests {
         let usage = build_status(rec.clone(), None, &reads, true, 9).usage;
         assert_eq!(
             (usage.input_tokens, usage.cost_usd, usage.complete),
-            (Some(107), Some(1.5), true)
+            (Some(107), Some(1.5), false)
         );
         assert_eq!(
             serde_json::to_value(&usage).unwrap()["output_tokens"],
             Value::Null
         );
+        // Running attempts whose turns have settled leave the total complete.
+        let settled = [
+            ("read#0", json!({"input_tokens": 5, "complete": true})),
+            ("read#1", json!({"input_tokens": 2, "complete": true})),
+        ];
+        for (uid, usage) in settled {
+            reads.insert(uid.to_string(), live(usage));
+        }
+        let usage = build_status(rec.clone(), None, &reads, true, 9).usage;
+        assert_eq!((usage.input_tokens, usage.complete), (Some(107), true));
+
+        // A send that failed after it went out may have started a turn: with no
+        // read of it the total is a bound.
+        let mut unsure = rec.clone();
+        unsure.nodes.insert(
+            "read#3".into(),
+            serde_json::from_value(json!({"state": "pending", "session_id": "wf_r_1_read#3@r0",
+                "sent_at": 8, "send_failed_at": 8, "result_error": "send failed: timeout"}))
+            .unwrap(),
+        );
+        assert!(!build_status(unsure, None, &reads, true, 9).usage.complete);
 
         // An attempt in flight without a read (no details, or the read failed).
         reads.remove("read#1");
@@ -886,21 +904,24 @@ mod tests {
     }
 
     #[test]
-    fn an_ended_attempt_counts_its_read_as_it_is() {
+    fn an_attempt_counts_its_read_as_it_is() {
         let read = |usage: Value| LiveNode {
             usage: Some(usage),
             ..Default::default()
         };
         let done = read(json!({"input_tokens": 3, "cost_usd": 0.5, "complete": true}));
-        let usage = attempt_usage(Some(&done), false);
+        let usage = attempt_usage(Some(&done));
         assert_eq!(
             (usage.input_tokens, usage.cost_usd, usage.complete),
             (Some(3), Some(0.5), true)
         );
-        // A generation without usage is a bound once the attempt has ended.
+        // A generation without usage, or a read the harness calls partial (an
+        // unsettled turn or a session it failed to read), is a bound.
         let cut = read(json!({"input_tokens": 3, "complete": true, "unreported_generations": 1}));
-        assert!(!attempt_usage(Some(&cut), false).complete);
-        assert!(attempt_usage(Some(&cut), true).complete);
+        assert!(!attempt_usage(Some(&cut)).complete);
+        let partial = read(json!({"input_tokens": 3, "complete": false}));
+        assert!(!attempt_usage(Some(&partial)).complete);
+        assert!(!attempt_usage(None).complete);
     }
 
     /// A definition of `(id, depends_on)` nodes.

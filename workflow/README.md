@@ -356,18 +356,21 @@ field of its JSON result equals a string, as a do-while:
   "complete": true}`. A counter is `null` while no attempt reported it. The
   worker reads an attempt's `harness::metrics` (the node session's tree) once,
   when it writes the attempt's end: the node settles, fails, is cancelled, or
-  a refire stops it. It makes those reads under the run lock, 16 at a time
+  a refire stops it. An attempt whose send failed is read too, unless the
+  harness refused it: a send that timed out may still have started a turn.
+  It makes those reads under the run lock, 16 at a time
   with a 5 s timeout each, so a stalled harness makes a tick or sweep pass
   that ends attempts up to 5 s longer per 16 of them. Status adds the stored
   total of those to a live read of each attempt still running, so it calls no
   harness function per ended node. Only `details: true` makes the live reads;
   without it, and for a running attempt whose read failed or fell outside the
   100 described nodes, the attempt is left out. `complete` is false when an
-  attempt is left out, when an ended attempt's read failed, was partial or had
-  a generation without usage, and for a run started before this field existed
+  attempt is left out, when an attempt's read failed, was partial or had a
+  generation without usage, and for a run started before this field existed
   (attempts that ended before the upgrade are not counted). A running
-  attempt's read counts as it stands, since its generation still streaming has
-  no usage yet. A session tree that keeps generating after its attempt ended
+  attempt's read is partial until its turns settle, so while any attempt runs
+  `usage` is a lower bound with `complete: false`, and the console shows it as
+  `≥`. A session tree that keeps generating after its attempt ended
   (a sub-agent still running, a stop that has not landed yet) is counted as it
   stood then.
 

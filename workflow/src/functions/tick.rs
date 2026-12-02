@@ -605,19 +605,13 @@ fn stamp_finished(nodes: &mut BTreeMap<String, NodeCheckpoint>, now: i64) -> boo
 }
 
 /// The sessions of attempts that ended since the last run write (ended, no
-/// `finished_at` yet) and whose send reached the harness. Pure.
+/// `finished_at` yet) and whose send may have reached the harness. Pure.
 fn newly_ended(record: &WorkflowRunRecord) -> Vec<super::status::LiveTarget> {
     record
         .nodes
         .iter()
-        .filter(|(_, cp)| cp.state.has_ended() && cp.finished_at.is_none())
-        .filter_map(|(uid, cp)| {
-            Some((
-                uid.clone(),
-                cp.pending_at.and(cp.session_id.clone())?,
-                false,
-            ))
-        })
+        .filter(|(_, cp)| cp.state.has_ended() && cp.finished_at.is_none() && cp.was_sent())
+        .filter_map(|(uid, cp)| Some((uid.clone(), cp.session_id.clone()?, false)))
         .collect()
 }
 
@@ -1866,6 +1860,38 @@ mod tests {
         assert_eq!(
             newly_ended(&record),
             vec![("plan".to_string(), "wf_run_test_plan@r1".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn a_run_that_ends_before_a_failed_send_is_probed_still_reads_its_session() {
+        let mut record = fresh_record();
+        for uid in ["timed_out", "deferred", "refused"] {
+            assert_eq!(reserve(&mut record, uid), Reserve::Fresh);
+        }
+        // `fire_node` stamps `sent_at` before the send; the harness may have taken
+        // a send that timed out, while a refusal made no session.
+        for (uid, err) in [
+            ("timed_out", "timeout"),
+            ("refused", "remote error (x): harness/invalid_request"),
+        ] {
+            let cp = record.nodes.get_mut(uid).unwrap();
+            cp.sent_at = Some(3);
+            crate::timeout::apply_send_failure(cp, err, 60_000, 3);
+        }
+        crate::timeout::defer_send(record.nodes.get_mut("deferred").unwrap(), "timeout", 3);
+        // The refused node has ended, but nothing in its session can hold usage.
+        assert_eq!(record.nodes["refused"].state, NodeState::Failed);
+        assert_eq!(newly_ended(&record), vec![]);
+        // The run is stopped before a later tick probes the timed-out send.
+        cancel_running_checkpoints(&mut record.nodes);
+        assert_eq!(
+            newly_ended(&record),
+            vec![(
+                "timed_out".to_string(),
+                "wf_run_test_timed_out@r0".to_string(),
+                false
+            )]
         );
     }
 

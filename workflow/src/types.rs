@@ -523,6 +523,18 @@ impl NodeCheckpoint {
         self.state == NodeState::Running
             || (self.state == NodeState::Pending && self.session_id.is_some())
     }
+
+    /// This attempt's send reached the harness, or went out and failed without a
+    /// refusal (a timed-out send may still have been taken), so its session may
+    /// hold usage. A node deferred before its send, or refused, made none.
+    pub fn was_sent(&self) -> bool {
+        self.pending_at.is_some()
+            || (self.sent_at.is_some()
+                && !self
+                    .result_error
+                    .as_deref()
+                    .is_some_and(crate::timeout::is_permanent_send_error))
+    }
 }
 
 // ---------------------------------------------------------------------------
