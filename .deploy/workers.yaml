@@ -390,14 +390,7 @@ workers:
         name: rust
         version: 1.97.1
       binary: context-manager
-      targets:
-      - aarch64-apple-darwin
-      - x86_64-apple-darwin
-      - x86_64-unknown-linux-gnu
-      - x86_64-unknown-linux-musl
-      - aarch64-unknown-linux-gnu
-      - armv7-unknown-linux-gnueabihf
-      windows_exception: published releases have never included a Windows build
+      targets: *id001
       frontends:
       - workspace_root: .
         source_path: context-manager/ui
@@ -2068,14 +2061,7 @@ workers:
         name: rust
         version: 1.97.1
       binary: ide
-      targets:
-      - aarch64-apple-darwin
-      - x86_64-apple-darwin
-      - x86_64-unknown-linux-gnu
-      - x86_64-unknown-linux-musl
-      - aarch64-unknown-linux-gnu
-      - armv7-unknown-linux-gnueabihf
-      windows_exception: published releases have never included a Windows build
+      targets: *id001
       frontends:
       - workspace_root: .
         source_path: ide/ui

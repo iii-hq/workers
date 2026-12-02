@@ -256,17 +256,14 @@ def test_every_rust_worker_ships_windows_or_justifies_its_absence():
         else:
             assert isinstance(exception, str) and exception.strip(), f"{slug}: silent Windows omission"
             without_windows.add(slug)
-    # Audited against the Registry: every other worker published msvc binaries
-    # before the cutover. New Unix-only workers must declare a reviewed exception.
+    # Workers outside this reviewed exception list must ship both Windows targets.
     assert without_windows == {
         "acp",
         "code-runner",
-        "context-manager",
         "lsp",
         "tunnel",  # New Unix-only worker; child lifecycle is not supported on Windows.
         "sandbox-code-runner",
         "sandbox-libkrun",  # microVMs need KVM or Hypervisor.framework; neither exists on Windows.
-        "ide",
         "ios-simulator",  # Drives Xcode's iOS Simulators; macOS only.
         "tmux",  # Drives the host's tmux server; tmux has no Windows build.
         "system",  # Reads Linux's /proc and /sys or macOS's IOKit; no Windows reader.
