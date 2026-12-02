@@ -411,7 +411,7 @@ turn: the profile's RESOLVED system prompt — the directory composes `extends`
 chains root-first, so `tech-lead` extending the bundled `iii` base arrives as
 the full iii doctrine followed by the tech-lead body — IS the session
 identity. Nothing built-in sits underneath it and no prefix is added; the
-usual per-step runtime context (session id, working directory, response language, policy aid,
+usual per-step runtime context (session id, working directory, response language, composer args, policy aid,
 skills index, hook injections) follows it. A profile whose `extends` chain does not resolve is refused as an
 invalid request with the directory's D415 text. The profile's `skills` are
 PRELOADED: each id's body is fetched once from `directory::skills::get` and

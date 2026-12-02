@@ -945,13 +945,15 @@ async fn generate_step(
     // replayed there on every later step (crate::window).
     let current_generation = functions.generation;
     // The runtime context (session id, working directory, response language,
-    // dispatch policy, seeded contracts) is frozen into the system prompt at
-    // the session's first step; a later change reaches the model as a notice.
+    // composer args, dispatch policy, seeded contracts) is frozen into the
+    // system prompt at the session's first step; a later change reaches the
+    // model as a notice.
     let current_aid = runtime_context_aid(
         &record.session_id,
         record.options.filesystem_root(),
         deps.filesystem_boundary("shell::exec").await,
         record.options.response_language.as_ref(),
+        record.options.composer_args.as_deref(),
         record.options.functions.as_ref(),
         cfg.co_author.then_some(record.options.model.as_str()),
         record.options.seeded_contracts.as_deref(),
@@ -5146,16 +5148,20 @@ fn with_runtime_context(
 /// The response-language line names the session's pinned language, once one
 /// is (`crate::language`), right after the working directory, whose path must
 /// never be read as a hint of it. Under `configured_roots` the working
-/// directory only anchors relative paths, and its line says so. `co_author`
+/// directory only anchors relative paths, and its line says so. The composer
+/// args line (`crate::composer_args`) follows the language, only when the
+/// turn's agent profile has an entry. `co_author`
 /// names the turn's model for the commit trailer line (`co_author` config,
 /// MOT-5364); a model switch reaches the model as the usual notice. A spawned
 /// child's seeded `<preloaded_functions>` block closes it: after the cache
 /// seam, so it never forks the stable prefix sessions share.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn runtime_context_aid(
     session_id: &str,
     filesystem_root: Option<&str>,
     boundary: crate::filesystem_scope::FilesystemBoundary,
     response_language: Option<&ResponseLanguage>,
+    composer_args: Option<&str>,
     functions: Option<&FunctionPolicy>,
     co_author: Option<&str>,
     seeded_contracts: Option<&str>,
@@ -5172,6 +5178,9 @@ pub(crate) fn runtime_context_aid(
     }
     if let Some(language) = response_language {
         lines.push(crate::language::runtime_line(language));
+    }
+    if let Some(args) = composer_args {
+        lines.push(crate::composer_args::runtime_line(args));
     }
     if let Some(aid) = policy_aid(functions) {
         lines.push(aid);
@@ -6852,6 +6861,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         let lines: Vec<&str> = named.lines().collect();
         assert_eq!(lines[1], "Your working directory is /home/sergio/app.");
@@ -6866,6 +6876,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         assert!(
             !unknown.contains("Response language"),
@@ -6873,6 +6884,60 @@ mod tests {
         );
         let notice = super::runtime_change_notice(&unknown, &named, None).expect("pinned later");
         assert!(notice.contains("Response language: English"));
+    }
+
+    /// Prevents: composer run settings missing from the model's session
+    /// context, sitting anywhere but right after the response language, or
+    /// changing an aid that has none (byte-identical prompts).
+    #[test]
+    fn runtime_context_names_composer_args_after_the_response_language() {
+        let english = super::ResponseLanguage {
+            code: "eng".into(),
+            name: "English".into(),
+        };
+        let aid = |args: Option<&str>| {
+            super::runtime_context_aid(
+                "s_1",
+                Some("/w"),
+                crate::filesystem_scope::FilesystemBoundary::Workspace,
+                Some(&english),
+                args,
+                None,
+                None,
+                None,
+            )
+        };
+        let plain = aid(None);
+        assert!(!plain.contains("Composer args"));
+        let picked = aid(Some("approve=on finish=pr"));
+        let lines: Vec<&str> = picked.lines().collect();
+        assert!(lines[2].starts_with("Response language: English"));
+        assert_eq!(
+            lines[3],
+            crate::composer_args::runtime_line("approve=on finish=pr")
+        );
+        assert!(
+            lines[4].starts_with("Function dispatch"),
+            "before the policy aid"
+        );
+        assert_eq!(
+            aid(Some("none")).lines().nth(3),
+            Some("Composer args: none (the person cleared their composer settings).")
+        );
+
+        // A pick changed after the first step: told once, as the whole aid.
+        let notice = super::runtime_change_notice(&plain, &picked, None).expect("changed");
+        assert!(notice.ends_with(&picked));
+        assert_eq!(
+            super::runtime_change_notice(&plain, &picked, Some(&notice)),
+            None
+        );
+        let cleared = aid(Some("none"));
+        let again = super::runtime_change_notice(&plain, &cleared, Some(&notice)).expect("cleared");
+        assert!(again.contains("Composer args: none"));
+        // An entry removed outright (not `{}`): the notice merely lacks the line.
+        let removed = super::runtime_change_notice(&plain, &plain, Some(&notice)).expect("removed");
+        assert!(!removed.contains("Composer args"));
     }
 
     #[test]
@@ -6912,6 +6977,7 @@ mod tests {
                 "s_1",
                 None,
                 crate::filesystem_scope::FilesystemBoundary::Workspace,
+                None,
                 None,
                 None,
                 None,
@@ -6990,7 +7056,7 @@ mod tests {
     fn working_directory_line_says_when_it_is_not_a_boundary() {
         use crate::filesystem_scope::FilesystemBoundary::*;
         let aid = |boundary| {
-            super::runtime_context_aid("s_1", Some("/w"), boundary, None, None, None, None)
+            super::runtime_context_aid("s_1", Some("/w"), boundary, None, None, None, None, None)
         };
         assert!(aid(Workspace).contains("Your working directory is /w.\n"));
         assert!(aid(ConfiguredRoots).contains(
@@ -7008,6 +7074,7 @@ mod tests {
                 "s_1",
                 None,
                 crate::filesystem_scope::FilesystemBoundary::Workspace,
+                None,
                 None,
                 None,
                 co_author,
@@ -7030,6 +7097,7 @@ mod tests {
                 "s_1",
                 None,
                 crate::filesystem_scope::FilesystemBoundary::Workspace,
+                None,
                 None,
                 None,
                 None,

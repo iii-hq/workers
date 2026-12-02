@@ -641,6 +641,12 @@ export interface ComposerControlProps {
    * predate it; `isStreaming` is the fallback.
    */
   locked?: boolean
+  /**
+   * The chat's selected Directory agent profile. A draft's is included: a draft's
+   * profile is not in `metadata` until its first send. Absent when the chat has
+   * none, and on consoles that predate it; then read `metadata.agent_profile`.
+   */
+  agentProfile?: { id: string; name?: string; icon?: string; color?: string }
 }
 
 /**
@@ -657,14 +663,17 @@ export interface ComposerControlRegistration {
    * `footer` (the default) sits beside the model picker. `project` sits in
    * the working-directory strip above the composer, right after the folder,
    * for what belongs to that folder (its git branch); it shows only where
-   * the console shows that strip. Consoles that predate it render every
-   * control in the footer.
+   * the console shows that strip. `agent` sits right after the agent
+   * picker, for what belongs to the chat's agent profile (its run
+   * settings); a chat without that picker shows it in the footer.
+   * Consoles that predate a placement render the control in the footer.
    */
-  placement?: 'footer' | 'project'
+  placement?: 'footer' | 'project' | 'agent'
   /**
    * The control's name when the composer folds its pickers into a list
    * (a row too narrow for every pill): "Judge" beside the judge's own pill.
-   * A control without one fills its row alone.
+   * A control without one fills its row alone, and takes no row when it
+   * renders `null`.
    */
   label?: string
 }
