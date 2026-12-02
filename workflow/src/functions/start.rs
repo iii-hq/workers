@@ -933,14 +933,15 @@ fn submit_blocked(def: &WorkflowDef) -> Option<String> {
             Some(own) => (own, "its functions"),
             None => (def.default_functions.as_ref()?, "default_functions"),
         };
-        // shortcut: exact and trailing-* globs only, not ?/[..]/inner *; use globset if defs start writing those
+        // Same glob rules as the harness's deny set; a glob that does not compile makes
+        // the harness deny every call, which the submit failure then reports.
         let glob = policy
             .get("deny")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .find(|g| *g == submit || g.strip_suffix('*').is_some_and(|p| submit.starts_with(p)))?;
+            .find(|g| globset::Glob::new(g).is_ok_and(|g| g.compile_matcher().is_match(submit)))?;
         Some(format!(
             "node '{node_id}': deny entry \"{glob}\" in {from} blocks {submit}, which a JSON \
              node delivers its result with"
@@ -2745,6 +2746,17 @@ mod tests {
         clamp_to_caller(&mut def, &caller(&["*"], &["workflow-result::*"]));
         let why = submit_blocked(&def).expect("the caller's deny blocks submit");
         assert!(why.contains("deny entry \"workflow-result::*\""), "{why}");
+
+        // Any glob the harness would match counts, not only exact and trailing `*`.
+        for glob in [
+            "workflow-result::submi?",
+            "workflow-*::submit",
+            "{a,workflow-result}::*",
+        ] {
+            let mut def = well_formed_def();
+            clamp_to_caller(&mut def, &caller(&["*"], &[glob]));
+            assert!(submit_blocked(&def).is_some(), "{glob}");
+        }
 
         let mut def = well_formed_def();
         clamp_to_caller(&mut def, &caller(&["*"], &["approval::*"]));
