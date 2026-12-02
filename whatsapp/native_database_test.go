@@ -42,7 +42,16 @@ func TestNativeDB(t *testing.T) {
 				{"delete_scope", nativeLifecycle(false, true)},
 				{"previous_format", nativePreviousSQLite},
 				{"upgrade_resume", nativeResumeMySQL},
+				{"delete_with_legacy_files", nativeLegacyFiles(true)},
+				{"logout_with_legacy_files", nativeLegacyFiles(false)},
+				{"backup_path_rejected", nativeBackupRejected},
+				{"backup_mode_0644", nativeBackupMode},
 			} {
+				serverOnly := tc.name == "delete_with_legacy_files" || tc.name == "logout_with_legacy_files"
+				sqliteOnly := tc.name == "backup_path_rejected" || tc.name == "backup_mode_0644"
+				if (serverOnly && driver.dialect == databasestore.SQLite) || (sqliteOnly && driver.dialect != databasestore.SQLite) {
+					continue
+				}
 				if (tc.name == "previous_format" && driver.dialect != databasestore.SQLite) ||
 					(tc.name == "upgrade_resume" && driver.dialect != databasestore.MySQL) {
 					continue
@@ -61,6 +70,11 @@ func TestNativeDB(t *testing.T) {
 					}
 					tc.run(t, ctx, &isolated, config, filepath.Join(config.DataDir, "one"))
 				})
+			}
+			if driver.dialect == databasestore.Postgres {
+				// These run last: they change the role's search_path for the
+				// rest of this disposable database.
+				nativeSearchPath(t, f, storage)
 			}
 		})
 	}
@@ -198,6 +212,146 @@ func nativeLifecycle(logout, deleting bool) func(*testing.T, context.Context, *d
 			nativeMust(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&count))
 			nativeCheck(t, count == 0, "clear auxiliary rows in "+table)
 		}
+	}
+}
+
+// nativeTwoAccounts creates sessions one and two, each with an archived
+// message and a seeded device, and returns the manager and two's peer key.
+func nativeTwoAccounts(t *testing.T, ctx context.Context, storage *databaseStorage, config Config) (*Manager, []byte) {
+	t.Helper()
+	m := nativeResult[*Manager](t)(NewManager(config, storage))
+	t.Cleanup(func() { m.Shutdown(context.Background()) })
+	peerTwo := []byte{255, 0, 79}
+	for i, id := range []string{"one", "two"} {
+		nativeResult[SessionSummary](t)(m.CreateContext(ctx, id))
+		box := nativeResult[*Inbox](t)(m.InboxContext(ctx, id))
+		nativeMust(t, box.RecordContext(ctx, []MessageView{archiveMessage(id+"-message", int64(100+i))}))
+		c := nativeOpen(t, ctx, storage, filepath.Join(config.DataDir, id))
+		nativeSeed(t, ctx, c, fmt.Sprintf("1555000000%d", i+1), [][]byte{nativePeer, peerTwo}[i])
+		nativeMust(t, c.Close())
+	}
+	return m, peerTwo
+}
+
+// nativeRowCount counts the rows of a logical table in one session's scope
+// without the legacy-file check, so it reads beside a refused legacy file.
+func nativeRowCount(t *testing.T, ctx context.Context, storage *databaseStorage, dir, kind, table string) int {
+	t.Helper()
+	prefix := nativeResult[string](t)(storage.prefix(dir, kind))
+	db := databasestore.Open(storage.call, storage.db, prefix, storage.timeout, storage.dialect)
+	defer db.Close()
+	var count int
+	nativeMust(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&count))
+	return count
+}
+
+func nativeLegacyFiles(deleting bool) func(*testing.T, context.Context, *databaseStorage, Config, string) {
+	return func(t *testing.T, ctx context.Context, storage *databaseStorage, config Config, dir string) {
+		m, peerTwo := nativeTwoAccounts(t, ctx, storage, config)
+		nativeMust(t, m.Shutdown(ctx))
+		legacy := map[string][]byte{"device.db": []byte("synthetic legacy device"), "inbox.db": []byte("synthetic legacy inbox")}
+		for name, content := range legacy {
+			nativeMust(t, os.WriteFile(filepath.Join(dir, name), content, 0600))
+		}
+		m = nativeResult[*Manager](t)(NewManager(config, storage))
+		t.Cleanup(func() { m.Shutdown(context.Background()) })
+		if deleting {
+			nativeResult[SessionSummary](t)(m.Delete(ctx, "one"))
+			_, err := os.Lstat(dir)
+			nativeCheck(t, os.IsNotExist(err), "session directory removed")
+		} else {
+			nativeCheck(t, nativeResult[SessionSummary](t)(m.Stop(ctx, "one", true)).Status == "logged_out", "logout status")
+			for _, table := range []string{"whatsmeow_device", "whatsmeow_sessions"} {
+				nativeCheck(t, nativeRowCount(t, ctx, storage, dir, "device", table) == 0, "no device row in "+table)
+			}
+			nativeCheck(t, nativeRowCount(t, ctx, storage, dir, "inbox", "inbox_messages") == 0, "no archive row")
+			for name, content := range legacy {
+				got, err := os.ReadFile(filepath.Join(dir, name))
+				nativeCheck(t, err == nil && bytes.Equal(got, content), name+" keeps its bytes")
+			}
+		}
+		nativeAssertKeys(t, ctx, nativeOpen(t, ctx, storage, filepath.Join(config.DataDir, "two")), "15550000002", peerTwo)
+	}
+}
+
+func nativeBackupRejected(t *testing.T, ctx context.Context, storage *databaseStorage, config Config, dir string) {
+	m, _ := nativeTwoAccounts(t, ctx, storage, config)
+	target := filepath.Join(t.TempDir(), "target")
+	nativeMust(t, os.WriteFile(target, []byte("synthetic target"), 0600))
+	nativeMust(t, os.Symlink(target, filepath.Join(dir, "device.db-shm")))
+	_, err := m.Stop(ctx, "one", true)
+	nativeCheck(t, err != nil, "symlink backup path stops logout")
+	nativeAssertKeys(t, ctx, nativeOpen(t, ctx, storage, dir), "15550000001", nativePeer)
+	got, err := os.ReadFile(target)
+	nativeCheck(t, err == nil && string(got) == "synthetic target", "symlink target untouched")
+	// The second case uses the other account, so the first refusal cannot
+	// leave state behind for it.
+	two := filepath.Join(config.DataDir, "two")
+	nativeMust(t, os.Mkdir(filepath.Join(two, "device.db-journal"), 0700))
+	_, err = m.Stop(ctx, "two", true)
+	nativeCheck(t, err != nil, "directory backup path stops logout")
+	nativeAssertKeys(t, ctx, nativeOpen(t, ctx, storage, two), "15550000002", []byte{255, 0, 79})
+}
+
+func nativeBackupMode(t *testing.T, ctx context.Context, storage *databaseStorage, config Config, dir string) {
+	m, _ := nativeTwoAccounts(t, ctx, storage, config)
+	wal := filepath.Join(dir, "device.db-wal")
+	nativeMust(t, os.WriteFile(wal, nil, 0600))
+	nativeMust(t, os.Chmod(wal, 0644))
+	nativeCheck(t, nativeResult[SessionSummary](t)(m.Stop(ctx, "one", true)).Status == "logged_out", "logout with a 0644 backup")
+	nativeCheck(t, nativeRowCount(t, ctx, storage, dir, "device", "whatsmeow_device") == 0, "no device row remains")
+	_, err := os.Lstat(wal)
+	nativeCheck(t, os.IsNotExist(err), "device.db-wal removed")
+}
+
+// nativeSearchPath sets search_path to public, wa_other for new connections
+// and restarts the database worker so its pool uses it.
+func nativeSearchPath(t *testing.T, f *archiveWorkerFixture, storage *databaseStorage) {
+	for _, tc := range []struct {
+		name string
+		both bool
+	}{{"search_path_cleanup", false}, {"search_path_both_schemas", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			config := f.config
+			config.DataDir = filepath.Join(f.dir, tc.name)
+			isolated := *storage
+			isolated.root = config.DataDir
+			isolated.configID += "-" + tc.name
+			dir := filepath.Join(config.DataDir, "one")
+			m, _ := nativeTwoAccounts(t, ctx, &isolated, config)
+			prefix := nativeResult[string](t)(isolated.prefix(dir, "device"))
+			db := databasestore.Open(isolated.call, isolated.db, prefix, isolated.timeout, isolated.dialect)
+			defer db.Close()
+			for _, stmt := range []string{"CREATE SCHEMA IF NOT EXISTS wa_other", "ALTER ROLE CURRENT_USER SET search_path = public, wa_other"} {
+				_, err := db.ExecContext(ctx, stmt)
+				nativeMust(t, err)
+			}
+			for _, table := range []string{"whatsmeow_device", "whatsmeow_sessions"} {
+				stmts := []string{"ALTER TABLE public." + table + " SET SCHEMA wa_other"}
+				if tc.both {
+					stmts = []string{"CREATE TABLE wa_other." + table + " (LIKE public." + table + " INCLUDING ALL)", "INSERT INTO wa_other." + table + " SELECT * FROM public." + table}
+				}
+				for _, stmt := range stmts {
+					_, err := db.ExecContext(ctx, stmt)
+					nativeMust(t, err)
+				}
+			}
+			f.restart(t)
+			nativeCheck(t, nativeResult[SessionSummary](t)(m.Stop(ctx, "one", true)).Status == "logged_out", "logout status")
+			count := func(schema, table string) int {
+				var n int
+				nativeMust(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+schema+"."+table).Scan(&n))
+				return n
+			}
+			for _, table := range []string{"whatsmeow_device", "whatsmeow_sessions"} {
+				nativeCheck(t, count("wa_other", table) == map[bool]int{false: 0, true: 1}[tc.both], "wa_other rows in "+table)
+				if tc.both {
+					nativeCheck(t, count("public", table) == 0, "public rows cleared in "+table)
+				}
+			}
+		})
 	}
 }
 

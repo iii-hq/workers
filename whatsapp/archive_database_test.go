@@ -40,6 +40,11 @@ func TestArchiveDB(t *testing.T) {
 				{"cloud_rollback", archiveCloudRollback},
 				{"literal_search", archiveLiteralSearch},
 				{"retention", archiveRetention},
+				{"view_once_after_edit", archiveViewOnceAfterEdit},
+				{"redaction_kept", archiveRedactionKept},
+				{"title_search_accent", archiveTitleSearchAccent},
+				{"nul_text", archiveNULText},
+				{"nul_names", archiveNULNames},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -216,6 +221,109 @@ func archiveReceipt(t *testing.T, ctx context.Context, storage *databaseStorage)
 		t.Fatal(err)
 	}
 	assertArchiveStatus(t, ctx, box, cloud.ChatID, "read")
+	query := "SELECT status,rank FROM inbox_external_receipts WHERE message_id=?"
+	if storage.dialect == databasestore.MySQL {
+		query = "SELECT status,`rank` FROM inbox_external_receipts WHERE message_id=?"
+	}
+	var status string
+	var rank int
+	if err := box.db.QueryRowContext(ctx, query, receipt.MessageID).Scan(&status, &rank); err != nil || status != "read" || rank != 4 {
+		t.Fatalf("late delivered receipt changed the stored row: %q rank %d, %v", status, rank, err)
+	}
+}
+
+// archiveFind lists the test chat and returns the message with the given ID.
+func archiveFind(t *testing.T, ctx context.Context, box *Inbox, id string) MessageView {
+	t.Helper()
+	page, err := box.ListMessagesContext(ctx, archiveTestChat, "", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range page.Messages {
+		if m.MessageID == id {
+			return m
+		}
+	}
+	t.Fatalf("message %s is not listed in %+v", id, page)
+	return MessageView{}
+}
+
+func archiveViewOnceAfterEdit(t *testing.T, ctx context.Context, storage *databaseStorage) {
+	box := openArchiveForTest(t, ctx, storage, "view-once-after-edit", 10)
+	edited := archiveMessage("edited", 1)
+	edited.Text, edited.Edited = "edited text", true
+	viewOnce := archiveMessage("edited", 1)
+	viewOnce.Kind, viewOnce.Text = "view_once", ""
+	for _, step := range []MessageView{edited, viewOnce, edited} {
+		if err := box.RecordContext(ctx, []MessageView{step}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := archiveFind(t, ctx, box, "edited"); got.Kind != "view_once" || got.Text != "" {
+		t.Fatalf("edited message lost its view-once redaction: kind %q text %q", got.Kind, got.Text)
+	}
+}
+
+func archiveRedactionKept(t *testing.T, ctx context.Context, storage *databaseStorage) {
+	box := openArchiveForTest(t, ctx, storage, "redaction-kept", 10)
+	for _, tc := range []struct{ id, first, second string }{{"deleted-first", "deleted", "expired"}, {"view-once-first", "view_once", "deleted"}} {
+		for _, kind := range []string{tc.first, tc.second} {
+			msg := archiveMessage(tc.id, 10)
+			msg.Kind = kind
+			if err := box.RecordContext(ctx, []MessageView{msg}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := archiveFind(t, ctx, box, tc.id); got.Kind != tc.first || got.Text != "" {
+			t.Fatalf("%s: kind %q text %q, want %q with empty text", tc.id, got.Kind, got.Text, tc.first)
+		}
+	}
+}
+
+func archiveTitleSearchAccent(t *testing.T, ctx context.Context, storage *databaseStorage) {
+	box := openArchiveForTest(t, ctx, storage, "title-search-accent", 10)
+	name := "Équipe"
+	msg := archiveMessage("titled", 1)
+	msg.SenderName, msg.Text = &name, "synthetic text"
+	if err := box.RecordContext(ctx, []MessageView{msg}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := box.ListChatsContext(ctx, "Équipe", "", 10)
+	if err != nil || len(page.Chats) != 1 || page.Chats[0].ChatID != archiveTestChat || page.Chats[0].Title != name {
+		t.Fatalf("accented title search found %+v, %v", page, err)
+	}
+}
+
+func archiveNULText(t *testing.T, ctx context.Context, storage *databaseStorage) {
+	box := openArchiveForTest(t, ctx, storage, "nul-text", 10)
+	inner, only := archiveMessage("inner-nul", 1), archiveMessage("only-nul", 2)
+	inner.Text, only.Text = "a\x00b", "\x00"
+	if err := box.RecordContext(ctx, []MessageView{inner, only}); err != nil {
+		t.Fatal(err)
+	}
+	if got := archiveFind(t, ctx, box, "inner-nul"); got.Text != "ab" {
+		t.Fatalf("text with NUL stored as %q", got.Text)
+	}
+	if got := archiveFind(t, ctx, box, "only-nul"); got.Text != "" {
+		t.Fatalf("NUL-only text stored as %q", got.Text)
+	}
+}
+
+func archiveNULNames(t *testing.T, ctx context.Context, storage *databaseStorage) {
+	box := openArchiveForTest(t, ctx, storage, "nul-names", 10)
+	name := "a\x00b"
+	msg := archiveMessage("named", 1)
+	msg.SenderName = &name
+	if err := box.RecordContext(ctx, []MessageView{msg}); err != nil {
+		t.Fatal(err)
+	}
+	if got := archiveFind(t, ctx, box, "named"); got.SenderName == nil || *got.SenderName != "ab" {
+		t.Fatalf("sender name with NUL stored as %v", got.SenderName)
+	}
+	page, err := box.ListChatsContext(ctx, "", "", 10)
+	if err != nil || len(page.Chats) != 1 || page.Chats[0].Title != "ab" {
+		t.Fatalf("chat title with NUL listed as %+v, %v", page, err)
+	}
 }
 
 func assertArchiveStatus(t *testing.T, ctx context.Context, box *Inbox, chat, status string) {

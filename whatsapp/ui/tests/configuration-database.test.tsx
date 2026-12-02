@@ -167,6 +167,31 @@ describe('database connections', () => {
     expect(view.text()).toContain('Connection not found')
   })
 
+  it('database connections: refresh adds a connection', async () => {
+    const view = await render({ name: 'pg' }, { namespace: '', connections: [connection('whatsapp')] })
+    expect(view.text()).toContain('Connection not found')
+    expect(view.row('pg')).toBeNull()
+    const calls = () => view.call.mock.calls.filter(([functionId]) => functionId === 'whatsapp::database-connections').length
+    const before = calls()
+    view.reply({ namespace: '', connections: [connection('whatsapp'), connection('pg', 'postgres')] })
+    await view.click('Refresh')
+    expect(calls()).toBe(before + 1)
+    expect(view.row('pg')?.textContent).toContain('PostgreSQL')
+    expect(view.row('pg')?.textContent).toContain('Selected')
+    expect(view.text()).not.toContain('Connection not found')
+  })
+
+  it('database connections: refresh fails', async () => {
+    const view = await render({ name: 'whatsapp' }, { namespace: '', connections: [connection('whatsapp')] })
+    expect(view.row('whatsapp')).not.toBeNull()
+    view.reply(new Error('database worker down'))
+    await view.click('Refresh')
+    expect(view.text()).toContain('Database connections unavailable')
+    const retry = Array.from(view.section().querySelectorAll('button')).find((item) => item.textContent === 'Try again')
+    expect(retry).toBeDefined()
+    expect(view.row('whatsapp')).toBeNull()
+  })
+
   it('database connections: malformed', async () => {
     for (const reply of [{ namespace: '' }, { namespace: '', connections: null }, null, 'connections']) {
       const view = await render({ name: 'missing-db' }, reply)
