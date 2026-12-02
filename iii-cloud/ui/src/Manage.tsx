@@ -347,7 +347,7 @@ function EnvHome({
             rollback={target}
             onRollback={setRollingBack}
             histogram={reads.histogram}
-            strip={watch.open ? <WatchStrip watch={watch} /> : null}
+            watch={watch.open ? <WatchStrip watch={watch} /> : null}
           />
         ) : (
           <LiveNow host={host} status={status} envId={envId} feed={feed} narrow={narrow} reads={reads} go={go} />

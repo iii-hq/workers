@@ -995,12 +995,9 @@ export function WatchStrip({ watch }: { watch: Watch }) {
   const at = (t: number) => `${Math.max(0, Math.min(100, ((t - since) / WATCH_MS) * 100)).toFixed(1)}%`
   const title = `Watching #${serving.number} for its first 10 minutes`
   const left = Math.max(1, Math.ceil((until - now) / 60_000))
+  // Quiet, in the deployment's tile: a hairline bar with a mark at each restart, one faint line, who restarted.
   return (
-    <section className="iii-cloud-depgoing iii-cloud-watch" aria-label={title}>
-      <span className="iii-cloud-desc">
-        <span className="iii-cloud-strong">{title}</span>
-        {` · ${seen.marks.length ? plural(seen.marks.length, 'restart') : 'No restarts'} so far · ${left} min left`}
-      </span>
+    <section className="iii-cloud-watch" aria-label={title}>
       <span
         className="iii-cloud-watch-bar"
         title={`${clock(serving.since)} live, ${clock(new Date(until).toISOString())} the end`}
@@ -1014,6 +1011,9 @@ export function WatchStrip({ watch }: { watch: Watch }) {
             title={`${m.worker} restarted at ${clock(m.at)}`}
           />
         ))}
+      </span>
+      <span className="iii-cloud-desc">
+        {`Watching its first 10 minutes · ${seen.marks.length ? plural(seen.marks.length, 'restart') : 'no restarts'} · ${left} min left`}
       </span>
       {seen.names.length ? (
         <ul className="iii-cloud-wchips">

@@ -90,7 +90,7 @@ export function DeploymentCard({
   rollback,
   onRollback,
   histogram,
-  strip,
+  watch,
 }: {
   host: Host
   status: Status
@@ -104,8 +104,8 @@ export function DeploymentCard({
   onRollback: (d: CloudDeployment) => void
   /** Warnings and errors per few hours: the counts beside Logs. */
   histogram: LogHistogram | null
-  /** Under the header, after a deployment going on: the first 10 minutes of the one that serves. */
-  strip?: ReactNode
+  /** In the tile, under its address: the first 10 minutes of the one that serves, quietly. */
+  watch?: ReactNode
 }) {
   const domains = useCloud<Domains>(host, status, envId, '/domains').data?.domains ?? []
   const bars = useBars(status, envId)
@@ -175,7 +175,6 @@ export function DeploymentCard({
           </button>
         </div>
       ) : null}
-      {strip}
       <div className="iii-cloud-depcard-body">
         <Tile className="iii-cloud-deptile" {...(url ? { href: url, target: '_blank', rel: 'noreferrer' } : {})}>
           <span className="iii-cloud-row iii-cloud-strong">
@@ -190,6 +189,7 @@ export function DeploymentCard({
             </span>
           ) : null}
           <span className="iii-cloud-desc">{servingLine(status, serving, feed, members)}</span>
+          {watch}
         </Tile>
         <dl className="iii-cloud-depfacts">
           <div>

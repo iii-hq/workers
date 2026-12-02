@@ -403,19 +403,17 @@
   }
 }
 
-/* The first 10 minutes, a strip in the deployment card: the words, a thin bar with a mark at each restart, and under
-   them only the workers that restarted. */
-[data-iii-ui='iii-cloud'] .iii-cloud-depgoing.iii-cloud-watch {
-  flex-wrap: wrap;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-depgoing.iii-cloud-watch > .iii-cloud-desc {
-  flex: none;
+/* The first 10 minutes, quietly in the deployment's tile under its address: a hairline bar with a mark at each restart,
+   one faint line, and only the workers that restarted. */
+[data-iii-ui='iii-cloud'] .iii-cloud-watch {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-watch-bar {
   position: relative;
-  flex: 1;
-  min-width: 120px;
-  height: 4px;
+  height: 2px;
   border-radius: var(--radius-full);
   background: var(--color-edge);
 }
@@ -423,28 +421,18 @@
   position: absolute;
   inset: 0 auto 0 0;
   border-radius: inherit;
-  background: var(--color-ink);
+  background: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-watch-mark {
   position: absolute;
   top: 50%;
-  width: 10px;
-  height: 10px;
-  margin: -5px 0 0 -5px;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
   box-sizing: border-box;
   border: 2px solid var(--color-surface);
   border-radius: var(--radius-full);
   background: var(--color-warn);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-depgoing.iii-cloud-watch > .iii-cloud-wchips {
-  flex: 0 0 100%;
-}
-/* A phone: the words, the bar, the workers, each the strip's width, in that order. */
-@container iii-cloud-mng (max-width: 639px) {
-  [data-iii-ui='iii-cloud'] .iii-cloud-depgoing.iii-cloud-watch > * {
-    flex: 0 0 100%;
-    order: 0;
-  }
 }
 
 /* The rollback dialog: 640 wide, in bands (head, the well with the two cards and the bars, the lists, the warning, the foot). */

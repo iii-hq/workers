@@ -38,11 +38,12 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
     expect(btn('Fix with your agent')).toBeTruthy()
     expect(btn('Roll back to #5')).toBeTruthy()
 
-    // The watch is one strip in the deployment card: the window, a mark at each restart, and only who restarted.
+    // The watch sits quietly in the deployment's tile: a mark at each restart, one line, and only who restarted.
     const strip = el.querySelector(
       '[aria-label="dev deployment"] section[aria-label="Watching #6 for its first 10 minutes"]',
     )
-    expect(strip?.textContent).toContain('Watching #6 for its first 10 minutes · 3 restarts so far · 4 min left')
+    expect(strip?.closest('.iii-cloud-deptile')).not.toBeNull()
+    expect(strip?.textContent).toContain('Watching its first 10 minutes · 3 restarts · 4 min left')
     expect([...el.querySelectorAll('.iii-cloud-watch-mark')].map((m) => m.getAttribute('title'))).toEqual([
       'search restarted at 14:36',
       'search restarted at 14:37',
