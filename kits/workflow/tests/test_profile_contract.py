@@ -132,9 +132,15 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll({line.strip() for line in self.profile.splitlines()},
                           ["Orchestrator session: <own>"])
 
+    def test_every_start_is_titled_for_its_wake(self):
+        self.assertHasAll(self.profile, ['- passes `"title"`: what the run does',
+                                         'top-level keys: `idempotency_key`, `title`,',
+                                         '"title":"KAN-12 Summarize the API"',
+                                         '"action":"Workflow finished: <the title it was started with>"'])
+
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.24", "harness: ^1.11.4", 'iii-directory: ">=1.3.14"', "kanban: ^0.2.7"])
+                          ["version: 0.1.25", "harness: ^1.11.4", 'iii-directory: ">=1.3.14"', "kanban: ^0.2.7"])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
         self.assertHasAll(self.readme, [f"`{function}`" for function in NEW_FUNCTIONS])
@@ -770,7 +776,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_changelog_describes_0124(self):
         changelog = (KIT / "CHANGELOG.md").read_text()
-        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.1.24\n\n- **The planner is read-only in fact.**"))
+        self.assertIn("\n## 0.1.24\n\n- **The planner is read-only in fact.**", changelog)
         self.assertNotRegex(changelog.split("\n## 0.1.23", 1)[0], r"\b(MOT|KAN)-\d")
 
 

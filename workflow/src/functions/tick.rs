@@ -296,6 +296,20 @@ fn node_send_payload(
     if let Some(profile) = &node.agent.profile {
         payload["options"]["agent"] = json!(profile);
     }
+    // Set only when present: a `null` level would make the harness resolve it afresh.
+    // workflow::start refuses a native effort without a provider.
+    match (
+        node.agent.thinking_level(),
+        &node.agent.effort,
+        &node.agent.provider,
+    ) {
+        (Some(level), _, _) => payload["options"]["thinking_level"] = json!(level),
+        (None, Some(effort), Some(provider)) => {
+            payload["options"]["provider_options"] =
+                json!({ provider: { "reasoning_effort": effort } });
+        }
+        _ => {}
+    }
     // Only with a root: an explicit empty `fs_scope` clears the session's folder.
     if let Some(root) = node
         .agent
@@ -1795,6 +1809,34 @@ mod tests {
         assert!(
             !opening.contains("workflow-result::submit") && !opening.contains("JSON Schema"),
             "{opening}"
+        );
+    }
+
+    #[test]
+    fn node_send_payload_sends_the_node_effort() {
+        let send = |effort: Option<&str>, provider: Option<&str>| {
+            let def = def_with_default(None);
+            let mut node = node_with(None);
+            node.agent.effort = effort.map(str::to_string);
+            node.agent.provider = provider.map(str::to_string);
+            node_send_payload(&node, &def, &chat_record(), "n", "sid", "go".into())["options"]
+                .clone()
+        };
+        let options = send(Some("XHigh"), Some("claude-code"));
+        assert_eq!(options["thinking_level"], json!("xhigh"));
+        assert!(options.get("provider_options").is_none(), "{options}");
+
+        let options = send(Some("max"), Some("claude-code"));
+        assert_eq!(
+            options["provider_options"],
+            json!({"claude-code": {"reasoning_effort": "max"}})
+        );
+        assert!(options.get("thinking_level").is_none(), "{options}");
+
+        let options = send(None, Some("claude-code"));
+        assert!(
+            options.get("thinking_level").is_none() && options.get("provider_options").is_none(),
+            "{options}"
         );
     }
 
