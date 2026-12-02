@@ -1,6 +1,22 @@
 import type { Host } from '@iii-dev/console-ui'
-import { Button, Panel, Skeleton } from '@iii-dev/console-ui'
-import { RotateCcw, TriangleAlert } from 'lucide-react'
+import { Button, Panel, PanelHeader, Skeleton } from '@iii-dev/console-ui'
+import {
+  ArrowUp,
+  Ban,
+  Bot,
+  Check,
+  CircleCheck,
+  CirclePause,
+  CircleX,
+  GitCommitHorizontal,
+  GitMerge,
+  GitPullRequest,
+  Info,
+  type LucideIcon,
+  Plus,
+  RotateCcw,
+  TriangleAlert,
+} from 'lucide-react'
 import { type CSSProperties, type ReactNode, useEffect } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
@@ -23,7 +39,6 @@ import {
   cloudStageLabel,
   DOING,
   deployOrigin,
-  deployRows,
   failedStage,
   failureWords,
   isFailedDeploy,
@@ -262,15 +277,16 @@ export function nextAction(
         elsewhere: { initial: o.by ? o.by.charAt(0).toLowerCase() : null, deployId: running.id },
       }
     }
-    const stage = deployRows(running).find((r) => r.tone === 'live')
+    // Its progress is the deployment card's strip (canvas Ov2): here, only that nothing is asked of the person.
+    const said = running.commit.message?.split('\n')[0]
     return {
       state: 'running',
       wait: false,
       primary: false,
-      title: `Deployment #${running.number} is deploying`,
-      detail: `${stage ? `${stage.label}${stage.detail ? `: ${stage.detail}` : ''} · ` : ''}${minutesLabel(now - Date.parse(running.created_at))} so far.${serves ? ` ${serves} until it's live.` : ''}`,
+      title: `Deploying ${sha7(running.commit.sha)} to ${name}${said ? ` · ${said}` : ''}`,
+      detail: `${o.checked ? 'Checked here and passed. ' : ''}Nothing to do: you can leave this screen, the console tells you when it's live.`,
       action: {
-        label: `Watch deployment #${running.number}`,
+        label: 'Follow',
         kind: 'go',
         to: { at: 'deploy', env: envId, deploy: running.id },
       },
@@ -488,6 +504,23 @@ export function useBars(status: Status, envId: string) {
   }
 }
 
+/** Each state's round icon, and the mark on it: a failed deployment's red, a held one's amber. */
+const NEXT_ICON: Record<NextState, [LucideIcon, ('alert' | 'warn')?]> = {
+  held: [CirclePause, 'warn'],
+  running: [GitCommitHorizontal],
+  you: [Info],
+  agent: [Bot],
+  passed: [CircleCheck],
+  failed: [CircleX, 'alert'],
+  blocked: [Ban],
+  'pull-request': [GitPullRequest],
+  deploy: [GitCommitHorizontal],
+  promote: [GitMerge],
+  elsewhere: [ArrowUp],
+  empty: [Plus],
+  current: [Check],
+}
+
 /** The next-action card: the title, one sentence, and one action or none. */
 export function NextCard({
   host,
@@ -535,6 +568,8 @@ export function NextCard({
   }
   const variant = next.primary ? 'primary' : 'secondary'
   const stage = going ? going.stages.find((x) => x.status === 'in_progress' || x.status === 'running') : undefined
+  const [Icon, mark] = NEXT_ICON[next.state]
+  // Canvas Ov4: the header, then one row (a round icon, the title and its line, the buttons at the right).
   return (
     <section
       className="iii-cloud-next"
@@ -543,50 +578,58 @@ export function NextCard({
       data-wait={next.wait ? '' : undefined}
       data-failed={next.state === 'failed' ? '' : undefined}
     >
-      {next.elsewhere?.initial ? (
-        <span className="iii-cloud-avatar" aria-hidden>
-          {next.elsewhere.initial}
-        </span>
-      ) : null}
-      <div className="iii-cloud-next-text">
-        {next.state === 'elsewhere' ? null : <span className="iii-cloud-next-label">{label}</span>}
-        <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
-        <p className="iii-cloud-desc">{monoShas(next.detail)}</p>
-      </div>
-      {aside ? <p className="iii-cloud-desc iii-cloud-next-aside">{aside}</p> : null}
-      {blocked ? (
-        <p className="iii-cloud-desc iii-cloud-next-aside" role="status">
-          {LOCKED_WHY}
-        </p>
-      ) : null}
-      {again && !again.checking && (again.error || again.at) ? (
-        <p className="iii-cloud-desc iii-cloud-next-aside" role="status">
-          {again.error
-            ? `Couldn't check again: ${again.error.message || again.error.code}`
-            : `Checked ${clock(again.at ?? '')}`}
-        </p>
-      ) : null}
-      {again ? (
-        <Button variant="secondary" disabled={again.checking} onClick={again.refetch}>
-          {again.checking ? 'Checking…' : 'Check again'}
-        </Button>
-      ) : null}
-      {buttons ? (
-        <div className="iii-cloud-next-actions">{buttons}</div>
-      ) : act?.kind === 'link' ? (
-        <Button variant={variant} asChild>
-          <a href={act.href} target="_blank" rel="noreferrer">
+      <PanelHeader className="iii-cloud-panel-head iii-cloud-next-head">
+        <span className="iii-cloud-next-label">{label}</span>
+        {again && !again.checking && (again.error || again.at) ? (
+          <span className="iii-cloud-desc" role="status">
+            {again.error
+              ? `Couldn't check again: ${again.error.message || again.error.code}`
+              : `Checked ${clock(again.at ?? '')}`}
+          </span>
+        ) : null}
+        {again ? (
+          <Button variant="secondary" size="sm" disabled={again.checking} onClick={again.refetch}>
+            {again.checking ? 'Checking…' : 'Check again'}
+          </Button>
+        ) : null}
+      </PanelHeader>
+      <div className="iii-cloud-next-row">
+        {next.elsewhere?.initial ? (
+          <span className="iii-cloud-avatar" aria-hidden>
+            {next.elsewhere.initial}
+          </span>
+        ) : (
+          <span className="iii-cloud-next-icon" data-mark={mark} aria-hidden>
+            <Icon />
+          </span>
+        )}
+        <div className="iii-cloud-next-text">
+          <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
+          <p className="iii-cloud-desc">{monoShas(next.detail)}</p>
+        </div>
+        {aside ? <p className="iii-cloud-desc iii-cloud-next-aside">{aside}</p> : null}
+        {blocked ? (
+          <p className="iii-cloud-desc iii-cloud-next-aside" role="status">
+            {LOCKED_WHY}
+          </p>
+        ) : null}
+        {buttons ? (
+          <div className="iii-cloud-next-actions">{buttons}</div>
+        ) : act?.kind === 'link' ? (
+          <Button variant={variant} asChild>
+            <a href={act.href} target="_blank" rel="noreferrer">
+              {act.label}
+              <NewTabHint />
+            </a>
+          </Button>
+        ) : act ? (
+          <Button variant={variant} disabled={blocked} onClick={press}>
             {act.label}
-            <NewTabHint />
-          </a>
-        </Button>
-      ) : act ? (
-        <Button variant={variant} disabled={blocked} onClick={press}>
-          {act.label}
-        </Button>
-      ) : null}
+          </Button>
+        ) : null}
+      </div>
       {going ? (
-        <div className="iii-cloud-next-bar" data-indent={next.elsewhere?.initial ? '' : undefined}>
+        <div className="iii-cloud-next-bar">
           <StageBar parts={parts} scaleMs={bars.scaleMs} size="card" label={`Stages of deployment #${going.number}`} />
           <span className="iii-cloud-mono iii-cloud-next-so">
             {took(bars.now - Date.parse(going.created_at))} so far

@@ -138,59 +138,104 @@
   outline-offset: 2px;
 }
 
-/* Phone: segments of equal width that fill the row, row titles 16/600. */
-[data-iii-ui='iii-cloud'] .iii-cloud-seg {
-  display: flex;
-  width: auto;
-  max-width: none;
-  margin: 8px 12px 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-seg-item {
-  flex: 1 1 0;
-}
-
-/* The environment page: the next-action card, Live now, and the footer line. */
+/* Canvas Ov4: a header, then one row (round icon, the title and its line, the buttons at the right); what a state
+   draws under it (the stages, the issues, the commits) sits under the row, inside the card. */
 [data-iii-ui='iii-cloud'] .iii-cloud-next {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px 18px;
+  flex-direction: column;
   border: 1px solid var(--color-edge);
   border-radius: var(--radius-xl);
   background: var(--color-panel-raised);
+  overflow: hidden;
 }
-/* A strong outline: the card waits for the person; a failed one is outlined in alert. */
+/* A strong outline: the card waits for the person; a plain one: they can leave. */
 [data-iii-ui='iii-cloud'] .iii-cloud-next[data-wait] {
+  border-width: 1.5px;
   border-color: var(--color-ink);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-next[data-failed] {
-  border-color: var(--color-alert);
+[data-iii-ui='iii-cloud'] .iii-cloud-next-head {
+  gap: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next-label {
+  margin-right: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next-row > :not(.iii-cloud-next-text) {
+  flex-shrink: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-full);
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next-icon > svg {
+  width: 16px;
+  height: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next[data-state='empty'] .iii-cloud-next-icon {
+  border-style: dashed;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next-icon[data-mark]::after {
+  content: '';
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--color-panel-raised);
+  border-radius: var(--radius-full);
+  background: var(--color-warn);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next-icon[data-mark='alert']::after {
+  background: var(--color-alert);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-next-text {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-next-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--color-ink-faint);
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-next-title {
   margin: 0;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.4;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-next > :not(.iii-cloud-next-text) {
-  flex-shrink: 0;
+/* What sits under the row lines up with the text, past the icon. */
+[data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-bar,
+[data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-more {
+  margin: -4px 16px 16px 62px;
 }
+/* A phone: no icon, the text, then the buttons the card's width (canvas Ov3). */
 @container iii-cloud-mng (max-width: 639px) {
-  [data-iii-ui='iii-cloud'] .iii-cloud-next {
+  [data-iii-ui='iii-cloud'] .iii-cloud-next-row {
     flex-direction: column;
     align-items: stretch;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-next-icon {
+    display: none;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-next-aside {
+    text-align: left;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-bar,
+  [data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-more {
+    margin-left: 16px;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-next[data-failed] .iii-cloud-next-actions {
+    padding-left: 0;
   }
 }
 
@@ -275,36 +320,23 @@
   white-space: nowrap;
 }
 
-/* A deployment someone pushed from another machine: their initial, the card, and its stages to the same scale. */
-[data-iii-ui='iii-cloud'] .iii-cloud-next[data-state='elsewhere'] {
-  flex-wrap: wrap;
-  row-gap: 16px;
-  column-gap: 14px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-next[data-state='elsewhere'] > .iii-cloud-next-text {
-  flex: 1;
-}
+/* A deployment someone pushed from another machine: their initial for the icon, and its stages to the same scale. */
 [data-iii-ui='iii-cloud'] .iii-cloud-avatar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   border-radius: var(--radius-full);
   background: var(--color-surface);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-bar {
-  flex: 0 0 100%;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px 16px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-next-bar[data-indent] {
-  padding-left: 50px;
-  box-sizing: border-box;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-next-so {
   font-size: 12px;
@@ -607,34 +639,11 @@
 }
 
 /* Next: how the environment deploys, beside the text; what blocks a deploy, under it (canvas Env5, Env6). */
-[data-iii-ui='iii-cloud'] .iii-cloud-next:has(> .iii-cloud-next-more) {
-  flex-wrap: wrap;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-text {
-  flex: 1;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-next-aside {
   display: flex;
   flex-direction: column;
   margin: 0;
   text-align: right;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-more {
-  flex: 0 0 100%;
-}
-/* A phone's card is one column: nothing wraps into a second one, and the text takes only its height. */
-@container iii-cloud-mng (max-width: 639px) {
-  [data-iii-ui='iii-cloud'] .iii-cloud-next:has(> .iii-cloud-next-more) {
-    flex-wrap: nowrap;
-  }
-  [data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-text,
-  [data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-more {
-    flex: none;
-  }
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-next[data-state='blocked'] {
-  border-color: var(--color-warn);
-  background: var(--color-warn-muted);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-planissues {
   margin: 0;
@@ -800,8 +809,14 @@
 }
 
 /* A failed deployment (canvas Env7) and a promotion (Env9): the buttons, and the commits under the text. */
-[data-iii-ui='iii-cloud'] .iii-cloud-next[data-failed] {
-  background: var(--color-alert-muted);
+/* A failed one's ways out sit under its text (canvas Ov4). */
+[data-iii-ui='iii-cloud'] .iii-cloud-next[data-failed] .iii-cloud-next-row {
+  flex-wrap: wrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-next[data-failed] .iii-cloud-next-actions {
+  flex: 0 0 100%;
+  justify-content: flex-start;
+  padding-left: 46px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-next-actions {
   display: flex;
@@ -959,6 +974,19 @@
 }
 
 /* The deployment that serves: the address and the facts, then its machines, logs and the rollback. */
+/* A deployment going on, over the one that serves (canvas Ov2). */
+[data-iii-ui='iii-cloud'] .iii-cloud-depgoing {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-depgoing > .iii-cloud-desc {
+  flex: 1;
+  min-width: 0;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-depcard-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1213,4 +1241,77 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-ovhead-line svg {
   width: 14px;
   height: 14px;
+}
+
+/* Activity (canvas Ov1): a round icon, who · what, a faint line, when. */
+[data-iii-ui='iii-cloud'] .iii-cloud-activity {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-actrow {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 16px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-actrow + .iii-cloud-actrow {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-acticon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-full);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-acticon > svg {
+  width: 14px;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-twolines > .iii-cloud-acttext {
+  white-space: normal;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-actwhen {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* A phone's overview (canvas Ov3): the head stacked with its two buttons the width, the deployment card's address,
+   number, times and check (what it is built from and its domains stay on a wide pane), and Workers as its header. */
+@container iii-cloud-mng (max-width: 639px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-ovhead {
+    flex-wrap: wrap;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-ovhead-text {
+    flex: 0 0 100%;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-ovhead > .iii-cloud-ovlink,
+  [data-iii-ui='iii-cloud'] .iii-cloud-depcard-foot > .iii-cloud-ovlink {
+    flex: 1;
+    justify-content: center;
+    min-height: 44px;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-depfacts > [data-wide],
+  [data-iii-ui='iii-cloud'] .iii-cloud-deptile > .iii-cloud-desc,
+  [data-iii-ui='iii-cloud'] .iii-cloud-depcard-foot > :not(.iii-cloud-ovlink),
+  [data-iii-ui='iii-cloud'] .iii-cloud-wgroups {
+    display: none;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-deptile {
+    min-height: 0;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-depgoing {
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-depgoing > .iii-cloud-desc {
+    flex: 0 0 100%;
+    order: 1;
+  }
 }

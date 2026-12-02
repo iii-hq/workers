@@ -8,7 +8,23 @@ import { valueItem } from '../fixtures/values'
 import { when } from '../model'
 import type { Status, Values } from '../types'
 import type { Call } from './host'
-import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, place, text, type, ui, usePage } from './util'
+import {
+  board,
+  btn,
+  byText,
+  click,
+  cloudAnswers,
+  ctx,
+  el,
+  flush,
+  mount,
+  place,
+  text,
+  type,
+  ui,
+  usePage,
+  where,
+} from './util'
 
 usePage()
 
@@ -32,7 +48,7 @@ const cells = (name: string) => {
 }
 const action = (name: string) => rowOf(name)?.querySelector('td:last-child button')
 const saveInAdd = () => [...el.querySelectorAll('.iii-cloud-set-add button')].find((b) => b.textContent === 'Save')
-const path = () => el.querySelector('[role=toolbar] nav')?.textContent
+const path = where
 const area = () => el.querySelector('[role=dialog] textarea') as HTMLTextAreaElement
 async function typeArea(value: string) {
   await act(async () => {

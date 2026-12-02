@@ -12,14 +12,14 @@ import { hubOf } from '../hub'
 import { appFile, withAppFile } from '../model'
 import { secretsNote } from '../parts'
 import type { Deploy, Status } from '../types'
-import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, text, usePage } from './util'
+import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, text, usePage, where } from './util'
 
 usePage()
 
 const settle = async () => {
   for (let i = 0; i < 5; i++) await flush()
 }
-const path = () => el.querySelector('[role=toolbar] nav')?.textContent
+const path = where
 const card = () => el.querySelector('section[aria-label=Next]')
 /** The clock 30 min on: what went live in the fixtures is past its first 10 minutes, so Live now is the strip again. */
 const later = () => {
@@ -169,16 +169,15 @@ describe('the next-action card: one state for each combination of Env2', () => {
     expect(n.detail).toContain('It waits for you.')
   })
 
-  it('a deployment is running: Watch deployment #7, to that deployment on the Deploy place', () => {
+  it('a deployment is running: nothing to do, and Follow goes to that deployment (canvas Ov2)', () => {
     const n = next(dev({ deploys: [running7, ...devDeploys] }))
     expect(n).toMatchObject({
       state: 'running',
       wait: false,
-      action: { label: 'Watch deployment #7', kind: 'go', to: { at: 'deploy', env: DEV.id, deploy: 'dep-7' } },
+      action: { label: 'Follow', kind: 'go', to: { at: 'deploy', env: DEV.id, deploy: 'dep-7' } },
     })
-    expect(n.title).toBe('Deployment #7 is deploying')
-    expect(n.detail).toContain('Workers: 2 of 3 ready')
-    expect(n.detail).toContain("dev serves #6 until it's live.")
+    expect(n.title).toMatch(new RegExp(`^Deploying ${running7.commit.sha.slice(0, 7)} to dev`))
+    expect(n.detail).toContain("Nothing to do: you can leave this screen, the console tells you when it's live.")
   })
 
   it('a deployment iii cloud holds for approval needs you: Review it, on the Deploy place', () => {
@@ -442,9 +441,11 @@ describe('the environment page', () => {
     expect(side('Workers')).toContain('appRunning')
     expect(side('Data')).toContain('Postgres primaryShared · used by databaseReady')
     expect(side('Data')).toContain('State defaultused by stateReady')
-    expect(el.querySelector('[aria-label="Activity"]')).toBeNull()
     expect(side('Other environments')).toContain('production')
-    expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toBe('Secrets and variables · 22')
+    // Activity closes the overview (canvas Ov1), the secrets under it with their count.
+    expect(el.querySelector('[aria-label="Activity"] .iii-cloud-depfoot')?.textContent).toBe(
+      'The newest entries of dev: checks here and deployments.Secrets and variables · 22',
+    )
     expect(text()).not.toContain("iii cloud's console")
     // Every link to the console is a page it has: never `/<team>/<project>` and never `/variables`.
     const hrefs = [...el.querySelectorAll('a')]
@@ -514,7 +515,7 @@ describe('the environment page', () => {
     await click(btn('Deploy to dev'))
     await settle()
     expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Check')
     expect(text()).toContain('Commit something first')
   })
 
@@ -534,13 +535,13 @@ describe('the environment page', () => {
     await settle()
     await click(btn('Deploy to dev'))
     expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({ run: true, from_page: true })
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Check')
   })
 
   it.each([
-    ['Open the check', { check: needsYou }, 'Home / registry · dev / Deploy'],
-    ['Review and deploy', { check: passed }, 'Home / registry · dev / Deploy'],
-    ['Watch deployment #7', { deploys: [running7, ...devDeploys] }, 'Home / registry · dev / Deploy'],
+    ['Open the check', { check: needsYou }, 'Home / registry · dev / Check'],
+    ['Review and deploy', { check: passed }, 'Home / registry · dev / Check'],
+    ['Follow', { deploys: [running7, ...devDeploys] }, 'Home / registry · dev / Check'],
   ] as [
     string,
     Partial<Status>,
@@ -629,7 +630,7 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
     await settle()
     expect(card()?.getAttribute('data-state')).toBe('blocked')
     expect(card()?.querySelector('.iii-cloud-next-title')?.textContent).toBe("main can't deploy to production")
-    expect(card()?.querySelector('.iii-cloud-desc')?.textContent).toBe(
+    expect(card()?.querySelector('.iii-cloud-next-text .iii-cloud-desc')?.textContent).toBe(
       'iii cloud checked main at a9f74ad with api/worker-compose-prod.yaml: 2 problems block a deploy. They are in the repository, so they are fixed in your folder and merged into main.',
     )
     const issues = [...el.querySelectorAll('.iii-cloud-planissue')].map((r) => r.textContent)
@@ -687,14 +688,15 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
     expect(reads(h).filter((p) => /\/(health|machines|logs)/.test(p))).toEqual([])
     const live = el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
     expect(live).toContain('Deploys fromA pull request into main')
+    // iii cloud's own log, who · what (canvas Ov5); this machine's check of production would lead it.
     const rows = [...el.querySelectorAll('[aria-label="Activity"] li')].map(
-      (r) => r.querySelector('.iii-cloud-text')?.textContent,
+      (r) => r.querySelector('.iii-cloud-acttext')?.textContent,
     )
     expect(rows).toEqual([
-      '#19 expired after 24 hours',
-      '#19 needs your action',
-      'Dana started #19 of a9f74ad',
-      'You changed settings of production',
+      'iii cloud · #19 expired after 24 hours.',
+      'iii cloud · #19 needs your action.',
+      'Dana · Started #19 of a9f74ad.',
+      'You · Changed settings of production.',
     ])
     expect(el.querySelector('[aria-label="Workers"]')).toBeNull()
   })

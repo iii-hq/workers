@@ -19,6 +19,7 @@ import {
   text,
   type,
   usePage,
+  where,
 } from './util'
 
 usePage()
@@ -26,14 +27,16 @@ usePage()
 const settle = async () => {
   for (let i = 0; i < 5; i++) await flush()
 }
-const path = () => el.querySelector('[role=toolbar] nav')?.textContent
+const path = where
 /** New environment, in the sidebar's environment menu; the reason it is off is the menu's line under it. */
 const envMenu = () => el.querySelector('[role=menu][aria-label$=" environments"]')
 const newEnvRow = () =>
   [...(envMenu()?.querySelectorAll('[role=menuitem]') ?? [])].find(
     (x) => x.textContent === 'New environment',
   ) as HTMLButtonElement
-const trigger = () => el.querySelector('button.iii-cloud-sel') as HTMLButtonElement
+/** The top bar's project menu (canvas Ov1), and its team and account menu. */
+const trigger = () => el.querySelector('button[aria-label^="Project:"]') as HTMLButtonElement
+const teamTrigger = () => el.querySelector('button[aria-label^="Team:"]') as HTMLButtonElement
 const items = () => [...el.querySelectorAll('[role=menu][aria-label="Projects on this machine"] [role=menuitemradio]')]
 const uses = (h: { calls: { id: string; payload?: Record<string, unknown> }[] }) =>
   h.calls.filter((c) => c.id === 'iii-cloud::project::use').map((c) => c.payload)
@@ -145,23 +148,24 @@ describe('Home (board Home4)', () => {
     await board('home')
     await settle()
     await click(btn('Open the check'))
-    expect(path()).toBe('Home / release-control · test / Deploy')
+    expect(path()).toBe('Home / release-control · test / Check')
   })
 })
 
 describe('The project selector (board Home2)', () => {
-  it('the Home icon returns Home, and the breadcrumb says Home too', async () => {
+  it('All projects returns Home, and the path says Home too', async () => {
     await board('home-selector')
     await settle()
     expect(path()).toBe('Home / registry-2 · dev')
-    await click(btn('Home'))
+    await click(btn('All projects'))
     expect(path()).toBe('Home')
   })
 
-  it('the project at the top is a button with its name and team; it opens Projects on this machine', async () => {
+  it('the project at the top is a button with its name, after the team; it opens Projects on this machine', async () => {
     await board('home-selector')
     await settle()
-    expect(trigger().textContent).toBe('rregistry-2team iii')
+    expect(trigger().textContent).toBe('rregistry-2')
+    expect(teamTrigger().textContent).toBe('iteam iiiDeveloper')
     expect(items()).toHaveLength(0)
     await click(trigger())
     await settle()
@@ -212,7 +216,11 @@ describe('The project selector (board Home2)', () => {
     expect(newEnvRow().disabled).toBe(true)
     expect(envMenu()?.textContent).toContain('Only Owners and Admins of team iii add one')
     expect(el.querySelector('[role=dialog]')).toBeNull()
-    expect(text()).toContain('ana@example.com · Developer')
+    // Who is signed in, and as what, is the top bar's team menu.
+    expect(teamTrigger().textContent).toContain('Developer')
+    expect(el.querySelector('[role=menu][aria-label="Account"]')).toBeNull()
+    await click(teamTrigger())
+    expect(el.querySelector('[role=menu][aria-label="Account"]')?.textContent).toContain('Signed in as')
   })
 
   it('an API key: it needs a browser sign-in', async () => {
@@ -256,7 +264,7 @@ describe('New environment (board Home3)', () => {
     // The compose file and the branch are picked here, the selected environment's file and the default branch first.
     expect(dialog()?.querySelector<HTMLSelectElement>('#iii-cloud-ne-file')?.value).toBe('worker-compose.yaml')
     expect(dialog()?.querySelector<HTMLSelectElement>('#iii-cloud-ne-branch')?.value).toBe('main')
-    expect(text()).toContain('bruno@example.com · Admin')
+    expect(teamTrigger().textContent).toContain('Admin')
   })
 
   it('the board as it is: name typed, address, branch, the three cards, the notice, the links', async () => {

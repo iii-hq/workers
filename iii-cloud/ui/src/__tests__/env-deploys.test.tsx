@@ -6,14 +6,30 @@ import { DEV, devDeploys, devList } from '../fixtures/deploys'
 import { envPageStatus } from '../fixtures/overview'
 import { deployOrigin, deployState, servingId, when } from '../model'
 import type { CloudDeployment, Status } from '../types'
-import { board, btn, byText, click, cloudAnswers, ctx, el, flush, lastCall, mount, text, ui, usePage } from './util'
+import {
+  board,
+  btn,
+  byText,
+  click,
+  cloudAnswers,
+  ctx,
+  el,
+  flush,
+  lastCall,
+  mount,
+  place,
+  text,
+  ui,
+  usePage,
+  where,
+} from './util'
 
 usePage()
 
 const settle = async () => {
   for (let i = 0; i < 5; i++) await flush()
 }
-const path = () => el.querySelector('[role=toolbar] nav, [role=toolbar] h2')?.textContent
+const path = where
 const rows = () => [...el.querySelectorAll('li.iii-cloud-dep')]
 const rowOf = (n: number) => rows().find((r) => r.textContent?.startsWith(`#${n}`))
 const cloud = cloudAnswers({
@@ -23,7 +39,7 @@ const cloud = cloudAnswers({
 
 describe('Deployments', () => {
   it('one row per deployment: its word, its title and its line are the ones every other place uses', async () => {
-    await board('env-page')
+    await board('env-page', ctx({ at: 'deployments', env: DEV.id }))
     await settle()
     expect(rows().map((r) => r.querySelector('.iii-cloud-mono')?.textContent)).toEqual([
       '#6',
@@ -56,7 +72,7 @@ describe('Deployments', () => {
   })
 
   it('a failed one says its cause in a sentence and has Open; the others have no Open', async () => {
-    await board('env-page')
+    await board('env-page', ctx({ at: 'deployments', env: DEV.id }))
     await settle()
     expect(rowOf(2)?.textContent).toContain(
       'Your app starts its own web server; iii cloud only sends traffic to its http package',
@@ -99,13 +115,13 @@ describe('Deployments', () => {
         person_problems: [],
       } as never,
     }
-    await mount(status, ctx({ at: 'env', env: DEV.id }), cloud)
+    await mount(status, ctx({ at: 'deployments', env: DEV.id }), cloud)
     await settle()
     expect(rowOf(6)?.textContent).toContain('you, from this machine · checked, your agent fixed 2')
     expect(rowOf(5)?.textContent).toContain('you, from this machine · checked')
     expect(rowOf(5)?.textContent).not.toContain('your agent')
     // A check of a hand-off that is no longer on file: said without a count.
-    await mount({ ...status, handoff_brief: null }, ctx({ at: 'env', env: DEV.id }, 2), cloud)
+    await mount({ ...status, handoff_brief: null }, ctx({ at: 'deployments', env: DEV.id }, 2), cloud)
     await settle()
     expect(rowOf(6)?.textContent).toContain("checked, with your agent's fixes")
   })
@@ -118,19 +134,19 @@ describe('Deployments', () => {
       replaced_by: 'dep-5',
     }
     const status = { ...envPageStatus, deploys: [devDeploys[0], devDeploys[1], canceled] }
-    await mount(status, ctx({ at: 'env', env: DEV.id }), cloud)
+    await mount(status, ctx({ at: 'deployments', env: DEV.id }), cloud)
     await settle()
     expect(rowOf(4)?.textContent).toContain('Canceled')
     expect(rowOf(4)?.textContent).toContain('#5 replaced it before approval')
   })
 
   it('its header goes to iii cloud for the full list and the logs; with none yet it says so', async () => {
-    await board('env-page')
+    await board('env-page', ctx({ at: 'deployments', env: DEV.id }))
     await settle()
     expect(byText('a', 'All, with their logs, in iii cloud')?.getAttribute('href')).toBe(
       'https://cloud.iii.dev/iii/registry/dev/deployments',
     )
-    await mount({ ...envPageStatus, deploys: [] }, ctx({ at: 'env', env: DEV.id }, 2), cloudAnswers({}))
+    await mount({ ...envPageStatus, deploys: [] }, ctx({ at: 'deployments', env: DEV.id }, 2), cloudAnswers({}))
     await settle()
     expect(text()).toContain('No deployments of dev yet')
   })
@@ -170,7 +186,7 @@ describe("a failed deployment's record (Env3)", () => {
     }
     expect(el.querySelector('pre.iii-cloud-log')?.textContent).toContain('group app has no http package')
     expect(byText('a', 'Full log in iii cloud')?.getAttribute('href')).toContain('/deployments/2')
-    expect(el.querySelector('aside')).toBeNull()
+    expect(place()).toBe('Deployments')
     expect(el.querySelector('[role=toolbar]')?.textContent).toContain('Failed')
     // No rollback, no log tabs, no stages list: iii cloud has them, and no call asks for them.
     for (const gone of ['Roll back', 'Errors only', 'Open that deployment', 'Stages']) expect(t).not.toContain(gone)
@@ -333,22 +349,22 @@ describe('Open on a row', () => {
   it('each Open names its deployment; a held one opens the Deploy screen, where it says what to do; a failed one its record', async () => {
     const held = { ...devDeploys[0], status: 'needs_action' as const, outcome: 'running' as const, finished_at: null }
     const status = { ...envPageStatus, deploys: [held, ...devDeploys.slice(1)] }
-    await mount(status, ctx({ at: 'env', env: DEV.id }), cloud)
+    await mount(status, ctx({ at: 'deployments', env: DEV.id }), cloud)
     await settle()
     expect(btn(`Open deployment #${held.number}`)).toBeTruthy()
     await click(btn(`Open deployment #${held.number}`))
     await settle()
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Check')
     // No passed check matches it: it says to check first, with no Confirm to press.
     expect(btn('Confirm deploy')).toBeNull()
     expect(btn('Check dev here')).toBeTruthy()
-    await mount(envPageStatus, ctx({ at: 'env', env: DEV.id }, 2), cloud)
+    await mount(envPageStatus, ctx({ at: 'deployments', env: DEV.id }, 2), cloud)
     await settle()
     await click(btn('Open deployment #2'))
     await settle()
     expect(path()).toBe('Home / registry · dev / Deployment #2')
-    // The path's environment is the way back.
-    await click(byText('button', 'registry · dev'))
-    expect(path()).toBe('Home / registry · dev')
+    // Its title leads with the way back to the Deployments place (canvas Ov6).
+    await click(byText('button', 'Deployments'))
+    expect(path()).toBe('Home / registry · dev / Deployments')
   })
 })

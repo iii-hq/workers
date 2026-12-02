@@ -21,6 +21,7 @@ import {
   text,
   ui,
   usePage,
+  where,
 } from './util'
 
 usePage()
@@ -35,7 +36,7 @@ const openOf = (name: string) =>
 const uses = (h: { calls: Call[] }) => h.calls.filter((c) => c.id === 'iii-cloud::project::use').map((c) => c.payload)
 const reads = (h: { calls: Call[] }) =>
   h.calls.filter((c) => c.id === 'iii-cloud::api').map((c) => String(c.payload?.path))
-const path = () => el.querySelector('[role=toolbar] nav')?.textContent
+const path = where
 const showStart = async (status: Status = startStatus, answers = {}) => {
   const h = await mount(status, ctx({ at: 'start' }), { ...cloudAnswers(startCloud), ...answers })
   await settle()
@@ -116,7 +117,7 @@ describe('Home (desktop)', () => {
     expect(homeCell('registry', 'production', 'last')).toBe('Open the check')
     expect(homeNames()[0]).toBe('registry')
     await click(btn('Open the check'))
-    expect(path()).toBe('Home / registry · production / Deploy')
+    expect(path()).toBe('Home / registry · production / Check')
   })
 
   it('a deploy going and something waiting: what waits wins the row, with its action', async () => {

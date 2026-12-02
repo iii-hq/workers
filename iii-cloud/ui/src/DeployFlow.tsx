@@ -16,7 +16,7 @@ import {
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Check, ChevronDown, ChevronUp, Circle, CircleCheck, CircleDot, Copy, TriangleAlert, X } from 'lucide-react'
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react'
 import { type Cloud, cloudWrite, useCloud } from './api'
 import { clock, useLaunch } from './asked'
 import {
@@ -75,6 +75,7 @@ import {
 } from './model'
 import {
   Fresh,
+  InShell,
   LinkButton,
   Mono,
   NewTabHint,
@@ -133,6 +134,7 @@ function Choice({ line, children }: { line: string; children: ReactNode }) {
 
 /** Deploying from this page: one header, then the body the state asks for. */
 export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteAt<'deploy'>>) {
+  const inShell = useContext(InShell)
   const act = useActions(host)
   const env = route.env
   const state = envState(status, env)
@@ -256,7 +258,7 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
         go={go}
         narrow={narrow}
         rule
-        end={<Fresh host={host} status={status} narrow={narrow} />}
+        end={inShell ? undefined : <Fresh host={host} status={status} narrow={narrow} />}
       />
       <div className="iii-cloud-body iii-cloud-scroll">
         <div className="iii-cloud-depcol">

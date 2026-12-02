@@ -3,12 +3,25 @@
 // through `iii-cloud::api`; a read that fails or answers nothing hides its part.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Panel, PanelHeader } from '@iii-dev/console-ui'
-import { Box, Database, HardDrive, Layers, ListOrdered, type LucideIcon } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { Panel, PanelHeader, Skeleton } from '@iii-dev/console-ui'
+import {
+  ArrowRight,
+  Box,
+  CircleCheck,
+  CircleX,
+  Database,
+  HardDrive,
+  Layers,
+  ListOrdered,
+  LoaderCircle,
+  type LucideIcon,
+  Rocket,
+  RotateCw,
+  SlidersHorizontal,
+} from 'lucide-react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useCloud } from './api'
-import { clock } from './asked'
-import { plural, type Tone, when } from './model'
+import { ago, plural, sha7, type Tone } from './model'
 import { Dot, Mono, NewTabHint, SectionCard, StatePill } from './parts'
 import type { Route } from './route'
 import type { Activity, CloudPlan, Health, LogHistogram, Machines, PlanIssue, Resources, Status } from './types'
@@ -284,36 +297,130 @@ export function DataPanel({ host, status, envId }: { host: Host; status: Status;
   )
 }
 
-/** "Bruno started #19 of a9f74ad", "#19 expired after 24 hours": iii cloud's summary, with who did it. */
-export function activityLine(e: Activity['entries'][number], me: string | null | undefined): string {
-  const said = e.summary.replace(/\.$/, '').replace(/\b[Dd]eployment #/g, '#')
-  if (e.actor.type !== 'user') return said
-  const who = e.actor.id && e.actor.id === me ? 'You' : e.actor.name
-  return `${who} ${said.charAt(0).toLowerCase()}${said.slice(1)}`
-}
-
 const SHOWN = 6
 
-/** What happened to the environment, newest first: who started a deploy, what waited, what expired. */
-export function ActivityPanel({ host, status, envId }: { host: Host; status: Status; envId: string }) {
+const ACT_ICON: Record<string, LucideIcon> = {
+  check: CircleCheck,
+  failed: CircleX,
+  running: LoaderCircle,
+  settings: SlidersHorizontal,
+  restart: RotateCw,
+  deployment: Rocket,
+}
+const actIcon = (type: string) =>
+  ACT_ICON[
+    /fail|expire|crashloop/.test(type)
+      ? 'failed'
+      : /restart/.test(type)
+        ? 'restart'
+        : /environment\.update|settings|domain/.test(type)
+          ? 'settings'
+          : 'deployment'
+  ]
+
+/** This machine's check of the environment, as an Activity row: what it found, and how it ran. */
+function checkRow(c: NonNullable<Status['check']>) {
+  const sha = sha7(c.commit)
+  const running = c.run?.status === 'running'
+  const n = c.problems.length
+  return {
+    id: `check-${c.id}`,
+    at: c.checked_at,
+    who: 'This machine',
+    what: running
+      ? `Checking ${sha}`
+      : c.ready
+        ? `Checked ${sha}: passed, ready to deploy.`
+        : `Checked ${sha}: ${plural(n, 'problem')} to fix.`,
+    sub: [
+      c.plan.status === 'clean' ? 'Plan accepted' : null,
+      c.run?.status === 'passed' ? 'ran here the way iii cloud will' : null,
+    ]
+      .filter(Boolean)
+      .join(' · '),
+    icon: running ? ACT_ICON.running : c.ready ? ACT_ICON.check : ACT_ICON.failed,
+  }
+}
+
+/**
+ * What happened to the environment, newest first (canvas Ov1): this machine's check, then iii cloud's own log (who
+ * started a deploy, what went live, waited, failed or expired, a change of settings). "All deployments" opens the place.
+ */
+export function ActivityPanel({
+  host,
+  status,
+  envId,
+  go,
+  foot,
+}: {
+  host: Host
+  status: Status
+  envId: string
+  go: (r: Route) => void
+  foot?: ReactNode
+}) {
   const team = status.project?.team?.id
   const cp = status.project?.cloud_project?.id
-  const a = useCloud<Activity>(host, status, null, team && cp ? `/teams/${team}/projects/${cp}/activity` : null).data
+  const a = useCloud<Activity>(host, status, null, team && cp ? `/teams/${team}/projects/${cp}/activity` : null)
   // "#19 started" adds nothing to who started it: the start of a deployment is left out.
-  const mine = a?.entries.filter((e) => e.environment_id === envId && e.type !== 'deployment.start') ?? []
-  if (!mine.length) return null
+  const mine = a.data?.entries.filter((e) => e.environment_id === envId && e.type !== 'deployment.start') ?? []
   const me = status.connection.user?.id
+  const c = status.check?.environment_id === envId ? status.check : null
+  const env = status.project?.environments.find((e) => e.id === envId)?.name ?? 'this environment'
+  const rows = [
+    ...(c ? [checkRow(c)] : []),
+    ...mine.map((e) => {
+      const said = e.summary.replace(/\.$/, '').replace(/\b[Dd]eployment #/g, '#')
+      const who = e.actor.type !== 'user' ? 'iii cloud' : e.actor.id && e.actor.id === me ? 'You' : e.actor.name
+      return {
+        id: e.id,
+        at: e.at,
+        who,
+        what: `${said.charAt(0).toUpperCase()}${said.slice(1)}.`,
+        sub: '',
+        icon: actIcon(e.type),
+      }
+    }),
+  ]
+    .sort((x, y) => Date.parse(y.at) - Date.parse(x.at))
+    .slice(0, SHOWN)
   return (
-    <SectionCard title="Activity" flush>
-      <ol className="iii-cloud-siderows">
-        {mine.slice(0, SHOWN).map((e) => (
-          <li key={e.id} className="iii-cloud-siderow">
-            <Dot tone={/expire|fail/.test(e.type) ? 'warn' : 'ghost'} />
-            <span className="iii-cloud-text">{activityLine(e, me)}</span>
-            <span className="iii-cloud-desc">{`${when(e.at)}${when(e.at).includes(':') ? '' : ` ${clock(e.at)}`}`}</span>
-          </li>
-        ))}
-      </ol>
-    </SectionCard>
+    <Panel className="iii-cloud-panel" role="region" aria-label="Activity">
+      <PanelHeader className="iii-cloud-panel-head">
+        <span>Activity</span>
+        <button
+          type="button"
+          className="iii-cloud-linkbtn iii-cloud-headlink"
+          onClick={() => go({ at: 'deployments', env: envId })}
+        >
+          All deployments
+          <ArrowRight aria-hidden />
+        </button>
+      </PanelHeader>
+      {rows.length ? (
+        <ol className="iii-cloud-activity">
+          {rows.map((r) => (
+            <li key={r.id} className="iii-cloud-actrow">
+              <span className="iii-cloud-acticon" aria-hidden>
+                <r.icon />
+              </span>
+              <span className="iii-cloud-twolines">
+                <span className="iii-cloud-acttext">
+                  <span className="iii-cloud-strong">{r.who}</span>
+                  {` · ${r.what}`}
+                </span>
+                {r.sub ? <span className="iii-cloud-desc">{r.sub}</span> : null}
+              </span>
+              <span className="iii-cloud-desc iii-cloud-actwhen">{ago(r.at)}</span>
+            </li>
+          ))}
+        </ol>
+      ) : a.loading ? (
+        <Skeleton className="iii-cloud-skeleton-row" />
+      ) : (
+        <p className="iii-cloud-desc iii-cloud-panel-pad">{`Nothing here yet: ${env} has no checks or deployments.`}</p>
+      )}
+      {foot ? <div className="iii-cloud-depfoot">{foot}</div> : null}
+    </Panel>
   )
 }

@@ -10,7 +10,23 @@ import { keeps, lanesOf, logsQuery, offsetOf, plain, windowOf } from '../logline
 import { type LogsFilter, pathOf, routeFromContext } from '../route'
 import type { Status } from '../types'
 import { push } from './host'
-import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, root, text, type, ui, usePage } from './util'
+import {
+  board,
+  btn,
+  byText,
+  click,
+  cloudAnswers,
+  ctx,
+  el,
+  flush,
+  mount,
+  root,
+  text,
+  type,
+  ui,
+  usePage,
+  where,
+} from './util'
 
 usePage()
 // The boards are in the person's time of the canvas (UTC−3).
@@ -406,16 +422,16 @@ describe('the places that lead here', () => {
     const h = await board('env-page')
     for (let i = 0; i < 5; i++) await flush()
     await click(byText('button', 'Logs'))
-    expect(text()).toContain('Home / registry · dev / Logs')
+    expect(where()).toBe('Home / registry · dev / Logs')
     expect(logsRead(h)?.level).toBe('warn')
   })
 
-  it('on a phone the Live now card has its own way to the Logs', async () => {
+  it('on a phone the deployment card keeps its way to the Logs', async () => {
     ui.narrow = true
     at(new Date(Date.now() + 30 * 60_000).toISOString())
     const h = await board('env-page')
     for (let i = 0; i < 5; i++) await flush()
-    await click(byText('button', 'Read the logs'))
+    await click(byText('button', 'Logs'))
     expect(logsRead(h)?.level).toBe('warn')
   })
 

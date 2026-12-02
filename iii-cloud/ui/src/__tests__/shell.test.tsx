@@ -12,6 +12,7 @@ import { fakeHost } from './host'
 import {
   board,
   btn,
+  byText,
   click,
   cloudAnswers,
   ctx,
@@ -24,9 +25,11 @@ import {
   mount,
   place,
   root,
+  row,
   text,
   ui,
   usePage,
+  where,
 } from './util'
 
 usePage()
@@ -46,11 +49,10 @@ const live: Status = {
 const rail = (label: string) =>
   [...el.querySelectorAll(`aside[aria-label="${label}"] [role=row]`)].map((r) => r.getAttribute('data-step'))
 const tabs = () => [...el.querySelectorAll('[role=tab]')].map((t) => t.textContent)
-const selectedTab = () => el.querySelector('[role=tab][aria-selected=true]')?.textContent
 const fire = (h: ReturnType<typeof fakeHost>, ev: ChangeEvent) =>
   act(async () => h.handlers.get('iii::iii-cloud-ui::events::console-test')?.(ev))
 const description = () => el.querySelector('header [data-slot=description]')?.textContent
-const path = () => el.querySelector('[role=toolbar] nav')?.textContent
+const path = where
 const side = () => el.querySelector('aside[aria-label="registry"]')
 /** The environment the sidebar marks as the page. */
 const current = () =>
@@ -75,17 +77,18 @@ describe('Manage', () => {
     expect(el.querySelector('aside')).toBeNull()
     await click(homeOpen('registry', 'production'))
     expect(uses(h)).toEqual([])
-    expect(description()).toBe('you@example.com · team iii (Owner)')
+    // A project's places have the top bar (canvas Ov1): the team and role, the project, the environment.
+    expect(description()).toBe('')
+    const top = [...el.querySelectorAll('nav[aria-label=Location] button[aria-haspopup]')].map((b) => b.textContent)
+    expect(top).toEqual(['iteam iiiOwner', 'rregistry', 'production'])
     expect(side()).not.toBeNull()
     expect(side()?.textContent).toContain('registry')
-    expect(side()?.textContent).toContain('team iii')
     expect(current()).toContain('production')
     expect(envItem('production')?.querySelector('[aria-label=Production]')).toBeNull()
     expect(envItem('dev')?.querySelector('[aria-label=Production]')).toBeNull()
     // The state line of each environment, from iii cloud's deployments (nothing is deployed to dev).
     expect(envItem('dev')?.textContent).toContain('Not deployed yet')
-    expect(side()?.textContent).toContain('Folder ~/workspaces/registry')
-    expect(side()?.textContent).toContain('you@example.com · Owner')
+    expect(side()?.textContent).toContain('Folder~/workspaces/registry')
     // An Owner's New environment opens the dialog; the console stays one link away inside it.
     await click(btn('New environment'))
     const link = el.querySelector('[role=dialog] a')
@@ -103,7 +106,7 @@ describe('Manage', () => {
     expect(current()).toContain('production')
     expect(path()).toBe('Home / registry · production')
     expect(el.querySelector('.iii-cloud-ovhead [data-chip]')?.textContent).toBe('Live')
-    expect(el.querySelector('[role=toolbar]')?.textContent).toMatch(/as of \d{1,2}:\d{2}/)
+    expect(el.querySelector('header')?.textContent).toMatch(/as of \d{1,2}:\d{2}/)
     // No environment tabs on a wide pane (the old Overview/Deploys/Settings/Checks bar is gone too).
     expect(tabs()).not.toContain('production')
     expect(tabs()).not.toContain('Overview')
@@ -113,10 +116,10 @@ describe('Manage', () => {
     await click(btn('Secrets and variables'))
     expect(path()).toBe('Home / registry · production / Secrets and variables')
     expect(place()).toBe('Secrets & variables')
-    // The path's environment goes back to it, and Projects goes to Start.
-    await click(btn('registry · production'))
+    // Overview in the sidebar goes back to it, and All projects goes to Start.
+    await click(row('Overview'))
     expect(path()).toBe('Home / registry · production')
-    await click(btn('Home'))
+    await click(btn('All projects'))
     expect(path()).toBe('Home')
   })
 
@@ -152,17 +155,17 @@ describe('Manage', () => {
     expect(uses(h)).toEqual([])
   })
 
-  it('a narrow pane: the environments are the tabs under the path, with no sidebar', async () => {
+  it('a narrow pane: no sidebar; the environments are a menu in the bar, and Places leads to Projects', async () => {
     ui.narrow = true
     await mount(live, ctx({ at: 'env', env: ENV.id }))
     expect(el.querySelector('aside')).toBeNull()
-    expect(tabs()).toEqual(['production', 'dev'])
-    expect(selectedTab()).toBe('production')
-    // The path bar's back goes to Projects.
-    expect(btn('Back to Home')).toBeTruthy()
+    expect(envItem('production')?.getAttribute('aria-checked')).toBe('true')
+    expect(envItem('dev')).not.toBeNull()
+    await click(btn('Places'))
+    expect(byText('[role=menuitem]', 'All projects')).toBeTruthy()
   })
 
-  it('a narrow pane: New environment sits beside the tabs, and the tabs say each state in words', async () => {
+  it('a narrow pane: New environment is in the environment menu, which says each state in words', async () => {
     ui.narrow = true
     await mount(
       live,
@@ -175,7 +178,7 @@ describe('Manage', () => {
     await flush()
     await click(btn('New environment'))
     expect(el.querySelector('[role=dialog]')).not.toBeNull()
-    expect(tabs().every((t) => /, not deployed yet$/.test(t ?? ''))).toBe(true)
+    for (const name of ['production', 'dev']) expect(envItem(name)?.textContent).toMatch(/Not deployed yet$/)
   })
 
   it('the agent moving the selection to another environment says so on the page it lands on', async () => {
@@ -185,7 +188,7 @@ describe('Manage', () => {
     expect(text()).toContain('Your agent selected dev.')
   })
 
-  it('the header description is who is signed in, in every area but Home, which says it itself', async () => {
+  it('the header description is who is signed in on setup; Home says it itself, a project the team menu', async () => {
     const places: { at: string; env?: string; adding?: boolean }[] = [
       { at: 'start' },
       { at: 'home' },
@@ -195,9 +198,12 @@ describe('Manage', () => {
       { at: 'setup' },
       { at: 'setup', adding: true },
     ]
+    // A project's places say it in the top bar's team menu instead (canvas Ov1).
     for (const [i, at] of places.entries()) {
       await mount(live, ctx(at, i + 1))
-      expect(description()).toBe(at.at === 'start' ? '' : 'you@example.com · team iii (Owner)')
+      const inProject = at.at !== 'start' && at.at !== 'setup'
+      expect(description()).toBe(at.at === 'start' || inProject ? '' : 'you@example.com · team iii (Owner)')
+      if (inProject) expect(el.querySelector('button[aria-label^="Team:"]')?.textContent).toBe('iteam iiiOwner')
     }
   })
 
@@ -252,7 +258,7 @@ describe('Manage', () => {
     await click(btn('Deploy to production'))
     expect(h.calls.filter((c) => c.id === 'iii-cloud::check')).toHaveLength(1)
     expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({ run: true, from_page: true })
-    expect(path()).toBe('Home / registry · production / Deploy')
+    expect(path()).toBe('Home / registry · production / Check')
     // One screen, no step rail: the header says the next thing to do.
     expect(rail('Deploy steps')).toEqual([])
     expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe('Check main for production')
@@ -282,7 +288,7 @@ describe('no deploy pill in the path bar (no board has one; Projects says which 
   ] as const)('%s: the bar has the place and "as of", no deploy button', async (id) => {
     await board(id)
     expect(pills()).toEqual([])
-    expect(el.querySelector('[role=toolbar]')?.textContent).not.toMatch(/deploying|needs you/i)
+    expect(el.querySelector('[role=toolbar]')?.textContent ?? '').not.toMatch(/deploying|needs you/i)
   })
 
   it('the Manage sidebar: the env deploying has a live dot and "Deploying #6"', async () => {
@@ -339,17 +345,17 @@ describe("every project's deploys going on (running_deploys)", () => {
     )
   })
 
-  it('the "Projects" crumb carries a warn dot while a held deployment is not on the screen, and not for a running one', async () => {
+  it('All projects carries a warn dot while a held deployment is not on the screen, and not for a running one', async () => {
     const b = boards['start-moving']
     const [here, billing] = b.status.running_deploys ?? []
     const held = { ...billing, deploy: { ...billing.deploy, status: 'needs_action' as const } }
-    const crumb = () => el.querySelector('button.iii-cloud-crumbs-up')
+    const crumb = () => el.querySelector('button.iii-cloud-side-back')
     await mount(
       { ...b.status, running_deploys: [here, held] },
       ctx({ at: 'env', env: '' }),
       cloudAnswers(b.cloud ?? {}),
     )
-    expect(crumb()?.getAttribute('aria-label')).toBe('A deployment needs you: see Home')
+    expect(crumb()?.getAttribute('aria-label')).toBe('All projects. A deployment needs you')
     expect(crumb()?.querySelector('[data-dot=warn]')).not.toBeNull()
     await mount(
       { ...b.status, running_deploys: [here, billing] },
@@ -365,7 +371,7 @@ describe("every project's deploys going on (running_deploys)", () => {
     const held = { ...b.status.deploys[0], status: 'needs_action' as const }
     const other = { ...(b.status.deploys[1] ?? held), id: 'd-other', number: 3, status: 'ready' as const }
     const status = { ...b.status, deploys: [held, ...(b.status.deploys[1] ? b.status.deploys.slice(1) : [other])] }
-    const dot = () => el.querySelector('button.iii-cloud-crumbs-up [data-dot=warn]')
+    const dot = () => el.querySelector('button.iii-cloud-side-back [data-dot=warn]')
     let n = 10
     const at = async (route: unknown) => {
       await mount(status, ctx(route, n++), cloudAnswers(b.cloud ?? {}))
@@ -395,9 +401,10 @@ describe("every project's deploys going on (running_deploys)", () => {
       ctx({ at: 'secrets', env: held.environment_id }),
       cloudAnswers(b.cloud ?? {}),
     )
-    const control = el.querySelector('[role=toolbar] button[aria-label="A deployment needs you: see Home"]')
-    expect(control).not.toBeNull()
-    await click(control)
+    // Places carries the dot, and its way to Projects says why (canvas Ov8).
+    expect(el.querySelector('button[aria-label=Places] [data-dot=warn]')).not.toBeNull()
+    await click(btn('Places'))
+    await click(byText('[role=menuitem]', 'All projects: a deployment needs you'))
     expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Home')
   })
 
@@ -557,9 +564,9 @@ describe('the hand-over between places, end to end', () => {
   it('chat cards open routes that exist: the check, the secrets page, a deployment followed, a deployment recorded', async () => {
     const env = ENV.id
     const routes: [unknown, RegExp][] = [
-      [{ at: 'deploy', env }, /production \/ Deploy$/],
+      [{ at: 'deploy', env }, /production \/ Check$/],
       [{ at: 'secrets', env }, /production \/ Secrets and variables$/],
-      [{ at: 'deploy', env, deploy: earlierReady.id }, /production \/ Deploy$/],
+      [{ at: 'deploy', env, deploy: earlierReady.id }, /production \/ Check$/],
       [{ at: 'env', env, deploy: earlierReady.id }, /production \/ Deployment #40$/],
     ]
     for (const [i, [route, shown]] of routes.entries()) {

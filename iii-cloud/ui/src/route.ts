@@ -36,6 +36,8 @@ export type Route =
   | { at: 'env'; env: string; deploy?: string; note?: string; newEnv?: boolean | string; propose?: Proposed }
   /** The environment's secrets and variables. */
   | { at: 'secrets'; env: string }
+  /** The environment's deployments, newest first; a row opens its record (`env` with `deploy`). */
+  | { at: 'deployments'; env: string }
   /** The environment's lines, as filtered (`LogsFilter`); `trace` is the lines of one trace id. */
   | ({ at: 'logs'; env: string } & LogsFilter)
 
@@ -124,6 +126,8 @@ export function routeFromContext(ctx: unknown): Route | null {
       }
     case 'secrets':
       return { at: 'secrets', env: str(c.env) ?? '' }
+    case 'deployments':
+      return { at: 'deployments', env: str(c.env) ?? '' }
     case 'logs':
       return {
         at: 'logs',
@@ -208,13 +212,16 @@ export function pathOf(r: Route, s: Status, narrow = false): PathItem[] {
       const n = s.deploys.find((d) => d.id === r.deploy)?.number
       return [projects, env(r.env), { label: n ? `Deployment #${n}` : 'Deployment' }]
     }
+    case 'deployments': {
+      return [projects, env(r.env), { label: 'Deployments' }]
+    }
     case 'deploy': {
       // A failed deployment's page is its record: "Deployment #68", on a phone too.
       const failed = s.deploys.find((d) => d.id === r.deploy && (d.outcome === 'failed' || d.outcome === 'no_route'))
       if (failed) return [projects, env(r.env), { label: `Deployment #${failed.number}` }]
       // A phone's bar names only the place, so it carries the environment: "Deploy to dev".
       const name = p?.environments.find((e) => e.id === r.env)?.name
-      return [projects, env(r.env), { label: narrow && name ? `Deploy to ${name}` : 'Deploy' }]
+      return [projects, env(r.env), { label: narrow && name ? `Deploy to ${name}` : 'Check' }]
     }
     case 'secrets':
       return [projects, env(r.env), { label: 'Secrets and variables' }]

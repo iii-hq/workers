@@ -938,7 +938,7 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
         rule
         end={
           <>
-            <Fresh host={host} status={status} narrow={narrow} />
+            <Fresh host={host} status={status} />
             {narrow || !canAdd || !places.length ? null : add('sm', 'primary')}
           </>
         }

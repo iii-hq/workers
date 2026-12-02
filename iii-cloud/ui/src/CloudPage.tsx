@@ -82,10 +82,7 @@ export function CloudPage({
   useEffect(() => clearRefusal, [routeKey])
   // An env or deploy route for another of the project's environments: the person's own move selects it
   // (once per env); a route restored on mount, or one another pane moved the selection away from, goes home.
-  const env =
-    route && (route.at === 'env' || route.at === 'deploy' || route.at === 'secrets' || route.at === 'logs')
-      ? route.env
-      : null
+  const env = route && route.at !== 'start' && route.at !== 'setup' ? route.env : null
   const state = status && env ? envState(status, env) : null
   const want = state === 'switching' ? env : null
   const asked = useRef<string | null>(null)
@@ -137,7 +134,45 @@ export function CloudPage({
         </div>
       </PageMain>
     )
-  } else {
+  }
+  const notes = (
+    <>
+      {status ? <LaunchNote check={status.check?.id} /> : null}
+      {status ? <ChatDidntStart host={host} status={status} /> : null}
+      {actionError ? (
+        <div className="iii-cloud-body">
+          <ErrorPanel error={actionError} />
+        </div>
+      ) : null}
+    </>
+  )
+  if (status && route && route.at !== 'start' && route.at !== 'setup') {
+    const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
+    // A project's places share its shell: the top bar, the sidebar, the environments' deployments.
+    return (
+      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
+        <ProjectShell
+          host={host}
+          status={status}
+          route={route}
+          go={go}
+          narrow={narrow}
+          side={panelSide}
+          onClose={onRequestClose}
+          notes={notes}
+        >
+          <Guard what="This part of the page">
+            {route.at === 'deploy' ? (
+              <DeployArea key={route.env} {...props} route={route} />
+            ) : (
+              <ManageArea {...props} route={route} />
+            )}
+          </Guard>
+        </ProjectShell>
+      </PageShell>
+    )
+  }
+  if (status && route) {
     const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
     body = (
       <PageBody side={panelSide} className="iii-cloud-pagebody">
@@ -145,17 +180,7 @@ export function CloudPage({
           <StartArea {...props} route={route} />
         ) : route.at === 'setup' ? (
           <SetupArea {...props} route={route} />
-        ) : route.at === 'deploy' ? (
-          <ProjectShell host={host} status={status} route={route} go={go} narrow={narrow}>
-            <DeployArea key={route.env} {...props} route={route} />
-          </ProjectShell>
-        ) : route.at === 'env' && route.deploy ? (
-          <ManageArea {...props} route={route} />
-        ) : (
-          <ProjectShell host={host} status={status} route={route} go={go} narrow={narrow}>
-            <ManageArea {...props} route={route} />
-          </ProjectShell>
-        )}
+        ) : null}
       </PageBody>
     )
   }
@@ -169,13 +194,7 @@ export function CloudPage({
         description={status && !(route?.at === 'start' && isConnected(status.connection)) ? whoLine(status) : undefined}
         onClose={onRequestClose}
       />
-      {status ? <LaunchNote check={status.check?.id} /> : null}
-      {status ? <ChatDidntStart host={host} status={status} /> : null}
-      {actionError ? (
-        <div className="iii-cloud-body">
-          <ErrorPanel error={actionError} />
-        </div>
-      ) : null}
+      {notes}
       <Guard what="This part of the page">{body}</Guard>
     </PageShell>
   )

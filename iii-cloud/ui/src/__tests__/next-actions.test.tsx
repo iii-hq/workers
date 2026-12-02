@@ -9,7 +9,7 @@ import { DEV } from '../fixtures/deploys'
 import { boards } from '../fixtures/index'
 import { plain } from '../loglines'
 import type { CloudCommit } from '../types'
-import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, type, usePage } from './util'
+import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, type, usePage, where } from './util'
 
 usePage()
 
@@ -17,7 +17,7 @@ const settle = async () => {
   for (let i = 0; i < 5; i++) await flush()
 }
 const card = () => el.querySelector('section[aria-label=Next]')?.textContent ?? ''
-const path = () => el.querySelector('[role=toolbar] nav')?.textContent
+const path = where
 const dialog = () => el.querySelector('[role=dialog]')
 const inDialog = (t: string) => [...(dialog()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === t)
 const writes = (h: { calls: { id: string }[] }) => h.calls.filter((c) => c.id === 'iii-cloud::api::write')
@@ -76,7 +76,7 @@ describe('Env7: #20 failed at Build while dev still serves #17', () => {
     await settle()
     expect(btn('Open the check')).not.toBeNull()
     await click(btn('Open the check'))
-    expect(path()).toContain('Deploy')
+    expect(path()).toContain('Check')
   })
 
   it('lists the commits not live yet: five lines, how many more since when, and the comparison', async () => {
@@ -116,7 +116,7 @@ describe('Env7: #20 failed at Build while dev still serves #17', () => {
       kind: 'deploy_fix',
       deployment_id: 'dep-20',
     })
-    expect(path()).toContain('Deploy')
+    expect(path()).toContain('Deployment #20')
   })
 
   it('Read #20’s logs opens Logs, filtered by the deployment', async () => {
@@ -190,7 +190,7 @@ describe('Env8: retry #20', () => {
     expect(w[0]).toMatchObject({ payload: { method: 'POST', path: apiPath('/deployments/dep-20/retry', DEV.id) } })
     expect(h.calls.find((c) => c.id === 'iii-cloud::watch')?.payload).toEqual({ deployment_id: 'dep-21' })
     expect(dialog()).toBeNull()
-    expect(path()).toContain('Deploy')
+    expect(path()).toContain('Check')
   })
 
   it('a refusal stays in the dialog and goes nowhere', async () => {

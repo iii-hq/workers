@@ -28,6 +28,7 @@ import {
   type,
   ui,
   usePage,
+  where,
 } from './util'
 
 usePage()
@@ -54,7 +55,7 @@ const cloudList = (current: typeof serving5 | null = serving5, more: Record<stri
     },
   })
 const title = () => el.querySelector('h2.iii-cloud-h')?.textContent
-const path = () => el.querySelector('[role=toolbar] nav')?.textContent
+const path = where
 const radio = (label: string) =>
   [...el.querySelectorAll('[role=radio]')].find((r) => r.textContent?.startsWith(label)) as HTMLElement | undefined
 const region = (name: string) => el.querySelector(`[role=region][aria-label="${name}"], section[aria-label="${name}"]`)
@@ -63,7 +64,7 @@ const route = { at: 'deploy', env: DEV.id } as const
 describe('one screen, no step rail', () => {
   it('deploy-what: a path bar and the screen; no rail, no "What goes" step', async () => {
     await board('deploy-what')
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Check')
     // The project's sidebar stays, with Check as the place.
     expect(place()).toBe('Check')
     expect(text()).not.toMatch(/Check before deploy|What goes to dev\?|Review and deploy|app file/i)
@@ -269,7 +270,7 @@ describe('the canvas: Change and the deployment', () => {
   it('a phone: the bar names the place "Deploy to dev"', async () => {
     ui.narrow = true
     await board('deploy-what')
-    expect(el.querySelector('.iii-cloud-head-name')?.textContent).toBe('Deploy to dev')
+    expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Deploy to dev')
   })
 })
 
@@ -758,7 +759,7 @@ describe('the deployment', () => {
     expect(text()).toContain(`Its fix fffffff was checked at`)
     expect(text()).not.toContain('Next: its fix is checked')
     await click(btn('See the check'))
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Check')
   })
 
   it('with no agent running, a check of another commit after the failure is still its fix: the line leads to it', async () => {
@@ -776,7 +777,7 @@ describe('the deployment', () => {
     expect(text()).toContain('Its fix fffffff was checked at')
     expect(btn('Fix with your agent')).not.toBeNull()
     await click(btn('See the check'))
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Check')
   })
 
   it('a deployment iii cloud holds: Confirm deploy, with {check_id, deployment_id}', async () => {
@@ -1133,7 +1134,7 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     expect(text()).toContain('Deployment #6 was not started from this page')
     expect(text()).toContain('Deploying from the check replaces it.')
     await click(btn('Go to the check'))
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Check')
     expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
   })
 

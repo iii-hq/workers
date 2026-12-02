@@ -11,7 +11,22 @@ import { hubOf } from '../hub'
 import { assistedHow, plainMessage } from '../model'
 import type { Status } from '../types'
 import { type Call, fakeHost } from './host'
-import { board, btn, click, cloudAnswers, ctx, el, flush, lastCall, mount, root, text, type, usePage } from './util'
+import {
+  board,
+  btn,
+  click,
+  cloudAnswers,
+  ctx,
+  el,
+  flush,
+  lastCall,
+  mount,
+  root,
+  text,
+  type,
+  usePage,
+  where,
+} from './util'
 
 usePage()
 
@@ -25,7 +40,7 @@ const of = (h: { calls: Call[] }, id: string) => h.calls.filter((c) => c.id === 
 /** The page's own calls, without the status and cloud reads. */
 const sent = (h: { calls: Call[] }) =>
   h.calls.map((c) => c.id).filter((id) => id !== 'iii-cloud::status' && id !== 'iii-cloud::api')
-const path = () => el.querySelector('[role=toolbar] nav')?.textContent
+const path = where
 /** The four rows: label to its value (first line) and note. */
 const detail = (label: string) => {
   const r = [...el.querySelectorAll('.iii-cloud-detail')].find(

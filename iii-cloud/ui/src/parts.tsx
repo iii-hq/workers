@@ -24,7 +24,7 @@ import {
   RefreshCw,
   TriangleAlert,
 } from 'lucide-react'
-import { Fragment, type ReactNode, useEffect, useState } from 'react'
+import { createContext, Fragment, type ReactNode, useContext, useEffect, useState } from 'react'
 import { clock } from './asked'
 import { hubOf, useActions, useLocked, useStale } from './hub'
 import { drafts, envName, needsAction, plainDetail, plainMessage, type RowTone, type Tone, whatWaits } from './model'
@@ -336,6 +336,9 @@ export function waitingElsewhere(s: Status, r?: Route): boolean {
   )
 }
 
+/** True inside the project's shell on a wide pane: its top bar says where the page is, so a path bar is only the page's title. */
+export const InShell = createContext(false)
+
 /**
  * The one path bar at the top of every area's PageMain: the ancestors as links, " / ", the place itself as
  * the page's heading. Narrow: a back button to the parent (the last ancestor that goes somewhere) and the
@@ -365,7 +368,27 @@ export function PathBar({
   host?: Host
 }) {
   const here = path[path.length - 1]
+  const inShell = useContext(InShell)
   const held = status ? waitingElsewhere(status, route) : false
+  // In the project's shell the top bar names the project and environment (and keeps as of and Refresh): the bar is
+  // the page's title, and what the page adds beside it.
+  if (inShell)
+    return (
+      <Toolbar aria-label={here.label} className="iii-cloud-envhead iii-cloud-placehead" end={end}>
+        {route && 'env' in route && here.label.startsWith('Deployment #') ? (
+          <button
+            type="button"
+            className="iii-cloud-linkbtn iii-cloud-placeback"
+            onClick={() => go({ at: 'deployments', env: route.env })}
+          >
+            <ArrowLeft aria-hidden />
+            Deployments
+          </button>
+        ) : null}
+        <h2 className="iii-cloud-ovtitle">{here.label}</h2>
+        {children}
+      </Toolbar>
+    )
   const dot = <StatusDot tone="warn" className="iii-cloud-crumb-dot" aria-hidden />
   const up = path.slice(0, -1)
   const parent = up.filter((p) => p.to).at(-1)
@@ -480,7 +503,7 @@ export function moving(s: Status): Moving[] {
 }
 
 /** "as of 14:40" and Refresh: reads the status again, and with it every cloud route on the page. */
-export function Fresh({ host, status }: { host: Host; status: Status; narrow?: boolean }) {
+export function Fresh({ host, status, narrow }: { host: Host; status: Status; narrow?: boolean }) {
   // A refresh reads the folder, GitHub and iii cloud: a few seconds, so the button says it is on it.
   const [reading, setReading] = useState(false)
   const refresh = async () => {
@@ -490,7 +513,8 @@ export function Fresh({ host, status }: { host: Host; status: Status; narrow?: b
   }
   return (
     <>
-      {status.refreshed_at ? (
+      {/* A phone keeps Refresh alone (canvas Ov3). */}
+      {status.refreshed_at && !narrow ? (
         <span className="iii-cloud-desc">{reading ? 'refreshing' : `as of ${clock(status.refreshed_at)}`}</span>
       ) : null}
       <IconButton label="Refresh" variant="ghost" disabled={reading} aria-busy={reading || undefined} onClick={refresh}>

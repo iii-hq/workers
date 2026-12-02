@@ -19,10 +19,12 @@ import {
   flush,
   lastCall,
   mount,
+  place,
   row,
   text,
   ui,
   usePage,
+  where,
 } from './util'
 
 usePage()
@@ -34,7 +36,7 @@ const settle = async () => {
 const panel = (title: string) => el.querySelector(`section[aria-label="${title}"]`)
 const reads = (h: Awaited<ReturnType<typeof mount>>) =>
   h.calls.filter((c) => c.id === 'iii-cloud::api').map((c) => String(c.payload?.path))
-const path = () => el.querySelector('[role=toolbar] nav')?.textContent
+const path = where
 const showHome = async (status: Status, cloud = homeCloud, answers = {}) => {
   const h = await mount(status, ctx({ at: 'home' }), { ...cloudAnswers(cloud), ...answers })
   await settle()
@@ -53,9 +55,9 @@ describe('the sidebar', () => {
     expect(envItem('dev')?.querySelector('[data-dot=ok]')).not.toBeNull()
     expect(envItem('dev')?.querySelector('[aria-label=Production]')).toBeNull()
     expect(envItem('dev')?.getAttribute('aria-checked')).toBe('true')
-    expect(side?.textContent).toContain('team iii')
-    expect(side?.textContent).toContain('Folder ~/workspaces/registry')
-    expect(side?.textContent).toContain('you@example.com · Developer')
+    expect(side?.textContent).toContain('Folder~/workspaces/registry')
+    // The team, and who is signed in as what, are the top bar's (canvas Ov1).
+    expect(el.querySelector('button[aria-label^="Team:"]')?.textContent).toBe('iteam iiiDeveloper')
   })
 
   it('an environment that is not selected is selected with project::use {environment_id}', async () => {
@@ -109,43 +111,57 @@ describe('the sidebar', () => {
     expect(byText('[role=menuitem]', 'Add a project')).toBeUndefined()
     expect(row('Add a project')).toBeUndefined()
     expect(path()).toBe('Home / registry · production')
-    await click(btn('Home'))
+    await click(btn('All projects'))
     expect(path()).toBe('Home')
     expect(row('registry-eu')).toBeTruthy()
   })
 
-  it('a narrow pane: the environments are tabs, each with its dot; a tab opens that environment', async () => {
+  it('a narrow pane: no sidebar; the bar has the places, the project and the environment (canvas Ov3, Ov8)', async () => {
     ui.narrow = true
     await board('manage-home')
     await settle()
     expect(el.querySelector('aside')).toBeNull()
-    expect([...el.querySelectorAll('[data-segmented] [role=tab]')].map((t) => t.textContent)).toEqual([
-      'production, not deployed yet',
-      'dev, live',
+    expect(
+      [...el.querySelectorAll('nav[aria-label=Location] button[aria-haspopup]')].map((b) =>
+        b.getAttribute('aria-label'),
+      ),
+    ).toEqual(['Places', 'Project: registry. Switch project', 'Environment: dev. Switch environment'])
+    expect(envItem('dev')?.getAttribute('aria-checked')).toBe('true')
+    await click(btn('Places'))
+    const places = [...el.querySelectorAll('[role=menu][aria-label=Places] [role=menuitemradio]')]
+    expect(places.map((i) => i.textContent?.split(/\d/)[0])).toEqual([
+      'Overview',
+      'Check',
+      'Deployments',
+      'Logs',
+      'Secrets & variables',
     ])
-    expect(el.querySelector('[data-segmented] [aria-selected=true]')?.textContent).toBe('dev, live')
-    expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('registry · dev')
-    await click(btn('Back to Home'))
-    expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Home')
+    expect(places[0].getAttribute('aria-checked')).toBe('true')
+    await click(places[3])
+    expect(path()).toBe('Home / registry · dev / Logs')
+    // (The mock's menu stays open after a pick.)
+    await click(byText('[role=menuitem]', 'All projects'))
+    expect(path()).toBe('Home')
   })
 })
 
 describe('the environment page on a phone (Phone-Env)', () => {
-  it('Live now is one compact card with the chip, the address and the deployment number; the bar has no chip or address', async () => {
+  it('the overview as on a wide pane, stacked (canvas Ov3): the head, Next, the deployment card, Workers, Activity', async () => {
     ui.narrow = true
     await board('manage-home')
     await settle()
-    const card = el.querySelector('section[aria-label="Live now"]')
-    expect(card?.querySelector('.iii-cloud-state')).not.toBeNull()
-    expect(card?.querySelector('a.iii-cloud-mono')?.textContent).toMatch(/\./)
-    expect(card?.textContent).toMatch(/deployment #\d+, since /)
-    expect(card?.querySelectorAll('.iii-cloud-cell')).toHaveLength(0)
-    expect(el.querySelector('[role=toolbar] .iii-cloud-state')).toBeNull()
-    // Each deployment row leads with its number; the secrets are under the list.
-    expect(el.querySelector('.iii-cloud-dep-title .iii-cloud-dep-num')?.textContent).toMatch(/^#\d+ · $/)
-    expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toContain('Secrets and variables')
-    // How the environment gets a deploy is in the card too (the desktop "Deploys from" words, in one line).
-    expect(card?.textContent).toMatch(/Deploys from (a pull request|a checked deploy), /)
+    expect(el.querySelector('.iii-cloud-ovhead h2')?.textContent).toBe('registry')
+    expect(el.querySelector('section[aria-label="Live now"]')).toBeNull()
+    const card = el.querySelector('[aria-label="dev deployment"]')
+    expect(card?.querySelector('.iii-cloud-deptile')?.textContent).toContain('Live')
+    expect(card?.textContent).toMatch(/Deployment#\d+ · \w{7}/)
+    expect(el.querySelector('[aria-label="Workers"]')).not.toBeNull()
+    // Activity follows (the deployments are their own place); the secrets are under it.
+    expect(el.querySelector('[aria-label="Activity"] .iii-cloud-depfoot')?.textContent).toContain(
+      'Secrets and variables',
+    )
+    // How the environment gets a deploy is beside Next, under its text on a phone.
+    expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-aside')?.textContent).toMatch(/^Deploys from /)
   })
 })
 
@@ -214,7 +230,7 @@ describe('the environment page', () => {
     expect(card?.textContent).toContain(`${NEW_SHA.slice(0, 7)} passed the check at ${clock(T(1))}`)
     expect(card?.hasAttribute('data-wait')).toBe(true)
     await click(btn('Review and deploy'))
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Check')
   })
 
   it('no passed-check card when the check is not ready, or dev already serves the checked commit', async () => {
@@ -227,17 +243,52 @@ describe('the environment page', () => {
   it('the header: the state, its address, as of and Refresh', async () => {
     const h = await mount(home, ctx({ at: 'env', env: DEV.id }), cloudAnswers(homeCloud))
     await settle()
-    const bar = el.querySelector('[role=toolbar]')
-    expect(bar?.querySelector('nav')?.textContent).toBe('Home / registry · dev')
-    expect(bar?.textContent).toContain(`as of ${clock(home.refreshed_at!)}`)
+    // The top bar says where (team, project, environment) and when it was read; the overview's head is its title.
+    expect(path()).toBe('Home / registry · dev')
+    expect(el.querySelector('header')?.textContent).toContain(`as of ${clock(home.refreshed_at!)}`)
+    expect(el.querySelector('[role=toolbar]')).toBeNull()
     // The state and the address are the overview's head (canvas Ov1): the project, its repository, Visit.
     const head = el.querySelector('.iii-cloud-ovhead')
     expect(head?.querySelector('h2')?.textContent).toBe('registry')
     expect(head?.querySelector('[data-chip]')?.textContent).toBe('Live')
     expect(byText('a', 'Visit')?.getAttribute('href')).toBe('https://registry-dev.iii.cloud')
-    expect(bar?.querySelector('[data-chip]')).toBeNull()
     await click(btn('Refresh'))
     expect(h.calls.filter((c) => c.id === 'iii-cloud::status').at(-1)?.payload).toEqual({ refresh: true })
+  })
+})
+
+describe('the top bar and the places (canvas Ov1, Ov6, Ov7)', () => {
+  it("the team menu signs out; Settings is the environment's in the console; Activity leads with this machine's check", async () => {
+    const h = await board('manage-home')
+    await settle()
+    expect(byText('a', 'Settings')?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev/config')
+    expect(el.querySelector('[aria-label=Activity] .iii-cloud-acttext')?.textContent).toBe(
+      `This machine · Checked ${NEW_SHA.slice(0, 7)}: passed, ready to deploy.`,
+    )
+    await click(el.querySelector('button[aria-label^="Team:"]'))
+    await click(byText('[role=menuitem]', 'Sign out'))
+    expect(lastCall(h.calls)).toMatchObject({ id: 'iii-cloud::disconnect' })
+  })
+
+  it('Deployments is a place of its own; the one going on shows its number beside it', async () => {
+    await board('manage-overview-deploying')
+    await settle()
+    expect(row('Deployments')?.textContent).toBe('Deployments#6')
+    await click(row('Deployments'))
+    expect(place()).toBe('Deployments#6')
+    expect(path()).toBe('Home / registry · dev / Deployments')
+    expect(el.querySelectorAll('li.iii-cloud-dep').length).toBeGreaterThan(0)
+  })
+
+  it('one going on: a strip over the deployment that serves; View deployments opens the place (canvas Ov2)', async () => {
+    await board('next-elsewhere')
+    await settle()
+    const strip = el.querySelector('.iii-cloud-depgoing')?.textContent ?? ''
+    expect(strip).toContain('#8 In progress')
+    expect(strip).toMatch(/so far · started by bruno at \d{1,2}:\d{2}/)
+    expect(strip).toContain('dev keeps serving #7 until #8 is live')
+    await click(btn('View deployments'))
+    expect(place()).toBe('Deployments#8')
   })
 })
 
@@ -259,7 +310,7 @@ describe('page states (Mng9)', () => {
     expect(note?.parentElement?.textContent).toContain('Deploying and saves stay locked.')
     expect(el.querySelector('[data-stale]')).not.toBeNull()
     expect((btn('Review and deploy') as HTMLButtonElement).disabled).toBe(true)
-    expect(text()).toContain('Search: rank by stars')
+    expect(el.querySelector('section[aria-label=Next]')?.textContent).toContain('passed the check')
     down = false
     await click(btn('Try again'))
     expect(text()).not.toContain("iii cloud isn't answering")

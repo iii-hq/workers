@@ -5,8 +5,24 @@ import type { Host } from '@iii-dev/console-ui'
 import { Panel, PanelHeader } from '@iii-dev/console-ui'
 import { ArrowRight, BookMarked, ExternalLink, GitBranch, GitCommitHorizontal, Logs, Plus, Undo2 } from 'lucide-react'
 import { useCloud } from './api'
-import { servingLine, servingOf } from './EnvOverview'
-import { deployOrigin, envPageUrl, type Live, lapse, plural, projectName, sha7, type Tone, when } from './model'
+import { clock } from './asked'
+import { servingLine, servingOf, useBars } from './EnvOverview'
+import {
+  barLeft,
+  cloudStageLabel,
+  DOING,
+  deployOrigin,
+  envPageUrl,
+  type Live,
+  lapse,
+  needsAction,
+  plural,
+  projectName,
+  sha7,
+  type Tone,
+  took,
+  when,
+} from './model'
 import { newEnvironmentWhy } from './NewEnvDialog'
 import { Dot, Mono, NewTabHint, StatePill } from './parts'
 import type { Route } from './route'
@@ -88,8 +104,35 @@ export function DeploymentCard({
   histogram: LogHistogram | null
 }) {
   const domains = useCloud<Domains>(host, status, envId, '/domains').data?.domains ?? []
+  const bars = useBars(status, envId)
   const serving = servingOf(status, envId, feed?.deployments)
   if (!serving) return null
+  // One going on: a strip under the header says where it is and when it should be live (canvas Ov2).
+  // One held for an action is the Next card's: it waits, it does not go.
+  const going = status.deploys.find((d) => d.environment_id === envId && d.outcome === 'running' && !needsAction(d))
+  let goingLine = ''
+  if (going) {
+    const parts = bars.parts(going)
+    const left = parts.some((x) => x.state !== 'done') ? barLeft(parts) : 0
+    const stage = going.stages.find((x) => x.status === 'in_progress' || x.status === 'running')
+    const by = deployOrigin(
+      status,
+      going,
+      feed?.deployments.find((d) => d.id === going.id),
+      members,
+    ).by
+    goingLine = [
+      stage ? (DOING[stage.name] ?? cloudStageLabel(stage.name)) : null,
+      `${took(bars.now - Date.parse(going.created_at))} so far`,
+      `started${by ? ` by ${by}` : ''} at ${clock(going.created_at)}`,
+      left > 0
+        ? `about ${took(Math.max(10_000, Math.round(left / 10_000) * 10_000))} left, live around ${clock(new Date(bars.now + left).toISOString())}`
+        : null,
+      `${envName} keeps serving #${serving.number} until #${going.number} is live`,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
   const cloud = feed?.deployments.find((d) => d.id === serving.id) ?? null
   const origin = deployOrigin(status, { id: serving.id, type: cloud?.type }, cloud, members)
   const started = cloud?.started_at ?? cloud?.created_at
@@ -108,17 +151,26 @@ export function DeploymentCard({
         <button
           type="button"
           className="iii-cloud-linkbtn iii-cloud-headlink"
-          onClick={(e) =>
-            e.currentTarget
-              .closest('.iii-cloud-body')
-              ?.querySelector('[role=region][aria-label="Deployments"]')
-              ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-          }
+          onClick={() => go({ at: 'deployments', env: envId })}
         >
           View deployments
           <ArrowRight aria-hidden />
         </button>
       </PanelHeader>
+      {going ? (
+        <div className="iii-cloud-depgoing">
+          <StatePill state={{ label: `#${going.number} In progress`, tone: 'live' }} />
+          <span className="iii-cloud-desc">{goingLine}</span>
+          <button
+            type="button"
+            className="iii-cloud-linkbtn iii-cloud-headlink"
+            onClick={() => go({ at: 'deploy', env: envId, deploy: going.id })}
+          >
+            Follow
+            <ArrowRight aria-hidden />
+          </button>
+        </div>
+      ) : null}
       <div className="iii-cloud-depcard-body">
         <Tile className="iii-cloud-deptile" {...(url ? { href: url, target: '_blank', rel: 'noreferrer' } : {})}>
           <span className="iii-cloud-row iii-cloud-strong">
@@ -142,14 +194,14 @@ export function DeploymentCard({
               <Mono>{sha7(serving.sha)}</Mono>
             </dd>
           </div>
-          <div>
+          <div data-wide="">
             <dt>Status</dt>
             <dd>
               <StatePill state={{ label: 'Live', tone: 'ok' }} />
             </dd>
           </div>
           {url || domains.length ? (
-            <div>
+            <div data-wide="">
               <dt>Address</dt>
               <dd className="iii-cloud-depfacts-list">
                 {url ? (
@@ -194,7 +246,7 @@ export function DeploymentCard({
             <dt>Checked</dt>
             <dd>{origin.checked ? 'On this machine, passed' : 'Not checked here'}</dd>
           </div>
-          <div className="iii-cloud-depfacts-wide">
+          <div className="iii-cloud-depfacts-wide" data-wide="">
             <dt>Source</dt>
             <dd className="iii-cloud-depfacts-list">
               {branch ? (

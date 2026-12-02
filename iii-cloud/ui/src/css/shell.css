@@ -352,20 +352,6 @@
 }
 
 /* The narrow environment tabs and New environment beside them; a word only a screen reader reads. */
-[data-iii-ui='iii-cloud'] .iii-cloud-tabrow {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  padding-right: 12px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-tabrow .iii-cloud-seg {
-  flex: 1;
-  min-width: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-tabrow > button {
-  margin-top: 8px;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-sr {
   position: absolute;
   width: 1px;
@@ -404,4 +390,145 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-envsel {
   flex: none;
   padding-left: 12px;
+}
+
+/* The top bar (canvas Ov1): team / project / environment, each a menu, in the header's middle. */
+[data-iii-ui='iii-cloud'] .iii-cloud-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-topsel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: none;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-topsel:hover {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-topsel:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-topsel > svg {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-topname {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-topletter {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  font-size: 11px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-topletter[data-round] {
+  border-color: var(--color-ink);
+  border-radius: var(--radius-full);
+  background: var(--color-ink);
+  color: var(--color-panel);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-toprole {
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-full);
+  color: var(--color-ink-faint);
+  font-size: 11px;
+  line-height: 18px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-topsep {
+  color: var(--color-ink-ghost);
+}
+
+/* The sidebar's project (plain: the top bar switches it), Settings in the console, the folder. */
+[data-iii-ui='iii-cloud'] .iii-cloud-side-project {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-side-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--radius-lg);
+  color: var(--color-ink);
+  font-size: 13px;
+  text-decoration: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-side-link:hover {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-side-link:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-side-link > svg {
+  width: 16px;
+  height: 16px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-side-link > svg:last-of-type {
+  width: 12px;
+  height: 12px;
+}
+
+/* A place's title in the shell: the top bar says where, the page says what. */
+[data-iii-ui='iii-cloud'] .iii-cloud-placehead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+  padding: 16px 24px 0;
+}
+
+/* A phone's bar (canvas Ov3): the places menu, the project, the environment, each 44 px to touch. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-topsel {
+  min-height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-topmenu {
+  min-width: 44px;
+  justify-content: center;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-top {
+  flex: 1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-topsel {
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-topletter {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-topname {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

@@ -6,7 +6,7 @@ import { DEV } from '../fixtures/deploys'
 import { boards } from '../fixtures/index'
 import { ELSEWHERE_AT, WATCHING_AT } from '../fixtures/overview'
 import { barParts, took } from '../model'
-import { board, btn, click, cloudAnswers, el, flush, usePage } from './util'
+import { board, btn, click, cloudAnswers, el, flush, row, usePage, where } from './util'
 
 usePage()
 afterEach(() => vi.useRealTimers())
@@ -57,6 +57,9 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
     // While the window is open the machines and the health are read once; the machines stream and its snapshots follow (follow.test.tsx).
     expect(reads(h).filter((p) => /\/(machines|health)$/.test(p)).length).toBe(2)
 
+    // The deployments are their own place (canvas Ov6): there, then back to the overview.
+    await click(btn('All deployments'))
+    await settle()
     expect(rows().map((r) => r.querySelector('.iii-cloud-mono')?.textContent)).toEqual(['#6', '#5', '#3', '#2'])
     expect(rowOf(6)?.textContent).toContain('3 min 14 s')
     expect(rowOf(5)?.textContent).toContain('3 min 12 s')
@@ -72,6 +75,8 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
       'Roll back to #5',
       'Open deployment #2',
     ])
+    await click(row('Overview'))
+    await settle()
     expect(h.calls.filter((c) => c.id === 'iii-cloud::api::write')).toEqual([])
   })
 
@@ -177,15 +182,7 @@ describe('board 4: a deployment that did not start here', () => {
     expect(live).toContain('#7, your rollback to #5, since 14:41')
     expect(el.querySelector('section[aria-label="Workers"]')?.textContent).toContain('11 of 11 up')
 
-    expect(rows().map((r) => r.querySelector('.iii-cloud-mono')?.textContent)).toEqual(['#8', '#7', '#6', '#5'])
-    expect(rowOf(8)?.textContent).toContain('Deploying')
-    expect(rowOf(8)?.textContent).toContain('16:10 · a push to GitHub by bruno')
-    expect(rowOf(8)?.textContent).toContain('2 min 40 s')
-    expect(rowOf(7)?.textContent).toContain('Rolled back to #5')
-    expect(rowOf(7)?.textContent).toContain('14:41 · you, from this page · nothing built')
-    expect(rowOf(7)?.textContent).toContain('58 s')
-    expect(rowOf(5)?.textContent).toContain('02:18 · you, from this machine · live again as #7')
-    expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-label')).toBeNull()
+    expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-label')?.textContent).toBe('Next')
     // How dev deploys is said beside the card now that the strip has the machines and the logs.
     expect(live).not.toContain('Deploys from')
     expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-aside')?.textContent).toBe(
@@ -196,9 +193,22 @@ describe('board 4: a deployment that did not start here', () => {
     expect(el.querySelector('section[aria-label^="Watching"]')).toBeNull()
     expect(reads(h).filter((p) => /machines/.test(p))).toHaveLength(1)
 
+    await click(btn('All deployments'))
+    await settle()
+    expect(rows().map((r) => r.querySelector('.iii-cloud-mono')?.textContent)).toEqual(['#8', '#7', '#6', '#5'])
+    expect(rowOf(8)?.textContent).toContain('Deploying')
+    expect(rowOf(8)?.textContent).toContain('16:10 · a push to GitHub by bruno')
+    expect(rowOf(8)?.textContent).toContain('2 min 40 s')
+    expect(rowOf(7)?.textContent).toContain('Rolled back to #5')
+    expect(rowOf(7)?.textContent).toContain('14:41 · you, from this page · nothing built')
+    expect(rowOf(7)?.textContent).toContain('58 s')
+    expect(rowOf(5)?.textContent).toContain('02:18 · you, from this machine · live again as #7')
+    await click(row('Overview'))
+    await settle()
+
     await click(btn('Watch deployment #8'))
     await settle()
-    expect(el.querySelector('[role=toolbar] nav')?.textContent).toBe('Home / registry · dev / Deploy')
+    expect(where()).toBe('Home / registry · dev / Check')
   })
 
   it('a rollback draws no build: four stages, to what they took', async () => {

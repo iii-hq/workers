@@ -50,6 +50,18 @@ export const byText = (sel: string, t: string) =>
 export const btn = (t: string) => byText('button', t) ?? el.querySelector(`button[aria-label="${t}"]`)
 /** A row of a list (the mock renders ListItem as `[role=row]`) whose text starts with `t`. */
 export const row = (t: string) => [...el.querySelectorAll('[role=row]')].find((r) => r.textContent?.startsWith(t))
+/**
+ * Where the page is, as a path: "Home", "Home / Add a project", "Home / registry · dev / Check". In the project's
+ * shell the top bar names the project and environment and the place's title says the rest; elsewhere (Home, setup,
+ * a phone) it is the path bar.
+ */
+export const where = () => {
+  const top = el.querySelector('nav[aria-label="Location"]')
+  if (!top) return el.querySelector('[role=toolbar] nav, [role=toolbar] h2')?.textContent
+  const name = (label: string) => top.querySelector(`[aria-label^="${label}"] .iii-cloud-topname`)?.textContent
+  const place = el.querySelector('[role=toolbar] h2')?.textContent
+  return `Home / ${name('Project:')} · ${name('Environment:')}${place ? ` / ${place}` : ''}`
+}
 /** The sidebar's environment switch (canvas Ov1): an environment's item in its menu, by name. */
 export const envItem = (name: string) =>
   [...el.querySelectorAll('[role=menu][aria-label$=" environments"] [role=menuitemradio]')].find(
