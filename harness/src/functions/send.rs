@@ -1921,7 +1921,12 @@ fn names_reasoning_level(
             .into_iter()
             .flatten()
             .filter(|(id, _)| provider.is_none_or(|p| p == id.as_str()))
-            .any(|(_, v)| v.get("reasoning_effort").is_some() || v.get("thinking").is_some())
+            .any(|(_, v)| {
+                // A JSON null names no level, so it keeps the profile's.
+                ["reasoning_effort", "thinking"]
+                    .iter()
+                    .any(|key| v.get(key).is_some_and(|x| !x.is_null()))
+            })
 }
 
 /// Reasoning is sticky like model and prompt: a silent effort change also
@@ -4168,6 +4173,12 @@ mod tests {
                 serde_json::json!({ "claude-code": { "account": "work" } }),
                 serde_json::json!({ "openai-codex": { "reasoning_effort": "high" } }),
             ),
+            (
+                serde_json::json!({ "openai-codex": { "reasoning_effort": null, "thinking": null } }),
+                serde_json::json!({
+                    "openai-codex": { "reasoning_effort": "high", "thinking": null },
+                }),
+            ),
         ] {
             let (level, options) = profile_send_reasoning(
                 "high",
@@ -4179,6 +4190,32 @@ mod tests {
             assert_eq!(level, Some(ThinkingLevel::High), "{sent}");
             assert_eq!(serde_json::to_value(options).unwrap(), expected, "{sent}");
         }
+    }
+
+    /// `start` order: `build_options` applies the profile (the preset names no
+    /// field), then the resolved preset replaces both fields wholesale.
+    #[test]
+    fn the_reasoning_preset_beats_the_profiles_effort() {
+        let (thinking_level, provider_options) = profile_send_reasoning(
+            "high",
+            SendOptions {
+                reasoning: Some(ReasoningPreset::Lowest),
+                ..Default::default()
+            },
+        );
+        let mut options = bare_options();
+        options.thinking_level = thinking_level;
+        options.provider_options = provider_options;
+        let lowest = ResolvedReasoning {
+            thinking_level: Some(ThinkingLevel::Low),
+            reasoning_effort: Some("low".into()),
+        };
+        apply_resolved_reasoning(&mut options, "openai-codex", &lowest);
+        assert_eq!(options.thinking_level, Some(ThinkingLevel::Low));
+        assert_eq!(
+            serde_json::to_value(options.provider_options).unwrap(),
+            serde_json::json!({ "openai-codex": { "reasoning_effort": "low" } })
+        );
     }
 
     #[test]
