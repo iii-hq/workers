@@ -1820,7 +1820,6 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     // is not the environment's latest, and it takes no slot of the history.
     let run_plan = if request.run.unwrap_or(false) {
         let key = run_key(
-            &ctx.config().await.postgres_image,
             &sel.workspace,
             manifest.as_ref(),
             iii_version.as_deref(),
@@ -1943,7 +1942,6 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         // No run asked for: the passed run of the same commit and inputs still stands (the
         // worker's fast check after a turn, a "Check again" on nothing new). Never starts one.
         let key = run_key(
-            &ctx.config().await.postgres_image,
             &sel.workspace,
             manifest.as_ref(),
             iii_version.as_deref(),
@@ -1985,13 +1983,12 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
 /// from, the names skipped). Values are only hashed, never kept. None without a
 /// readable compose file.
 ///
-/// It also holds the local Postgres image. It does not cover the versions of
+/// It does not cover the versions of
 /// the tools the run calls (node, pnpm, docker), the files git ignores, or the
 /// network (a package that changed upstream): a run made from the same key can
 /// differ. `force: true` on the request runs again.
 #[allow(clippy::too_many_arguments)] // each argument is one part of the key
 pub async fn run_key(
-    postgres_image: &str,
     ws: &std::path::Path,
     manifest: Option<&Manifest>,
     engine: Option<&str>,
@@ -2027,7 +2024,6 @@ pub async fn run_key(
         engine.unwrap_or("unknown"),
         env_id,
         &settings,
-        postgres_image,
     ] {
         part(text.as_bytes());
     }

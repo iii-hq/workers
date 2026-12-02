@@ -415,6 +415,44 @@ fn routes_must_sit_under_a_kept_prefix() {
 }
 
 #[test]
+fn the_web_container_and_the_prefix_are_read_as_the_cloud_reads_them() {
+    let ws = tempfile::tempdir().unwrap();
+    let load = |text: &str| {
+        std::fs::write(ws.path().join("worker-compose.yaml"), text).unwrap();
+        Manifest::load(ws.path(), Some("worker-compose.yaml")).unwrap()
+    };
+    let two = "containers:\n  api:\n    worker: path://./api\n  web:\n    worker: path://./app\n";
+    // `serve: container` is the default: a plain server the run never waits on to register,
+    // and the prefix is stripped unless `strip: false` (iii-cloud `crates/plan/src/web.rs`).
+    let m = load(&format!(
+        "cloud:\n  web:\n    container: web\n    api:\n      prefix: /v1\n{two}"
+    ));
+    assert_eq!(m.worker_names(), vec!["api".to_string()]);
+    assert_eq!(m.web_prefix(), (Some("/v1".to_string()), true));
+    // Static files serve the site: every container is a worker.
+    let m = load(&format!(
+        "cloud:\n  web:\n    serve: static\n    container: web\n{two}"
+    ));
+    assert_eq!(m.worker_names(), vec!["api".to_string(), "web".to_string()]);
+}
+
+#[test]
+fn iii_cloud_and_iii_names_are_never_asked_of_the_person() {
+    let ws = tempfile::tempdir().unwrap();
+    let problems = local(
+        ws.path(),
+        "containers:\n  web:\n    worker: path://./app\n    environment:\n      API_URL: ${IIICLOUD_URL}/v1\n      ENGINE: ${III_URL}\n      TOKEN: ${TOKEN}\n",
+        None,
+    );
+    let unset: Vec<&str> = problems
+        .iter()
+        .filter(|p| p.code == "LOCAL_VARIABLE_UNSET")
+        .filter_map(|p| p.variable.as_deref())
+        .collect();
+    assert_eq!(unset, vec!["TOKEN"]);
+}
+
+#[test]
 fn durations_variables_and_redaction() {
     assert_eq!(parse_duration("15m").unwrap().as_secs(), 900);
     assert_eq!(parse_duration("30s").unwrap().as_secs(), 30);
@@ -1239,22 +1277,6 @@ fn a_binding_from_a_declared_database_worker_is_fine_and_another_name_gets_the_b
             .contains("${DATABASE_PRIMARY_URL}")
             && db.fix.as_deref().unwrap().contains("already declared")
     );
-}
-
-#[test]
-fn the_local_postgres_has_pgvector_like_the_cloud_and_every_default_agrees() {
-    assert_eq!(
-        iii_cloud::config::Config::default().postgres_image,
-        "pgvector/pgvector:pg17"
-    );
-    let root = env!("CARGO_MANIFEST_DIR");
-    for file in ["config.yaml", "iii.worker.yaml"] {
-        let text = std::fs::read_to_string(format!("{root}/{file}")).unwrap();
-        assert!(
-            text.contains("postgres_image: pgvector/pgvector:pg17"),
-            "{file}"
-        );
-    }
 }
 
 #[test]

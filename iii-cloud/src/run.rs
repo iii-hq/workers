@@ -1341,8 +1341,19 @@ impl Exec {
             }
         }
         run_env.extend(filled.into_iter().map(|(name, value, _)| (name, value)));
-        // A name skipped for now with no value runs with an empty one (process env only).
-        for name in crate::values::skipped_of(&self.ctx, &self.env.id) {
+        // A name skipped for now with no value runs with an empty one (process env only), and so
+        // does each `IIICLOUD_*` the file reads: iii cloud sets those on every deployment, and
+        // `iii compose` refuses a `${NAME}` that is not set.
+        let builtins = manifest
+            .variable_uses()
+            .0
+            .into_iter()
+            .map(|u| u.name)
+            .filter(|n| n.starts_with("IIICLOUD_"));
+        for name in crate::values::skipped_of(&self.ctx, &self.env.id)
+            .into_iter()
+            .chain(builtins)
+        {
             if !run_env.iter().any(|(n, _)| *n == name) {
                 run_env.push((name, String::new()));
             }
@@ -1618,17 +1629,11 @@ impl Exec {
     }
 
     async fn release(&mut self) -> Result<Done, Fail> {
-        let (aliases, image) = {
-            let p = self.prep.as_ref().unwrap();
-            (
-                p.manifest.database_aliases(),
-                self.ctx.config().await.postgres_image.clone(),
-            )
-        };
+        let aliases = self.prep.as_ref().unwrap().manifest.database_aliases();
         let mut started = false;
         for (container, names) in aliases {
             for alias in names {
-                let url = self.start_postgres(&image).await?;
+                let url = self.start_postgres().await?;
                 self.secrets.push(url.clone());
                 started = true;
                 let p = self.prep.as_mut().unwrap();
@@ -1733,7 +1738,7 @@ impl Exec {
         }
     }
 
-    async fn start_postgres(&mut self, image: &str) -> Result<String, Fail> {
+    async fn start_postgres(&mut self) -> Result<String, Fail> {
         let name = format!("iii-cloud-run-pg-{}-{}", &self.run.id[..8], self.pg.len());
         let password = hex::encode(rand::random::<[u8; 12]>());
         let port = reserve_port(&self.ctx, &mut self.ports);
@@ -1746,7 +1751,16 @@ impl Exec {
         let out = tool::run(
             "docker",
             &[
-                "run", "-d", "--rm", "--name", &name, "-e", &pw, "-p", &publish, image,
+                "run",
+                "-d",
+                "--rm",
+                "--name",
+                &name,
+                "-e",
+                &pw,
+                "-p",
+                &publish,
+                POSTGRES_IMAGE,
             ],
             None,
             None,
@@ -1798,14 +1812,9 @@ impl Exec {
         // login has fails here as it would there.
         let login_password = hex::encode(rand::random::<[u8; 12]>());
         self.secrets.push(login_password.clone());
-        let vector = setup_cloud_roles(&name, CLOUD_LOGIN, &login_password)
+        setup_cloud_roles(&name, CLOUD_LOGIN, &login_password)
             .await
             .map_err(|m| fail("RELEASE_FAILED", m))?;
-        if !vector {
-            self.note(&format!(
-                "{image} has no pgvector, so this database has no `vector` (iii cloud's has it); set postgres_image to pgvector/pgvector:pg17 to have it here"
-            ));
-        }
         Ok(format!(
             "postgres://{CLOUD_LOGIN}:{login_password}@127.0.0.1:{port}/app"
         ))
@@ -1831,12 +1840,7 @@ impl Exec {
             std::fs::write(&p.copy, text).map_err(|e| fail("COMPOSE_FAILED", e.to_string()))?;
             let mut env = p.run_env.clone();
             env.extend(p.bindings.iter().cloned());
-            let names: Vec<String> = p
-                .manifest
-                .containers()
-                .into_iter()
-                .map(|(n, _)| n)
-                .collect();
+            let names = p.manifest.worker_names();
             (
                 p.copy.clone(),
                 p.manifest.lock_path(),
@@ -1909,16 +1913,12 @@ impl Exec {
             .flatten()
     }
 
+    // ponytail: the web container is only watched for exiting, not for its port; the cloud also
+    // waits for the port (5 min), add that here if a site that runs but never listens passes.
     fn container_names(&self) -> Vec<String> {
         self.prep
             .as_ref()
-            .map(|p| {
-                p.manifest
-                    .containers()
-                    .into_iter()
-                    .map(|(n, _)| n)
-                    .collect()
-            })
+            .map(|p| p.manifest.worker_names())
             .unwrap_or_default()
     }
 
@@ -2459,29 +2459,24 @@ async fn psql(container: &str, db: &str, sql: &str) -> Result<(), String> {
     }
 }
 
+/// iii cloud's Postgres: pgvector, so `CREATE EXTENSION vector` works here as it does there.
+pub const POSTGRES_IMAGE: &str = "pgvector/pgvector:pg17";
+
 /// Give the local Postgres iii cloud's database roles (iii-cloud
 /// `crates/resources/src/postgres.rs`: `shared_database`, `login_generation`):
 /// the database `app` owned by a NOLOGIN role of the same name, `REVOKE ALL ON
 /// DATABASE FROM PUBLIC`, `vector` created in template1 only, and the app
 /// connecting as a separate login that is a member of the owner and whose
-/// sessions `SET role` to it, never as the superuser. `false`: the image has no
-/// pgvector (a `postgres_image` without it), so the database has no `vector`.
-pub async fn setup_cloud_roles(
-    container: &str,
-    login: &str,
-    password: &str,
-) -> Result<bool, String> {
+/// sessions `SET role` to it, never as the superuser.
+pub async fn setup_cloud_roles(container: &str, login: &str, password: &str) -> Result<(), String> {
     psql(container, "postgres", r#"CREATE ROLE "app" NOLOGIN"#).await?;
     // pgvector lives in template1, so the new database has it (as in the cloud).
-    // An image without it is this machine's setting, not the app's fault: the run
-    // goes on without it, and only an app that needs `vector` fails, at its own use.
-    let vector = psql(
+    psql(
         container,
         "template1",
         "CREATE EXTENSION IF NOT EXISTS vector",
     )
-    .await
-    .is_ok();
+    .await?;
     psql(
         container,
         "postgres",
@@ -2512,7 +2507,7 @@ pub async fn setup_cloud_roles(
         &format!(r#"ALTER ROLE "{login}" IN DATABASE "app" SET role = 'app'"#),
     )
     .await?;
-    Ok(vector)
+    Ok(())
 }
 
 /// Delete the run copy, its lock and the compose state of the run's namespace.

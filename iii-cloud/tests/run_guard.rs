@@ -465,6 +465,36 @@ async fn waiting(h: &support::Harness, check: &str) -> Run {
     }
 }
 
+/// The site `cloud.web` serves is a plain server, never waited on to register (iii cloud waits for
+/// its port), and each `IIICLOUD_*` the file reads reaches `iii compose` set: iii refuses an unset
+/// `${NAME}`, and iii cloud sets those on every deployment.
+#[tokio::test]
+async fn the_site_is_not_waited_on_and_iii_cloud_names_reach_compose() {
+    let server = MockServer::start().await;
+    let compose = "cloud:\n  web:\n    container: site\ncontainers:\n  alpha:\n    worker: package://foo\n  site:\n    worker: package://bar\n    environment:\n      API_URL: ${IIICLOUD_URL}/v1\n";
+    let (h, _ws) = with_check(&server, compose).await;
+    let seen = h.dir.path().join("compose-env.txt");
+    let bin = fake_iii(
+        &h,
+        &format!(
+            "if printenv IIICLOUD_URL >/dev/null; then echo set > '{0}'; else echo unset > '{0}'; fi;",
+            seen.display()
+        ),
+    );
+    use_iii(&h, &server, &bin).await;
+    set_workers(&h, ONLY_ALPHA);
+    start(&h.ctx, "chk".into()).await.unwrap();
+    let run = ended(&h, "chk").await;
+    assert_eq!(run.workers.total, 1, "{run:?}");
+    assert!(
+        run.stages
+            .iter()
+            .any(|s| s.name == StageName::Workers && s.status == StageStatus::Passed),
+        "{run:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&seen).unwrap().trim(), "set");
+}
+
 #[tokio::test]
 async fn a_minute_with_no_new_worker_says_who_it_waits_on_and_the_run_goes_on() {
     let server = MockServer::start().await;
