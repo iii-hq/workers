@@ -2174,7 +2174,10 @@ async fn finish_step(
         && record.kept_reply.is_some()
         && !dispatch_calls.is_empty()
         && submit_call.is_none()
-        && text_contract;
+        && text_contract
+        // At the cap the turn keeps its max_turns signal: the kept text may
+        // only announce work.
+        && record.turn_count < record.options.max_turns;
     if keeps_reply {
         let text = ContentBlock::join_text(&outcome.message.content);
         record.kept_reply = Some(match record.kept_reply.take() {
@@ -2189,8 +2192,6 @@ async fn finish_step(
     }
     let ends_on_kept = ends_on_kept && record.kept_reply.is_some();
     let go_on = keeps_reply;
-    // Set again below when this step's description write fails.
-    let description_failed_before = std::mem::take(&mut record.kept_description_failed);
 
     if !dispatch_calls.is_empty() {
         crate::session_status::write_phase(deps, &record, "running tools").await;
@@ -2268,6 +2269,10 @@ async fn finish_step(
                     &call.arguments,
                     outcome.message.stop_reason,
                 );
+                // A description that never ran failed too: the model must read why.
+                if call.function_id == crate::description::SET_DESCRIPTION_ID {
+                    record.description_failed_step = Some(record.step);
+                }
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 append_function_result(
                     &session,
@@ -2450,7 +2455,7 @@ async fn finish_step(
                 ))
                 .await;
                 if data.is_error || data.details["ok"] == false {
-                    record.kept_description_failed = true;
+                    record.description_failed_step = Some(record.step);
                 }
                 if go_on {
                     data = crate::description::with_go_on(data);
@@ -2928,7 +2933,9 @@ async fn finish_step(
                 || has_queued(deps, &record).await?);
         // A failed description write is retried by the model, or its error
         // must reach it: the step goes on instead of ending on the kept reply.
-        let failed = description_failed_before || record.kept_description_failed;
+        let failed = record
+            .description_failed_step
+            .is_some_and(|failed_at| failed_at + 1 >= record.step);
         if at_cap || (ends_on_kept && !steering && !failed) {
             return Box::pin(finalize_with_contract(
                 deps,

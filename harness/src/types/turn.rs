@@ -585,12 +585,13 @@ pub struct TurnRecord {
         skip_serializing_if = "Option::is_none"
     )]
     pub kept_reply: Option<String>,
-    /// The description write in the step that kept the reply, or in the last
-    /// description-only step after it, failed or was refused. The model may
-    /// retry it alone; that step then goes on instead of ending on the kept
-    /// reply, which can be an announcement of work not yet done.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub kept_description_failed: bool,
+    /// The last step whose description write failed or was refused. That
+    /// step and the next one go on to the model instead of ending on the kept
+    /// reply, which can be an announcement of work not yet done. A step
+    /// number, not a flag, so a later successful write or a redelivered step
+    /// never erases it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_failed_step: Option<u64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -769,7 +770,7 @@ pub(crate) mod tests {
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,
-            kept_description_failed: false,
+            description_failed_step: None,
             created_at: 1,
             updated_at: 1,
         }
@@ -835,7 +836,7 @@ pub(crate) mod tests {
         let seen = TurnRecord {
             ask_seen_step: Some(4),
             kept_reply: None,
-            kept_description_failed: false,
+            description_failed_step: None,
             ..record()
         };
         let wire = serde_json::to_value(&seen).unwrap();

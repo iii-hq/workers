@@ -3199,10 +3199,11 @@ async fn step_one_keeping_a_reply_at_the_step_cap(
     step_one_keeping_a_reply(deps).await
 }
 
-/// A description alone at the step cap, while an earlier reply is kept, ends
-/// the turn on that reply instead of the max_turns notice.
+/// A description alone at the step cap, while an earlier reply is kept, does
+/// not complete the turn on that reply: it may only announce work, so the
+/// turn goes on to the max_turns notice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_description_alone_at_the_step_cap_ends_on_the_kept_reply() {
+async fn a_description_alone_at_the_step_cap_keeps_the_max_turns_signal() {
     let (result, _, turn) = run_on_fake_engine(
         json!({}),
         json!([]),
@@ -3211,8 +3212,8 @@ async fn a_description_alone_at_the_step_cap_ends_on_the_kept_reply() {
         step_one_keeping_a_reply_at_the_step_cap,
     )
     .await;
-    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
-    assert_eq!(turn["result"], "Paris is the capital of France.", "{turn}");
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(turn["result"].is_null(), "{turn}");
 }
 
 /// A second step with text beside a description, while a reply is kept, adds
@@ -3251,11 +3252,30 @@ async fn a_refused_description_alone_while_a_reply_is_kept_asks_the_model_again(
     )
     .await;
     assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
-    assert_eq!(turn["kept_description_failed"], true, "{turn}");
+    assert_eq!(turn["description_failed_step"], 1, "{turn}");
     assert_eq!(
         turn["kept_reply"], "Paris is the capital of France.",
         "{turn}"
     );
+}
+
+/// A description call whose arguments arrived degraded never runs, and that
+/// counts as a failed write: the model gets a step to read why instead of the
+/// turn ending on the kept reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_degraded_description_alone_while_a_reply_is_kept_asks_the_model_again() {
+    let mut reply = describe_reply(false);
+    reply["content"][0]["arguments"]["payload"] = json!({"_partial": true, "description": "Fix"});
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(reply),
+        json!({}),
+        step_one_keeping_a_reply,
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(turn["description_failed_step"], 1, "{turn}");
 }
 
 /// Step 1 of a turn holding a kept reply whose description write failed.
@@ -3265,7 +3285,7 @@ async fn step_one_after_a_failed_description(deps: Deps) -> Result<TurnStepResul
         .await
         .unwrap()
         .unwrap();
-    record.kept_description_failed = true;
+    record.description_failed_step = Some(0);
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
         .await
         .unwrap();
@@ -3285,7 +3305,7 @@ async fn a_retried_description_after_a_failed_write_asks_the_model_again() {
     )
     .await;
     assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
-    assert!(turn["kept_description_failed"].is_null(), "{turn}");
+    assert_eq!(turn["description_failed_step"], 0, "{turn}");
     assert_eq!(
         turn["kept_reply"], "Paris is the capital of France.",
         "{turn}"

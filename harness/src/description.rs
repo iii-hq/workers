@@ -254,10 +254,11 @@ pub const GO_ON_NOTE: &str = "If your text above already answers the user, write
 
 /// The kept reply with later text added after it, never in its place: that
 /// text can be filler or an apology, and after an announcement it is the
-/// real answer. Text the kept reply already holds is a repeat and is dropped.
+/// real answer. Only a whole repeat of the kept reply is dropped: a short
+/// answer can sit inside an announcement ("whether the answer is 42" / "42.").
 pub fn after_kept(kept: String, text: &str) -> String {
     let later = text.trim();
-    if later.is_empty() || kept.contains(later) {
+    if later.is_empty() || kept.trim() == later {
         kept
     } else {
         format!("{kept}\n\n{text}")
@@ -547,7 +548,15 @@ mod tests {
     fn later_text_comes_after_the_kept_reply_and_a_repeat_once() {
         let kept = || "The Berlin Wall fell in 1989, on November 9.".to_string();
         assert_eq!(after_kept(kept(), "  "), kept());
-        assert_eq!(after_kept(kept(), " The Berlin Wall fell in 1989"), kept());
+        assert_eq!(
+            after_kept(kept(), " The Berlin Wall fell in 1989, on November 9. "),
+            kept()
+        );
+        let announced = || "I'll work out whether the answer is 42.".to_string();
+        assert_eq!(
+            after_kept(announced(), "42."),
+            format!("{}\n\n42.", announced())
+        );
         assert_eq!(
             after_kept(kept(), "Sorry, answered above."),
             format!("{}\n\nSorry, answered above.", kept())
