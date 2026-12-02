@@ -16,7 +16,6 @@ gh_bin: gh
 merge_method: squash
 
 # The local Postgres for a database resource (pgvector included, like the cloud).
-postgres_image: pgvector/pgvector:pg17
 
 # The whole run here, from install to healthcheck, in seconds.
 run_timeout_s: 900

@@ -54,6 +54,7 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
   `iii-cloud::deploy`, never run `gh pr merge`, never approve, never write
   variables or settings, not even with raw HTTP or `gh`, even when asked.
 - Work in the worktree `iii-cloud::project::use` made, not in the person's checkout.
+  Before an import there is none: see step 2 of `iii-cloud/onboarding`.
 - Push only your fix branch (`worktree.branch` of the brief), with
   `git push --force-with-lease -u origin HEAD` from the worktree. Never push a
   branch an environment deploys from: the person's deploy pushes it.

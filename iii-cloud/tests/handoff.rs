@@ -733,6 +733,24 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
         (brief.check_id.as_deref(), brief.commit.as_deref()),
         (Some("chk"), Some("abc"))
     );
+    // The page moved to another project: the hand-off names none of the page's, never as its own.
+    let elsewhere = h.ctx.store.read(|s| {
+        let mut s = s.clone();
+        let mine = s.handoffs[0].environment_id.clone();
+        let p = s.project.as_mut().unwrap();
+        p.environment.as_mut().unwrap().id = "another-env".into();
+        p.environments.retain(|e| e.id != mine);
+        iii_cloud::handoff::brief(&s, &s.handoffs[0], &[])
+    });
+    assert_eq!(
+        (
+            elsewhere.repository,
+            elsewhere.project,
+            elsewhere.checkout_path
+        ),
+        (None, None, None)
+    );
+    assert_eq!(elsewhere.worktree, brief.worktree, "its own worktree stays");
     assert_eq!(brief.agent_problems.len(), 1);
     assert_eq!(brief.person_problems.len(), 1);
     assert_eq!(

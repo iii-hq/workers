@@ -719,6 +719,48 @@ describe('the review: what a check that is not ready still offers', () => {
     expect(handoffs(h)).toHaveLength(1)
   })
 
+  it('an event older than one already applied is dropped: a run never goes back to a stage or a log it passed', async () => {
+    const s = B('deploy-checking')
+    const c = s.check!
+    const run = { ...(c.run ?? B('deploy-passed').check!.run!), check_id: c.id, status: 'running' as const }
+    const h = await stage(s)
+    const shown = () => hubOf(h.host).get().status?.check
+    const ev = (kind: 'run' | 'check', log: string, rev: number, ready = false) =>
+      fire(h, {
+        kind,
+        id: kind === 'run' ? run.id : c.id,
+        terminal: false,
+        summary: '',
+        record: kind === 'run' ? { ...run, log_tail: [log] } : { ...c, ready, run: { ...run, log_tail: [log] } },
+        rev,
+      } as ChangeEvent)
+    await ev('run', 'new', 20)
+    // The check's event of an earlier moment arrives after: its run is older than the one shown, its own fields are not.
+    await ev('check', 'old', 10, true)
+    expect(shown()?.run?.log_tail).toEqual(['new'])
+    expect(shown()?.ready).toBe(true)
+    // A run older than a check already applied is dropped.
+    await ev('check', 'newest', 30)
+    await ev('run', 'stale', 25)
+    expect(shown()?.run?.log_tail).toEqual(['newest'])
+    expect(shown()?.ready).toBe(false)
+  })
+
+  it('a run whose stages are all done but that still stops what it started says so, not Starting', async () => {
+    const s = B('deploy-checking')
+    const c = s.check!
+    const base = c.run ?? B('deploy-passed').check!.run!
+    const run = {
+      ...base,
+      check_id: c.id,
+      status: 'running' as const,
+      stages: base.stages.map((x) => ({ ...x, status: 'passed' as const })),
+    }
+    await stage({ ...s, check: { ...c, run } })
+    expect(pipe()?.textContent).toContain('Stopping what it started here')
+    expect(pipe()?.textContent).not.toContain('Starting')
+  })
+
   it('the automatic hand-off does not start on the check of a source the person replaced', async () => {
     const running = {
       ...found,

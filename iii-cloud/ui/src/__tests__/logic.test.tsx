@@ -483,16 +483,17 @@ describe('configuration form', () => {
     expect(text()).toContain('Signed in as you@example.com · browser')
     expect((el.querySelector('#iii-cloud-url') as HTMLInputElement).value).toBe('https://cloud.iii.dev')
     expect((el.querySelector('#iii-cloud-timeout') as HTMLInputElement).value).toBe('900')
-    expect((el.querySelector('#iii-cloud-pg') as HTMLInputElement).value).toBe('pgvector/pgvector:pg17')
-    const pg = el.querySelector('#iii-cloud-pg') as HTMLInputElement
+    expect(el.querySelector('#iii-cloud-pg')).toBeNull()
+    const data = el.querySelector('#iii-cloud-data') as HTMLInputElement
+    expect(data.value).toBe('data/iii-cloud')
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(pg, 'postgres:16')
-      pg.dispatchEvent(new Event('input', { bubbles: true }))
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(data, 'data/elsewhere')
+      data.dispatchEvent(new Event('input', { bubbles: true }))
     })
     expect(onChange).toHaveBeenLastCalledWith({
       merge_method: 'rebase',
       future: { a: 1 },
-      postgres_image: 'postgres:16',
+      data_dir: 'data/elsewhere',
     })
   })
 })

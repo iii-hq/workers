@@ -8,7 +8,6 @@ const DEFAULTS = {
   cloud_url: 'https://cloud.iii.dev',
   iii_bin: 'iii',
   merge_method: 'squash',
-  postgres_image: 'pgvector/pgvector:pg17',
   run_timeout_s: 900,
   data_dir: 'data/iii-cloud',
   auto_fix: false,
@@ -98,21 +97,6 @@ export function createConfigForm(host: Host) {
                     { value: 'rebase', label: 'Rebase' },
                   ]}
                   onChange={(v) => set('merge_method', v)}
-                />
-              )}
-            />
-            <SettingsField
-              id="iii-cloud-pg"
-              field="postgres_image"
-              label="Postgres image"
-              description="The local Postgres for a database resource."
-              error={errors?.get('/postgres_image')}
-              renderControl={(p) => (
-                <Input
-                  {...p}
-                  className="iii-cloud-mono"
-                  value={text('postgres_image')}
-                  onChange={(v) => set('postgres_image', v)}
                 />
               )}
             />

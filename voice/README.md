@@ -60,7 +60,12 @@ for offline reuse. During dictation startup, Voice uses an installed runtime
 or its bundled CPU runtime. Missing accelerator files download in the
 background and Voice switches to acceleration when the recognizer is ready.
 
-On Linux x86-64 with a Vulkan GPU, when CUDA is unavailable or fails, Voice uses
+On Windows x64, Voice tries CUDA first when the NVIDIA driver reports a device
+and CUDA 12 runtime and cuBLAS DLLs are on `PATH`. It loads a checksum-pinned
+`transcribe.cpp` CUDA runtime and GGUF weights in a separate process. No CUDA
+toolkit is needed to build Voice or use its CPU fallback.
+
+On Windows or Linux x86-64 with a Vulkan GPU, when CUDA is unavailable or fails, Voice uses
 `transcribe.cpp` for Parakeet v2, Parakeet v3, and Orukeet. Voice downloads the
 runtime and the model's verified Q8 GGUF weights automatically. The ONNX
 weights remain available for CPU fallback. The selected model ID stays the
@@ -96,8 +101,8 @@ regardless of the final transcription backend.
 Set `stt.backend` to `whisper_cpp` to use Whisper for file transcription and
 the final dictation pass. The prebuilt worker includes whisper.cpp and
 processes 16 kHz mono audio in memory. The default `device: auto` prefers
-Metal on macOS or Vulkan on Linux. Voice uses CPU when the GPU is unavailable
-or fails to initialize. Set `device: cpu` to force CPU. On Linux, that setting
+Metal on macOS or Vulkan on Linux or Windows x64. Voice uses CPU when the GPU is unavailable
+or fails to initialize. Set `device: cpu` to force CPU. On Linux and Windows, that setting
 skips Vulkan driver initialization. Vulkan acceleration requires a driver and
 a Vulkan 1.2 or newer loader on the worker host.
 Embedded Whisper on Linux x86-64 requires AVX, AVX2, FMA, F16C, BMI2 and SSE4.2.
@@ -450,7 +455,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.cleanup.timeout_ms` | `12000` | Longest the clean-up may take; past it the raw transcript is returned. |
 | `stt.cleanup.instructions` | empty | Extra guidance for the clean-up: names, product terms, spellings, style. |
 | `stt.whisper_cpp.command` | empty | Empty or `whisper-cli` uses embedded Whisper. An explicit path or custom command name selects an external program. |
-| `stt.whisper_cpp.device` | `auto` | Embedded Whisper compute device. `auto` prefers Metal on macOS or Vulkan on Linux and falls back to CPU. `cpu` forces CPU. |
+| `stt.whisper_cpp.device` | `auto` | Embedded Whisper compute device. `auto` prefers Metal on macOS or Vulkan on Linux or Windows x64 and falls back to CPU. `cpu` forces CPU. |
 | `stt.whisper_cpp.model` | `whisper-large-v3-turbo` | Catalog id (`whisper-tiny`, `whisper-base`, `whisper-small`, `whisper-medium`, `whisper-large-v3-turbo`) or a custom GGML file path. Download catalog models from the Voice page or `voice::models::download`; custom paths remain user-managed. |
 | `stt.whisper_cpp.custom_models` | `[]` | Saved local GGML paths shown under Custom transcription models. |
 | `stt.whisper_cpp.language`, `timeout_secs` | `auto`, `300` | ISO 639-1 language hint (`pt`) or automatic detection, and the transcription timeout in seconds. |
@@ -527,8 +532,8 @@ page observes `voice::on-model-progress` and `voice::on-hotkey`, and
   example `ffmpeg -i in.m4a -ac 1 -ar 16000 out.wav`.
 - Every read-aloud backend returns audio to the requesting browser; nothing
   plays on the worker machine. Local synthesis returns a complete WAV, not a stream.
-- Prebuilt binaries cover macOS (Intel and Apple silicon) and x86_64 glibc
-  Linux. The speech engine publishes no static no-TTS archive for Linux on
+- Prebuilt binaries cover macOS (Intel and Apple silicon), Windows x64 (MSVC), and
+  x86_64 glibc Linux. The speech engine publishes no static no-TTS archive for Linux on
   aarch64, musl or 32-bit ARM, and the build only accepts archives whose
   SHA-256 it pins.
 
@@ -538,8 +543,15 @@ The worker is Apache-2.0. [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) lis
 
 ## Development
 
-Building Voice requires CMake 3.19 or later and a C++ compiler. The repository
-uses the bindings shipped with `whisper-rs-sys`, so libclang is optional.
+Building Voice requires CMake 3.19 or later and a C++ compiler. Install libclang to generate Whisper bindings for the host ABI. On Linux,\n`WHISPER_DONT_GENERATE_BINDINGS=1` can use the bindings shipped with\n`whisper-rs-sys` instead. Do not set this on Windows: those bindings use glibc layouts.
+Windows x64 builds need the MSVC C++ tools and the Vulkan SDK (`VULKAN_SDK`
+set, `glslc` on `PATH`). Build from the repository with:
+
+```powershell
+cargo build --locked --release --manifest-path voice/Cargo.toml
+```
+
+The SDK is not needed to run Voice.
 Linux builds also need the Vulkan development headers and `glslc` to compile
 the embedded GPU backend. Build from the Workers checkout so Cargo reads the
 Whisper CMake hook in the root `.cargo/config.toml`. After a change to that

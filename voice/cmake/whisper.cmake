@@ -35,6 +35,20 @@ static std::vector<whisper_vocab::id> tokenize(const whisper_vocab &, const std:
     file(WRITE "${source}" "${code}")
 endfunction()
 
+# whisper-rs-sys reuses its private source tree on reconfigure. Recognize both
+# the pinned upstream text and our replacement; fail loudly on source drift.
+function(voice_patch text before after)
+    string(FIND "${${text}}" "${after}" patched)
+    if(patched EQUAL -1)
+        string(FIND "${${text}}" "${before}" offset)
+        if(offset EQUAL -1)
+            message(FATAL_ERROR "Review the whisper.cpp integration; missing: ${before}")
+        endif()
+        string(REPLACE "${before}" "${after}" result "${${text}}")
+        set(${text} "${result}" PARENT_SCOPE)
+    endif()
+endfunction()
+
 function(voice_configure_whisper_vulkan)
     if(NOT TARGET ggml-vulkan)
         return()
@@ -46,28 +60,64 @@ function(voice_configure_whisper_vulkan)
     set(source "${vulkan_dir}/ggml-vulkan.cpp")
     file(READ "${source}" code)
     set(original "${code}")
-    string(FIND "${code}" "dlopen(\"libvulkan.so.1\"" patched_offset)
-    if(patched_offset EQUAL -1)
-        set(upstream "ggml_vk_default_dispatcher_instance.init(vkGetInstanceProcAddr);")
-        string(FIND "${code}" "${upstream}" init_offset)
-        if(init_offset EQUAL -1)
-            message(FATAL_ERROR "Review the Vulkan loader integration for this whisper.cpp version")
+    if(MSVC)
+        # whisper-rs-sys passes vulkan-1.lib to link.exe. Without references no
+        # import object is pulled in. Forbid direct Vulkan calls at compile time.
+        target_compile_definitions(ggml-vulkan PRIVATE VK_NO_PROTOTYPES VULKAN_HPP_ENABLE_DYNAMIC_LOADER_TOOL=0)
+        # cmake-rs supplies CMAKE_CXX_FLAGS. Keep C++ stack unwinding enabled
+        # for the native fallback paths and allow large Vulkan-Hpp objects.
+        foreach(target IN ITEMS whisper ggml ggml-vulkan)
+            target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/EHsc>")
+        endforeach()
+        target_compile_options(ggml-vulkan PRIVATE /bigobj)
+
+        # The generator quotes its input/output paths but not the executable
+        # when building the CreateProcessA command line for glslc.
+        set(generator "${vulkan_dir}/vulkan-shaders/vulkan-shaders-gen.cpp")
+        file(READ "${generator}" gen)
+        set(original_gen "${gen}")
+        voice_patch(gen [=[GLSLC = args["--glslc"];]=] [=[GLSLC = "\"" + args["--glslc"] + "\"";]=])
+        if(NOT gen STREQUAL original_gen)
+            file(WRITE "${generator}" "${gen}")
         endif()
-        string(REPLACE "#include <vulkan/vulkan.hpp>" "#include <vulkan/vulkan.hpp>\n#include <dlfcn.h>" code "${code}")
-        string(REPLACE "vkGetInstanceProcAddr(" "ggml_vk_default_dispatcher().vkGetInstanceProcAddr(" code "${code}")
-        string(REPLACE "${upstream}" [=[
+        set(loader [=[
+    static const auto loader = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const auto get_proc = loader ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+        GetProcAddress(loader, "vkGetInstanceProcAddr")) : nullptr;]=])
+    else()
+        voice_patch(code "#include <vulkan/vulkan.hpp>" "#include <vulkan/vulkan.hpp>\n#include <dlfcn.h>")
+        set(loader [=[
     static const auto loader = dlopen("libvulkan.so.1", RTLD_LOCAL | RTLD_NOW);
     const auto get_proc = loader ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(
-        dlsym(loader, "vkGetInstanceProcAddr")) : nullptr;
-    if (!get_proc || !get_proc(nullptr, "vkEnumerateInstanceVersion")) {
-        throw std::runtime_error("Vulkan loader cannot report its API version");
+        dlsym(loader, "vkGetInstanceProcAddr")) : nullptr;]=])
+    endif()
+    string(FIND "${code}" "${loader}" patched_offset)
+    if(patched_offset EQUAL -1)
+        string(REPLACE "vkGetInstanceProcAddr(" "ggml_vk_default_dispatcher().vkGetInstanceProcAddr(" code "${code}")
+        set(upstream "ggml_vk_default_dispatcher_instance.init(vkGetInstanceProcAddr);")
+        voice_patch(code "${upstream}" "${loader}
+    if (!get_proc || !get_proc(nullptr, \"vkEnumerateInstanceVersion\")) {
+        throw std::runtime_error(\"Vulkan loader cannot report its API version\");
     }
-    ggml_vk_default_dispatcher_instance.init(get_proc);
-]=] code "${code}")
+    ggml_vk_default_dispatcher_instance.init(get_proc);")
     endif()
     foreach(entry IN ITEMS vkCmdCopyBuffer vkGetPhysicalDeviceFeatures2)
         string(REPLACE " ${entry}(" " ggml_vk_default_dispatcher().${entry}(" code "${code}")
     endforeach()
+    if(MSVC)
+        # ggml labels non-integrated devices as GPUs, even a software ICD
+        # included via GGML_VK_VISIBLE_DEVICES or the upstream fallback.
+        set(anchor "    GGML_LOG_DEBUG(\"ggml_vulkan: Found %zu Vulkan devices:")
+        set(filter [=[
+    auto & indices = vk_instance.device_indices;
+    indices.erase(std::remove_if(indices.begin(), indices.end(), [&](size_t i) {
+        const auto type = devices[i].getProperties().deviceType;
+        return (type != vk::PhysicalDeviceType::eDiscreteGpu && type != vk::PhysicalDeviceType::eIntegratedGpu)
+            || !ggml_vk_device_is_supported(devices[i]);
+    }), indices.end());
+]=])
+        voice_patch(code "${anchor}" "${filter}${anchor}")
+    endif()
     if(NOT code STREQUAL original)
         file(WRITE "${source}" "${code}")
     endif()
@@ -138,6 +188,11 @@ extern "C" void voice_whisper_register_vulkan() {
     }
     if (!model_loaded) {
 ]=] code "${code}")
+        if(MSVC)
+            # On early GPU init failure whisper_free_state frees the batch
+            # before whisper_batch_init. Its raw pointers must start null.
+            voice_patch(code "    whisper_batch batch;" "    whisper_batch batch{};")
+        endif()
         file(WRITE "${source}" "${code}")
     endif()
 endfunction()
@@ -156,6 +211,9 @@ if(NOT VOICE_WHISPER_CONFIGURED)
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         cmake_language(DEFER CALL voice_remove_whisper_regex)
+    endif()
+    # Only the Windows x64 MSVC Cargo dependency enables GGML_VULKAN.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (WIN32 AND MSVC AND GGML_VULKAN))
         cmake_language(DEFER CALL voice_configure_whisper_vulkan)
     endif()
 endif()
