@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,6 +34,13 @@ pub struct WorkerConfig {
     /// binds or unbinds the hook on change.
     #[serde(default = "default_inject_guidance")]
     pub inject_guidance: bool,
+
+    /// Live node sessions a run may hold at once when its `workflow::start`
+    /// omits `max_concurrency`; start writes it into the run's definition, so
+    /// a change reaches new runs only. At least 1. Defaults to the host's
+    /// available parallelism minus 2, between 1 and 16.
+    #[serde(default = "default_max_concurrency")]
+    pub default_max_concurrency: NonZeroU32,
 }
 
 fn default_pending_timeout_ms() -> u64 {
@@ -49,6 +58,10 @@ fn default_max_node_retries() -> u32 {
 fn default_inject_guidance() -> bool {
     true
 }
+fn default_max_concurrency() -> NonZeroU32 {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    NonZeroU32::new(cores.saturating_sub(2).clamp(1, 16) as u32).expect("clamped to at least 1")
+}
 
 impl Default for WorkerConfig {
     fn default() -> Self {
@@ -58,6 +71,7 @@ impl Default for WorkerConfig {
             dispatch_timeout_ms: default_dispatch_timeout_ms(),
             max_node_retries: default_max_node_retries(),
             inject_guidance: default_inject_guidance(),
+            default_max_concurrency: default_max_concurrency(),
         }
     }
 }
@@ -100,5 +114,19 @@ mod tests {
         assert_eq!(cfg.default_pending_timeout_ms, 1_800_000);
         assert_eq!(cfg.sweep_expression, "0 * * * * *");
         assert_eq!(cfg.dispatch_timeout_ms, 30_000);
+        assert!((1..=16).contains(&cfg.default_max_concurrency.get()));
+    }
+
+    #[test]
+    fn default_max_concurrency_is_set_and_never_zero() {
+        let cfg = WorkerConfig::from_json(&json!({ "default_max_concurrency": 3 })).unwrap();
+        assert_eq!(cfg.default_max_concurrency.get(), 3);
+        let err = WorkerConfig::from_json(&json!({ "default_max_concurrency": 0 })).unwrap_err();
+        assert!(err.contains("nonzero"), "{err}");
+        let schema = WorkerConfig::json_schema();
+        assert_eq!(
+            schema["properties"]["default_max_concurrency"]["minimum"],
+            1.0
+        );
     }
 }
