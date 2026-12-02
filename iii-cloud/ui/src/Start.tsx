@@ -3,7 +3,7 @@
 // serves and its last deploy, the bars to one scale. Every read is a GET through `iii-cloud::api`.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Button, ConfirmDialog, EmptyState, PageMain, Skeleton } from '@iii-dev/console-ui'
+import { Button, ConfirmDialog, EmptyState, PageMain, Panel, PanelHeader, Skeleton, Toolbar } from '@iii-dev/console-ui'
 import { ChevronRight, Cloud } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { useCloud } from './api'
@@ -45,13 +45,12 @@ import {
   moving,
   NewTabHint,
   Notice,
-  PathBar,
   Spinner,
   StaleNotice,
   useNow,
   useSwitch,
 } from './parts'
-import { type AreaProps, pathOf, type Route, type RouteAt } from './route'
+import type { AreaProps, Route, RouteAt } from './route'
 import { type BarPart, barScale, StageBar } from './StageBar'
 import type { CloudDeployment, Deploy, DeploymentList, ProjectForgotten, Status } from './types'
 
@@ -650,12 +649,18 @@ function PlaceRow({
   return (
     <div role="rowgroup" aria-label={name} className="iii-cloud-home-group">
       {readers}
+      {/* The card's head, as iii cloud's project cards: the mark, the name over its folder and team. */}
       <div role="row" className="iii-cloud-home-project">
-        <span role="rowheader" className="iii-cloud-home-name">
-          {name}
+        <span className="iii-cloud-home-mark" data-mark={name.slice(0, 1).toLowerCase()} aria-hidden />
+        <span className="iii-cloud-home-id">
+          <span role="rowheader" className="iii-cloud-home-name">
+            {name}
+          </span>
+          <span className="iii-cloud-desc">
+            <Mono>{tilde(place.path)}</Mono>
+            {place.teamName ? ` · team ${place.teamName}` : null}
+          </span>
         </span>
-        <Mono>{tilde(place.path)}</Mono>
-        {place.teamName ? <span className="iii-cloud-desc">{`team ${place.teamName}`}</span> : null}
         {removing.error ? (
           <span role="alert" className="iii-cloud-desc">
             {plainMessage(removing.error)}
@@ -836,7 +841,7 @@ function countsOf(lines: EnvLine[]) {
 }
 
 /** The projects on this machine: one table, a row per environment; on a phone the rows stack. */
-export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt<'start'>>) {
+export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start'>>) {
   const locked = useLocked(host, status)
   const { switching, error, switchTo, dialog } = useSwitch(host, status, go)
   const [tried, setTried] = useState('')
@@ -929,13 +934,14 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
     </Button>
   )
   const where = `${plural(places.length, 'project')}${all.length ? ` · ${plural(all.length, 'environment')}` : ''} on this machine`
+  // Signed in, the account sits beside the projects, as iii cloud's team column; otherwise it leads the page.
+  const accountAside = status.connection.status === 'connected' && places.length > 0
+  // Laid out as iii cloud's Projects page: the title with its count and Add, the cards, a column beside them.
   return (
     <PageMain className="iii-cloud-main">
-      <PathBar
-        path={pathOf(route, status)}
-        go={go}
-        narrow={narrow}
-        rule
+      <Toolbar
+        aria-label="Projects"
+        className="iii-cloud-envhead iii-cloud-start-head"
         end={
           <>
             <Fresh host={host} status={status} />
@@ -943,11 +949,13 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
           </>
         }
       >
+        <h2 className="iii-cloud-start-title">Projects</h2>
+        {places.length ? <span className="iii-cloud-start-count">{places.length}</span> : null}
         {narrow || !places.length ? null : <span className="iii-cloud-desc">{where}</span>}
-      </PathBar>
+      </Toolbar>
       <div className="iii-cloud-body iii-cloud-scroll iii-cloud-start">
         <StaleNotice host={host} status={status} />
-        <Account host={host} status={status} />
+        {accountAside ? null : <Account host={host} status={status} />}
         {error ? (
           <Notice
             variant="alert"
@@ -968,32 +976,12 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
           />
         ) : null}
         {places.length ? (
-          <>
-            {narrow && canAdd ? <div className="iii-cloud-start-adds">{add('lg', 'secondary')}</div> : null}
-            {counts.length ? (
-              <div role="status" aria-label="Environments" className="iii-cloud-home-counts">
-                {counts.map((c) => (
-                  <span key={c.word} className="iii-cloud-home-count">
-                    <Dot tone={c.tone} />
-                    <b>{c.n}</b>
-                    {c.n === 1 ? c.word : c.words}
-                  </span>
-                ))}
-                {needs.length ? null : <span className="iii-cloud-desc">Nothing needs you.</span>}
-              </div>
-            ) : null}
+          <div className="iii-cloud-start-cols">
             <div className="iii-cloud-home">
-              {/* biome-ignore-start lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the home list is a CSS-grid table; native table elements would change its layout */}
-              <div role="table" aria-label="Projects on this machine">
-                {narrow ? null : (
-                  <div role="row" className="iii-cloud-home-cols">
-                    <span role="columnheader">Environment</span>
-                    <span role="columnheader">Now</span>
-                    <span role="columnheader">Serving</span>
-                    <span role="columnheader">Last deploy</span>
-                  </div>
-                )}
-                {/* biome-ignore-end lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the home list is a CSS-grid table; native table elements would change its layout */}
+              {narrow && canAdd ? <div className="iii-cloud-start-adds">{add('lg', 'secondary')}</div> : null}
+              {/* One card per project (iii cloud's project cards), its environments as rows inside. */}
+              {/* biome-ignore lint/a11y/useSemanticElements: the cards keep the table's rows and cells; native table elements would change their layout */}
+              <div role="table" aria-label="Projects on this machine" className="iii-cloud-home-cards">
                 {rows}
               </div>
               <div className="iii-cloud-home-foot">
@@ -1013,7 +1001,34 @@ export function StartArea({ host, status, route, go, narrow }: AreaProps<RouteAt
                 </a>
               </div>
             </div>
-          </>
+            <aside className="iii-cloud-start-aside" aria-label="This machine">
+              {counts.length ? (
+                <Panel className="iii-cloud-panel" role="region" aria-label="On this machine">
+                  <PanelHeader className="iii-cloud-panel-head">
+                    <span>On this machine</span>
+                  </PanelHeader>
+                  <div role="status" aria-label="Environments" className="iii-cloud-home-counts">
+                    {counts.map((c) => (
+                      <span key={c.word} className="iii-cloud-home-count">
+                        <Dot tone={c.tone} />
+                        <b>{c.n}</b>
+                        {c.n === 1 ? c.word : c.words}
+                      </span>
+                    ))}
+                    {needs.length ? null : <span className="iii-cloud-desc">Nothing needs you.</span>}
+                  </div>
+                </Panel>
+              ) : null}
+              {accountAside ? (
+                <Panel className="iii-cloud-panel" role="region" aria-label="Signed in">
+                  <PanelHeader className="iii-cloud-panel-head">
+                    <span>Account</span>
+                  </PanelHeader>
+                  <Account host={host} status={status} />
+                </Panel>
+              ) : null}
+            </aside>
+          </div>
         ) : (
           <EmptyState
             icon={Cloud}

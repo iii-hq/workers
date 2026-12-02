@@ -236,7 +236,7 @@ describe('Change', () => {
     await board('deploy-what')
     await click(btn('Change'))
     await click(btn('Home'))
-    expect(path()).toBe('Home')
+    expect(path()).toBe('Projects')
   })
 })
 

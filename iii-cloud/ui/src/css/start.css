@@ -1,16 +1,82 @@
-/* Home (canvas Home4): the account row, the counts and one table of environments. Every rule starts with
-   [data-iii-ui='iii-cloud']. 1060 wide, 24/28 padding, 14 between the counts and the table. */
-[data-iii-ui='iii-cloud'] .iii-cloud-start {
+/* Home, as iii cloud's Projects page: the title with its count and Add, a card per project, a column beside them
+   (what is on this machine, the account). Every rule starts with [data-iii-ui='iii-cloud']. The same measures as
+   the overview (canvas Ov1): 32/40 around, 24/600 title, 14-round cards on a step under them. */
+[data-iii-ui='iii-cloud'] .iii-cloud-start-head {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
-  padding: 24px 28px;
+  gap: 12px;
+  flex-shrink: 0;
+  height: auto;
+  min-height: 0;
+  padding: 32px 40px 0;
+  border: 0;
+  background: color-mix(in oklch, var(--color-panel), var(--color-surface));
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 29px;
+  letter-spacing: -0.02em;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-count {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-full);
+  background: var(--color-panel-raised);
+  font-size: 12px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start {
+  container-type: inline-size;
+  container-name: iii-cloud-start;
+  gap: 24px;
+  padding: 24px 40px 40px;
+  background: color-mix(in oklch, var(--color-panel), var(--color-surface));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-start > * {
   box-sizing: border-box;
-  width: 100%;
-  max-width: 1060px;
+  max-width: none;
 }
-/* The API key's line: what it reaches, and the way to sign in with the browser. */
+/* The cards, and the column beside them (320, as iii cloud's team column); one column under 960. */
+[data-iii-ui='iii-cloud'] .iii-cloud-start-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  align-items: start;
+  gap: 32px;
+}
+@container iii-cloud-start (max-width: 959px) {
+  [data-iii-ui='iii-cloud'] .iii-cloud-start-cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start :is(.iii-cloud-panel, .iii-cloud-home-group) {
+  overflow: hidden;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start .iii-cloud-panel-head {
+  box-sizing: content-box;
+  height: 52px;
+  min-height: 52px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--color-edge);
+  background: none;
+  font-size: 15px;
+  font-weight: 600;
+}
+/* The account's line: who, then its two buttons. */
 [data-iii-ui='iii-cloud'] .iii-cloud-start-account {
   display: flex;
   flex-wrap: wrap;
@@ -19,12 +85,19 @@
   min-width: 0;
   font-size: 13px;
 }
-/* A long address ends in an ellipsis instead of being cut mid-word. */
 [data-iii-ui='iii-cloud'] .iii-cloud-start-account > .iii-cloud-grow {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-aside .iii-cloud-start-account {
+  padding: 14px 20px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-aside .iii-cloud-start-account > .iii-cloud-grow {
+  flex: 0 0 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-start-adds {
   display: flex;
@@ -35,12 +108,12 @@
   width: 100%;
   min-height: 44px;
 }
-/* The counts: a dot, the number (600) and the word. */
+/* The counts: one a line, a dot, the number (600) and the word. */
 [data-iii-ui='iii-cloud'] .iii-cloud-home-counts {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 18px;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 20px 16px;
   font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-count {
@@ -51,67 +124,117 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-home-count b {
   font-weight: 600;
 }
-/* The table: one card, its column heads (36, on surface), then each project and its environments. */
+/* The cards: two or more a row, 16 apart, each as tall as it needs. */
 [data-iii-ui='iii-cloud'] .iii-cloud-home {
-  overflow: hidden;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-xl);
-  background: var(--color-panel);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-home-cols,
-[data-iii-ui='iii-cloud'] .iii-cloud-home-row {
-  display: grid;
-  grid-template-columns: 128px minmax(0, 1.5fr) 128px minmax(0, 1.3fr) 16px;
-  gap: 16px;
-  align-items: center;
-  padding: 0 16px 0 28px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-home-cols {
-  height: 36px;
-  background: var(--color-surface);
-  font-size: 12px;
-  color: var(--color-ink-faint);
-}
-/* A project: its name (14/600), its folder (mono) and team, over its rows. */
-[data-iii-ui='iii-cloud'] .iii-cloud-home-project {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 10px;
-  padding: 14px 16px 6px;
-  border-top: 1px solid var(--color-edge);
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+/* A card's head: the mark (34), the name 14/500 over the folder and team (13 faint), Remove at the end. */
+[data-iii-ui='iii-cloud'] .iii-cloud-home-project {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-field);
+  background: var(--color-surface);
+  font-size: 13px;
+  font-weight: 600;
+}
+/* Drawn, not text: the row still reads as the project's name first. */
+[data-iii-ui='iii-cloud'] .iii-cloud-home-mark::before {
+  content: attr(data-mark);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-id {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-id > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-name {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
+  line-height: 17px;
 }
-/* Taking a project off the list: quiet, at the header's end. */
-[data-iii-ui='iii-cloud'] .iii-cloud-home-remove {
-  margin-left: auto;
-  align-self: center;
+[data-iii-ui='iii-cloud'] .iii-cloud-home-id > .iii-cloud-desc {
+  font-size: 13px;
+  line-height: 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-project .iii-cloud-mono {
   font-size: 12px;
-  color: var(--color-ink-faint);
 }
-/* An environment (48 at least): its name's button covers the row, so the whole row opens it; the action sits above. */
+[data-iii-ui='iii-cloud'] .iii-cloud-home-project > [role='alert'] {
+  grid-column: 2 / -1;
+}
+/* An environment: its name and state, then what serves it and its last deploy; the name's button covers the row,
+   so the whole row opens it, and the action sits above. */
 [data-iii-ui='iii-cloud'] .iii-cloud-home-row {
   position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 16px;
+  grid-template-areas: 'env now chev' 'serving last last';
+  align-items: start;
+  gap: 6px 12px;
   box-sizing: border-box;
-  min-height: 48px;
-  padding-block: 8px;
+  padding: 12px 20px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-row + .iii-cloud-home-row {
   border-top: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-row:hover {
-  background: var(--color-surface);
+  background: var(--color-surface-hover);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-home-row[data-tone='warn'] {
-  background: var(--color-warn-muted);
+[data-iii-ui='iii-cloud'] .iii-cloud-home-env {
+  grid-area: env;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-home-row[data-tone='alert'] {
-  background: var(--color-alert-muted);
+[data-iii-ui='iii-cloud'] .iii-cloud-home-now {
+  grid-area: now;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-serving {
+  grid-area: serving;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-last {
+  grid-area: last;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-chev {
+  grid-area: chev;
+  width: 16px;
+  height: 16px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-serving:has(.iii-cloud-faint) {
+  display: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-open {
   padding: 0;
@@ -119,7 +242,7 @@
   background: none;
   color: inherit;
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
@@ -144,16 +267,14 @@
   position: relative;
   z-index: 1;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-home-now {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-home-word {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  font-size: 13px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-now .iii-cloud-desc {
   font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-now .iii-cloud-skeleton-row {
@@ -161,14 +282,9 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-serving .iii-cloud-mono {
   font-size: 12px;
+  color: var(--color-ink-faint);
 }
-/* The last deploy: its bar (up to 120 wide, 6 px, one scale for every row) and what it was. */
-[data-iii-ui='iii-cloud'] .iii-cloud-home-last {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
+/* The last deploy: its bar (up to 120 wide, one scale for every row) and what it was. */
 [data-iii-ui='iii-cloud'] .iii-cloud-home-last .iii-cloud-sbar {
   flex: 0 1 120px;
   min-width: 48px;
@@ -176,17 +292,12 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-home-last .iii-cloud-desc {
   min-width: 0;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-home-chev {
-  width: 16px;
-  height: 16px;
-  color: var(--color-ink-faint);
-}
-/* A project with no rows to show (deleted, signed out, still read): its one line spans Now and Serving. */
-[data-iii-ui='iii-cloud'] .iii-cloud-home-msg .iii-cloud-home-now {
-  grid-column: 2 / 4;
+/* A project with no rows to show (deleted, signed out, still read): one line, its action at the end. */
+[data-iii-ui='iii-cloud'] .iii-cloud-home-msg {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: 'env now last';
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-msg .iii-cloud-home-last {
-  grid-column: 4 / 6;
   justify-content: flex-end;
 }
 /* The foot: what the bars are, and the way to iii cloud. */
@@ -195,40 +306,20 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 16px;
-  padding: 10px 16px;
-  border-top: 1px solid var(--color-edge);
   font-size: 12px;
   color: var(--color-ink-faint);
 }
-/* Phone: no column heads; a row is its name and what it serves, its state, then its last deploy. */
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-row {
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas: 'env serving' 'now now' 'last last';
-  gap: 6px 12px;
-  padding: 12px 14px;
+/* Phone: 16 around, one column; the row's chevron goes (the row still opens whole). */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-start-head {
+  padding: 20px 16px 0;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-env {
-  grid-area: env;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-open {
-  font-size: 14px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-now {
-  grid-area: now;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-serving {
-  grid-area: serving;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-last {
-  grid-area: last;
-  justify-content: flex-start;
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-start {
+  gap: 16px;
+  padding: 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-chev {
   display: none;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-project {
-  padding: 14px 14px 4px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-serving:has(.iii-cloud-faint) {
-  display: none;
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] :is(.iii-cloud-home-project, .iii-cloud-home-row) {
+  padding-inline: 16px;
 }

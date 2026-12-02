@@ -127,7 +127,7 @@ describe('sign in (First1)', () => {
     expect(text()).toContain('WXYZ-1234')
     await click(btn('Cancel'))
     expect(of(h, 'iii-cloud::disconnect')).toEqual([{}])
-    expect(path()).toBe('Home')
+    expect(path()).toBe('Projects')
   })
 
   it('on the first run Cancel ends the sign-in and stays on the sign-in', async () => {
@@ -870,7 +870,7 @@ describe('no folder known yet, and adding a project', () => {
     expect(of(h, 'iii-cloud::project::resolve')).toEqual([])
     expect(detail('Folder')).toBeNull()
     await click(btn('Cancel'))
-    expect(path()).toBe('Home')
+    expect(path()).toBe('Projects')
   })
 
   it('a folder of a repository iii cloud does not have: the same screen, a new project', async () => {

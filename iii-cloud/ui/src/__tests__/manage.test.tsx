@@ -112,7 +112,7 @@ describe('the sidebar', () => {
     expect(row('Add a project')).toBeUndefined()
     expect(path()).toBe('Home / registry · production')
     await click(btn('All projects'))
-    expect(path()).toBe('Home')
+    expect(path()).toBe('Projects')
     expect(row('registry-eu')).toBeTruthy()
   })
 
@@ -141,7 +141,7 @@ describe('the sidebar', () => {
     expect(path()).toBe('Home / registry · dev / Logs')
     // (The mock's menu stays open after a pick.)
     await click(byText('[role=menuitem]', 'All projects'))
-    expect(path()).toBe('Home')
+    expect(path()).toBe('Projects')
   })
 })
 

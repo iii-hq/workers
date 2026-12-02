@@ -69,7 +69,7 @@ describe('Home (board Home4)', () => {
   it('the bar, the counts, a row per environment: what needs you first with its action, then what deploys', async () => {
     await board('home')
     await settle()
-    expect(path()).toBe('Home')
+    expect(path()).toBe('Projects')
     const bar = el.querySelector('[role=toolbar]')?.textContent
     expect(bar).toContain('4 projects · 7 environments on this machine')
     expect(bar).toContain('as of 14:40')
@@ -159,7 +159,7 @@ describe('The project selector (board Home2)', () => {
     await settle()
     expect(path()).toBe('Home / registry-2 · dev')
     await click(btn('All projects'))
-    expect(path()).toBe('Home')
+    expect(path()).toBe('Projects')
   })
 
   it('the project at the top is a button with its name, after the team; it opens Projects on this machine', async () => {

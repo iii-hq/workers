@@ -47,7 +47,7 @@ describe('Home (desktop)', () => {
   it('the bar counts and adds; the projects in order (needs you, deploying, the rest), a row per environment', async () => {
     const h = await board('start')
     await settle()
-    expect(path()).toBe('Home')
+    expect(path()).toBe('Projects')
     const bar = el.querySelector('[role=toolbar]')?.textContent
     expect(bar).toContain('5 projects · 5 environments on this machine')
     // Who is signed in is the header's, not the bar's.
@@ -56,9 +56,10 @@ describe('Home (desktop)', () => {
     expect(el.querySelector('[aria-label=Account]')).toBeNull()
     // registry-eu failed (it needs the person), billing deploys, then the order of the machine's projects.
     expect(homeNames()).toEqual(['registry-eu', 'billing', 'registry', 'registry-3', 'old'])
-    // A project's head: its name, the folder (mono) and the team; one used before ends with Remove.
+    // A project's card head (iii cloud's project cards): its mark, its name over the folder (mono) and team; one
+    // used before ends with Remove.
     expect(homeGroup('billing')?.querySelector('.iii-cloud-home-project')?.textContent).toBe(
-      'billing~/workspaces/billingteam acmeRemove',
+      'billing~/workspaces/billing · team acmeRemove',
     )
     expect(homeGroup('registry')?.querySelector('.iii-cloud-home-project .iii-cloud-mono')?.textContent).toBe(
       '~/workspaces/registry',
@@ -296,7 +297,7 @@ describe('Home (desktop)', () => {
     const gone = Object.assign(new Error('billing no longer exists in iii cloud.'), { code: 'PROJECT_DELETED' })
     await showStart(startStatus, { 'iii-cloud::project::use': gone })
     await click(homeOpen('billing', 'dev'))
-    expect(path()).toBe('Home')
+    expect(path()).toBe('Projects')
     const alert = el.querySelector('[role=status][data-variant=alert]')?.textContent
     expect(alert).toContain("Couldn't open billing")
     expect(alert).toContain('billing no longer exists in iii cloud.')
@@ -366,7 +367,7 @@ describe('Home (phone)', () => {
     ui.narrow = true
     const h = await board('start')
     await settle()
-    expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Home')
+    expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Projects')
     expect(text()).toContain('Signed in as ana@example.com · teams iii, acme')
     expect(el.querySelector('[role=toolbar]')?.textContent).toMatch(/as of \d/)
     expect(el.querySelector('[role=columnheader]')).toBeNull()

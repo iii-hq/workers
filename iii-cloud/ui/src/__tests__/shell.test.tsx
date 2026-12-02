@@ -73,8 +73,9 @@ describe('Manage', () => {
         [apiPath('/deployments', 'e-dev')]: { deployments: [] },
       }),
     )
-    expect(path()).toBe('Home')
-    expect(el.querySelector('aside')).toBeNull()
+    expect(path()).toBe('Projects')
+    // No project sidebar on Projects; its column beside the cards is the machine's.
+    expect(side()).toBeNull()
     await click(homeOpen('registry', 'production'))
     expect(uses(h)).toEqual([])
     // A project's places have the top bar (canvas Ov1): the team and role, the project, the environment.
@@ -120,7 +121,7 @@ describe('Manage', () => {
     await click(row('Overview'))
     expect(path()).toBe('Home / registry · production')
     await click(btn('All projects'))
-    expect(path()).toBe('Home')
+    expect(path()).toBe('Projects')
   })
 
   it('an environment that is not selected is selected first, once, with a skeleton until it is', async () => {
@@ -209,7 +210,7 @@ describe('Manage', () => {
 
   it('signed out with a project in use: Start, with the way to sign in', async () => {
     const h = await mount({ ...live, connection: signedOut }, ctx({ at: 'home' }))
-    expect(path()).toBe('Home')
+    expect(path()).toBe('Projects')
     expect(description()).toBe('Not connected')
     await click(btn('Sign in with your browser'))
     expect(h.calls.filter((c) => c.id === 'iii-cloud::connect')).toEqual([
@@ -231,7 +232,7 @@ describe('Manage', () => {
     // No Home button in the sidebar: the empty state's own action goes home.
     expect(el.querySelector('aside button[aria-label="Home"]')).toBeNull()
     await click(btn('Back to Home'))
-    expect(path()).toBe('Home')
+    expect(path()).toBe('Projects')
   })
 
   it('a new panels.open re-navigates; old contexts land on the environment, its secrets or a deployment', async () => {
@@ -272,7 +273,7 @@ describe('Manage', () => {
     expect(el.querySelector('.iii-cloud-setup-title')?.textContent).toBe("Choose your project's folder")
     expect(text()).not.toContain('Choose how to start')
     await click(btn('Cancel'))
-    expect(path()).toBe('Home')
+    expect(path()).toBe('Projects')
     expect(uses(h)).toEqual([])
   })
 })
@@ -405,7 +406,7 @@ describe("every project's deploys going on (running_deploys)", () => {
     expect(el.querySelector('button[aria-label=Places] [data-dot=warn]')).not.toBeNull()
     await click(btn('Places'))
     await click(byText('[role=menuitem]', 'All projects: a deployment needs you'))
-    expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Home')
+    expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Projects')
   })
 
   it("Home: a running deployment and a held one on the same project: each environment's row says its own, Needs you first", async () => {
