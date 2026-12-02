@@ -483,9 +483,10 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             ));
         }
     }
-    // `import` is for a project iii cloud does not have yet: no check to point at.
+    // `import` is for a project iii cloud does not have yet: no check to point at. A `deploy_fix`
+    // names its deployment, which may come from the console or an API key, with no check here.
     let check_id = match (&request.check_id, request.kind) {
-        (None, HandoffKind::Import) => None,
+        (None, HandoffKind::Import | HandoffKind::DeployFix) => None,
         (Some(id), _) => {
             let found = ctx
                 .store

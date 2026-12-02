@@ -7,7 +7,7 @@ import { clock } from './asked'
 import { retryPayload } from './CheckStage'
 import { sameCommit } from './commits'
 import { useMembers } from './EnvDeploys'
-import { LogsCell, MachinesCell } from './EnvSide'
+import { type Again, LogsCell, MachinesCell } from './EnvSide'
 import { needsYou } from './findings'
 import { useMachinesStream } from './follow'
 import { handOff } from './handoff'
@@ -498,7 +498,7 @@ export function NextCard({
   aside,
   buttons,
   children,
-  onAgain,
+  again,
   label = 'Next',
 }: {
   host: Host
@@ -512,8 +512,8 @@ export function NextCard({
   buttons?: ReactNode
   /** Below the text, the card's full width: what blocks a deploy. */
   children?: ReactNode
-  /** A second, plain button that reads again what the card says. */
-  onAgain?: () => void
+  /** A second, plain button that reads again what the card says, and when it was last read. */
+  again?: Again
   /** A second card under the Next one is "Also". */
   label?: string
 }) {
@@ -559,9 +559,16 @@ export function NextCard({
           {LOCKED_WHY}
         </p>
       ) : null}
-      {onAgain ? (
-        <Button variant="secondary" onClick={onAgain}>
-          Check again
+      {again && !again.checking && (again.error || again.at) ? (
+        <p className="iii-cloud-desc iii-cloud-next-aside" role="status">
+          {again.error
+            ? `Couldn't check again: ${again.error.message || again.error.code}`
+            : `Checked ${clock(again.at ?? '')}`}
+        </p>
+      ) : null}
+      {again ? (
+        <Button variant="secondary" disabled={again.checking} onClick={again.refetch}>
+          {again.checking ? 'Checking…' : 'Check again'}
         </Button>
       ) : null}
       {buttons ? (

@@ -3,6 +3,7 @@
 // through `iii-cloud::api`; a read that fails or answers nothing hides its part.
 
 import type { Host } from '@iii-dev/console-ui'
+import { useEffect, useRef, useState } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
 import { envPageUrl, plural, when } from './model'
@@ -24,9 +25,32 @@ import type {
 export function usePlanBlock(host: Host, status: Status, envId: string, read: boolean) {
   const plan = useCloud<CloudPlan>(host, status, envId, read ? '/plan' : null)
   const p = plan.data
+  // Check again's presses, and how many a read has ended since; when iii cloud last answered: an answer that is the
+  // same as before still says it was read again, and a read that failed says that instead.
+  const asked = useRef(0)
+  const [ended, setEnded] = useState(0)
+  const [at, setAt] = useState<string | null>(null)
+  useEffect(() => {
+    if (plan.loading) return
+    setEnded(asked.current)
+    if (!plan.error) setAt(new Date().toISOString())
+  }, [plan.loading])
   const issues = p && !p.can_deploy ? [...p.plan.issues, ...(p.plan.deploy_issues ?? [])].filter(blocks) : []
-  return { issues: issues.length ? issues : null, source: p?.plan.source ?? null, refetch: plan.refetch }
+  return {
+    issues: issues.length ? issues : null,
+    source: p?.plan.source ?? null,
+    again: {
+      refetch: () => {
+        asked.current += 1
+        plan.refetch()
+      },
+      checking: asked.current > ended,
+      at,
+      error: plan.error,
+    },
+  }
 }
+export type Again = ReturnType<typeof usePlanBlock>['again']
 
 const blocks = (i: PlanIssue) => i.severity === 'block'
 

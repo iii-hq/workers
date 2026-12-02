@@ -793,10 +793,12 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
     h.ctx
         .store
         .update(|s| s.handoffs[0].agent.state = AgentPhase::Done);
+    // A deployment made from the console or an API key has no check on this machine: the
+    // deployment alone names the work.
     create(
         &h.ctx,
         HandoffRequest {
-            check_id: Some("chk".into()),
+            check_id: None,
             kind: HandoffKind::DeployFix,
             deployment_id: Some("44444444-4444-4444-8444-444444444444".into()),
             text: None,
