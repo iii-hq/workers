@@ -3214,3 +3214,80 @@ async fn a_description_alone_at_the_step_cap_ends_on_the_kept_reply() {
     assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
     assert_eq!(turn["result"], "Paris is the capital of France.", "{turn}");
 }
+
+/// A second step with text beside a description, while a reply is kept, adds
+/// its text after the kept reply: filler there cannot replace the answer when
+/// a later step ends on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_description_beside_text_adds_to_the_kept_reply() {
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(true)),
+        json!({}),
+        step_one_keeping_a_reply,
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(
+        turn["kept_reply"], "Paris is the capital of France.\n\nFixed the login form.",
+        "{turn}"
+    );
+}
+
+/// A refused description write beside a kept reply never ends the turn: the
+/// model reads the refusal and may fix it, and the kept reply can be an
+/// announcement of work not yet done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_description_alone_while_a_reply_is_kept_asks_the_model_again() {
+    let mut reply = describe_reply(false);
+    reply["content"][0]["arguments"]["payload"]["description"] = json!(" ");
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(reply),
+        json!({}),
+        step_one_keeping_a_reply,
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(turn["kept_description_failed"], true, "{turn}");
+    assert_eq!(
+        turn["kept_reply"], "Paris is the capital of France.",
+        "{turn}"
+    );
+}
+
+/// Step 1 of a turn holding a kept reply whose description write failed.
+async fn step_one_after_a_failed_description(deps: Deps) -> Result<TurnStepResult, HarnessError> {
+    let cfg = deps.cfg().await;
+    let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    record.kept_description_failed = true;
+    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+        .await
+        .unwrap();
+    step_one_keeping_a_reply(deps).await
+}
+
+/// A description retried alone after the kept step's write failed goes on to
+/// the model once, instead of ending on what may be an announcement.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_description_after_a_failed_write_asks_the_model_again() {
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(false)),
+        json!({}),
+        step_one_after_a_failed_description,
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(turn["kept_description_failed"].is_null(), "{turn}");
+    assert_eq!(
+        turn["kept_reply"], "Paris is the capital of France.",
+        "{turn}"
+    );
+}

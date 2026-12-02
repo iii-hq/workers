@@ -252,6 +252,18 @@ pub fn describes_beside_reply<'a>(
 /// after it, never in its place.
 pub const GO_ON_NOTE: &str = "If your text above already answers the user, write nothing more. If work remains, make your next call, and end with your final reply once it is done.";
 
+/// The kept reply with later text added after it, never in its place: that
+/// text can be filler or an apology, and after an announcement it is the
+/// real answer. Text the kept reply already holds is a repeat and is dropped.
+pub fn after_kept(kept: String, text: &str) -> String {
+    let later = text.trim();
+    if later.is_empty() || kept.contains(later) {
+        kept
+    } else {
+        format!("{kept}\n\n{text}")
+    }
+}
+
 /// Whether any of these calls is not `harness::set-description`.
 pub fn did_other_work<'a>(mut function_ids: impl Iterator<Item = &'a str>) -> bool {
     function_ids.any(|id| id != SET_DESCRIPTION_ID)
@@ -529,5 +541,16 @@ mod tests {
         };
         assert!(text.contains("session store is down"), "{text}");
         assert_eq!(data.details["next"], json!(GO_ON_NOTE));
+    }
+
+    #[test]
+    fn later_text_comes_after_the_kept_reply_and_a_repeat_once() {
+        let kept = || "The Berlin Wall fell in 1989, on November 9.".to_string();
+        assert_eq!(after_kept(kept(), "  "), kept());
+        assert_eq!(after_kept(kept(), " The Berlin Wall fell in 1989"), kept());
+        assert_eq!(
+            after_kept(kept(), "Sorry, answered above."),
+            format!("{}\n\nSorry, answered above.", kept())
+        );
     }
 }

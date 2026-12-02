@@ -2166,6 +2166,7 @@ async fn finish_step(
         crate::description::has_reply_text(&outcome.message.content),
         submit_call.is_some(),
     );
+    let text_contract = matches!(strategy, crate::contract::OutputStrategy::Text);
     // A description-only step with no text, while a reply is kept, ends the
     // turn on that reply: asking the model again drew repeats and filler that
     // replaced the answer. Only a text contract can end on plain text.
@@ -2173,9 +2174,14 @@ async fn finish_step(
         && record.kept_reply.is_some()
         && !dispatch_calls.is_empty()
         && submit_call.is_none()
-        && matches!(strategy, crate::contract::OutputStrategy::Text);
+        && text_contract;
     if keeps_reply {
-        record.kept_reply = Some(ContentBlock::join_text(&outcome.message.content));
+        let text = ContentBlock::join_text(&outcome.message.content);
+        record.kept_reply = Some(match record.kept_reply.take() {
+            // A second text+description step must not swap the answer for filler.
+            Some(kept) if text_contract => crate::description::after_kept(kept, &text),
+            _ => text,
+        });
     } else if crate::description::did_other_work(
         dispatch_calls.iter().map(|call| call.function_id.as_str()),
     ) {
@@ -2183,6 +2189,8 @@ async fn finish_step(
     }
     let ends_on_kept = ends_on_kept && record.kept_reply.is_some();
     let go_on = keeps_reply;
+    // Set again below when this step's description write fails.
+    let description_failed_before = std::mem::take(&mut record.kept_description_failed);
 
     if !dispatch_calls.is_empty() {
         crate::session_status::write_phase(deps, &record, "running tools").await;
@@ -2441,6 +2449,9 @@ async fn finish_step(
                     call_args,
                 ))
                 .await;
+                if data.is_error || data.details["ok"] == false {
+                    record.kept_description_failed = true;
+                }
                 if go_on {
                     data = crate::description::with_go_on(data);
                 }
@@ -2915,7 +2926,10 @@ async fn finish_step(
         let steering = ends_on_kept
             && (has_user_after_watermark(&session, &record).await?
                 || has_queued(deps, &record).await?);
-        if at_cap || (ends_on_kept && !steering) {
+        // A failed description write is retried by the model, or its error
+        // must reach it: the step goes on instead of ending on the kept reply.
+        let failed = description_failed_before || record.kept_description_failed;
+        if at_cap || (ends_on_kept && !steering && !failed) {
             return Box::pin(finalize_with_contract(
                 deps,
                 &session,
@@ -3290,12 +3304,10 @@ async fn finalize_with_contract(
 ) -> Result<TurnStepResult, HarnessError> {
     let mut text = ContentBlock::join_text(&message.content);
     if let Some(kept) = record.kept_reply.take() {
-        if text.trim().is_empty() || text.trim() == kept.trim() {
+        if matches!(strategy, crate::contract::OutputStrategy::Text) {
+            text = crate::description::after_kept(kept, &text);
+        } else if text.trim().is_empty() || text.trim() == kept.trim() {
             text = kept;
-        } else if matches!(strategy, crate::contract::OutputStrategy::Text) {
-            // Later text never erases the kept answer: it can be filler or an
-            // apology, and after an announcement it is the real answer.
-            text = format!("{kept}\n\n{text}");
         }
     }
     match strategy {
