@@ -11,11 +11,13 @@ composer_placeholder: "Describe the goal, e.g. “Add retries to the webhook sen
 options:
   - key: approve
     label: "Approvals"
+    default_help: "Asks only on choices with consequences, with no Plan or Finish card"
     choices:
       - { value: "on", label: "Ask at each step", help: "Design, plan and finish approval" }
       - { value: "off", label: "Skip routine approvals", help: "Never safety or permission boundaries" }
   - key: finish
     label: "When done"
+    default_help: "Keeps the branch and worktree; with Ask at each step, the Finish card asks"
     choices:
       - { value: "pr", label: "Push and open a PR", help: "The Finish answer given up front: no Finish card" }
 functions:

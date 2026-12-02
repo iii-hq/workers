@@ -7,6 +7,7 @@ KIT = Path(__file__).resolve().parents[1]
 OPTION_LINES = (
     re.compile(r'  - key: (?P<key>\S+)'),
     re.compile(r'    label: "(?P<label>[^"]*)"'),
+    re.compile(r'    default_help: "(?P<default_help>[^"]*)"'),
     re.compile(r'    choices:'),
     re.compile(r'      - \{ value: "(?P<value>[^"]*)", label: "(?P<label>[^"]*)"(?:, help: "(?P<help>[^"]*)")? \}'),
 )
@@ -16,7 +17,7 @@ COMPOSER_OPTIONS = {"approve": ["on", "off"], "finish": ["pr"]}
 
 
 def frontmatter_options(profile):
-    """The frontmatter `options:` block as [{key, label, choices}]. A line in no known shape fails
+    """The frontmatter `options:` block as [{key, label, default_help, choices}]. A line in no known shape fails
     the test instead of being skipped (an unquoted on/off would be a YAML 1.1 boolean)."""
     head = profile.split("\n---\n", 1)[0]
     if "\noptions:\n" not in head:
@@ -30,6 +31,8 @@ def frontmatter_options(profile):
         fields = match.groupdict()
         if "key" in fields:
             options.append({"key": fields["key"], "choices": []})
+        elif "default_help" in fields:
+            options[-1]["default_help"] = fields["default_help"]
         elif "value" in fields:
             options[-1]["choices"].append(fields)
         elif "label" in fields:
@@ -54,6 +57,8 @@ class ComposerArgsTests(unittest.TestCase):
             with self.subTest(key=option["key"]):
                 self.assertTrue(OPTION_KEY.fullmatch(option["key"]))
                 self.assertIn(len(option.get("label", "")), range(1, 41))
+                # the Default row says what Default does
+                self.assertIn(len(option.get("default_help", "")), range(1, 201))
                 self.assertIn(len(option["choices"]), range(1, 9))
                 values = [choice["value"] for choice in option["choices"]]
                 self.assertEqual(len(values), len(set(values)))
