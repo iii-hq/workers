@@ -221,16 +221,16 @@ pub struct LoopCondition {
     pub one_of: Option<Vec<String>>,
     /// Holds while the field is a number below this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lt: Option<f64>,
+    pub lt: Option<serde_json::Number>,
     /// Holds while the field is a number at most this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lte: Option<f64>,
+    pub lte: Option<serde_json::Number>,
     /// Holds while the field is a number above this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gt: Option<f64>,
+    pub gt: Option<serde_json::Number>,
     /// Holds while the field is a number at least this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gte: Option<f64>,
+    pub gte: Option<serde_json::Number>,
     /// Holds while the field is this boolean.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is: Option<bool>,
@@ -651,7 +651,7 @@ mod tests {
         let operators = json!({"while": {"field": "errors", "gt": 0.5}, "max_repeats": 20,
             "stall": {"field": "errors", "passes": 2}});
         let spec: LoopSpec = serde_json::from_value(operators.clone()).unwrap();
-        assert_eq!(spec.cond.gt, Some(0.5));
+        assert_eq!(spec.cond.gt, serde_json::Number::from_f64(0.5));
         assert_eq!(
             serde_json::to_value(&spec).unwrap()["while"],
             operators["while"]

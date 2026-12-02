@@ -1,6 +1,7 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use serde_json::Value;
+use serde_json::{Number, Value};
 
 use crate::ids::{iter_uid, node_uid, split_iteration};
 use crate::types::{
@@ -71,13 +72,28 @@ fn field_at<'a>(result: Option<&'a Value>, field: &str) -> Option<&'a Value> {
     result.and_then(|r| field.split('.').try_fold(r, |cur, seg| cur.get(seg)))
 }
 
+/// Orders two JSON numbers: exactly when both are integers (i64 or u64, either
+/// sign), else as f64, which rounds integers above 2^53.
+fn cmp_numbers(a: &Number, b: &Number) -> Option<Ordering> {
+    let int = |n: &Number| {
+        n.as_i64()
+            .map(i128::from)
+            .or_else(|| n.as_u64().map(i128::from))
+    };
+    match (int(a), int(b)) {
+        (Some(a), Some(b)) => Some(a.cmp(&b)),
+        _ => a.as_f64()?.partial_cmp(&b.as_f64()?),
+    }
+}
+
 /// `cond.field` (a dotted path) of `result` meets the operator `cond` sets. A
 /// missing field, a value of another type or no result does not hold. Pure.
 fn condition_holds(cond: &LoopCondition, result: Option<&Value>) -> bool {
     let Some(leaf) = field_at(result, &cond.field) else {
         return false;
     };
-    let (s, x) = (leaf.as_str(), leaf.as_f64());
+    let s = leaf.as_str();
+    let ord = |v: &Number| leaf.as_number().and_then(|x| cmp_numbers(x, v));
     // One verdict per set operator. The start admits exactly one; with none set
     // the condition does not hold, so an unchecked definition cannot loop on.
     let mut verdicts = [
@@ -88,10 +104,18 @@ fn condition_holds(cond: &LoopCondition, result: Option<&Value>) -> bool {
         cond.one_of
             .as_ref()
             .map(|vs| s.is_some_and(|s| vs.iter().any(|v| v == s))),
-        cond.lt.map(|v| x.is_some_and(|x| x < v)),
-        cond.lte.map(|v| x.is_some_and(|x| x <= v)),
-        cond.gt.map(|v| x.is_some_and(|x| x > v)),
-        cond.gte.map(|v| x.is_some_and(|x| x >= v)),
+        cond.lt
+            .as_ref()
+            .map(|v| ord(v).is_some_and(Ordering::is_lt)),
+        cond.lte
+            .as_ref()
+            .map(|v| ord(v).is_some_and(Ordering::is_le)),
+        cond.gt
+            .as_ref()
+            .map(|v| ord(v).is_some_and(Ordering::is_gt)),
+        cond.gte
+            .as_ref()
+            .map(|v| ord(v).is_some_and(Ordering::is_ge)),
         cond.is.map(|v| leaf.as_bool() == Some(v)),
     ]
     .into_iter()
@@ -104,10 +128,12 @@ fn condition_holds(cond: &LoopCondition, result: Option<&Value>) -> bool {
 /// last `stall.passes` passes `stall.field` did not go down from the pass before
 /// (a missing or non-number value counts as not down). Pure.
 fn stalled(stall: &StallSpec, id: &str, k: u32, results: &BTreeMap<String, Value>) -> bool {
-    let at = |j| field_at(results.get(&iter_uid(id, j)), &stall.field).and_then(Value::as_f64);
-    k >= stall.passes
-        && (k + 1 - stall.passes..=k)
-            .all(|j| !matches!((at(j), at(j - 1)), (Some(now), Some(before)) if now < before))
+    let at = |j| field_at(results.get(&iter_uid(id, j)), &stall.field).and_then(Value::as_number);
+    let down = |j| match (at(j), at(j - 1)) {
+        (Some(now), Some(before)) => cmp_numbers(now, before).is_some_and(Ordering::is_lt),
+        _ => false,
+    };
+    k >= stall.passes && !(k + 1 - stall.passes..=k).any(down)
 }
 
 /// Start the next pass of every loop whose last pass `k` finished: when every node
@@ -1910,6 +1936,21 @@ mod tests {
                 vec![json!(0), json!(7)],
                 vec![json!(-1), json!("0"), json!(null)],
             ),
+            // 2^53: as f64, 2^53 + 1 rounds down to it; integers compare exactly.
+            (
+                json!({"gt": 9_007_199_254_740_992_u64}),
+                vec![json!(9_007_199_254_740_993_u64), json!(u64::MAX)],
+                vec![json!(9_007_199_254_740_992_u64), json!(-1), json!(null)],
+            ),
+            (
+                json!({"lte": 9_007_199_254_740_992_u64}),
+                vec![json!(9_007_199_254_740_992_u64), json!(i64::MIN)],
+                vec![
+                    json!(9_007_199_254_740_993_u64),
+                    json!(u64::MAX),
+                    json!(null),
+                ],
+            ),
             (
                 json!({"is": true}),
                 vec![json!(true)],
@@ -1978,6 +2019,15 @@ mod tests {
         };
         assert!(stalled(&one, "v", 1, &results(&[json!(3), json!(3)])));
         assert!(!stalled(&one, "v", 1, &results(&[json!(3), json!(2.5)])));
+        let (big, bigger) = (
+            json!(9_007_199_254_740_992_u64),
+            json!(9_007_199_254_740_993_u64),
+        );
+        assert!(
+            !stalled(&one, "v", 1, &results(&[bigger.clone(), big.clone()])),
+            "2^53 + 1 to 2^53 went down"
+        );
+        assert!(stalled(&one, "v", 1, &results(&[big, bigger])));
     }
 
     #[test]

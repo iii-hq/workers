@@ -1183,9 +1183,8 @@ pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
     // in `dag::resolve_over_path` ("value at path is string (not an array)") —
     // minutes and real tokens into a paid run. We only fail when we can PROVE it
     // (a constant `node:` path landing on an explicitly-typed non-array leaf);
-    // dynamic shapes ($ref / anyOf / additionalProperties / untyped / undeclared
-    // segment) fall through to the runtime guard, so this never rejects a
-    // legitimate def.
+    // dynamic shapes ($ref / anyOf / untyped / undeclared segment) fall through
+    // to the runtime guard, so this never rejects a legitimate def.
     for (node_id, node) in &def.nodes {
         if let Some(fanout) = &node.fanout
             && let Some(leaf_type) = fanout_over_proven_nonarray(def, &fanout.over)
@@ -1236,10 +1235,10 @@ fn validate_loops(def: &WorkflowDef) -> Result<(), String> {
             c.one_of
                 .as_ref()
                 .map(|vs| ("in", STRING, vs.iter().map(String::as_str).collect())),
-            c.lt.map(|_| ("lt", NUMBER, vec![])),
-            c.lte.map(|_| ("lte", NUMBER, vec![])),
-            c.gt.map(|_| ("gt", NUMBER, vec![])),
-            c.gte.map(|_| ("gte", NUMBER, vec![])),
+            c.lt.as_ref().map(|_| ("lt", NUMBER, vec![])),
+            c.lte.as_ref().map(|_| ("lte", NUMBER, vec![])),
+            c.gt.as_ref().map(|_| ("gt", NUMBER, vec![])),
+            c.gte.as_ref().map(|_| ("gte", NUMBER, vec![])),
             c.is.map(|_| ("is", BOOLEAN, vec![])),
         ]
         .into_iter()
@@ -1458,19 +1457,13 @@ fn check_loop_field(
 // Static fanout-type checking (Rule 2b)
 // ---------------------------------------------------------------------------
 
-/// JSON Schema composition / dynamic keys that make a schema's effective type
+/// JSON Schema composition / reference keys that make a schema's effective type
 /// impossible to pin down statically. If any is present we cannot prove the
-/// shape, so the static fanout check bails and the runtime guard takes over.
+/// shape, so the static check bails and the runtime guard takes over.
+/// `additionalProperties` and `patternProperties` are not here: they never change
+/// a declared property or the schema's own `type` (see `schema_at`).
 fn schema_is_dynamic(schema: &Value) -> bool {
-    const DYNAMIC_KEYS: [&str; 7] = [
-        "additionalProperties",
-        "patternProperties",
-        "$ref",
-        "$dynamicRef",
-        "anyOf",
-        "oneOf",
-        "allOf",
-    ];
+    const DYNAMIC_KEYS: [&str; 5] = ["$ref", "$dynamicRef", "anyOf", "oneOf", "allOf"];
     DYNAMIC_KEYS.iter().any(|k| schema.get(*k).is_some())
 }
 
@@ -1524,7 +1517,9 @@ fn fanout_over_proven_nonarray(def: &WorkflowDef, over: &str) -> Option<String> 
 
 /// Walk `segs` through a declared schema's `properties`: `Ok(leaf)`, `Err(Some(seg))`
 /// when a static object schema does not declare `seg`, `Err(None)` when the shape
-/// cannot be proven (a dynamic schema, or no `properties` to check).
+/// cannot be proven (a dynamic schema, no `properties` to check, or an undeclared
+/// `seg` that `additionalProperties` other than `false` or `patternProperties`
+/// may admit). A declared `seg` is walked whatever `additionalProperties` says.
 fn schema_at<'a>(schema: &'a Value, segs: &[&str]) -> Result<&'a Value, Option<String>> {
     let mut cur = schema;
     for seg in segs {
@@ -1532,7 +1527,15 @@ fn schema_at<'a>(schema: &'a Value, segs: &[&str]) -> Result<&'a Value, Option<S
             return Err(None);
         }
         let props = cur.get("properties").ok_or(None)?;
-        cur = props.get(*seg).ok_or_else(|| Some(seg.to_string()))?;
+        cur = match props.get(*seg) {
+            Some(next) => next,
+            None if cur.get("patternProperties").is_some()
+                || cur.get("additionalProperties").is_some_and(|a| *a != false) =>
+            {
+                return Err(None);
+            }
+            None => return Err(Some(seg.to_string())),
+        };
     }
     Ok(cur)
 }
@@ -2978,6 +2981,35 @@ mod tests {
     }
 
     #[test]
+    fn rejects_fanout_over_non_array_leaf_in_closed_schema() {
+        // `additionalProperties: false` (OpenAI strict mode) closes the object; it
+        // does not hide the type of a declared property.
+        let mut def = well_formed_def();
+        for (docs, ty) in [
+            (json!({"type": "string"}), "string"),
+            (
+                json!({"type": "object", "additionalProperties": false}),
+                "object",
+            ),
+        ] {
+            def.nodes.get_mut("plan").unwrap().agent.output = Some(json!({
+                "type": "json",
+                "schema": {"type": "object", "additionalProperties": false,
+                           "properties": {"docs": docs}, "required": ["docs"]}
+            }));
+            let err = validate_def(&def).unwrap_err().to_string();
+            assert!(err.contains(&format!("resolves to a {ty}")), "{err}");
+        }
+        // An undeclared key that `additionalProperties` may admit defers to the runtime.
+        def.nodes.get_mut("plan").unwrap().agent.output = Some(json!({
+            "type": "json",
+            "schema": {"type": "object", "properties": {},
+                       "additionalProperties": {"type": "array"}}
+        }));
+        assert!(validate_def(&def).is_ok());
+    }
+
+    #[test]
     fn fanout_over_unprovable_leaf_defers_to_runtime() {
         // A union that includes "array" (or any dynamic schema) can't be proven
         // non-array statically, so start must NOT reject it — the runtime guard
@@ -3096,7 +3128,10 @@ mod tests {
                            "max_repeats": 20, "stall": {"field": "errors", "passes": 2}}}}}))
         .expect("request parses");
         let spec = req.definition.nodes["v"].loop_spec.as_ref().expect("loop");
-        assert_eq!((spec.cond.gt, spec.max_repeats), (Some(0.0), 20));
+        assert_eq!(
+            (spec.cond.gt.clone(), spec.max_repeats),
+            (Some(serde_json::Number::from(0)), 20)
+        );
         assert_eq!(
             validate_def(&req.definition).map_err(|e| e.to_string()),
             Ok(())
@@ -3245,6 +3280,62 @@ mod tests {
                 v["nodes"]["verify"]["agent"]["output"]["schema"]["properties"]["errors"] =
                     json!({"type": ["number", "null"]});
                 v["nodes"]["verify"]["loop"]["while"] = json!({"field": "errors", "gt": 0});
+            }),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn closed_schema_still_checks_loop_fields() {
+        // OpenAI strict mode puts `additionalProperties: false` on every object.
+        let strict = |v: &mut Value| {
+            let schema = &mut v["nodes"]["verify"]["agent"]["output"]["schema"];
+            schema["additionalProperties"] = json!(false);
+            schema["properties"]["meta"] = json!({"type": "object",
+                "additionalProperties": false,
+                "properties": {"n": {"type": "string"}}, "required": ["n"]});
+            schema["required"] = json!(["verdict", "findings", "errors", "done", "meta"]);
+        };
+        let gt = |field: &str| json!({"field": field, "gt": 0});
+        let cases = [
+            (
+                gt("meta.n"),
+                "loop.while.field = \"meta.n\" is declared as string; `gt` compares numbers",
+            ),
+            (
+                gt("meta"),
+                "loop.while.field = \"meta\" is declared as object; `gt` compares numbers",
+            ),
+            (
+                gt("meta.gone"),
+                "loop.while.field = \"meta.gone\" is not declared in the node's schema \
+                 (missing segment 'gone')",
+            ),
+        ];
+        for (cond, msg) in cases {
+            let err = typed_loop(|v| {
+                strict(v);
+                v["nodes"]["verify"]["loop"]["while"] = cond.clone();
+            })
+            .expect_err("a closed schema is still checked");
+            assert!(err.contains(&format!("node 'verify': {msg}")), "{err}");
+        }
+        let err = typed_loop(|v| {
+            strict(v);
+            v["nodes"]["verify"]["loop"]["max_repeats"] = json!(5);
+            v["nodes"]["verify"]["loop"]["stall"] = json!({"field": "verdict", "passes": 1});
+        })
+        .expect_err("a closed schema is still checked");
+        assert!(
+            err.contains(
+                "loop.stall.field = \"verdict\" is declared as string; `stall` compares numbers"
+            ),
+            "{err}"
+        );
+        assert_eq!(
+            typed_loop(|v| {
+                strict(v);
+                v["nodes"]["verify"]["loop"]["while"] = gt("errors");
             }),
             Ok(())
         );
