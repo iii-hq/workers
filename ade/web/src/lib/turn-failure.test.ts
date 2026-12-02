@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { SystemNoticeFailure } from '@/types/chat'
 import {
   categorizeTurnFailure,
   classifyTurnFailure,
@@ -441,5 +442,69 @@ describe('Claude Code account failures (chat-projects D147)', () => {
     ).toEqual([
       'Choose another account from the card above the composer, or in Conversation details.',
     ])
+  })
+})
+
+describe('usage limits by provider (D147)', () => {
+  const resetsAtMs = Date.UTC(2026, 11, 2, 16, 40)
+  const limitOn = (
+    provider: string,
+    usage: Partial<NonNullable<SystemNoticeFailure['usageLimit']>> = {},
+  ) => ({
+    content: 'This account reached its usage limit.',
+    technicalDetails: {
+      code: 'llm.usage_limit',
+      class: 'llm.rate_limited',
+      provider,
+    },
+    failure: {
+      usageLimit: { window: null, resetsAtMs, account: null, ...usage },
+    },
+    nextActions: ['Continue on another Claude Code account.'],
+  })
+
+  it('keeps the Claude Code copy for a claude-code failure', () => {
+    const presentation = classifyTurnFailure(limitOn('claude-code'), {
+      providerName: 'Claude Code',
+    })
+    expect(presentation.title).toBe(
+      'This Claude Code account reached its usage limit',
+    )
+    expect(presentation.ownership).toBe(
+      'The account’s plan takes no more messages until its limit resets. This is the plan’s limit, not an iii or ADE failure.',
+    )
+    expect(presentation.actions).toEqual([
+      'Another account can take over from the limit card above the composer.',
+      'Or wait until the limit resets, then try again.',
+    ])
+  })
+
+  it('names another provider and offers its reset or another provider, never an account', () => {
+    const presentation = classifyTurnFailure(limitOn('antigravity'), {
+      providerName: 'Antigravity',
+    })
+    expect(presentation.category).toBe('usage-limit')
+    expect(presentation.owner).toBe('user')
+    expect(presentation.title).toBe('Antigravity reached its usage limit')
+    expect(presentation.ownership).toBe(
+      'Your Antigravity plan takes no more messages until its limit resets. This is the plan’s limit, not an iii or ADE failure.',
+    )
+    // No clock time in the step: nothing draws the card again once the reset passes.
+    expect(presentation.actions).toEqual([
+      'Wait until the limit resets, then try again.',
+      'Or switch to a model from another provider.',
+    ])
+    expect(presentation.actions.join(' ')).not.toMatch(/account/i)
+
+    // A sub-agent keeps its model, so waiting is all it can do.
+    expect(
+      classifyTurnFailure(limitOn('antigravity'), {
+        lockedAccount: 'sub-agent',
+      }).actions,
+    ).toEqual(['Wait until the limit resets, then try again.'])
+    // Without a display name the id stands in; the window names the limit.
+    expect(
+      classifyTurnFailure(limitOn('antigravity', { window: 'week' })).title,
+    ).toBe('antigravity reached its weekly limit')
   })
 })

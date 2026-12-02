@@ -3706,6 +3706,20 @@ fn failure_presentation(public_message: &str, failure: FailureInfo<'_>) -> Failu
             "The provider rejected this request.",
             &["Review the selected model and provider settings, then try again."],
         ),
+        // Another provider's plan (Antigravity's, say) has no accounts to move to.
+        crate::accounts::USAGE_LIMIT_CODE
+            if failure
+                .provider
+                .is_some_and(|provider| provider != crate::accounts::PROVIDER) =>
+        {
+            (
+                "The provider's plan reached its usage limit.",
+                &[
+                    "Wait until the limit resets, then retry the turn.",
+                    "Or choose a model from another provider.",
+                ],
+            )
+        }
         crate::accounts::USAGE_LIMIT_CODE => (
             "This Claude Code account reached its usage limit.",
             &[
@@ -7293,6 +7307,27 @@ mod tests {
         assert_eq!(super::failure_class(failure), "llm.rate_limited");
         assert_eq!(
             super::failure_presentation("Limited.", failure).summary,
+            "This Claude Code account reached its usage limit."
+        );
+        // Another provider's limit keeps the code and offers no account.
+        let other = super::llm_failure_info(Some(&error), None, Some("antigravity"), None);
+        assert_eq!(other.code, "llm.usage_limit");
+        let presentation = super::failure_presentation("Limited.", other);
+        assert_eq!(
+            presentation.summary,
+            "The provider's plan reached its usage limit."
+        );
+        assert!(
+            presentation
+                .next_actions
+                .iter()
+                .all(|action| !action.contains("account")),
+            "{:?}",
+            presentation.next_actions
+        );
+        let claude = super::llm_failure_info(Some(&error), None, Some("claude-code"), None);
+        assert_eq!(
+            super::failure_presentation("Limited.", claude).summary,
             "This Claude Code account reached its usage limit."
         );
 

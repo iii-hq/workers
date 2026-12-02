@@ -10,6 +10,10 @@ const SOURCE = { setting: 'saved path', env: 'AGY_BIN', home: '~/.local/bin', pa
 const INSTALL_DOCS = 'https://antigravity.google/docs/getting-started?tab=cli';
 const SIGN_IN_DOCS = 'https://antigravity.google/docs/install?tab=cli';
 const MARK = { done: ['ok', 'Done'], todo: ['warn', 'To do'], waiting: ['default', 'Waiting'] };
+const WINDOWS = [
+  ['five_hour', '5 hours'],
+  ['week', 'This week'],
+];
 
 function errorText(error) {
   if (error && typeof error.message === 'string') return error.message;
@@ -96,7 +100,7 @@ function useStatus(host, withModels) {
     }, POLL_MS);
     return () => clearInterval(timer);
   }, [load, loadModels]);
-  // Check again re-runs agy models and re-registers the catalog, then reads everything back.
+  // Check again re-runs agy models and agy usage and re-registers the catalog, then reads everything back.
   const check = async () => {
     setChecking(true);
     setNotice(null);
@@ -248,6 +252,48 @@ function SetupGuide({ state, pathHint }) {
   );
 }
 
+function QuotaBar({ group, label, bucket }) {
+  const left = Math.round(Number(bucket.remaining_fraction) * 100);
+  const resets = bucket.resets_at_ms != null ? ' · resets ' + new Date(bucket.resets_at_ms).toLocaleString() : '';
+  return h(
+    ui.ShadcnProgress,
+    { value: left, 'aria-label': group + ', ' + label + ': ' + left + '% left' },
+    h('span', { className: 'provider-antigravity-quota-row' }, h('span', null, label), h(Value, null, left + '% left' + resets)),
+  );
+}
+
+// What agy usage says is left per model group. Nothing before the first reading, nor while the
+// checklist still has agy to install or sign in (it says so already).
+function QuotaSection({ state }) {
+  const status = record(state.status);
+  const quota = status.quota ? record(status.quota) : null;
+  if (!quota || record(status.binary).error || status.signed_in === false) return null;
+  const groups = Array.isArray(quota.groups) ? quota.groups.map(record) : [];
+  return h(
+    ui.SettingsSection,
+    { title: 'Quota', description: 'From agy usage, read ' + new Date(quota.read_at_ms).toLocaleString() + '.' },
+    quota.error ? h('p', { className: 'provider-antigravity-note' }, 'Could not read the quota: ' + quota.error) : null,
+    groups.length > 0
+      ? h(
+          'ul',
+          { className: 'provider-antigravity-steps' },
+          groups.map((group) => {
+            const buckets = Array.isArray(group.buckets) ? group.buckets.map(record) : [];
+            return h(
+              'li',
+              { key: group.name, className: 'provider-antigravity-step' },
+              h('span', { className: 'provider-antigravity-step-title' }, group.name),
+              WINDOWS.map(([window, label]) => {
+                const bucket = buckets.find((candidate) => candidate.window === window);
+                return bucket ? h(QuotaBar, { key: window, group: group.name, label, bucket }) : null;
+              }),
+            );
+          }),
+        )
+      : null,
+  );
+}
+
 function BinarySection({ form, status }) {
   const value = record(form.value);
   const agyBin = typeof value.agy_bin === 'string' ? value.agy_bin : '';
@@ -317,6 +363,7 @@ function SettingsForm({ host, form }) {
     { className: 'provider-antigravity-form' },
     h(SetupGuide, { state, pathHint: 'in the agy path field below' }),
     h(Notice, { text: state.notice }),
+    h(QuotaSection, { state }),
     h(BinarySection, { form, status: state.status }),
     h(ModelsSection, { models: state.models }),
   );
@@ -333,6 +380,7 @@ function ProviderCard({ host }) {
     { className: 'provider-antigravity-form' },
     h(SetupGuide, { state, pathHint: 'in Settings > Antigravity' }),
     h(Notice, { text: state.notice }),
+    h(QuotaSection, { state }),
     h('div', null, h(ui.Button, { type: 'button', size: 'sm', variant: 'secondary', onClick: openSettings }, 'Open Antigravity settings')),
   );
 }

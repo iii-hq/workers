@@ -3,10 +3,13 @@
 
 mod support;
 
+use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use iii_sdk::IIIClient;
 use llm_router::types::events::ErrorKind;
+use llm_router::types::messages::AssistantMessage;
 use provider_antigravity::acp::TurnEvent;
 use provider_antigravity::antigravity::{INSTALL_COMMAND, TurnOptions, TurnResult};
 use provider_antigravity::host;
@@ -520,13 +523,190 @@ async fn max_tokens_ends_the_turn_with_stop_reason_length() {
     assert_eq!(sink.last()["message"]["stop_reason"], "length");
 }
 
+/// `status` once the quota reading it starts has landed.
+async fn status_with_quota(provider: &Arc<Provider>) -> Value {
+    for _ in 0..200 {
+        let status = serde_json::to_value(provider.status().await).unwrap();
+        if !status["quota"].is_null() {
+            return status;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the quota was never read");
+}
+
+fn retryable(error: &Value) -> bool {
+    serde_json::from_value::<AssistantMessage>(error.clone())
+        .unwrap()
+        .error_is_retryable()
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_quota_error_is_one_permanent_error_frame_so_the_router_does_not_respawn_agy() {
-    let sink = turn(json!({ "messages": user_turn("SCENARIO:quota") })).await;
+async fn a_quota_error_is_one_rate_limited_error_frame_marked_as_a_usage_limit_and_reads_the_quota()
+{
+    // Notes each `agy usage` it is asked for.
+    let bin = script(&format!(
+        "if [ \"$1\" = usage ]; then touch \"$0.usage\"; fi\n{}",
+        exec_fake_agy()
+    ));
+    let sink = Recorder::new();
+    offline_provider(&bin)
+        .stream_to(
+            input(json!({ "messages": user_turn("SCENARIO:quota") })),
+            sink.clone(),
+        )
+        .await;
     assert_eq!(sink.types(), ["ping", "error"]);
     let error = &sink.last()["error"];
-    assert_eq!(error["error_kind"], "permanent");
-    assert!(matches("(?i)quota", &error["error_message"]));
+    assert_eq!(error["error_kind"], "rate_limited");
+    assert_eq!(
+        error["error_details"],
+        json!({ "usage_limit": true }),
+        "no quota reading yet: no window or reset"
+    );
+    assert!(matches(
+        r"^Antigravity usage limit reached \(Gemini Models\)\. \(agy: Individual quota reached",
+        &error["error_message"]
+    ));
+    assert!(!retryable(error), "the router must not retry a usage limit");
+    let usage = format!("{bin}.usage");
+    for _ in 0..200 {
+        if Path::new(&usage).exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the quota error did not start a quota read");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quota_error_after_a_quota_reading_carries_the_spent_window_and_its_reset() {
+    // The Gemini five-hour limit is spent until an hour from now; the default model is Gemini.
+    let bin = script(&format!(
+        "export FAKE_AGY_USAGE=exhausted\n{}",
+        exec_fake_agy()
+    ));
+    let provider = offline_provider(&bin);
+    let spent = status_with_quota(&provider).await["quota"]["groups"][0]["buckets"][1].clone();
+    assert_eq!(spent["id"], "gemini-5h");
+    assert_eq!(spent["remaining_fraction"], 0.0);
+    let sink = Recorder::new();
+    provider
+        .stream_to(
+            input(json!({ "messages": user_turn("SCENARIO:quota") })),
+            sink.clone(),
+        )
+        .await;
+    assert_eq!(sink.types(), ["ping", "error"]);
+    let error = &sink.last()["error"];
+    assert_eq!(error["error_kind"], "rate_limited");
+    assert_eq!(
+        error["error_details"],
+        json!({ "usage_limit": true, "window": "five_hour", "resets_at_ms": spent["resets_at_ms"] })
+    );
+    let message = error["error_message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Antigravity usage limit reached (Gemini Models). Resets at "),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("(agy: Individual quota reached. Please upgrade your subscription.)"),
+        "{message}"
+    );
+    assert!(!retryable(error));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_reads_the_quota_in_the_background_per_model_group_for_the_current_binary_only() {
+    let bin = shared(&fake_agy());
+    let provider = Provider::new(IIIClient::new(NOWHERE), agent(&bin));
+    let quota = status_with_quota(&provider).await["quota"].clone();
+    assert_eq!(quota["bin"], fake_agy());
+    assert_eq!(quota["error"], Value::Null);
+    let names: Vec<&Value> = quota["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| &group["name"])
+        .collect();
+    assert_eq!(
+        names,
+        [&json!("Gemini Models"), &json!("Claude and GPT models")]
+    );
+    assert_eq!(
+        quota["groups"][1]["buckets"],
+        json!([
+            { "id": "3p-weekly", "window": "week", "remaining_fraction": quota["groups"][1]["buckets"][0]["remaining_fraction"], "resets_at_ms": 1_796_405_545_000_u64 },
+            { "id": "3p-5h", "window": "five_hour", "remaining_fraction": 1.0, "resets_at_ms": null },
+        ])
+    );
+    // A new binary whose `agy usage` never answers: the old binary's reading is not its quota.
+    let stalled = stalled("usage");
+    *bin.write().unwrap() = stalled.clone();
+    let status = serde_json::to_value(provider.status().await).unwrap();
+    assert_eq!(status["quota"], Value::Null);
+    provider.close().await; // stops the stalled read
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_out_quota_read_is_an_error_on_the_reading_and_status_still_answers() {
+    let bin = fake_agy_signed_out();
+    let status = status_with_quota(&offline_provider(&bin)).await;
+    let quota = &status["quota"];
+    assert_eq!(quota["groups"], json!([]));
+    let error = quota["error"].as_str().unwrap();
+    assert!(
+        error.contains("Please sign in to view account usage"),
+        "{error}"
+    );
+    assert!(
+        error.contains(&format!(
+            "not signed in on {}. Run `{bin} acp --login`",
+            host()
+        )),
+        "{error}"
+    );
+    assert_eq!(status["host"], host());
+    assert_eq!(status["binary"]["version"], "9.9.9");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_again_reads_a_failed_quota_again_at_once() {
+    // Signed out until `<script>.in` exists: the same binary, signed in meanwhile.
+    let signed_out = fake_agy_signed_out().replace('\'', r"'\''");
+    let bin = script(&format!(
+        "[ -e \"$0.in\" ] || exec node '{signed_out}' \"$@\"\n{}",
+        exec_fake_agy()
+    ));
+    let bus = Bus::start(&bin).await;
+    let failed = status_with_quota(&bus.provider).await["quota"].clone();
+    assert!(failed["error"].is_string(), "{failed:#}");
+    std::fs::write(format!("{bin}.in"), "").unwrap();
+    let refreshed = bus
+        .engine
+        .invoke("provider::antigravity::refresh_models", json!({}))
+        .await;
+    assert_eq!(refreshed, Ok(json!({ "count": 3 })));
+    // `status` alone waits out a failed reading for 5 minutes: only Check again reads it again.
+    for _ in 0..200 {
+        let quota = bus.status().await["quota"].clone();
+        if quota["error"].is_null() {
+            assert_eq!(quota["groups"].as_array().unwrap().len(), 2, "{quota:#}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("Check again kept the failed quota reading");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_stops_an_agy_usage_in_flight() {
+    let bin = stalled("usage");
+    let provider = offline_provider(&bin);
+    provider.status().await;
+    let pid = stalled_pid(&bin).await;
+    provider.close().await;
+    assert!(gone(pid).await, "agy usage outlived the worker's shutdown");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -611,7 +791,7 @@ fn turn_options(model: &str, cancel: watch::Receiver<bool>) -> TurnOptions {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_abort_during_the_first_turns_model_listing_ends_the_turn_and_the_listing() {
-    let bin = stalled_models();
+    let bin = stalled("models");
     let agent = support::agent(&shared(&bin));
     let (abort, cancel) = watch::channel(false);
     let mut ignore = |_| {};
@@ -635,7 +815,7 @@ async fn an_abort_during_the_first_turns_model_listing_ends_the_turn_and_the_lis
 
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_stops_an_agy_models_in_flight() {
-    let bin = stalled_models();
+    let bin = stalled("models");
     let provider = offline_provider(&bin);
     provider.redeclare();
     let pid = stalled_pid(&bin).await;
@@ -944,7 +1124,7 @@ async fn the_last_turn_error_is_kept_until_a_turn_succeeds() {
     };
     run("SCENARIO:quota").await;
     let failed = last_turn_error().await;
-    assert_eq!(failed["kind"], "permanent");
+    assert_eq!(failed["kind"], "rate_limited");
     assert!(matches("(?i)quota", &failed["message"]));
     run("x").await;
     assert_eq!(last_turn_error().await, Value::Null);

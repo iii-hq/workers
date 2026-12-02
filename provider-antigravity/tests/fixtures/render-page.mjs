@@ -2,7 +2,7 @@
 // Renders the provider-antigravity page for tests/ui.rs, shallowly: React builds plain element
 // objects and its hooks do nothing, console-ui components are their names, and function
 // components are called. The fake useState never loads a status, so a render's `status` is
-// handed to SetupGuide directly.
+// handed directly to every component that takes useStatus's `state`.
 //   node render-page.mjs <page.js> '<[{ "slot": "card" | "form", "form"?, "status"? }]>'
 // prints { registered, renders: [{ nodes, text }] }: the host elements of each render, in order
 // (props without functions), and its text (string children and descriptions).
@@ -13,7 +13,8 @@ export const useState = (value) => [value, () => {}];
 export const useCallback = (fn) => fn;
 export const useEffect = () => {};`;
 const CONSOLE_UI = `export const SettingsField = 'SettingsField';
-export const Badge = 'Badge';`;
+export const Badge = 'Badge';
+export const ShadcnProgress = 'ShadcnProgress';`;
 const url = (source) => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
 
 // The console's import map resolves these bare imports; a data: module gets them as data: URLs.
@@ -36,8 +37,9 @@ page.default({ configForms: { register() {} } }); // an older console without th
 function* elements(node, status) {
   if (Array.isArray(node)) for (const child of node) yield* elements(child, status);
   else if (typeof node?.type === 'function') {
-    const props =
-      status && node.type.name === 'SetupGuide' ? { ...node.props, state: { ...node.props.state, status } } : node.props;
+    // useStatus's state, not a Step's `state` string.
+    const takesState = status && typeof node.props.state === 'object';
+    const props = takesState ? { ...node.props, state: { ...node.props.state, status } } : node.props;
     yield* elements(node.type(props), status);
   } else if (node && typeof node === 'object') {
     yield node;
