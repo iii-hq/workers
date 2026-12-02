@@ -3,17 +3,21 @@
   flex: 1;
   min-height: 0;
 }
+/* Canvas Ov1: 16/12 around, 4 between rows; the project 14/600. */
 [data-iii-ui='iii-cloud'] .iii-cloud-side {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 4px;
   box-sizing: border-box;
   min-height: 100%;
-  padding: 12px 10px;
+  padding: 16px 12px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-side-name {
-  font-size: 13px;
-  font-weight: 500;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* The top of the sidebar: the project selector (48, framed, name and team). Home is the path's first crumb. */
 [data-iii-ui='iii-cloud'] .iii-cloud-side-top {
@@ -145,24 +149,64 @@
   gap: 10px;
   padding-top: 20px;
 }
-/* Environment rows are 44 px (the board's), the name 13 px and 500 once selected. */
-[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item {
-  min-height: 44px;
-  padding-block: 4px;
+/* The places and Settings (canvas Ov1): 34 tall, 10 in, 8 round, 13 in a muted ink; the one open on surface at 500. */
+[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-group {
+  gap: 4px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item,
+[data-iii-ui='iii-cloud'] .iii-cloud-side-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-field);
+  background: none;
+  color: color-mix(in oklch, var(--color-ink) 25%, var(--color-ink-faint));
+  font-size: 13px;
+  text-decoration: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item:hover,
+[data-iii-ui='iii-cloud'] .iii-cloud-side-link:hover {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item[aria-current='page'] {
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+  font-weight: 500;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item__title {
   font-size: 13px;
+  font-weight: inherit;
+  color: inherit;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item[aria-current='page'] .iii-ui-list-item__title {
-  font-weight: 500;
+[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item__icon,
+[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item__icon > svg,
+[data-iii-ui='iii-cloud'] .iii-cloud-side-link > svg {
+  width: 16px;
+  height: 16px;
+  color: inherit;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item__meta .iii-cloud-psmall {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  font-weight: 400;
+}
+/* The folder at the bottom: 12 faint, its path mono in the muted ink. */
 [data-iii-ui='iii-cloud'] .iii-cloud-side-foot {
   display: flex;
   flex-direction: column;
   gap: 2px;
   margin-top: auto;
-  padding: 10px 10px 0;
-  border-top: 1px solid var(--color-edge);
+  padding: 0 10px;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-side-foot > .iii-cloud-mono {
+  color: color-mix(in oklch, var(--color-ink) 25%, var(--color-ink-faint));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-side-foot > span {
   overflow: hidden;
@@ -366,14 +410,14 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 28px;
-  padding: 0 8px;
+  height: 32px;
+  padding: 0 10px;
   border: 0;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-field);
   background: none;
   color: var(--color-ink-faint);
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-side-back:hover {
@@ -384,8 +428,8 @@
   outline-offset: 2px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-side-back > svg {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-envsel {
   flex: none;
@@ -393,11 +437,37 @@
 }
 
 /* The top bar (canvas Ov1): team / project / environment, each a menu, in the header's middle. */
+/* The header around it (canvas Ov1): 52 tall, 16 in, 12 between, the name 14/600, a hairline before the team. */
+[data-iii-ui='iii-cloud'] header:has(.iii-cloud-top) {
+  height: 52px;
+  gap: 12px;
+  padding: 0 16px;
+}
+[data-iii-ui='iii-cloud'] header:has(.iii-cloud-top) > h1 {
+  font-size: 14px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] header:has(.iii-cloud-top) > div:has(> button[aria-label='Refresh']) {
+  gap: 12px;
+}
+[data-iii-ui='iii-cloud'] header:has(.iii-cloud-top) :is(button[aria-label='Refresh'], button[aria-label='Settings']) {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-field);
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-top {
   display: flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell:not([data-narrow]) .iii-cloud-top::before {
+  content: '';
+  flex-shrink: 0;
+  width: 1px;
+  height: 20px;
+  margin-right: 8px;
+  background: var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-topsel {
   display: inline-flex;
@@ -407,12 +477,18 @@
   height: 32px;
   padding: 0 8px;
   border: 0;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-field);
   background: none;
   color: var(--color-ink);
   font: inherit;
   font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
+}
+/* The environment's state dot: 7 across. */
+[data-iii-ui='iii-cloud'] .iii-cloud-topsel > .rounded-full {
+  width: 7px;
+  height: 7px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-topsel:hover {
   background: var(--color-surface-hover);
@@ -438,10 +514,12 @@
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
   width: 20px;
   height: 20px;
   border: 1px solid var(--color-edge);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-xs);
+  background: var(--color-surface);
   font-size: 11px;
   font-weight: 600;
 }
@@ -459,9 +537,10 @@
   color: var(--color-ink-faint);
   font-size: 11px;
   line-height: 18px;
+  box-sizing: border-box;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-topsep {
-  color: var(--color-ink-ghost);
+  color: var(--color-ink-disabled);
 }
 
 /* The sidebar's project (plain: the top bar switches it), Settings in the console, the folder. */
@@ -469,34 +548,23 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 8px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side-link {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 36px;
+  height: 40px;
   padding: 0 10px;
-  border-radius: var(--radius-lg);
-  color: var(--color-ink);
-  font-size: 13px;
-  text-decoration: none;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-side-link:hover {
-  background: var(--color-surface-hover);
+/* Its letter as the board draws it: 24, 6 round, on surface with a hairline. */
+[data-iii-ui='iii-cloud'] .iii-cloud-side-project > .iii-cloud-selletter {
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-xs);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 12px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-side-link:focus-visible {
   outline: 2px solid var(--color-rule-focus);
   outline-offset: -2px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side-link > svg {
-  width: 16px;
-  height: 16px;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-side-link > svg:last-of-type {
-  width: 12px;
-  height: 12px;
 }
 
 /* A place's title in the shell: the top bar says where, the page says what. */
@@ -531,4 +599,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A deployment going on, beside Deployments: its dot, then its number. */
+[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item__meta .iii-cloud-row {
+  gap: 6px;
 }

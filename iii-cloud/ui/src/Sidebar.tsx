@@ -21,7 +21,6 @@ import {
   ChevronsUpDown,
   CircleCheck,
   Cloud as CloudIcon,
-  ExternalLink,
   House,
   KeyRound,
   LayoutGrid,
@@ -304,7 +303,7 @@ export function ProjectShell({
           {(team ?? '?').slice(0, 1).toLowerCase()}
         </span>
         <span className="iii-cloud-topname">{team ? `team ${team}` : 'Account'}</span>
-        {role ? <span className="iii-cloud-toprole">{role}</span> : null}
+        {role ? <span className="iii-cloud-toprole">{`${role.charAt(0).toUpperCase()}${role.slice(1)}`}</span> : null}
         <ChevronsUpDown aria-hidden />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="iii-cloud-selmenu" aria-label="Account">
@@ -531,7 +530,6 @@ export function ProjectShell({
                       <a className="iii-cloud-side-link" href={settings} target="_blank" rel="noreferrer">
                         <SlidersHorizontal aria-hidden />
                         <span className="iii-cloud-grow">Settings</span>
-                        <ExternalLink aria-hidden />
                         <NewTabHint />
                       </a>
                     ) : null}
