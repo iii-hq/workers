@@ -525,6 +525,36 @@ async fn the_site_is_not_waited_on_and_iii_cloud_names_reach_compose() {
     assert_eq!(std::fs::read_to_string(&seen).unwrap().trim(), "set");
 }
 
+/// A name iii cloud binds for a managed state (here `STATE_URL`) reaches `iii compose` set, empty: the run
+/// here starts no Redis, and iii refuses an unset `${NAME}`. The run's log says so.
+#[tokio::test]
+async fn a_name_iii_cloud_binds_runs_empty_and_the_log_says_why() {
+    let server = MockServer::start().await;
+    let compose = "containers:\n  state:\n    worker: package://state\n  alpha:\n    worker: package://foo\n    environment:\n      S: ${STATE_URL}\n";
+    let (h, _ws) = with_check(&server, compose).await;
+    let seen = h.dir.path().join("compose-env.txt");
+    let bin = fake_iii(
+        &h,
+        &format!(
+            "if printenv STATE_URL >/dev/null; then echo \"set:$STATE_URL\" > '{0}'; else echo unset > '{0}'; fi;",
+            seen.display()
+        ),
+    );
+    use_iii(&h, &server, &bin).await;
+    set_workers(
+        &h,
+        r#"{"workers":[{"name":"alpha","status":"connected"},{"name":"state","status":"connected"}]}"#,
+    );
+    start(&h.ctx, "chk".into()).await.unwrap();
+    let run = ended(&h, "chk").await;
+    assert_eq!(std::fs::read_to_string(&seen).unwrap().trim(), "set:");
+    let log = std::fs::read_to_string(run.log_path.as_deref().expect("a log")).unwrap();
+    assert!(
+        log.contains("STATE_URL: iii cloud sets it at deploy"),
+        "{log}"
+    );
+}
+
 #[tokio::test]
 async fn a_minute_with_no_new_worker_says_who_it_waits_on_and_the_run_goes_on() {
     let server = MockServer::start().await;

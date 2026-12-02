@@ -467,7 +467,11 @@ export type AgentRun = {
   draft?: boolean
 }
 
-export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import'
+export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import' | 'auto'
+/** What the person chose for an automatic hand-off: `test` (just see the deploy work) or `production` (production-ready). */
+export type AutoMode = 'test' | 'production'
+/** How the agent had the worker fill a name (`iii-cloud::auto::fill`). */
+export type AutoHow = 'generate' | 'placeholder'
 /** `iii-cloud::project::forget` answer: without `confirm`, what would be deleted. */
 export interface ProjectForgotten {
   removed: boolean
@@ -531,6 +535,8 @@ export type HandoffBrief = {
     diagnosis?: Diagnosis | null
   } | null
   next_step: string
+  /** What an automatic hand-off may do (`kind: 'auto'` only); `mode` null: the person has not chosen yet. */
+  auto?: { mode: AutoMode | null; may_deploy: boolean; may_fill: boolean } | null
   /** Not production: an assisted deploy, no pull request; the person's deploy sends the checked commit to the environment's own branch. (The page decides the way from `production`, not from this.) */
   pushes_directly?: boolean
 }
@@ -596,6 +602,8 @@ export type ValueItem = {
   here_file?: string | null
   /** The person skipped it for now (`values::skip`): the run here gives it `""`, and its problems say `skipped`. */
   skipped?: boolean
+  /** The agent had the worker fill it (test mode): until the person saves their own value, it is not a real one. */
+  filled_by_agent?: AutoHow | null
 }
 
 export type Suggestion =

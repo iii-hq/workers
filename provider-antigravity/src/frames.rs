@@ -6,7 +6,9 @@ use std::sync::Arc;
 use llm_router::chat::relay::FrameSink;
 use llm_router::chat::synthesize::empty_partial;
 use llm_router::types::content::ContentBlock;
-use llm_router::types::events::{AssistantMessageEvent, ErrorKind, StopReason, Usage};
+use llm_router::types::events::{
+    AssistantMessageEvent, ErrorDetails, ErrorKind, StopReason, Usage,
+};
 use llm_router::types::messages::AssistantMessage;
 use serde_json::{Map, Value};
 use tokio::sync::watch;
@@ -127,13 +129,17 @@ impl Frames {
         self.terminal = true;
     }
 
-    /// An error before `start` stays retryable by the router; after it, it is final.
-    pub fn error(&mut self, message: &str, kind: ErrorKind) {
+    /// An error before `start` stays retryable by the router; after it, it is
+    /// final. `details` says what `kind` cannot, such as a usage limit.
+    pub fn error(&mut self, message: &str, kind: ErrorKind, details: Option<ErrorDetails>) {
         if self.terminal {
             return;
         }
         self.close_block();
-        let partial = self.message(StopReason::Error);
+        let partial = AssistantMessage {
+            error_details: details,
+            ..self.message(StopReason::Error)
+        };
         self.send(&AssistantMessageEvent::error(partial, kind, message));
         self.terminal = true;
     }

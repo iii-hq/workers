@@ -98,6 +98,9 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::values",
             "iii-cloud::watch",
             "iii-cloud::status",
+            // The agent's two powers check the hand-off themselves; `deploy` and `values::save` stay denied.
+            "iii-cloud::auto::deploy",
+            "iii-cloud::auto::fill",
         ] {
             assert!(
                 matches!(

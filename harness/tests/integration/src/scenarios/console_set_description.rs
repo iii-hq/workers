@@ -58,7 +58,8 @@ pub(super) fn scenario() -> ScenarioFixture {
     )
     .generation(
         // A description beside the reply never ends the turn, so the model is
-        // asked once more and ends it with no further text (the `next` note).
+        // asked once more (with the `next` note) and here, its work done,
+        // ends the turn itself with no further text.
         Generation::new(2)
             .expect(
                 Request::new()

@@ -21,8 +21,9 @@ use crate::types::model::AgentFunction;
 
 pub const SET_DESCRIPTION_ID: &str = "harness::set-description";
 
-/// The tool description, exactly as the spec words it (chat-projects §1.2.3).
-pub const TOOL_DESC: &str = "Set this conversation's one-line description, shown under its name in every client. Call it when the goal or the state of the work changes in a way the user would want to see at a glance: once you understand the task, when you open a pull request, when you finish or get blocked. Under 100 characters, plain text, no trailing period. Call it together with your other tool calls or at the end of your reply; never as the only thing you do in a step, and never mention it. Pass `title` only for a new conversation, as a short name of 2 to 6 words.";
+/// The tool description (chat-projects §1.2.3), without the spec's "when you
+/// finish" cue, which read as a signal to stop.
+pub const TOOL_DESC: &str = "Set this conversation's one-line description, shown under its name in every client. Call it when the goal or the state of the work changes in a way the user would want to see at a glance: once you understand the task, when you open a pull request, when you get blocked. Under 100 characters, plain text, no trailing period. Call it together with your other tool calls or beside your reply text; never in a step with nothing else in it, and never mention it. Pass `title` only for a new conversation, as a short name of 2 to 6 words.";
 
 pub const MAX_DESCRIPTION_CHARS: usize = 140;
 pub const MAX_TITLE_CHARS: usize = 60;
@@ -245,8 +246,9 @@ pub fn describes_beside_reply<'a>(
 /// tests first"): a model that makes one call per step sends it with this
 /// call alone, and ending the turn there stopped such turns before their
 /// work, at the turn's start and after other work alike. So the turn goes
-/// on, and the model ends it itself when the text was its answer.
-pub const GO_ON_NOTE: &str = "If your reply above already answers the user, end your turn now and write nothing more; if work remains, make your next call.";
+/// on, and the model ends it itself once the work is done; the note never
+/// nudges it to stop, since that cut turns short before their work.
+pub const GO_ON_NOTE: &str = "Setting the description does not end your turn. If work remains, make your next call, and end with your final reply once it is done. Only if your reply above already answers the user, end the turn with no text and do not repeat it.";
 
 /// Whether any of these calls is not `harness::set-description`.
 pub fn did_other_work<'a>(mut function_ids: impl Iterator<Item = &'a str>) -> bool {
@@ -312,6 +314,10 @@ mod tests {
             tool.description
                 .ends_with("as a short name of 2 to 6 words.")
         );
+        // Nothing in it may read as a cue to stop working.
+        for cue in ["when you finish", "at the end of your reply"] {
+            assert!(!tool.description.contains(cue), "{cue}");
+        }
         assert_eq!(tool.parameters["required"], json!(["description"]));
     }
 
@@ -498,6 +504,12 @@ mod tests {
         assert_eq!(texts.len(), 2, "{texts:?}");
         assert!(texts[0].contains("\"ok\":true"), "{texts:?}");
         assert_eq!(texts[1], GO_ON_NOTE);
+        assert!(GO_ON_NOTE.contains("does not end your turn"));
+        assert!(!GO_ON_NOTE.contains("end your turn now"));
+        assert!(GO_ON_NOTE.contains("do not repeat it"));
+        // After other work the earlier reply is no longer kept, so a later
+        // empty end would carry no answer: the note asks for a final reply.
+        assert!(GO_ON_NOTE.contains("end with your final reply"));
     }
 
     #[test]

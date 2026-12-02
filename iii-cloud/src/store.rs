@@ -104,6 +104,10 @@ pub struct State {
     /// The names the person skipped for now (`values::skip`), per environment
     /// id. Names only, never a value.
     pub skipped_values: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// The names the agent had filled (`auto::fill`), per environment id. Names only; a
+    /// save of the name by the person drops the mark.
+    pub auto_filled:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, AutoHow>>,
     /// The warning codes the person skipped for now (`problem::skip`), per
     /// environment id.
     pub skipped_problems: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,

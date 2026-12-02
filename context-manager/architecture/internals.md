@@ -113,8 +113,12 @@ Load-bearing details:
    replaced. From about 65k usable tokens (window 2 or more) media
    normalization therefore rewrites a sent tool result once per window images
    instead of on every image step; at window 1 (about 33k-65k) it still
-   rewrites one on every image step, one step later. User images age when a later user turn
-   follows a response. Inline limits and unresolved models keep images.
+   rewrites one on every image step, one step later. User images share the same window and
+   batches; one counts once a later user turn has followed a reply to it, so
+   window 0 still drops it after one turn. Its marker points at the
+   message's `<attachment>` note (metadata and a save recipe, not the
+   picture) or, with no note, asks the user to resend it. Up to 15 live
+   images (about 15 x 4,096 heuristic tokens) can stay at the 262k+ tier. Inline limits and unresolved models keep images.
    Live images cost the fixed 4,096-token heuristic budget, never their base64
    payload length. Compaction and emergency
    reduction are both gated on *still being over budget* — compaction over the

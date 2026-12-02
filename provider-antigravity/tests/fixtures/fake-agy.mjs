@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Test double for `agy`: `--version` prints one, `models` lists three models, `acp` is an ACP
-// agent over stdio. A prompt picks its behaviour from a `SCENARIO:<name>` marker; the default
-// echoes how it was launched (args, hook, env, session params), so tests can assert them.
+// Test double for `agy`: `--version` prints one, `models` lists three models, `usage --json` prints
+// agy-usage.json (a real agy 1.5.22 answer), `acp` is an ACP agent over stdio. A prompt picks its
+// behaviour from a `SCENARIO:<name>` marker; the default echoes how it was launched (args, hook,
+// env, session params), so tests can assert them.
 import { closeSync, existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
@@ -14,6 +15,17 @@ if (args[0] === 'models') {
   process.stdout.write(
     'Fetching available models...\nfake-pro-low\tFake Pro (Low)\nfake-pro-high\tFake Pro (High)\nfake-flash\tFake Flash\n',
   );
+  process.exit(0);
+}
+if (args[0] === 'usage') {
+  // FAKE_AGY_USAGE, set by a test's wrapper script (agy's env is an allowlist): `exhausted` spends
+  // the Gemini five-hour limit until an hour from now.
+  const answer = JSON.parse(readFileSync(new URL('agy-usage.json', import.meta.url), 'utf8'));
+  if (process.env.FAKE_AGY_USAGE === 'exhausted') {
+    const bucket = answer.command.data.groups[0].buckets.find((b) => b.id === 'gemini-5h');
+    Object.assign(bucket, { remaining_fraction: 0, reset_time: new Date(Date.now() + 3_600_000).toISOString() });
+  }
+  process.stdout.write(JSON.stringify(answer));
   process.exit(0);
 }
 

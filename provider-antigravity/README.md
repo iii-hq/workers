@@ -105,7 +105,7 @@ again** button.
 
   | Failure | Router `error_kind` |
   |---|---|
-  | Quota reached | `permanent` |
+  | Quota reached (usage limit) | `rate_limited` with `error_details.usage_limit`, not retried by the router |
   | 429 or rate limit | `rate_limited` |
   | Auth failure | `auth_expired` |
   | agy dies before answering | `transient`, retried by the router |
@@ -115,6 +115,17 @@ again** button.
   is not installed on `<host>`, with the install command and the agy path
   setting. An auth failure says it is not signed in on `<host>`, with
   `<agy path> acp --login`. agy's own message follows as the detail.
+
+  agy's quota texts ("Individual quota reached", "You have exhausted your
+  quota on this model.", "Usage limit reached", "Quota exhausted"), and a
+  `stopReason` that names the quota, are the account's usage limit, even when
+  the text also carries a 429: one `error` frame of kind `rate_limited` with
+  `error_details {usage_limit: true, window?, resets_at_ms?}`, which the router
+  does not retry. The window and reset come from the last quota reading (see
+  [Quota](#quota)): the spent bucket of the turn's model group. Without one,
+  there is no window or reset. The text reads `Antigravity usage limit reached
+  (<group>). Resets at <RFC 3339 time>.`, then agy's own message. The failure
+  also starts a quota reading.
 
   `stopReason: max_tokens` ends the turn with `stop_reason: length`.
 - **Abort.** The router's `abort` (keyed by `resolution_key`), a closed
@@ -135,6 +146,24 @@ again** button.
 - **Cost.** Every router call is a fresh agy process and session given the full
   flattened history. Each round trip of a tool loop therefore pays agy's
   start-up (about 2s for `session/new`) before the model runs.
+
+## Quota
+
+ACP has no quota method, so the worker runs `agy usage --json` (read-only,
+about 3 s, needs the network). It reports agy's limits per model group,
+"Gemini Models" and "Claude and GPT models" (bucket ids `gemini-*` and
+`3p-*`). Each group has a five-hour and a weekly window, with the fraction left
+and the reset time (none while the window is idle).
+
+- **How it runs.** Like `agy models`: the allowlisted environment, its own
+  process group, killed after 15 s or on shutdown.
+- **When.** The worker keeps one reading and reads in the background, one read
+  at a time. `status` starts a read when there is none or it is over 5 minutes
+  old. **Check again** and a turn that hit the quota start one when the last is
+  over a minute old or failed.
+- **Which group a turn spends.** The Gemini group when the model id starts with
+  `gemini`, or is `default` (agy's default is a Gemini model). Otherwise the
+  Claude and GPT group.
 
 ## Run
 
@@ -219,6 +248,10 @@ two forms, both led by the same setup checklist for the worker's host:
 3. **Models available**: done when the models are listed and registered with
    llm-router. Otherwise the listing error or the last turn error.
 
+Below the checklist, once agy is installed, signed in and its quota read, a
+**Quota** section shows each model group's 5-hour and weekly limit: the share
+left as a bar, the reset time and when it was read, or why the read failed.
+
 - **Settings > Antigravity**: the checklist, then the optional `agy_bin` field
   (Advanced) and the model list. The ADE owns the draft, validation and Save.
 - **Manage models > Antigravity (CLI) > Configure**: the same checklist, read-only,
@@ -234,8 +267,15 @@ Two bus functions back the screen:
 
 | Function | Returns |
 |---|---|
-| `provider::antigravity::status` | `host` (the worker's hostname), the binary (path, source, `agy --version`, error), `signed_in`, sign-in hints, model count, listing error, registration, last turn error, and the sign-in command. It runs only `agy --version` and never returns a token or key value. `signed_in` comes from the current binary's last model listing or a newer turn's auth failure: `null` when unknown. |
-| `provider::antigravity::refresh_models` | `{count}`, after re-listing the models and re-registering with llm-router. A failed listing keeps the previous models and shows in `status`. Denied to agents. |
+| `provider::antigravity::status` | `host` (the worker's hostname), the binary (path, source, `agy --version`, error), `signed_in`, sign-in hints, model count, listing error, registration, last turn error, the sign-in command, and `quota`. It runs `agy --version`, starts a background `agy usage` when the quota reading is missing or stale, and never returns a token or key value. `signed_in` comes from the current binary's last model listing or a newer turn's auth failure: `null` when unknown. |
+| `provider::antigravity::refresh_models` | `{count}`, after re-listing the models and re-registering with llm-router. A failed listing keeps the previous models and shows in `status`. It also starts a quota reading. Denied to agents. |
+
+`status.quota` is the current binary's last [quota](#quota) reading, `null`
+until there is one: `{read_at_ms, bin, groups: [{name, buckets: [{id, window:
+"five_hour" | "week", remaining_fraction, resets_at_ms}]}], error}`.
+`resets_at_ms` is `null` while the window is idle. A failed read has no groups
+and agy's error (a signed-out agy says how to sign in). An answer without a
+five-hour or weekly limit is a failed read.
 
 The sign-in hints in `status.credentials` follow the Antigravity docs. They only
 describe how agy may be signed in; `signed_in` is the truth.
@@ -260,13 +300,15 @@ describe how agy may be signed in; `signed_in` is the truth.
 - `src/acp.rs`: the ACP transport (one turn against a fresh `agy acp`).
 - `src/mcp_stub.rs`: the stub MCP server that declares the caller's functions.
 - `src/antigravity.rs`: agy specifics (binary, environment, models, efforts,
-  errors, probe, session cleanup).
+  errors, quota, probe, session cleanup).
 - `src/prompt.rs`: the conversation flattened into one ACP prompt, and the
   host instructions.
 - `src/frames.rs`: router stream frames.
-- `src/provider.rs`: llm-router plumbing, `status` and `refresh_models`.
+- `src/provider.rs`: llm-router plumbing, `status`, `refresh_models` and the
+  quota reading.
 - `src/configuration.rs`, `src/ui.rs`, `assets/`: the setting and the ADE
   screens.
 - `tests/fixtures/`: `fake-agy.mjs` and `fake-agy-signed-out.mjs`, test doubles
-  of agy, and `render-page.mjs`, which renders the served page for
-  `tests/ui.rs` (all need Node).
+  of agy, `agy-usage.json`, a real `agy usage --json` answer (agy 1.5.22), and
+  `render-page.mjs`, which renders the served page for `tests/ui.rs` (the
+  scripts need Node).

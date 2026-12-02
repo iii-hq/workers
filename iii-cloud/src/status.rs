@@ -165,7 +165,8 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
             deploys: s
                 .deploys
                 .iter()
-                .filter(|d| env.as_deref().is_none_or(|e| d.environment_id == e))
+                // Nothing selected (the project was removed): none, not every one stored.
+                .filter(|d| env.as_deref() == Some(d.environment_id.as_str()))
                 .cloned()
                 .map(|mut d| {
                     d.from_console = s.from_console(&d);

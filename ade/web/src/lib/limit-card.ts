@@ -12,7 +12,10 @@
  * reset" and "Try again"; a reading's card goes once its reset passed.
  */
 import { createContext } from 'react'
-import type { ClaudeAccount } from '@/lib/backend/claude-accounts'
+import {
+  CLAUDE_CODE_PROVIDER,
+  type ClaudeAccount,
+} from '@/lib/backend/claude-accounts'
 import {
   type LimitWindow,
   type LockedAccount,
@@ -67,7 +70,13 @@ export function limitCardModel(input: {
   const { sessionId, failure } = input
   // A turn on its way (the retry "Continue in" started) puts it away.
   if (!input.idle) return null
-  const usage = failure?.failure?.usageLimit
+  // Another provider's limit (the turn before a switch to Claude Code) is no
+  // account's; a record without a provider is Claude Code's.
+  const provider = failure?.technicalDetails?.provider
+  const usage =
+    !provider || provider === CLAUDE_CODE_PROVIDER
+      ? failure?.failure?.usageLimit
+      : undefined
   if (usage) {
     const account = usage.account ?? input.resolved
     if (!account) return null

@@ -413,7 +413,7 @@ pub struct WatchRequest {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HandoffRequest {
-    /// Required for every kind but `import`.
+    /// Required for every kind but `import` and `deploy_fix`.
     #[serde(default)]
     pub check_id: Option<String>,
     pub kind: HandoffKind,
@@ -435,6 +435,11 @@ pub struct HandoffRequest {
     /// model) instead of sending it: the hand-off waits for that chat up to 30 minutes, not 90 s.
     #[serde(default)]
     pub draft: Option<bool>,
+    /// Required for `auto` (`MODE_REQUIRED`): the person's choice on the page. `test` (see the
+    /// deploy work, placeholders allowed in a non-production environment) or `production`
+    /// (get it production-ready).
+    #[serde(default)]
+    pub mode: Option<AutoMode>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -445,6 +450,57 @@ pub enum HandoffKind {
     /// The project is not in iii cloud yet.
     Import,
     PullRequest,
+    /// The whole way: import (the person's click), readiness, the local run, and the deploy
+    /// of a non-production environment.
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoMode {
+    /// The person only wants to see it deployed: generated secrets and placeholders may fill
+    /// the names the app needs, in a non-production environment.
+    Test,
+    Production,
+}
+
+/// How the agent had a name filled (`iii-cloud::auto::fill`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoHow {
+    /// 32 random bytes as hex, written as a secret.
+    Generate,
+    /// A marked value that is not real, written as a secret.
+    Placeholder,
+}
+
+/// `iii-cloud::auto::deploy` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutoDeployRequest {
+    pub handoff_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutoFillItem {
+    pub name: String,
+    pub how: AutoHow,
+}
+
+/// `iii-cloud::auto::fill` input. No value is ever in it.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutoFillRequest {
+    pub handoff_id: String,
+    pub items: Vec<AutoFillItem>,
+}
+
+/// `iii-cloud::auto::fill` output: names and how, never a value.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AutoFilled {
+    pub environment: String,
+    pub filled: Vec<AutoFillItem>,
 }
 
 /// `iii-cloud::handoff` output.
@@ -611,6 +667,9 @@ pub struct Handoff {
     pub check_id: Option<String>,
     pub kind: HandoffKind,
     pub deployment_id: Option<String>,
+    /// For `auto`: what the person chose.
+    #[serde(default)]
+    pub mode: Option<AutoMode>,
     /// Milliseconds since epoch: only sessions created after it can be ours.
     pub asked_at_ms: i64,
     pub agent: AgentState,
@@ -817,7 +876,21 @@ pub struct HandoffBrief {
     #[serde(default)]
     pub problem_ids: Vec<String>,
     pub deploy: Option<BriefDeploy>,
+    /// What an automatic hand-off may do; absent for the other kinds.
+    #[serde(default)]
+    pub auto: Option<AutoBrief>,
     pub next_step: String,
+}
+
+/// The automatic hand-off's powers, decided by the worker from its environment and mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AutoBrief {
+    /// The person's choice on the page.
+    pub mode: Option<AutoMode>,
+    /// The environment is known not to be production: `iii-cloud::auto::deploy` works.
+    pub may_deploy: bool,
+    /// `may_deploy` and the mode is `test`: `iii-cloud::auto::fill` works.
+    pub may_fill: bool,
 }
 
 // ----------------------------------------------------------------- records
@@ -1950,6 +2023,10 @@ pub struct ValueItem {
     pub here_file: Option<String>,
     /// The person skipped it for now (`values::skip`).
     pub skipped: bool,
+    /// The agent had the worker fill it (`auto::fill`): until the person saves it, it is
+    /// not a real value.
+    #[serde(default)]
+    pub filled_by_agent: Option<AutoHow>,
 }
 
 /// Whether the run here has a value for a name.

@@ -613,9 +613,13 @@ fn failure_words(req: &Request, failure: Option<&CompactFailure>, name: Option<&
         return too_large(&req.model);
     };
     if failure.is_usage_limit() {
-        let who = name
-            .or(req.account.as_deref())
-            .unwrap_or("The Claude Code account");
+        let who = name.or(req.account.as_deref()).unwrap_or(
+            if crate::accounts::is_claude_code(req.provider.as_deref(), &req.model) {
+                "The Claude Code account"
+            } else {
+                "The provider's plan"
+            },
+        );
         return format!("{who} reached its usage limit");
     }
     if failure.kind == "input_too_large" {
@@ -1480,6 +1484,24 @@ mod tests {
         assert_eq!(
             failure_words(&req, Some(&limit), None),
             "work reached its usage limit"
+        );
+        // No account: Claude Code's, or another provider's plan.
+        let unpinned = Request {
+            account: None,
+            ..auto_request()
+        };
+        assert_eq!(
+            failure_words(&unpinned, Some(&limit), None),
+            "The Claude Code account reached its usage limit"
+        );
+        let other = Request::command(
+            "s1".into(),
+            "gemini-3-pro".into(),
+            Some("antigravity".into()),
+        );
+        assert_eq!(
+            failure_words(&other, Some(&limit), None),
+            "The provider's plan reached its usage limit"
         );
         // A usage limit reported under `rate_limited` with its details.
         assert_eq!(

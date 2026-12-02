@@ -472,6 +472,21 @@ async fn a_generation_billing_what_the_one_before_did_is_still_kept() {
     assert!(kept < cleared, "cleared before it was kept");
 }
 
+/// A step redelivered after its reply's final write regenerates into the
+/// same entry (the append is idempotent): the clear marks it streaming
+/// again, so the old stop reason never passes for the new generation's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_regeneration_over_a_finished_reply_marks_it_streaming_again() {
+    let (_, calls, _) = redeliver(json!({}), json!([text_reply(0.25)])).await;
+    let clear = calls
+        .iter()
+        .find(|(f, data)| f == "session::update-message" && data["entry_id"] == "e_t1_1_assistant")
+        .map(|(_, data)| data)
+        .expect("the finished reply is cleared");
+    assert_eq!(clear["content"], json!([]), "{clear:?}");
+    assert_eq!(clear["streaming"], true, "{clear:?}");
+}
+
 fn hold_reply() -> Value {
     json!({"entry_id": "e_t1_1_assistant", "message": {
         "role": "assistant", "stop_reason": "function_call",
@@ -2768,6 +2783,32 @@ fn describe_reply(with_text: bool) -> Value {
         "model": "fake", "provider": "fake", "timestamp": 2,
         "usage": {"input": 10, "output": 2, "cost_usd": 0.1},
         "content": content})
+}
+
+/// The reply is appended marked `streaming`, so a reader never takes its
+/// placeholder `end` for a finished reply, and the final write records the
+/// real stop reason, which ends the stream in the session store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_streamed_reply_ends_with_its_real_stop_reason() {
+    let (_, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(false)),
+        json!({}),
+        step_one,
+    )
+    .await;
+    let writes: Vec<(&str, &Value)> = calls
+        .iter()
+        .filter(|(_, data)| data["entry_id"] == "e_t1_1_assistant")
+        .map(|(f, data)| (f.as_str(), data))
+        .collect();
+    let (first, placeholder) = writes.first().expect("the reply is appended");
+    assert_eq!(*first, "session::append", "{writes:?}");
+    assert_eq!(placeholder["message"]["streaming"], true);
+    let (last, final_write) = writes.last().unwrap();
+    assert_eq!(*last, "session::update-message", "{writes:?}");
+    assert_eq!(final_write["stop_reason"], "function_call");
 }
 
 /// After other work, a step whose only call is
