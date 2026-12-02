@@ -132,8 +132,8 @@ curl -X POST localhost:3111/memory/save -H 'content-type: application/json' \
 
 What `memory::conversations` does not do:
 
-- Find a message missing a query word: every word must match (as a word's start or with a typo, as `session::search` reads it).
-- Return more than one line per session: the session's best message.
+- Find a session missing a query word: every word must appear somewhere in the session (as a word's start or with a typo, as `session::search` reads it).
+- Return more than one line per session: the session's best message, which may hold only some of the query words.
 - Search tool output: only the text of user and assistant messages.
 - Search sub-agent sessions, or automation and e2e sessions.
 - Skip a sub-agent's parent: called from a sub-agent, it skips only the sub-agent's own session, so the live conversation that spawned it can come back.

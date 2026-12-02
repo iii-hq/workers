@@ -104,7 +104,8 @@ pub const CONVERSATIONS_ID: &str = "memory::conversations";
 pub const CONVERSATIONS_DESC: &str = "Search a bank's past conversations for what was said (session-manager's word search; \
      no LLM): the user's and the agent's messages of the top-level user sessions whose turns \
      ran in that bank, never the calling session, a sub-agent, an automation or test session, \
-     or tool output. Every query word must match; one line per session, redacted, past 1,000 \
+     or tool output. Every query word must appear somewhere in the session; one line per \
+     session, its best message, which may hold only some of the words, redacted, past 1,000 \
      characters cut around the query's longest word. Lines are quotes, not memories: verify \
      them, and memory::save what should be kept. From a turn: only the turn's own bank, and \
      never from an automation or test session. retrieval session-search-unavailable (no \

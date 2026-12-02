@@ -37,8 +37,9 @@ pub const UNAVAILABLE: &str = "session-search-unavailable";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ConversationsRequest {
-    /// Words a message must hold, every one of them: 2 to 5 distinctive
-    /// words.
+    /// 2 to 5 distinctive words, every one of them somewhere in a
+    /// session; its line is the session's best message, which may hold
+    /// only some of them.
     pub query: String,
     /// Bank whose conversations are searched; omitted: the calling turn's
     /// bank, else the configured default. From a turn, only its own bank.
@@ -137,8 +138,10 @@ async fn search_bank(
     }
 }
 
-/// The lines of `bank`'s conversations that hold `query`, in search order,
-/// skipping `own_session`; `call` is one session-manager call.
+/// The lines of `bank`'s conversations that match `query`, in search order,
+/// skipping `own_session`: hits are read in order until `limit` lines are
+/// kept, so a dropped hit never hides a later one; `call` is one
+/// session-manager call.
 async fn search<C, F>(
     bank: &str,
     query: &str,
@@ -171,8 +174,7 @@ where
     };
     let hits = hits
         .into_iter()
-        .filter(|(session_id, _)| Some(session_id.as_str()) != own_session)
-        .take(2 * limit);
+        .filter(|(session_id, _)| Some(session_id.as_str()) != own_session);
     let call = &call;
     let mut reads = stream::iter(hits)
         .map(|(session_id, entry_id)| async move {
@@ -531,14 +533,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reads_stop_at_twice_the_limit() {
-        let hits = (0..20)
-            .map(|i| hit(&format!("s{i}"), &format!("e{i}"), proof("blog")))
+    async fn dropped_hits_never_hide_a_later_line() {
+        let block = |id: &str| entry(id, "user", "<memory bank=\"blog\">ferry</memory>", None);
+        let fake = Fake::new(
+            (1..=3)
+                .map(|i| hit(&format!("s{i}"), &format!("e{i}"), proof("blog")))
+                .collect(),
+            &[
+                ("e1", block("e1")),
+                ("e2", block("e2")),
+                ("e3", entry("e3", "user", "ferry harbor three", None)),
+            ],
+        );
+        let (retrieval, lines) = run(&fake, 1, None).await.unwrap();
+        assert_eq!(retrieval, SEARCHED);
+        assert_eq!(texts(&lines), ["ferry harbor three"]);
+    }
+
+    #[tokio::test]
+    async fn reads_stop_once_the_limit_is_kept() {
+        let ids: Vec<String> = (0..20).map(|i| format!("e{i}")).collect();
+        let hits = ids
+            .iter()
+            .map(|id| hit(&format!("s-{id}"), id, proof("blog")))
             .collect();
-        let fake = Fake::new(hits, &[]);
-        let (retrieval, lines) = run(&fake, 3, None).await.unwrap();
-        assert_eq!((retrieval, lines.len()), (SEARCHED, 0));
-        assert_eq!(fake.reads().len(), 6);
+        let replies: Vec<(&str, Value)> = ids
+            .iter()
+            .map(|id| (id.as_str(), entry(id, "user", "ferry harbor", None)))
+            .collect();
+        let fake = Fake::new(hits, &replies);
+        let (_, lines) = run(&fake, 1, None).await.unwrap();
+        assert_eq!(lines.len(), 1);
+        assert!(fake.reads().len() <= READS, "{:?}", fake.reads());
     }
 
     #[tokio::test]

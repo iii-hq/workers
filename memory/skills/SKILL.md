@@ -161,8 +161,9 @@ rule; point-in-time information belongs in memories.
   `vector_coverage {covered, live}` counts the bank's live memories the semantic signal can
   reach; `covered < live` means some vectors have not landed yet.
 - `memory::conversations` — quote a bank's past conversations: up to
-  `limit` (default 5, at most 10) redacted user and assistant lines holding
-  every query word, never from your own session, a sub-agent or tool output.
+  `limit` (default 5, at most 10) redacted user and assistant lines, one per
+  session. Each session holds every query word, but its line may hold only
+  some of them. Never from your own session, a sub-agent or tool output.
   `retrieval: session-search-unavailable` means no answer, not no match.
 - `memory::preview` — the FULL injection dry-run for a hypothetical chat
   message: the system-prompt rules section, the memories a turn would be
