@@ -32,6 +32,7 @@ const NODE_STATE_GLYPH: Record<NodeState, string> = {
   pending: '○',
   failed: '✕',
   cancelled: '◌',
+  skipped: '⊘',
 }
 
 /** A single-glyph state marker for a node row. Color (by `data-node-state`) +

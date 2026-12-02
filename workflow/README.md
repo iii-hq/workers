@@ -151,6 +151,8 @@ for each moved key.
 | `label` | none | Session title (fanout copies get ` #<i>`, loop passes ` #it<k>`) and `node_details.label`. 1 to 80 characters. |
 | `phase` | none | Group counted in `workflow::status` `phases`. 1 to 80 characters. |
 | `loop` | none | Repeat this node and its `body` while a condition on a field of its result holds; see [Loops](#loops). |
+| `when` | none | Run the node only when a condition on another node's result holds, in `loop.while`'s shape with the node id first: `{"field": "triage.risk", "equals": "high"}`. Otherwise the node is `skipped`; see [Conditional nodes](#conditional-nodes). |
+| `skip_if_read_skipped` | `false` | `true`: the node is skipped too when a node it reads or gates on was skipped, so a skip passes down a chain. |
 
 **The model.** A node that omits `model` and `provider` runs on the caller's
 model, read once at start from the caller session's `harness::status`
@@ -307,6 +309,45 @@ without repeating calls that already returned, and to deliver its result.
 - An older harness, which reports no `failure` on `harness::status`, makes
   every failed turn fail the node.
 
+## Conditional nodes
+
+`when` runs a node only when a condition on another node's JSON result holds:
+
+```jsonc
+"triage": {"task": "Rate the change's risk.",
+           "schema": {"type": "object",
+             "properties": {"risk": {"type": "string", "enum": ["low", "high"]}},
+             "required": ["risk"]}},
+"review": {"task": "Review the change adversarially.", "reads": "triage",
+           "when": {"field": "triage.risk", "equals": "high"}},
+"report": {"task": "Write the report.", "reads": ["triage", "review"]}
+```
+
+- `when` takes a loop's `while` shape and operators (`equals`, `not_equals`,
+  `in`, `lt`, `lte`, `gt`, `gte`, `is`; see [Loops](#loops)). Its `field`
+  starts with the node it reads, `"<id>.<path>"`; the node runs after that
+  one, and the start checks the field against that node's `schema` as it
+  checks `while.field`: the schema must declare it with a type the operator
+  compares, and list it in `required`.
+- When the condition does not hold, the node settles as `skipped`: no
+  session, no retry, no error, no usage. A producer without a result (failed
+  under `on_error: "continue"`, or itself skipped) does not hold either.
+  `skipped` is not a failure: a run whose nodes are all `done` or `skipped`
+  completes.
+- A skipped node's readers receive `null` (in an array of reads and in
+  `output`, under its key). With `skip_if_read_skipped: true` a reader is
+  skipped instead, so `"discover"` → `"plan"` (`when count gt 0`) →
+  `"apply"` (`skip_if_read_skipped`) ends the run at once when `discover`
+  finds nothing. A fanout over a skipped node is always skipped: `null` has no
+  elements.
+- A fanout node with `when` is gated once as a whole: skipped, it has no
+  copies and its readers receive `null`, not `[]`.
+- If/else is two nodes with opposite conditions (`equals` / `not_equals`,
+  `is: true` / `is: false`); a join that reads both receives `null` for the
+  branch that did not run.
+- A node of a loop cannot declare `when` or `skip_if_read_skipped`. A node
+  outside the loop may gate on the loop node: it waits for the last pass.
+
 ## Loops
 
 A `loop` on a node (the loop node) runs it and its `body` nodes again while a
@@ -403,12 +444,14 @@ condition on a field of its JSON result holds, as a do-while:
 
 - `nodes` also lists the nodes that have not started as `pending`. An
   unexpanded fanout appears once under its node id; a fanout over an empty
-  array lists nothing. Each loop pass is listed under its own `<id>#it<k>` uid,
+  array lists nothing. A node whose `when` did not hold is `skipped` (a
+  skipped fanout once, under its node id), apart from `failed` and
+  `cancelled`; it has no entry in `node_errors`. Each loop pass is listed under its own `<id>#it<k>` uid,
   in `nodes`, `node_errors`, `node_results` and `node_details`. These maps are
   keyed in text order (`v#it10` before `v#it2`).
 - `phases` counts node uids per `phase`: `{"code": {"total": 2, "done": 0,
-  "failed": 0, "cancelled": 0, "running": 1}}`. `failed` includes the
-  `cancelled` ones. Nodes without a
+  "failed": 0, "cancelled": 0, "running": 1, "skipped": 0}}`. `failed` includes the
+  `cancelled` ones, never the `skipped` ones. Nodes without a
   phase are left out, and the map is omitted when empty. Each loop pass counts
   once, so `total` grows with every repeat.
 - `usage` is the run's total over every node and every attempt:
@@ -440,7 +483,7 @@ condition on a field of its JSON result holds, as a do-while:
   stood then.
 
 With `details: true` it adds `node_details` for at most 100 uids (running
-first, then pending, failed, cancelled, done; within each, by uid with a
+first, then pending, failed, cancelled, done, skipped; within each, by uid with a
 loop's passes in number order) and `details_truncated: true` when it cut the
 list:
 
