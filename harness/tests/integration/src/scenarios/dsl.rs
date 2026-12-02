@@ -1499,7 +1499,7 @@ impl Message {
                 "function_id": function.id(),
                 "arguments": arguments
             }],
-            "stop_reason": "end",
+            "stop_reason": "function_call",
             "model": model.id,
             "provider": model.provider,
             "usage": usage(input_tokens, output_tokens)
@@ -1523,7 +1523,7 @@ impl Message {
                     "arguments": arguments
                 }))
                 .collect::<Vec<_>>(),
-            "stop_reason": "end",
+            "stop_reason": "function_call",
             "model": model.id,
             "provider": model.provider,
             "usage": usage(input_tokens, output_tokens)
