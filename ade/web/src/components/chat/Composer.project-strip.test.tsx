@@ -127,3 +127,26 @@ describe('an unlabeled composer control', () => {
     expect(html).toContain('data-control="judge"')
   })
 })
+
+describe('an agent composer control', () => {
+  it('sits beside the agent picker, or in the Options list when the chat has none', () => {
+    const controls = [
+      control('profile-options', 'agent'),
+      control('judge-provider'),
+    ]
+    const props = {
+      sessionId: 's1',
+      isStreaming: false,
+      metadata: {},
+      setMetadata: vi.fn(),
+    }
+    const beside = composerControlNodes(controls, props)
+    expect(beside.footer).toHaveLength(1)
+    expect(renderToStaticMarkup(beside.agent)).toBe(
+      '<span data-control="profile-options" data-dir=""></span>',
+    )
+    const alone = composerControlNodes(controls, props, false)
+    expect(alone.agent).toEqual([])
+    expect(alone.footer).toHaveLength(2)
+  })
+})

@@ -158,24 +158,32 @@ function ComposerActionsSlot({
 /**
  * Injected composer controls (`host.chat.registerComposerControl`) rendered
  * for one session and split by where they sit: `project` ones go to the
- * working-directory strip, the rest (and a placement this console does not
- * know) beside the model picker.
+ * working-directory strip, `agent` ones beside the agent picker (in the
+ * Options list when the chat has none), the rest (and a placement this
+ * console does not know) beside the model picker.
  */
 export function composerControlNodes(
   controls: readonly ComposerControlRegistration[],
   props: ComposerControlProps,
-): { footer: ReactNode[]; project: ReactNode[] } {
-  const nodes = { footer: [] as ReactNode[], project: [] as ReactNode[] }
+  hasAgentPicker = true,
+): { footer: ReactNode[]; project: ReactNode[]; agent: ReactNode[] } {
+  const nodes = {
+    footer: [] as ReactNode[],
+    project: [] as ReactNode[],
+    agent: [] as ReactNode[],
+  }
   for (const { id, placement, label, render: Control } of controls) {
-    nodes[placement === 'project' ? 'project' : 'footer'].push(
-      placement === 'project' ? (
-        <Control key={id} {...props} />
-      ) : (
+    if (placement === 'project') {
+      nodes.project.push(<Control key={id} {...props} />)
+    } else if (placement === 'agent' && hasAgentPicker) {
+      nodes.agent.push(<Control key={id} {...props} />)
+    } else {
+      nodes.footer.push(
         <ComposerPickerRow key={id} label={label}>
           <Control {...props} />
-        </ComposerPickerRow>
-      ),
-    )
+        </ComposerPickerRow>,
+      )
+    }
   }
   return nodes
 }
