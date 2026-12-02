@@ -793,7 +793,7 @@ impl ResolvedAgent {
     /// Apply the profile's effort as both the compatibility enum (when it is
     /// one of the Harness levels) and the exact provider-native option. The
     /// latter preserves catalog additions such as `ultra` without a Harness
-    /// enum release.
+    /// enum release. Callers skip it when the call named its own level.
     pub fn apply_reasoning(
         &self,
         provider: Option<&str>,

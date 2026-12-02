@@ -1566,7 +1566,12 @@ fn build_options(
             map
         })
         .filter(|map| !map.is_empty());
-    if let Some(agent) = agent {
+    let names_level = names_reasoning_level(
+        thinking_level,
+        provider_options.as_ref(),
+        provider.as_deref(),
+    );
+    if let Some(agent) = agent.filter(|_| !names_level) {
         agent.apply_reasoning(
             provider.as_deref(),
             &mut thinking_level,
@@ -1899,6 +1904,24 @@ fn inherit_prior_system_prompt(options: &mut TurnOptions, prev: &TurnOptions) {
 /// reasoning instead of falling back to the provider default.
 fn reasoning_fields_omitted(opts: Option<&SendOptions>) -> bool {
     opts.is_none_or(|o| o.thinking_level.is_none() && o.provider_options.is_none())
+}
+
+/// True when a send names its own effort, which then beats the profile's
+/// `reasoning_effort`: `thinking_level`, or a native `reasoning_effort` /
+/// `thinking` under the turn's provider (under any provider when routing is
+/// automatic). Unlike `reasoning_fields_omitted`, an account-only or
+/// unrelated `provider_options` does not count.
+fn names_reasoning_level(
+    level: Option<ThinkingLevel>,
+    provider_options: Option<&BTreeMap<String, Value>>,
+    provider: Option<&str>,
+) -> bool {
+    level.is_some()
+        || provider_options
+            .into_iter()
+            .flatten()
+            .filter(|(id, _)| provider.is_none_or(|p| p == id.as_str()))
+            .any(|(_, v)| v.get("reasoning_effort").is_some() || v.get("thinking").is_some())
 }
 
 /// Reasoning is sticky like model and prompt: a silent effort change also
@@ -4056,29 +4079,121 @@ mod tests {
         );
     }
 
-    #[test]
-    fn build_options_applies_the_profile_reasoning_effort_exactly() {
-        let cfg = WorkerConfig::default();
+    /// `build_options` for a send on a profile whose effort is `effort`, routed
+    /// to openai-codex.
+    fn profile_send_reasoning(
+        effort: &str,
+        options: SendOptions,
+    ) -> (Option<ThinkingLevel>, Option<BTreeMap<String, Value>>) {
         let req = agent_send_request(SendOptions {
             agent: Some("tech-leader".into()),
-            thinking_level: Some(ThinkingLevel::Low),
-            ..Default::default()
+            ..options
         });
         let mut agent = resolved_agent(Some("openai-codex::codex/gpt-5.6-sol"));
-        agent.reasoning_effort = Some("high".into());
+        agent.reasoning_effort = Some(effort.into());
         let opts = build_options(
-            &cfg,
+            &WorkerConfig::default(),
             &req,
             "codex/gpt-5.6-sol".into(),
             Some("openai-codex".into()),
             Some(&agent),
             crate::prompt::DEFAULT,
         );
-        assert_eq!(opts.thinking_level, Some(ThinkingLevel::High));
+        (opts.thinking_level, opts.provider_options)
+    }
+
+    #[test]
+    fn a_send_without_a_level_runs_at_the_profiles_effort_exactly() {
+        let (level, options) = profile_send_reasoning("high", SendOptions::default());
+        assert_eq!(level, Some(ThinkingLevel::High));
         assert_eq!(
-            opts.provider_options.unwrap()["openai-codex"],
-            serde_json::json!({ "reasoning_effort": "high" })
+            serde_json::to_value(options).unwrap(),
+            serde_json::json!({ "openai-codex": { "reasoning_effort": "high" } })
         );
+
+        let (level, options) = profile_send_reasoning("ultra", SendOptions::default());
+        assert_eq!(level, None, "native-only effort has no enum fallback");
+        assert_eq!(
+            serde_json::to_value(options).unwrap(),
+            serde_json::json!({ "openai-codex": { "reasoning_effort": "ultra" } })
+        );
+    }
+
+    #[test]
+    fn an_explicit_send_level_beats_the_profiles_effort() {
+        let (level, options) = profile_send_reasoning(
+            "high",
+            SendOptions {
+                thinking_level: Some(ThinkingLevel::Low),
+                ..Default::default()
+            },
+        );
+        assert_eq!(level, Some(ThinkingLevel::Low));
+        assert_eq!(options, None, "the profile's native effort is not added");
+
+        for native in [
+            serde_json::json!({ "reasoning_effort": "xhigh" }),
+            serde_json::json!({ "thinking": "disabled" }),
+        ] {
+            let sent = BTreeMap::from([("openai-codex".to_string(), native)]);
+            let (level, options) = profile_send_reasoning(
+                "high",
+                SendOptions {
+                    provider_options: Some(sent.clone()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(level, None);
+            assert_eq!(options, Some(sent), "a native effort is kept as sent");
+        }
+    }
+
+    #[test]
+    fn provider_options_that_name_no_level_keep_the_profiles_effort() {
+        for (sent, expected) in [
+            (
+                serde_json::json!({ "anthropic": { "reasoning_effort": "low" } }),
+                serde_json::json!({
+                    "anthropic": { "reasoning_effort": "low" },
+                    "openai-codex": { "reasoning_effort": "high" },
+                }),
+            ),
+            (
+                serde_json::json!({ "openai-codex": { "prompt_cache_key": "k" } }),
+                serde_json::json!({
+                    "openai-codex": { "prompt_cache_key": "k", "reasoning_effort": "high" },
+                }),
+            ),
+            (
+                serde_json::json!({ "claude-code": { "account": "work" } }),
+                serde_json::json!({ "openai-codex": { "reasoning_effort": "high" } }),
+            ),
+        ] {
+            let (level, options) = profile_send_reasoning(
+                "high",
+                SendOptions {
+                    provider_options: Some(serde_json::from_value(sent.clone()).unwrap()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(level, Some(ThinkingLevel::High), "{sent}");
+            assert_eq!(serde_json::to_value(options).unwrap(), expected, "{sent}");
+        }
+    }
+
+    #[test]
+    fn an_unrouted_send_names_a_level_under_any_provider() {
+        let native = BTreeMap::from([(
+            "openai-codex".to_string(),
+            serde_json::json!({ "reasoning_effort": "xhigh" }),
+        )]);
+        assert!(names_reasoning_level(None, Some(&native), None));
+        assert!(!names_reasoning_level(
+            None,
+            Some(&native),
+            Some("anthropic")
+        ));
+        assert!(!names_reasoning_level(None, None, None));
     }
 
     #[test]

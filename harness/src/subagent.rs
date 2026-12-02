@@ -390,11 +390,14 @@ fn child_agent_id<'a>(
 /// spawn, while the tree does most of the work. `SpawnOptions` carries no
 /// provider options of its own, so the parent's are the only ones a child can
 /// have. An explicit child effort removes inherited native reasoning overrides
-/// while keeping unrelated provider options. A profile's own effort is applied
-/// after this, and still wins.
+/// while keeping unrelated provider options. An explicit spawn level beats the
+/// child's profile; otherwise the profile's effort beats the inherited parent
+/// effort.
 fn child_reasoning(
     requested: Option<ThinkingLevel>,
     parent_record: Option<&TurnRecord>,
+    agent: Option<&crate::agents::ResolvedAgent>,
+    provider: Option<&str>,
 ) -> (Option<ThinkingLevel>, Option<BTreeMap<String, Value>>) {
     let mut provider_options = parent_record.and_then(|p| p.options.provider_options.clone());
     if let (Some(_), Some(options)) = (requested, provider_options.as_mut()) {
@@ -405,10 +408,12 @@ fn child_reasoning(
             options.remove("reasoning_effort");
         }
     }
-    (
-        requested.or_else(|| parent_record.and_then(|p| p.options.thinking_level)),
-        provider_options,
-    )
+    let mut thinking_level =
+        requested.or_else(|| parent_record.and_then(|p| p.options.thinking_level));
+    if let Some(agent) = agent.filter(|_| requested.is_none()) {
+        agent.apply_reasoning(provider, &mut thinking_level, &mut provider_options);
+    }
+    (thinking_level, provider_options)
 }
 
 /// Seed a child session + turn and enqueue its first step. When
@@ -566,17 +571,12 @@ async fn seed_child(
             .extend(seeded_digests);
     }
     let (entry_id, origin) = (Some(ids::spawn_entry_id()), Some(json!({ "spawn": true })));
-    let (mut thinking_level, mut provider_options) = child_reasoning(
+    let (thinking_level, provider_options) = child_reasoning(
         req.options.as_ref().and_then(|o| o.thinking_level),
         parent_record,
+        agent.as_ref(),
+        provider.as_deref(),
     );
-    if let Some(agent) = agent.as_ref() {
-        agent.apply_reasoning(
-            provider.as_deref(),
-            &mut thinking_level,
-            &mut provider_options,
-        );
-    }
     let explicit_root = req
         .options
         .as_ref()
@@ -1337,7 +1337,7 @@ mod tests {
             json!({ "thinking": "disabled" }),
         )]));
 
-        let (level, options) = child_reasoning(None, Some(&parent));
+        let (level, options) = child_reasoning(None, Some(&parent), None, None);
         assert_eq!(
             level,
             Some(ThinkingLevel::Low),
@@ -1349,17 +1349,17 @@ mod tests {
         );
 
         assert_eq!(
-            child_reasoning(Some(ThinkingLevel::Xhigh), Some(&parent)).0,
+            child_reasoning(Some(ThinkingLevel::Xhigh), Some(&parent), None, None).0,
             Some(ThinkingLevel::Xhigh),
             "an explicit spawn effort wins over the parent's"
         );
         assert_eq!(
-            child_reasoning(None, Some(&parent_record(None))),
+            child_reasoning(None, Some(&parent_record(None)), None, None),
             (None, None),
             "a parent that set nothing passes nothing down"
         );
         assert_eq!(
-            child_reasoning(None, None),
+            child_reasoning(None, None, None, None),
             (None, None),
             "a parentless spawn has nothing to inherit from"
         );
@@ -1378,7 +1378,7 @@ mod tests {
         });
         parent.options.provider_options = Some(serde_json::from_value(inherited.clone()).unwrap());
 
-        let (level, options) = child_reasoning(None, Some(&parent));
+        let (level, options) = child_reasoning(None, Some(&parent), None, None);
         assert_eq!(level, Some(ThinkingLevel::High));
         assert_eq!(serde_json::to_value(options).unwrap(), inherited);
 
@@ -1390,7 +1390,7 @@ mod tests {
             ThinkingLevel::High,
             ThinkingLevel::Xhigh,
         ] {
-            let (level, options) = child_reasoning(Some(requested), Some(&parent));
+            let (level, options) = child_reasoning(Some(requested), Some(&parent), None, None);
             assert_eq!(level, Some(requested));
             assert_eq!(
                 serde_json::to_value(options).unwrap(),
@@ -1408,6 +1408,53 @@ mod tests {
             serde_json::to_value(&parent.options.provider_options).unwrap(),
             inherited,
             "a child's override must not change the parent's options"
+        );
+    }
+
+    #[test]
+    fn an_explicit_spawn_level_beats_the_profile_and_the_profile_beats_the_parent() {
+        let mut parent = parent_record(None);
+        parent.options.thinking_level = Some(ThinkingLevel::High);
+        parent.options.provider_options = Some(BTreeMap::from([(
+            "openai-codex".to_string(),
+            json!({ "reasoning_effort": "ultra" }),
+        )]));
+        let mut profile = resolved_agent("Coder", None);
+        profile.reasoning_effort = Some("high".into());
+        let codex = Some("openai-codex");
+
+        let (level, options) = child_reasoning(
+            Some(ThinkingLevel::Low),
+            Some(&parent),
+            Some(&profile),
+            codex,
+        );
+        assert_eq!(level, Some(ThinkingLevel::Low), "the spawn's level wins");
+        assert_eq!(
+            options.unwrap()["openai-codex"],
+            json!({}),
+            "neither the parent's nor the profile's native effort rides along"
+        );
+
+        parent.options.thinking_level = Some(ThinkingLevel::Low);
+        parent.options.provider_options = None;
+        let (level, options) = child_reasoning(None, Some(&parent), Some(&profile), codex);
+        assert_eq!(
+            level,
+            Some(ThinkingLevel::High),
+            "the profile beats the parent"
+        );
+        assert_eq!(
+            options.unwrap()["openai-codex"],
+            json!({ "reasoning_effort": "high" })
+        );
+
+        profile.reasoning_effort = Some("ultra".into());
+        let (level, options) = child_reasoning(None, Some(&parent), Some(&profile), codex);
+        assert_eq!(level, None, "a native-only effort has no harness level");
+        assert_eq!(
+            options.unwrap()["openai-codex"],
+            json!({ "reasoning_effort": "ultra" })
         );
     }
 

@@ -383,7 +383,7 @@ the first entry other than `none` in the model's `reasoning_efforts`, else
 `provider_options`, fails the send when the router has no catalog row for
 the model, and the send response reports the choice as `reasoning`
 (`thinking_level` and the native `reasoning_effort`). Later sends inherit it
-like any explicit effort.
+like any explicit effort, and it beats an agent profile's `reasoning_effort`.
 
 The prompt reaches `router::chat` in two forms: the flat `system_prompt`,
 and `system_sections` — the STABLE prefix (the frozen profile or identity
@@ -424,9 +424,18 @@ through `extends`) starts its sessions, and children running as it, with no
 skills index at all; such a session ignores `options.skills` on its opening
 send and refuses it later. Its preloaded skills still render, and
 `directory::skills::get` stays callable when the policy allows it. Its
-`model` and optional provider-native `reasoning_effort` are authoritative for
-the session, and — when the send also omits
-`options.functions` — the dispatch policy defaults to the configured
+`model` is authoritative for the session. Its optional provider-native
+`reasoning_effort` is the default for an opening send that names no level of
+its own: a send that sets `thinking_level`, a native `reasoning_effort` or
+`thinking` under the session's provider in `provider_options` (under any
+provider when routing is automatic), or `reasoning` runs at that level
+instead, and later bare sends inherit whatever the opening send resolved. A
+`provider_options` that carries only an account or unrelated keys names no
+level. The ADE composer sends `thinking_level` for any pick other than
+Default, so that pick takes effect on a profile that sets an effort (it used
+to be overwritten by the profile) and sticks for later bare sends in the
+session. When the send also omits
+`options.functions`, the dispatch policy defaults to the configured
 `default_functions` baseline instead of deny-all (an identity picked to DO
 something must be able to dispatch). When the profile declares (or
 inherits) `functions` — its PRELOADED functions, engine function ids it uses
@@ -448,9 +457,10 @@ session or combined with either prompt field. Directory edits after
 resolution never reach a live session — start a new one to pick them up.
 
 `harness::spawn` takes the same id as a top-level `agent` field: the profile's
-resolved prompt (preloaded functions and skills included) is the child's whole identity, its model/effort slot in the same way
+resolved prompt (preloaded functions and skills included) is the child's whole identity, its model slots in the same way
 (model precedence profile → explicit `model` → parent, without dragging the parent's
-provider onto a foreign model), and its name and icon become the display
+provider onto a foreign model); its effort precedence is the spawn's
+`options.thinking_level` → profile `reasoning_effort` → parent's effort; and its name and icon become the display
 defaults. A spawn that names NO profile continues the parent turn's: an agent
 running under a profile fans work out to itself, not to a stranger wearing the
 built-in identity, and the child re-resolves that same id so its own preloaded
