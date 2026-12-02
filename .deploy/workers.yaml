@@ -2422,12 +2422,12 @@ workers:
         name: rust
         version: 1.97.1
       binary: voice
-      # Whisper uses embedded Metal on macOS and Vulkan on Linux.
+      # Whisper uses embedded Metal on macOS and Vulkan on Linux and Windows x64.
       targets:
       - x86_64-apple-darwin
       - aarch64-apple-darwin
       - x86_64-unknown-linux-gnu
-      windows_exception: the speech engine publishes static libraries for glibc Linux and macOS only; no musl, armv7 or Windows archive to link
+      - x86_64-pc-windows-msvc
       frontends:
       - workspace_root: .
         source_path: voice/ui

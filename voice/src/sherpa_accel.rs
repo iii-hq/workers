@@ -15,20 +15,24 @@ use tokio::sync::{Mutex, OnceCell};
 
 use crate::models::{self, ModelSpec, ProgressSink};
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[cfg(any(target_os = "linux", windows))]
 #[path = "parakeet_vulkan.rs"]
 mod vulkan;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[cfg(windows)]
+#[path = "parakeet_windows.rs"]
+mod platform;
+#[cfg(target_os = "linux")]
 #[path = "sherpa_cuda.rs"]
 mod platform;
 #[cfg(target_os = "macos")]
 #[path = "sherpa_coreml.rs"]
 mod platform;
 
+#[cfg(not(windows))]
 const SHERPA_RELEASE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.7";
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[cfg(any(target_os = "linux", windows))]
 type Decode = dyn FnMut(&[f32]) -> Result<String>;
 
 struct Archive {
@@ -41,6 +45,7 @@ struct Archive {
 }
 
 impl Archive {
+    #[cfg(not(windows))]
     fn sherpa(
         stem: String,
         size: u64,
@@ -61,7 +66,7 @@ impl Archive {
 #[derive(Deserialize, Serialize)]
 enum Request {
     Probe,
-    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    #[cfg(any(target_os = "linux", windows))]
     ProbeVulkan,
     Load {
         accelerator: platform::Runtime,
@@ -84,6 +89,22 @@ pub(crate) struct Backend {
     runtime_cache: PathBuf,
     runtimes: OnceCell<Vec<platform::Runtime>>,
     install_lock: Mutex<()>,
+}
+
+// A missing or crashing provider must not suppress the remaining candidates.
+#[cfg(any(target_os = "linux", windows))]
+fn ordered_probes<T>(cuda: Result<Vec<T>>, vulkan: Result<Vec<T>>) -> Result<Vec<T>> {
+    match (cuda, vulkan) {
+        (Ok(mut cuda), Ok(vulkan)) => {
+            cuda.extend(vulkan);
+            Ok(cuda)
+        }
+        (Ok(runtimes), Err(error)) | (Err(error), Ok(runtimes)) => {
+            tracing::debug!(%error, "optional speech accelerator probe failed");
+            Ok(runtimes)
+        }
+        (Err(error), Err(_)) => Err(error),
+    }
 }
 
 impl Backend {
@@ -116,21 +137,10 @@ impl Backend {
             preferred.await
         }
 
-        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+        #[cfg(any(target_os = "linux", windows))]
         {
-            // A driver crash or timeout must not suppress the other provider.
             let (cuda, vulkan) = tokio::join!(preferred, self.probe(Request::ProbeVulkan));
-            match (cuda, vulkan) {
-                (Ok(mut cuda), Ok(vulkan)) => {
-                    cuda.extend(vulkan);
-                    Ok(cuda)
-                }
-                (Ok(runtimes), Err(error)) | (Err(error), Ok(runtimes)) => {
-                    tracing::debug!(%error, "optional speech accelerator probe failed");
-                    Ok(runtimes)
-                }
-                (Err(error), Err(_)) => Err(error),
-            }
+            ordered_probes(cuda, vulkan)
         }
     }
 
@@ -329,7 +339,7 @@ async fn install_runtime(cache: &Path, artifact: Archive) -> Result<PathBuf> {
     }
     let staging = tempfile::tempdir_in(cache)?;
     let archive = staging.path().join("runtime.archive");
-    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    #[cfg(any(target_os = "linux", windows))]
     let gzip = url.ends_with(".tar.gz");
     let client = models::accelerator_download_client()?;
     let mut stream = client
@@ -366,7 +376,7 @@ async fn install_runtime(cache: &Path, artifact: Archive) -> Result<PathBuf> {
         std::fs::create_dir(&lib_dir)?;
         let archive = std::fs::File::open(archive)?;
         let decoder: Box<dyn Read> = {
-            #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+            #[cfg(any(target_os = "linux", windows))]
             if gzip {
                 Box::new(flate2::read::GzDecoder::new(archive))
             } else {
@@ -435,7 +445,7 @@ pub fn serve() -> Result<()> {
     input.read_line(&mut line)?;
     let (accelerator, model, model_dir, runtime_dir, threads) = match serde_json::from_str(&line)? {
         Request::Probe => return send(&mut out, platform::available_runtimes()),
-        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+        #[cfg(any(target_os = "linux", windows))]
         Request::ProbeVulkan => {
             let runtimes = if crate::whisper_cpp::vulkan_device_available() {
                 &[platform::Runtime::Vulkan][..]
@@ -481,12 +491,30 @@ pub fn serve() -> Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn cuda_precedes_vulkan_and_a_failed_probe_does_not_suppress_the_other() {
+        assert_eq!(
+            ordered_probes(Ok(vec!["cuda"]), Ok(vec!["vulkan"])).unwrap(),
+            ["cuda", "vulkan"]
+        );
+        assert_eq!(
+            ordered_probes(Err(anyhow::anyhow!("driver crashed")), Ok(vec!["vulkan"])).unwrap(),
+            ["vulkan"]
+        );
+        assert!(
+            ordered_probes::<()>(Ok(vec![]), Ok(vec![]))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     #[tokio::test]
     async fn cache_only_start_skips_missing_runtimes() {
         let cache = tempfile::tempdir().unwrap();
         let mut backend = Backend::new(cache.path().join("no-worker"));
         backend.runtime_cache = cache.path().to_path_buf();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let runtime = platform::Runtime::Vulkan;
         #[cfg(target_os = "macos")]
         let runtime = platform::Runtime;

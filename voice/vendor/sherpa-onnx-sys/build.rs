@@ -370,7 +370,7 @@ fn archive_name(
             format!("sherpa-onnx-v{version}-osx-arm64-static-no-tts-lib.tar.bz2")
         }
         (LinkMode::Static, "windows", "x86_64") => {
-            format!("sherpa-onnx-v{version}-win-x64-static-MT-Release-no-tts-lib.tar.bz2")
+            format!("sherpa-onnx-v{version}-win-x64-static-MD-Release-no-tts-lib.tar.bz2")
         }
         (LinkMode::Static, "windows", "aarch64") => {
             format!("sherpa-onnx-v{version}-win-arm64-static-MT-Release-no-tts-lib.tar.bz2")
@@ -796,6 +796,9 @@ fn expected_archive_sha256(archive_name: &str) -> Option<&'static str> {
         }
         "sherpa-onnx-v1.13.7-osx-x64-static-no-tts-lib.tar.bz2" => {
             Some("44ecd6b5f4812521f28927a0e7b3801adb1ac7b6f01a240c649944aab0564ff0")
+        }
+        "sherpa-onnx-v1.13.7-win-x64-static-MD-Release-no-tts-lib.tar.bz2" => {
+            Some("62c6e50e85488c7796ca1138a7ee52d70857f30475e9b35e09a355d6b486e46b")
         }
         "sherpa-onnx-v1.13.7-osx-arm64-static-no-tts-lib.tar.bz2" => {
             Some("37a6721dacb10ead2bcf55e4b9364ef87735134fc110fe8640581dddf271dd22")
