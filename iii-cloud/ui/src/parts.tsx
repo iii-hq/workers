@@ -533,7 +533,7 @@ export function Fresh({ host, status, narrow }: { host: Host; status: Status; na
 export function useSwitch(host: Host, status: Status, go: (r: Route) => void) {
   const { busy, error, call } = useActions(host)
   const { leave, dialog } = useLeave(host, status)
-  const [target, setTarget] = useState<string | null>(null)
+  const [target, setTarget] = useState<{ key: string; name: string } | null>(null)
   const switchTo = (
     key: string,
     name: string,
@@ -542,7 +542,7 @@ export function useSwitch(host: Host, status: Status, go: (r: Route) => void) {
     then?: Route,
   ) =>
     leave(name, () => {
-      setTarget(key)
+      setTarget({ key, name })
       void call<Project>('use', 'iii-cloud::project::use', payload).then(async (out) => {
         setTarget(null)
         if (out === null) return
@@ -556,7 +556,25 @@ export function useSwitch(host: Host, status: Status, go: (r: Route) => void) {
         go(note ? { at: 'env', env: '', note } : { at: 'env', env: '' })
       })
     })
-  return { switching: busy === 'use' ? target : null, error, switchTo, leave, dialog }
+  const going = busy === 'use' ? target : null
+  // Opening a project takes seconds (its copy, its checkout, iii cloud's reads): say so wherever it was asked from.
+  return {
+    switching: going?.key ?? null,
+    error,
+    switchTo,
+    leave,
+    dialog: (
+      <>
+        {dialog}
+        {going ? (
+          <div className="iii-cloud-switching" role="status">
+            <Spinner />
+            {`Opening ${going.name}…`}
+          </div>
+        ) : null}
+      </>
+    ),
+  }
 }
 
 /** The worker stopped answering: the page keeps its last status, and saves stay locked (`useLocked`). */

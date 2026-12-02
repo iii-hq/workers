@@ -1,4 +1,5 @@
 // Home, the project selector and the New environment dialog: the three Home boards of the canvas ("Next").
+import { act } from 'react'
 import { describe, expect, it } from 'vitest'
 import { agent, TEAM } from '../fixtures/base'
 import { boards } from '../fixtures/start'
@@ -208,6 +209,22 @@ describe('The project selector (board Home2)', () => {
     await click(trigger())
     await click(btn('Add a project'))
     expect(path()).toBe('Home / Add a project')
+  })
+
+  it('while project::use runs, the pane says which project is opening; the line goes once it answers', async () => {
+    let answer: (v: unknown) => void = () => undefined
+    const pending = new Promise((r) => {
+      answer = r
+    })
+    await board('home-selector', {}, { 'iii-cloud::project::use': () => pending })
+    await settle()
+    expect(el.querySelector('.iii-cloud-switching')).toBeNull()
+    await click(trigger())
+    await click(items()[1])
+    expect(el.querySelector('[role=status].iii-cloud-switching')?.textContent).toBe('Opening billing…')
+    await act(async () => answer({}))
+    await settle()
+    expect(el.querySelector('.iii-cloud-switching')).toBeNull()
   })
 
   it('a Developer: New environment is off, and says why', async () => {
