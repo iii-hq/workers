@@ -511,6 +511,21 @@ mod tests {
         assert_eq!(usage.input, Some(12));
     }
 
+    // A call fragment that never names its function is dropped from the final
+    // message, so it is not content: the reply is still blank.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_with_no_function_name_does_not_count_as_content() {
+        const NAMELESS_CALL: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"arguments\":\"\"}}]}}]}\n\n";
+        for reason in ["stop", "tool_calls"] {
+            let events = events_of(format!(
+                "{ROLE_ONLY}{NAMELESS_CALL}{}data: [DONE]\n\n",
+                finish(reason)
+            ))
+            .await;
+            assert_empty_completion_error(&events);
+        }
+    }
+
     // A filtered or length-cut answer with no content is a real outcome the
     // caller acts on, so it stays a `done`.
     #[tokio::test(flavor = "multi_thread")]

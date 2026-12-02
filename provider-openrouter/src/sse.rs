@@ -72,12 +72,13 @@ impl PartialState {
         self.stop_reason
     }
 
-    /// The stream ended as a normal stop with no text, thinking or call. A
-    /// filtered (`content_filter`) or cut (`length`) answer is a real outcome
-    /// the caller acts on, so it does not count.
+    /// The stream ended with nothing the final message keeps: no text, no
+    /// thinking, and no call that names its function. A filtered
+    /// (`content_filter`) or cut (`length`) answer is a real outcome the
+    /// caller acts on, so it does not count.
     pub fn stopped_empty(&self) -> bool {
-        !self.has_content()
-            && self.stop_reason == StopReason::End
+        build_content(self).is_empty()
+            && self.stop_reason != StopReason::Length
             && self.native_stop_reason.as_deref() != Some("content_filter")
     }
 
