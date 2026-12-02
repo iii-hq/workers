@@ -173,6 +173,12 @@
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "unsourced_values": {
+            "description": "Digit-bearing tokens (a port, a version, a count) of the memories past the length and injection checks that neither the excerpt nor the memory a correction replaces writes: values the model may have changed. Counted, never dropped; `total` sums it since boot only.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
           }
         },
         "required": [
@@ -188,7 +194,8 @@
           "returned",
           "rules",
           "saturated",
-          "superseded"
+          "superseded",
+          "unsourced_values"
         ],
         "type": "object"
       }

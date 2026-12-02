@@ -303,9 +303,10 @@ jobs:
       # memory: the rule editor's save merges and retries; workflow: the chat
       # cards and the Context section; mcp-client: the page's rules
       # (presentation, access, schema form); iii-cloud: the page's model and
-      # components, plus its biome lint. Installed by the pre-build.
+      # components, plus its biome lint; iii-directory: the composer's
+      # run-settings model and menu. Installed by the pre-build.
       - name: UI tests
-        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud'
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory'
         working-directory: ${{ matrix.worker }}/ui
         run: pnpm test
 

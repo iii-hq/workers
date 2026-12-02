@@ -92,7 +92,9 @@ is in iii cloud stays, along with the person's own checkout. Its row on Home
 goes, with the worker's records of its environments (choices, checks,
 hand-offs, local runs) and the worktrees and `iii-cloud/` branches the worker
 made. Without `confirm` it deletes nothing and lists what would go, including
-work that is on no remote. A running agent on the project is stopped first.
+work that is on no remote. A running agent and the local runs of the project
+are stopped first. The project in use can be removed too, even when it is the
+only one: nothing is selected afterwards, and Home starts over.
 
 The worker finds the key's team and environment through the cloud. Older
 clouds cannot do that: pass `team_id` and `environment_id` too. A key can check
@@ -137,7 +139,8 @@ auto_fix: false                    # true: a check the person starts hands the a
 | `iii-cloud::on-change` | none; filter on `input.kind`, `input.id`, `input.terminal` | After every change to a record | `{ "kind": "agent" \| "connection" \| "project" \| "check" \| "run" \| "secret" \| "deploy" \| "alerts", "id", "terminal", "summary", "record" }` |
 
 `terminal` is true when a run or deploy finished, a secret was answered, or a
-sign-in settled. Wake an agent only on the end of something:
+sign-in settled. A `project` event whose `record` is `null` says the project in
+use was removed: nothing is selected. Wake an agent only on the end of something:
 
 ```bash
 iii call harness::observe function_id=iii-cloud::on-change \

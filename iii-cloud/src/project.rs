@@ -1880,34 +1880,28 @@ const RUN_EXCLUDES: [&str; 3] = [
 /// `iii-cloud::project::forget`: take a project off this machine; only what is in iii cloud stays. Its row on Home
 /// goes, with the worker's records of its environments (choices, checks, hand-offs, runs, plans), the worktrees this
 /// worker made of the folder, its `iii-cloud/` branches and the run patterns in `info/exclude`. The person's
-/// checkout stays. Without `confirm` nothing goes: the answer says what would, unsaved work included.
+/// checkout stays. Without `confirm` nothing goes: the answer says what would, unsaved work included. The project in
+/// use goes too (it may be the only one): nothing is selected afterwards, and Home starts over.
 pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgotten> {
     let top = PathBuf::from(&request.path);
     let cp = request.cloud_project_id.as_str();
-    let (row, in_use, shared, recorded) = ctx.store.read(|s| {
+    let (row, shared, recorded) = ctx.store.read(|s| {
         let here = |p: &str| same_path(Path::new(p), &top);
         (
             s.recent_projects
                 .iter()
                 .find(|r| here(&r.path) && r.cloud_project_id == cp)
                 .cloned(),
-            s.project.as_ref().is_some_and(|p| {
-                here(&p.path) && p.cloud_project.as_ref().is_some_and(|c| c.id == cp)
-            }),
             // The folder is another cloud project's too: its worktrees and branches may be that one's.
             s.recent_projects
                 .iter()
                 .any(|r| here(&r.path) && r.cloud_project_id != cp)
-                || s.project.as_ref().is_some_and(|p| here(&p.path)),
+                || s.project.as_ref().is_some_and(|p| {
+                    here(&p.path) && p.cloud_project.as_ref().is_none_or(|c| c.id != cp)
+                }),
             worktrees_made(s),
         )
     });
-    if in_use {
-        return Err(CloudError::new(
-            "IN_USE",
-            "This is the project in use: open another one before removing it.",
-        ));
-    }
     let Some(row) = row else {
         return Ok(ProjectForgotten::default());
     };
@@ -2037,6 +2031,28 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
     for id in working {
         let _ = crate::handoff::stop(ctx, HandoffStopRequest { id }).await;
     }
+    // Then the local runs going in its folders (a run's slot is its folder), whose teardown (containers, ports,
+    // set-aside files) ends before the worktrees go. ponytail: one 30 s deadline for all, so the page's call (60 s)
+    // gets the answer; a teardown slower than that ends after the cleanup.
+    let going: Vec<_> = ctx
+        .runs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(slot, _)| {
+            let slot = Path::new(slot.as_str());
+            (folder && same_path(slot, &top))
+                || made.iter().any(|w| same_path(Path::new(&w.path), slot))
+        })
+        .map(|(_, a)| {
+            let _ = a.cancel.send(true);
+            a.done.clone()
+        })
+        .collect();
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    for mut done in going {
+        let _ = tokio::time::timeout_at(until, done.wait_for(|d| *d)).await;
+    }
     for w in &made {
         git(&top, &["worktree", "remove", "--force", &w.path])
             .await
@@ -2069,7 +2085,7 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
                 || named(p)
                 || made.iter().any(|w| same_path(Path::new(&w.path), p)))
     };
-    let (runs, checks) = ctx.store.update(|s| {
+    let (runs, checks, in_use) = ctx.store.update(|s| {
         s.recent_projects
             .retain(|r| !(same_path(Path::new(&r.path), &top) && r.cloud_project_id == cp));
         let (gone, kept): (Vec<Check>, Vec<Check>) = std::mem::take(&mut s.checks)
@@ -2113,8 +2129,33 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
         s.worktree_source_sha.retain(|k, _| !ours(k));
         s.run_wrote.retain(|k, _| !ours(k));
         s.run_unrecorded.retain(|k| !ours(k));
-        (runs, checks)
+        // The project in use, as it is now (a `use` may have landed meanwhile): nothing is selected any more, and
+        // what the page showed for it goes with it.
+        let in_use = s.project.as_ref().is_some_and(|p| {
+            same_path(Path::new(&p.path), &top)
+                && p.cloud_project.as_ref().is_some_and(|c| c.id == cp)
+        });
+        if in_use {
+            s.project = None;
+            s.check = None;
+            s.pr = None;
+            s.pr_error = None;
+            s.variables.clear();
+            s.deploys.retain(|d| !envs.contains(&d.environment_id));
+            s.project_deleted = false;
+            s.environment_deleted = false;
+        }
+        (runs, checks, in_use)
     });
+    if in_use {
+        ctx.emit(
+            EventKind::Project,
+            "current",
+            true,
+            "no project in use".to_string(),
+            &None::<Project>,
+        );
+    }
     let data = ctx.config().await.data_path();
     for id in runs {
         let _ = std::fs::remove_dir_all(data.join("runs").join(id));

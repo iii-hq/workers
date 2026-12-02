@@ -1570,6 +1570,24 @@ workers:
       binary: provider-anthropic
       targets: *id001
     publish: true
+  provider-antigravity:
+    source:
+      path: provider-antigravity
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: provider-antigravity
+      targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+      - x86_64-unknown-linux-gnu
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-gnu
+      windows_exception: agy (the Antigravity CLI) ships for macOS and Linux only; the worker drives it over a Unix process group
+    publish: true
   provider-claude-code:
     source:
       path: provider-claude-code

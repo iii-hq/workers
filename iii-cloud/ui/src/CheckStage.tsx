@@ -1678,6 +1678,27 @@ export function CheckStage(props: CheckStageProps) {
     ) {
       // The plan stop already says "Check again": the same button is not offered twice.
       const planStop = stops.some((x) => x.key === 'plan')
+      // Asked about this run: its own (the agent's to fix), or the person asked the agent about it here.
+      const asked = agentRun || (!!c && !!launch && 'check' in launch && launch.check === c.id)
+      // The agent's button for this run: its question is answered first (the hand-off would answer it for the
+      // person), none while it works; else the hand-off, where the worker puts what failed into its chat.
+      const agentActs: Act[] = agentAsks(s)
+        ? [{ label: 'Open chat', onClick: () => void openAgentChat(host, s) }]
+        : agentWorking(s)
+          ? []
+          : [
+              {
+                label: sendLabel(s, 'ready', agentRun ? 'Fix with your agent' : 'Ask the agent'),
+                onClick: () =>
+                  void handOff(host, s, 'ready', undefined, undefined, undefined, {
+                    call: true,
+                    problems: ['local_run'],
+                  }),
+                // The worker continues the agent by itself within seconds of a page check's end: wait for that.
+                disabled: !canAsk || settling,
+              },
+            ]
+      const runAgain: Act = { label: 'Run again', onClick: checkAgain, disabled: running }
       stops.push({
         key: 'run',
         variant: 'alert',
@@ -1686,53 +1707,33 @@ export function CheckStage(props: CheckStageProps) {
           <>
             {/* The failed stage above already says it. */}
             {saidInStage ? null : runWords(err)}
-            {err.owner === 'person' ? " This one is yours to fix here, not your agent's." : ''}
+            {err.owner === 'person' ? ' This one is yours to fix here; your agent can explain it.' : ''}
             {err.owner === 'person' && err.code === 'ROUTE_OUTSIDE_HTTP_GROUP' && !(s.project?.repository && c)
               ? ' Tell your agent in the chat.'
               : ''}
             {err.owner === 'interrupted' ? ' The run was interrupted: run it again.' : ''}
             {err.owner === 'agent' && err.withheld ? ` Your part comes first: ${yours}.` : ''}
-            {agentRun && settling && !agentWorking(s) && !agentAsks(s) ? ' Checking whether your agent took it…' : ''}
-            {agentRun && agentWorking(s) ? ' Your agent is on it.' : ''}
-            {agentRun && launch?.kind === 'sent' && launch.check === c?.id ? " Sent to your agent's chat." : ''}
-            {agentRun && launch?.kind === 'told' && launch.check === c?.id ? ' Tell it in the chat.' : ''}
-            {agentRun && (agentAsks(s) || (launch?.kind === 'asks' && launch.check === c?.id))
+            {asked && settling && !agentWorking(s) && !agentAsks(s) ? ' Checking whether your agent took it…' : ''}
+            {asked && agentWorking(s) ? ' Your agent is on it.' : ''}
+            {asked && launch?.kind === 'sent' && launch.check === c?.id ? " Sent to your agent's chat." : ''}
+            {asked && launch?.kind === 'told' && launch.check === c?.id ? ' Tell it in the chat.' : ''}
+            {asked && (agentAsks(s) || (launch?.kind === 'asks' && launch.check === c?.id))
               ? " Answer your agent's question in the chat first, then press this again."
               : ''}
           </>
         ),
-        // The agent's to fix: its hand-off first (unless it is already on it); running again repeats the failure.
+        // The agent's to fix: its hand-off first; running again repeats the failure. Another failure: Run again, and
+        // the agent beside it for the person who wants help.
         acts: agentRun
-          ? [
-              // A real question of the agent's is answered first: the hand-off would answer it for the person.
-              ...(agentAsks(s)
-                ? [{ label: 'Open chat', onClick: () => void openAgentChat(host, s) }]
-                : agentWorking(s)
-                  ? []
-                  : [
-                      {
-                        label: sendLabel(s, 'ready', 'Fix with your agent'),
-                        // An agent that waits has a hand-off open: the worker puts what failed into its chat.
-                        onClick: () =>
-                          void handOff(host, s, 'ready', undefined, undefined, undefined, {
-                            call: true,
-                            problems: ['local_run'],
-                          }),
-                        // The worker continues the agent by itself within seconds of a page check's end: wait for that.
-                        disabled: !canAsk || settling,
-                      },
-                    ]),
-              ...(planStop ? [] : [{ label: 'Run again', onClick: checkAgain, disabled: running }]),
-            ]
-          : planStop
-            ? []
-            : [
-                // A route outside the http group is the person's to move in their compose file: say where it is.
-                ...(err.owner === 'person' && err.code === 'ROUTE_OUTSIDE_HTTP_GROUP' && s.project?.repository && c
-                  ? [{ label: 'Open the compose file', href: github(s, `blob/${c.commit}/${appFile(s).path}`) }]
-                  : []),
-                { label: 'Run again', onClick: checkAgain, disabled: running },
-              ],
+          ? [...agentActs, ...(planStop ? [] : [runAgain])]
+          : [
+              // A route outside the http group is the person's to move in their compose file: say where it is.
+              ...(err.owner === 'person' && err.code === 'ROUTE_OUTSIDE_HTTP_GROUP' && s.project?.repository && c
+                ? [{ label: 'Open the compose file', href: github(s, `blob/${c.commit}/${appFile(s).path}`) }]
+                : []),
+              ...(planStop ? [] : [runAgain]),
+              ...agentActs,
+            ],
       })
     }
     const d = s.deploys.find((x) => x.environment_id === envId)

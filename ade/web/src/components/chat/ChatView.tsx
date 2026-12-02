@@ -1612,27 +1612,36 @@ export function ChatView({
   // model/thinking writes and apply from the next turn on.
   const extComposerControls = useExtComposerControls()
   const setSessionMetadata = conversationsCtx?.setSessionMetadata
+  // The same test as `agentPicker` below: without the picker, `agent` controls sit in the Options list.
+  const hasAgentPicker = !!conversationsCtx && !side
   const composerControls = useMemo(() => {
     if (extComposerControls.length === 0 || !setSessionMetadata) return null
     const metadata = conversation.sessionMetadata ?? {}
     const setMetadata = (patch: Record<string, unknown>) =>
       setSessionMetadata(conversation.id, patch)
-    return composerControlNodes([...extComposerControls].sort(compareChips), {
-      sessionId: conversation.id,
-      isStreaming: streamingIndicator,
-      metadata,
-      setMetadata,
-      workingDir: conversationWorkingDir,
-      locked: streamingIndicator || harnessBlocked,
-    })
+    return composerControlNodes(
+      [...extComposerControls].sort(compareChips),
+      {
+        sessionId: conversation.id,
+        isStreaming: streamingIndicator,
+        metadata,
+        setMetadata,
+        workingDir: conversationWorkingDir,
+        locked: streamingIndicator || harnessBlocked,
+        agentProfile: conversation.agentProfile,
+      },
+      hasAgentPicker,
+    )
   }, [
     extComposerControls,
     setSessionMetadata,
     conversation.id,
     conversation.sessionMetadata,
+    conversation.agentProfile,
     conversationWorkingDir,
     streamingIndicator,
     harnessBlocked,
+    hasAgentPicker,
   ])
 
   const extComposerActions = useExtComposerActions()
@@ -3733,26 +3742,29 @@ export function ChatView({
     (!conversationsCtx || modelOptions.length > 0)
   const agentPicker =
     conversationsCtx && !side ? (
-      <AgentProfilePicker
-        key={conversation.id}
-        systemPrompt={effectiveSystemPrompt}
-        onSystemPromptChange={(next) =>
-          conversationsCtx.setSystemPrompt(conversation.id, next)
-        }
-        agentProfile={conversation.agentProfile}
-        onAgentProfileChange={(next, options) =>
-          conversationsCtx.setAgentProfile(conversation.id, next, options)
-        }
-        preselectDefaultAgent={conversation.draft === true && !harnessBlocked}
-        selectionLocked={
-          streamingIndicator ||
-          harnessBlocked ||
-          (!importedAwaitingSetup &&
-            (sessionHydrating ||
-              conversation.started === true ||
-              conversation.messages.length > 0))
-        }
-      />
+      <>
+        <AgentProfilePicker
+          key={conversation.id}
+          systemPrompt={effectiveSystemPrompt}
+          onSystemPromptChange={(next) =>
+            conversationsCtx.setSystemPrompt(conversation.id, next)
+          }
+          agentProfile={conversation.agentProfile}
+          onAgentProfileChange={(next, options) =>
+            conversationsCtx.setAgentProfile(conversation.id, next, options)
+          }
+          preselectDefaultAgent={conversation.draft === true && !harnessBlocked}
+          selectionLocked={
+            streamingIndicator ||
+            harnessBlocked ||
+            (!importedAwaitingSetup &&
+              (sessionHydrating ||
+                conversation.started === true ||
+                conversation.messages.length > 0))
+          }
+        />
+        {composerControls?.agent}
+      </>
     ) : undefined
 
   const view = (

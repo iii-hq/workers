@@ -88,6 +88,8 @@ args: max_rounds=2 concurrency=4 budget_usd=5
 | `resume` | – | the key of an earlier run ticket to pick up from the board instead of planning anew (see Resume a run) |
 | `finish` | `keep` | in the dev flow, how the branch ends. `pr` rebases the branch on the base, pushes it and opens a PR ready for review, watches its CI (a failing check gets a `Fix CI` card) and moves the run ticket to In review; `pr-merge` also squash-merges it once CI is green. Both are the Finish answer given up front: no Finish card is asked. They act only on a run that completes; any other run keeps its branch |
 
+**Run settings.** The composer shows the Deepwork profile's settings: Approvals (`approve=on` or `off`) and When done (`finish=pr`). A pick applies to the run your next message starts, on top of the defaults, and a typed arg wins. A pick changes no run already going, and a resume keeps the run ticket's args.
+
 ### Hard cost cap
 
 The console only has the soft `budget_usd` and `budget_tokens`. A run started from the board by the kanban dispatcher gets the rule's `max_total_tokens` as a hard cap (see the kanban README, Board dispatch). For a hard cap on a run you start yourself, use the CLI:

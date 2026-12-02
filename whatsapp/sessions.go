@@ -53,6 +53,9 @@ type Session struct {
 	events                      []Event
 	nextSequence, reservedUntil uint64
 	eventEpoch                  uint64
+	// archiveRefused is the refusal of an archive whose legacy SQLite file
+	// remains beside a server connection; such a session cannot start.
+	archiveRefused error
 }
 type Manager struct {
 	interfaceOnly      bool
@@ -133,11 +136,17 @@ func NewManager(config Config, storage storageBackend) (*Manager, error) {
 			return nil, errors.New("incompatible session storage; whatsmeow requires a new data_dir and pairing")
 		}
 		inbox, openErr := newInbox(context.Background(), m.storage, dir, config.MaxInboxMessages)
+		var refused legacyServerError
+		if errors.As(openErr, &refused) {
+			// A legacy archive beside a server connection stays refused, but
+			// the session loads so that logout and deletion can clear its rows.
+			inbox, openErr = &Inbox{limit: config.MaxInboxMessages}, nil
+		}
 		if openErr != nil {
 			m.Shutdown(context.Background())
 			return nil, openErr
 		}
-		m.sessions[meta.SessionID] = &Session{meta: meta, dir: dir, status: "stopped", inbox: inbox, nextSequence: meta.NextSequence, reservedUntil: meta.NextSequence, events: []Event{}}
+		m.sessions[meta.SessionID] = &Session{archiveRefused: refused.err, meta: meta, dir: dir, status: "stopped", inbox: inbox, nextSequence: meta.NextSequence, reservedUntil: meta.NextSequence, events: []Event{}}
 	}
 	return m, nil
 }
@@ -372,6 +381,9 @@ func (m *Manager) InboxContext(ctx context.Context, id string) (*Inbox, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s.archiveRefused != nil {
+		return nil, s.archiveRefused
+	}
 	return s.inbox, nil
 }
 func (m *Manager) RecordSent(id string, msg MessageView) error {
@@ -471,7 +483,9 @@ func (m *Manager) applyConfigSnapshotContext(ctx context.Context, next Config) (
 	// writes enforce this accepted limit in their own archive transaction.
 	boxes := make([]*Inbox, 0, len(m.sessions)+len(m.cloud))
 	for _, s := range m.sessions {
-		boxes = append(boxes, s.inbox)
+		if s.archiveRefused == nil {
+			boxes = append(boxes, s.inbox)
+		}
 	}
 	for _, box := range m.cloud {
 		boxes = append(boxes, box)
@@ -511,18 +525,6 @@ func (m *Manager) applyConfigSnapshotContext(ctx context.Context, next Config) (
 	m.config = next
 	return next, pending, nil
 }
-func openStoredDevice(ctx context.Context, dir string, storage storageBackend) (*sqlstore.Container, error) {
-	db, err := storage.Open(ctx, dir, "device")
-	if err != nil {
-		return nil, err
-	}
-	container := sqlstore.NewWithDB(db, "sqlite3", waLog.Noop)
-	if err = container.Upgrade(ctx); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return container, nil
-}
 
 func (m *Manager) Start(ctx context.Context, id string) (SessionSummary, error) {
 	s, err := m.sessionContext(ctx, id)
@@ -541,6 +543,9 @@ func (m *Manager) Start(ctx context.Context, id string) (SessionSummary, error) 
 	s.mu.Unlock()
 	if active {
 		return s.operationResult(ctx, nil)
+	}
+	if s.archiveRefused != nil {
+		return s.operationResult(ctx, s.archiveRefused)
 	}
 	if err = m.stopSession(ctx, s, false); err != nil {
 		return s.operationResult(ctx, err)
@@ -733,8 +738,7 @@ func (m *Manager) stopSession(ctx context.Context, s *Session, logout bool) erro
 		if err := m.storage.ClearDevice(ctx, s.dir); err != nil {
 			return err
 		}
-
-		if err := s.inbox.ClearContext(ctx); err != nil {
+		if err := m.clearArchive(ctx, s); err != nil {
 			return err
 		}
 		if err := lockSessionContext(ctx, &s.mu); err != nil {
@@ -802,7 +806,7 @@ func (m *Manager) Delete(ctx context.Context, id string) (SessionSummary, error)
 	if err = m.storage.ClearDevice(ctx, s.dir); err != nil {
 		return s.operationResult(ctx, err)
 	}
-	if err = s.inbox.ClearContext(ctx); err != nil {
+	if err = m.clearArchive(ctx, s); err != nil {
 		return s.operationResult(ctx, err)
 	}
 	if err = s.inbox.Close(); err != nil {
@@ -813,6 +817,19 @@ func (m *Manager) Delete(ctx context.Context, id string) (SessionSummary, error)
 	}
 	delete(m.sessions, id)
 	return s.operationResult(ctx, nil)
+}
+
+// clearArchive deletes a session's archive rows. A refused archive is cleared
+// through a separate handle that leaves its legacy file untouched.
+func (m *Manager) clearArchive(ctx context.Context, s *Session) error {
+	if s.archiveRefused == nil {
+		return s.inbox.ClearContext(ctx)
+	}
+	storage, ok := m.storage.(*databaseStorage)
+	if !ok {
+		return s.archiveRefused
+	}
+	return storage.clearRefusedArchive(ctx, s.dir)
 }
 func (m *Manager) Shutdown(ctx context.Context) error {
 	m.mu.Lock()

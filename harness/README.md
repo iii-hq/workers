@@ -411,7 +411,7 @@ turn: the profile's RESOLVED system prompt — the directory composes `extends`
 chains root-first, so `tech-lead` extending the bundled `iii` base arrives as
 the full iii doctrine followed by the tech-lead body — IS the session
 identity. Nothing built-in sits underneath it and no prefix is added; the
-usual per-step runtime context (session id, working directory, response language, policy aid,
+usual per-step runtime context (session id, working directory, response language, composer args, policy aid,
 skills index, hook injections) follows it. A profile whose `extends` chain does not resolve is refused as an
 invalid request with the directory's D415 text. The profile's `skills` are
 PRELOADED: each id's body is fetched once from `directory::skills::get` and
@@ -462,6 +462,55 @@ names is the prompt's decision — the profile body steers it, nothing gates it.
 Spawning
 with `agent` into an already RUNNING session of the caller's own tree merges
 the task like any reuse and does not re-apply the profile.
+
+#### Enforced function policy (`functions_policy`)
+
+`functions:` only preloads contracts; it never limits what a session may call.
+A profile that must be limited declares `functions_policy`, which the harness
+enforces on every session running as the profile, whoever starts it (a
+`harness::send` with `options.agent`, a `harness::spawn` with `agent`, or a
+child that inherits the parent's profile):
+
+```yaml
+functions_policy:
+  allow: [kanban::ticket::get, coder::read-file, coder::search, "engine::functions::*"]
+  deny: [shell::*]
+```
+
+- The send's dispatch policy (`options.functions`, or the default it falls back
+  to) is CLAMPED to it. The allow-list keeps each glob that one side covers on
+  the other: a send with `allow: ["*"]` gets exactly the profile's list, and
+  `shell::exec` against a profile's `shell::*` stays `shell::exec`. The deny
+  lists are unioned, and deny wins at dispatch. The policy only narrows: a
+  send with no policy (deny all) or `allow: []` stays that way, and `expose`
+  is the send's.
+- Without `allow`, the policy is deny-only: the send's allow-list stays and the
+  profile's `deny` is added.
+- Same glob syntax as `options.functions`, including `<namespace>/` qualifiers.
+  Write exact ids or `worker::*`: a pair where neither glob covers the other
+  (`*::list` against `kanban::*`) keeps nothing. Quote a pattern that starts
+  with `*` (`"*"`), or the YAML is invalid. A glob the harness cannot compile
+  refuses the profile as an invalid request.
+- The allow-list is exhaustive, for spawned children too. The discovery grants
+  a child normally gets (`engine::functions::list`, `engine::functions::info`,
+  `directory::skills::get`) survive only when the profile allows them, and a
+  profile used by workflow JSON nodes must list `workflow-result::submit`.
+  Preloaded `functions` the policy denies are named as not available.
+- The policy is frozen with the identity (`TurnOptions.agent.functions_policy`,
+  also in the session-metadata snapshot). Every later send that keeps the
+  identity is clamped again, so an explicit `options.functions` cannot widen
+  it; a send that names a prompt field sheds the identity and the policy with
+  it. So a profile that needs the ceiling must not allow `harness::send`: a
+  session that can call it can shed its own identity, or start a session with
+  no profile at all.
+- It limits which functions the session dispatches, not what they do. An
+  allow-list that includes a carrier, such as `shell::*`, `fp::pipe`,
+  `fp::batch`, `harness::send`, `harness::spawn` or `workflow::start`, is not
+  read-only: those run their own steps under their own authority. There is no
+  read-only shell; leave `shell::*` out for a read-only profile.
+- A directory that predates the key does not serve it, and a harness that
+  predates it ignores it, so the profile then runs unrestricted. Require both
+  releases before relying on it.
 
 A spawned child also starts with the contracts it would otherwise look up
 first, in a `<preloaded_functions>` block of its own (MOT-4851). The block

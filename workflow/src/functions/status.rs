@@ -6,8 +6,9 @@ use serde_json::{Value, json};
 
 use crate::{
     error::WorkflowError,
+    ids::split_iteration,
     state,
-    types::{NodeDef, NodeState, RunStatus, WorkflowDef, WorkflowRunRecord},
+    types::{NodeDef, NodeState, RunStatus, Usage, WorkflowDef, WorkflowRunRecord},
 };
 
 use super::Deps;
@@ -29,7 +30,8 @@ pub struct StatusRequest {
     /// The `run_id` returned by `workflow::start`.
     pub run_id: String,
     /// Also return `node_details` (at most 100 nodes: running first, then pending,
-    /// failed, cancelled, done). Reads each node's usage and harness status live.
+    /// failed, cancelled, done). Reads each node's usage and harness status live,
+    /// and adds the running attempts' usage to `usage`.
     #[serde(default)]
     pub details: bool,
 }
@@ -66,6 +68,11 @@ pub struct StatusResponse {
     /// nodes without a phase are left out. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub phases: BTreeMap<String, PhaseCounts>,
+    /// Usage summed over every node and attempt: the stored total of the ended
+    /// attempts plus, with `details: true`, the live usage of the sent ones still
+    /// running. Without details a running attempt is left out and `complete` is
+    /// false; with them its read is a snapshot, which can be complete once its turns settle.
+    pub usage: Usage,
     /// Only with `details: true`: per-node detail keyed by node uid.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_details: BTreeMap<String, NodeDetail>,
@@ -254,8 +261,9 @@ fn detail_uids(nodes: &BTreeMap<String, NodeState>) -> (Vec<&String>, bool) {
         NodeState::Done => 4,
     };
     let mut uids: Vec<&String> = nodes.keys().collect();
-    // Stable: uid order within a state.
-    uids.sort_by_key(|uid| rank(nodes[*uid]));
+    // Within a state: by uid, a loop's passes by number (`v#it2` before `v#it10`);
+    // fanout items keep text order (`map#10` before `map#2`).
+    uids.sort_by_key(|uid| (rank(nodes[*uid]), split_iteration(uid)));
     let truncated = uids.len() > MAX_DETAIL_NODES;
     uids.truncate(MAX_DETAIL_NODES);
     (uids, truncated)
@@ -314,6 +322,7 @@ pub(crate) fn build_status(
 ) -> StatusResponse {
     let nodes = node_states(&record, def);
     let phases = phase_counts(&nodes, def);
+    let usage = run_usage(&record, live);
     let (node_details, details_truncated) = if details {
         let (uids, truncated) = detail_uids(&nodes);
         let depths = def.map(node_depths).unwrap_or_default();
@@ -354,9 +363,31 @@ pub(crate) fn build_status(
         created_at: record.created_at,
         updated_at: record.updated_at,
         phases,
+        usage,
         node_details,
         details_truncated,
     }
+}
+
+/// One attempt's usage from its live read: nothing counted and incomplete when
+/// there is none. A running attempt's read is incomplete until its turns settle,
+/// which keeps the run's total a lower bound. Pure.
+fn attempt_usage(live: Option<&LiveNode>) -> Usage {
+    live.and_then(|live| live.usage.as_ref())
+        .map(Usage::from_metrics)
+        .unwrap_or_default()
+}
+
+/// The run's stored total plus the live usage of each sent attempt that has not
+/// ended (a refired node's old attempt counts until the tick replaces it). Pure.
+fn run_usage(record: &WorkflowRunRecord, live: &BTreeMap<String, LiveNode>) -> Usage {
+    let mut total = record.usage.clone();
+    for (uid, cp) in &record.nodes {
+        if !cp.state.has_ended() && cp.was_sent() && cp.session_id.is_some() {
+            total.add(&attempt_usage(live.get(uid)));
+        }
+    }
+    total
 }
 
 /// `harness::metrics {session_id, subtree, omit_traces}` → usage (totals without
@@ -402,7 +433,7 @@ fn parse_harness_status(resp: &Value) -> (Option<String>, Option<bool>) {
 // ---------------------------------------------------------------------------
 
 /// A node session to read live: (uid, session_id, running).
-type LiveTarget = (String, String, bool);
+pub(crate) type LiveTarget = (String, String, bool);
 
 fn live_targets(record: &WorkflowRunRecord, def: Option<&WorkflowDef>) -> Vec<LiveTarget> {
     let nodes = node_states(record, def);
@@ -472,6 +503,23 @@ async fn fetch_live(deps: &Deps, targets: Vec<LiveTarget>) -> BTreeMap<String, L
     live
 }
 
+/// Adds the usage of ended attempts' sessions to the run's total, read as
+/// `node_details` reads it; a failed read leaves the total incomplete.
+pub(crate) async fn record_usage(
+    deps: &Deps,
+    record: &mut WorkflowRunRecord,
+    ended: Vec<LiveTarget>,
+) {
+    if ended.is_empty() {
+        return;
+    }
+    let uids: Vec<String> = ended.iter().map(|(uid, ..)| uid.clone()).collect();
+    let live = fetch_live(deps, ended).await;
+    for uid in &uids {
+        record.usage.add(&attempt_usage(live.get(uid)));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Handler
 // ---------------------------------------------------------------------------
@@ -524,6 +572,7 @@ mod tests {
             created_at: 1,
             updated_at: 2,
             phases: BTreeMap::new(),
+            usage: Usage::default(),
             node_details: BTreeMap::new(),
             details_truncated: false,
         }
@@ -773,6 +822,110 @@ mod tests {
         assert!(!resp.details_truncated);
     }
 
+    #[test]
+    fn run_usage_adds_attempts_still_in_flight_to_the_stored_total() {
+        let mut rec = record(json!({
+            "plan": {"state": "done", "session_id": "wf_r_1_plan@r1", "pending_at": 5, "retries": 1},
+            "read#0": {"state": "running", "session_id": "wf_r_1_read#0@r0", "pending_at": 7},
+            // Refired, waiting for a slot: the old attempt still counts live.
+            "read#1": {"state": "pending", "session_id": "wf_r_1_read#1@r0", "pending_at": 6, "retries": 1},
+            "read#2": {"state": "pending", "session_id": "wf_r_1_read#2@r0"}
+        }));
+        // A record from before the total existed reads incomplete.
+        assert!(
+            !build_status(rec.clone(), None, &BTreeMap::new(), false, 9)
+                .usage
+                .complete
+        );
+        rec.usage = Usage {
+            input_tokens: Some(100),
+            cost_usd: Some(1.0),
+            complete: true,
+            ..Default::default()
+        };
+        let live = |usage: Value| LiveNode {
+            usage: Some(usage),
+            ..Default::default()
+        };
+        let mut reads = BTreeMap::from([
+            // Ended: already in the stored total.
+            (
+                "plan".to_string(),
+                live(json!({"input_tokens": 1_000, "complete": true})),
+            ),
+            // Reads of running attempts are partial snapshots: the total is a bound.
+            (
+                "read#0".to_string(),
+                live(
+                    json!({"input_tokens": 5, "cost_usd": 0.5, "complete": false,
+                            "unreported_generations": 1}),
+                ),
+            ),
+            (
+                "read#1".to_string(),
+                live(json!({"input_tokens": 2, "complete": false})),
+            ),
+        ]);
+        let usage = build_status(rec.clone(), None, &reads, true, 9).usage;
+        assert_eq!(
+            (usage.input_tokens, usage.cost_usd, usage.complete),
+            (Some(107), Some(1.5), false)
+        );
+        assert_eq!(
+            serde_json::to_value(&usage).unwrap()["output_tokens"],
+            Value::Null
+        );
+        // Running attempts whose turns have settled leave the total complete.
+        let settled = [
+            ("read#0", json!({"input_tokens": 5, "complete": true})),
+            ("read#1", json!({"input_tokens": 2, "complete": true})),
+        ];
+        for (uid, usage) in settled {
+            reads.insert(uid.to_string(), live(usage));
+        }
+        let usage = build_status(rec.clone(), None, &reads, true, 9).usage;
+        assert_eq!((usage.input_tokens, usage.complete), (Some(107), true));
+
+        // A send that failed after it went out may have started a turn: with no
+        // read of it the total is a bound.
+        let mut unsure = rec.clone();
+        unsure.nodes.insert(
+            "read#3".into(),
+            serde_json::from_value(json!({"state": "pending", "session_id": "wf_r_1_read#3@r0",
+                "sent_at": 8, "send_failed_at": 8, "result_error": "send failed: timeout"}))
+            .unwrap(),
+        );
+        assert!(!build_status(unsure, None, &reads, true, 9).usage.complete);
+
+        // An attempt in flight without a read (no details, or the read failed).
+        reads.remove("read#1");
+        let usage = build_status(rec.clone(), None, &reads, true, 9).usage;
+        assert_eq!((usage.input_tokens, usage.complete), (Some(105), false));
+        let usage = build_status(rec, None, &BTreeMap::new(), false, 9).usage;
+        assert_eq!((usage.input_tokens, usage.complete), (Some(100), false));
+    }
+
+    #[test]
+    fn an_attempt_counts_its_read_as_it_is() {
+        let read = |usage: Value| LiveNode {
+            usage: Some(usage),
+            ..Default::default()
+        };
+        let done = read(json!({"input_tokens": 3, "cost_usd": 0.5, "complete": true}));
+        let usage = attempt_usage(Some(&done));
+        assert_eq!(
+            (usage.input_tokens, usage.cost_usd, usage.complete),
+            (Some(3), Some(0.5), true)
+        );
+        // A generation without usage, or a read the harness calls partial (an
+        // unsettled turn or a session it failed to read), is a bound.
+        let cut = read(json!({"input_tokens": 3, "complete": true, "unreported_generations": 1}));
+        assert!(!attempt_usage(Some(&cut)).complete);
+        let partial = read(json!({"input_tokens": 3, "complete": false}));
+        assert!(!attempt_usage(Some(&partial)).complete);
+        assert!(!attempt_usage(None).complete);
+    }
+
     /// A definition of `(id, depends_on)` nodes.
     fn deps_def(nodes: &[(&str, &[&str])]) -> WorkflowDef {
         WorkflowDef {
@@ -939,6 +1092,27 @@ mod tests {
         assert!(!resp.node_details.contains_key("d099"));
         assert!(!resp.node_details.contains_key("d098"));
         assert!(resp.node_details.contains_key("d097"));
+    }
+
+    #[test]
+    fn details_keep_loop_passes_in_number_order_when_truncated() {
+        let mut nodes = serde_json::Map::new();
+        for k in 0..=MAX_DETAIL_NODES {
+            nodes.insert(
+                crate::ids::iter_uid("v", k as u32),
+                json!({"state": "done"}),
+            );
+        }
+        let states = node_states(&record(Value::Object(nodes)), None);
+        let (uids, truncated) = detail_uids(&states);
+        assert!(truncated);
+        assert_eq!(uids[..3], ["v", "v#it1", "v#it2"]);
+        assert_eq!(uids[10], "v#it10");
+        assert_eq!(
+            uids.last().unwrap().as_str(),
+            "v#it99",
+            "the newest pass is cut"
+        );
     }
 
     #[test]
