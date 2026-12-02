@@ -231,6 +231,12 @@ pub async fn provide(ctx: &Arc<Ctx>, request: ProvideRequest) -> Res<SecretReque
     next.resolved_at =
         (!matches!(next.state, SecretState::Failed | SecretState::Waiting)).then(now);
     ctx.store.update(|s| {
+        // The person's own value replaces what the agent had filled.
+        if next.state == SecretState::Set
+            && let Some(marks) = s.auto_filled.get_mut(&next.environment_id)
+        {
+            marks.remove(&next.name);
+        }
         if let Some(slot) = s.secrets.iter_mut().find(|r| r.id == next.id) {
             *slot = next.clone();
         }

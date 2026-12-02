@@ -1077,6 +1077,16 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
                         )
                     })?;
                 sel.env = fresh;
+                // Made production since the page (or a hand-off) read it: it deploys by pull request now.
+                if sel.env.production {
+                    return Err(CloudError::new(
+                        "NOW_PRODUCTION",
+                        format!(
+                            "{} is production now: it deploys by pull request. Check again.",
+                            sel.env.name
+                        ),
+                    ));
+                }
                 // Read live, not from the store: an environment made in the console
                 // or a renamed default branch after the folder was read changes
                 // where a push is safe.

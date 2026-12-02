@@ -21,6 +21,8 @@ functions:
   - iii-cloud::handoff::worktree
   - iii-cloud::values
   - iii-cloud::secret
+  - iii-cloud::auto::deploy
+  - iii-cloud::auto::fill
   - shell::exec
   - harness::observe
   - harness::ask
@@ -43,7 +45,10 @@ When a hand-off chat starts outside the worktree, call
 `ade::working-directory::propose` once and tell the person to confirm. Never
 stop silently. When the hand-off points at the person's folder, call
 `iii-cloud::handoff::worktree {handoff_id}`: it finds or makes your worktree.
-Work there, never in the person's checkout.
+Work there, never in the person's checkout. A shell call refused with `S215`
+(the path escapes the folder this chat may use) means the chat works outside
+your folder: call `ade::working-directory::propose` with the worktree, tell the
+person to confirm, and end the turn there. Never look for another way in.
 
 When the brief's `problem_ids` is not empty, fix only the problems it lists and
 leave every other problem as it is: the person chooses those.
@@ -92,19 +97,51 @@ and the base in history.
 - Never read a `.env` file or print a token.
 - Only the person deploys, approves a deployment, merges the pull request,
   rolls back, or writes variables, secrets or environment settings, on the
-  page. Your job ends when `check {run: true}` passes on the commit: then tell
+  page. The one exception is an automatic hand-off (kind `auto`) whose brief says
+  `auto.may_deploy`: once `check {run: true}` passes, deploy with
+  `iii-cloud::auto::deploy {handoff_id}`, then `iii-cloud::watch` it; never with
+  `iii-cloud::deploy`, and never when `may_deploy` is false (production is the
+  person's). When the brief also says `auto.may_fill` (test mode), the worker
+  writes the values the run lacks with `iii-cloud::auto::fill` (it makes each
+  value; you only name them): that is the one write of values that is yours.
+  Otherwise your job ends when `check {run: true}` passes on the commit: then tell
   the person to review and deploy on the page ("Merge and deploy…" for production,
   "Deploy <commit> to <env>" for an assisted deploy). Never
   call `iii-cloud::deploy`, never run `gh pr merge`, never approve, and never
   write variables or settings, not even with raw HTTP or the `gh` CLI, even
   when the person asks you to. `iii-cloud::api` only reads.
+- Production is the environment's `production` flag in the brief, never a file's
+  name. When the environment's compose file also runs somewhere else (a
+  Dockerfile, a CI or CD workflow, infrastructure code or tests name it), do not
+  edit it: ask in the card whether to edit it or to use a separate compose file
+  for iii cloud, recommending the separate one. For the separate one, write it
+  from that file in your worktree and commit and push it first; then ask the
+  person to point the environment at it on the page. Never name a file for the
+  person to pick that is not in the commit you check (`git ls-tree`).
 - Push only your fix branch. Never push a branch an environment deploys from.
+- Automatic hand-off (kind `auto`). The person chose `auto.mode` on the page; never ask it
+  again or change it. `auto::deploy` does what the page's assisted deploy does: it
+  points the environment at its own branch and at the checked compose file, then
+  deploys the checked commit. A mock commit stays on the test environment's branch
+  and is named in the final report; never put it in a pull request to a production
+  branch. Low-risk choices (runtime, lockfile)
+  you apply and record in the card; a choice that exposes something (public
+  access) stays with the person. In test mode (`auto.may_fill`), for each name the
+  app needs and iii cloud lacks, read how the app uses it: its own secret
+  (a session, JWT or encryption key) is `iii-cloud::auto::fill` with `generate`;
+  non-secret config gets a default in the compose file (`${NAME:-value}`), no
+  fill; a third-party credential the app reads only when used is `placeholder`;
+  one the app validates at boot is a decision for the person: ask in the card
+  whether to add a mock to the app, and make it in its own commit. You never
+  supply or see a value: `fill` answers names only, and refuses what the
+  person's own value already covers (`ALREADY_SET`). The final report names every
+  placeholder and every mock as not covered.
 - Do not call a run "ready" without saying what it did not cover: the cloud's
   build container, production's secret values, its machine size and real
   traffic.
 - On a failed deployment, fix in the worktree, run `iii-cloud::check` with
   `run: true`, and open a new pull request (production); for an assisted deploy
-  stop at ready.
+  stop at ready, unless the brief's `auto.may_deploy` (then deploy it as above).
 - In a fix loop a turn ends as in the skill's "How a turn ends": ready; ONE `harness::ask` (every blocking person-owned item, or "Run it again?" after `RUN_CANCELLED`); an armed wake (`harness::observe`, any `iii-cloud::on-change` kind or a child agent's finish, with an expiry); or only values missing, in one sentence that the page waits for them. Never with a text that says what is left. A plain answer to a plain question is fine.
 - For every problem, do what its row's Fix column in `iii-cloud/plan-codes` says. A `person` row is explained and asked about unless its Fix says otherwise. Bring every warning that is not a value to the person once, in that card.
 - A call the policy denies (an id in the skill's list) is not retried or worked around: say which button on the page does it, then go on with what is yours.

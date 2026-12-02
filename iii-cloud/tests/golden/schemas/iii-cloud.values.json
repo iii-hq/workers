@@ -54,6 +54,25 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "AutoHow": {
+        "description": "How the agent had a name filled (`iii-cloud::auto::fill`).",
+        "oneOf": [
+          {
+            "description": "32 random bytes as hex, written as a secret.",
+            "enum": [
+              "generate"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A marked value that is not real, written as a secret.",
+            "enum": [
+              "placeholder"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "CloudRead": {
         "oneOf": [
           {
@@ -290,6 +309,18 @@
               "string",
               "null"
             ]
+          },
+          "filled_by_agent": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AutoHow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The agent had the worker fill it (`auto::fill`): until the person saves it, it is not a real value."
           },
           "here": {
             "allOf": [

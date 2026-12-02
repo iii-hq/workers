@@ -19,7 +19,7 @@ Keep the page open beside the chat:
 ade::workspace::open {screen: "ext:iii-cloud"}
 ```
 
-A chat message with the marker `iii-cloud hand-off <id8>` comes from the page. Call `iii-cloud::handoff::brief {handoff_id}`, read its `kind` (`ready`, `deploy_fix`, `import` or `pull_request`), and continue at the step it names. When its `problem_ids` is not empty, fix only those problems and leave every other one as it is.
+A chat message with the marker `iii-cloud hand-off <id8>` comes from the page. Call `iii-cloud::handoff::brief {handoff_id}`, read its `kind` (`ready`, `deploy_fix`, `import`, `pull_request` or `auto`), and continue at the step it names. When its `problem_ids` is not empty, fix only those problems and leave every other one as it is.
 
 ## 1. Connect
 

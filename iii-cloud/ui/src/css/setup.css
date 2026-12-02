@@ -137,3 +137,10 @@
   background: var(--color-surface-selected);
 }
 
+[data-iii-ui='iii-cloud'] .iii-cloud-auto-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 12px;
+}
