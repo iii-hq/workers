@@ -60,14 +60,15 @@ function DatabaseConnectionsList({ host, database }: { host: Host; database: Jso
   const [list, setList] = useState<DatabaseConnections | null>(null)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const [reading, setReading] = useState(true)
   useEffect(() => {
     let active = true
-    setFailed(false)
+    setFailed(false); setReading(true)
     Promise.resolve().then(() => host.iii.call('whatsapp::database-connections')).then((raw) => {
       if (!active) return
       const parsed = parseDatabaseConnections(raw)
-      setList(parsed); setFailed(parsed === null)
-    }, () => { if (active) { setList(null); setFailed(true) } })
+      setList(parsed); setFailed(parsed === null); setReading(false)
+    }, () => { if (active) { setList(null); setFailed(true); setReading(false) } })
     return () => { active = false }
   }, [host, attempt])
   const heading = <h4 className="wa-ui-config-connections-heading">Connections in the database worker</h4>
@@ -76,7 +77,7 @@ function DatabaseConnectionsList({ host, database }: { host: Host; database: Jso
   const check = checkDatabase(database, list)
   return <div className="wa-ui-config-connections">
     {check.warning && <StatusPanel variant="warn" role="status" headline={check.warning.headline} detail={check.warning.detail} />}
-    {heading}
+    <div className="wa-ui-composer-heading">{heading}<Button variant="ghost" disabled={reading} onClick={() => setAttempt((count) => count + 1)}>Refresh</Button></div>
     {check.otherNamespace && <p className="wa-ui-note" role="status">Showing connections from the active namespace. Restart the worker to check the new namespace.</p>}
     {list.connections.length === 0
       ? <p className="wa-ui-note">The database worker has no connections.</p>

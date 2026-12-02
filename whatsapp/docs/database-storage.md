@@ -100,6 +100,12 @@ copy native keys, history, receipts or deduplication markers. Configure and
 start the database worker first. The Compose definition declares that startup
 dependency and disables database payload traces.
 
+The database worker can replace the driver behind a connection name, for
+example from SQLite to PostgreSQL, while `database.name` stays the same.
+WhatsApp does not detect that replacement. Stop WhatsApp before the database
+worker replaces the driver of the configured connection, and start WhatsApp
+once the replacement is active.
+
 ## Isolation and SQL contracts
 
 Each store has a deterministic table prefix derived from the WhatsApp
