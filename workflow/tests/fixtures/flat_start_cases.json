@@ -237,6 +237,53 @@
         },
         "output": { "from": ["node:notes", "node:review"] }
       }
+    },
+    {
+      "name": "reads picks one field, alone and in an array",
+      "request": {
+        "nodes": {
+          "plan": {
+            "task": "Plan the change.",
+            "schema": {
+              "type": "object",
+              "properties": { "summary": { "type": "string" }, "steps": { "type": "array", "items": { "type": "string" } } },
+              "required": ["summary", "steps"]
+            }
+          },
+          "brief": { "reads": "plan.summary", "task": "Write a one-line brief from this summary." },
+          "final": { "reads": ["plan.steps", "brief"], "task": "Make the change from these steps and the brief." }
+        }
+      },
+      "stored": {
+        "version": 1,
+        "nodes": {
+          "brief": {
+            "agent": {},
+            "input": { "from": "node:plan.summary", "template": "Write a one-line brief from this summary." },
+            "depends_on": ["plan"]
+          },
+          "final": {
+            "agent": {},
+            "input": { "from": ["node:plan.steps", "node:brief"], "template": "Make the change from these steps and the brief." },
+            "depends_on": ["plan", "brief"]
+          },
+          "plan": {
+            "agent": {
+              "output": {
+                "type": "json",
+                "schema": {
+                  "type": "object",
+                  "properties": { "summary": { "type": "string" }, "steps": { "type": "array", "items": { "type": "string" } } },
+                  "required": ["summary", "steps"]
+                }
+              }
+            },
+            "input": { "from": "run_input", "template": "Plan the change." },
+            "depends_on": []
+          }
+        },
+        "output": { "from": "node:final" }
+      }
     }
   ]
 }

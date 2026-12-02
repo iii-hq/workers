@@ -485,6 +485,8 @@ pub fn ready_frontier(def: &WorkflowDef, record: &WorkflowRunRecord) -> Vec<Stri
 ///   `[results["<dep>#0"], results["<dep>#1"], …]` in strict NUMERIC order.
 /// - `input.from == "node:<dep>"` and `<dep>` is a normal node → return that single
 ///   node's result, or `Value::Null` if not yet present.
+/// - `input.from == "node:<dep>.<path>"` → the field at that dotted path of what
+///   `"node:<dep>"` returns, or `Value::Null` when the result lacks it.
 /// - Any other `from` value (`run_input`, `literal`, `fanout_item`) → return
 ///   `record.input.clone()` (template/dispatch layer handles substitution later).
 pub fn gather_input(
@@ -501,28 +503,38 @@ pub fn gather_input(
     };
     let groups = loop_groups(def);
     let group = groups.get(node_id);
-    let gather_one = |from: &str| match from.strip_prefix("node:") {
-        // A node of the reader's loop: the reader's own pass.
-        Some(dep) if group.is_some() && groups.get(dep) == group => results
-            .get(&iter_uid(dep, pass))
-            .cloned()
-            .unwrap_or(Value::Null),
-        Some(dep) => gather_node(def, record, dep, results),
-        // run_input / literal / fanout_item → delegate to the template layer.
-        None => record.input.clone(),
+    let gather_one = |from: &str| {
+        let Some(dep) = from.strip_prefix("node:") else {
+            // run_input / literal / fanout_item → delegate to the template layer.
+            return record.input.clone();
+        };
+        // Node ids hold no '.', so the first segment is the node; no path reads it whole.
+        let (dep, path) = dep.split_once('.').unwrap_or((dep, ""));
+        let result = if group.is_some() && groups.get(dep) == group {
+            // A node of the reader's loop: the reader's own pass.
+            results
+                .get(&iter_uid(dep, pass))
+                .cloned()
+                .unwrap_or(Value::Null)
+        } else {
+            gather_node(def, record, dep, results)
+        };
+        path.split_terminator('.')
+            .try_fold(result, |mut v, seg| v.get_mut(seg).map(Value::take))
+            .unwrap_or(Value::Null)
     };
 
     match &node_def.input.from {
         crate::types::InputFrom::One(from) => gather_one(from),
         crate::types::InputFrom::Many(sources) => {
-            // Join: gather each `node:<id>` into a field keyed by the dep id, so a
-            // synthesis node can read every dependency it declared (a single
-            // `from` could only deliver one — the silent-data-loss footgun).
+            // Join: gather each `node:<id>` into a field keyed by the read as
+            // written (`plan` or `plan.summary`), so a synthesis node can read
+            // every dependency it declared (a single `from` could only deliver
+            // one — the silent-data-loss footgun).
             let mut obj = serde_json::Map::new();
             for src in sources {
                 if let Some(dep) = src.strip_prefix("node:") {
-                    let key = dep.split('.').next().unwrap_or(dep).to_string();
-                    obj.insert(key, gather_one(src));
+                    obj.insert(dep.to_string(), gather_one(src));
                 }
                 // Non-`node:` entries are rejected at workflow::start; ignore here.
             }
@@ -1667,6 +1679,27 @@ mod tests {
     }
 
     #[test]
+    fn gather_input_picks_a_field_by_path() {
+        let mut d = def_with_orphan();
+        let mut r = record();
+        r.nodes.insert("a".into(), done_checkpoint());
+        let a = json!({"k": {"n": 1}, "s": "x"});
+        let results = BTreeMap::from([("a".to_string(), a.clone())]);
+        let mut reads = |from: InputFrom| {
+            d.nodes.get_mut("b").unwrap().input.from = from;
+            gather_input(&d, &r, "b", &results)
+        };
+        assert_eq!(reads("node:a.k.n".into()), json!(1));
+        assert_eq!(reads("node:a.gone".into()), Value::Null, "missing field");
+        assert_eq!(reads("node:a.s.len".into()), Value::Null, "not an object");
+        assert_eq!(
+            reads(InputFrom::Many(vec!["node:a".into(), "node:a.s".into()])),
+            json!({"a": a, "a.s": "x"}),
+            "a join keys each read as written"
+        );
+    }
+
+    #[test]
     fn failed_expansion_with_continue_gives_empty_array() {
         let mut d = empty_fanout_def();
         continue_on(&mut d, &["a", "b"]);
@@ -1955,6 +1988,8 @@ mod tests {
             gather_input(&d, &r, "out", &results),
             json!({"verdict": "pass"})
         );
+        d.nodes.get_mut("out").unwrap().input.from = "node:v.verdict".into();
+        assert_eq!(gather_input(&d, &r, "out", &results), json!("pass"));
         d.output.from = "node:v".into();
         assert_eq!(gather_output(&d, &r, &results), json!({"verdict": "pass"}));
     }

@@ -108,9 +108,11 @@ struct Node {
     task: String,
     /// The node(s) whose result this node receives; it runs after them. One id
     /// delivers that result as is (a text node arrives as a JSON string, a
-    /// fanout node as the array of its copies' results); an array of ids
-    /// delivers an object keyed by id. Omit it to receive the run `input`. On a
-    /// `fanout` node the value arrives under `input`.
+    /// fanout node as the array of its copies' results); `"<id>.<path>"`
+    /// delivers one field of that node's JSON result (the node needs `schema`,
+    /// declaring the field; `null` when the result lacks it); an array delivers
+    /// an object keyed by each entry as written. Omit it to receive the run
+    /// `input`. On a `fanout` node the value arrives under `input`.
     reads: Option<NodeRefs>,
     /// One copy of this node runs per element of an array: `"<id>.<path>"` names
     /// an array in that node's JSON result (that node needs `schema`), or write
@@ -607,16 +609,16 @@ fn collect_node_problems(
                 ));
             } else if names_run_input(entry, ids) {
                 p.push(run_input_problem(id));
-            } else if entry.contains('.') && ids.contains(&base) {
+            } else if !ids.contains(&base) {
                 p.push(format!(
-                    "node `{id}`: `reads` takes a whole result; only `fanout` takes a path. \
-                     Write `{base}`"
-                ));
-            } else if !ids.contains(&entry) {
-                p.push(format!(
-                    "node `{id}`: `reads` names `{entry}`, which is not a node (nodes: {}). Omit \
+                    "node `{id}`: `reads` names `{base}`, which is not a node (nodes: {}). Omit \
                      `reads` to receive the run `input`",
                     list_ids(ids)
+                ));
+            } else if entry.split('.').any(str::is_empty) {
+                p.push(format!(
+                    "node `{id}`: `reads` \"{entry}\" has an empty path segment: write \
+                     \"{base}\" or \"{base}.<field>\""
                 ));
             }
         }
@@ -725,7 +727,11 @@ fn lower(w: RequestWire) -> StartRequest {
             Some(Fanout::Path(path)) => path.split('.').next(),
             _ => None,
         };
-        let reads = n.reads.iter().flat_map(NodeRefs::ids).map(String::as_str);
+        let reads = n
+            .reads
+            .iter()
+            .flat_map(NodeRefs::ids)
+            .map(|r| r.split('.').next().unwrap_or(r));
         read.extend(reads.chain(fanout_src).filter(|r| *r != id.as_str()));
     }
     let unread: Vec<&String> = w
@@ -932,6 +938,8 @@ fn is_profile_id(id: &str) -> bool {
 /// 2. Any node referenced by another node's `fanout.over` (strip `node:`,
 ///    take the part before the first `.`) MUST have `agent.output` be a JSON
 ///    object with `"type" == "json"`. A node read by `input.from` may be text.
+///    A `node:<id>.<path>` read needs a JSON, non-fanout `<id>` whose static schema
+///    declares the path (2c).
 /// 3. The `depends_on` graph must be acyclic (and reference existing nodes).
 /// 6. A `loop` is well formed (`validate_loops`): `max_repeats` 1 to 9, a JSON loop
 ///    node whose declared schema has `while.field` (and `while.equals` in its enum),
@@ -1192,6 +1200,46 @@ pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
                      several agents over one value, for example several critics over one draft, \
                      write the angles as an array in `fanout` and name the value in `reads`: \
                      {{\"fanout\":[\"security\",\"cost\"],\"reads\":\"draft\"}}.)"
+            )));
+        }
+    }
+
+    // Rule 2c: a `reads` path picks a field of a JSON node's result, so a fanout
+    // node (an array) or a text node cannot have one, and a segment a static
+    // schema does not declare is refused as `loop.while.field` is. A dynamic or
+    // unprovable shape defers to the run, where a missing field reads `null`.
+    for (node_id, node) in &def.nodes {
+        for src in node.input.from.sources() {
+            let Some((dep, path)) = src.strip_prefix("node:").and_then(|r| r.split_once('.'))
+            else {
+                continue;
+            };
+            // Rule 3 names an unknown node.
+            let Some(producer) = def.nodes.get(dep) else {
+                continue;
+            };
+            let segs: Vec<&str> = path.split('.').collect();
+            let why = match producer.agent.json_output() {
+                _ if producer.fanout.is_some() => format!(
+                    "picks a field, but '{dep}' is a fanout node: its result is the array of its \
+                     copies' results. Read \"{dep}\" whole"
+                ),
+                None => format!(
+                    "picks a field, but '{dep}' has no `schema`, so its result is text. Give \
+                     '{dep}' a `schema` that declares the field, or read \"{dep}\" whole"
+                ),
+                Some(output) => match output.get("schema").filter(|s| s.is_object()) {
+                    Some(schema) => match schema_at(schema, &segs) {
+                        Err(Some(seg)) => format!(
+                            "is not declared in node '{dep}'s schema (missing segment '{seg}')"
+                        ),
+                        _ => continue,
+                    },
+                    None => continue,
+                },
+            };
+            return Err(WorkflowError::InvalidDef(format!(
+                "node '{node_id}': reads \"{dep}.{path}\" {why}"
             )));
         }
     }
@@ -3400,6 +3448,51 @@ mod tests {
     }
 
     #[test]
+    fn reads_path_needs_a_json_node_that_declares_it() {
+        let check = |reads: Value, plan: Value| {
+            let req = parse(json!({"nodes": {
+                "plan": plan,
+                "crit": {"task": "t", "fanout": ["a", "b"]},
+                "use": {"task": "t", "reads": reads}
+            }}));
+            validate_def(&req.definition).map_err(|e| e.to_string())
+        };
+        let json_plan = json!({"task": "t",
+            "schema": {"type": "object", "properties": {"summary": {"type": "string"}}}});
+        assert_eq!(check(json!("plan.summary"), json_plan.clone()), Ok(()));
+        assert_eq!(
+            check(json!(["plan", "plan.summary"]), json_plan.clone()),
+            Ok(())
+        );
+        let open = json!({"task": "t",
+            "schema": {"type": "object", "additionalProperties": true}});
+        assert_eq!(
+            check(json!("plan.extra"), open),
+            Ok(()),
+            "a dynamic schema defers to the run"
+        );
+
+        let err = check(json!("plan.sumary"), json_plan).unwrap_err();
+        assert!(
+            err.contains(
+                "node 'use': reads \"plan.sumary\" is not declared in node 'plan's schema \
+                 (missing segment 'sumary')"
+            ),
+            "{err}"
+        );
+        let err = check(json!("plan.summary"), json!({"task": "t"})).unwrap_err();
+        assert!(
+            err.contains("but 'plan' has no `schema`, so its result is text"),
+            "{err}"
+        );
+        let err = check(json!(["plan", "crit.score"]), json!({"task": "t"})).unwrap_err();
+        assert!(
+            err.contains("node 'use': reads \"crit.score\" picks a field, but 'crit' is a fanout"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn default_output_is_every_unread_node() {
         let one = parse(json!({"nodes": {"a": {"task": "t"}, "b": {"task": "t", "reads": "a"}}}));
         assert_eq!(one.definition.output.from, OutputFrom::One("node:b".into()));
@@ -3690,11 +3783,15 @@ mod tests {
                 "node `a`: write the bare id `b.x`, not `node:b.x`",
             ),
             (
-                node(json!({"reads": "b.result"})),
-                "node `a`: `reads` takes a whole result; only `fanout` takes a path. Write `b`",
+                node(json!({"reads": ["b", "b..x"]})),
+                "node `a`: `reads` \"b..x\" has an empty path segment: write \"b\" or \"b.<field>\"",
             ),
             (
                 node(json!({"reads": "x"})),
+                "node `a`: `reads` names `x`, which is not a node (nodes: a, b). Omit `reads`",
+            ),
+            (
+                node(json!({"reads": "x.y"})),
                 "node `a`: `reads` names `x`, which is not a node (nodes: a, b). Omit `reads`",
             ),
             (

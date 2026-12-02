@@ -266,17 +266,18 @@ impl AgentSpec {
 }
 
 /// Where a node's input comes from: one source, or an array of `"node:<id>"` refs
-/// gathered into one object keyed by node id.
+/// gathered into one object keyed by each ref without `node:`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum InputFrom {
     /// `"run_input"` (the run's top-level input), `"node:<id>"` (that dependency's
-    /// result; a text node's result arrives as a JSON string), or `"fanout_item"`
+    /// result; a text node's result arrives as a JSON string), `"node:<id>.<path>"`
+    /// (one field of that JSON result, `null` when missing), or `"fanout_item"`
     /// (this fanout child's array element).
     // `"workflow.input"` is accepted as an alias of `"run_input"`.
     One(String),
-    /// Several `"node:<id>"` sources, each also listed in `depends_on`, joined into
-    /// one object keyed by node id.
+    /// Several `"node:<id>"` or `"node:<id>.<path>"` sources, each node also listed
+    /// in `depends_on`, joined into one object keyed by each ref without `node:`.
     // A fanout dep resolves to its array of child results.
     Many(Vec<String>),
 }

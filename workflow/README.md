@@ -133,9 +133,9 @@ for each moved key.
 | Node key | Default | Meaning |
 |---|---|---|
 | `task` | required | The node's opening message. Its input follows as JSON, fenced as untrusted data. |
-| `reads` | the run `input` | A node id delivers that result as is (a text node as a JSON string, a fanout node as the array of its copies' results); an array of ids delivers an object keyed by id. The node runs after them. |
+| `reads` | the run `input` | A node id delivers that result as is (a text node as a JSON string, a fanout node as the array of its copies' results); `"<id>.<path>"` delivers one field of that node's JSON result, see [Reading one field](#reading-one-field); an array delivers an object keyed by each entry as written. The node runs after them. |
 | `fanout` | none | One copy per element of an array; see [Fanout](#fanout). |
-| `schema` | text node | JSON Schema, with a top-level `type`, of the JSON value the node delivers. Required on a node a `fanout` path points at and on a loop node. |
+| `schema` | text node | JSON Schema, with a top-level `type`, of the JSON value the node delivers. Required on a node a `fanout` or `reads` path points at and on a loop node. |
 | `model` | the caller's model | A model id from `router::models::list`; an unregistered id is refused at start. |
 | `provider` | the routed provider | Only with `model` or `profile`. |
 | `profile` | none | Agent profile id (lowercase letters, digits, `-` and `_`, at most 64 characters) sent as the harness `options.agent`. It excludes `system_prompt`, and a model it pins wins over `model`. |
@@ -194,6 +194,24 @@ Several critics, each with an angle, over one draft:
 
 Three `critic` copies start when `draft` is done; `final` receives
 `{"draft": "<the draft>", "critic": ["…", "…", "…"]}` and is the run's result.
+
+### Reading one field
+
+`"reads": "plan.summary"` delivers the `summary` field of `plan`'s JSON
+result; more segments walk nested objects (`"plan.meta.owner"`). The first
+segment is the node, which still runs first. In an array of reads the key is
+the entry as written: `"reads": ["plan.summary", "brief"]` delivers
+`{"plan.summary": …, "brief": …}`.
+
+- **At start**: the node needs a `schema`, as for a fanout path (a text node
+  has no fields), must not be a fanout node (its result is an array), and its
+  schema must declare every segment under `properties`. A level without
+  `properties`, or with `additionalProperties`, `anyOf`, `$ref` and the like,
+  is not checked.
+- **At run time** a field the result lacks, or a value on the way that is not
+  an object, delivers `null`, as does a node that failed with
+  `on_error: "continue"`. Unlike a fanout path, it never fails the node.
+- A loop node read from outside its loop delivers the field of its last pass.
 
 ### JSON nodes
 
