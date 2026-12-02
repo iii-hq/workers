@@ -409,13 +409,27 @@ A few rules:
   of the file stays byte-identical — and fan out `on-change` as an update.
   The console's profile editor picks them from the live registry with the
   same keyboard-first search + Selected/Available lists as skills.
+- **Agent profiles declare an enforced function policy.** `functions:` only
+  preloads; `functions_policy: { allow: [...], deny: [...] }` limits what a
+  session running as the profile may call. The harness clamps the session's
+  `options.functions` to it: allow is intersected, deny is added, and deny
+  wins. A missing `allow` is a deny-only policy (the send's allow-list stays).
+  Same glob syntax as `options.functions`; quote a pattern that starts with
+  `*` (`"*"`), or the YAML is invalid. The key fails closed: an unknown key
+  inside it (`alow:`), a null value, a policy with neither `allow` nor `deny`,
+  or an empty or whitespace entry makes the profile invalid (a scan skips it,
+  a write is refused). `get` serves it as `functions_policy` (omitted when
+  no profile in the chain sets it). See the harness README for how it is
+  enforced, and why an allow-list with `shell::*` or `fp::*` is not read-only.
 - **Agent profiles inherit.** `extends: <id>` names one parent profile
   (chains allowed, at most 8 hops). The resolved system prompt served by
   `get` is the parent's resolved prompt followed by a blank line and this
   file's body — a blank body contributes nothing, so a profile with no
   prompt of its own serves its parent chain unchanged; `model` and
   `reasoning_effort` fall back to the nearest ancestor that sets them when
-  omitted, while `skills` and `functions` inherit ADDITIVELY (the union of
+  omitted, and so does `functions_policy.allow`, while `functions_policy.deny`
+  adds up along the chain (a deny-only child keeps its parent's allow-list,
+  and no child drops a parent's deny); `skills` and `functions` inherit ADDITIVELY (the union of
   the chain's lists, root first, no duplicates — a child adds to what its
   parents allow / preload, it cannot remove); `name`, `description`, `logo`,
   `icon` and `color` are always the profile's own. A chain that does not resolve

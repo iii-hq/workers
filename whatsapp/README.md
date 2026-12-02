@@ -91,7 +91,7 @@ databases:
       max: 1                     # Required by the WhatsApp storage adapter
 ```
 
-The adapter requires SQLite 3.41 or later; PostgreSQL and MySQL are not supported. Ensure the parent directory exists and restrict access to the database: it contains linked-device keys and message archives. Restart WhatsApp after the database becomes available. Follow the [storage and migration guide](https://github.com/iii-hq/workers/blob/main/whatsapp/docs/database-storage.md) for deployment permissions, backups, and existing data.
+The connection can be SQLite 3.41 or later (dedicated pool, max 1), PostgreSQL or MySQL. Ensure the parent directory exists and restrict access to the database: it contains linked-device keys and message archives. Restart WhatsApp after the database becomes available. Follow the [storage and migration guide](https://github.com/iii-hq/workers/blob/main/whatsapp/docs/database-storage.md) for deployment permissions, backups, and existing data.
 
 Set these fields on the WhatsApp worker:
 

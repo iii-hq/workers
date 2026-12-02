@@ -91,7 +91,8 @@ rule; point-in-time information belongs in memories.
 - Memory seems absent — `memory::doctor {}` runs a real save→recall roundtrip
   and names what is degraded: a sibling (router, session-manager, state),
   embeddings, or extraction passes that keep failing. Its `extraction` reports
-  calls, tokens and cost since boot.
+  calls, tokens and cost since boot, and in `unsourced_values` the numbers in
+  extracted memories that their excerpt never wrote.
 
 ## Boundaries
 

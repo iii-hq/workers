@@ -117,13 +117,17 @@ func run() error {
 		}
 		return client.Call(ctx, iii.CallRequest{FunctionID: id, Namespace: ns, Payload: data, Timeout: 30 * time.Second})
 	}
-	if err = databasestore.Validate(ctx, call, *dbName, 30*time.Second); err != nil {
+	dialect, err := databasestore.Discover(ctx, call, *dbName, 30*time.Second)
+	if err != nil {
 		return err
+	}
+	if dialect != databasestore.SQLite {
+		return errors.New("whatsapp-migrate requires a SQLite destination")
 	}
 	for _, rel := range files {
 		scope, kind, _ := databasestore.Scope(rel)
 		prefix := databasestore.Prefix(*namespace, *configID, scope, kind)
-		dest := databasestore.Open(call, *dbName, prefix, 5*time.Minute)
+		dest := databasestore.Open(call, *dbName, prefix, 5*time.Minute, dialect)
 		path := filepath.Join(abs, filepath.FromSlash(rel))
 		uri := url.URL{Scheme: "file", Path: path}
 		uri.RawQuery = url.Values{"mode": {"ro"}}.Encode()

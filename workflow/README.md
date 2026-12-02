@@ -81,7 +81,9 @@ the outcome; prefer push over polling `workflow::status` in a loop.
    idempotent and dedup on `run_id`. This is the push path; no polling. The
    worker defines its `workflow-notify` queue at boot, apart from the `workflow`
    tick queue, so a slow callback cannot delay ticks; a custom `queue` must
-   already be defined with `queue::define`.
+   already be defined with `queue::define`. A start from an agent turn (one the
+   pre-call hook stamped with a session) that passes `notify` is refused: the
+   callback runs outside every node policy, so an agent uses `next` instead.
 
 2. **Observe every run.** Every terminal run also calls
    `workflow::on-run-completed`. Observe it without args to see *all* runs,
@@ -126,7 +128,7 @@ for each moved key.
 | `input` | `null` | Any JSON. Every node without `reads` or `fanout` receives it. |
 | `output` | every unread node | A node id returns that result as is; an array of ids returns an object keyed by id. An unread node is one no other node names in `reads` or `fanout`: one returns its result as is, several an object keyed by id. A loop node or a loop body node returns its last pass; see [Loops](#loops). |
 | `max_concurrency` | `default_max_concurrency` in the `workflow` configuration entry; unset, the worker host's parallelism minus 2 (1 to 16) | Live node sessions at once (running, or reserved for a send); further ready nodes queue for a slot. At least 1. Start writes the value into the run's stored definition, so a change to the configuration key reaches new runs only, and a run stored before this default keeps no cap. A sub-run a node starts gets its own cap, not a share of its parent's. |
-| `default_functions` | everything except `workflow::*`, `configuration::*`, `approval::*`, `harness::hook::*` and `harness::send` | Dispatch policy of every node without `functions`. |
+| `default_functions` | everything except `workflow::*`, `configuration::*`, `approval::*`, `harness::hook::*` and `harness::send` | Dispatch policy of every node without `functions`. From an agent turn it is narrowed to what the caller session may call; see **The node policy** below. |
 | `idempotency_key`, `notify` | none | See [Getting the result back](#getting-the-result-back-dont-poll). |
 | `title` | the call's description | Display title of the run, returned by `workflow::list` and `workflow::status`. Trimmed and cut to 80 characters; blank counts as omitted. When an agent omits it, the pre-call hook fills it from the description the agent gave its `workflow::start` call. A repeated `idempotency_key` returns the original run with its original title. |
 
@@ -140,7 +142,7 @@ for each moved key.
 | `provider` | the routed provider | Only with `model` or `profile`. |
 | `profile` | none | Agent profile id (lowercase letters, digits, `-` and `_`, at most 64 characters) sent as the harness `options.agent`. It excludes `system_prompt`, and a model it pins wins over `model`. |
 | `system_prompt` | none | Appended to the child's built-in identity prompt. |
-| `functions` | `default_functions` | The node session's dispatch policy: an allow-list array or `{ "allow", "deny" }`. List a denied id to give it back; a node that starts a sub-run lists both `workflow::start` and `workflow::on-run-completed`. |
+| `functions` | `default_functions` | The node session's dispatch policy: an allow-list array or `{ "allow", "deny" }`. List a denied id to give it back; a node that starts a sub-run lists both `workflow::start` and `workflow::on-run-completed`. From an agent turn it is narrowed to what the caller session may call; see **The node policy** below. |
 | `filesystem_root` | the caller's folder | Absolute folder the node's session runs in. It must lie inside the caller's folder with symlinks resolved, checked once at start on the worker's host; a run without a caller folder cannot set it. Fanout copies and loop passes share it. |
 | `timeout_ms` | `default_pending_timeout_ms` (30 min) | Wall clock an attempt may run, from its send. At least 1000. |
 | `retries` | `max_node_retries` (1) | Refires after a timeout, each in a new `@r<n>` session. At most 10. A failed turn is not refired; see `read_only`. |
@@ -158,6 +160,20 @@ fanout copies stay on it. It also takes the caller's provider, unless it has a
 `profile` is refused; a `profile` node then runs on the profile's pinned
 model. With `output` omitted, every unread node is required: a failed side
 node fails the run unless it sets `on_error: "continue"`.
+
+**The node policy.** A node never gets more than its caller may call. On a
+start from an agent turn the worker reads the caller session's dispatch policy
+(`options.functions` of its `harness_turn` record) once and narrows every
+node's policy to it: each allow entry is intersected with the caller's allow
+(`shell::*` with `shell::exec` gives `shell::exec`, `laptop/*` with `*` gives
+`laptop/*`), and the caller's denies are added. A node that starts a sub-run
+keeps `workflow::start` and `workflow::on-run-completed` only when the caller
+may call them, and a nested run is narrowed to its node's narrowed policy.
+Entries that overlap without one containing the other (`shell::ex*` and
+`shell::exec`) are dropped. A JSON node still gets `workflow-result::submit`;
+a start whose caller denies it, while the run has a JSON node, is refused.
+When that policy cannot be read the start is refused. A worker or CLI caller
+has no session policy, so its nodes are not narrowed.
 
 ### Fanout
 

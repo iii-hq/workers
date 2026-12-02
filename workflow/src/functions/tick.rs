@@ -81,7 +81,7 @@ fn cap_ready(ready: Vec<String>, record: &WorkflowRunRecord, max: Option<u32>) -
 // normalize_functions
 // ---------------------------------------------------------------------------
 
-fn normalize_functions(functions: Option<Value>) -> Option<Value> {
+pub(crate) fn normalize_functions(functions: Option<Value>) -> Option<Value> {
     let mut policy = match functions {
         None | Some(Value::Null) => return None,
         Some(Value::Array(items)) => json!({ "allow": items }),
@@ -162,12 +162,16 @@ fn node_functions(node: &NodeDef, def: &WorkflowDef) -> Value {
         .functions
         .clone()
         .or_else(|| def.default_functions.clone())
-        .unwrap_or_else(|| {
-            json!({
-                "allow": ["*"],
-                "deny": ["workflow::*", "configuration::*", "approval::*", "harness::hook::*", "harness::send"]
-            })
-        })
+        .unwrap_or_else(implicit_node_functions)
+}
+
+/// The implicit default of a node without `functions` in a run without
+/// `default_functions`; see [`node_functions`].
+pub(crate) fn implicit_node_functions() -> Value {
+    json!({
+        "allow": ["*"],
+        "deny": ["workflow::*", "configuration::*", "approval::*", "harness::hook::*", "harness::send"]
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1344,6 +1348,49 @@ mod tests {
         assert_eq!(
             normalize_functions(Some(node_functions(&node, &def))),
             Some(json!({ "allow": [], "deny": ["router::chat", "router::complete"] }))
+        );
+    }
+
+    /// MOT-6005: a session that may call only `workflow::start` must not start a
+    /// node that may call more. Red before the clamp (every allow stays `["*"]`).
+    #[test]
+    fn a_narrowed_caller_cannot_start_a_wider_node() {
+        let mut def = def_with_default(None);
+        def.nodes.insert("a".into(), node_with(Some(json!(["*"]))));
+        def.nodes.insert("b".into(), node_with(None));
+        let mut json_node = node_with(None);
+        json_node.agent.output = Some(json!({"type": "json", "schema": {"type": "object"}}));
+        def.nodes.insert("c".into(), json_node);
+        let caller = crate::functions::start::CallerPolicy {
+            allow: vec!["workflow::start".into()],
+            deny: vec![],
+        };
+        crate::functions::start::clamp_to_caller(&mut def, &caller);
+
+        let functions = |uid: &str| {
+            node_send_payload(
+                &def.nodes[uid],
+                &def,
+                &chat_record(),
+                uid,
+                "sid",
+                "go".into(),
+            )["options"]["functions"]
+                .clone()
+        };
+        assert_eq!(functions("a")["allow"], json!(["workflow::start"]));
+        let b = functions("b");
+        assert_eq!(b["allow"], json!(["workflow::start"]));
+        assert!(
+            b["deny"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("workflow::*")),
+            "{b}"
+        );
+        assert_eq!(
+            functions("c")["allow"],
+            json!(["workflow::start", "workflow-result::submit"])
         );
     }
 

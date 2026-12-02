@@ -77,12 +77,15 @@ struct RequestWire {
     /// Dispatch policy inherited by every node that omits `functions` (same
     /// shape); when unset those nodes get everything except `workflow::*`,
     /// `configuration::*`, `approval::*`, `harness::hook::*` and `harness::send`.
+    /// From an agent turn, no node gets more than your session may call, and
+    /// your session's denies are added.
     default_functions: Option<Value>,
     /// Dedupe key; a repeated key returns the original `run_id` instead of launching
     /// a duplicate run.
     idempotency_key: Option<String>,
     /// Completion callback called once when the run reaches a terminal state,
-    /// instead of polling `workflow::status`.
+    /// instead of polling `workflow::status`. Worker callers only: refused on a
+    /// call from an agent turn.
     notify: Option<NotifySpec>,
     /// Orchestrator session, stamped by the `workflow::stamp-reply` hook from the
     /// caller's turn; never trusted from the agent.
@@ -140,6 +143,7 @@ struct Node {
     system_prompt: Option<String>,
     /// Child dispatch policy: an allow-list array, a single string, or
     /// `{ "allow": [...], "deny": [...] }`; omit to inherit `default_functions`.
+    /// Narrowed to what your session may call.
     functions: Option<Value>,
     /// Absolute folder the node's session runs in, in place of the caller's
     /// folder. It must lie inside the caller's folder (symlinks resolved), which
@@ -232,7 +236,7 @@ const SHAPE_HINT: &str = "Shape: {\"nodes\":{\"a\":{\"task\":\"<what a does>\"},
     Node keys: task (required), reads, fanout, schema, model, profile, provider, system_prompt, \
     functions, filesystem_root, loop, label, phase, timeout_ms, retries, read_only, on_error.\n\
     Top-level keys: nodes (required), input, output, max_concurrency, default_functions, \
-    idempotency_key, notify, title.\n\
+    idempotency_key, title.\n\
     Omit `model` to run a node on your own model. Omit `output` to return every node no other \
     node reads.";
 
@@ -919,6 +923,33 @@ fn is_profile_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
 }
 
+/// A JSON node delivers its result with workflow-result::submit; the harness
+/// lets a deny win over the allow tick::with_submit adds, so every submit fails.
+/// The first such deny, described; `None` when no JSON node has one. Pure.
+fn submit_blocked(def: &WorkflowDef) -> Option<String> {
+    let submit = crate::functions::submit::SUBMIT_ID;
+    def.nodes.iter().find_map(|(node_id, node)| {
+        node.agent.json_output()?;
+        let (policy, from) = match &node.agent.functions {
+            Some(own) => (own, "its functions"),
+            None => (def.default_functions.as_ref()?, "default_functions"),
+        };
+        // Same glob rules as the harness's deny set; a glob that does not compile makes
+        // the harness deny every call, which the submit failure then reports.
+        let glob = policy
+            .get("deny")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find(|g| globset::Glob::new(g).is_ok_and(|g| g.compile_matcher().is_match(submit)))?;
+        Some(format!(
+            "node '{node_id}': deny entry \"{glob}\" in {from} blocks {submit}, which a JSON \
+             node delivers its result with"
+        ))
+    })
+}
+
 /// Validate a lowered `WorkflowDef` for structural correctness. Messages use the
 /// request's names (`schema`, `reads`, `fanout`, `output`), not the stored ones.
 ///
@@ -1069,34 +1100,10 @@ pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
         }
     }
 
-    // A JSON node delivers its result with workflow-result::submit; the harness
-    // lets a deny win over the allow tick::with_submit adds, so every submit fails.
-    let submit = crate::functions::submit::SUBMIT_ID;
-    for (node_id, node) in &def.nodes {
-        if node.agent.json_output().is_none() {
-            continue;
-        }
-        let (policy, from) = match &node.agent.functions {
-            Some(own) => (own, "its functions"),
-            None => match &def.default_functions {
-                Some(default) => (default, "default_functions"),
-                None => continue,
-            },
-        };
-        // shortcut: exact and trailing-* globs only, not ?/[..]/inner *; use globset if defs start writing those
-        let blocking = policy
-            .get("deny")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .find(|g| *g == submit || g.strip_suffix('*').is_some_and(|p| submit.starts_with(p)));
-        if let Some(glob) = blocking {
-            return Err(WorkflowError::InvalidDef(format!(
-                "node '{node_id}': deny entry \"{glob}\" in {from} blocks {submit}, which a JSON \
-                 node delivers its result with; remove it or narrow it"
-            )));
-        }
+    if let Some(why) = submit_blocked(def) {
+        return Err(WorkflowError::InvalidDef(format!(
+            "{why}; remove it or narrow it"
+        )));
     }
 
     // Rule 1c: a JSON output contract whose `schema` is an object must give that
@@ -1688,6 +1695,119 @@ fn model_step(
     model_problems(&unknown, &missing, caller, registered).map_or(Ok(()), Err)
 }
 
+/// The caller session's dispatch policy, as its harness turn record holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CallerPolicy {
+    pub(crate) allow: Vec<String>,
+    pub(crate) deny: Vec<String>,
+}
+
+/// The string entries of a policy list; anything else reads as empty.
+fn glob_list(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+/// A `harness_turn` record's `options.functions`; `None` when the record or its
+/// policy is missing. Pure.
+fn caller_policy_from_turn(turn: &Value) -> Option<CallerPolicy> {
+    let functions = turn
+        .pointer("/options/functions")
+        .filter(|f| f.is_object())?;
+    Some(CallerPolicy {
+        allow: glob_list(functions.get("allow")),
+        deny: glob_list(functions.get("deny")),
+    })
+}
+
+/// `laptop/shell::*` → `(Some("laptop"), "shell::*")`; an id holding a `/`
+/// (`api::get/x`) stays whole. Same rule as the harness's `split_namespace_pattern`.
+fn split_namespace(pattern: &str) -> (Option<&str>, &str) {
+    match pattern.split_once('/') {
+        Some((namespace, id)) if !namespace.is_empty() && !namespace.contains(':') => {
+            (Some(namespace), id)
+        }
+        _ => (None, pattern),
+    }
+}
+
+/// Whether glob `wide` matches every id `narrow` matches: equal, `*`, or a
+/// `<prefix>::*` that `narrow` starts with. Same rule as the harness's `glob_covered`.
+fn covers(wide: &str, narrow: &str) -> bool {
+    wide == narrow
+        || wide == "*"
+        || wide
+            .strip_suffix('*')
+            .is_some_and(|prefix| prefix.ends_with("::") && narrow.starts_with(prefix))
+}
+
+/// The one glob matching what both `a` and `b` match; `None` when they share nothing.
+// shortcut: globs that overlap without one covering the other (`shell::ex*` vs `shell::exec`) count as disjoint, so the node loses the entry; use globset if policies start writing those
+fn intersect_glob(a: &str, b: &str) -> Option<String> {
+    let ((ns_a, a), (ns_b, b)) = (split_namespace(a), split_namespace(b));
+    let namespace = match (ns_a, ns_b) {
+        (Some(x), Some(y)) if x != y => return None,
+        (x, y) => x.or(y),
+    };
+    let id = if covers(a, b) {
+        b
+    } else if covers(b, a) {
+        a
+    } else {
+        return None;
+    };
+    Some(namespace.map_or_else(|| id.to_string(), |ns| format!("{ns}/{id}")))
+}
+
+/// `policy` (any `functions` shape) narrowed to `caller`: each allow glob
+/// intersected with each of the caller's, the caller's denies added, other keys
+/// (`expose`) kept. Pure.
+fn clamp_policy(policy: Value, caller: &CallerPolicy) -> Value {
+    let mut policy = super::tick::normalize_functions(Some(policy)).unwrap_or_else(|| json!({}));
+    let Some(obj) = policy.as_object_mut() else {
+        // validate_def refuses other shapes; never let one through unclamped.
+        return json!({ "allow": [], "deny": caller.deny });
+    };
+    let mut allow: Vec<String> = Vec::new();
+    for ours in glob_list(obj.get("allow")) {
+        for theirs in &caller.allow {
+            if let Some(both) = intersect_glob(&ours, theirs)
+                && !allow.contains(&both)
+            {
+                allow.push(both);
+            }
+        }
+    }
+    let mut deny = glob_list(obj.get("deny"));
+    for glob in &caller.deny {
+        if !deny.contains(glob) {
+            deny.push(glob.clone());
+        }
+    }
+    obj.insert("allow".into(), json!(allow));
+    obj.insert("deny".into(), json!(deny));
+    policy
+}
+
+/// Narrow every node's policy to the caller's: the run default (or the implicit
+/// one) and each node's own `functions`. Pure.
+pub(crate) fn clamp_to_caller(def: &mut WorkflowDef, caller: &CallerPolicy) {
+    let default = def
+        .default_functions
+        .take()
+        .unwrap_or_else(super::tick::implicit_node_functions);
+    def.default_functions = Some(clamp_policy(default, caller));
+    for node in def.nodes.values_mut() {
+        if let Some(own) = node.agent.functions.take() {
+            node.agent.functions = Some(clamp_policy(own, caller));
+        }
+    }
+}
+
 /// Every `filesystem_root` must be absolute, without `..`, and lie inside
 /// the caller's folder with symlinks resolved on this host, so a symlink inside
 /// the caller's folder cannot root a node outside it. Checked once, at start.
@@ -1893,6 +2013,15 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         ));
     }
     validate_folders(&req.definition, req.caller_fs_root.as_deref())?;
+    // `notify` calls a function at run end outside every node policy and the
+    // approval gate, so an agent turn cannot name one (MOT-6005).
+    if req.caller_session_id.is_some() && req.notify.is_some() {
+        return Err(WorkflowError::InvalidDef(
+            "`notify` is for worker callers; from an agent turn make the `harness::observe` \
+             call that `next` gives"
+                .into(),
+        ));
+    }
 
     // The hook-stamped caller/orchestrator session; `None` for a non-agent caller.
     // Used to nest node sessions in the console, to scope the idempotency key
@@ -1942,6 +2071,26 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
     };
     model_step(&mut req.definition, registered.as_ref(), &caller)
         .map_err(WorkflowError::InvalidDef)?;
+
+    // A node never gets more than its caller may call (MOT-6005). Read once and
+    // written into the stored definition, like the model, so retries, loop passes
+    // and fanout copies keep it; a nested run's caller is a clamped node session.
+    if let Some(session_id) = caller_session_id.as_deref() {
+        let turn = state::get_harness_turn(&deps.iii, session_id).await?;
+        let caller = caller_policy_from_turn(&turn).ok_or_else(|| {
+            WorkflowError::InvalidDef(format!(
+                "the dispatch policy of session `{session_id}` could not be read, so the run \
+                 was not started"
+            ))
+        })?;
+        clamp_to_caller(&mut req.definition, &caller);
+        // validate_def checked the def's own denies; the caller's were just added.
+        if let Some(why) = submit_blocked(&req.definition) {
+            return Err(WorkflowError::InvalidDef(format!(
+                "{why}; the entry comes from the dispatch policy of session `{session_id}`"
+            )));
+        }
+    }
 
     let _idem_guard = match &idem_key {
         Some(_) => Some(deps.locks.guard(IDEM_LOCK).await),
@@ -2468,6 +2617,181 @@ mod tests {
             ),
             "{err}"
         );
+    }
+
+    #[tokio::test]
+    async fn notify_is_refused_from_a_session_caller() {
+        let req = flat(|v| {
+            v["caller_session_id"] = json!("s_chat");
+            v["notify"] = json!({ "function_id": "myworker::wf-done" });
+        })
+        .expect("StartRequest with caller_session_id and notify");
+        let err = handle(&offline_deps(), req).await.unwrap_err().to_string();
+        assert!(err.contains("`notify` is for worker callers"), "{err}");
+    }
+
+    fn caller(allow: &[&str], deny: &[&str]) -> CallerPolicy {
+        CallerPolicy {
+            allow: allow.iter().map(|s| s.to_string()).collect(),
+            deny: deny.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn intersect_glob_keeps_the_narrower_glob_or_nothing() {
+        for (a, b, want) in [
+            ("shell::exec", "shell::exec", Some("shell::exec")),
+            ("*", "shell::exec", Some("shell::exec")),
+            ("shell::exec", "*", Some("shell::exec")),
+            ("shell::*", "shell::exec", Some("shell::exec")),
+            ("shell::exec", "shell::*", Some("shell::exec")),
+            ("a::*", "b::*", None),
+            ("a::*", "a::b::*", Some("a::b::*")),
+            ("a::b::*", "a::*", Some("a::b::*")),
+            ("shell::exec", "shell::read", None),
+            ("laptop/shell::*", "shell::exec", Some("laptop/shell::exec")),
+            ("laptop/x", "hub/x", None),
+            ("laptop/*", "*", Some("laptop/*")),
+            ("api::get/x", "api::*", Some("api::get/x")),
+            // The shortcut: overlapping globs where neither contains the other.
+            ("shell::ex*", "shell::exec", None),
+            ("*", "shell::ex*", Some("shell::ex*")),
+        ] {
+            assert_eq!(intersect_glob(a, b).as_deref(), want, "{a} ∩ {b}");
+        }
+    }
+
+    #[test]
+    fn clamp_policy_narrows_every_shape_and_adds_the_callers_denies() {
+        let narrow = caller(&["shell::*", "web::fetch"], &["shell::rm", "approval::*"]);
+        let router = ["router::chat", "router::complete"];
+        assert_eq!(
+            clamp_policy(json!(["*", "shell::exec"]), &narrow),
+            json!({
+                "allow": ["shell::*", "web::fetch", "shell::exec"],
+                "deny": [router[0], router[1], "shell::rm", "approval::*"],
+            })
+        );
+        assert_eq!(
+            clamp_policy(json!("web::fetch"), &narrow)["allow"],
+            json!(["web::fetch"])
+        );
+        // Deny union without duplicates, `expose` kept.
+        assert_eq!(
+            clamp_policy(
+                json!({"allow": ["db::*"], "deny": ["approval::*"], "expose": "native"}),
+                &narrow
+            ),
+            json!({
+                "allow": [],
+                "deny": ["approval::*", router[0], router[1], "shell::rm"],
+                "expose": "native",
+            })
+        );
+        // A deny-only policy stays allow-empty; a caller allowing nothing empties the allow.
+        assert_eq!(
+            clamp_policy(json!({"deny": ["x"]}), &narrow)["allow"],
+            json!([])
+        );
+        assert_eq!(
+            clamp_policy(json!(["*"]), &caller(&[], &[]))["allow"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn a_console_caller_adds_its_denies_to_an_allow_everything_node() {
+        let console = caller(&["*"], &["approval::*", "configuration::register"]);
+        let got = clamp_policy(json!(["*"]), &console);
+        assert_eq!(got["allow"], json!(["*"]));
+        let deny = got["deny"].as_array().unwrap();
+        assert!(deny.contains(&json!("approval::*")), "{got}");
+        assert!(deny.contains(&json!("configuration::register")), "{got}");
+    }
+
+    #[test]
+    fn a_sub_run_node_keeps_workflow_start_only_when_the_caller_may() {
+        let node = json!(["workflow::start", "workflow::on-run-completed"]);
+        assert_eq!(
+            clamp_policy(node.clone(), &caller(&["*"], &[]))["allow"],
+            node
+        );
+        assert_eq!(
+            clamp_policy(node, &caller(&["shell::*"], &[]))["allow"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn clamp_to_caller_narrows_the_default_and_each_node() {
+        let mut def = well_formed_def();
+        def.nodes.get_mut("plan").unwrap().agent.functions = Some(json!(["*"]));
+        clamp_to_caller(&mut def, &caller(&["web::fetch"], &["approval::*"]));
+        // No default_functions: the implicit default is narrowed and stored.
+        let default = def.default_functions.as_ref().unwrap();
+        assert_eq!(default["allow"], json!(["web::fetch"]));
+        assert!(
+            default["deny"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("workflow::*")),
+            "{default}"
+        );
+        let plan = def.nodes["plan"].agent.functions.as_ref().unwrap();
+        assert_eq!(plan["allow"], json!(["web::fetch"]));
+        assert!(
+            plan["deny"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("approval::*"))
+        );
+        assert!(def.nodes["summarize"].agent.functions.is_none());
+    }
+
+    #[test]
+    fn a_caller_deny_on_submit_is_caught_after_the_clamp() {
+        // `plan` and `read` are JSON nodes; the def itself passes validate_def.
+        let mut def = well_formed_def();
+        assert_eq!(submit_blocked(&def), None);
+        clamp_to_caller(&mut def, &caller(&["*"], &["workflow-result::*"]));
+        let why = submit_blocked(&def).expect("the caller's deny blocks submit");
+        assert!(why.contains("deny entry \"workflow-result::*\""), "{why}");
+
+        // Any glob the harness would match counts, not only exact and trailing `*`.
+        for glob in [
+            "workflow-result::submi?",
+            "workflow-*::submit",
+            "{a,workflow-result}::*",
+        ] {
+            let mut def = well_formed_def();
+            clamp_to_caller(&mut def, &caller(&["*"], &[glob]));
+            assert!(submit_blocked(&def).is_some(), "{glob}");
+        }
+
+        let mut def = well_formed_def();
+        clamp_to_caller(&mut def, &caller(&["*"], &["approval::*"]));
+        assert_eq!(submit_blocked(&def), None);
+    }
+
+    #[test]
+    fn caller_policy_is_the_turn_records_options_functions() {
+        let turn = json!({"options": {"functions": {"allow": ["*"], "deny": ["approval::*"], "expose": "agent_call"}}});
+        assert_eq!(
+            caller_policy_from_turn(&turn),
+            Some(caller(&["*"], &["approval::*"]))
+        );
+        assert_eq!(
+            caller_policy_from_turn(&json!({"options": {"functions": {"allow": ["x"]}}})),
+            Some(caller(&["x"], &[]))
+        );
+        for missing in [
+            Value::Null,
+            json!({}),
+            json!({"options": {}}),
+            json!({"options": {"functions": null}}),
+        ] {
+            assert_eq!(caller_policy_from_turn(&missing), None, "{missing}");
+        }
     }
 
     /// `well_formed_def` with `plan` rooted at `folder`.
