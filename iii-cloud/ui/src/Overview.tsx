@@ -4,7 +4,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Panel, PanelHeader } from '@iii-dev/console-ui'
 import { ArrowRight, BookMarked, ExternalLink, GitBranch, GitCommitHorizontal, Logs, Plus, Undo2 } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
 import { servingLine, servingOf, useBars } from './EnvOverview'
@@ -27,7 +27,7 @@ import {
 import { newEnvironmentWhy } from './NewEnvDialog'
 import { Dot, Mono, NewTabHint, StatePill } from './parts'
 import type { Route } from './route'
-import type { CloudDeployment, DeploymentList, Domains, LogHistogram, Members, Status } from './types'
+import type { CloudDeployment, DeploymentList, Domains, LogHistogram, Members, SitePreview, Status } from './types'
 
 /** The project, its repository and environment with its state, then the console's link and the site's. */
 export function OverviewHead({ status, envId, live }: { status: Status; envId: string; live: Live | null }) {
@@ -109,6 +109,8 @@ export function DeploymentCard({
 }) {
   const domains = useCloud<Domains>(host, status, envId, '/domains').data?.domains ?? []
   const bars = useBars(status, envId)
+  const url = status.project?.environment?.id === envId ? status.project.environment.url : null
+  const preview = useSitePreview(host, envId, url)
   const serving = servingOf(status, envId, feed?.deployments)
   if (!serving) return null
   // One going on: a strip under the header says where it is and when it should be live (canvas Ov2).
@@ -141,9 +143,40 @@ export function DeploymentCard({
   const origin = deployOrigin(status, { id: serving.id, type: cloud?.type }, cloud, members)
   const started = cloud?.started_at ?? cloud?.created_at
   const length = started && cloud?.finished_at ? Date.parse(cloud.finished_at) - Date.parse(started) : null
-  const url = status.project?.environment?.id === envId ? status.project.environment.url : null
   const Tile = url ? 'a' : 'div'
+  // The site under its tile: the page itself when it answers and lets itself be framed, else its og:image.
+  const shot =
+    preview?.framable && preview.status < 400 ? (
+      <iframe
+        src={preview.url}
+        title={`Preview of ${preview.title ?? preview.url}`}
+        loading="lazy"
+        sandbox="allow-scripts allow-same-origin"
+        referrerPolicy="no-referrer"
+        tabIndex={-1}
+        aria-hidden
+      />
+    ) : preview?.image ? (
+      <img src={preview.image} alt="" referrerPolicy="no-referrer" aria-hidden />
+    ) : null
   const branch = cloud?.commit.branch
+  const tile = (
+    <Tile className="iii-cloud-deptile" {...(url ? { href: url, target: '_blank', rel: 'noreferrer' } : {})}>
+      <span className="iii-cloud-row iii-cloud-strong">
+        <Dot tone="ok" />
+        Live
+      </span>
+      <span className="iii-cloud-grow" />
+      {url ? (
+        <span className="iii-cloud-deptile-host">
+          {url.replace(/^https?:\/\//, '')}
+          <NewTabHint />
+        </span>
+      ) : null}
+      <span className="iii-cloud-desc">{servingLine(status, serving, feed, members)}</span>
+      {watch}
+    </Tile>
+  )
   const b = histogram?.buckets ?? []
   const errors = b.reduce((n, x) => n + x.error, 0)
   const warns = b.reduce((n, x) => n + x.warn, 0)
@@ -176,21 +209,14 @@ export function DeploymentCard({
         </div>
       ) : null}
       <div className="iii-cloud-depcard-body">
-        <Tile className="iii-cloud-deptile" {...(url ? { href: url, target: '_blank', rel: 'noreferrer' } : {})}>
-          <span className="iii-cloud-row iii-cloud-strong">
-            <Dot tone="ok" />
-            Live
-          </span>
-          <span className="iii-cloud-grow" />
-          {url ? (
-            <span className="iii-cloud-deptile-host">
-              {url.replace(/^https?:\/\//, '')}
-              <NewTabHint />
-            </span>
-          ) : null}
-          <span className="iii-cloud-desc">{servingLine(status, serving, feed, members)}</span>
-          {watch}
-        </Tile>
+        {shot ? (
+          <div className="iii-cloud-depshot">
+            {shot}
+            {tile}
+          </div>
+        ) : (
+          tile
+        )}
         <dl className="iii-cloud-depfacts">
           <div>
             <dt>Deployment</dt>
@@ -345,4 +371,22 @@ export function OtherEnvironments({
       )}
     </Panel>
   )
+}
+
+/** What the environment's address answers, read once per address: the deployment tile's preview. */
+function useSitePreview(host: Host, envId: string, url: string | null) {
+  const [preview, setPreview] = useState<SitePreview | null>(null)
+  useEffect(() => {
+    setPreview(null)
+    if (!url) return
+    let on = true
+    host.iii
+      .call<SitePreview>('iii-cloud::site::preview', { environment_id: envId })
+      .then((r) => on && setPreview(r))
+      .catch(() => undefined)
+    return () => {
+      on = false
+    }
+  }, [host, envId, url])
+  return preview
 }

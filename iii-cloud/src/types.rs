@@ -1858,6 +1858,26 @@ pub struct Alert {
     pub at: String,
 }
 
+/// `iii-cloud::site::preview` input: the environment in use.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SitePreviewRequest {
+    pub environment_id: String,
+}
+
+/// `iii-cloud::site::preview` output: what the environment's address answers, read once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SitePreview {
+    pub url: String,
+    /// The HTTP status, after redirects.
+    pub status: u16,
+    /// The page lets another page frame it: no X-Frame-Options, and no `frame-ancestors` but `*`.
+    pub framable: bool,
+    pub title: Option<String>,
+    /// The page's `og:image`, as an absolute URL.
+    pub image: Option<String>,
+}
+
 /// `iii-cloud::alerts` input: none.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

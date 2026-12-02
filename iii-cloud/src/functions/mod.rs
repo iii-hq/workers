@@ -56,6 +56,7 @@ pub const STREAM_FOLLOW_ID: &str = "iii-cloud::stream::follow";
 pub const STREAM_UNFOLLOW_ID: &str = "iii-cloud::stream::unfollow";
 pub const ALERTS_ID: &str = "iii-cloud::alerts";
 pub const ALERTS_DISMISS_ID: &str = "iii-cloud::alerts::dismiss";
+pub const SITE_PREVIEW_ID: &str = "iii-cloud::site::preview";
 
 pub const CONNECT_DESC: &str = "Sign in with the browser (the person types a code) or with an API key saved in the vault. A key connects with the secret's name alone.";
 pub const STATUS_DESC: &str = "The stored state: connection, project, latest check, run, secrets, pull request and deploy. refresh re-reads the checkout, the pull request, the variables and the deployments.";
@@ -97,6 +98,7 @@ pub const LOGS_UNFOLLOW_DESC: &str =
 pub const STREAM_FOLLOW_DESC: &str = "The page's own: open a deployment's events (kind deployment, with deployment_id: stages, log lines, statuses) or the environment's machines stream (kind machines: a snapshot on every change, scaling steps). Returns {follow_id}; every event reaches iii-cloud::on-stream with that follow_id. Ends by itself with the deployment's terminal status, when the stream ends and after 30 minutes. Agents never call it.";
 pub const STREAM_UNFOLLOW_DESC: &str =
     "The page's own: close a follow of stream::follow. Agents never call it.";
+pub const SITE_PREVIEW_DESC: &str = "What the selected environment's address answers, read once for the page's deployment tile: {url, status, framable (the page lets another page frame it), title, image (its og:image)}. Only the address iii cloud gives the environment in use is read. NO_ADDRESS: another environment, or one without an address; SITE_UNREACHABLE: it did not answer in 8 s.";
 pub const ALERTS_DESC: &str = "What iii cloud says now that needs a look, newest first: a deployment that failed, one waiting for the person's approval, an engine restarting or down, a worker that keeps restarting (a crash loop). They come from each watched environment's own event stream, so deployments started elsewhere count too. Each is {id, environment_id, cloud_project_id, project, environment, kind (failed, needs_action, engine_restarting, engine_down, crashloop), deployment {id, number}, title, detail, at}. It reads only; the page draws them over every screen and the person dismisses them there. Every change also reaches iii-cloud::on-change as kind alerts.";
 pub const ALERTS_DISMISS_DESC: &str = "The page's own: dismiss one alert by id, or all with all: true. A dismissed alert does not come back for the same event. Agents never call it.";
 pub const ON_LOG_DESC: &str = "Called for each event of a followed log tail (logs::follow): type line (with line), gap (with missed) or end (with reason); carries follow_id. Observe it and filter on input.follow_id. Only the iii-cloud worker calls it.";
@@ -176,6 +178,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<UnfollowRequest, Unfollowed>(STREAM_UNFOLLOW_ID, STREAM_UNFOLLOW_DESC),
         spec::<AlertsRequest, Alerts>(ALERTS_ID, ALERTS_DESC),
         spec::<AlertDismiss, AlertsDismissed>(ALERTS_DISMISS_ID, ALERTS_DISMISS_DESC),
+        spec::<SitePreviewRequest, SitePreview>(SITE_PREVIEW_ID, SITE_PREVIEW_DESC),
         spec::<ChangeEvent, ChangeEvent>(ON_CHANGE_FN, ON_CHANGE_DESC),
         spec::<LogEvent, LogEvent>(ON_LOG_FN, ON_LOG_DESC),
         spec::<StreamEvent, StreamEvent>(ON_STREAM_FN, ON_STREAM_DESC),
@@ -595,5 +598,13 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ALERTS_DISMISS_DESC,
         false,
         |c, r: AlertDismiss| async move { crate::alerts::dismiss(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        SITE_PREVIEW_ID,
+        SITE_PREVIEW_DESC,
+        false,
+        |c, r: SitePreviewRequest| async move { crate::preview::preview(&c, r).await },
     );
 }

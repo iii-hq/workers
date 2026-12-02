@@ -292,6 +292,28 @@ describe('the top bar and the places (canvas Ov1, Ov6, Ov7)', () => {
   })
 })
 
+describe('the site under its tile', () => {
+  it('framed when it answers and lets itself be, else its og:image, else nothing; read once per address', async () => {
+    const site = { url: 'https://registry-dev.iii.cloud', status: 200, framable: true, title: 'Registry', image: null }
+    const preview = (over: object) => ({ ...cloudAnswers(homeCloud), 'iii-cloud::site::preview': { ...site, ...over } })
+    const h = await mount(home, ctx({ at: 'env', env: DEV.id }), preview({}))
+    await settle()
+    expect(h.calls.filter((c) => c.id === 'iii-cloud::site::preview').map((c) => c.payload)).toEqual([
+      { environment_id: DEV.id },
+    ])
+    expect(el.querySelector('.iii-cloud-depshot iframe')?.getAttribute('src')).toBe(site.url)
+    await mount(home, ctx({ at: 'env', env: DEV.id }, 2), preview({ framable: false, image: `${site.url}/card.png` }))
+    await settle()
+    expect(el.querySelector('.iii-cloud-depshot iframe')).toBeNull()
+    expect(el.querySelector('.iii-cloud-depshot img')?.getAttribute('src')).toBe(`${site.url}/card.png`)
+    // A sign-in page is not drawn, framable or not.
+    await mount(home, ctx({ at: 'env', env: DEV.id }, 3), preview({ status: 401 }))
+    await settle()
+    expect(el.querySelector('.iii-cloud-depshot')).toBeNull()
+    expect(el.querySelector('.iii-cloud-deptile')?.textContent).toContain('Live')
+  })
+})
+
 describe('page states (Mng9)', () => {
   it('out of date: the worker stops answering; the page keeps what it had, locks deploys, and tries again', async () => {
     const b = boards['manage-stale']

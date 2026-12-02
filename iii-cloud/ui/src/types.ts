@@ -429,6 +429,9 @@ export type CloudAlert = {
 }
 export type Alerts = { alerts: CloudAlert[] }
 
+/** `iii-cloud::site::preview`: what the environment's address answers (`framable`: it lets another page frame it). */
+export type SitePreview = { url: string; status: number; framable: boolean; title: string | null; image: string | null }
+
 export type ChangeEvent = {
   kind: ChangeKind
   id: string

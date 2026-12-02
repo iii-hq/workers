@@ -1387,3 +1387,39 @@
     order: 1;
   }
 }
+
+/* A site's preview under its tile: the page itself at half its size, or its og:image; the tile's words over a fade. */
+[data-iii-ui='iii-cloud'] .iii-cloud-depshot {
+  position: relative;
+  display: grid;
+  overflow: hidden;
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-depshot > :is(iframe, img) {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  pointer-events: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-depshot > iframe {
+  width: 200%;
+  height: 200%;
+  transform: scale(0.5);
+  transform-origin: 0 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-depshot > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-depshot > .iii-cloud-deptile {
+  position: relative;
+  background: linear-gradient(to bottom, transparent 40%, var(--color-surface) 80%);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-depshot > .iii-cloud-deptile > :first-child {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-panel-raised);
+}
