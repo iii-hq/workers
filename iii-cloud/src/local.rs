@@ -192,6 +192,30 @@ impl Manifest {
         out
     }
 
+    /// A name iii cloud binds for a managed resource the file declares, as its plan does
+    /// (`crates/plan/src/resources.rs` `values_of`): `DATABASE_<A>_URL` and `_DIRECT_URL`,
+    /// `STATE_URL`, `QUEUE_URL` and `STORAGE_<A>_*`. The deploy sets it: never the person's to give.
+    pub fn binds(&self, name: &str) -> bool {
+        let declares = |package| {
+            self.containers()
+                .iter()
+                .any(|(_, c)| Self::is_package(c, package))
+        };
+        // ponytail: any bucket alias counts (its default comes from the storage worker's lock);
+        // the plan's own SECRET_MISSING still names one the worker does not have.
+        let storage = || {
+            name.strip_prefix("STORAGE_").is_some_and(|rest| {
+                STORAGE_VALUES
+                    .iter()
+                    .any(|v| rest.len() > v.len() + 1 && rest.ends_with(&format!("_{v}")))
+            })
+        };
+        self.database_bindings().iter().any(|b| b == name)
+            || (name == "STATE_URL" && declares("state"))
+            || (name == "QUEUE_URL" && declares("queue"))
+            || (storage() && declares("storage"))
+    }
+
     pub fn database_aliases(&self) -> Vec<(String, Vec<String>)> {
         self.containers()
             .into_iter()
@@ -260,6 +284,15 @@ pub struct Healthcheck {
     pub path: String,
     pub timeout: Option<String>,
 }
+
+/// What iii cloud binds for each bucket of a storage resource, after `STORAGE_<ALIAS>_`.
+const STORAGE_VALUES: [&str; 5] = [
+    "BUCKET",
+    "REGION",
+    "ENDPOINT",
+    "ACCESS_KEY_ID",
+    "SECRET_ACCESS_KEY",
+];
 
 /// `DATABASE_<ALIAS>_URL`, as the cloud binds a Postgres resource
 /// (`crates/plan/src/resources.rs:390-402`).
@@ -1190,7 +1223,6 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
             .map(|(k, _)| k)
             .collect();
         env.extend(i.filled.iter().cloned());
-        let bindings = m.database_bindings();
         let first_alias = m
             .database_aliases()
             .into_iter()
@@ -1202,7 +1234,7 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
         for u in &uses {
             // iii cloud sets `IIICLOUD_*` on every deployment and iii sets `III_*`: never the person's.
             if seen.contains(&u.name.as_str())
-                || bindings.contains(&u.name)
+                || m.binds(&u.name)
                 || u.name.starts_with("IIICLOUD_")
                 || u.name.starts_with("III_")
             {

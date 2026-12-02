@@ -51,15 +51,26 @@ pub async fn ask(ctx: &Arc<Ctx>, request: SecretAsk) -> Res<SecretRequest> {
     if mode == SecretMode::Ask
         && let Ok(manifest) = crate::values::manifest_of(ctx, &sel, None)
         && let Some(m) = crate::local::Manifest::load(&sel.workspace, Some(&manifest))
-        && !m.variable_uses().0.iter().any(|u| u.name == request.name)
     {
-        return Err(CloudError::new(
-            "NOT_READ_BY_FILE",
-            format!(
-                "`{}` is not read by {manifest}. Add `${{{}}}` where it is used first, or ask the person with `harness::ask`.",
-                request.name, request.name
-            ),
-        ));
+        if !m.variable_uses().0.iter().any(|u| u.name == request.name) {
+            return Err(CloudError::new(
+                "NOT_READ_BY_FILE",
+                format!(
+                    "`{}` is not read by {manifest}. Add `${{{}}}` where it is used first, or ask the person with `harness::ask`.",
+                    request.name, request.name
+                ),
+            ));
+        }
+        // A managed state, queue or storage of the file: the deploy sets its names.
+        if m.binds(&request.name) {
+            return Err(CloudError::new(
+                "BOUND_BY_CLOUD",
+                format!(
+                    "Do not ask for {}: iii cloud sets it at each deploy for the managed state, queue or storage worker {manifest} declares. The run here leaves it empty.",
+                    request.name
+                ),
+            ));
+        }
     }
     let existing = ctx.store.read(|s| {
         s.secrets

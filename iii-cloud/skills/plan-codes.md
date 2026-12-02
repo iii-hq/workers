@@ -172,6 +172,7 @@ Besides problems, a call can fail with a code:
 - `RUN_BUSY`: "A local run (run <id>) is going since HH:MM. Wait for it, or stop it on the page." You cannot stop it: commit your fix, then wait on `iii-cloud::on-change` kind `run` with that id and `terminal`, with an expiry.
 - `RUN_WAITS_FOR_VALUES`: the local run did not start: a value it needs is missing (the message names it). The page asks the person for it and checks again once it is saved. Do not ask for it and do not start the run again; check without `run`.
 - `DATABASE_FROM_CLOUD`: `iii-cloud::secret` answers this for a database URL. iii cloud creates the database: follow `DATABASE_NOT_MANAGED`. Pass `external: true` only when the person chose a database outside iii cloud.
+- `BOUND_BY_CLOUD`: `iii-cloud::secret` answers this for `STATE_URL`, `QUEUE_URL` or a `STORAGE_<ALIAS>_*` of a `state`, `queue` or `storage` worker in the compose file. iii cloud sets it at each deploy: never ask for it. The local run leaves it empty.
 - `OWN_BRANCH_TAKEN`: GitHub already has `iii-cloud/<env>` with other commits, so the first assisted deploy stopped before changing anything. The person deletes that branch or sets the environment's branch in iii cloud.
 - `BRANCH_NOT_MOVED`: the environment could not be pointed at its own branch (the message says what iii cloud answered). Nothing was deployed; deploying again retries without pushing again.
 - `PR_HEAD_CHANGED`: the pull request's head moved after the check. Check again.

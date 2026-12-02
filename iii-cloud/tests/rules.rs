@@ -2024,3 +2024,45 @@ fn a_refused_worker_version_shows_the_registrys_reason() {
         "{detail}"
     );
 }
+
+#[test]
+fn a_name_iii_cloud_binds_for_a_managed_state_queue_or_storage_is_never_unset_here() {
+    let ws = tempfile::tempdir().unwrap();
+    let dir = ws.path();
+    let api = "  api:\n    worker: path://./workers/api\n    environment:\n      S: ${STATE_URL}\n      Q: ${QUEUE_URL}\n      B: ${STORAGE_SCRATCH_BUCKET}\n      K: ${STORAGE_FILES_SECRET_ACCESS_KEY}\n      X: ${STORAGE_X}\n      T: ${TOKEN}\n";
+    let unset = |compose: String| {
+        write(dir, "worker-compose.yaml", &compose);
+        let manifest = Manifest::load(dir, None).unwrap();
+        let settings = json!({});
+        local_checks(&LocalInput {
+            workspace: dir,
+            manifest: Some(&manifest),
+            filled: &[],
+            cloud_set: &[],
+            settings: &settings,
+            matrix: None,
+            local_iii: None,
+            plan_workers: None,
+        })
+        .into_iter()
+        .filter(|p| p.code == "LOCAL_VARIABLE_UNSET")
+        .filter_map(|p| p.variable)
+        .collect::<Vec<_>>()
+    };
+    // With the workers, iii cloud binds them at deploy: only the app's own names (and a
+    // STORAGE_ name that is no bucket's value) are unset.
+    let managed = "containers:\n  state:\n    worker: package://state\n  queue:\n    worker: package://api.workers.iii.dev/queue\n  files:\n    worker: package://storage\n";
+    assert_eq!(unset(format!("{managed}{api}")), vec!["STORAGE_X", "TOKEN"]);
+    // Without them, the same names are the app's own: unset like any other.
+    assert_eq!(
+        unset(format!("containers:\n{api}")),
+        vec![
+            "STATE_URL",
+            "QUEUE_URL",
+            "STORAGE_SCRATCH_BUCKET",
+            "STORAGE_FILES_SECRET_ACCESS_KEY",
+            "STORAGE_X",
+            "TOKEN"
+        ]
+    );
+}
