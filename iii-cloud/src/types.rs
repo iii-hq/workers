@@ -1443,6 +1443,10 @@ pub struct Check {
     pub problems: Vec<Problem>,
     pub run: Option<Run>,
     pub ready: bool,
+    /// `is_deployable`: the plan accepts it and no check here blocks it, the run-only ones
+    /// aside. Kept in step with `ready`, so the page never recomputes it.
+    #[serde(default)]
+    pub deployable: bool,
     pub report: String,
     /// The compose file it was checked with, from the repository root. When it
     /// is not the environment's, deploying this check switches the environment to it.
@@ -1725,6 +1729,10 @@ pub struct Status {
     pub project: Option<Project>,
     /// The selected environment's latest check.
     pub check: Option<Check>,
+    /// The latest check was made for a source the copy is no longer on (another branch,
+    /// folder or file picked since): Deploy refuses it (`SOURCE_CHANGED`) until the next check.
+    #[serde(default)]
+    pub check_stale: bool,
     /// Every kept check in short, of every environment, newest first (the
     /// latest 20, and the ones a merge, hand-off, pull request or deploy points at).
     #[serde(default)]

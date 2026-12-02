@@ -171,6 +171,7 @@ async fn setup(plan_value: Value) -> Setup {
         problems: vec![],
         run: Some(passed_run(&head)),
         ready: true,
+        deployable: true,
         report: String::new(),
         manifest: None,
         handoff_id: None,

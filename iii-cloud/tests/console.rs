@@ -449,7 +449,7 @@ fn seed_check(h: &Harness, console_port: u16) {
             },
             problems: vec![],
             run: None,
-            ready: false,
+            ready: false, deployable: false,
             report: String::new(),
             manifest: None,
             handoff_id: None,

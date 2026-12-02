@@ -101,7 +101,7 @@ async fn run_here_passes_all_seven_stages_on_the_fixture_app() {
             plan: serde_json::from_value(json!({"status": "clean", "fingerprint": null, "digest": null, "blocking": 0, "warnings": 0, "at_least": false,
                 "confirmations": {"resources": [], "overrides": []}, "web_candidates": null, "error": null})).unwrap(),
             here: HerePart { problems: 0, iii_version: Some("0.27.0".into()), accepts_cloud_block: true },
-            problems: vec![], run: None, ready: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![],
+            problems: vec![], run: None, ready: false, deployable: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![],
         });
     });
     start(&h.ctx, "chk".into()).await.unwrap();

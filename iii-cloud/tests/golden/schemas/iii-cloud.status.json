@@ -436,6 +436,11 @@
             },
             "type": "array"
           },
+          "deployable": {
+            "default": false,
+            "description": "`is_deployable`: the plan accepts it and no check here blocks it, the run-only ones aside. Kept in step with `ready`, so the page never recomputes it.",
+            "type": "boolean"
+          },
           "duration_ms": {
             "format": "uint64",
             "minimum": 0.0,
@@ -2913,6 +2918,11 @@
           }
         ],
         "description": "The selected environment's latest check."
+      },
+      "check_stale": {
+        "default": false,
+        "description": "The latest check was made for a source the copy is no longer on (another branch, folder or file picked since): Deploy refuses it (`SOURCE_CHANGED`) until the next check.",
+        "type": "boolean"
       },
       "checks": {
         "default": [],

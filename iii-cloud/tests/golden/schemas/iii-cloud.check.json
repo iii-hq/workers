@@ -791,6 +791,11 @@
         },
         "type": "array"
       },
+      "deployable": {
+        "default": false,
+        "description": "`is_deployable`: the plan accepts it and no check here blocks it, the run-only ones aside. Kept in step with `ready`, so the page never recomputes it.",
+        "type": "boolean"
+      },
       "duration_ms": {
         "format": "uint64",
         "minimum": 0.0,

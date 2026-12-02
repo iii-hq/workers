@@ -1805,6 +1805,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         duration_ms: started.elapsed().as_millis() as u64,
         report: report(&commit, &plan, None),
         ready: false,
+        deployable: false,
         plan,
         here,
         problems,
@@ -1856,6 +1857,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     } else {
         None
     };
+    check.deployable = is_deployable(&check);
     ctx.store.update(|s| {
         // The latest of the environment only when it is the selected one.
         let latest = s.environment_id() == Some(check.environment_id.as_str());
@@ -2112,6 +2114,7 @@ pub fn update_check(ctx: &Ctx, id: &str, f: impl FnOnce(&mut Check)) -> Option<C
             found.run.as_ref(),
             &found.commit,
         );
+        found.deployable = is_deployable(&found);
         found.report = report(&found.commit, &found.plan, found.run.as_ref());
         // Only the latest check of the environment is `check`; an older one stays in the history.
         let is_latest = s.check.as_ref().is_some_and(|c| c.id == found.id);

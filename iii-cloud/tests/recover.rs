@@ -81,7 +81,7 @@ async fn a_restart_fails_the_running_run_and_cleans_up_its_files() {
             },
             problems: vec![],
             run: Some(running),
-            ready: false,
+            ready: false, deployable: false,
             report: String::new(),
             manifest: None,
             handoff_id: None,

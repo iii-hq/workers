@@ -107,6 +107,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                 .map(|names| names.iter().cloned().collect())
                 .unwrap_or_default(),
             check: s.check.clone(),
+            check_stale: s.check.as_ref().is_some_and(|c| !s.source_unchanged(&c.id)),
             checks: s.checks.iter().map(CheckSummary::from).collect(),
             recent_projects: s
                 .recent_projects

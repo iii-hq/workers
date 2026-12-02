@@ -301,7 +301,7 @@ fn seed_selected(ctx: &Ctx) -> support::repo::Repo {
             },
             problems: vec![],
             run: None,
-            ready: false,
+            ready: false, deployable: false,
             report: String::new(),
             manifest: None,
             handoff_id: None,

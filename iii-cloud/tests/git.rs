@@ -390,7 +390,7 @@ fn a_check(env: &str, commit: &str) -> Check {
         },
         problems: vec![],
         run: None,
-        ready: false,
+        ready: false, deployable: false,
         report: String::new(),
         manifest: None,
         handoff_id: None,

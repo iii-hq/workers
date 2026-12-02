@@ -37,7 +37,7 @@ fn a_check(id: &str, commit: &str, run: Option<Run>) -> Check {
         },
         problems: vec![],
         run,
-        ready: false,
+        ready: false, deployable: false,
         report: String::new(),
         manifest: None,
         handoff_id: None,
