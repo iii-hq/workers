@@ -3,7 +3,7 @@
 // through `iii-cloud::api`; a read that fails or answers nothing hides its part.
 
 import type { Host } from '@iii-dev/console-ui'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
 import { envPageUrl, plural, when } from './model'
@@ -25,12 +25,15 @@ import type {
 export function usePlanBlock(host: Host, status: Status, envId: string, read: boolean) {
   const plan = useCloud<CloudPlan>(host, status, envId, read ? '/plan' : null)
   const p = plan.data
-  // When the person last pressed Check again, and when iii cloud last answered: an answer that is the same as before
-  // still says it was read again.
-  const [asked, setAsked] = useState(0)
-  const [at, setAt] = useState(0)
+  // Check again's presses, and how many a read has ended since; when iii cloud last answered: an answer that is the
+  // same as before still says it was read again, and a read that failed says that instead.
+  const asked = useRef(0)
+  const [ended, setEnded] = useState(0)
+  const [at, setAt] = useState<string | null>(null)
   useEffect(() => {
-    if (!plan.loading) setAt(Date.now())
+    if (plan.loading) return
+    setEnded(asked.current)
+    if (!plan.error) setAt(new Date().toISOString())
   }, [plan.loading])
   const issues = p && !p.can_deploy ? [...p.plan.issues, ...(p.plan.deploy_issues ?? [])].filter(blocks) : []
   return {
@@ -38,11 +41,12 @@ export function usePlanBlock(host: Host, status: Status, envId: string, read: bo
     source: p?.plan.source ?? null,
     again: {
       refetch: () => {
-        setAsked(Date.now())
+        asked.current += 1
         plan.refetch()
       },
-      checking: asked > at,
+      checking: asked.current > ended,
       at,
+      error: plan.error,
     },
   }
 }

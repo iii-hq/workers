@@ -559,9 +559,11 @@ export function NextCard({
           {LOCKED_WHY}
         </p>
       ) : null}
-      {again?.at && !again.checking ? (
+      {again && !again.checking && (again.error || again.at) ? (
         <p className="iii-cloud-desc iii-cloud-next-aside" role="status">
-          {`Checked ${clock(new Date(again.at).toISOString())}`}
+          {again.error
+            ? `Couldn't check again: ${again.error.message || again.error.code}`
+            : `Checked ${clock(again.at ?? '')}`}
         </p>
       ) : null}
       {again ? (
