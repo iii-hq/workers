@@ -1,0 +1,26 @@
+{
+  "name": "provider-antigravity",
+  "version": "0.2.0",
+  "private": true,
+  "description": "POC: the Antigravity CLI (agy acp) as the llm-router provider antigravity, with native function calling.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "packageManager": "pnpm@11.13.1",
+  "scripts": {
+    "build:bundle": "node scripts/build-bundle.mjs",
+    "start": "node src/index.ts",
+    "test": "node --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "iii-sdk": "0.26.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.25.12",
+    "typescript": "^5.9.0"
+  }
+}

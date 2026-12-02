@@ -1577,6 +1577,33 @@ workers:
       binary: provider-anthropic
       targets: *id001
     publish: true
+  provider-antigravity:
+    source:
+      path: provider-antigravity
+      package_manifest: package.json
+    artifact:
+      kind: javascript-bundle
+      workspace_root: provider-antigravity
+      runtime:
+        name: node
+        version: 22.20.0
+      package_manager:
+        name: pnpm
+        version: 11.13.1
+      lockfile: pnpm-lock.yaml
+      install_command:
+      - pnpm
+      - install
+      - --frozen-lockfile
+      build_command:
+      - pnpm
+      - run
+      - build:bundle
+      include:
+      - dist/bundle/index.mjs
+      - dist/bundle/mcp-stub.mjs
+      - iii.worker.yaml
+    publish: true
   provider-claude-code:
     source:
       path: provider-claude-code

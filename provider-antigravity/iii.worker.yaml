@@ -1,0 +1,22 @@
+iii: v1
+name: provider-antigravity
+language: javascript
+deploy: bundle
+iii_engine_version: ">=0.26.0"
+manifest: package.json
+license: Apache-2.0
+tags: [llm, provider, antigravity, agy, acp]
+description: POC llm-router provider `antigravity` that drives the Antigravity CLI (`agy acp`, Agent Client Protocol) on the host, reusing agy's own sign-in; the caller's functions reach the model as native tools.
+
+# No runtime.base_image: the worker must run on the host to reach the host's
+# `agy` binary and its sign-in (the OS keyring and ~/.gemini).
+runtime:
+  kind: javascript
+
+scripts:
+  install: if [ -f src/index.ts ]; then pnpm install --frozen-lockfile && pnpm run build:bundle; fi
+  start: node ./dist/bundle/index.mjs
+
+dependencies:
+  state: "latest"
+  llm-router: "latest"
