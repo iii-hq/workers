@@ -72,12 +72,14 @@ pub fn script(body: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// An agy whose `models` never ends: it writes the pid of its `sleep` to `<script>.pid`.
-pub fn stalled_models() -> String {
-    script(r#"if [ "$1" = models ]; then sleep 30 & echo $! > "$0.pid"; wait; fi"#)
+/// An agy whose `subcommand` (`models`, `usage`) never ends: it writes the pid of its `sleep` to `<script>.pid`.
+pub fn stalled(subcommand: &str) -> String {
+    script(&format!(
+        r#"if [ "$1" = {subcommand} ]; then sleep 30 & echo $! > "$0.pid"; wait; fi"#
+    ))
 }
 
-/// The pid `stalled_models` wrote, once it has.
+/// The pid `stalled` wrote, once it has.
 pub async fn stalled_pid(bin: &str) -> libc::pid_t {
     for _ in 0..400 {
         if let Some(pid) = std::fs::read_to_string(format!("{bin}.pid"))
@@ -88,7 +90,7 @@ pub async fn stalled_pid(bin: &str) -> libc::pid_t {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("agy models never started");
+    panic!("the stalled agy never started");
 }
 
 /// Waits (at most 3 s) for process `pid` to be gone: exited, or a zombie

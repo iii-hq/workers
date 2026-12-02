@@ -86,3 +86,10 @@
   font-size: 13px;
   color: var(--color-ink-faint);
 }
+
+[data-iii-ui="provider-antigravity"] .provider-antigravity-quota-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}

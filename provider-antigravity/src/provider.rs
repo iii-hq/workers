@@ -31,7 +31,7 @@ use tokio::task::AbortHandle;
 use crate::acp::{TurnEvent, fired};
 use crate::antigravity::{
     AgentModel, Antigravity, BinaryProbe, Credentials, DEFAULT_MODEL, ICON_SVG, Login,
-    PROMPT_OVERHEAD_TOKENS, TurnOptions, TurnResult, default_model,
+    PROMPT_OVERHEAD_TOKENS, QuotaGroup, TurnOptions, TurnResult, default_model, usage_limit_error,
 };
 use crate::frames::Frames;
 use crate::prompt::{host_instructions, render_prompt, upstream_model};
@@ -51,6 +51,11 @@ const SHUTDOWN_SETTLE: Duration = Duration::from_millis(5_000);
 pub const CONTEXT_WINDOW: u64 = 200_000;
 pub const MAX_OUTPUT_TOKENS: u64 = 64_000;
 const TOKEN_KEY: &str = "registration_token";
+/// `status` reads the quota again once its reading is this old.
+const QUOTA_MAX_AGE: Duration = Duration::from_secs(300);
+/// Check again and a turn that hit the quota read it again, but at most this
+/// often after a read that worked (a failed one, they read again at once).
+const QUOTA_MIN_AGE: Duration = Duration::from_secs(60);
 
 /// The result of a model listing or a turn, as the settings screen reports it.
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +106,19 @@ pub struct Status {
     pub registered: bool,
     pub last_turn_error: Option<TurnError>,
     pub login: Login,
+    /// The current binary's last `agy usage` reading: `null` until there is one.
+    pub quota: Option<QuotaReading>,
+}
+
+/// One `agy usage --json`, read in the background.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct QuotaReading {
+    pub read_at_ms: i64,
+    /// The agy binary it read: another binary's reading is not shown.
+    pub bin: String,
+    /// Empty when the read failed.
+    pub groups: Vec<QuotaGroup>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -123,6 +141,14 @@ pub struct TurnError {
 pub struct RefreshResponse {
     /// The models now registered, `default` included.
     pub count: usize,
+}
+
+/// The last quota reading, and the one read in flight.
+#[derive(Default)]
+struct Quota {
+    reading: Option<QuotaReading>,
+    /// Stopped on shutdown, so an `agy usage` in flight goes with it.
+    task: Option<AbortHandle>,
 }
 
 #[derive(Default)]
@@ -150,6 +176,7 @@ pub struct Provider {
     // What the settings screen reports; kept in memory only.
     listing: Mutex<Option<Outcome>>,
     last_turn_error: Mutex<Option<Outcome>>,
+    quota: Mutex<Quota>,
     registered: AtomicBool,
     shutdown: watch::Sender<bool>,
     /// Streams in flight, awaited (briefly) on shutdown.
@@ -169,6 +196,7 @@ impl Provider {
             rebind: Mutex::new(Rebind::default()),
             listing: Mutex::new(None),
             last_turn_error: Mutex::new(None),
+            quota: Mutex::new(Quota::default()),
             registered: AtomicBool::new(false),
             shutdown: watch::Sender::new(false),
             active: watch::Sender::new(0),
@@ -220,7 +248,7 @@ impl Provider {
                 async move { Ok::<_, Error>(provider.status().await) }
             })
             .description(format!(
-                "{DISPLAY_NAME}: host, binary, version, sign-in state, model count and last error."
+                "{DISPLAY_NAME}: host, binary, version, sign-in state, model count, last error and quota."
             )),
         );
         let provider = self.clone();
@@ -229,6 +257,8 @@ impl Provider {
             RegisterFunction::new_async(move |_request: RefreshModelsRequest| {
                 let provider = provider.clone();
                 async move {
+                    // Check again reads the quota again too, in the background.
+                    provider.read_quota(QUOTA_MIN_AGE);
                     provider.refresh().await;
                     let count = lock(&provider.models).len() + 1;
                     Ok::<_, Error>(RefreshResponse { count })
@@ -251,8 +281,13 @@ impl Provider {
         drop(self.rebind_and_declare());
     }
 
-    pub async fn status(&self) -> Status {
+    pub async fn status(self: &Arc<Self>) -> Status {
+        self.read_quota(QUOTA_MAX_AGE);
         let probe = self.agent.probe().await;
+        let quota = lock(&self.quota)
+            .reading
+            .clone()
+            .filter(|reading| reading.bin == probe.binary.path);
         let listing = lock(&self.listing).clone();
         let last_turn_error = lock(&self.last_turn_error).clone();
         let failed = listing.as_ref().filter(|listing| !listing.ok);
@@ -281,13 +316,49 @@ impl Provider {
                 at: error.at,
             }),
             login: probe.login,
+            quota,
         }
+    }
+
+    /// Reads the quota in the background, unless a read is in flight or the
+    /// current binary's last reading is younger than `max_age`. A failed
+    /// reading holds off only `status` (agy may be signed in since).
+    fn read_quota(self: &Arc<Self>, max_age: Duration) {
+        let bin = self.agent.binary().path;
+        let mut quota = lock(&self.quota);
+        let fresh = quota.reading.as_ref().is_some_and(|reading| {
+            reading.bin == bin
+                && (reading.error.is_none() || max_age == QUOTA_MAX_AGE)
+                && now_ms() - reading.read_at_ms < max_age.as_millis() as i64
+        });
+        let reading = quota.task.as_ref().is_some_and(|task| !task.is_finished());
+        // Checked under the lock close() takes: a read started after it would outlive the worker.
+        if fresh || reading || self.closed() {
+            return;
+        }
+        let provider = self.clone();
+        let task = tokio::spawn(async move {
+            let (groups, error) = match provider.agent.usage(&bin).await {
+                Ok(groups) => (groups, None),
+                Err(error) => (Vec::new(), Some(error.message)),
+            };
+            lock(&provider.quota).reading = Some(QuotaReading {
+                read_at_ms: now_ms(),
+                bin,
+                groups,
+                error,
+            });
+        });
+        quota.task = Some(task.abort_handle());
     }
 
     /// Aborts every turn and the registration loop, then waits briefly for the turns to report.
     pub async fn close(&self) {
         self.shutdown.send_replace(true);
         if let Some(task) = &lock(&self.rebind).task {
+            task.abort();
+        }
+        if let Some(task) = &lock(&self.quota).task {
             task.abort();
         }
         let mut active = self.active.subscribe();
@@ -434,7 +505,7 @@ impl Provider {
 
     /// `provider::antigravity::stream` on a sink already open (`writer_ref`
     /// is not read): the tests' way in, with a sink of their own.
-    pub async fn stream_to(&self, input: ProviderStreamInput, sink: Arc<dyn FrameSink>) {
+    pub async fn stream_to(self: &Arc<Self>, input: ProviderStreamInput, sink: Arc<dyn FrameSink>) {
         // Router abort: `request_id` is the `resolution_key` it sent on every stream attempt.
         let abort = input
             .resolution_key
@@ -506,14 +577,14 @@ impl Provider {
     }
 
     async fn turn(
-        &self,
+        self: &Arc<Self>,
         input: ProviderStreamInput,
         frames: &Mutex<Frames>,
         cancel: watch::Receiver<bool>,
         by_shutdown: &AtomicBool,
     ) {
         if self.closed() {
-            lock(frames).error(&shutting_down(), ErrorKind::Transient);
+            lock(frames).error(&shutting_down(), ErrorKind::Transient, None);
             return;
         }
         let tools: Vec<AgentFunction> = input
@@ -531,8 +602,9 @@ impl Provider {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
+        let model = upstream_model(&input.model);
         let options = TurnOptions {
-            model: upstream_model(&input.model),
+            model: model.clone(),
             effort: input.thinking_level.map(|level| effort_name(level).into()),
             system_prompt,
             prompt: render_prompt(&input.messages),
@@ -585,17 +657,33 @@ impl Provider {
             }
             // A shutdown is not the user's cancel: report it as retryable, not as an aborted turn.
             Ok(TurnResult::Aborted) if by_shutdown.load(Ordering::SeqCst) => {
-                frames.error(&shutting_down(), ErrorKind::Transient);
+                frames.error(&shutting_down(), ErrorKind::Transient, None);
             }
             Ok(TurnResult::Aborted) => frames.finish(StopReason::Aborted, None),
             Ok(TurnResult::Failed { message, kind }) => {
                 *lock(&self.last_turn_error) = Some(Outcome::failed(bin, message.clone(), kind));
-                frames.error(&message, kind);
+                frames.error(&message, kind, None);
+            }
+            // rate_limited with usage_limit: the router does not retry it against the wall.
+            Ok(TurnResult::UsageLimit { message }) => {
+                let (message, details) = {
+                    let quota = lock(&self.quota);
+                    let groups = quota
+                        .reading
+                        .as_ref()
+                        .filter(|reading| reading.bin == bin)
+                        .map_or(&[][..], |reading| &reading.groups);
+                    usage_limit_error(&model, &message, groups, now_ms())
+                };
+                let kind = ErrorKind::RateLimited;
+                *lock(&self.last_turn_error) = Some(Outcome::failed(bin, message.clone(), kind));
+                frames.error(&message, kind, Some(details));
+                self.read_quota(QUOTA_MIN_AGE);
             }
             Err(message) => {
                 let kind = ErrorKind::Transient;
                 *lock(&self.last_turn_error) = Some(Outcome::failed(bin, message.clone(), kind));
-                frames.error(&message, kind);
+                frames.error(&message, kind, None);
             }
         }
     }
