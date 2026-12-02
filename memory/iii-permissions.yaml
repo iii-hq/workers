@@ -40,3 +40,4 @@ rules:
   # Pinning is the user's: a pinned memory is untouchable by every automatic
   # path, and no turn may update or delete it.
   - '!memory::pin'
+  # memory::conversations stays allowed, as memory::recall is: its gate is the bank filter, the in-turn own-bank rule and redaction; an operator who wants it gated adds '!memory::conversations'.

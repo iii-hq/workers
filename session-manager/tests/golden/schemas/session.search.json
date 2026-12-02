@@ -33,6 +33,15 @@
           "null"
         ]
       },
+      "origin": {
+        "additionalProperties": true,
+        "default": null,
+        "description": "Search only the messages this entry `origin` subset covers: an assistant message whose own `origin` holds every key with an equal value, and the person's messages it answers. The title is not searched, and each hit's `snippet.origin` echoes these keys. Absent or `{}` means no filter.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "query": {
         "description": "Words to look for, in any order; each may be a word's start or carry a typo. An empty query returns no hits. At most 256 characters and 16 words; longer is `session/invalid_request`.",
         "type": "string"
@@ -157,6 +166,14 @@
           "entry_id": {
             "description": "The message's entry id.",
             "type": "string"
+          },
+          "origin": {
+            "additionalProperties": true,
+            "description": "Under an `origin` filter only: the filter's keys with the values of the stamp that put this message in scope, the proof the filter was applied.",
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "ranges": {
             "description": "The matched words in `text`, UTF-16 code units, sorted.",
