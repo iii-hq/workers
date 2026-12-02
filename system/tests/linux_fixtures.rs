@@ -35,12 +35,21 @@ fn probe(root: &Path) -> Probe {
 fn scratch(name: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     copy_tree(&fixture_source(name), dir.path());
-    // NTFS cannot check out the colon in a sysfs RAPL domain name. Restore
-    // the kernel spelling only in this Linux test's private fixture tree.
-    let powercap = dir.path().join("sys/class/powercap");
-    let portable = powercap.join("intel-rapl-0");
-    if portable.is_dir() {
-        std::fs::rename(portable, powercap.join("intel-rapl:0")).unwrap();
+    // Git for Windows cannot check out colons or literal backslashes. Only the
+    // Linux test tree needs the exact names used by sysfs and systemd.
+    for (parent, stored, native) in [
+        ("sys/class/powercap", "intel-rapl-0", "intel-rapl:0"),
+        (
+            "sys/fs/cgroup/machine.slice",
+            "machine-qemu-1-win11.scope",
+            r"machine-qemu\x2d1\x2dwin11.scope",
+        ),
+    ] {
+        let parent = dir.path().join(parent);
+        let stored = parent.join(stored);
+        if stored.is_dir() {
+            std::fs::rename(stored, parent.join(native)).unwrap();
+        }
     }
     dir
 }
