@@ -150,7 +150,7 @@ for each moved key.
 | `on_error` | `"fail"` | `"continue"`: a failed or cancelled node counts as finished with a `null` result, so its readers run and the run can complete. The error stays in `node_errors`. |
 | `label` | none | Session title (fanout copies get ` #<i>`, loop passes ` #it<k>`) and `node_details.label`. 1 to 80 characters. |
 | `phase` | none | Group counted in `workflow::status` `phases`. 1 to 80 characters. |
-| `loop` | none | Repeat this node and its `body` while a field of its result holds; see [Loops](#loops). |
+| `loop` | none | Repeat this node and its `body` while a condition on a field of its result holds; see [Loops](#loops). |
 
 **The model.** A node that omits `model` and `provider` runs on the caller's
 model, read once at start from the caller session's `harness::status`
@@ -291,7 +291,7 @@ without repeating calls that already returned, and to deliver its result.
 ## Loops
 
 A `loop` on a node (the loop node) runs it and its `body` nodes again while a
-field of its JSON result equals a string, as a do-while:
+condition on a field of its JSON result holds, as a do-while:
 
 ```jsonc
 "work":   {"task": "Implement the ticket; fix every finding in loop_previous.", "profile": "deepwork-impl",
@@ -305,16 +305,36 @@ field of its JSON result equals a string, as a do-while:
 "report": {"task": "Report the outcome.", "reads": "verify"}
 ```
 
-- `while.field` is a dotted path into the loop node's result; a missing field,
-  a non-string value or a null result ends the loop. `max_repeats` (1 to 9)
+- `while` is `field`, a dotted path into the loop node's result, and exactly
+  one operator:
+
+  | Operator | The loop repeats while the field is |
+  |---|---|
+  | `"equals": "reject"` | this string |
+  | `"not_equals": "pass"` | a string other than this one |
+  | `"in": ["reject", "partial"]` | one of these strings |
+  | `"lt"`, `"lte"`, `"gt"`, `"gte"`: a number | a number below, at most, above or at least it (`{"field": "errors", "gt": 0}`) |
+  | `"is": true` or `"is": false` | this boolean |
+
+  A missing field, a value of another type (the string `"3"` for `gt`, `0`
+  for `is: false`) or a null result ends the loop. `max_repeats` (1 to 100)
   counts passes after the first, so `2` means at most 3 passes. The loop node
-  must have a `schema`, and when its schema declares the field (and an `enum`
-  for it), the start checks `field` and `equals` against it. The start refuses
-  a field whose declared `type` is not `string`, and a field the schema does
-  not list in `required`: each segment of the path must be in the `required`
-  of its enclosing object, even with `additionalProperties`, unless that level
-  uses `anyOf`, `oneOf`, `allOf` or `$ref`. A result without the field ends the
-  loop after one pass.
+  must have a `schema`, and when its schema declares the field, the start
+  checks the operator against it: the declared `type` must be `string` for
+  `equals`, `not_equals` and `in` (and each of their strings in the field's
+  `enum`, when it has one), `number` or `integer` for `lt`, `lte`, `gt` and
+  `gte`, and `boolean` for `is`. The start also refuses a field the schema
+  does not list in `required`: each segment of the path must be in the
+  `required` of its enclosing object, even with `additionalProperties`, unless
+  that level uses `anyOf`, `oneOf`, `allOf` or `$ref`. A result without the
+  field ends the loop after one pass.
+- `stall` (optional) ends the loop when a number stops going down:
+  `"stall": {"field": "open_findings", "passes": 2}` ends it once
+  `open_findings` was not lower than in the pass before for 2 passes in a row
+  (the first pass has none before it, so it never counts). A missing or
+  non-number value counts as not lower. `passes` is at least 1 and below
+  `max_repeats`, and the start checks `stall.field` like `while.field`, as a
+  number.
 - A new pass starts only when every node of the loop is `done` in the last
   pass. A failed node ends the loop, even with `on_error: "continue"`; to
   retry a pass that timed out, set the body node's `retries`.
@@ -336,10 +356,15 @@ field of its JSON result equals a string, as a do-while:
   `workflow::node-result` and `<id>#it<k>`. Without `on_error: "continue"`, a
   failed pass of any node of a loop the output needs fails the run.
 - Put the loop node in `output`, or read it from a later node. After the run,
-  a result whose `while.field` still equals `equals` means the loop gave up:
-  the repeats ran out, or a node of the last pass failed (see `failed_nodes`).
-  Any other value means the condition stopped holding. The pass count is the
-  number of `<id>#it<k>` uids in `nodes`, plus one.
+  a result that still meets `while` means the loop gave up: the repeats ran
+  out, `stall` ended it, or a node of the last pass failed (see
+  `failed_nodes`). Any other value means the condition stopped holding. The
+  pass count is the number of `<id>#it<k>` uids in `nodes`, plus one.
+- Pass numbers have as many digits as they need (`v#it10`), so a uid sorted
+  as text puts `v#it10` before `v#it2`. The `workflow::status` maps are keyed
+  by uid in text order; take the pass number from the uid. `node_details`
+  picks, `result_error` and `failed_nodes` list, and the console shows each
+  loop's passes in number order.
 - Say in the `task` of each node of the loop how to use `loop_previous` (for
   example: fix every finding in it). A body node whose result is the work
   itself (a text or a JSON document, nothing left on disk) starts every pass
@@ -360,7 +385,8 @@ field of its JSON result equals a string, as a do-while:
 - `nodes` also lists the nodes that have not started as `pending`. An
   unexpanded fanout appears once under its node id; a fanout over an empty
   array lists nothing. Each loop pass is listed under its own `<id>#it<k>` uid,
-  in `nodes`, `node_errors`, `node_results` and `node_details`.
+  in `nodes`, `node_errors`, `node_results` and `node_details`. These maps are
+  keyed in text order (`v#it10` before `v#it2`).
 - `phases` counts node uids per `phase`: `{"code": {"total": 2, "done": 0,
   "failed": 0, "cancelled": 0, "running": 1}}`. `failed` includes the
   `cancelled` ones. Nodes without a
@@ -368,8 +394,9 @@ field of its JSON result equals a string, as a do-while:
   once, so `total` grows with every repeat.
 
 With `details: true` it adds `node_details` for at most 100 uids (running
-first, then pending, failed, cancelled, done) and `details_truncated: true`
-when it cut the list:
+first, then pending, failed, cancelled, done; within each, by uid with a
+loop's passes in number order) and `details_truncated: true` when it cut the
+list:
 
 ```jsonc
 "node_details": {"kan-12": {
@@ -467,13 +494,17 @@ only its own runs. The console's Workflow section calls it.
   text.
 - **Loops are bounded and quiet.** Each pass is a new session; continuity is
   the work it leaves behind plus `loop_previous` and, for a body node,
-  `own_previous`. A loop ends without an error when its repeats run out, when
-  the condition reads a missing field, or when a pass would push the run past
-  50,000 materialized nodes. Put the loop node in `output`, or read it from a
-  later node: a last result whose `while.field` still equals `equals` means
-  the loop gave up (the repeats ran out, or a node of the last pass failed;
-  see `failed_nodes`), any other value means the condition stopped holding,
-  and the pass count is the number of `<id>#it<k>` uids in `nodes`, plus one.
+  `own_previous`. A loop ends without an error when its repeats run out (at
+  most 100 after the first pass), when the condition reads a missing field or
+  a value of another type, when its `stall` stop fires, or when a pass would
+  push the run past 50,000 materialized nodes. Put the loop node in `output`,
+  or read it from a later node: a last result that still meets `while` means
+  the loop gave up (the repeats ran out, `stall` ended it, or a node of the
+  last pass failed; see `failed_nodes`), any other value means the condition
+  stopped holding, and the pass count is the number of `<id>#it<k>` uids in
+  `nodes`, plus one. `while` compares one field with one operator, and
+  `stall` looks back one pass at a time; anything else is the loop node's
+  judgement, written into its result.
   Say in the `task` of each node of the loop how to use `loop_previous` (for
   example: fix every finding in it), and in a body node that answers with the
   work itself, to build on `own_previous`. No node of a loop can fan out.

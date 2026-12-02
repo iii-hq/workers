@@ -642,21 +642,24 @@ pub(crate) fn summarize_failure(nodes: &BTreeMap<String, NodeCheckpoint>) -> Opt
     }
 }
 
-/// One sorted `node '<uid>': <error>` line per node in one of `states`.
+/// One `node '<uid>': <error>` line per node in one of `states`, by uid with a
+/// loop's passes in number order (`v#it2` before `v#it10`).
 pub(crate) fn node_errors(
     nodes: &BTreeMap<String, NodeCheckpoint>,
     states: &[NodeState],
 ) -> Vec<String> {
-    let mut errs: Vec<String> = nodes
+    let mut failed: Vec<_> = nodes
         .iter()
         .filter(|(_, cp)| states.contains(&cp.state))
+        .collect();
+    failed.sort_by_key(|&(uid, _)| ids::split_iteration(uid));
+    failed
+        .into_iter()
         .map(|(uid, cp)| match &cp.result_error {
             Some(e) => format!("node '{uid}': {e}"),
             None => format!("node '{uid}' failed"),
         })
-        .collect();
-    errs.sort();
-    errs
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -2026,6 +2029,21 @@ mod tests {
         assert_eq!(
             summarize_failure(&nodes),
             Some("node 'a': boom; node 'b' failed".to_string())
+        );
+    }
+
+    #[test]
+    fn summarize_failure_lists_loop_passes_in_number_order() {
+        let mut nodes = BTreeMap::new();
+        for uid in ["v#it10", "v#it2", "v", "w"] {
+            nodes.insert(uid.to_string(), failed_cp(None));
+        }
+        assert_eq!(
+            summarize_failure(&nodes),
+            Some(
+                "node 'v' failed; node 'v#it2' failed; node 'v#it10' failed; node 'w' failed"
+                    .into()
+            )
         );
     }
 

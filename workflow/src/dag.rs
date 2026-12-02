@@ -1,11 +1,12 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use serde_json::Value;
+use serde_json::{Number, Value};
 
 use crate::ids::{iter_uid, node_uid, split_iteration};
 use crate::types::{
-    LoopCondition, NodeCheckpoint, NodeDef, NodeState, OnError, OutputFrom, RunStatus, WorkflowDef,
-    WorkflowRunRecord,
+    LoopCondition, NodeCheckpoint, NodeDef, NodeState, OnError, OutputFrom, RunStatus, StallSpec,
+    WorkflowDef, WorkflowRunRecord,
 };
 
 // ponytail: generous cap so a runaway `over` array can't materialize unbounded
@@ -66,19 +67,105 @@ pub fn last_uid(record: &WorkflowRunRecord, node_id: &str) -> String {
     iter_uid(node_id, last_pass(record, node_id))
 }
 
-/// `cond.field` (a dotted path) of `result` is the string `cond.equals`. A missing
-/// field, a non-string value or no result does not hold. Pure.
+/// The value at `field`, a dotted path, of `result`.
+fn field_at<'a>(result: Option<&'a Value>, field: &str) -> Option<&'a Value> {
+    result.and_then(|r| field.split('.').try_fold(r, |cur, seg| cur.get(seg)))
+}
+
+/// Orders two JSON numbers exactly: integers (i64 or u64, either sign) as
+/// integers, an integer against a float without rounding the integer, and two
+/// floats as f64.
+fn cmp_numbers(a: &Number, b: &Number) -> Option<Ordering> {
+    let int = |n: &Number| {
+        n.as_i64()
+            .map(i128::from)
+            .or_else(|| n.as_u64().map(i128::from))
+    };
+    match (int(a), int(b)) {
+        (Some(a), Some(b)) => Some(a.cmp(&b)),
+        (Some(a), None) => cmp_int_float(a, b.as_f64()?),
+        (None, Some(b)) => cmp_int_float(b, a.as_f64()?).map(Ordering::reverse),
+        (None, None) => a.as_f64()?.partial_cmp(&b.as_f64()?),
+    }
+}
+
+/// `i` against `f` with no rounding: an f64's integer part is exact, so compare
+/// it as an integer and break a tie on the fraction.
+fn cmp_int_float(i: i128, f: f64) -> Option<Ordering> {
+    let whole = f.trunc();
+    let bound = 2f64.powi(127);
+    if !whole.is_finite() {
+        return None;
+    }
+    // Every i64 and u64 lies inside +-2^127, so a float past it orders by its sign.
+    if whole >= bound {
+        return Some(Ordering::Less);
+    }
+    if whole < -bound {
+        return Some(Ordering::Greater);
+    }
+    Some(
+        i.cmp(&(whole as i128))
+            .then(0f64.partial_cmp(&(f - whole))?),
+    )
+}
+
+/// `cond.field` (a dotted path) of `result` meets the operator `cond` sets. A
+/// missing field, a value of another type or no result does not hold. Pure.
 fn condition_holds(cond: &LoopCondition, result: Option<&Value>) -> bool {
-    let leaf = result.and_then(|r| cond.field.split('.').try_fold(r, |cur, seg| cur.get(seg)));
-    leaf.and_then(Value::as_str) == Some(cond.equals.as_str())
+    let Some(leaf) = field_at(result, &cond.field) else {
+        return false;
+    };
+    let s = leaf.as_str();
+    let ord = |v: &Number| leaf.as_number().and_then(|x| cmp_numbers(x, v));
+    // One verdict per set operator. The start admits exactly one; with none set
+    // the condition does not hold, so an unchecked definition cannot loop on.
+    let mut verdicts = [
+        cond.equals.as_deref().map(|v| s == Some(v)),
+        cond.not_equals
+            .as_deref()
+            .map(|v| s.is_some_and(|s| s != v)),
+        cond.one_of
+            .as_ref()
+            .map(|vs| s.is_some_and(|s| vs.iter().any(|v| v == s))),
+        cond.lt
+            .as_ref()
+            .map(|v| ord(v).is_some_and(Ordering::is_lt)),
+        cond.lte
+            .as_ref()
+            .map(|v| ord(v).is_some_and(Ordering::is_le)),
+        cond.gt
+            .as_ref()
+            .map(|v| ord(v).is_some_and(Ordering::is_gt)),
+        cond.gte
+            .as_ref()
+            .map(|v| ord(v).is_some_and(Ordering::is_ge)),
+        cond.is.map(|v| leaf.as_bool() == Some(v)),
+    ]
+    .into_iter()
+    .flatten()
+    .peekable();
+    verdicts.peek().is_some() && verdicts.all(|held| held)
+}
+
+/// The stall stop of loop node `id` fires after its pass `k`: in each of the
+/// last `stall.passes` passes `stall.field` did not go down from the pass before
+/// (a missing or non-number value counts as not down). Pure.
+fn stalled(stall: &StallSpec, id: &str, k: u32, results: &BTreeMap<String, Value>) -> bool {
+    let at = |j| field_at(results.get(&iter_uid(id, j)), &stall.field).and_then(Value::as_number);
+    let down = |j| match (at(j), at(j - 1)) {
+        (Some(now), Some(before)) => cmp_numbers(now, before).is_some_and(Ordering::is_lt),
+        _ => false,
+    };
+    k >= stall.passes && !(k + 1 - stall.passes..=k).any(down)
 }
 
 /// Start the next pass of every loop whose last pass `k` finished: when every node
 /// of the loop is Done at pass `k`, `while` holds on the loop node's pass-`k` result
 /// and `k < max_repeats`, insert a default Pending checkpoint `<node>#it<k+1>` for
 /// every node of the loop, all or none. A failed or cancelled node (even a tolerated
-/// one), a false condition, the repeat limit or the run-wide node cap ends the loop
-/// quietly. A second call adds nothing. Returns the loop node ids that got a pass;
+/// one), a false condition, the repeat limit, the stall stop or the run-wide node
+/// cap ends the loop quietly. A second call adds nothing. Returns the loop node ids that got a pass;
 /// the caller persists the record. Call it before `expand_ready_fanouts` and
 /// `ready_frontier`, so readers of a loop node see its new pass.
 pub fn expand_ready_loops(
@@ -104,6 +191,10 @@ pub fn expand_ready_loops(
         if !pass_done
             || k >= spec.max_repeats
             || !condition_holds(&spec.cond, results.get(&iter_uid(id, k)))
+            || spec
+                .stall
+                .as_ref()
+                .is_some_and(|s| stalled(s, id, k, results))
             || record.nodes.len() + members.len() > MAX_TOTAL_NODES
         {
             continue;
@@ -1803,7 +1894,8 @@ mod tests {
     fn condition_holds_compares_field_by_equality() {
         let cond = LoopCondition {
             field: "review.verdict".into(),
-            equals: "reject".into(),
+            equals: Some("reject".into()),
+            ..Default::default()
         };
         let holds = |v: Value| condition_holds(&cond, Some(&v));
         assert!(holds(json!({"review": {"verdict": "reject"}})));
@@ -1817,12 +1909,237 @@ mod tests {
         assert!(!condition_holds(&cond, None), "no result");
         let flag = LoopCondition {
             field: "ok".into(),
-            equals: "true".into(),
+            equals: Some("true".into()),
+            ..Default::default()
         };
         assert!(
             !condition_holds(&flag, Some(&json!({"ok": true}))),
             "a non-string value never equals the string"
         );
+    }
+
+    #[test]
+    fn condition_holds_for_each_operator_on_its_type_only() {
+        let cond = |op: Value| -> LoopCondition {
+            let mut c = json!({"field": "f"});
+            c.as_object_mut()
+                .unwrap()
+                .extend(op.as_object().unwrap().clone());
+            serde_json::from_value(c).unwrap()
+        };
+        let holds = |op: Value, f: Value| condition_holds(&cond(op), Some(&json!({"f": f})));
+        // (operator, values that hold, values that do not: another value, another type, null)
+        let cases = [
+            (
+                json!({"not_equals": "pass"}),
+                vec![json!("reject")],
+                vec![json!("pass"), json!(1), json!(null)],
+            ),
+            (
+                json!({"in": ["a", "b"]}),
+                vec![json!("a"), json!("b")],
+                vec![json!("c"), json!(["a"]), json!(null)],
+            ),
+            (
+                json!({"lt": 3}),
+                vec![json!(2), json!(2.5)],
+                vec![json!(3), json!("1"), json!(null)],
+            ),
+            (
+                json!({"lte": 3}),
+                vec![json!(3), json!(-1)],
+                vec![json!(3.5), json!("3"), json!(null)],
+            ),
+            (
+                json!({"gt": 0}),
+                vec![json!(1), json!(0.1)],
+                vec![json!(0), json!(true), json!(null)],
+            ),
+            (
+                json!({"gte": 0}),
+                vec![json!(0), json!(7)],
+                vec![json!(-1), json!("0"), json!(null)],
+            ),
+            // 2^53: as f64, 2^53 + 1 rounds down to it; integers compare exactly.
+            (
+                json!({"gt": 9_007_199_254_740_992_u64}),
+                vec![json!(9_007_199_254_740_993_u64), json!(u64::MAX)],
+                vec![json!(9_007_199_254_740_992_u64), json!(-1), json!(null)],
+            ),
+            (
+                json!({"lte": 9_007_199_254_740_992_u64}),
+                vec![json!(9_007_199_254_740_992_u64), json!(i64::MIN)],
+                vec![
+                    json!(9_007_199_254_740_993_u64),
+                    json!(u64::MAX),
+                    json!(null),
+                ],
+            ),
+            // A float threshold against an integer result compares without rounding.
+            (
+                json!({"gt": 9_007_199_254_740_992.0}),
+                vec![json!(9_007_199_254_740_993_u64), json!(1e300)],
+                vec![json!(9_007_199_254_740_992_u64), json!(-1), json!(null)],
+            ),
+            (
+                json!({"lt": -2.5}),
+                vec![json!(-3), json!(i64::MIN)],
+                vec![json!(-2), json!(-2.5), json!(u64::MAX)],
+            ),
+            (
+                json!({"is": true}),
+                vec![json!(true)],
+                vec![json!(false), json!("true"), json!(null)],
+            ),
+            (
+                json!({"is": false}),
+                vec![json!(false)],
+                vec![json!(true), json!(0), json!(null)],
+            ),
+        ];
+        for (op, yes, no) in cases {
+            for v in yes {
+                assert!(holds(op.clone(), v.clone()), "{op} on {v}");
+            }
+            for v in no {
+                assert!(!holds(op.clone(), v.clone()), "{op} must not hold on {v}");
+            }
+            assert!(
+                !condition_holds(&cond(op.clone()), Some(&json!({}))),
+                "{op}: missing field"
+            );
+            assert!(!condition_holds(&cond(op.clone()), None), "{op}: no result");
+        }
+        assert!(
+            !holds(json!({}), json!(1)),
+            "a condition without an operator does not hold"
+        );
+    }
+
+    #[test]
+    fn stall_fires_after_passes_in_a_row_without_a_decrease() {
+        let stall = StallSpec {
+            field: "n".into(),
+            passes: 2,
+        };
+        let results = |ns: &[Value]| -> BTreeMap<String, Value> {
+            ns.iter()
+                .enumerate()
+                .map(|(k, n)| (iter_uid("v", k as u32), json!({"n": n})))
+                .collect()
+        };
+        let fires = |ns: &[Value]| stalled(&stall, "v", ns.len() as u32 - 1, &results(ns));
+        assert!(!fires(&[json!(5)]), "no previous pass");
+        assert!(!fires(&[json!(5), json!(5)]), "one flat pass is not two");
+        assert!(fires(&[json!(5), json!(5), json!(6)]), "flat then up");
+        assert!(
+            !fires(&[json!(5), json!(5), json!(4)]),
+            "the last pass went down"
+        );
+        assert!(
+            !fires(&[json!(5), json!(4), json!(4)]),
+            "a decrease inside the window"
+        );
+        assert!(
+            fires(&[json!(9), json!(4), json!(4), json!(4)]),
+            "only the last two count"
+        );
+        assert!(
+            fires(&[json!(5), json!(4), json!(null), json!("3")]),
+            "a missing or non-number value counts as not down"
+        );
+        let one = StallSpec {
+            field: "n".into(),
+            passes: 1,
+        };
+        assert!(stalled(&one, "v", 1, &results(&[json!(3), json!(3)])));
+        assert!(!stalled(&one, "v", 1, &results(&[json!(3), json!(2.5)])));
+        let (big, bigger) = (
+            json!(9_007_199_254_740_992_u64),
+            json!(9_007_199_254_740_993_u64),
+        );
+        assert!(
+            !stalled(&one, "v", 1, &results(&[bigger.clone(), big.clone()])),
+            "2^53 + 1 to 2^53 went down"
+        );
+        assert!(stalled(&one, "v", 1, &results(&[big, bigger.clone()])));
+        let big_float = json!(9_007_199_254_740_992.0);
+        assert!(
+            !stalled(&one, "v", 1, &results(&[bigger.clone(), big_float.clone()])),
+            "2^53 + 1 to 2^53.0 went down"
+        );
+        assert!(stalled(&one, "v", 1, &results(&[big_float, bigger])));
+    }
+
+    #[test]
+    fn loop_stall_stop_ends_the_loop_while_the_condition_still_holds() {
+        let mut d = loop_def(5);
+        d.nodes
+            .get_mut("v")
+            .unwrap()
+            .loop_spec
+            .as_mut()
+            .unwrap()
+            .stall = Some(StallSpec {
+            field: "open".into(),
+            passes: 1,
+        });
+        let (mut r, mut results) = first_pass_done("reject");
+        results.insert("v".into(), json!({"verdict": "reject", "open": 3}));
+        assert_eq!(
+            expand_ready_loops(&d, &mut r, &results),
+            vec!["v"],
+            "no previous pass yet"
+        );
+        set_done(&mut r, &mut results, "w#it1", json!("work 1"));
+        set_done(
+            &mut r,
+            &mut results,
+            "v#it1",
+            json!({"verdict": "reject", "open": 2}),
+        );
+        assert_eq!(
+            expand_ready_loops(&d, &mut r, &results),
+            vec!["v"],
+            "went down"
+        );
+        set_done(&mut r, &mut results, "w#it2", json!("work 2"));
+        set_done(
+            &mut r,
+            &mut results,
+            "v#it2",
+            json!({"verdict": "reject", "open": 2}),
+        );
+        assert!(
+            expand_ready_loops(&d, &mut r, &results).is_empty(),
+            "stalled"
+        );
+        assert!(!r.nodes.contains_key("v#it3"));
+    }
+
+    #[test]
+    fn loop_runs_past_nine_repeats_and_reads_its_last_pass_by_number() {
+        let d = loop_def(12);
+        let (mut r, mut results) = first_pass_done("reject");
+        for k in 1..=12u32 {
+            assert_eq!(
+                expand_ready_loops(&d, &mut r, &results),
+                vec!["v"],
+                "pass {k}"
+            );
+            set_done(&mut r, &mut results, &iter_uid("w", k), json!("work"));
+            set_done(
+                &mut r,
+                &mut results,
+                &iter_uid("v", k),
+                json!({"verdict": "reject"}),
+            );
+        }
+        assert!(
+            expand_ready_loops(&d, &mut r, &results).is_empty(),
+            "max_repeats 12"
+        );
+        assert_eq!(last_uid(&r, "v"), "v#it12");
     }
 
     #[test]
