@@ -9,8 +9,8 @@ use crate::{
     ids::new_run_id,
     state,
     types::{
-        AgentSpec, FanoutSpec, InputFrom, InputSpec, LoopSpec, NodeDef, NotifySpec, OnError,
-        OutputFrom, OutputRef, RunStatus, WorkflowDef, WorkflowRunRecord,
+        AgentSpec, CallSpec, FanoutSpec, InputFrom, InputSpec, LoopSpec, NodeDef, NotifySpec,
+        OnError, OutputFrom, OutputRef, RunStatus, WorkflowDef, WorkflowRunRecord,
     },
 };
 
@@ -109,11 +109,12 @@ struct RequestWire {
 }
 
 /// One sub-agent session. Its opening message is `task`, followed by its input
-/// as JSON, fenced as untrusted data.
+/// as JSON, fenced as untrusted data. A node with `call` runs a function instead.
 #[derive(Deserialize, JsonSchema)]
 struct Node {
     /// What this node does: the text of its opening message, where the
-    /// instructions go.
+    /// instructions go. Required unless the node has `call`.
+    #[serde(default)]
     task: String,
     /// The node(s) whose result this node receives; it runs after them. One id
     /// delivers that result as is (a text node arrives as a JSON string, a
@@ -200,6 +201,15 @@ struct Node {
     /// result, so readers still run and the run can complete; the error stays in
     /// `node_errors`. Retries run first; a run abort still cancels everything.
     on_error: Option<OnError>,
+    /// A function node, in place of `task`: `{"function_id": "fp::uniqBy",
+    /// "args": {"path": "/id"}}` calls an fp value transform with `args` plus
+    /// `"value": <the node's input>` and stores its response (`{"value": …}`) as
+    /// the node's JSON result, checked against `schema`. No session, no tokens:
+    /// it settles in the tick. It takes no `task`, `model`, `profile`,
+    /// `provider`, `system_prompt`, `functions`, `filesystem_root`,
+    /// `timeout_ms`, `retries` or `read_only`. From an agent turn the function
+    /// must be one your session may call.
+    call: Option<CallSpec>,
 }
 
 /// A node id, or an array of node ids.
@@ -241,7 +251,8 @@ impl JsonSchema for StartRequest {
 const SHAPE_HINT: &str = "Shape: {\"nodes\":{\"a\":{\"task\":\"<what a does>\"},\"b\":{\"task\":\"<what b \
     does>\",\"reads\":\"a\"}},\"input\":<any JSON>}.\n\
     Node keys: task (required), reads, fanout, schema, model, profile, provider, system_prompt, \
-    functions, filesystem_root, loop, label, phase, timeout_ms, retries, read_only, on_error.\n\
+    functions, filesystem_root, loop, label, phase, timeout_ms, retries, read_only, on_error, \
+    call. A node with `call` runs an fp transform on its input and takes no `task`.\n\
     Top-level keys: nodes (required), input, output, max_concurrency, default_functions, \
     idempotency_key, title.\n\
     Omit `model` to run a node on your own model. Omit `output` to return every node no other \
@@ -278,6 +289,7 @@ const NODE_KEYS: &[&str] = &[
     "retries",
     "read_only",
     "on_error",
+    "call",
 ];
 const MAX_LISTED_IDS: usize = 20;
 
@@ -330,6 +342,7 @@ fn key_type(key: &str) -> Option<(&'static [&'static str], &'static str)> {
         "timeout_ms" | "retries" | "max_concurrency" => (NUMBER, "a non-negative integer"),
         "on_error" => (STRING, "\"fail\" or \"continue\""),
         "read_only" => (BOOL, "true or false"),
+        "call" => (OBJECT, "{\"function_id\":\"fp::…\",\"args\":{…}}"),
         _ => return None,
     })
 }
@@ -359,7 +372,7 @@ fn type_problem(key: &str, val: &Value) -> Option<String> {
 /// An object that holds a node key: a node written in the wrong place.
 fn looks_like_node(v: &Value) -> bool {
     v.as_object().is_some_and(|o| {
-        ["task", "reads", "agent", "input"]
+        ["task", "reads", "agent", "input", "call"]
             .iter()
             .any(|k| o.contains_key(*k))
     })
@@ -484,7 +497,10 @@ fn collect_problems(v: &Value) -> Vec<String> {
             for (id, node) in n {
                 if id.contains(['#', '.', '/']) {
                     p.push(format!("node id `{id}` must not contain `#`, `.` or `/`"));
-                } else if TOP_KEYS.contains(&id.as_str()) && node.get("task").is_none() {
+                } else if TOP_KEYS.contains(&id.as_str())
+                    && node.get("task").is_none()
+                    && node.get("call").is_none()
+                {
                     p.push(format!(
                         "`{id}` is a top-level field written inside `nodes`: close `nodes` first"
                     ));
@@ -593,10 +609,13 @@ fn collect_node_problems(
     let has_task = get("task")
         .and_then(Value::as_str)
         .is_some_and(|t| !t.trim().is_empty());
-    if !has_task && get("input").is_none() {
+    if !has_task && get("input").is_none() && get("call").is_none() {
         p.push(format!(
             "node `{id}`: missing `task`, the text that tells this node what to do"
         ));
+    }
+    if get("call").is_some() {
+        call_problems(id, n, typed_ok.contains("call"), p);
     }
 
     if typed_ok.contains("reads") {
@@ -677,11 +696,73 @@ fn collect_node_problems(
     let no_model = get("model").is_none_or(|m| m.as_str().is_some_and(|m| m.trim().is_empty()));
     let has_provider =
         get("provider").is_some_and(|v| v.as_str().is_none_or(|s| !s.trim().is_empty()));
-    if has_provider && no_model && get("profile").is_none() {
+    if has_provider && no_model && get("profile").is_none() && get("call").is_none() {
         p.push(format!(
             "node `{id}`: `provider` needs `model`; name the model, or drop `provider` to run on \
              your own model"
         ));
+    }
+}
+
+/// Keys a function node refuses: they configure a model session it does not have.
+const NOT_ON_CALL: &[&str] = &[
+    "task",
+    "model",
+    "profile",
+    "provider",
+    "system_prompt",
+    "functions",
+    "filesystem_root",
+    "timeout_ms",
+    "retries",
+    "read_only",
+];
+
+/// The shape problems of a node with `call`; `typed` when `call` is an object.
+fn call_problems(id: &str, n: &Map<String, Value>, typed: bool, p: &mut Vec<String>) {
+    let mixed: Vec<String> = NOT_ON_CALL
+        .iter()
+        .filter(|k| n.get(**k).is_some_and(|v| !v.is_null()))
+        .map(|k| format!("`{k}`"))
+        .collect();
+    if !mixed.is_empty() {
+        p.push(format!(
+            "node `{id}`: a `call` node runs a function, not a model session: remove {}",
+            mixed.join(", ")
+        ));
+    }
+    let Some(call) = n.get("call").and_then(Value::as_object).filter(|_| typed) else {
+        return;
+    };
+    for k in call
+        .keys()
+        .filter(|k| !matches!(k.as_str(), "function_id" | "args"))
+    {
+        p.push(format!(
+            "node `{id}`: unknown `call` field `{k}` (fields: function_id, args)"
+        ));
+    }
+    if !call
+        .get("function_id")
+        .and_then(Value::as_str)
+        .is_some_and(|f| !f.trim().is_empty())
+    {
+        p.push(format!(
+            "node `{id}`: `call.function_id` must name the function to run, for example \
+             \"fp::compact\""
+        ));
+    }
+    match call.get("args") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(args)) if args.contains_key("value") => p.push(format!(
+            "node `{id}`: `call.args.value` is where the node's input goes: remove it and name \
+             the source in `reads`"
+        )),
+        Some(Value::Object(_)) => {}
+        Some(other) => p.push(format!(
+            "node `{id}`: `call.args` must be an object, not {}",
+            json_type(other)
+        )),
     }
 }
 
@@ -797,6 +878,11 @@ fn lower(w: RequestWire) -> StartRequest {
                     items: Some(items),
                 },
             });
+            // A function node's result is JSON, so paths, fanouts and loops can read it.
+            let output = match n.schema {
+                Some(s) => Some(json!({ "type": "json", "schema": s })),
+                None => n.call.is_some().then(|| json!({ "type": "json" })),
+            };
             let node = NodeDef {
                 agent: AgentSpec {
                     model: n.model.filter(|m| !m.trim().is_empty()).unwrap_or_default(),
@@ -804,12 +890,12 @@ fn lower(w: RequestWire) -> StartRequest {
                     provider: n.provider.filter(|p| !p.trim().is_empty()),
                     system_prompt: n.system_prompt,
                     functions: n.functions,
-                    output: n.schema.map(|s| json!({ "type": "json", "schema": s })),
+                    output,
                     filesystem_root: n.filesystem_root,
                 },
                 input: InputSpec {
                     from,
-                    template: Some(n.task),
+                    template: n.call.is_none().then_some(n.task),
                 },
                 depends_on: Vec::new(),
                 fanout,
@@ -820,6 +906,7 @@ fn lower(w: RequestWire) -> StartRequest {
                 label: n.label,
                 phase: n.phase,
                 loop_spec: n.loop_spec,
+                call: n.call,
             };
             (id, node)
         })
@@ -939,7 +1026,9 @@ fn is_profile_id(id: &str) -> bool {
 /// The first such deny, described; `None` when no JSON node has one. Pure.
 fn submit_blocked(def: &WorkflowDef) -> Option<String> {
     let submit = crate::functions::submit::SUBMIT_ID;
-    def.nodes.iter().find_map(|(node_id, node)| {
+    // A function node delivers its result without a session.
+    let mut sessions = def.nodes.iter().filter(|(_, n)| n.call.is_none());
+    sessions.find_map(|(node_id, node)| {
         node.agent.json_output()?;
         let (policy, from) = match &node.agent.functions {
             Some(own) => (own, "its functions"),
@@ -985,6 +1074,7 @@ fn submit_blocked(def: &WorkflowDef) -> Option<String> {
 ///    most one loop per node, no fanout in a loop, and nothing outside the loop
 ///    reads a body node.
 ///    Runs before Rule 3 and reads `depends_on` after `add_read_dependencies`.
+/// 7. A function node (`call`) calls an fp value transform, nothing else.
 pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
     // Rule 0a: supported schema version.
     if def.version != SUPPORTED_DEF_VERSION {
@@ -1264,7 +1354,42 @@ pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
     // Rule 3: no cycles.
     crate::dag::validate_acyclic(def).map_err(WorkflowError::InvalidDef)?;
 
+    // Rule 7: a function node's call skips every session gate, so only pure fp transforms.
+    for (node_id, node) in &def.nodes {
+        let Some(id) = node.call.as_ref().map(|c| c.function_id.as_str()) else {
+            continue;
+        };
+        if !callable(id) {
+            let pipe = if id == "fp::pipe" {
+                "; fp::pipe returns receipts, not the value: chain function nodes instead"
+            } else {
+                ""
+            };
+            return Err(WorkflowError::InvalidDef(format!(
+                "node '{node_id}': call.function_id \"{id}\" cannot run in a function node: only \
+                 fp value transforms can (fp::compact, fp::flatten, fp::uniqBy, fp::countBy, …). \
+                 The call runs without a session, so no approval gate or pre-call hook would see \
+                 another function{pipe}"
+            )));
+        }
+    }
+
     Ok(())
+}
+
+// shortcut: a prefix and a hand list; a new fp function that is not a pure value
+// transform must be added here. Other workers need the harness observe-binding gates
+// (refusal list, approval::evaluate, fs_scope) before a function node may call them.
+const NOT_CALLABLE: &[&str] = &[
+    "fp::pipe",
+    "fp::batch",
+    "fp::condition",
+    "fp::on-config-change",
+];
+
+/// A function a function node may call: an fp value transform. Pure.
+fn callable(id: &str) -> bool {
+    id.starts_with("fp::") && !NOT_CALLABLE.contains(&id)
 }
 
 /// Rule 6: the `loop` rules (6a to 6o). Safe on a graph with cycles or unknown
@@ -1701,7 +1826,7 @@ enum CallerModel {
 
 /// A node that runs on the caller's model: `model` and `provider` both omitted.
 fn inherits_model(node: &NodeDef) -> bool {
-    node.agent.model.is_empty() && node.agent.provider.is_none()
+    node.call.is_none() && node.agent.model.is_empty() && node.agent.provider.is_none()
 }
 
 /// Write the caller's model into every node that inherits it, so retries, loop
@@ -1912,6 +2037,76 @@ fn clamp_policy(policy: Value, caller: &CallerPolicy) -> Value {
     obj.insert("allow".into(), json!(allow));
     obj.insert("deny".into(), json!(deny));
     policy
+}
+
+/// Whether `caller` may call `function_id`: an allow glob matches and no deny glob
+/// does. An empty allow, or a glob that does not compile, denies, as the harness's
+/// compiled policy does. Pure.
+// shortcut: the run's namespace is unknown here, so a namespaced allow (`laptop/fp::*`) never grants and a namespaced deny always denies; fail-closed, revisit if callers grant fp per namespace
+fn caller_allows(caller: &CallerPolicy, function_id: &str) -> bool {
+    let hit = |glob: &str| {
+        globset::Glob::new(split_namespace(glob).1)
+            .map(|g| g.compile_matcher().is_match(function_id))
+    };
+    let mut allowed = false;
+    for glob in &caller.allow {
+        match hit(glob) {
+            Err(_) => return false,
+            Ok(m) => allowed |= m && split_namespace(glob).0.is_none(),
+        }
+    }
+    caller.deny.iter().all(|glob| hit(glob) == Ok(false)) && allowed
+}
+
+/// The first function node whose function `caller` may not call, described. Pure.
+fn call_blocked(def: &WorkflowDef, caller: &CallerPolicy) -> Option<String> {
+    def.nodes.iter().find_map(|(node_id, node)| {
+        let id = &node.call.as_ref()?.function_id;
+        (!caller_allows(caller, id))
+            .then(|| format!("node '{node_id}': call.function_id \"{id}\" is not permitted"))
+    })
+}
+
+/// `engine::functions::info`'s answer for an id no worker registered. Pure.
+fn not_registered(function_id: &str, error: &iii_sdk::Error) -> bool {
+    matches!(error, iii_sdk::Error::Remote { code, message, .. }
+        if code == "NOT_FOUND" && *message == format!("Function '{function_id}' is not registered."))
+}
+
+/// Refuse a function node whose function no worker registered, as an unknown model
+/// is refused: it would fail mid-run, after paid nodes ran. Any other lookup
+/// failure only warns, as the model catalog does.
+async fn check_calls_registered(deps: &Deps, def: &WorkflowDef) -> Result<(), WorkflowError> {
+    let mut checked = BTreeSet::new();
+    for (node_id, node) in &def.nodes {
+        let Some(id) = node.call.as_ref().map(|c| c.function_id.as_str()) else {
+            continue;
+        };
+        if !checked.insert(id) {
+            continue;
+        }
+        let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
+        let info = deps
+            .iii
+            .call(iii_sdk::CallRequest {
+                function_id: "engine::functions::info".into(),
+                payload: json!({ "function_id": id }),
+                action: None,
+                timeout_ms: Some(timeout_ms),
+            })
+            .await;
+        match info {
+            Err(e) if not_registered(id, &e) => {
+                return Err(WorkflowError::InvalidDef(format!(
+                    "node '{node_id}': \"{id}\" is not registered on this engine: install or \
+                     update the fp worker"
+                )));
+            }
+            Err(error) => tracing::warn!(%id, %error, "function lookup failed; not checked"),
+            Ok(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// Narrow every node's policy to the caller's: the run default (or the implicit
@@ -2192,6 +2387,7 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
     };
     model_step(&mut req.definition, registered.as_ref(), &caller)
         .map_err(WorkflowError::InvalidDef)?;
+    check_calls_registered(deps, &req.definition).await?;
 
     // A node never gets more than its caller may call (MOT-6005). Read once and
     // written into the stored definition, like the model, so retries, loop passes
@@ -2205,6 +2401,13 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
             ))
         })?;
         clamp_to_caller(&mut req.definition, &caller);
+        // A function node's call skips the harness, so the caller's policy is checked here.
+        if let Some(why) = call_blocked(&req.definition, &caller) {
+            return Err(WorkflowError::InvalidDef(format!(
+                "{why} by the dispatch policy of session `{session_id}`: a function node can \
+                 only call what its caller can"
+            )));
+        }
         // validate_def checked the def's own denies; the caller's were just added.
         if let Some(why) = submit_blocked(&req.definition) {
             return Err(WorkflowError::InvalidDef(format!(
@@ -4618,7 +4821,8 @@ mod tests {
             assert!(schema["properties"].get(gone).is_none(), "{gone}");
         }
         let node = &schema["definitions"]["Node"];
-        assert_eq!(node["required"], json!(["task"]));
+        // `task` is required unless `call`; the shape pass says so.
+        assert!(node.get("required").is_none(), "{node:#}");
         assert!(node.get("additionalProperties").is_none(), "{node:#}");
         for gone in ["agent", "input", "depends_on", "output"] {
             assert!(node["properties"].get(gone).is_none(), "{gone}");
@@ -4788,5 +4992,206 @@ mod tests {
             "node(s) `a`: no `model`, and your session's model could not be read; set `model` to \
              an id from router::models::list"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Function nodes (`call`)
+    // -----------------------------------------------------------------------
+
+    fn call_request() -> Value {
+        json!({"nodes": {
+            "find": {"task": "Find.", "schema": {"type": "array"}},
+            "dedupe": {"reads": "find", "call": {"function_id": "fp::uniqBy", "args": {"path": "/id"}}}
+        }})
+    }
+
+    #[test]
+    fn a_call_node_parses_without_task_and_lowers_to_a_json_node() {
+        let req = parse(call_request());
+        assert_eq!(
+            serde_json::to_value(&req.definition.nodes["dedupe"]).unwrap(),
+            json!({"agent": {"output": {"type": "json"}}, "input": {"from": "node:find"},
+                   "depends_on": ["find"],
+                   "call": {"function_id": "fp::uniqBy", "args": {"path": "/id"}}})
+        );
+        assert_eq!(
+            validate_def(&req.definition).map_err(|e| e.to_string()),
+            Ok(())
+        );
+        // A schema is kept as the node's contract; null args count as omitted.
+        let req = parse(
+            json!({"nodes": {"flat": {"call": {"function_id": "fp::flatten", "args": null},
+                                                  "schema": {"type": "object"}}}}),
+        );
+        let flat = &req.definition.nodes["flat"];
+        assert_eq!(
+            flat.agent.output,
+            Some(json!({"type": "json", "schema": {"type": "object"}}))
+        );
+        assert_eq!(flat.call.as_ref().unwrap().args, None);
+        assert_eq!(flat.input.template, None);
+        // A node named like a top-level key is a node when it has `call`.
+        let req = parse(json!({"nodes": {"output": {"call": {"function_id": "fp::compact"}}}}));
+        assert!(req.definition.nodes["output"].call.is_some());
+    }
+
+    #[test]
+    fn the_shape_pass_refuses_a_malformed_call_node() {
+        let cases = [
+            (
+                json!("fp::compact"),
+                "`call` must be {\"function_id\":\"fp::…\",\"args\":{…}}, not a string",
+            ),
+            (
+                json!({"args": {}}),
+                "`call.function_id` must name the function to run, for example \"fp::compact\"",
+            ),
+            (
+                json!({"function_id": " "}),
+                "`call.function_id` must name the function",
+            ),
+            (
+                json!({"function_id": "fp::take", "args": [3]}),
+                "`call.args` must be an object, not an array",
+            ),
+            (
+                json!({"function_id": "fp::take", "args": {"value": 1}}),
+                "`call.args.value` is where the node's input goes: remove it and name the source in `reads`",
+            ),
+            (
+                json!({"function_id": "fp::take", "fn": 1}),
+                "unknown `call` field `fn` (fields: function_id, args)",
+            ),
+        ];
+        for (call, want) in cases {
+            let err = refusal(json!({"nodes": {"x": {"call": call}}}));
+            assert!(err.contains(&format!("node `x`: {want}")), "{want}\n{err}");
+            assert!(!err.contains("missing `task`"), "{err}");
+        }
+        let err = refusal(
+            json!({"nodes": {"x": {"call": {"function_id": "fp::compact"},
+            "task": "t", "model": "m", "provider": "p", "retries": 1, "read_only": null}}}),
+        );
+        assert!(
+            err.contains(
+                "node `x`: a `call` node runs a function, not a model session: remove \
+                          `task`, `model`, `provider`, `retries`"
+            ),
+            "{err}"
+        );
+        assert!(!err.contains("`provider` needs `model`"), "{err}");
+        assert!(refusal(json!({"nodes": {"x": {}}})).contains("node `x`: missing `task`"));
+    }
+
+    #[test]
+    fn rule_7_lets_a_call_node_run_fp_transforms_only() {
+        for id in ["fp::compact", "fp::uniqBy", "fp::countBy", "fp::flatten"] {
+            assert!(callable(id), "{id}");
+        }
+        for (id, tail) in [
+            ("shell::exec", "would see another function"),
+            (
+                "fp::pipe",
+                "fp::pipe returns receipts, not the value: chain function nodes instead",
+            ),
+            ("fp::batch", "would see another function"),
+            ("fpx::compact", "would see another function"),
+        ] {
+            let mut req = call_request();
+            req["nodes"]["dedupe"]["call"]["function_id"] = json!(id);
+            let err = validate_def(&parse(req).definition)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(&format!(
+                    "node 'dedupe': call.function_id \"{id}\" cannot run in a function node"
+                )),
+                "{err}"
+            );
+            assert!(err.ends_with(tail), "{err}");
+        }
+    }
+
+    #[test]
+    fn caller_allows_follows_the_harness_policy_fail_closed() {
+        let id = "fp::uniqBy";
+        assert!(caller_allows(&caller(&["*"], &[]), id));
+        assert!(caller_allows(&caller(&["fp::*"], &["shell::*"]), id));
+        assert!(
+            !caller_allows(&caller(&["fp::uniq"], &[]), id),
+            "an exact id covers itself only"
+        );
+        assert!(
+            !caller_allows(&caller(&["*"], &["fp::*"]), id),
+            "a deny wins"
+        );
+        assert!(
+            !caller_allows(&caller(&[], &[]), id),
+            "an empty allow denies"
+        );
+        assert!(
+            !caller_allows(&caller(&["laptop/fp::*"], &[]), id),
+            "a namespaced allow does not grant"
+        );
+        assert!(
+            !caller_allows(&caller(&["*"], &["laptop/fp::*"]), id),
+            "a namespaced deny denies"
+        );
+        assert!(
+            !caller_allows(&caller(&["*", "fp::["], &[]), id),
+            "a bad glob denies"
+        );
+        assert!(
+            !caller_allows(&caller(&["*"], &["fp::["]), id),
+            "a bad deny glob denies"
+        );
+    }
+
+    #[test]
+    fn call_blocked_names_the_node_and_ignores_session_nodes() {
+        let def = parse(call_request()).definition;
+        assert_eq!(call_blocked(&def, &caller(&["fp::*"], &[])), None);
+        assert_eq!(
+            call_blocked(&def, &caller(&["web::*"], &[])).as_deref(),
+            Some("node 'dedupe': call.function_id \"fp::uniqBy\" is not permitted")
+        );
+    }
+
+    #[test]
+    fn a_call_node_needs_no_model_and_no_submit() {
+        let mut def = parse(call_request()).definition;
+        assert_eq!(model_step(&mut def, None, &CallerModel::NoSession), Err(
+            "node(s) `find`: no `model`, and this call has no caller session to inherit one from; \
+             set `model` to an id from router::models::list".to_string()));
+        assert_eq!(def.nodes["dedupe"].agent.model, "");
+        // A deny on submit blocks only the session JSON node.
+        let mut def = parse(call_request()).definition;
+        def.default_functions = Some(json!({"allow": ["*"], "deny": ["workflow-result::*"]}));
+        assert!(submit_blocked(&def).is_some_and(|why| why.contains("node 'find'")));
+        def.nodes.remove("find");
+        assert_eq!(submit_blocked(&def), None);
+    }
+
+    #[test]
+    fn only_an_unregistered_answer_refuses_a_call() {
+        let remote = |code: &str, message: &str| iii_sdk::Error::Remote {
+            code: code.into(),
+            message: message.into(),
+            stacktrace: None,
+        };
+        let id = "fp::uniqBy";
+        assert!(not_registered(
+            id,
+            &remote("NOT_FOUND", "Function 'fp::uniqBy' is not registered.")
+        ));
+        assert!(!not_registered(
+            id,
+            &remote("NOT_FOUND", "Function 'fp::uniqBy' is ambiguous")
+        ));
+        assert!(!not_registered(
+            id,
+            &remote("FORBIDDEN", "Function 'fp::uniqBy' is not registered.")
+        ));
+        assert!(!not_registered(id, &iii_sdk::Error::Timeout));
     }
 }

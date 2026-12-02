@@ -131,6 +131,19 @@ def test_the_root_policy_and_the_gate_matcher_run_fp(
     assert "fp" not in payload["source_changed"]
 
 
+@pytest.mark.parametrize("path", ["fp/Cargo.toml", "fp/src/util.rs"])
+def test_fp_sources_run_the_workflow_suite(
+    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"fp", "workflow"} <= set(payload["changed_workers"])
+    assert "workflow" not in payload["source_changed"]
+
+
 def test_package_dependents_find_workers_whose_sub_projects_depend_on_the_package(tmp_path: Path) -> None:
     files = {
         "packages/native-ui/package.json": '{"name": "@iii-dev/native-ui"}',

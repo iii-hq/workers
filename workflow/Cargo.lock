@@ -388,6 +388,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "fp"
+version = "0.4.1"
+dependencies = [
+ "aho-corasick",
+ "anyhow",
+ "clap",
+ "iii-config-client",
+ "iii-sdk",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "fraction"
 version = "0.15.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2482,6 +2499,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "clap",
+ "fp",
  "globset",
  "iii-config-client",
  "iii-console-ui",
