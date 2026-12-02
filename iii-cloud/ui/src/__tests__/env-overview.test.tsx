@@ -643,6 +643,31 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
     expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
   })
 
+  it('Check again says it reads until iii cloud answers, then when it read: the same answer still shows it ran', async () => {
+    const { boards } = await import('../fixtures')
+    const plain = cloudAnswers(boards['env-blocked'].cloud ?? {})['iii-cloud::api']
+    let slow = false
+    let release = () => {}
+    const answer = (p: Record<string, unknown>) =>
+      slow && String(p.path).endsWith('/plan')
+        ? new Promise((ok) => {
+            release = () => ok(plain(p))
+          })
+        : plain(p)
+    await board('env-blocked', {}, { 'iii-cloud::api': answer })
+    await settle()
+    const checked = /Checked \d\d:\d\d/
+    expect(text()).toMatch(checked)
+    slow = true
+    await click(btn('Check again'))
+    expect((btn('Checking…') as HTMLButtonElement).disabled).toBe(true)
+    expect(text()).not.toMatch(checked)
+    release()
+    await settle()
+    expect((btn('Check again') as HTMLButtonElement).disabled).toBe(false)
+    expect(text()).toMatch(checked)
+  })
+
   it('nothing serves it: no health, machines or logs are read; Activity says what happened to it, and to it only', async () => {
     const h = await board('env-blocked')
     await settle()

@@ -293,7 +293,7 @@ function EnvHome({
                   ))
                 : undefined
             }
-            onAgain={next.state === 'blocked' ? plan.refetch : undefined}
+            again={next.state === 'blocked' ? plan.again : undefined}
             buttons={
               failed ? (
                 <FailedActions host={host} status={status} deploy={failed} go={go} onRetry={setRetrying} />
@@ -334,7 +334,7 @@ function EnvHome({
             wait: false,
           }}
           go={go}
-          onAgain={plan.refetch}
+          again={plan.again}
           label="Also"
         >
           <PlanIssues issues={plan.issues} />

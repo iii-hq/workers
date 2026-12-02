@@ -37,7 +37,7 @@
       },
       "check_id": {
         "default": null,
-        "description": "Required for every kind but `import`.",
+        "description": "Required for every kind but `import` and `deploy_fix`.",
         "type": [
           "string",
           "null"

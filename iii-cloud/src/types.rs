@@ -413,7 +413,7 @@ pub struct WatchRequest {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HandoffRequest {
-    /// Required for every kind but `import`.
+    /// Required for every kind but `import` and `deploy_fix`.
     #[serde(default)]
     pub check_id: Option<String>,
     pub kind: HandoffKind,
