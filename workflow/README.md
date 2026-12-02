@@ -368,9 +368,9 @@ field of its JSON result equals a string, as a do-while:
   attempt is left out, when an attempt's read failed, was partial or had a
   generation without usage, and for a run started before this field existed
   (attempts that ended before the upgrade are not counted). A running
-  attempt's read is partial until its turns settle, so while any attempt runs
-  `usage` is a lower bound with `complete: false`, and the console shows it as
-  `≥`. A session tree that keeps generating after its attempt ended
+  attempt's read is partial while one of its turns is still generating, so
+  `usage` is then a lower bound with `complete: false`, and the console shows it
+  as `≥`; a running attempt whose turns have all settled reads as complete. A session tree that keeps generating after its attempt ended
   (a sub-agent still running, a stop that has not landed yet) is counted as it
   stood then.
 
