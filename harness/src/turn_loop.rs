@@ -2173,6 +2173,10 @@ async fn finish_step(
     ) {
         record.kept_reply = None;
     }
+    // A reply is still kept only when this step did no other work, so a
+    // description-only step after it gets the go-on note too: without it the
+    // model read a bare ok and repeated or replaced its answer.
+    let go_on = record.kept_reply.is_some();
 
     if !dispatch_calls.is_empty() {
         crate::session_status::write_phase(deps, &record, "running tools").await;
@@ -2431,7 +2435,7 @@ async fn finish_step(
                     call_args,
                 ))
                 .await;
-                if keeps_reply {
+                if go_on {
                     data = crate::description::with_go_on(data);
                 }
                 let mut annotations = serde_json::Map::new();
@@ -2901,7 +2905,7 @@ async fn finish_step(
             .await;
         }
         // At the step cap the next step would end on the max_turns notice: end on the kept reply.
-        if keeps_reply && record.turn_count >= record.options.max_turns {
+        if go_on && record.turn_count >= record.options.max_turns {
             return Box::pin(finalize_with_contract(
                 deps,
                 &session,

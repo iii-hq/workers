@@ -3063,6 +3063,37 @@ async fn a_new_user_message_drops_the_kept_reply() {
     assert!(turn["kept_reply"].is_null(), "{turn}");
 }
 
+/// A later description-only step, while the earlier reply is still kept,
+/// carries the go-on note too and keeps that reply: with a bare ok the model
+/// repeated its answer or replaced it with a confirmation. With the opening
+/// step and the empty end tested above, this covers text + description,
+/// description alone, then an empty end completing on the first text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_description_alone_while_a_reply_is_kept_carries_the_go_on_note() {
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(false)),
+        json!({}),
+        step_one_keeping_a_reply,
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    let result = calls
+        .iter()
+        .find(|(function, data)| {
+            function == "session::append" && data["message"]["role"] == "function_result"
+        })
+        .map(|(_, data)| data["message"].clone())
+        .expect("the call's result is written");
+    assert_eq!(result["function_id"], "harness::set-description");
+    assert_eq!(result["details"]["next"], crate::description::GO_ON_NOTE);
+    assert_eq!(
+        turn["kept_reply"], "Paris is the capital of France.",
+        "{turn}"
+    );
+}
+
 /// The same call with no reply text continues like any tool step.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_description_alone_in_its_step_asks_the_model_again() {

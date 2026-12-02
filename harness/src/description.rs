@@ -226,8 +226,8 @@ pub fn write_failed(error: &HarnessError) -> ResultData {
 
 /// Whether a step's only calls are `harness::set-description`, in an
 /// assistant message that already has reply text: the turn loop then keeps
-/// that text as the turn's answer and answers the description with
-/// [`GO_ON_NOTE`]. `call_ids` are the step's dispatched calls' function ids.
+/// that text as the turn's answer. While it stays kept (until other work
+/// runs), every description result carries [`GO_ON_NOTE`]. `call_ids` are the step's dispatched calls' function ids.
 pub fn describes_beside_reply<'a>(
     mut call_ids: impl Iterator<Item = &'a str>,
     has_reply_text: bool,
@@ -241,21 +241,24 @@ pub fn describes_beside_reply<'a>(
     any && only_descriptions && has_reply_text && !has_submit
 }
 
-/// What the description answers when its step has reply text beside it, at
-/// any point of the turn. That text can be an announcement ("I'll check the
-/// tests first"): a model that makes one call per step sends it with this
-/// call alone, and ending the turn there stopped such turns before their
-/// work, at the turn's start and after other work alike. So the turn goes
-/// on, and the model ends it itself once the work is done; the note never
-/// nudges it to stop, since that cut turns short before their work.
-pub const GO_ON_NOTE: &str = "Setting the description does not end your turn. If work remains, make your next call, and end with your final reply once it is done. Only if your reply above already answers the user, end the turn with no text and do not repeat it.";
+/// What the description answers while a reply is kept: in the step with the
+/// reply text, and in any later description-only step. That text can be an
+/// announcement ("I'll check the tests first"): a model that makes one call
+/// per step sends it with this call alone, and ending the turn there stopped
+/// such turns before their work, at the turn's start and after other work
+/// alike. So the turn goes on, and the model ends it itself once the work is
+/// done; the note never nudges it to stop, since that cut turns short. It
+/// leads with the answered case: a note opening on "the turn goes on" drew a
+/// confirmation that replaced the kept answer, or a repeat of it.
+pub const GO_ON_NOTE: &str = "Your text above is kept as your answer. If it already answers the user, reply with no text at all: no confirmation, no summary, no repeat, and no mention of the description. If work remains, make your next call, and end with your final reply once it is done.";
 
 /// Whether any of these calls is not `harness::set-description`.
 pub fn did_other_work<'a>(mut function_ids: impl Iterator<Item = &'a str>) -> bool {
     function_ids.any(|id| id != SET_DESCRIPTION_ID)
 }
 
-/// The description's result with [`GO_ON_NOTE`] as `next`, its content kept
+/// The description's result while a reply is kept, with [`GO_ON_NOTE`] as
+/// `next`, its content kept
 /// (a failed write's error included) and the note added after it.
 pub fn with_go_on(mut data: ResultData) -> ResultData {
     if let Value::Object(details) = &mut data.details {
@@ -504,9 +507,13 @@ mod tests {
         assert_eq!(texts.len(), 2, "{texts:?}");
         assert!(texts[0].contains("\"ok\":true"), "{texts:?}");
         assert_eq!(texts[1], GO_ON_NOTE);
-        assert!(GO_ON_NOTE.contains("does not end your turn"));
         assert!(!GO_ON_NOTE.contains("end your turn now"));
-        assert!(GO_ON_NOTE.contains("do not repeat it"));
+        assert!(GO_ON_NOTE.starts_with("Your text above is kept as your answer"));
+        assert!(GO_ON_NOTE.contains("reply with no text at all"));
+        assert!(GO_ON_NOTE.contains("no confirmation"));
+        assert!(GO_ON_NOTE.contains("no repeat"));
+        assert!(GO_ON_NOTE.contains("no mention of the description"));
+        assert!(GO_ON_NOTE.contains("If work remains, make your next call"));
         // After other work the earlier reply is no longer kept, so a later
         // empty end would carry no answer: the note asks for a final reply.
         assert!(GO_ON_NOTE.contains("end with your final reply"));
