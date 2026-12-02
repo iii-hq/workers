@@ -1021,6 +1021,15 @@ impl SessionService {
                 message.role()
             )));
         }
+        if let Some(reason) = req.stop_reason
+            && !message.set_stop_reason(reason)
+        {
+            return Err(SessionError::InvalidEntryKind(format!(
+                "entry {} has role {:?}; `stop_reason` applies only to assistant messages",
+                req.entry_id,
+                message.role()
+            )));
+        }
         if let Some(new_details) = req.details {
             match message.as_mut() {
                 AgentMessage::FunctionResult { details, .. } => *details = new_details,
@@ -2112,6 +2121,7 @@ mod tests {
                     }],
                     details: None,
                     usage: None,
+                    stop_reason: None,
                     expected_revision: None,
                     origin: None,
                 },

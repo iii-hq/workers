@@ -217,6 +217,10 @@ pub enum AgentMessage {
         /// the harness's own turns have no agent worker to name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
+        /// The reply is still streaming: `stop_reason` is a placeholder until
+        /// the final write sets the real one and clears this flag.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        streaming: bool,
         model: String,
         provider: String,
         /// Milliseconds since epoch.
@@ -314,6 +318,22 @@ impl AgentMessage {
                 *details = None;
             }
         }
+    }
+
+    /// Record an assistant message's terminal stop reason, ending its
+    /// stream. Returns false for roles that have no stop reason.
+    pub fn set_stop_reason(&mut self, reason: StopReason) -> bool {
+        let AgentMessage::Assistant {
+            stop_reason,
+            streaming,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        *stop_reason = reason;
+        *streaming = false;
+        true
     }
 
     /// Set terminal usage on an assistant message. Returns false for roles
@@ -671,6 +691,33 @@ mod tests {
         }))
         .unwrap();
         assert!(!user.set_usage(Usage::default()));
+    }
+
+    #[test]
+    fn stop_reason_ends_a_streaming_assistant_message() {
+        let mut assistant: AgentMessage = serde_json::from_value(json!({
+            "role": "assistant",
+            "content": [],
+            "stop_reason": "end",
+            "streaming": true,
+            "model": "m1",
+            "provider": "p1",
+            "timestamp": 2
+        }))
+        .unwrap();
+        assert_eq!(serde_json::to_value(&assistant).unwrap()["streaming"], true);
+        assert!(assistant.set_stop_reason(StopReason::Length));
+        let value = serde_json::to_value(assistant).unwrap();
+        assert_eq!(value["stop_reason"], "length");
+        assert!(value.get("streaming").is_none());
+
+        let mut user: AgentMessage = serde_json::from_value(json!({
+            "role": "user",
+            "content": [],
+            "timestamp": 1
+        }))
+        .unwrap();
+        assert!(!user.set_stop_reason(StopReason::End));
     }
 
     #[test]

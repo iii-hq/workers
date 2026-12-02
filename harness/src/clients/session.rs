@@ -669,7 +669,8 @@ impl SessionClient {
     }
 
     /// Replace a message entry's content (streaming + final write). Returns
-    /// the new revision.
+    /// the new revision. `stop_reason` belongs on the final write of a
+    /// streamed reply only: it records the real one and ends the stream.
     ///
     /// Fires once per stream batch — dozens of calls per turn — so the call
     /// site is tagged `iii.tag.hidden`: its spans (and the session-manager
@@ -681,7 +682,7 @@ impl SessionClient {
         entry_id: &str,
         content: &[ContentBlock],
         usage: Option<&crate::types::event::Usage>,
-        details: Option<&Value>,
+        stop_reason: Option<crate::types::event::StopReason>,
         origin: Option<&Value>,
     ) -> Result<u64, HarnessError> {
         let mut payload = json!({
@@ -689,8 +690,8 @@ impl SessionClient {
             "entry_id": entry_id,
             "content": content,
         });
-        if let Some(d) = details {
-            payload["details"] = d.clone();
+        if let Some(reason) = stop_reason {
+            payload["stop_reason"] = json!(reason);
         }
         if let Some(u) = usage {
             payload["usage"] = serde_json::to_value(u).map_err(|error| {

@@ -2770,6 +2770,32 @@ fn describe_reply(with_text: bool) -> Value {
         "content": content})
 }
 
+/// The reply is appended marked `streaming`, so a reader never takes its
+/// placeholder `end` for a finished reply, and the final write records the
+/// real stop reason, which ends the stream in the session store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_streamed_reply_ends_with_its_real_stop_reason() {
+    let (_, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(false)),
+        json!({}),
+        step_one,
+    )
+    .await;
+    let writes: Vec<(&str, &Value)> = calls
+        .iter()
+        .filter(|(_, data)| data["entry_id"] == "e_t1_1_assistant")
+        .map(|(f, data)| (f.as_str(), data))
+        .collect();
+    let (first, placeholder) = writes.first().expect("the reply is appended");
+    assert_eq!(*first, "session::append", "{writes:?}");
+    assert_eq!(placeholder["message"]["streaming"], true);
+    let (last, final_write) = writes.last().unwrap();
+    assert_eq!(*last, "session::update-message", "{writes:?}");
+    assert_eq!(final_write["stop_reason"], "function_call");
+}
+
 /// After other work, a step whose only call is
 /// `harness::set-description`, beside reply text, no longer ends the turn
 /// (Codex pairs "what I do next" with a description): the result carries the

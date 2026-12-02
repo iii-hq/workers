@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::Deps;
 use crate::error::SessionError;
 use crate::events::EventKind;
-use crate::types::{ContentBlock, JsonMap, Usage};
+use crate::types::{ContentBlock, JsonMap, StopReason, Usage};
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct UpdateMessageRequest {
@@ -21,6 +21,10 @@ pub struct UpdateMessageRequest {
     /// Final token/cost accounting — only for `assistant` messages. Omit for
     /// streaming content updates that do not yet have terminal usage.
     pub usage: Option<Usage>,
+    /// Terminal stop reason — only for `assistant` messages. Sent by the
+    /// final write of a streamed reply; it also clears the message's
+    /// `streaming` flag. Omit on streaming content updates.
+    pub stop_reason: Option<StopReason>,
     /// Optimistic concurrency: when supplied and it does not match the
     /// entry's current revision, nothing is written and
     /// `{ updated: false, revision }` returns the current revision.

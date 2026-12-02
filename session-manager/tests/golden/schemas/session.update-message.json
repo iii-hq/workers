@@ -177,6 +177,17 @@
           }
         ]
       },
+      "StopReason": {
+        "description": "Why an assistant message stopped generating.",
+        "enum": [
+          "end",
+          "length",
+          "function_call",
+          "aborted",
+          "error"
+        ],
+        "type": "string"
+      },
       "Usage": {
         "description": "Token / cost accounting reported by providers.",
         "properties": {
@@ -264,6 +275,17 @@
       },
       "session_id": {
         "type": "string"
+      },
+      "stop_reason": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/StopReason"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Terminal stop reason — only for `assistant` messages. Sent by the final write of a streamed reply; it also clears the message's `streaming` flag. Omit on streaming content updates."
       },
       "usage": {
         "anyOf": [

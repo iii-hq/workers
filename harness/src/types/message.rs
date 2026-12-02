@@ -56,6 +56,11 @@ pub struct AssistantMessage {
     pub warnings: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// The reply is still streaming into the transcript: `stop_reason` is a
+    /// placeholder until the final write records the real one and the
+    /// session store clears this flag.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub streaming: bool,
     pub model: String,
     pub provider: String,
     pub timestamp: i64,
@@ -216,6 +221,7 @@ pub fn empty_assistant(provider: &str, model: &str) -> AssistantMessage {
         error_details: None,
         warnings: None,
         usage: None,
+        streaming: false,
         model: model.to_string(),
         provider: provider.to_string(),
         timestamp: AgentMessage::now_ms(),

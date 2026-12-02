@@ -52,6 +52,8 @@ export type AgentMessage =
       error_message?: string
       /** The agent worker that ran the turn, when it names itself. */
       agent?: string
+      /** Still streaming: `stop_reason` is a placeholder until the final write. */
+      streaming?: boolean
       model: string
       provider: string
       timestamp: number
