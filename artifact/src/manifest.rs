@@ -16,7 +16,7 @@ pub struct ModuleManifest {
 
 pub const DESCRIPTION: &str = "Store versioned single-file artifacts (HTML designs and prototypes, \
      markdown RFCs and docs, SVG drawings) and share a frozen version through an expiring, \
-     token-guarded link, locally or through a quick-tunnel.";
+     token-guarded link, locally or through a tunnel.";
 
 pub fn build_manifest() -> ModuleManifest {
     ModuleManifest {

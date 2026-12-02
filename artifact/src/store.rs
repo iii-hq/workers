@@ -9,7 +9,7 @@
 //!   content
 //! - `share/<token>` — one [`ShareRecord`], the share server's lookup key
 //! - `shares` — an array of every live [`ShareRecord`]
-//! - `tunnel/lease` — the quick-tunnel [`LeaseRecord`] this worker holds
+//! - `tunnel/lease` — the tunnel [`LeaseRecord`] this worker holds
 //!
 //! Versions are immutable: an update writes a new `content/<id>/<n>` and never
 //! rewrites an old one, which is what lets a share freeze a version.
@@ -133,7 +133,7 @@ pub struct ShareRecord {
     pub artifact_id: String,
     /// The version this share serves, fixed when the share was made.
     pub version: u32,
-    /// Whether the share is published through the quick-tunnel.
+    /// Whether the share is published through the tunnel.
     pub public: bool,
     /// Creation time, unix seconds.
     pub created_at: i64,
@@ -175,7 +175,7 @@ pub struct ViewStats {
     pub last_country: Option<String>,
 }
 
-/// The quick-tunnel lease this worker holds for public shares.
+/// The tunnel lease this worker holds for public shares.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LeaseRecord {
     pub lease_id: String,

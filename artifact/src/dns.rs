@@ -1,4 +1,4 @@
-//! Does a fresh quick-tunnel hostname resolve yet?
+//! Does a fresh tunnel hostname resolve yet?
 //!
 //! A brand-new `*.trycloudflare.com` name takes a few seconds to a minute to
 //! appear in DNS. Handing it out earlier gives the recipient "site not

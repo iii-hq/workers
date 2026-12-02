@@ -1,5 +1,5 @@
 //! `artifact::share`, `shares` and `revoke`: expiring, token-guarded links to
-//! one frozen version, plus the quick-tunnel lease that publishes them.
+//! one frozen version, plus the tunnel lease that publishes them.
 //!
 //! Two clocks bound a public link. Each share has its own `expires_at`, which
 //! the share server enforces per request. The tunnel lease covers the latest
@@ -29,7 +29,7 @@ pub const EXPIRED_RETENTION_SECS: i64 = 7 * 24 * 3600;
 pub const SHARE_ID: &str = "artifact::share";
 pub const SHARE_DESC: &str = "Share one frozen version of an artifact through a secret link that \
      expires after `hours`. `local_url` works on this machine at once; with `public: true` \
-     (default) the link is also published through the operator's quick-tunnel and \
+     (default) the link is also published through the operator's tunnel and \
      `public_url` is set once the address resolves. Optionally require a `passcode`, or make \
      the link single-view with `once`. Anyone holding the link (and passcode) can view it.";
 
@@ -63,7 +63,7 @@ pub struct ShareRequest {
     /// `default_share_hours` and may not exceed `max_share_hours`.
     #[serde(default)]
     pub hours: Option<u32>,
-    /// Publish through the quick-tunnel (default `true`). `false` gives a
+    /// Publish through the tunnel (default `true`). `false` gives a
     /// local-only link, e.g. to preview in the console browser.
     #[serde(default)]
     pub public: Option<bool>,
@@ -444,11 +444,11 @@ async fn publishable(
 fn tunnel_hint(tunnel_id: &str, error: &str) -> String {
     if error.contains("unauthorized tunnel_id") || error.contains("unknown tunnel_id") {
         format!(
-            "quick-tunnel has no `{tunnel_id}` target; the operator must add `{tunnel_id}: \
-             http://<listen_addr>` to the quick-tunnel targets ({error})"
+            "tunnel has no `{tunnel_id}` target; the operator must add `{tunnel_id}: \
+             http://<listen_addr>` to the tunnel targets ({error})"
         )
     } else if error.contains("function_not_found") || error.contains("not found") {
-        format!("the quick-tunnel worker is not available ({error})")
+        format!("the tunnel worker is not available ({error})")
     } else {
         error.to_string()
     }

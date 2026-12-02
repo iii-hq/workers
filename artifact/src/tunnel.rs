@@ -1,8 +1,8 @@
-//! The quick-tunnel client: acquire, renew and release this worker's lease on
+//! The tunnel client: acquire, renew and release this worker's lease on
 //! the operator-configured target, and read the tunnel's public URL.
 //!
 //! The worker never names an origin. The operator maps `tunnel_id` to the
-//! share listener in the quick-tunnel configuration; the provider behind it
+//! share listener in the tunnel configuration; the provider behind it
 //! (cloudflared or opentunnel) is the operator's choice too.
 //!
 //! `Tunnel::Fake` is the engine-free test seam.
@@ -22,7 +22,7 @@ const TUNNEL_TIMEOUT_MS: u64 = 15_000;
 /// What the tunnel looks like right now.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TunnelSnapshot {
-    /// `ready`, `starting`, `reconnecting`, `failed`, … as quick-tunnel says.
+    /// `ready`, `starting`, `reconnecting`, `failed`, … as tunnel says.
     pub status: String,
     /// The public base URL, present only while `ready`.
     pub public_url: Option<String>,
@@ -39,7 +39,7 @@ impl TunnelSnapshot {
         self.status == "failed"
     }
 
-    /// Read a quick-tunnel response, flat or with a nested `snapshot`.
+    /// Read a tunnel response, flat or with a nested `snapshot`.
     fn from_value(value: &Value) -> Self {
         let source = value.get("snapshot").unwrap_or(value);
         let field = |name: &str| {
@@ -119,7 +119,7 @@ impl Tunnel {
             Tunnel::Bus(iii) => {
                 let value = Self::call(
                     iii,
-                    "quick-tunnel::acquire",
+                    "tunnel::acquire",
                     json!({
                         "consumer_id": CONSUMER_ID,
                         "tunnel_id": tunnel_id,
@@ -130,7 +130,7 @@ impl Tunnel {
                 let lease_id = value
                     .get("lease_id")
                     .and_then(Value::as_str)
-                    .ok_or("quick-tunnel::acquire answered without a lease_id")?
+                    .ok_or("tunnel::acquire answered without a lease_id")?
                     .to_string();
                 Ok((lease_id, TunnelSnapshot::from_value(&value)))
             }
@@ -149,12 +149,8 @@ impl Tunnel {
     pub async fn status(&self, tunnel_id: &str) -> Result<TunnelSnapshot, String> {
         match self {
             Tunnel::Bus(iii) => {
-                let value = Self::call(
-                    iii,
-                    "quick-tunnel::status",
-                    json!({ "tunnel_id": tunnel_id }),
-                )
-                .await?;
+                let value =
+                    Self::call(iii, "tunnel::status", json!({ "tunnel_id": tunnel_id })).await?;
                 Ok(TunnelSnapshot::from_value(&value))
             }
             Tunnel::Fake(fake) => {
@@ -169,13 +165,9 @@ impl Tunnel {
 
     pub async fn release(&self, lease_id: &str) -> Result<(), String> {
         match self {
-            Tunnel::Bus(iii) => Self::call(
-                iii,
-                "quick-tunnel::release",
-                json!({ "lease_id": lease_id }),
-            )
-            .await
-            .map(|_| ()),
+            Tunnel::Bus(iii) => Self::call(iii, "tunnel::release", json!({ "lease_id": lease_id }))
+                .await
+                .map(|_| ()),
             Tunnel::Fake(fake) => {
                 let mut fake = fake.lock().expect("fake tunnel lock");
                 fake.released.push(lease_id.to_string());

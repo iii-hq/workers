@@ -26,7 +26,7 @@ const SHARING: FieldSpec[] = [
   {
     key: 'listen_addr',
     label: 'Public listener',
-    description: 'Loopback ip:port serving public shares only. Point the quick-tunnel target here. Takes effect on restart.',
+    description: 'Loopback ip:port serving public shares only. Point the tunnel target here. Takes effect on restart.',
     numeric: false,
   },
   {
@@ -37,7 +37,7 @@ const SHARING: FieldSpec[] = [
   },
   {
     key: 'tunnel_id',
-    label: 'Quick-tunnel target',
+    label: 'Tunnel target',
     description: 'The operator-configured target public links are published through.',
     numeric: false,
   },

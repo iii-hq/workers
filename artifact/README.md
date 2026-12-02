@@ -11,7 +11,7 @@ version through an expiring, token-guarded link.
 - **Shares**: `artifact::share` freezes a version behind a 256-bit secret
   token with an expiry (1 to `max_share_hours` hours). The link is served by
   the worker's own loopback listener at `/s/<token>` and, when the operator
-  has configured it, published through [`quick-tunnel`](../quick-tunnel).
+  has configured it, published through [`tunnel`](../tunnel).
 - **Expiry**: an expired link answers `410 Gone`. A sweeper drops expired
   shares every minute. The tunnel stays up `tunnel_grace_minutes` after the
   last public share ends, so a new share soon after reuses the same address,
@@ -54,7 +54,7 @@ Shared content is untrusted (an agent wrote it, possibly steered by content
 it read) and is read by whoever holds the link, so:
 
 - **Two loopback listeners.** The public one (`listen_addr`, the only thing
-  the quick-tunnel target may point at) serves shares made with
+  the tunnel target may point at) serves shares made with
   `public: true` and answers `404` for any other token, exactly like an
   unknown one. The local one (`local_listen_addr`) serves every share for
   previews on this machine. Each answers a single path, `/s/<token>`;
@@ -88,9 +88,11 @@ it read) and is read by whoever holds the link, so:
   `allow-same-origin`; the policy is a trusted prefix ahead of the content,
   never spliced into it.
 
-What this does not cover: a quick tunnel terminates TLS at Cloudflare,
-which sees the content, and `trycloudflare.com` has no SLA. Do not share
-confidential material through it; use a named tunnel on your own domain.
+What this does not cover: the tunnel provider terminates TLS and can see
+the content (OpenTunnel by default, or Cloudflare with `cloudflared`), and a
+quick tunnel's address changes whenever the tunnel restarts. Do not share
+confidential material through it; use a tunnel on infrastructure and a
+domain you control.
 Tokens are stored in clear in the worker's `state` scope so a link can be
 shown again after the tunnel's address changes; anyone who can read that
 scope can already read the artifacts themselves.
@@ -101,9 +103,9 @@ Registered with the `configuration` worker under the id `artifact`.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `listen_addr` | `127.0.0.1:3120` | Public listener: public shares only; the quick-tunnel target (restart to change). |
+| `listen_addr` | `127.0.0.1:3120` | Public listener: public shares only; the tunnel target (restart to change). |
 | `local_listen_addr` | `127.0.0.1:3121` | Local listener: every share, for previews; never tunnel it (restart to change). |
-| `tunnel_id` | `artifacts` | quick-tunnel target public shares go through. |
+| `tunnel_id` | `artifacts` | tunnel target public shares go through. |
 | `default_share_hours` | `24` | Lifetime when the caller names none. |
 | `max_share_hours` | `72` | Longest lifetime allowed (at most 720). |
 | `max_content_bytes` | `2097152` | Largest content per version. |
@@ -115,8 +117,8 @@ Registered with the `configuration` worker under the id `artifact`.
 
 ### Publishing links
 
-Public links need an operator-approved quick-tunnel target pointing at the
-share listener. Add it to the quick-tunnel configuration and restart that
+Public links need an operator-approved tunnel target pointing at the
+share listener. Add it to the tunnel configuration and restart that
 worker:
 
 ```yaml
@@ -125,7 +127,7 @@ targets:
   artifacts: http://127.0.0.1:3120
 ```
 
-Either quick-tunnel provider (`cloudflared` or `opentunnel`) works. Do not
+Either tunnel provider (`opentunnel`, the default, or `cloudflared`) works. Do not
 list `artifacts` under `proxy_protocol`: the share listener speaks plain HTTP.
 Without the target, `artifact::share` still returns a working `local_url` and
 reports the missing setup in `tunnel_error`. Never point a tunnel at

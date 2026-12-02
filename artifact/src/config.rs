@@ -14,7 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Longest share an operator may allow: 30 days, the quick-tunnel lease cap.
+/// Longest share an operator may allow: 30 days, the tunnel lease cap.
 const HARD_MAX_SHARE_HOURS: u32 = 720;
 
 /// Root config shape. Unknown keys are rejected so a typo'd field fails loudly
@@ -23,7 +23,7 @@ const HARD_MAX_SHARE_HOURS: u32 = 720;
 #[serde(deny_unknown_fields)]
 pub struct WorkerConfig {
     /// Loopback address of the PUBLIC share listener, `ip:port`: it serves
-    /// only shares made with `public: true`. Point the quick-tunnel target
+    /// only shares made with `public: true`. Point the tunnel target
     /// named by `tunnel_id` at it. Must be a loopback IP; takes effect on
     /// restart.
     #[serde(default = "default_listen_addr")]
@@ -35,8 +35,8 @@ pub struct WorkerConfig {
     #[serde(default = "default_local_listen_addr")]
     pub local_listen_addr: String,
 
-    /// quick-tunnel target id public shares are published through. The
-    /// operator maps it to `http://<listen_addr>` in the quick-tunnel
+    /// tunnel target id public shares are published through. The
+    /// operator maps it to `http://<listen_addr>` in the tunnel
     /// configuration; this worker never chooses an origin itself.
     #[serde(default = "default_tunnel_id")]
     pub tunnel_id: String,
@@ -259,7 +259,7 @@ fn loopback(field: &str, value: &str) -> Result<SocketAddr, String> {
     if !addr.ip().is_loopback() {
         return Err(format!(
             "{field} `{value}` must be a loopback IP: shares are published only through the \
-             operator's quick-tunnel target"
+             operator's tunnel target"
         ));
     }
     Ok(addr)

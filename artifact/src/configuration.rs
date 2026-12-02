@@ -51,7 +51,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
         "id": config_id(),
         "name": "Artifacts",
         "description": "Artifact storage limits and sharing: the share listener address, the \
-                        quick-tunnel target public links go through, share lifetimes, and \
+                        tunnel target public links go through, share lifetimes, and \
                         the size and version caps on stored artifacts.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": CONFIG_ID },

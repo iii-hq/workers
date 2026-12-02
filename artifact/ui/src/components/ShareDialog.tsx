@@ -235,7 +235,7 @@ export function ShareDialog({ api, artifact, version, open, onOpenChange, onShar
               />
               <SettingsField
                 label="Public link"
-                description="Publish through the quick-tunnel. Off: a link that only works on this machine."
+                description="Publish through the tunnel. Off: a link that only works on this machine."
                 controlSize="fit"
                 renderControl={(props) => (
                   <Switch {...props} checked={isPublic} onChange={(e) => setPublic(e.target.checked)} />

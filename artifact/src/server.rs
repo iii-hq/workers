@@ -3,7 +3,7 @@
 //!
 //! Two listeners run from the same router:
 //!
-//! - [`Exposure::Public`] is the quick-tunnel target. It serves only shares
+//! - [`Exposure::Public`] is the tunnel target. It serves only shares
 //!   made with `public: true`; a local-only token answers 404 there, exactly
 //!   like an unknown one. It also records the viewer's country from the
 //!   `cf-ipcountry` header Cloudflare adds.
@@ -32,7 +32,7 @@ use crate::util::{is_token_shaped, unix_now, verify_passcode};
 /// Which listener a router serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exposure {
-    /// The quick-tunnel target: public shares only.
+    /// The tunnel target: public shares only.
     Public,
     /// This machine: every share.
     Local,

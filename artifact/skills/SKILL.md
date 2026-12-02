@@ -3,7 +3,7 @@ name: artifact
 description: >-
   Store versioned single-file artifacts — HTML designs and clickable
   prototypes, markdown RFCs and docs, SVG drawings — and share one frozen
-  version through an expiring secret link, locally or through a quick-tunnel.
+  version through an expiring secret link, locally or through a tunnel.
 ---
 
 # artifact
@@ -15,7 +15,7 @@ version; old versions stay readable.
 
 Sharing freezes one version behind a 64-character secret token that expires
 after a number of hours. The link works on this machine immediately
-(`local_url`) and, when the operator has set up the quick-tunnel target,
+(`local_url`) and, when the operator has set up the tunnel target,
 publicly (`public_url`). Whoever holds the link can view it, so share only
 what may be seen, and revoke links that are no longer needed.
 
@@ -54,7 +54,7 @@ Shared pages run under a strict sandbox: nothing loads from the network.
   link single-view.
 - `artifact::shares { id? }` — live shares with their current URLs and view
   counts, plus the allowed lifetimes. A
-  quick-tunnel URL can change when the tunnel restarts; read it here again
+  tunnel URL can change when the tunnel restarts; read it here again
   instead of reusing an old one.
 - `artifact::revoke { token }` — the link stops working at once; accepts the
   full link too.
@@ -63,7 +63,7 @@ Shared pages run under a strict sandbox: nothing loads from the network.
 
 - One file per version, up to `max_content_bytes` (2 MiB by default).
 - Shares last 1 to `max_share_hours` hours (72 by default).
-- Public links need the operator to map the `artifacts` quick-tunnel target
+- Public links need the operator to map the `artifacts` tunnel target
   to the share listener. Without it, `share` still returns a working
   `local_url` and explains the missing setup in `tunnel_error`. Never change
-  the quick-tunnel targets yourself.
+  the tunnel targets yourself.
