@@ -22,6 +22,7 @@ import {
   flush,
   lastCall,
   mount,
+  place,
   root,
   text,
   type,
@@ -63,7 +64,8 @@ describe('one screen, no step rail', () => {
   it('deploy-what: a path bar and the screen; no rail, no "What goes" step', async () => {
     await board('deploy-what')
     expect(path()).toBe('Home / registry · dev / Deploy')
-    expect(el.querySelector('aside')).toBeNull()
+    // The project's sidebar stays, with Check as the place.
+    expect(place()).toBe('Check')
     expect(text()).not.toMatch(/Check before deploy|What goes to dev\?|Review and deploy|app file/i)
   })
 

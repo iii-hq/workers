@@ -419,14 +419,15 @@ describe('the environment page', () => {
     await board('env-page')
     await settle()
     expect(card()?.textContent).toContain("1 commit on feat/search-rank isn't on dev")
-    const liveNow = el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
-    expect(liveNow).toContain('Serving9c04e7f Search: rank by starsdeployment #6, since')
-    expect(liveNow).toContain('Health 11 of 11 workers upno restart since')
-    // A healthy environment says it with no dot; the commit in the card is mono; "Next" is the label, not a note.
-    expect(el.querySelector('section[aria-label="Live now"] [data-dot]')).toBeNull()
+    // What serves is iii cloud's deployment card (canvas Ov1); how the workers are is the Workers card under it.
+    expect(el.querySelector('section[aria-label="Live now"]')).toBeNull()
+    const liveNow = el.querySelector('section[aria-label="dev deployment"]')?.textContent ?? ''
+    expect(liveNow).toContain('Deployment#6 · 9c04e7f')
+    expect(liveNow).toContain('9c04e7fSearch: rank by stars')
+    // The commit in the card is mono; "Next" is the label, not a note.
     expect(card()?.querySelector('.iii-cloud-mono')?.textContent).toBe('2be71d0')
     expect(card()?.querySelector('.iii-cloud-next-label')?.textContent).toBe('Next')
-    // Something serves: its machines and its logs join the strip; how dev deploys moves beside the card.
+    // Something serves: its machines and its logs are the card's foot; how dev deploys moves beside the Next card.
     expect(liveNow).toContain('Machines3 groups · 1x, 0.25x · 4 replicasroom for 3 groups, up to 4x')
     expect(liveNow).toContain('Logs, last 7 days6 errors · 227 warnings · Read them')
     // It opens the page's own Logs, warnings and errors (logs.test.tsx); only the Logs page links to the console.
@@ -435,12 +436,13 @@ describe('the environment page', () => {
     expect(card()?.querySelector('.iii-cloud-next-aside')?.textContent).toBe(
       "Deploys from this machine, after the check.A push to dev's branch deploys without it.",
     )
-    // Beside the list: the workers, what iii cloud made, the address; the secrets under the list, with their count.
-    const side = (name: string) => el.querySelector(`.iii-cloud-envside [aria-label="${name}"]`)?.textContent ?? ''
+    // Under the card: the workers, then what iii cloud made beside the other environments; the secrets under the list.
+    const side = (name: string) => el.querySelector(`[aria-label="${name}"]`)?.textContent ?? ''
     expect(side('Workers')).toContain('All ready, none restarting.')
     expect(side('Data')).toContain('Postgres primaryshared tier · used by database')
     expect(side('Data')).toContain('State defaultused by state')
-    expect(el.querySelector('.iii-cloud-envside [aria-label="Activity"]')).toBeNull()
+    expect(el.querySelector('[aria-label="Activity"]')).toBeNull()
+    expect(side('Other environments')).toContain('production')
     expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toBe('Secrets and variables · 22')
     expect(text()).not.toContain("iii cloud's console")
     // Every link to the console is a page it has: never `/<team>/<project>` and never `/variables`.
@@ -684,7 +686,7 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
     expect(reads(h).filter((p) => /\/(health|machines|logs)/.test(p))).toEqual([])
     const live = el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
     expect(live).toContain('Deploys fromA pull request into main')
-    const rows = [...el.querySelectorAll('.iii-cloud-envside [aria-label="Activity"] li')].map(
+    const rows = [...el.querySelectorAll('[aria-label="Activity"] li')].map(
       (r) => r.querySelector('.iii-cloud-text')?.textContent,
     )
     expect(rows).toEqual([
@@ -693,7 +695,7 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
       'Dana started #19 of a9f74ad',
       'You changed settings of production',
     ])
-    expect(el.querySelector('.iii-cloud-envside [aria-label="Workers"]')).toBeNull()
+    expect(el.querySelector('[aria-label="Workers"]')).toBeNull()
   })
 
   it('a branch deployed from this machine is checked here: its plan is never read', async () => {

@@ -636,7 +636,7 @@ export function servingOf(s: Status, envId: string, cloud: CloudDeployment[] | n
 }
 
 /** "deployment #6, since 14:34", and for a rollback "#7, your rollback to #5, since 14:41". */
-function servingLine(
+export function servingLine(
   s: Status,
   serving: NonNullable<ReturnType<typeof servingOf>>,
   feed: DeploymentList | null,

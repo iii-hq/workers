@@ -374,3 +374,34 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* The sidebar as iii cloud's console: All projects, the project, the environment, then the places. */
+[data-iii-ui='iii-cloud'] .iii-cloud-side-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--color-ink-faint);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-side-back:hover {
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-side-back:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-side-back > svg {
+  width: 14px;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-envsel {
+  flex: none;
+  padding-left: 12px;
+}

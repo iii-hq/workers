@@ -75,12 +75,12 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
     expect(h.calls.filter((c) => c.id === 'iii-cloud::api::write')).toEqual([])
   })
 
-  it('after the 10 minutes the watch is over: Live now is back and the machines are read once', async () => {
+  it('after the 10 minutes the watch is over: the deployment card is back and the machines are read once', async () => {
     at(WATCHING_AT + 5 * 60_000)
     const h = await board('next-watching')
     await settle()
     expect(el.querySelector('section[aria-label^="Watching"]')).toBeNull()
-    expect(el.querySelector('section[aria-label="Live now"]')).not.toBeNull()
+    expect(el.querySelector('section[aria-label="dev deployment"]')).not.toBeNull()
     expect(card()).not.toContain('keeps restarting')
     expect(reads(h).filter((p) => /machines/.test(p))).toHaveLength(1)
   })
@@ -173,10 +173,9 @@ describe('board 4: a deployment that did not start here', () => {
     expect(el.querySelector('section[aria-label=Next] .iii-cloud-sbar[data-size="card"]')).not.toBeNull()
     expect(el.querySelector('section[aria-label=Next] [data-state=run]')).not.toBeNull()
 
-    const live = el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
+    const live = el.querySelector('section[aria-label="dev deployment"]')?.textContent ?? ''
     expect(live).toContain('#7, your rollback to #5, since 14:41')
-    expect(live).toContain('11 of 11 workers up')
-    expect(live).toContain('no restart since 14:41')
+    expect(el.querySelector('section[aria-label="Workers"]')?.textContent).toContain('All ready, none restarting.')
 
     expect(rows().map((r) => r.querySelector('.iii-cloud-mono')?.textContent)).toEqual(['#8', '#7', '#6', '#5'])
     expect(rowOf(8)?.textContent).toContain('Deploying')

@@ -27,10 +27,14 @@ const settle = async () => {
   for (let i = 0; i < 5; i++) await flush()
 }
 const path = () => el.querySelector('[role=toolbar] nav')?.textContent
+/** New environment, in the sidebar's environment menu; the reason it is off is the menu's line under it. */
+const envMenu = () => el.querySelector('[role=menu][aria-label$=" environments"]')
 const newEnvRow = () =>
-  [...el.querySelectorAll('aside [role=row]')].find((x) => x.textContent?.startsWith('New environment')) as HTMLElement
+  [...(envMenu()?.querySelectorAll('[role=menuitem]') ?? [])].find(
+    (x) => x.textContent === 'New environment',
+  ) as HTMLButtonElement
 const trigger = () => el.querySelector('button.iii-cloud-sel') as HTMLButtonElement
-const items = () => [...el.querySelectorAll('[role=menuitemradio]')]
+const items = () => [...el.querySelectorAll('[role=menu][aria-label="Projects on this machine"] [role=menuitemradio]')]
 const uses = (h: { calls: { id: string; payload?: Record<string, unknown> }[] }) =>
   h.calls.filter((c) => c.id === 'iii-cloud::project::use').map((c) => c.payload)
 
@@ -205,9 +209,8 @@ describe('The project selector (board Home2)', () => {
   it('a Developer: New environment is off, and says why', async () => {
     await board('home-selector')
     await settle()
-    const row = newEnvRow()
-    expect(row.getAttribute('aria-disabled')).toBe('true')
-    expect(row.textContent).toContain('Only Owners and Admins of team iii add one')
+    expect(newEnvRow().disabled).toBe(true)
+    expect(envMenu()?.textContent).toContain('Only Owners and Admins of team iii add one')
     expect(el.querySelector('[role=dialog]')).toBeNull()
     expect(text()).toContain('ana@example.com · Developer')
   })
@@ -225,14 +228,15 @@ describe('The project selector (board Home2)', () => {
     }
     await mount(status, ctx(b.context), cloudAnswers(b.cloud))
     await settle()
-    const row = newEnvRow()
-    expect(row.getAttribute('aria-disabled')).toBe('true')
-    expect(row.textContent).toContain('needs a browser sign-in')
+    expect(newEnvRow().disabled).toBe(true)
+    expect(envMenu()?.textContent).toContain('needs a browser sign-in')
     // The project menu can't add one either: disabled, with the reason.
     await click(trigger())
     const add = [...el.querySelectorAll('[role=menuitem]')].find((i) => i.textContent === 'Add a project')
     expect(add?.hasAttribute('disabled')).toBe(true)
-    expect(el.querySelector('[role=menu]')?.textContent).toContain('Adding one needs a browser sign-in')
+    expect(el.querySelector('[role=menu][aria-label="Projects on this machine"]')?.textContent).toContain(
+      'Adding one needs a browser sign-in',
+    )
   })
 })
 
@@ -245,7 +249,7 @@ describe('New environment (board Home3)', () => {
     await mount(admin, ctx(b.context), cloudAnswers(b.cloud))
     await settle()
     const row = newEnvRow()
-    expect(row.getAttribute('aria-disabled')).not.toBe('true')
+    expect(row.disabled).toBe(false)
     await click(row)
     expect(dialog()?.querySelector('h2')?.textContent).toBe('New environment in registry-2')
     expect(dialog()?.textContent).toContain('It runs the compose file you pick, from the branch you pick.')

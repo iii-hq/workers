@@ -16,13 +16,14 @@ import {
   cloudAnswers,
   ctx,
   el,
+  envItem,
   flush,
   homeCell,
   homeGroup,
   homeOpen,
   mount,
+  place,
   root,
-  row,
   text,
   ui,
   usePage,
@@ -52,7 +53,12 @@ const description = () => el.querySelector('header [data-slot=description]')?.te
 const path = () => el.querySelector('[role=toolbar] nav')?.textContent
 const side = () => el.querySelector('aside[aria-label="registry"]')
 /** The environment the sidebar marks as the page. */
-const current = () => side()?.querySelector('[aria-current=page]')?.textContent
+const current = () =>
+  envItem('production')?.getAttribute('aria-checked') === 'true'
+    ? 'production'
+    : envItem('dev')?.getAttribute('aria-checked') === 'true'
+      ? 'dev'
+      : undefined
 const uses = (h: ReturnType<typeof fakeHost>) => h.calls.filter((c) => c.id === 'iii-cloud::project::use')
 
 describe('Manage', () => {
@@ -74,14 +80,14 @@ describe('Manage', () => {
     expect(side()?.textContent).toContain('registry')
     expect(side()?.textContent).toContain('team iii')
     expect(current()).toContain('production')
-    expect(row('production')?.querySelector('[aria-label=Production]')).toBeNull()
-    expect(row('dev')?.querySelector('[aria-label=Production]')).toBeNull()
+    expect(envItem('production')?.querySelector('[aria-label=Production]')).toBeNull()
+    expect(envItem('dev')?.querySelector('[aria-label=Production]')).toBeNull()
     // The state line of each environment, from iii cloud's deployments (nothing is deployed to dev).
-    expect(row('dev')?.textContent).toContain('Not deployed yet')
+    expect(envItem('dev')?.textContent).toContain('Not deployed yet')
     expect(side()?.textContent).toContain('Folder ~/workspaces/registry')
     expect(side()?.textContent).toContain('you@example.com · Owner')
     // An Owner's New environment opens the dialog; the console stays one link away inside it.
-    await click(row('New environment'))
+    await click(btn('New environment'))
     const link = el.querySelector('[role=dialog] a')
     expect(link?.textContent).toBe("Set it up in iii cloud's console instead (opens in a new tab)")
     expect(link?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/production/new-environment')
@@ -96,17 +102,17 @@ describe('Manage', () => {
     )
     expect(current()).toContain('production')
     expect(path()).toBe('Home / registry · production')
-    expect(el.querySelector('[role=toolbar]')?.textContent).toContain('Live')
+    expect(el.querySelector('.iii-cloud-ovhead [data-chip]')?.textContent).toBe('Live')
     expect(el.querySelector('[role=toolbar]')?.textContent).toMatch(/as of \d{1,2}:\d{2}/)
     // No environment tabs on a wide pane (the old Overview/Deploys/Settings/Checks bar is gone too).
     expect(tabs()).not.toContain('production')
     expect(tabs()).not.toContain('Overview')
-    expect(el.querySelector('section[aria-label="Live now"]')).not.toBeNull()
+    expect(el.querySelector('section[aria-label="production deployment"]')).not.toBeNull()
     await click(btn('Refresh'))
     expect(h.calls.at(-1)).toEqual({ id: 'iii-cloud::status', payload: { refresh: true } })
     await click(btn('Secrets and variables'))
     expect(path()).toBe('Home / registry · production / Secrets and variables')
-    expect(el.querySelector('aside')).toBeNull()
+    expect(place()).toBe('Secrets & variables')
     // The path's environment goes back to it, and Projects goes to Start.
     await click(btn('registry · production'))
     expect(path()).toBe('Home / registry · production')
@@ -116,11 +122,11 @@ describe('Manage', () => {
 
   it('an environment that is not selected is selected first, once, with a skeleton until it is', async () => {
     const h = await mount(live, ctx({ at: 'home' }))
-    await click(row('dev'))
+    await click(envItem('dev'))
     expect(uses(h).map((c) => c.payload)).toEqual([
       { path: '/home/you/workspaces/registry', environment_id: 'e-dev', mode: 'worktree' },
     ])
-    expect(row('dev')?.getAttribute('aria-current')).toBe('page')
+    expect(envItem('dev')?.getAttribute('aria-checked')).toBe('true')
     expect(el.querySelector('section[aria-label="Live now"]')).toBeNull()
     const project = { ...live.project!, environment: { ...dev, manifest: null, url: null } }
     await fire(h, { kind: 'project', id: 'p1', terminal: true, summary: '', record: project })
@@ -281,7 +287,8 @@ describe('no deploy pill in the path bar (no board has one; Projects says which 
 
   it('the Manage sidebar: the env deploying has a live dot and "Deploying #6"', async () => {
     await board('manage-overview-deploying')
-    const env = row('devDeploying #6')
+    const env = envItem('dev')
+    expect(env?.textContent).toBe('devDeploying #6')
     expect(env?.querySelector('[data-dot]')?.getAttribute('data-pulse')).toBe('')
   })
 })

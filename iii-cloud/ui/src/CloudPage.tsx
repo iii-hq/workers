@@ -146,13 +146,15 @@ export function CloudPage({
         ) : route.at === 'setup' ? (
           <SetupArea {...props} route={route} />
         ) : route.at === 'deploy' ? (
-          <DeployArea key={route.env} {...props} route={route} />
-        ) : (route.at === 'env' && !route.deploy) || route.at === 'logs' ? (
+          <ProjectShell host={host} status={status} route={route} go={go} narrow={narrow}>
+            <DeployArea key={route.env} {...props} route={route} />
+          </ProjectShell>
+        ) : route.at === 'env' && route.deploy ? (
+          <ManageArea {...props} route={route} />
+        ) : (
           <ProjectShell host={host} status={status} route={route} go={go} narrow={narrow}>
             <ManageArea {...props} route={route} />
           </ProjectShell>
-        ) : (
-          <ManageArea {...props} route={route} />
         )}
       </PageBody>
     )

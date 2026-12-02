@@ -38,12 +38,13 @@ import {
   when,
 } from './model'
 import { FailedActions, PromoteAction, useMissing, usePromote } from './NextActions'
+import { DeploymentCard, OtherEnvironments, OverviewHead } from './Overview'
 import { ProposedDialog } from './ProposedDialog'
 import { ErrorPanel, Fresh, Guard, NewTabHint, Notice, PathBar, StaleNotice, useSwitch } from './parts'
 import { RetryDialog } from './RetryDialog'
 import { RollbackDialog } from './RollbackDialog'
 import { type AreaProps, envState, type Proposed, pathOf, type Route, type RouteAt } from './route'
-import { useEnvTabs } from './Sidebar'
+import { useEnvLines, useEnvTabs } from './Sidebar'
 import type { CloudDeployment, Deploy, Status, WorkerError } from './types'
 import { useValues } from './ValuesEditor'
 import { setRestarting } from './watched'
@@ -255,6 +256,7 @@ function EnvHome({
   const reads = useEnvReads(host, status, envId, !!live && !watch.open)
   const health = watch.open ? watch.health : reads.health.data
   const machines = watch.open ? watch.machines : reads.machines
+  const lines = useEnvLines()
   const [rollingBack, setRollingBack] = useState<CloudDeployment | null>(null)
   const [retrying, setRetrying] = useState<Deploy | null>(null)
   const failed = next.state === 'failed' ? (status.deploys.find((d) => d.id === next.deployId) ?? null) : null
@@ -266,6 +268,9 @@ function EnvHome({
   useEffect(() => () => setRestarting(envId, []), [envId])
   return (
     <>
+      {narrow ? null : (
+        <OverviewHead status={status} envId={envId} live={liveOf(cloud?.deployments, cloud?.next_cursor)} />
+      )}
       <Guard what="The environment's status">
         {restarting ? (
           <WatchWarn
@@ -343,37 +348,34 @@ function EnvHome({
       <Guard what="Live now">
         {watch.open && !narrow ? (
           <WatchPanel watch={watch} />
+        ) : !narrow && live && env ? (
+          <DeploymentCard
+            status={status}
+            envId={envId}
+            envName={env.name}
+            feed={cloud ?? null}
+            members={members}
+            go={go}
+            rollback={target}
+            onRollback={setRollingBack}
+            histogram={reads.histogram}
+            machines={machines}
+          />
         ) : (
           <LiveNow host={host} status={status} envId={envId} feed={feed} narrow={narrow} reads={reads} go={go} />
         )}
       </Guard>
-      <div className="iii-cloud-envcols">
-        <Deployments
-          host={host}
-          status={status}
-          envId={envId}
-          cloud={cloud}
-          go={go}
-          onRollback={setRollingBack}
-          foot={
-            <>
-              <span className="iii-cloud-grow">{moreLine(status, envId)}</span>
-              <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'secrets', env: envId })}>
-                {`Secrets and variables${ownVars ? ` · ${ownVars}` : ''}`}
-              </button>
-            </>
-          }
-        />
+      {live ? (
+        <Guard what="The workers">
+          <WorkersPanel
+            health={health}
+            machines={machines}
+            restartUrl={env ? envPageUrl(status, '', env.name) : null}
+          />
+        </Guard>
+      ) : null}
+      <div className="iii-cloud-ovcols">
         <div className="iii-cloud-envside">
-          {live ? (
-            <Guard what="The workers">
-              <WorkersPanel
-                health={health}
-                machines={machines}
-                restartUrl={env ? envPageUrl(status, '', env.name) : null}
-              />
-            </Guard>
-          ) : null}
           <Guard what="Data">
             <DataPanel host={host} status={status} envId={envId} />
           </Guard>
@@ -382,13 +384,30 @@ function EnvHome({
               <AddressPanel host={host} status={status} envId={envId} envName={env.name} />
             </Guard>
           ) : null}
-          {live ? null : (
-            <Guard what="Activity">
-              <ActivityPanel host={host} status={status} envId={envId} />
-            </Guard>
-          )}
         </div>
+        <OtherEnvironments status={status} envId={envId} lines={lines} go={go} />
       </div>
+      <Deployments
+        host={host}
+        status={status}
+        envId={envId}
+        cloud={cloud}
+        go={go}
+        onRollback={setRollingBack}
+        foot={
+          <>
+            <span className="iii-cloud-grow">{moreLine(status, envId)}</span>
+            <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'secrets', env: envId })}>
+              {`Secrets and variables${ownVars ? ` · ${ownVars}` : ''}`}
+            </button>
+          </>
+        }
+      />
+      {live ? null : (
+        <Guard what="Activity">
+          <ActivityPanel host={host} status={status} envId={envId} />
+        </Guard>
+      )}
       {propose ? (
         <ProposedDialog
           host={host}
@@ -446,7 +465,6 @@ function EnvPage(props: ManageProps) {
   const live = liveOf(feed.data?.deployments, feed.data?.next_cursor)
   const record =
     route.at === 'env' ? status.deploys.find((d) => d.id === route.deploy && d.environment_id === route.env) : undefined
-  const url = selected ? project.environment?.url : null
   const gone = selected ? status.problems?.find((p) => p.code === 'ENVIRONMENT_DELETED') : undefined
   // Until the environment is the selected one (or when it is deleted) a page shows this instead of itself.
   const blocked = !selected ? (
@@ -483,14 +501,8 @@ function EnvPage(props: ManageProps) {
         rule={!tabs}
         end={<Fresh host={host} status={status} narrow={narrow} />}
       >
-        {/* A phone's home carries the chip and the address in its Live now card. */}
-        {chip && !(narrow && home) ? <StateChip live={chip} /> : null}
-        {url && home && !narrow ? (
-          <a className="iii-cloud-mono iii-cloud-url iii-cloud-link" href={url} target="_blank" rel="noreferrer">
-            {url.replace(/^https?:\/\//, '')}
-            <NewTabHint />
-          </a>
-        ) : null}
+        {/* The overview says its state and address under the bar (the head; a phone's Live now card). */}
+        {chip && !home ? <StateChip live={chip} /> : null}
       </PathBar>
       {home ? tabs : null}
       <div

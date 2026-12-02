@@ -15,6 +15,7 @@ import {
   cloudAnswers,
   ctx,
   el,
+  envItem,
   flush,
   lastCall,
   mount,
@@ -46,13 +47,12 @@ describe('the sidebar', () => {
     await settle()
     const side = el.querySelector('aside[aria-label="registry"]')
     expect(side).not.toBeNull()
-    expect(row('production')?.textContent).toBe('productionNot deployed yet')
-    expect(row('production')?.querySelector('[aria-label=Production]')).toBeNull()
-    expect(row('dev')?.textContent).toBe(`devLive · ${LIVE_SHA.slice(0, 7)}`)
-    expect(row('dev')?.querySelector('[data-dot=ok]')).not.toBeNull()
-    expect(row('dev')?.querySelector('[aria-label=Production]')).toBeNull()
-    expect(row('dev')?.getAttribute('aria-current')).toBe('page')
-    expect(row('dev')?.hasAttribute('data-selected')).toBe(true)
+    expect(envItem('production')?.textContent).toBe('productionNot deployed yet')
+    expect(envItem('production')?.querySelector('[aria-label=Production]')).toBeNull()
+    expect(envItem('dev')?.textContent).toBe(`devLive · ${LIVE_SHA.slice(0, 7)}`)
+    expect(envItem('dev')?.querySelector('[data-dot=ok]')).not.toBeNull()
+    expect(envItem('dev')?.querySelector('[aria-label=Production]')).toBeNull()
+    expect(envItem('dev')?.getAttribute('aria-checked')).toBe('true')
     expect(side?.textContent).toContain('team iii')
     expect(side?.textContent).toContain('Folder ~/workspaces/registry')
     expect(side?.textContent).toContain('you@example.com · Developer')
@@ -60,26 +60,25 @@ describe('the sidebar', () => {
 
   it('an environment that is not selected is selected with project::use {environment_id}', async () => {
     const h = await board('manage-home')
-    await click(row('production'))
+    await click(envItem('production'))
     expect(lastCall(h.calls)).toMatchObject({
       id: 'iii-cloud::project::use',
       payload: { environment_id: ENV.id, path: '/home/you/workspaces/registry', mode: 'worktree' },
     })
-    expect(row('production')?.getAttribute('aria-current')).toBe('page')
-    expect(row('production')?.hasAttribute('data-selected')).toBe(true)
+    expect(envItem('production')?.getAttribute('aria-checked')).toBe('true')
   })
 
   it('another environment while something waits on you: the guard asks first; Stay keeps this one', async () => {
     const waiting = { ...home, agent: { ...agent('waiting_for_you') } }
     const h = await showHome(waiting)
-    await click(row('production'))
+    await click(envItem('production'))
     expect(el.querySelector('[role=alertdialog]')?.textContent).toContain(
       'Leave registry · dev while it waits for you?Your agent has a question. It keeps waiting; open it again to answer.',
     )
     await click(btn('Stay'))
     expect(h.calls.some((c) => c.id === 'iii-cloud::project::use')).toBe(false)
-    expect(row('dev')?.getAttribute('aria-current')).toBe('page')
-    await click(row('production'))
+    expect(envItem('dev')?.getAttribute('aria-checked')).toBe('true')
+    await click(envItem('production'))
     await click(btn('Open production'))
     expect(lastCall(h.calls)).toMatchObject({ id: 'iii-cloud::project::use', payload: { environment_id: ENV.id } })
   })
@@ -87,7 +86,7 @@ describe('the sidebar', () => {
   it('an agent waiting on a wake it armed does not wait on you: no guard', async () => {
     const waiting = { ...home, agent: { ...agent('waiting'), waiting_for: 'the local run to end' } }
     const h = await showHome(waiting)
-    await click(row('production'))
+    await click(envItem('production'))
     expect(el.querySelector('[role=alertdialog]')).toBeNull()
     expect(lastCall(h.calls)).toMatchObject({ id: 'iii-cloud::project::use', payload: { environment_id: ENV.id } })
   })
@@ -97,7 +96,7 @@ describe('the sidebar', () => {
     await settle()
     const deployments = () => reads(h).filter((p) => p.endsWith('/deployments'))
     expect(deployments().sort()).toEqual([apiPath('/deployments'), apiPath('/deployments', DEV.id)].sort())
-    await click(row('dev'))
+    await click(envItem('dev'))
     await settle()
     expect(deployments()).toHaveLength(2)
   })
@@ -107,7 +106,7 @@ describe('the sidebar', () => {
     const status = { ...base, project: { ...base.project!, cloud_projects: [base.project!.cloud_project!, cp] } }
     await mount(status, ctx({ at: 'home' }))
     expect(el.querySelector('[aria-label^="Switch project"]')).toBeNull()
-    expect(el.querySelector('[role=menuitem]')).toBeNull()
+    expect(byText('[role=menuitem]', 'Add a project')).toBeUndefined()
     expect(row('Add a project')).toBeUndefined()
     expect(path()).toBe('Home / registry · production')
     await click(btn('Home'))
@@ -175,7 +174,7 @@ describe('an environment of another project', () => {
         mode: 'checkout',
       },
     ])
-    expect(row('production')?.getAttribute('aria-current')).toBe('page')
+    expect(envItem('production')?.getAttribute('aria-checked')).toBe('true')
   })
 
   it('iii cloud wants a fresh sign-in: no Open, only where the environment is', async () => {
@@ -230,9 +229,13 @@ describe('the environment page', () => {
     await settle()
     const bar = el.querySelector('[role=toolbar]')
     expect(bar?.querySelector('nav')?.textContent).toBe('Home / registry · dev')
-    expect(bar?.querySelector('[data-chip]')?.textContent).toBe('Live')
-    expect(bar?.textContent).toContain('registry-dev.iii.cloud')
     expect(bar?.textContent).toContain(`as of ${clock(home.refreshed_at!)}`)
+    // The state and the address are the overview's head (canvas Ov1): the project, its repository, Visit.
+    const head = el.querySelector('.iii-cloud-ovhead')
+    expect(head?.querySelector('h2')?.textContent).toBe('registry')
+    expect(head?.querySelector('[data-chip]')?.textContent).toBe('Live')
+    expect(byText('a', 'Visit')?.getAttribute('href')).toBe('https://registry-dev.iii.cloud')
+    expect(bar?.querySelector('[data-chip]')).toBeNull()
     await click(btn('Refresh'))
     expect(h.calls.filter((c) => c.id === 'iii-cloud::status').at(-1)?.payload).toEqual({ refresh: true })
   })
@@ -291,7 +294,7 @@ describe('page states (Mng9)', () => {
     expect(note?.textContent).toContain('Nothing can deploy to it.')
     expect(note?.textContent).not.toContain('restored')
     expect(panel('Live now')).toBeNull()
-    expect(row('production')).toBeTruthy()
+    expect(envItem('production')).toBeTruthy()
   })
 
   it('signed out: iii cloud wants a fresh sign-in; Sign in again starts the browser sign-in', async () => {

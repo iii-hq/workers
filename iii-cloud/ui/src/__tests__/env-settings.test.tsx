@@ -8,7 +8,7 @@ import { valueItem } from '../fixtures/values'
 import { when } from '../model'
 import type { Status, Values } from '../types'
 import type { Call } from './host'
-import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, text, type, ui, usePage } from './util'
+import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, place, text, type, ui, usePage } from './util'
 
 usePage()
 
@@ -66,7 +66,7 @@ describe('the list', () => {
       'LEGACY_FLAG',
     ])
     expect(path()).toBe('Home / registry · dev / Secrets and variables')
-    expect(el.querySelector('aside')).toBeNull()
+    expect(place()).toBe('Secrets & variables')
     // No override banners, next-deploy table, workers config, machines or compose-file dialog, and none is read.
     for (const gone of [
       'Use my app file',

@@ -50,6 +50,13 @@ export const byText = (sel: string, t: string) =>
 export const btn = (t: string) => byText('button', t) ?? el.querySelector(`button[aria-label="${t}"]`)
 /** A row of a list (the mock renders ListItem as `[role=row]`) whose text starts with `t`. */
 export const row = (t: string) => [...el.querySelectorAll('[role=row]')].find((r) => r.textContent?.startsWith(t))
+/** The sidebar's environment switch (canvas Ov1): an environment's item in its menu, by name. */
+export const envItem = (name: string) =>
+  [...el.querySelectorAll('[role=menu][aria-label$=" environments"] [role=menuitemradio]')].find(
+    (r) => r.querySelector('.iii-cloud-selitem-name')?.textContent === name,
+  )
+/** The sidebar's places (Overview, Check, Logs, Secrets & variables): the one that is the page. */
+export const place = () => el.querySelector('aside [role=row][aria-current=page]')?.textContent
 /** Home's table (canvas Home4): the projects in order, a project's group, an environment's row and its cells. */
 export const homeNames = () =>
   [...el.querySelectorAll('[role=table][aria-label="Projects on this machine"] [role=rowgroup]')].map((g) =>
