@@ -422,8 +422,9 @@ function PlaceRow({
   const removing = useActions(host)
   const [asked, setAsked] = useState<ProjectForgotten | null>(null)
   const target = { path: place.path, cloud_project_id: place.cp }
+  // The project in use too, once it has a workspace (then it is on this machine): it may be the only one.
   const remove =
-    place.recent && place.cp ? (
+    (place.recent || (place.current && !!p?.workspace)) && place.cp ? (
       <>
         <Button
           size="sm"
