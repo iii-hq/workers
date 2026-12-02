@@ -15,6 +15,11 @@ export type Status = {
   connection: Connection
   project: Project | null
   check: Check | null // the selected environment's latest
+  /**
+   * The latest check was made for a source the copy is no longer on (another branch, folder or file picked since):
+   * Deploy refuses it (`SOURCE_CHANGED`) until the next check. Absent from older workers: false.
+   */
+  check_stale?: boolean
   /** Every kept check in short, of every environment, newest first; the whole record is `iii-cloud::check::get {id}`. */
   checks?: CheckSummary[]
   /** What is wrong with the selection itself: `PROJECT_DELETED`, `ENVIRONMENT_DELETED`. */
@@ -254,6 +259,8 @@ export type Check = {
   problems: Problem[] // cloud plan first, then the checks here
   run: Run | null
   ready: boolean
+  /** The worker's `is_deployable`: the plan accepts it and nothing here blocks it, the run-only checks aside. */
+  deployable?: boolean
   report: string
   /** The compose file it was checked with; deploying it switches the environment when it is another one. */
   manifest?: string | null
