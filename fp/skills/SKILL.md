@@ -69,8 +69,8 @@ for small values).
 - `fp::get` / `fp::pick` / `fp::omit` — pointer extract / key
   subset / key drop.
 - `fp::take` / `fp::drop` — first-n / skip-n on strings and arrays.
-- `fp::map` / `fp::filter` / `fp::uniq` — pluck / partial-object
-  match / dedupe on arrays.
+- `fp::map` / `fp::filter` / `fp::uniq` / `fp::uniqBy` — pluck /
+  partial-object match / dedupe / dedupe by a pointer key on arrays.
 - `fp::split` / `fp::join` — string ↔ array.
 - `fp::size` / `fp::nth` — count a collection / element at index
   (negative counts from the end).
