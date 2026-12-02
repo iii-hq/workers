@@ -2422,7 +2422,7 @@ workers:
         name: rust
         version: 1.97.1
       binary: voice
-      # Whisper uses embedded Metal on macOS and Vulkan on Linux and Windows x64.
+      # The pinned Windows transcribe.cpp CUDA/Vulkan releases are x64-only.
       targets:
       - x86_64-apple-darwin
       - aarch64-apple-darwin
