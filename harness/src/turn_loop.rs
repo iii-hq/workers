@@ -2001,7 +2001,7 @@ async fn finish_step(
         session,
         mut record,
         strategy,
-        outcome,
+        mut outcome,
         durable_abort,
         guard: _guard,
         replayed,
@@ -2014,6 +2014,14 @@ async fn finish_step(
     if cancel_requested(record.abort, durable_abort, outcome.message.stop_reason) {
         record.abort = true;
         return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled")).await;
+    }
+    if outcome.ok
+        && let Some(error) =
+            empty_reply_error(&outcome.message, &strategy, record.kept_reply.is_some())
+    {
+        outcome.ok = false;
+        outcome.message.error_kind = error.kind;
+        outcome.error = Some(error);
     }
     if !outcome.ok {
         let generation_error = outcome.error.clone().unwrap_or_else(|| ChatError {
@@ -4107,6 +4115,39 @@ async fn retry_account_resolution(
     })
 }
 
+/// A reply that stopped normally with no text, thinking or call is not an
+/// answer: completing on it ends the turn on a blank message. It is a
+/// retryable generation failure, so the turn asks again (the window drops the
+/// blank entry from the model input) and fails with a named error when the
+/// retries run out. Not a failure: the step after a kept reply, which the
+/// `next` note asks to write nothing more; a contract that re-prompts on a
+/// missing result; a cut (`length`) or filtered answer, which a retry repeats.
+fn empty_reply_error(
+    message: &AssistantMessage,
+    strategy: &crate::contract::OutputStrategy,
+    kept_reply: bool,
+) -> Option<ChatError> {
+    let blank_stop = message.stop_reason == crate::types::event::StopReason::End
+        && !message.has_content()
+        && !matches!(
+            message.native_stop_reason.as_deref(),
+            Some("content_filter" | "refusal")
+        );
+    (blank_stop && !kept_reply && matches!(strategy, crate::contract::OutputStrategy::Text)).then(
+        || ChatError {
+            code: None,
+            message: "The model returned an empty reply.".into(),
+            detail: Some(
+                "empty reply: the generation stopped normally with no text, thinking or function call"
+                    .into(),
+            ),
+            kind: Some(ErrorKind::Transient),
+            retryable: Some(true),
+            error_details: None,
+        },
+    )
+}
+
 fn transient_resume_allowed(
     retryable: bool,
     resumes: u32,
@@ -6124,8 +6165,8 @@ mod tests {
 
     use super::{
         ExposeMode, call_description, cancel_requested, concrete_allowed_tools,
-        count_model_visible, dispatch_unless_stopped, retryable_function_result_append_error,
-        transient_resume_allowed, turn_step_matches,
+        count_model_visible, dispatch_unless_stopped, empty_reply_error,
+        retryable_function_result_append_error, transient_resume_allowed, turn_step_matches,
     };
 
     #[test]
@@ -7761,7 +7802,7 @@ mod tests {
         assert!(aid.contains("…"));
     }
 
-    fn reply(content: Vec<ContentBlock>, stop: StopReason) -> AssistantMessage {
+    fn reply(content: Vec<ContentBlock>, stop: StopReason) -> super::AssistantMessage {
         let mut message = crate::types::message::empty_assistant("openrouter", "fixture-model");
         message.content = content;
         message.stop_reason = stop;
@@ -7777,7 +7818,10 @@ mod tests {
         assert_eq!(error.retryable, Some(true));
         assert!(error.detail.unwrap().contains("empty reply"));
 
-        let whitespace = reply(vec![ContentBlock::Text { text: " \n".into() }], StopReason::End);
+        let whitespace = reply(
+            vec![ContentBlock::Text { text: " \n".into() }],
+            StopReason::End,
+        );
         assert!(empty_reply_error(&whitespace, &OutputStrategy::Text, false).is_some());
     }
 
@@ -7798,10 +7842,18 @@ mod tests {
             filtered.native_stop_reason = Some(native.into());
             assert!(empty_reply_error(&filtered, &OutputStrategy::Text, false).is_none());
         }
-        let text = reply(vec![ContentBlock::Text { text: "Paris.".into() }], StopReason::End);
+        let text = reply(
+            vec![ContentBlock::Text {
+                text: "Paris.".into(),
+            }],
+            StopReason::End,
+        );
         assert!(empty_reply_error(&text, &OutputStrategy::Text, false).is_none());
         let thinking = reply(
-            vec![ContentBlock::Thinking { text: "hm".into(), signature: None }],
+            vec![ContentBlock::Thinking {
+                text: "hm".into(),
+                signature: None,
+            }],
             StopReason::End,
         );
         assert!(empty_reply_error(&thinking, &OutputStrategy::Text, false).is_none());

@@ -47,7 +47,9 @@ pub(super) fn scenario() -> ScenarioFixture {
             .respond(Response::text(ANSWER, 8, 2)),
     )
     .verify(|run| {
-        run.expect_assistant_texts([ANSWER])?;
+        // The blank reply stays in the log (it was billed); generation 2's
+        // exact message list above proves it is not sent back to the model.
+        run.expect_assistant_texts(["", ANSWER])?;
         run.expect_no_duplicate_messages()?;
         anyhow::ensure!(
             run.generations_consumed == 2,

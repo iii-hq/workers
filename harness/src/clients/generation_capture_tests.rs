@@ -119,6 +119,9 @@ async fn loopback_with_capture(
                     }
                     let mut message = empty_assistant("synthetic", "synthetic");
                     message.stop_reason = crate::types::event::StopReason::End;
+                    // A blank end is retried, not completed: the stand-in answers.
+                    message.content =
+                        vec![crate::types::content::ContentBlock::Text { text: "ok".into() }];
                     let done = json!({"type":"done","message": message});
                     let _ = stream
                         .send(tokio_tungstenite::tungstenite::Message::Text(

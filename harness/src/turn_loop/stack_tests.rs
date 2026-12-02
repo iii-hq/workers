@@ -2988,9 +2988,10 @@ async fn another_call_drops_the_kept_reply() {
     assert!(turn["kept_reply"].is_null(), "{turn}");
 }
 
-/// With no reply kept, an empty end is the turn's own (empty) result.
+/// With no reply kept, an empty end is not an answer: the step is retried
+/// as a transient generation failure instead of completing the turn blank.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_empty_end_without_a_kept_reply_keeps_its_empty_result() {
+async fn an_empty_end_without_a_kept_reply_is_retried() {
     let (result, _, turn) = run_on_fake_engine(
         json!({"call_read": {"state": "done", "function_id": "shell::exec"}}),
         json!([]),
@@ -2999,12 +3000,12 @@ async fn an_empty_end_without_a_kept_reply_keeps_its_empty_result() {
         step_one,
     )
     .await;
-    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
-    assert_eq!(turn["result"], "", "{turn}");
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(turn["transient_resumes"], 1, "{turn}");
 }
 
 /// A user message the step reads is answered by that step: the kept reply
-/// is dropped, so an empty answer stays empty instead of repeating it.
+/// is dropped, so an empty answer is retried instead of repeating it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_user_message_drops_the_kept_reply() {
     let (result, _, turn) = run_on_fake_engine(
@@ -3017,8 +3018,8 @@ async fn a_new_user_message_drops_the_kept_reply() {
         step_one_keeping_a_reply,
     )
     .await;
-    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
-    assert_eq!(turn["result"], "", "{turn}");
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(turn["transient_resumes"], 1, "{turn}");
     assert!(turn["kept_reply"].is_null(), "{turn}");
 }
 
