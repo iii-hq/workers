@@ -188,6 +188,9 @@ export function LogsCell({
 
 // ---- beside the deployments ----
 
+/** A group's workers shown before "Show more": a group of dozens stays a few lines tall. */
+const CHIPS = 12
+
 /** Each worker and whether it is up, the group it runs in, and whether any restarts. */
 export function WorkersPanel({
   health,
@@ -199,6 +202,8 @@ export function WorkersPanel({
   /** The environment in the console: a restart or a new size is made there, never from this page. */
   restartUrl?: string | null
 }) {
+  // The groups whose every worker shows; the others show the first CHIPS, those in trouble first.
+  const [opened, setOpened] = useState<string[]>([])
   if (!health?.workers?.length) return null
   const ws = [...health.workers].sort((a, b) => a.worker.localeCompare(b.worker))
   const up = ws.filter((w) => w.ready).length
@@ -225,6 +230,9 @@ export function WorkersPanel({
           const mine = ws.filter((w) => (w.group ?? '') === g)
           const m = machines?.groups.find((x) => x.name === g)
           const down = mine.filter((w) => !w.ready).length
+          const all = opened.includes(g)
+          const hidden = Math.max(0, mine.length - CHIPS)
+          const shown = [...mine.filter((w) => !w.ready || restarts(w)), ...mine.filter((w) => w.ready && !restarts(w))]
           const state: { label: string; tone: Tone } = down
             ? { label: `${down} not ready`, tone: 'alert' }
             : mine.some(restarts)
@@ -240,12 +248,24 @@ export function WorkersPanel({
                 <span className="iii-cloud-desc">{`${plural(m.replicas.current, 'machine')} · ${m.effective_size ?? m.size}`}</span>
               ) : null}
               <ul className="iii-cloud-wchips">
-                {mine.map((w) => (
+                {(all ? shown : shown.slice(0, CHIPS)).map((w) => (
                   <li key={w.worker} className="iii-cloud-wchip">
                     {!w.ready ? <Dot tone="alert" /> : restarts(w) ? <Dot tone="warn" /> : null}
                     {w.restarts ? `${w.worker} (${w.restarts})` : w.worker}
                   </li>
                 ))}
+                {hidden ? (
+                  <li>
+                    <button
+                      type="button"
+                      className="iii-cloud-linkbtn iii-cloud-wmore"
+                      aria-expanded={all}
+                      onClick={() => setOpened(all ? opened.filter((x) => x !== g) : [...opened, g])}
+                    >
+                      {all ? 'Show less' : `Show ${hidden} more`}
+                    </button>
+                  </li>
+                ) : null}
               </ul>
             </section>
           )

@@ -1,4 +1,6 @@
 // WorkersPanel (canvas Ov1): a card per machine group, with its state and a chip per worker.
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { WorkersPanel } from '../EnvSide'
@@ -54,5 +56,23 @@ describe('WorkersPanel', () => {
     expect(html).toContain('Restarting')
     expect(html).toContain('queue (3)')
     expect(html).toContain('Restart in iii cloud')
+  })
+
+  it('a group of dozens shows 12, those in trouble first, and Show more', async () => {
+    const names = Array.from({ length: 20 }, (_, i) => `w${String(i).padStart(2, '0')}`)
+    const workers = names.map((n) => w('app', n, n === 'w18' ? { restarts: 2 } : {}))
+    const el = document.createElement('div')
+    document.body.append(el)
+    const root = createRoot(el)
+    await act(async () => root.render(<WorkersPanel health={{ workers } as never} machines={null} />))
+    const chips = () => [...el.querySelectorAll('.iii-cloud-wchip')].map((c) => c.textContent)
+    expect(chips()).toEqual(['w18 (2)', ...names.slice(0, 11)])
+    const more = el.querySelector<HTMLButtonElement>('button.iii-cloud-wmore')
+    expect(more?.textContent).toBe('Show 8 more')
+    await act(async () => more?.click())
+    expect(chips()).toHaveLength(20)
+    expect(more?.textContent).toBe('Show less')
+    await act(async () => root.unmount())
+    el.remove()
   })
 })

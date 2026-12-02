@@ -1196,6 +1196,10 @@
   padding: 0;
   list-style: none;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-wmore {
+  height: 24px;
+  font-size: 12px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-wchip {
   display: inline-flex;
   align-items: center;
