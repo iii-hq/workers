@@ -1,5 +1,5 @@
-//! `config.yaml`: the endpoint path, the Origin allow-list, and session and
-//! observe limits. Unknown keys (e.g. `tools`, `hidden_prefixes`,
+//! `config.yaml`: the endpoint path, its middleware, the Origin allow-list,
+//! and session and observe limits. Unknown keys (e.g. `tools`, `hidden_prefixes`,
 //! `require_expose` from mcp <= 0.6, `max_buffered_events` from 0.7
 //! previews) are ignored.
 
@@ -13,6 +13,14 @@ pub struct McpConfig {
     /// different paths.
     #[serde(default = "default_api_path")]
     pub api_path: String,
+    /// Functions the http worker runs before each route of the endpoint
+    /// (`POST`, `GET` and `DELETE <api_path>`), in order, as a route's
+    /// `middleware_function_ids`: e.g. an auth function of the app that
+    /// checks the keys it gives its MCP clients and answers 401 to the rest.
+    /// It sees only this endpoint's requests, unlike the http worker's global
+    /// middleware. Empty: none.
+    #[serde(default)]
+    pub middleware_function_ids: Vec<String>,
     /// Browser origins allowed besides loopback (exact `scheme://host[:port]`).
     #[serde(default)]
     pub allowed_origins: Vec<String>,
@@ -72,6 +80,7 @@ impl Default for McpConfig {
     fn default() -> Self {
         Self {
             api_path: default_api_path(),
+            middleware_function_ids: Vec::new(),
             allowed_origins: Vec::new(),
             session_idle_ttl_secs: default_session_idle_ttl_secs(),
             max_sessions: default_max_sessions(),
@@ -119,6 +128,13 @@ mod tests {
     }
 
     #[test]
+    fn the_endpoints_middleware_is_read_in_order() {
+        let c: McpConfig =
+            serde_yaml_ng::from_str("middleware_function_ids: [app::mcp-auth, app::log]").unwrap();
+        assert_eq!(c.middleware_function_ids, ["app::mcp-auth", "app::log"]);
+    }
+
+    #[test]
     fn the_collection_config_boots_interface_only() {
         // Release interface collection boots the worker with this file
         // against a bare engine (no rbac-proxy, no http worker).
@@ -130,6 +146,7 @@ mod tests {
     fn defaults_from_empty_yaml() {
         let cfg: McpConfig = serde_yaml_ng::from_str("{}").unwrap();
         assert_eq!(cfg.api_path, "/mcp");
+        assert!(cfg.middleware_function_ids.is_empty());
         assert!(cfg.allowed_origins.is_empty());
         assert_eq!(
             (
@@ -152,6 +169,7 @@ mod tests {
         assert_eq!(
             (
                 cfg.api_path,
+                cfg.middleware_function_ids,
                 cfg.session_idle_ttl_secs,
                 cfg.max_sessions,
                 cfg.max_observers_per_session,
@@ -159,6 +177,7 @@ mod tests {
             ),
             (
                 d.api_path,
+                d.middleware_function_ids,
                 d.session_idle_ttl_secs,
                 d.max_sessions,
                 d.max_observers_per_session,

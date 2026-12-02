@@ -150,7 +150,7 @@ pub fn decide(status: Result<Value, String>, flag: Result<bool, String>, api_pat
     if allow_public {
         return Bind::Serve {
             warnings: vec![format!(
-                "mcp-server: WARNING: serving {api_path} on an http worker bound to {host} ({PUBLIC_HTTP_ENV}=true). Anyone who can reach it can use every MCP tool, within what rbac-proxy allows."
+                "mcp-server: WARNING: serving {api_path} on an http worker bound to {host} ({PUBLIC_HTTP_ENV}=true). Only the functions in middleware_function_ids, if any, check who calls it; anyone they let in can use every MCP tool, within what rbac-proxy allows."
             )],
         };
     }

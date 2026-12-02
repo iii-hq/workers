@@ -190,6 +190,31 @@ Several MCP servers can share one http worker. Each needs:
 - its own `api_path`, and its own rbac-proxy and token to give each
   different rules.
 
+### Serve clients on other machines
+
+The http worker of a hosted app listens on every address, and `mcp-server`
+refuses that unless `III_MCP_DANGEROUSLY_ALLOW_PUBLIC_HTTP=true`. Before you
+set it, decide who may call the endpoint: name your auth function in
+`middleware_function_ids`, and the http worker runs it before every request
+to `api_path`, and to no other route:
+
+```yaml
+  mcp-server:
+    worker: package://api.workers.iii.dev/mcp-server
+    environment:
+      III_MCP_ENGINE_URL: ws://127.0.0.1:49135
+      III_TOKEN: <token>
+      III_MCP_DANGEROUSLY_ALLOW_PUBLIC_HTTP: "true"
+    config_override:
+      middleware_function_ids: [app::mcp-auth]
+```
+
+`app::mcp-auth` is a function of your app. It gets the request's `headers`
+and answers `{"action": "continue"}` for a key it issued, or
+`{"action": "respond", "response": {"status_code": 401}}`. Your app issues
+and revokes those keys; rbac-proxy still decides what every client let in
+may call.
+
 ### Local development without RBAC
 
 On a machine you alone use, you can skip steps 2 to 4:
@@ -398,6 +423,7 @@ defaults with a warning):
 
 ```yaml
 api_path: "/mcp"
+middleware_function_ids: []
 allowed_origins: []
 session_idle_ttl_secs: 1800
 max_sessions: 16

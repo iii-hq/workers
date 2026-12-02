@@ -119,7 +119,11 @@ async fn run() -> Result<()> {
             Arc::new(rbac_guard::RbacMode::InterfaceOnly),
         );
         functions::register_all(&iii, &ctx);
-        let routes = functions::Routes::new(iii.clone(), cfg.api_path.clone());
+        let routes = functions::Routes::new(
+            iii.clone(),
+            cfg.api_path.clone(),
+            cfg.middleware_function_ids.clone(),
+        );
         functions::register_reload_target(&iii, &ctx, routes);
         tokio::signal::ctrl_c().await?;
         iii.shutdown_async().await;
@@ -201,7 +205,11 @@ async fn run() -> Result<()> {
     // is active (see `watch_http_reloads`), so no rebind goes unseen while
     // they are up; each reload re-checks the bind and withdraws or restores
     // them.
-    let routes = functions::Routes::new(iii.clone(), cfg.api_path.clone());
+    let routes = functions::Routes::new(
+        iii.clone(),
+        cfg.api_path.clone(),
+        cfg.middleware_function_ids.clone(),
+    );
     let _reloads = functions::watch_http_reloads(&iii, &ctx, routes.clone());
 
     // Idle-session sweep: once a minute, end the sessions idle longer than
