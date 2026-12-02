@@ -1172,22 +1172,31 @@ impl PassTally {
 /// An ISO date (YYYY-MM-DD) is skipped on both sides: the model writes one
 /// for a relative date, and every excerpt line's prefix holds its own.
 // shortcut: a decimal with three places ("1.234") reads as a thousand,
-// "1,5" stays apart from "1.5", and a date written other than YYYY-MM-DD
-// counts its numbers; compare parsed values if those show up in the count.
+// "1,5" stays apart from "1.5", a source's two-item list ("22,80") holds
+// only itself, and a date written other than YYYY-MM-DD counts its numbers;
+// compare parsed values if those show up in the count.
 fn unsourced_values(text: &str, sources: &[&str]) -> usize {
-    // A source's "22,80,443" also holds each of its parts: a list rewritten
-    // as "22, 80 and 443" is still copied exactly.
+    // A source's "22,80,443" also holds each of its parts, so a list rewritten
+    // as "22, 80 and 443" is still copied exactly; one comma may be a decimal
+    // ("1,5"), whose parts are no values of their own.
     let held: HashSet<String> = sources
         .iter()
         .flat_map(|s| value_tokens(s))
         .flat_map(|t| {
-            let parts: Vec<String> = t.split(',').map(str::to_string).collect();
+            let parts: Vec<String> = if t.matches(',').count() > 1 {
+                t.split(',').map(str::to_string).collect()
+            } else {
+                Vec::new()
+            };
             std::iter::once(t).chain(parts)
         })
         .collect();
+    // An item's "22,80" is sourced by a whole match or by every one of its parts.
+    let sourced =
+        |t: &str| held.contains(t) || (t.contains(',') && t.split(',').all(|p| held.contains(p)));
     value_tokens(text)
         .into_iter()
-        .filter(|t| t.bytes().any(|b| b.is_ascii_digit()) && !held.contains(t))
+        .filter(|t| t.bytes().any(|b| b.is_ascii_digit()) && !sourced(t))
         .count()
 }
 
@@ -6219,6 +6228,14 @@ mod tests {
             0
         );
         assert_eq!(unsourced_values("Open port 8443.", &[ports]), 1);
+        // A decimal comma's digits are not values of their own.
+        let limit = "user [2026-10-14 quarta-feira]: o limite é 1,5 unidades";
+        assert_eq!(unsourced_values("O limite é 1,5 unidades.", &[limit]), 0);
+        assert_eq!(unsourced_values("O limite é 5 unidades.", &[limit]), 1);
+        // An item's list is sourced by its parts.
+        let two = "user [2026-10-14 Wednesday]: open ports 22 and 80";
+        assert_eq!(unsourced_values("Open ports 22,80.", &[two]), 0);
+        assert_eq!(unsourced_values("Open ports 22,81.", &[two]), 1);
     }
 
     #[test]
