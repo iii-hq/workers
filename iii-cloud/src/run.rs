@@ -1353,21 +1353,36 @@ impl Exec {
         }
         run_env.extend(filled.into_iter().map(|(name, value, _)| (name, value)));
         // A name skipped for now with no value runs with an empty one (process env only), and so
-        // does each `IIICLOUD_*` the file reads: iii cloud sets those on every deployment, and
-        // `iii compose` refuses a `${NAME}` that is not set.
-        let builtins = manifest
+        // does each `IIICLOUD_*` the file reads and each name iii cloud binds for a managed state,
+        // queue or storage (the run here starts none of those): iii cloud sets them on every
+        // deployment, and `iii compose` refuses a `${NAME}` that is not set.
+        let cloud_sets: Vec<String> = manifest
             .variable_uses()
             .0
             .into_iter()
             .map(|u| u.name)
-            .filter(|n| n.starts_with("IIICLOUD_"));
+            .filter(|n| {
+                n.starts_with("IIICLOUD_")
+                    || (manifest.binds(n) && !crate::local::database_shaped(n))
+            })
+            .collect();
+        let mut empty_bound = vec![];
         for name in crate::values::skipped_of(&self.ctx, &self.env.id)
             .into_iter()
-            .chain(builtins)
+            .chain(cloud_sets)
         {
             if !run_env.iter().any(|(n, _)| *n == name) {
+                if !name.starts_with("IIICLOUD_") && manifest.binds(&name) {
+                    empty_bound.push(name.clone());
+                }
                 run_env.push((name, String::new()));
             }
+        }
+        if !empty_bound.is_empty() {
+            self.note(&format!(
+                "{}: iii cloud sets it at deploy for its managed state, queue or storage; the run here leaves it empty, so code that connects to it fails only here.",
+                empty_bound.join(", ")
+            ));
         }
         self.secrets.extend(run_env.iter().map(|(_, v)| v.clone()));
         self.named

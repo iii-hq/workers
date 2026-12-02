@@ -75,8 +75,9 @@ Call `iii-cloud::project::resolve {path}` with the project's folder. Read
     system packages a Dockerfile installs, a volume, a second public port, a
     service other than Postgres (MySQL, Elasticsearch, and also Redis,
     RabbitMQ or S3 used by the app's own client: iii cloud gives `STATE_URL`,
-    `QUEUE_URL` and `STORAGE_<ALIAS>_*`, but the local run and the values page
-    handle only database URLs today).
+    `QUEUE_URL` and `STORAGE_<ALIAS>_*` for the `state`, `queue` and `storage`
+    workers, but the local run leaves them empty: code that connects to them
+    at startup fails only here).
   - The process that answers HTTP: a `path://` container with the command it
     runs today in `scripts.run`, its runtime in `cloud.runtimes`, and its name
     in `cloud.web`. Neither iii cloud nor the local run waits for it to

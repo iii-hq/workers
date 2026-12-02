@@ -140,14 +140,13 @@ pub fn fill_here(
 /// default, never iii's own, a binding or a database URL (the run makes its
 /// databases, and a production one must never be used here).
 fn run_needs(m: &Manifest, have: &[String], cloud_set: &[String]) -> Vec<String> {
-    let bindings = m.database_bindings();
     crate::local::required_variables(m)
         .into_iter()
         .chain(applying_empty_defaults(m, cloud_set))
         .filter(|n| {
             !n.starts_with("IIICLOUD_")
                 && !n.starts_with("III_")
-                && !bindings.contains(n)
+                && !m.binds(n)
                 && !crate::local::database_shaped(n)
                 && !have.contains(n)
         })
@@ -283,12 +282,8 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             format!("{manifest} isn't in {}, or isn't YAML.", root.display()),
         )
     })?;
-    let bindings = m.database_bindings();
-    let skip = |name: &str| {
-        name.starts_with("IIICLOUD_")
-            || name.starts_with("III_")
-            || bindings.iter().any(|b| b == name)
-    };
+    let skip =
+        |name: &str| name.starts_with("IIICLOUD_") || name.starts_with("III_") || m.binds(name);
     // The names, in the file's order; a name read with no default anywhere is required.
     let mut items: Vec<ValueItem> = vec![];
     for u in m.variable_uses().0 {
