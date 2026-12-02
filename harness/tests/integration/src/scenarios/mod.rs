@@ -24,6 +24,7 @@ mod console_streamed_text;
 mod database_row_wake;
 mod direct_spawn_leaf_pipeline;
 mod dsl;
+mod empty_reply_retry;
 mod engine_restart_recovery;
 mod exactly_once_function;
 mod function_call_id_collision;
@@ -100,6 +101,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         call_argument_reconciliation::scenario(),
         call_argument_diagnosis::scenario(),
         provider_recovery_exhausted::scenario(),
+        empty_reply_retry::scenario(),
         provider_startup_timeout::scenario(),
         standing_wake_delivery::scenario(),
         state_worker_sidecar::scenario(),

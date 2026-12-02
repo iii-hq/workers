@@ -7761,6 +7761,52 @@ mod tests {
         assert!(aid.contains("…"));
     }
 
+    fn reply(content: Vec<ContentBlock>, stop: StopReason) -> AssistantMessage {
+        let mut message = crate::types::message::empty_assistant("openrouter", "fixture-model");
+        message.content = content;
+        message.stop_reason = stop;
+        message
+    }
+
+    #[test]
+    fn a_normal_stop_with_nothing_in_it_is_a_retryable_failure() {
+        use crate::contract::OutputStrategy;
+        let blank = reply(vec![], StopReason::End);
+        let error = empty_reply_error(&blank, &OutputStrategy::Text, false).unwrap();
+        assert_eq!(error.kind, Some(ErrorKind::Transient));
+        assert_eq!(error.retryable, Some(true));
+        assert!(error.detail.unwrap().contains("empty reply"));
+
+        let whitespace = reply(vec![ContentBlock::Text { text: " \n".into() }], StopReason::End);
+        assert!(empty_reply_error(&whitespace, &OutputStrategy::Text, false).is_some());
+    }
+
+    #[test]
+    fn a_reply_with_content_or_an_expected_blank_is_not_a_failure() {
+        use crate::contract::OutputStrategy;
+        let blank = reply(vec![], StopReason::End);
+        // The step after a kept reply is asked to write nothing more.
+        assert!(empty_reply_error(&blank, &OutputStrategy::Text, true).is_none());
+        // A missing submit_result is re-prompted by the output contract.
+        let submit = OutputStrategy::SubmitResultJson { schema: None };
+        assert!(empty_reply_error(&blank, &submit, false).is_none());
+        // A cut or filtered answer is an outcome, not a blank stop.
+        let cut = reply(vec![], StopReason::Length);
+        assert!(empty_reply_error(&cut, &OutputStrategy::Text, false).is_none());
+        for native in ["content_filter", "refusal"] {
+            let mut filtered = reply(vec![], StopReason::End);
+            filtered.native_stop_reason = Some(native.into());
+            assert!(empty_reply_error(&filtered, &OutputStrategy::Text, false).is_none());
+        }
+        let text = reply(vec![ContentBlock::Text { text: "Paris.".into() }], StopReason::End);
+        assert!(empty_reply_error(&text, &OutputStrategy::Text, false).is_none());
+        let thinking = reply(
+            vec![ContentBlock::Thinking { text: "hm".into(), signature: None }],
+            StopReason::End,
+        );
+        assert!(empty_reply_error(&thinking, &OutputStrategy::Text, false).is_none());
+    }
+
     #[test]
     fn transient_resume_requires_a_retryable_failure_and_remaining_budgets() {
         assert!(transient_resume_allowed(true, 0, 1, 1, 16));
