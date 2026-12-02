@@ -6,12 +6,7 @@ import type { Message } from '@/types/chat'
 /** A question card still waiting on the person, as the notice lists it. */
 export type AwaitingQuestion = Pick<
   QuestionCardRef,
-  | 'messageId'
-  | 'questionId'
-  | 'header'
-  | 'title'
-  | 'questionCount'
-  | 'dismissable'
+  'messageId' | 'questionId' | 'header' | 'title' | 'questionCount'
 >
 
 export interface AwaitingQuestionsOptions {
@@ -97,27 +92,19 @@ export function useAwaitingQuestions({
   const key = waiting
     .map(
       (card) =>
-        `${card.messageId}\u0000${card.questionId}\u0000${card.header}\u0000${card.title}\u0000${card.dismissable}`,
+        `${card.messageId}\u0000${card.questionId}\u0000${card.header}\u0000${card.title}`,
     )
     .join('\n')
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by content.
   return useMemo(
     () =>
       waiting.map(
-        ({
+        ({ messageId, questionId, header, title, questionCount }) => ({
           messageId,
           questionId,
           header,
           title,
           questionCount,
-          dismissable,
-        }) => ({
-          messageId,
-          questionId,
-          header,
-          title,
-          questionCount,
-          dismissable,
         }),
       ),
     [key],

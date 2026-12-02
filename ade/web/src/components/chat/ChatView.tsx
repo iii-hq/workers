@@ -101,11 +101,7 @@ import type {
   ContextUsageReport,
   QueuedMessagePreview,
 } from '@/lib/backend/types'
-import {
-  ASK_DISMISS_TEXT,
-  isWaitingOnAnswer,
-  WAITING_ON_ANSWER_LABEL,
-} from '@/lib/chat-activity'
+import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
 import {
   AskInSideChatContext,
   dismissedPullRequests,
@@ -3133,10 +3129,9 @@ export function ChatView({
     message: string
   } | null>(null)
   const { dismissAsk, settleAsk } = backend
-  // Dismiss as the card's own "Let the agent decide" does: the harness
-  // closes the ask and tells the agent; a card with no ask entry gets the
-  // same words sent as the person's reply, then a settlement so every
-  // client shows it dismissed.
+  // Clear a stale question: the harness closes it as dismissed and tells
+  // the agent nothing (no message, no turn); a card with no ask entry gets
+  // a settlement only. Either way every client shows the card dismissed.
   const dismissQuestion = useCallback(
     async (question: AwaitingQuestion) => {
       if (!dismissAsk) return
@@ -3154,11 +3149,8 @@ export function ChatView({
       setDismissError(null)
       try {
         if ((await dismissAsk(sessionId, question.questionId)) === 'no-entry') {
-          // The reply is what tells the agent: a chat that cannot send now
-          // (no model, setup missing) must not mark the card dismissed.
-          if (submitBlockedRef.current) throw new Error('send blocked')
-          await resendOriginal({ text: ASK_DISMISS_TEXT, attachments: [] })
-          await settleAsk?.(sessionId, question.questionId, 'dismissed')
+          if (!settleAsk) throw new Error('no settlement store')
+          await settleAsk(sessionId, question.questionId, 'dismissed')
         }
       } catch {
         mark(false)
@@ -3168,7 +3160,7 @@ export function ChatView({
         })
       }
     },
-    [dismissAsk, settleAsk, conversation.id, resendOriginal],
+    [dismissAsk, settleAsk, conversation.id],
   )
   const awaitingQuestions = useAwaitingQuestions({
     backend,
@@ -3177,6 +3169,9 @@ export function ChatView({
     waitingOnAnswer,
     dismissed: dismissedQuestions,
   })
+  // Once every question is answered or dismissed there is nothing to wait
+  // on, whatever a status not yet re-projected says.
+  const showWaitingOnAnswer = waitingOnAnswer && awaitingQuestions.length > 0
   const awaitingQuestionIds = useMemo(
     () => awaitingQuestions.map((question) => question.messageId),
     [awaitingQuestions],
@@ -4136,12 +4131,12 @@ export function ChatView({
                         appearance: conversation.subagentAppearance,
                       }}
                       transcriptHydrated={conversation.hydrated !== false}
-                      isThinking={isThinking || waitingOnAnswer}
-                      waitingOnPerson={waitingOnAnswer}
+                      isThinking={isThinking || showWaitingOnAnswer}
+                      waitingOnPerson={showWaitingOnAnswer}
                       turnVisualPhase={turnVisualState.phase}
                       turnKey={turnVisualState.turnKey}
                       thinkingDetail={
-                        waitingOnAnswer
+                        showWaitingOnAnswer
                           ? WAITING_ON_ANSWER_LABEL
                           : conversation.status === 'working' &&
                               conversation.statusReason

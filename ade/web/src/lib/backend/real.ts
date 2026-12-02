@@ -763,10 +763,12 @@ async function realDismissAsk(
   if (waiting === undefined) return 'no-entry'
   // Settled meanwhile (another tab answered): nothing left to dismiss.
   if (!waiting) return 'dismissed'
-  await client.call('harness::ask::answer', {
+  // Never `harness::ask::answer`: that delivers a dismissal message to the
+  // agent. An older harness without `ask::dismiss` rejects, which the
+  // notice reports, rather than messaging the agent.
+  await client.call('harness::ask::dismiss', {
     session_id: sessionId,
     question_id: questionId,
-    dismissed: true,
     by: { channel: 'chat' },
   })
   return 'dismissed'

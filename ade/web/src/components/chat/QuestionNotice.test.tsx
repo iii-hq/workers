@@ -25,7 +25,6 @@ afterEach(async () => {
 const question = (n: number, extra: Partial<AwaitingQuestion> = {}) => ({
   messageId: `fc_${n}`,
   questionId: `q_${n}`,
-  dismissable: true,
   title: `Question ${n}?`,
   questionCount: 1,
   ...extra,
@@ -130,11 +129,7 @@ describe('QuestionNotice', () => {
     await act(() =>
       root.render(
         <QuestionNotice
-          questions={[
-            question(1),
-            question(2),
-            question(3, { dismissable: false }),
-          ]}
+          questions={[question(1), question(2), question(3)]}
           notice={{ next: 'fc_1', direction: 'up', jumps }}
           onDismiss={onDismiss}
         />,
@@ -152,8 +147,11 @@ describe('QuestionNotice', () => {
         '[data-question-dismiss]',
       ),
     ]
-    // A security/publish/cost/data question cannot be dismissed.
-    expect(xs.map((x) => x.dataset.questionDismiss)).toEqual(['fc_1', 'fc_2'])
+    expect(xs.map((x) => x.dataset.questionDismiss)).toEqual([
+      'fc_1',
+      'fc_2',
+      'fc_3',
+    ])
     await act(() => xs[1].click())
     expect(onDismiss).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ questionId: 'q_2' }),
@@ -161,7 +159,7 @@ describe('QuestionNotice', () => {
     expect(jumps.jumpTo).not.toHaveBeenCalled()
   })
 
-  it('one question: the X on the row dismisses it, unless it may not be dismissed', async () => {
+  it('one question: the X on the row dismisses it; a failure shows under the row', async () => {
     const onDismiss = vi.fn()
     const view = (q: AwaitingQuestion, error?: string) => (
       <QuestionNotice
@@ -185,12 +183,7 @@ describe('QuestionNotice', () => {
       expect.objectContaining({ questionId: 'q_1' }),
     )
 
-    await act(() =>
-      root.render(
-        view(question(1, { dismissable: false }), 'Could not dismiss.'),
-      ),
-    )
-    expect(container.querySelector('[data-question-dismiss]')).toBeNull()
+    await act(() => root.render(view(question(1), 'Could not dismiss.')))
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
       'Could not dismiss.',
     )

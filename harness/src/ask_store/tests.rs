@@ -19,6 +19,7 @@ struct Store {
     calls: Vec<String>,
     withdrawn: Option<Value>,
     metadata: Option<Value>,
+    statuses: Vec<Value>,
 }
 
 async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
@@ -137,7 +138,11 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                         json!({"entry_id":data["entry_id"]})
                     }
                     "session::messages" => json!({"messages":[]}),
-                    "session::set-status" | "session::set-meta" => json!({}),
+                    "session::set-status" => {
+                        db.statuses.push(data.clone());
+                        json!({})
+                    }
+                    "session::set-meta" => json!({}),
                     "harness::turn" => json!({}),
                     crate::events::ON_ASK_SETTLED_FN => {
                         db.events.push(data.clone());
@@ -460,6 +465,71 @@ async fn withdrawal_cancels_deadline_and_cannot_close_another_session() {
             .to_string()
             .contains("withdrawn")
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn dismissal_tells_the_agent_nothing_and_releases_the_wait_after_the_last_question() {
+    let (deps, db, server) = fixture().await;
+    let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    record.ask_step = Some(record.step);
+    crate::state::put_turn(&deps.iii, &record, 1000)
+        .await
+        .unwrap();
+    // Any class may be dismissed silently, a security question included.
+    let sensitive = request(json!({"about":{"class":"security"}, "expires_in_min":1}));
+    accept(&deps, "s", "t", "q1", &sensitive).await.unwrap();
+    accept(&deps, "s", "t", "q2", &request(json!({})))
+        .await
+        .unwrap();
+    let by = || AnswerBy {
+        channel: Channel::Chat,
+        user: None,
+    };
+    let dismiss_one = |question: &str| DismissRequest {
+        session_id: "s".into(),
+        question_id: question.into(),
+        by: by(),
+    };
+
+    let first = dismiss(&deps, dismiss_one("q1")).await.unwrap();
+    assert_eq!(first.state, AskState::Dismissed);
+    assert_eq!(first.outcome, Some(Outcome::Dismissed));
+    assert_eq!(first.answer_text, None);
+    assert!(!deps.ask_timers.is_armed("ask-expiry:s/q1"));
+    // Only q1 closed; q2 still waits, so the turn still ends on a question.
+    assert_eq!(get(&deps, "s", "q2").await.unwrap().state, AskState::Open);
+    let turn = |deps: &Deps| {
+        let deps = deps.clone();
+        async move {
+            crate::state::get_turn_unhydrated(&deps.iii, "s", 1000)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    assert_eq!(turn(&deps).await.ask_step, Some(record.step));
+    assert!(db.lock().unwrap().statuses.is_empty());
+
+    dismiss(&deps, dismiss_one("q2")).await.unwrap();
+    assert_eq!(turn(&deps).await.ask_step, None);
+    let statuses = db.lock().unwrap().statuses.clone();
+    assert_eq!(statuses.len(), 1, "{statuses:?}");
+    assert_eq!(statuses[0]["status"], "done");
+    assert!(
+        statuses[0]
+            .get("reason")
+            .is_none_or(|reason| reason.is_null()),
+        "{statuses:?}"
+    );
+
+    // Nothing reached the agent, and a closed question stays closed.
+    assert!(db.lock().unwrap().sends.is_empty());
+    assert_eq!(db.lock().unwrap().events.len(), 2);
+    assert!(dismiss(&deps, dismiss_one("q1")).await.is_err());
     server.abort();
 }
 

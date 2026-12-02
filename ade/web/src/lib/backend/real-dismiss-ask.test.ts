@@ -22,17 +22,19 @@ describe('dismissing a question card', () => {
     vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
   })
 
-  it('an open ask entry is dismissed through the harness, which tells the agent', async () => {
+  it('an open ask entry is closed silently: harness::ask::dismiss, never ask::answer', async () => {
     call.mockImplementation(async (fn: string) =>
       fn === 'harness::ask::list' ? entries(['q1', 'open']) : {},
     )
     await expect(dismiss('q1')).resolves.toBe('dismissed')
-    expect(call).toHaveBeenLastCalledWith('harness::ask::answer', {
+    expect(call).toHaveBeenLastCalledWith('harness::ask::dismiss', {
       session_id: 's',
       question_id: 'q1',
-      dismissed: true,
       by: { channel: 'chat' },
     })
+    expect(call.mock.calls.map(([fn]) => fn)).not.toContain(
+      'harness::ask::answer',
+    )
   })
 
   it('an entry settled meanwhile is left alone', async () => {
@@ -55,13 +57,11 @@ describe('dismissing a question card', () => {
     })
   })
 
-  it('a failed answer rejects, so the notice can say so', async () => {
+  it('an older harness without ask::dismiss rejects instead of messaging the agent', async () => {
     call.mockImplementation(async (fn: string) => {
       if (fn === 'harness::ask::list') return entries(['q1', 'open'])
-      throw new Error(
-        'dismissed is only allowed for scope, routine or run_health questions',
-      )
+      throw new Error('function_not_found: harness::ask::dismiss')
     })
-    await expect(dismiss('q1')).rejects.toThrow('only allowed')
+    await expect(dismiss('q1')).rejects.toThrow('function_not_found')
   })
 })
