@@ -106,8 +106,8 @@ Consumer-facing:
 - `harness::set-description` — keep the conversation's one-line description
   (and, once, its name) up to date. Offered as a tool of its own in every turn
   while the Chat setting `descriptions.agent_writes` is on; answered by the
-  turn loop for the turn's own session, so a direct call fails. Call it together
-  with other calls: a step whose only call it is, beside
+  turn loop for the turn's own session, so a direct call fails. Call it with
+  other calls or beside the reply text: a step whose only call it is, beside
   reply text, asks the model once more (end with no text when the reply was
   the answer; that reply is then the turn's result). A description the
   user wrote is never replaced (`The user wrote this description; leave it.`).
