@@ -19,11 +19,9 @@ scripts:
 dependencies:
   configuration: "latest"
 
-# The speech engine links a prebuilt onnxruntime that its upstream publishes
-# only for these triples (glibc Linux and macOS). musl and armv7 have no
-# static archive to link, so the release matrix stays on the supported set —
-# the code-runner precedent.
+# Only targets with a pinned static no-TTS speech engine archive.
 targets:
   - x86_64-apple-darwin
   - aarch64-apple-darwin
   - x86_64-unknown-linux-gnu
+  - x86_64-pc-windows-msvc

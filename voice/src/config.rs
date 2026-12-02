@@ -241,7 +241,7 @@ pub struct WhisperCppSttConfig {
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WhisperDevice {
-    /// Prefer Vulkan on Linux or Metal on macOS. Use CPU when unavailable.
+    /// Prefer Vulkan on Linux or Windows x64, or Metal on macOS. Use CPU when unavailable.
     #[default]
     Auto,
     /// Use CPU even when a GPU is available.

@@ -71,7 +71,8 @@ struct RequestWire {
     /// reads (one such node: its result as is).
     output: Option<NodeRefs>,
     /// At most this many node sessions live at once (running, or reserved for a
-    /// send); further ready nodes wait for a slot. At least 1; unset means no cap.
+    /// send); further ready nodes wait for a slot. At least 1; unset means the
+    /// worker's `default_max_concurrency` (host parallelism minus 2, 1 to 16).
     max_concurrency: Option<u32>,
     /// Dispatch policy inherited by every node that omits `functions` (same
     /// shape); when unset those nodes get everything except `workflow::*`,
@@ -1987,6 +1988,14 @@ async fn caller_workflow_depth(
     Ok(depth)
 }
 
+/// A run that omits `max_concurrency` gets the worker's default, written into the
+/// stored definition: every tick reads one value, a config change never re-caps a
+/// live run, and a run stored before the default existed keeps no cap. Pure.
+pub(crate) fn default_concurrency(def: &mut WorkflowDef, cfg: &crate::config::WorkerConfig) {
+    def.max_concurrency
+        .get_or_insert_with(|| cfg.default_max_concurrency().get());
+}
+
 /// Start a run: validate, resolve the caller session, dedupe on the idempotency
 /// key, persist the Running record, and enqueue the first tick. Fire-and-forget —
 /// the caller gets the `run_id` back immediately and receives the outcome through
@@ -2099,6 +2108,7 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
     if let Some(key) = &idem_key {
         state::put_idem(&deps.iii, key, &run_id).await?;
     }
+    default_concurrency(&mut req.definition, &*deps.cfg().await);
     state::put_def(&deps.iii, &run_id, &req.definition).await?;
 
     let now = deps.now_ms();

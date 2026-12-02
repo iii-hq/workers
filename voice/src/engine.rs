@@ -139,15 +139,9 @@ impl Loaded {
 pub struct FinalLoaded {
     cpu: OnceLock<Result<OfflineRecognizer, String>>,
     config: OfflineRecognizerConfig,
-    #[cfg(any(
-        target_os = "macos",
-        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-    ))]
+    #[cfg(voice_accelerator)]
     accelerator: Mutex<Option<crate::sherpa_accel::Recognizer>>,
-    #[cfg(any(
-        target_os = "macos",
-        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-    ))]
+    #[cfg(voice_accelerator)]
     accelerator_device: OnceLock<&'static str>,
     pub key: FinalKey,
     pub load_ms: u128,
@@ -156,10 +150,7 @@ pub struct FinalLoaded {
 impl FinalLoaded {
     /// Execution provider used for the final pass.
     pub fn device(&self) -> &'static str {
-        #[cfg(any(
-            target_os = "macos",
-            all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-        ))]
+        #[cfg(voice_accelerator)]
         if self
             .accelerator
             .try_lock()
@@ -185,10 +176,7 @@ impl FinalLoaded {
         if samples.is_empty() {
             return Ok(String::new());
         }
-        #[cfg(any(
-            target_os = "macos",
-            all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-        ))]
+        #[cfg(voice_accelerator)]
         {
             let mut slot = self.accelerator.lock().await;
             // If the request is cancelled, drop the child with its partial request.
@@ -499,10 +487,7 @@ pub struct Engine {
     pub(crate) whisper: crate::whisper_cpp::Runtime,
     loaded: Mutex<Option<Arc<Loaded>>>,
     final_loaded: Mutex<Option<Arc<FinalLoaded>>>,
-    #[cfg(any(
-        target_os = "macos",
-        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-    ))]
+    #[cfg(voice_accelerator)]
     accelerator: Option<Arc<crate::sherpa_accel::Backend>>,
     load_lock: Mutex<()>,
     final_download: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -520,10 +505,7 @@ impl Engine {
             whisper: crate::whisper_cpp::Runtime::new(),
             loaded: Mutex::new(None),
             final_loaded: Mutex::new(None),
-            #[cfg(any(
-                target_os = "macos",
-                all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-            ))]
+            #[cfg(voice_accelerator)]
             accelerator: None,
             load_lock: Mutex::new(()),
             final_download: Mutex::new(None),
@@ -531,10 +513,7 @@ impl Engine {
     }
 
     /// Use the Voice executable to isolate the optional speech accelerator.
-    #[cfg(any(
-        target_os = "macos",
-        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-    ))]
+    #[cfg(voice_accelerator)]
     pub fn with_accelerator_helper(mut self, executable: PathBuf) -> Self {
         self.accelerator = Some(Arc::new(crate::sherpa_accel::Backend::new(executable)));
         self
@@ -547,20 +526,14 @@ impl Engine {
         dir: &Path,
         progress: &ProgressSink,
     ) {
-        #[cfg(any(
-            target_os = "macos",
-            all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-        ))]
+        #[cfg(voice_accelerator)]
         if spec.kind == ModelKind::OfflineNemoTransducer
             && let Some(accelerator) = &self.accelerator
             && let Err(error) = accelerator.prepare(spec, dir, progress).await
         {
             tracing::debug!(%error, "optional speech accelerator setup did not complete");
         }
-        #[cfg(not(any(
-            target_os = "macos",
-            all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-        )))]
+        #[cfg(not(voice_accelerator))]
         let _ = (spec, dir, progress);
     }
 
@@ -748,10 +721,7 @@ impl Engine {
         let key = FinalKey::from_config(cfg);
         let load_dir = spec.dir(&models_dir);
         let started = Instant::now();
-        #[cfg(any(
-            target_os = "macos",
-            all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-        ))]
+        #[cfg(voice_accelerator)]
         let accelerator = if let Some(accelerator) = &self.accelerator {
             match accelerator
                 .start(spec, &load_dir, key.num_threads, false, None)
@@ -769,18 +739,12 @@ impl Engine {
         let mut loaded = FinalLoaded {
             config: final_config(spec, &load_dir, key.num_threads, "cpu"),
             cpu: OnceLock::new(),
-            #[cfg(any(
-                target_os = "macos",
-                all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-            ))]
+            #[cfg(voice_accelerator)]
             accelerator_device: accelerator
                 .as_ref()
                 .map(|worker| OnceLock::from(worker.device))
                 .unwrap_or_default(),
-            #[cfg(any(
-                target_os = "macos",
-                all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-            ))]
+            #[cfg(voice_accelerator)]
             accelerator: Mutex::new(accelerator),
             key,
             load_ms: 0,
@@ -802,10 +766,7 @@ impl Engine {
         );
         let loaded = Arc::new(loaded);
         *self.final_loaded.lock().await = Some(loaded.clone());
-        #[cfg(any(
-            target_os = "macos",
-            all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-        ))]
+        #[cfg(voice_accelerator)]
         if loaded.device() == "cpu"
             && let Some(backend) = self.accelerator.clone()
         {
@@ -1092,10 +1053,7 @@ mod tests {
         assert!(engine.ensure_final_loaded(&cfg, None).await.is_err());
     }
 
-    #[cfg(any(
-        target_os = "macos",
-        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-    ))]
+    #[cfg(voice_accelerator)]
     #[tokio::test]
     async fn failed_accelerated_decode_switches_the_cached_recognizer_to_cpu() {
         let loaded = Arc::new(FinalLoaded {

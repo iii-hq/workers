@@ -49,14 +49,14 @@ which = "8"
 # CommonMark parsing for speech text; same parser used by telegram-bot.
 pulldown-cmark = { version = "0.13", default-features = false }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))'.dependencies]
 # Build the native Vulkan backend and inspect the ggml device registry.
 whisper-rs-sys = { version = "=0.15.0", features = ["vulkan"] }
 
-[target.'cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))'.dependencies]
+[target.'cfg(any(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"), all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))'.dependencies]
 flate2 = "1"
 
-[target.'cfg(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))'.dependencies]
+[target.'cfg(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"), all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))'.dependencies]
 bzip2 = "0.4"
 libloading = "0.8"
 tar = "0.4"

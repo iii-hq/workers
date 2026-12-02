@@ -173,8 +173,29 @@ export function hubOf(host: Host): Hub {
     records.set(`${kind}:${id}`, record)
     version += 1
   }
-  const onEvent = (ev: ChangeEvent) => {
+  const revs = new Map<string, number>()
+  const newest = (key: string) => revs.get(key) ?? 0
+  const onEvent = (arrived: ChangeEvent) => {
+    let ev = arrived
     if (!ev || typeof ev !== 'object' || !ev.kind || !ev.record) return
+    // Events can arrive out of order: an older one would put back a stage or a log already past. A check's event
+    // carries its run too: a run older than the last check's is dropped, and a check older than the last run keeps
+    // its own fields (ready, problems) with the newer run. ponytail: a status read still replaces what events brought
+    // since it was read.
+    if (typeof ev.rev === 'number') {
+      if (ev.kind === 'run') {
+        const of = (ev.record as Run).check_id
+        if (ev.rev <= Math.max(newest(`run:${of}`), newest(`check:${of}`))) return
+        revs.set(`run:${of}`, ev.rev)
+      } else {
+        if (ev.rev <= newest(`${ev.kind}:${ev.id}`)) return
+        revs.set(`${ev.kind}:${ev.id}`, ev.rev)
+        if (ev.kind === 'check' && ev.rev < newest(`run:${ev.id}`)) {
+          const now = state.status?.check?.id === ev.id ? state.status.check : (records.get(`check:${ev.id}`) as Check)
+          if (now) ev = { ...ev, record: { ...(ev.record as Check), run: now.run } }
+        }
+      }
+    }
     remember(ev.kind, ev.id, ev.record)
     // A check that arrived (the agent's own, one that outlived the page's call) replaces a refusal kept for it.
     if (ev.kind === 'check') {

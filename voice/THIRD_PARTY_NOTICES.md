@@ -6,7 +6,7 @@ The voice worker itself is Apache-2.0 (see the repository `LICENSE`). This file 
 
 The build downloads the `-static-no-tts-lib` archives from the sherpa-onnx GitHub releases, checks each against a SHA-256 pinned in the vendored build script, and links these static libraries. The vendored `vendor/sherpa-onnx-sys` crate (Apache-2.0, license file kept) is the upstream `sherpa-onnx-sys` 1.13.7 crate with one change: its link list omits `espeak-ng`, `piper_phonemize` and `ucd`, so the GPL-3.0 text-to-speech pieces that ship in the full archives are never linked.
 
-The optional Vulkan accelerator downloads the MIT-licensed [transcribe.cpp 0.4.1 native runtime](https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.4.1). Its GGUF weights are conversions of [Parakeet v2](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v2-gguf), [Parakeet v3](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf), and [Orukeet](https://huggingface.co/handy-computer/orukeet-gguf), with the model licenses listed below.
+The optional Vulkan accelerator (and CUDA accelerator on Windows) downloads the MIT-licensed [transcribe.cpp 0.4.1 native runtime](https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.4.1). Its GGUF weights are conversions of [Parakeet v2](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v2-gguf), [Parakeet v3](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf), and [Orukeet](https://huggingface.co/handy-computer/orukeet-gguf), with the model licenses listed below.
 
 | Component | License | Source | Role |
 | --- | --- | --- | --- |

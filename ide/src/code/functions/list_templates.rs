@@ -85,6 +85,7 @@ fn listing(source: ResolvedSource) -> Result<ListTemplatesOutput, CoderError> {
 /// when the worker is named "a".
 #[cfg(test)]
 pub(crate) mod fixture {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
@@ -172,6 +173,7 @@ worker:
         for (path, body) in text {
             put(&root.join(path), body.as_bytes());
         }
+        #[cfg(unix)]
         std::fs::set_permissions(
             root.join("worker-node-ade/workers/my-worker/scripts/dev.sh"),
             std::fs::Permissions::from_mode(0o755),

@@ -9,7 +9,9 @@ description: >-
 
 Plan first. Before you call anything, tell the person the steps, who does
 each, and that you only need them for two browser moments: the device approval
-and the GitHub authorization. Then do each step and say when you are done with it.
+and the GitHub authorization (and, for a repository with no compose file, to
+merge its pull request and import the project). Then do each step and say when
+you are done with it.
 
 Keep the page open beside the chat:
 
@@ -53,6 +55,79 @@ Call `iii-cloud::project::resolve {path}` with the project's folder. Read
 - Not imported, `github_access` false: ask the person to connect GitHub to
   the team in the iii cloud console. This is the GitHub authorization. Resolve
   again after. (`iii-cloud::api` only reads: you cannot start it.)
+- Not imported, `importable.manifests` empty: look for a
+  `worker-compose*.yaml` yourself first (`git fetch`, then `git ls-tree -r
+  --name-only origin/<default branch>` and the folder). A `.yml` or a plural
+  name is not detected: rename it to `worker-compose.yaml` in your branch. A
+  `worker-compose.yaml` there means iii cloud could not read the repository:
+  ask the person to check its GitHub access, and resolve again. None: the
+  repository needs one before it can be imported. Write
+  `worker-compose.yaml` from what it runs today (a `docker-compose.yml`, a
+  `Procfile`, a `Dockerfile`, the `package.json` scripts, the README's run
+  command), on a new branch from the default branch, in a worktree of the
+  person's folder, never in their checkout (`git worktree add -b <branch>
+  <dir> origin/<default branch>`). Step 3's worktree replaces it after the
+  import: remove yours then (`git worktree remove <dir>`).
+  - Read every service and its Dockerfile first. Then ask the person ONE
+    `harness::ask`, each item with your recommendation: which process answers
+    HTTP, whether it is public or team only, and its health path (step 6); and
+    what iii cloud has no place for: a language outside the support matrix,
+    system packages a Dockerfile installs, a volume, a second public port, a
+    service other than Postgres (MySQL, Elasticsearch, and also Redis,
+    RabbitMQ or S3 used by the app's own client: iii cloud gives `STATE_URL`,
+    `QUEUE_URL` and `STORAGE_<ALIAS>_*`, but the local run and the values page
+    handle only database URLs today).
+  - The process that answers HTTP: a `path://` container with the command it
+    runs today in `scripts.run`, its runtime in `cloud.runtimes`, and its name
+    in `cloud.web`. Neither iii cloud nor the local run waits for it to
+    register with the engine. Give it `start_after` the other containers
+    (`WORKERS_NOT_READY` says why).
+  - Every other process of the project's own code (a job, a queue consumer,
+    an internal API) must register with the engine: `iii compose` and iii
+    cloud wait for each container to. Making it an iii worker with the SDK
+    changes code the repository runs today; the other choice is to leave it
+    out of iii cloud. That choice goes in the card. For a conversion, start
+    ONE subagent for the app code, as the "Fix loop" of `iii-cloud` says.
+  - A Postgres: the managed database, as "Databases" in `iii-cloud` says.
+  - A credential the app reads (a password, a key, a token) becomes
+    `${NAME}`. Never copy its value from the files it runs with today: the
+    page asks the person for it. A setting that is not secret stays a
+    literal or `${NAME:-default}`.
+
+  A web app with a Postgres, for example (`access` and the health path are
+  the person's answers):
+
+  ```yaml
+  containers:
+    database:
+      worker: package://database
+      version: latest
+    api:
+      worker: path://./services/api
+      start_after: [database]
+      scripts:
+        run: node src/index.js
+      environment:
+        DATABASE_URL: ${DATABASE_PRIMARY_URL}
+        SESSION_SECRET: ${SESSION_SECRET}
+
+  cloud:
+    runtimes:
+      api: node@24
+    web:
+      container: api
+      port: 3000
+      access: team
+    healthcheck:
+      path: /health
+  ```
+
+  Leave the files the repository runs with today as they are. Commit the
+  files you wrote by name, push the branch and open a pull request to the
+  default branch. The person merges it and imports the project on the page:
+  wait as for the kind `import` in `iii-cloud` (`iii-cloud::on-change` kind
+  `project`, with an expiry), then resolve again. iii cloud's plan checks the
+  file from step 4 on.
 - Not imported, `importable` set: the person imports it on the page, choosing
   the environment name, whether it is production (production deploys by pull
   request; any other environment gets an assisted deploy), and one of the listed

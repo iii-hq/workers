@@ -390,14 +390,7 @@ workers:
         name: rust
         version: 1.97.1
       binary: context-manager
-      targets:
-      - aarch64-apple-darwin
-      - x86_64-apple-darwin
-      - x86_64-unknown-linux-gnu
-      - x86_64-unknown-linux-musl
-      - aarch64-unknown-linux-gnu
-      - armv7-unknown-linux-gnueabihf
-      windows_exception: published releases have never included a Windows build
+      targets: *id001
       frontends:
       - workspace_root: .
         source_path: context-manager/ui
@@ -2068,14 +2061,7 @@ workers:
         name: rust
         version: 1.97.1
       binary: ide
-      targets:
-      - aarch64-apple-darwin
-      - x86_64-apple-darwin
-      - x86_64-unknown-linux-gnu
-      - x86_64-unknown-linux-musl
-      - aarch64-unknown-linux-gnu
-      - armv7-unknown-linux-gnueabihf
-      windows_exception: published releases have never included a Windows build
+      targets: *id001
       frontends:
       - workspace_root: .
         source_path: ide/ui
@@ -2343,6 +2329,45 @@ workers:
         outputs:
         - dist
     publish: true
+  system:
+    source:
+      path: system
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: system
+      targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+      - x86_64-unknown-linux-gnu
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-gnu
+      - armv7-unknown-linux-gnueabihf
+      windows_exception: the system worker reads Linux's /proc and /sys or macOS's IOKit, with no Windows build
+      frontends:
+      - workspace_root: .
+        source_path: system/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+    publish: true
   control-plane:
     source:
       path: control-plane
@@ -2383,12 +2408,12 @@ workers:
         name: rust
         version: 1.97.1
       binary: voice
-      # Whisper uses embedded Metal on macOS and Vulkan on Linux.
+      # The pinned Windows transcribe.cpp CUDA/Vulkan releases are x64-only.
       targets:
       - x86_64-apple-darwin
       - aarch64-apple-darwin
       - x86_64-unknown-linux-gnu
-      windows_exception: the speech engine publishes static libraries for glibc Linux and macOS only; no musl, armv7 or Windows archive to link
+      - x86_64-pc-windows-msvc
       frontends:
       - workspace_root: .
         source_path: voice/ui
