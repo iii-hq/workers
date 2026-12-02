@@ -72,8 +72,9 @@ fn field_at<'a>(result: Option<&'a Value>, field: &str) -> Option<&'a Value> {
     result.and_then(|r| field.split('.').try_fold(r, |cur, seg| cur.get(seg)))
 }
 
-/// Orders two JSON numbers: exactly when both are integers (i64 or u64, either
-/// sign), else as f64, which rounds integers above 2^53.
+/// Orders two JSON numbers exactly: integers (i64 or u64, either sign) as
+/// integers, an integer against a float without rounding the integer, and two
+/// floats as f64.
 fn cmp_numbers(a: &Number, b: &Number) -> Option<Ordering> {
     let int = |n: &Number| {
         n.as_i64()
@@ -82,8 +83,31 @@ fn cmp_numbers(a: &Number, b: &Number) -> Option<Ordering> {
     };
     match (int(a), int(b)) {
         (Some(a), Some(b)) => Some(a.cmp(&b)),
-        _ => a.as_f64()?.partial_cmp(&b.as_f64()?),
+        (Some(a), None) => cmp_int_float(a, b.as_f64()?),
+        (None, Some(b)) => cmp_int_float(b, a.as_f64()?).map(Ordering::reverse),
+        (None, None) => a.as_f64()?.partial_cmp(&b.as_f64()?),
     }
+}
+
+/// `i` against `f` with no rounding: an f64's integer part is exact, so compare
+/// it as an integer and break a tie on the fraction.
+fn cmp_int_float(i: i128, f: f64) -> Option<Ordering> {
+    let whole = f.trunc();
+    let bound = 2f64.powi(127);
+    if !whole.is_finite() {
+        return None;
+    }
+    // Every i64 and u64 lies inside +-2^127, so a float past it orders by its sign.
+    if whole >= bound {
+        return Some(Ordering::Less);
+    }
+    if whole < -bound {
+        return Some(Ordering::Greater);
+    }
+    Some(
+        i.cmp(&(whole as i128))
+            .then(0f64.partial_cmp(&(f - whole))?),
+    )
 }
 
 /// `cond.field` (a dotted path) of `result` meets the operator `cond` sets. A
@@ -1951,6 +1975,17 @@ mod tests {
                     json!(null),
                 ],
             ),
+            // A float threshold against an integer result compares without rounding.
+            (
+                json!({"gt": 9_007_199_254_740_992.0}),
+                vec![json!(9_007_199_254_740_993_u64), json!(1e300)],
+                vec![json!(9_007_199_254_740_992_u64), json!(-1), json!(null)],
+            ),
+            (
+                json!({"lt": -2.5}),
+                vec![json!(-3), json!(i64::MIN)],
+                vec![json!(-2), json!(-2.5), json!(u64::MAX)],
+            ),
             (
                 json!({"is": true}),
                 vec![json!(true)],
@@ -2027,7 +2062,13 @@ mod tests {
             !stalled(&one, "v", 1, &results(&[bigger.clone(), big.clone()])),
             "2^53 + 1 to 2^53 went down"
         );
-        assert!(stalled(&one, "v", 1, &results(&[big, bigger])));
+        assert!(stalled(&one, "v", 1, &results(&[big, bigger.clone()])));
+        let big_float = json!(9_007_199_254_740_992.0);
+        assert!(
+            !stalled(&one, "v", 1, &results(&[bigger.clone(), big_float.clone()])),
+            "2^53 + 1 to 2^53.0 went down"
+        );
+        assert!(stalled(&one, "v", 1, &results(&[big_float, bigger])));
     }
 
     #[test]
