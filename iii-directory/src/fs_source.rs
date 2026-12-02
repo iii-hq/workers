@@ -38,7 +38,8 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::functions::prompts::validate_name;
 use crate::functions::skills::{SKILL_BODY_MAX_BYTES, validate_id};
@@ -460,6 +461,10 @@ pub struct FsAgent {
     /// system prompt of every session running as this profile — verbatim
     /// engine function ids such as `coder::tree`. Empty = none.
     pub functions: Vec<String>,
+    /// `functions_policy:` — the ENFORCED function ceiling of sessions running
+    /// as this profile (see [`AgentFunctionsPolicy`]). Unlike `functions` it
+    /// limits what the session may dispatch. `None` = no ceiling.
+    pub functions_policy: Option<AgentFunctionsPolicy>,
     /// Model id for sessions running as this agent (a router
     /// model id, e.g. `codex/gpt-5.4-mini`). `None` = the send decides.
     /// Stored verbatim — whether the id resolves is checked where it is
@@ -511,6 +516,10 @@ pub struct AgentFrontmatter {
     pub skills: Vec<String>,
     #[serde(default)]
     pub functions: Vec<String>,
+    /// Present-but-null is an error, not "no policy": a mis-indented block
+    /// must not parse as an unrestricted profile.
+    #[serde(default, deserialize_with = "present")]
+    pub functions_policy: Option<AgentFunctionsPolicy>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -521,8 +530,8 @@ pub struct AgentFrontmatter {
     pub color: Option<String>,
     /// Parent profile id: the resolved profile is the parent's resolved
     /// prompt followed by this file's body, and `skills` / `model` /
-    /// `reasoning_effort` / `skills_index` fall back to the parent when
-    /// omitted here.
+    /// `reasoning_effort` / `skills_index` / `functions_policy` fall back to
+    /// the parent when omitted here.
     #[serde(default)]
     pub extends: Option<String>,
     #[serde(default)]
@@ -535,6 +544,32 @@ pub struct AgentFrontmatter {
     /// [`FsAgent::composer_placeholder`]).
     #[serde(default)]
     pub composer_placeholder: Option<String>,
+}
+
+/// A profile's enforced function policy (`functions_policy:`): the harness
+/// narrows every session running as the profile to it — the send's
+/// `options.functions` allow-list is intersected with `allow`, and `deny` is
+/// added to the send's deny (deny wins). Same glob syntax as
+/// `options.functions`. A missing `allow` keeps the send's allow-list (a
+/// deny-only policy). Unknown keys are refused, so a typo such as `alow:`
+/// makes the profile invalid instead of unrestricted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentFunctionsPolicy {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub allow: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny: Vec<String>,
+}
+
+/// For an `Option` field: absent is `None` (via `#[serde(default)]`), any
+/// present value — `null` included — must deserialize as `T`.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 /// The harness `SubagentIcon` closed token set — `harness::spawn`
@@ -610,7 +645,15 @@ pub fn parse_agent_frontmatter(content: &str) -> Result<AgentFrontmatter, String
         ));
     }
     for function_id in &fm.functions {
-        validate_function_id(function_id)?;
+        validate_function_id(function_id, "functions")?;
+    }
+    if let Some(policy) = &fm.functions_policy {
+        if policy.allow.is_none() && policy.deny.is_empty() {
+            return Err("`functions_policy` must set `allow`, `deny` or both".into());
+        }
+        for function_id in policy.allow.iter().flatten().chain(&policy.deny) {
+            validate_function_id(function_id, "functions_policy")?;
+        }
     }
     if let Some(placeholder) = normalize_composer_placeholder(fm.composer_placeholder.as_deref()) {
         let chars = placeholder.chars().count();
@@ -651,14 +694,14 @@ pub fn validate_agent_logo(logo: &str) -> Result<(), String> {
 /// Whether the id is REGISTERED is checked where it is used (`get` reports
 /// `unknown_functions`, the harness skips ids the engine does not know) —
 /// a profile never fails to load over a worker that is not running.
-pub fn validate_function_id(function_id: &str) -> Result<(), String> {
+pub fn validate_function_id(function_id: &str, key: &str) -> Result<(), String> {
     let trimmed = function_id.trim();
     if trimmed.is_empty() {
-        return Err("`functions` entries must be non-empty function ids".into());
+        return Err(format!("`{key}` entries must be non-empty function ids"));
     }
     if trimmed.chars().any(char::is_whitespace) {
         return Err(format!(
-            "`functions` entry {function_id:?} may not contain whitespace — one engine \
+            "`{key}` entry {function_id:?} may not contain whitespace — one engine \
              function id per entry (e.g. `coder::tree`)"
         ));
     }
@@ -785,6 +828,10 @@ pub(crate) fn agent_from_frontmatter(
         skills: fm.skills,
         skills_index: fm.skills_index,
         functions: normalize_function_ids(fm.functions),
+        functions_policy: fm.functions_policy.map(|p| AgentFunctionsPolicy {
+            allow: p.allow.map(normalize_function_ids),
+            deny: normalize_function_ids(p.deny),
+        }),
         model: trimmed(fm.model),
         reasoning_effort: trimmed(fm.reasoning_effort),
         icon: trimmed(fm.icon),
@@ -1326,6 +1373,56 @@ mod tests {
         // Absent stays an empty list — never a load failure.
         let fm = parse_agent_frontmatter("---\nname: X\n---\n").unwrap();
         assert!(fm.functions.is_empty());
+    }
+
+    /// The enforced policy fails closed: every shape that would otherwise
+    /// read as "no policy" or "unrestricted" makes the profile invalid.
+    #[test]
+    fn agent_functions_policy_is_strict_trimmed_and_deduped() {
+        let fm = parse_agent_frontmatter(
+            "---\nname: X\nfunctions_policy:\n  allow: [state::get, \" state::get \", \"coder::*\"]\n  deny: [shell::exec]\n---\n",
+        )
+        .unwrap();
+        let agent = agent_from_frontmatter("x".into(), fm, PathBuf::from("/x.md"), false);
+        assert_eq!(
+            agent.functions_policy,
+            Some(AgentFunctionsPolicy {
+                allow: Some(vec!["state::get".into(), "coder::*".into()]),
+                deny: vec!["shell::exec".into()],
+            })
+        );
+        // Deny-only keeps `allow` absent (the send's allow-list stays).
+        let fm =
+            parse_agent_frontmatter("---\nname: X\nfunctions_policy:\n  deny: [shell::*]\n---\n")
+                .unwrap();
+        assert_eq!(fm.functions_policy.unwrap().allow, None);
+        // An explicit empty allow is kept: the profile may call nothing.
+        let fm =
+            parse_agent_frontmatter("---\nname: X\nfunctions_policy:\n  allow: []\n---\n").unwrap();
+        assert_eq!(fm.functions_policy.unwrap().allow, Some(Vec::new()));
+        // A bare `allow:` is that same empty list, never "no allow".
+        let fm =
+            parse_agent_frontmatter("---\nname: X\nfunctions_policy:\n  allow:\n---\n").unwrap();
+        assert_eq!(fm.functions_policy.unwrap().allow, Some(Vec::new()));
+        assert!(
+            parse_agent_frontmatter("---\nname: X\n---\n")
+                .unwrap()
+                .functions_policy
+                .is_none()
+        );
+
+        for (bad, needle) in [
+            ("functions_policy:\n  alow: [a::b]", "alow"),
+            ("functions_policy:", "functions_policy"),
+            ("functions_policy: {}", "must set"),
+            ("functions_policy:\n  allow: [\"a b\"]", "whitespace"),
+            ("functions_policy:\n  deny: [\"\"]", "non-empty"),
+            ("functions_policy:\n  allow: [*]", "invalid frontmatter"),
+        ] {
+            let err =
+                parse_agent_frontmatter(&format!("---\nname: X\n{bad}\n---\n")).expect_err(bad);
+            assert!(err.contains(needle), "{bad}: {err}");
+        }
     }
 
     // ── split_frontmatter ────────────────────────────────────────────

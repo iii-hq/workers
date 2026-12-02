@@ -284,6 +284,41 @@ pub fn subset_policy(
     })
 }
 
+/// Narrow `functions` to an agent profile's enforced policy (`functions_policy`):
+/// the allow-list keeps each glob one side covers on the other (by
+/// [`glob_covered`], so a pair where neither covers the other contributes
+/// nothing), and the deny lists union — deny wins at dispatch. Never grants:
+/// `None` (deny all) stays `None`, an empty allow stays empty, and `expose`
+/// stays the send's. Idempotent, so re-applying it on a later send is safe.
+/// Unlike [`subset_policy`], a wide send (`allow: ["*"]`) against a narrow
+/// ceiling yields the ceiling's globs instead of an empty allow.
+pub fn clamp_to(functions: &mut Option<FunctionPolicy>, ceiling: &FunctionPolicy) {
+    let Some(p) = functions else { return };
+    let mut allow: Vec<String> = p
+        .allow
+        .iter()
+        .filter(|g| glob_covered(g, &ceiling.allow))
+        .cloned()
+        .collect();
+    for g in &ceiling.allow {
+        if glob_covered(g, &p.allow) && !allow.contains(g) {
+            allow.push(g.clone());
+        }
+    }
+    p.allow = allow;
+    for g in &ceiling.deny {
+        if !p.deny.contains(g) {
+            p.deny.push(g.clone());
+        }
+    }
+}
+
+/// Whether every glob of `p` compiles — [`CompiledPolicy::from`] otherwise
+/// falls back to deny-all without saying so.
+pub(crate) fn compiles(p: &FunctionPolicy) -> bool {
+    build_set(&p.allow).is_some() && build_set(&p.deny).is_some()
+}
+
 /// Is a child allow glob covered by the parent's allow set? Conservative: a
 /// parent without a namespace covers the child in any namespace, a qualified
 /// parent only in the same one; then an exact match, a parent `*`, or a parent
@@ -1400,5 +1435,72 @@ mod tests {
         // "*" is not covered by "shell::*" → dropped → child allows nothing.
         assert!(child.allow.is_empty());
         assert!(!CompiledPolicy::from(Some(&child)).allows("fs::read"));
+    }
+
+    fn clamped(send: Option<FunctionPolicy>, ceiling: &FunctionPolicy) -> Option<FunctionPolicy> {
+        let mut functions = send;
+        clamp_to(&mut functions, ceiling);
+        let again = {
+            let mut twice = functions.clone();
+            clamp_to(&mut twice, ceiling);
+            twice
+        };
+        assert_eq!(again, functions, "clamp_to must be idempotent");
+        functions
+    }
+
+    #[test]
+    fn clamp_to_intersects_allow_and_unions_deny() {
+        let allow = |send: &[&str], ceiling: &[&str]| {
+            clamped(Some(policy(send, &[])), &policy(ceiling, &[]))
+                .unwrap()
+                .allow
+        };
+        // A wide send becomes exactly the ceiling.
+        assert_eq!(allow(&["*"], &["a", "b::*"]), vec!["a", "b::*"]);
+        assert_eq!(allow(&["a", "z"], &["a"]), vec!["a"]);
+        assert_eq!(allow(&["b::x"], &["b::*"]), vec!["b::x"]);
+        // Neither glob covers the other: the pair contributes nothing.
+        assert!(allow(&["*::list"], &["kanban::*"]).is_empty());
+        // A namespace qualifier works on either side and is kept.
+        assert_eq!(
+            allow(&["laptop/shell::exec"], &["shell::*"]),
+            vec!["laptop/shell::exec"]
+        );
+        assert_eq!(
+            allow(&["shell::*"], &["laptop/shell::exec"]),
+            vec!["laptop/shell::exec"]
+        );
+        // An explicit empty allow stays empty.
+        assert!(allow(&[], &["*"]).is_empty());
+
+        // Deny is the union and beats any send allow; expose stays the send's.
+        let mut send = policy(&["*"], &["fs::rm"]);
+        send.expose = ExposeMode::Native;
+        let p = clamped(Some(send), &policy(&["*"], &["shell::*", "fs::rm"])).unwrap();
+        assert_eq!(
+            p.allow,
+            vec!["*"],
+            "a deny-only ceiling keeps the send's allow"
+        );
+        assert_eq!(p.deny, vec!["fs::rm", "shell::*"]);
+        assert_eq!(p.expose, ExposeMode::Native);
+        let compiled = CompiledPolicy::from(Some(&p));
+        assert!(compiled.allows("state::get"));
+        assert!(!compiled.allows("shell::exec"));
+
+        // Never grants: no policy stays deny-all.
+        assert!(clamped(None, &policy(&["*"], &[])).is_none());
+    }
+
+    #[test]
+    fn compiles_rejects_what_compiled_policy_would_silently_deny() {
+        assert!(compiles(&policy(
+            &["state::get", "laptop/shell::*"],
+            &["fs::*"]
+        )));
+        assert!(!compiles(&policy(&["peer::laptop::shell::exec"], &[])));
+        assert!(!compiles(&policy(&["*"], &["la*/shell::exec"])));
+        assert!(!compiles(&policy(&["a::[b"], &[])));
     }
 }

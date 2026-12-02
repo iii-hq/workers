@@ -188,6 +188,14 @@ pub struct AgentGetOutput {
     /// harness skips them; an empty list also results when the engine could
     /// not be asked.
     pub unknown_functions: Vec<String>,
+    /// ENFORCED function policy (`functions_policy:`), resolved through
+    /// `extends` nearest-wins as a whole (a child that declares it replaces
+    /// the parent's): the harness narrows every session running as this
+    /// profile to it — allow intersected with the send's, deny added (deny
+    /// wins). A missing `allow` keeps the send's allow-list. Omitted when no
+    /// profile in the chain sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub functions_policy: Option<fs_source::AgentFunctionsPolicy>,
     /// Model id for sessions using this profile, resolved through `extends`;
     /// `null` = the send decides. Served verbatim — resolution against the
     /// live model catalog happens where it is used.
@@ -365,7 +373,8 @@ fn register_get(iii: &Arc<IIIClient>, cfg: &SharedConfig, cache: &Arc<Registered
              `extends` chain, display fields, preloaded `skills` (skill ids whose bodies \
              the harness pre-loads into the session prompt) plus `unknown_skills`, preloaded `functions` (engine \
              function ids the harness pre-loads into the session prompt) plus \
-             `unknown_functions`, model, reasoning_effort, `skills_index` (false = sessions \
+             `unknown_functions`, `functions_policy` (the enforced allow/deny ceiling the \
+             harness narrows sessions to), model, reasoning_effort, `skills_index` (false = sessions \
              start without the skills index), and `inheritance_error` when \
              the chain does not resolve. Pass raw: true for the exact on-disk file to \
              edit with directory::agents::update.",
@@ -392,7 +401,8 @@ fn register_create(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::Cha
             "Create a new agent profile at <agents_folder>/<id>.md from full-file \
              markdown (frontmatter with a non-empty `name`, emoji-only `logo`, optional \
              `skills:` preloads, `skills_index: false` to start sessions without the skills \
-             index, and `functions:` list of engine function ids to pre-load into sessions; the body is the system prompt and may be empty). Rejects ids \
+             index, `functions:` list of engine function ids to pre-load into sessions, and \
+             `functions_policy: {allow, deny}` to limit what sessions may call; the body is the system prompt and may be empty). Rejects ids \
              or paths that already exist; a bundled id is shadowed.",
         )
         .metadata(json!({"tool": {"label": "Create agent profile"}})),
@@ -417,7 +427,7 @@ fn register_update(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::Cha
         .description(
             "Overwrite one existing agent profile with full-file markdown \
              (frontmatter with a non-empty `name`, emoji-only `logo`, optional `skills:` \
-             and `functions:` lists and `skills_index`; the body is the system prompt and may be empty). \
+             and `functions:` lists, `functions_policy` and `skills_index`; the body is the system prompt and may be empty). \
              Updating a bundled profile creates a local file that shadows it. To change \
              only the preloaded functions, prefer directory::agents::functions::add / remove.",
         )
@@ -630,8 +640,9 @@ fn resolve_chain<'a>(
 }
 
 /// What a profile inherits through its `extends` chain. `model`,
-/// `reasoning_effort` and `skills_index` are single values: the nearest chain
-/// member that sets one wins. `skills` and `functions` are lists and inherit ADDITIVELY: the
+/// `reasoning_effort`, `skills_index` and `functions_policy` are single values:
+/// the nearest chain member that sets one wins (`functions_policy` as a whole,
+/// never merged: `extends` composes prompts, it is not a trust boundary). `skills` and `functions` are lists and inherit ADDITIVELY: the
 /// resolved list is the union of every list along the chain, root first and
 /// first occurrence kept, so a child extends what its parents allow / preload
 /// instead of replacing it — an empty list means "adds nothing here", never
@@ -643,6 +654,7 @@ struct Inherited {
     model: Option<String>,
     reasoning_effort: Option<String>,
     skills_index: Option<bool>,
+    functions_policy: Option<fs_source::AgentFunctionsPolicy>,
 }
 
 fn inherit(chain: &[&FsAgent]) -> Inherited {
@@ -652,6 +664,7 @@ fn inherit(chain: &[&FsAgent]) -> Inherited {
         model: chain.iter().find_map(|a| a.model.clone()),
         reasoning_effort: chain.iter().find_map(|a| a.reasoning_effort.clone()),
         skills_index: chain.iter().find_map(|a| a.skills_index),
+        functions_policy: chain.iter().find_map(|a| a.functions_policy.clone()),
     }
 }
 
@@ -812,6 +825,7 @@ pub fn get_agent(
         // Filled by the registered handler, which can ask the engine; the
         // engine-free core serves an empty list.
         unknown_functions: Vec::new(),
+        functions_policy: inherited.functions_policy,
         model: inherited.model,
         reasoning_effort: inherited.reasoning_effort,
         skills_index: inherited.skills_index,
@@ -948,7 +962,7 @@ fn edit_agent_functions(
 ) -> Result<AgentFunctionsOutput, String> {
     validate_name(&req.id)?;
     for function_id in &req.functions {
-        fs_source::validate_function_id(function_id)
+        fs_source::validate_function_id(function_id, "functions")
             .map_err(|e| invalid_input_message("D416", &e, AGENT_FUNCTIONS_NEXT))?;
     }
     let requested = fs_source::normalize_function_ids(req.functions.clone());
@@ -1397,6 +1411,66 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("skills_index"), "got: {err}");
+    }
+
+    /// `functions_policy` is one value: `get` serves it, a child without the
+    /// key inherits the nearest one, a child with the key replaces it whole
+    /// (no merge), and the field is omitted when no profile in the chain sets
+    /// it.
+    #[test]
+    fn functions_policy_inherits_nearest_whole_and_is_omitted_when_unset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        write_fixture(
+            tmp.path(),
+            "agents/base.md",
+            "---\nname: Base\nfunctions_policy:\n  allow: [state::get]\n  deny: [shell::*]\n---\nBase.\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/child.md",
+            "---\nname: Child\nextends: base\n---\nChild.\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/wide.md",
+            "---\nname: Wide\nextends: base\nfunctions_policy:\n  deny: [fp::*]\n---\nWide.\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/plain.md",
+            "---\nname: Plain\n---\nPlain.\n",
+        );
+        let get = |id: &str| {
+            get_agent(
+                &cfg,
+                AgentGetInput {
+                    id: id.into(),
+                    raw: None,
+                },
+                &[],
+            )
+            .unwrap()
+        };
+        let base = fs_source::AgentFunctionsPolicy {
+            allow: Some(vec!["state::get".into()]),
+            deny: vec!["shell::*".into()],
+        };
+        assert_eq!(get("base").functions_policy.as_ref(), Some(&base));
+        assert_eq!(get("child").functions_policy, Some(base));
+        assert_eq!(
+            get("wide").functions_policy,
+            Some(fs_source::AgentFunctionsPolicy {
+                allow: None,
+                deny: vec!["fp::*".into()],
+            })
+        );
+        let plain = serde_json::to_value(get("plain")).unwrap();
+        assert!(plain.get("functions_policy").is_none());
+        assert_eq!(
+            serde_json::to_value(get("wide")).unwrap()["functions_policy"],
+            json!({ "deny": ["fp::*"] })
+        );
     }
 
     /// Profile-local: a child that sets no example does not inherit its

@@ -450,7 +450,7 @@ async fn seed_child(
         .unwrap_or(false);
 
     let ChildFunctions {
-        policy: functions,
+        policy: mut functions,
         dispatch_only,
     } = child_functions(
         cfg,
@@ -459,12 +459,13 @@ async fn seed_child(
         orchestrator,
     );
 
-    let preload_policy = crate::policy::CompiledPolicy::from(functions.as_ref());
     // Resolve the agent profile (if any) before anything else fallible — an
-    // unknown id must not leave a session behind.
+    // unknown id must not leave a session behind. It clamps `functions` to the
+    // profile's `functions_policy` AFTER the discovery grants were unioned in,
+    // so those survive only where the profile allows them.
     let agent = match agent_id {
         Some(id) => Some(
-            crate::agents::resolve(deps, cfg, id, &preload_policy)
+            crate::agents::resolve(deps, cfg, id, &mut functions)
                 .await
                 .map_err(|error| {
                     if inherited {
@@ -482,6 +483,7 @@ async fn seed_child(
         ),
         None => None,
     };
+    let preload_policy = crate::policy::CompiledPolicy::from(functions.as_ref());
     let display = normalize_display(merged_display(req.display.as_ref(), agent.as_ref()).as_ref())?;
 
     let agent_route = agent
@@ -1277,6 +1279,7 @@ mod tests {
             name: Some("Linkly".into()),
             icon: None,
             color: None,
+            functions_policy: None,
         });
         record
     }
@@ -2241,6 +2244,7 @@ mod tests {
                 name: Some(name.to_string()),
                 icon: None,
                 color: None,
+                functions_policy: None,
             },
             prompt: format!("You are {name}. Work."),
             skills: Vec::new(),

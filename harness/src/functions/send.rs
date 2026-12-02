@@ -547,6 +547,7 @@ async fn start_with_delivery_lock(
         prev.as_ref().and_then(|p| p.options.functions.as_ref()),
     )
     .cloned();
+    clamp_to_inherited_profile(&mut functions, &req, prev.as_ref());
     let is_side_chat = existing_metadata
         .as_ref()
         .or_else(|| {
@@ -600,7 +601,7 @@ async fn start_with_delivery_lock(
             .await?;
         }
     }
-    let agent = resolve_send_agent(deps, &cfg, &req, prev.as_ref(), functions.as_ref()).await?;
+    let agent = resolve_send_agent(deps, &cfg, &req, prev.as_ref(), &mut functions).await?;
 
     // A profile-associated model is authoritative for that profile. Console
     // locks its picker to the same value, while this server-side precedence
@@ -1713,6 +1714,25 @@ fn send_functions<'a>(
         })
 }
 
+/// A later send that keeps the frozen identity (names no prompt field) stays
+/// inside its profile's `functions_policy`: an explicit `options.functions`
+/// wins over the prior turn's policy, so without this `allow: ["*"]` would
+/// undo the profile. A prompt field sheds the identity, and the ceiling with
+/// it. Idempotent, so an inherited (already clamped) policy is unchanged.
+fn clamp_to_inherited_profile(
+    functions: &mut Option<FunctionPolicy>,
+    req: &SendRequest,
+    prev: Option<&TurnRecord>,
+) {
+    if let Some(ceiling) = prev
+        .filter(|_| prompt_fields_omitted(req.options.as_ref()))
+        .and_then(|p| p.options.agent.as_ref())
+        .and_then(|agent| agent.functions_policy.as_ref())
+    {
+        policy::clamp_to(functions, ceiling);
+    }
+}
+
 fn cap_side_chat_functions(functions: &mut Option<FunctionPolicy>, ceiling: &[String]) -> bool {
     let Some(functions) = functions else {
         return false;
@@ -1876,20 +1896,20 @@ fn inherit_prior_reasoning(options: &mut TurnOptions, prev: &TurnOptions) {
     options.provider_options = prev.provider_options.clone();
 }
 
-/// Resolve `options.agent` for this send, or `None` when absent. Validation
-/// happens before any session/budget side effects.
+/// Resolve `options.agent` for this send, or `None` when absent, clamping
+/// `functions` to the profile's `functions_policy`. Validation happens before
+/// any session/budget side effects.
 async fn resolve_send_agent(
     deps: &Deps,
     cfg: &WorkerConfig,
     req: &SendRequest,
     prev: Option<&TurnRecord>,
-    functions: Option<&FunctionPolicy>,
+    functions: &mut Option<FunctionPolicy>,
 ) -> Result<Option<crate::agents::ResolvedAgent>, HarnessError> {
     let Some(id) = agent_send_id(req.options.as_ref(), prev.is_some())? else {
         return Ok(None);
     };
-    let policy = crate::policy::CompiledPolicy::from(functions);
-    crate::agents::resolve(deps, cfg, id, &policy)
+    crate::agents::resolve(deps, cfg, id, functions)
         .await
         .map(Some)
 }
@@ -3772,6 +3792,7 @@ mod tests {
                 name: Some("Tech Leader".into()),
                 icon: None,
                 color: None,
+                functions_policy: None,
             },
             prompt: "You are Tech Leader.\n\nDelegate everything.".into(),
             skills: vec!["review".into()],
@@ -4084,6 +4105,56 @@ mod tests {
         );
         assert_eq!(explicit.agent, None);
     }
+    #[test]
+    fn a_later_send_stays_inside_the_frozen_profile_policy() {
+        let mut prev = terminal_record_with_skill_state(1, true);
+        prev.options.agent = Some(crate::types::turn::AgentIdentity {
+            id: "ro-check".into(),
+            name: None,
+            icon: None,
+            color: None,
+            functions_policy: Some(FunctionPolicy {
+                allow: vec!["state::get".into()],
+                deny: vec!["shell::*".into()],
+                expose: Default::default(),
+            }),
+        });
+        let wide = || {
+            Some(FunctionPolicy {
+                allow: vec!["*".into()],
+                deny: Vec::new(),
+                expose: Default::default(),
+            })
+        };
+        let clamped = |options: SendOptions, prev: Option<&TurnRecord>| {
+            let mut functions = wide();
+            clamp_to_inherited_profile(&mut functions, &agent_send_request(options), prev);
+            functions
+        };
+
+        let kept = clamped(
+            SendOptions {
+                functions: wide(),
+                ..Default::default()
+            },
+            Some(&prev),
+        )
+        .unwrap();
+        assert_eq!(kept.allow, vec!["state::get"]);
+        assert_eq!(kept.deny, vec!["shell::*"]);
+        // A prompt field sheds the identity, and its ceiling with it.
+        let shed = SendOptions {
+            functions: wide(),
+            system_prompt: Some("be terse".into()),
+            ..Default::default()
+        };
+        assert_eq!(clamped(shed, Some(&prev)), wide());
+        // No prior turn, or one without a profile policy: unchanged.
+        assert_eq!(clamped(SendOptions::default(), None), wide());
+        prev.options.agent.as_mut().unwrap().functions_policy = None;
+        assert_eq!(clamped(SendOptions::default(), Some(&prev)), wide());
+    }
+
     #[tokio::test]
     async fn agent_send_validation_runs_before_profile_rpc() {
         let deps = crate::functions::observe::tests::disconnected_deps();
@@ -4095,7 +4166,7 @@ mod tests {
         });
         let error = tokio::time::timeout(
             std::time::Duration::from_millis(100),
-            resolve_send_agent(&deps, &cfg, &invalid, None, None),
+            resolve_send_agent(&deps, &cfg, &invalid, None, &mut None),
         )
         .await
         .expect("validation must run before profile RPC")
