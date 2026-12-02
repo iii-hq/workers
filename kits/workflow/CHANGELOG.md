@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.24
+
+- **The planner is read-only in fact.** Its profile said it never changes files, but explore, design and plan nodes ran with every function a node gets, `shell::exec` and file writes included. `workflow-planner` now declares a `functions_policy` that allows only reads: `kanban::ticket::get`, `workflow-result::submit`, `directory::skills::get`, the contract lookups, `coder::read-file`, `coder::search`, `coder::tree`, `coder::list-folder`, `coder::info`, `shell::fs::grep`, `shell::fs::ls`, `shell::fs::stat` and `browser::dynamic-fetch`. The harness clamps every planner session to that list, so a write or a shell call is refused whatever the run's node policy allows. An explore node now searches with `coder::search` where it ran `git grep`, lists with `coder::tree`, and no longer reads git history: its summary says what its reads could not show, and a refused call never makes it answer `blocked`. The kit now needs harness 1.11.4 and iii-directory 1.3.14: an older iii-directory drops the policy, and the planner runs as before.
+
 ## 0.1.23
 
 - **Run settings in the composer.** The Workflow profile declares five settings the composer shows: approvals (`approve=on`), design (`design=on` or `off`), finish (`finish=pr` or `keep`), models (`models=mixed` or `own`) and a token budget with no limit (`budget_tokens=`). Each one's Default row says what the run does without a pick. The harness sends the picks as one `Composer args:` line in the session context. The orchestrator reads them once per goal, when your message starts it, on top of the defaults, and an arg you type wins; any other pair is dropped. The Start card lists each pick it applied under `My calls` and the run ticket's `Args` records them; a pick changed while the brief's card is open waits for the next goal, and a resume or a pick made mid-run changes nothing in a run already going.
