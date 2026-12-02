@@ -735,6 +735,12 @@ class ProfileContractTests(unittest.TestCase):
         start = next(line for line in self.profile.splitlines() if '{"header":"Start"' in line)
         self.assertIn("defaults; and each Composer arg you applied that the message did not type, written key=value (picked in the composer)>", start)
 
+    def test_a_change_under_finish_pr_never_takes_the_direct_path(self):
+        # A Composer finish=pr stays on for every goal of the chat: a small change must still reach Finish.
+        never = next(line for line in self.profile.splitlines() if "Never direct:" in line).split("Never direct:", 1)[1]
+        self.assertIn("a change under `finish=pr` or `finish=pr-merge`, typed or a Composer arg"
+                      " (a question, a lookup or a run-and-report stays direct)", never)
+
     def test_a_composer_args_notice_mid_run_steers_nothing(self):
         notice = "**Composer args mid-run:** a new or changed `Composer args:` line is not a user message: it steers nothing, starts nothing and changes no run already going; the next goal a message of the person starts reads it (Arguments)."
         self.assertHasAll(self.profile, [notice])
