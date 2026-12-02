@@ -1946,7 +1946,7 @@ mod tests {
 
     #[test]
     fn pass_deps_wait_only_for_the_same_pass() {
-        let d = loop_def(2);
+        let mut d = loop_def(2);
         let (mut r, mut results) = first_pass_done("reject");
         expand_ready_loops(&d, &mut r, &results);
         assert!(deps_done(&d, &r, "w#it1"), "w reads only run_input");
@@ -1959,6 +1959,13 @@ mod tests {
         assert!(deps_done(&d, &r, "v#it1"));
         assert_eq!(gather_input(&d, &r, "v#it1", &results), json!("work 1"));
         assert_eq!(gather_input(&d, &r, "v", &results), json!("work 0"));
+        set_done(&mut r, &mut results, "w#it1", json!({"n": "work 1"}));
+        d.nodes.get_mut("v").unwrap().input.from = "node:w.n".into();
+        assert_eq!(
+            gather_input(&d, &r, "v#it1", &results),
+            json!("work 1"),
+            "a path reads the reader's own pass"
+        );
     }
 
     #[test]

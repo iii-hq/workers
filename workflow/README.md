@@ -198,8 +198,9 @@ Three `critic` copies start when `draft` is done; `final` receives
 ### Reading one field
 
 `"reads": "plan.summary"` delivers the `summary` field of `plan`'s JSON
-result; more segments walk nested objects (`"plan.meta.owner"`). The first
-segment is the node, which still runs first. In an array of reads the key is
+result; more segments walk nested objects (`"plan.meta.owner"`). A path walks
+object fields only: an array index such as `"plan.steps.0"` is not supported
+and reads `null`. The first segment is the node, which still runs first. In an array of reads the key is
 the entry as written: `"reads": ["plan.summary", "brief"]` delivers
 `{"plan.summary": …, "brief": …}`.
 
