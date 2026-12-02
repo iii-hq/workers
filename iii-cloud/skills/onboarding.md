@@ -79,8 +79,9 @@ Call `iii-cloud::project::resolve {path}` with the project's folder. Read
     handle only database URLs today).
   - The process that answers HTTP: a `path://` container with the command it
     runs today in `scripts.run`, its runtime in `cloud.runtimes`, and its name
-    in `cloud.web`. iii cloud does not wait for it to register with the
-    engine; the local run (step 8) does: see `WORKERS_NOT_READY`.
+    in `cloud.web`. Neither iii cloud nor the local run waits for it to
+    register with the engine. Give it `start_after` the other containers
+    (`WORKERS_NOT_READY` says why).
   - Every other process of the project's own code (a job, a queue consumer,
     an internal API) must register with the engine: `iii compose` and iii
     cloud wait for each container to. Making it an iii worker with the SDK
@@ -103,6 +104,7 @@ Call `iii-cloud::project::resolve {path}` with the project's folder. Read
       version: latest
     api:
       worker: path://./services/api
+      start_after: [database]
       scripts:
         run: node src/index.js
       environment:
