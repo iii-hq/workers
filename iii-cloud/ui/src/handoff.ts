@@ -213,8 +213,10 @@ async function launchChat(
       )
       if (!moved && status.check) markFolderNote(status.check.id)
       if (!auto) return true
+      // Not moved: the message waits in the chat beside the page, never sent from the console's folder, where the
+      // agent cannot reach the project. The person moves the chat (the folder note says so) and sends it.
       const sent = await again(
-        () => compose({ sessionId: id, text, submit: true }),
+        () => compose({ sessionId: id, text, submit: moved }),
         (r) => r !== 'unavailable',
       )
       return !refused(sent)

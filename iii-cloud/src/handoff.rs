@@ -437,7 +437,7 @@ async fn join_active(
     let delivered = match &active.agent.session_id {
         // A real ask of the agent's is open: the page's text would read as its answer.
         Some(_) if asks => false,
-        Some(session) => deliver(ctx, session, &text, &new_id()).await,
+        Some(session) => deliver(ctx, session, &text, &new_id(), &active.workspace_path).await,
         None => {
             ctx.store.update(|s| {
                 if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == active.id) {
@@ -633,7 +633,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         } else {
             match (&h.agent.session_id, request.text.as_deref()) {
                 (Some(session), Some(text)) => {
-                    deliver(ctx, session, &format!("{}\n{text}", h.marker), &new_id()).await
+                    deliver(ctx, session, &format!("{}\n{text}", h.marker), &new_id(), &h.workspace_path).await
                 }
                 (Some(_), None) => true,
                 // No chat yet: nothing to deliver to. The page starts the chat with the marker
@@ -745,6 +745,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             &session,
             &format!("{marker}\n{}{text}", if asks { SET_ASIDE } else { "" }),
             &id,
+            &handoff.workspace_path,
         )
         .await
     {
@@ -783,7 +784,8 @@ fn function_policy() -> Value {
 /// console's `buildSendRequest`: the session's own model and folder, never an
 /// agent (that would change an existing session's profile). The harness queues
 /// it when the session is busy. False when the session is gone or the send fails.
-async fn deliver(ctx: &Ctx, session: &str, message: &str, handoff_id: &str) -> bool {
+/// `folder` is the hand-off's worktree: the turn's root when the session has none.
+async fn deliver(ctx: &Ctx, session: &str, message: &str, handoff_id: &str, folder: &str) -> bool {
     let Ok(meta) = ctx
         .plat
         .call("session::get", json!({ "session_id": session }))
@@ -810,13 +812,16 @@ async fn deliver(ctx: &Ctx, session: &str, message: &str, handoff_id: &str) -> b
         request["model"] = json!(model);
         request["provider"] = json!(provider);
     }
-    // The session's own root, so the turn works where the chat does.
-    let root = metadata.and_then(|m| {
-        m.pointer("/fs_scope/root")
-            .or_else(|| m.get("working_dir"))
-            .or_else(|| m.get("root"))
-            .and_then(Value::as_str)
-    });
+    // The session's own root, so the turn works where the chat does. A chat that never got a folder (the page
+    // could not move it into the worktree) works in the hand-off's, not in the console's.
+    let root = metadata
+        .and_then(|m| {
+            m.pointer("/fs_scope/root")
+                .or_else(|| m.get("working_dir"))
+                .or_else(|| m.get("root"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| (!folder.is_empty()).then_some(folder));
     if let Some(root) = root {
         request["options"]["metadata"] = json!({ "fs_scope": { "root": root } });
     }
@@ -1188,6 +1193,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             &session,
             &format!("{}\n{text}", handoff.marker),
             &new_id(),
+            &handoff.workspace_path,
         )
         .await
         {
@@ -2135,7 +2141,7 @@ async fn send_continue(
         Some(run) => format!("{}-waiting-{run}", handoff.id),
         None => format!("{}-continue-{n}", handoff.id),
     };
-    let sent = deliver(ctx, session, &text, &key).await;
+    let sent = deliver(ctx, session, &text, &key, &handoff.workspace_path).await;
     ctx.store.update(|s| {
         if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == handoff.id) {
             h.continue_at_ms = Some(now_ms());
