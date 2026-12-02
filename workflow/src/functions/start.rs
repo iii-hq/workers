@@ -201,9 +201,10 @@ struct Node {
     /// `node_errors`. Retries run first; a run abort still cancels everything.
     on_error: Option<OnError>,
     /// Reasoning effort of the node's session: `off`, `minimal`, `low`, `medium`,
-    /// `high` or `xhigh` (any provider), or a provider-native string such as `max`,
-    /// sent under the node's `provider` (so a node whose provider is not known here
-    /// must set `provider`). At most 80 characters. Omit it to use the profile's
+    /// `high` or `xhigh` (the provider maps a level the model lacks), or a
+    /// provider-native string such as `max`, sent under the node's `provider` (so a
+    /// node whose provider is not known here must set `provider`). At most 80
+    /// characters. Omit it, or write `default`, to use the profile's
     /// `reasoning_effort`, else the provider default. Fanout copies, loop passes and
     /// retries keep it.
     effort: Option<String>,
@@ -815,7 +816,11 @@ fn lower(w: RequestWire) -> StartRequest {
                     functions: n.functions,
                     output: n.schema.map(|s| json!({ "type": "json", "schema": s })),
                     filesystem_root: n.filesystem_root,
-                    effort: n.effort.map(|e| e.trim().to_string()),
+                    // `default` means unset, as harness profiles read it.
+                    effort: n
+                        .effort
+                        .map(|e| e.trim().to_string())
+                        .filter(|e| !e.eq_ignore_ascii_case("default")),
                 },
                 input: InputSpec {
                     from,
@@ -1844,7 +1849,8 @@ fn model_step(
     }
     Err(format!(
         "node(s) {}: `effort` is not one of off, minimal, low, medium, high, xhigh, so it is \
-         sent under the node's provider, which is not known here; set `provider`",
+         sent under the node's provider, which is not known here; set `provider`, and `model` \
+         on a node without `profile`",
         unsent.join(", ")
     ))
 }
@@ -4770,6 +4776,10 @@ mod tests {
             .agent
             .clone();
         assert_eq!(agent.thinking_level(), None, "a native effort is no level");
+        let agent = parse(node(json!(" Default "))).definition.nodes["n"]
+            .agent
+            .clone();
+        assert_eq!(agent.effort, None, "`default` means unset");
 
         let err = refusal(node(json!(3)));
         assert!(
@@ -4821,6 +4831,11 @@ mod tests {
         );
         let err = run(with_effort("plain", "max"), &known(None)).unwrap_err();
         assert!(err.contains("node(s) `plain`"), "{err}");
+        // `provider` alone would hit "`provider` needs `model`" on a plain node.
+        assert!(
+            err.contains("set `provider`, and `model` on a node without `profile`"),
+            "{err}"
+        );
         // A level needs no provider.
         assert_eq!(run(with_effort("prof", "high"), &known(None)), Ok(()));
     }

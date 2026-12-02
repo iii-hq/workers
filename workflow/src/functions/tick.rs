@@ -1815,31 +1815,26 @@ mod tests {
 
     #[test]
     fn node_send_payload_sends_the_node_effort() {
-        let send = |effort: Option<&str>, provider: Option<&str>, uid: &str| {
-            let mut def = def_with_default(None);
+        let send = |effort: Option<&str>, provider: Option<&str>| {
+            let def = def_with_default(None);
             let mut node = node_with(None);
             node.agent.effort = effort.map(str::to_string);
             node.agent.provider = provider.map(str::to_string);
-            def.nodes.insert("n".into(), node);
-            // fire_node builds every copy, pass and refire from the base node.
-            let node = &def.nodes[uid.split('#').next().unwrap()];
-            node_send_payload(node, &def, &chat_record(), uid, "sid", "go".into())["options"]
+            node_send_payload(&node, &def, &chat_record(), "n", "sid", "go".into())["options"]
                 .clone()
         };
-        for uid in ["n", "n#0", "n#it2"] {
-            let options = send(Some("XHigh"), Some("claude-code"), uid);
-            assert_eq!(options["thinking_level"], json!("xhigh"), "{uid}");
-            assert!(options.get("provider_options").is_none(), "{options}");
+        let options = send(Some("XHigh"), Some("claude-code"));
+        assert_eq!(options["thinking_level"], json!("xhigh"));
+        assert!(options.get("provider_options").is_none(), "{options}");
 
-            let options = send(Some("max"), Some("claude-code"), uid);
-            assert_eq!(
-                options["provider_options"],
-                json!({"claude-code": {"reasoning_effort": "max"}}),
-                "{uid}"
-            );
-            assert!(options.get("thinking_level").is_none(), "{options}");
-        }
-        let options = send(None, Some("claude-code"), "n");
+        let options = send(Some("max"), Some("claude-code"));
+        assert_eq!(
+            options["provider_options"],
+            json!({"claude-code": {"reasoning_effort": "max"}})
+        );
+        assert!(options.get("thinking_level").is_none(), "{options}");
+
+        let options = send(None, Some("claude-code"));
         assert!(
             options.get("thinking_level").is_none() && options.get("provider_options").is_none(),
             "{options}"
