@@ -63,10 +63,17 @@ async fn own(ctx: &Arc<Ctx>, handoff_id: &str) -> Res<(Handoff, crate::check::Se
         return Err(production());
     }
     sel.env = fresh;
+    // Read again after the awaits: one stopped or replaced meanwhile has no powers left.
     let h = ctx
         .store
         .read(|s| s.handoffs.iter().find(|x| x.id == h.id).cloned())
-        .unwrap_or(h);
+        .filter(|x| x.agent.state != AgentPhase::Stopped)
+        .ok_or_else(|| {
+            CloudError::new(
+                "HANDOFF_ENDED",
+                "This hand-off has ended (the person stopped or replaced it). The person starts a new one on the page.",
+            )
+        })?;
     Ok((h, sel))
 }
 
@@ -188,9 +195,22 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
                 format!("{why} Filled before it: {}.", done.join(", ")),
             )
         };
-        // Read again right before the write: the person may have set it since the check above.
-        // ponytail: a person's save landing between this read and the PUT still loses; iii cloud
-        // has no "create only" write, so the window is the one round trip.
+        // Read again right before the write: the person may have made the environment production,
+        // or set the name, since the checks above.
+        // ponytail: a change landing between these reads and the PUT still loses; iii cloud has no
+        // conditional write, so the window is the one round trip.
+        let env_now = crate::status::refresh_environment(ctx, &sel)
+            .await
+            .ok_or_else(unreadable)?;
+        if env_now.production {
+            return Err(stop(
+                format!(
+                    "{} is production now: nothing more was filled.",
+                    sel.env.name
+                ),
+                &filled,
+            ));
+        }
         let now = crate::values::stored(ctx, &sel.team_id, &sel.env.id)
             .await
             .ok_or_else(unreadable)?;
@@ -211,8 +231,16 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
             }
             AutoHow::Placeholder => PLACEHOLDER.to_string(),
         };
-        // Known to redaction before the write starts, like a typed value.
+        // Known to redaction before the write starts, like a typed value; marked before it too, so a
+        // value iii cloud took is never unmarked (a reply lost after the write, a run .env that fails).
+        // A mark whose name stays unset is dropped by `values()`.
         ctx.known_secrets.lock().unwrap().push(value.clone());
+        ctx.store.update(|s| {
+            s.auto_filled
+                .entry(sel.env.id.clone())
+                .or_default()
+                .insert(item.name.clone(), item.how);
+        });
         let written = crate::secret::write_value(
             ctx,
             &sel,
@@ -231,6 +259,7 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
             ));
         }
         if let Some(e) = written.local_error {
+            filled.push(item.clone());
             return Err(stop(
                 format!(
                     "{} is in iii cloud but the run's .env could not be written ({}).",
@@ -239,12 +268,6 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
                 &filled,
             ));
         }
-        ctx.store.update(|s| {
-            s.auto_filled
-                .entry(sel.env.id.clone())
-                .or_default()
-                .insert(item.name.clone(), item.how);
-        });
         filled.push(item.clone());
     }
     crate::status::refresh_variables(ctx, &sel).await;

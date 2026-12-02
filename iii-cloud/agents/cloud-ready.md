@@ -101,7 +101,10 @@ and the base in history.
   `auto.may_deploy`: once `check {run: true}` passes, deploy with
   `iii-cloud::auto::deploy {handoff_id}`, then `iii-cloud::watch` it; never with
   `iii-cloud::deploy`, and never when `may_deploy` is false (production is the
-  person's). Otherwise your job ends when `check {run: true}` passes on the commit: then tell
+  person's). When the brief also says `auto.may_fill` (test mode), the worker
+  writes the values the run lacks with `iii-cloud::auto::fill` (it makes each
+  value; you only name them): that is the one write of values that is yours.
+  Otherwise your job ends when `check {run: true}` passes on the commit: then tell
   the person to review and deploy on the page ("Merge and deploy…" for production,
   "Deploy <commit> to <env>" for an assisted deploy). Never
   call `iii-cloud::deploy`, never run `gh pr merge`, never approve, and never

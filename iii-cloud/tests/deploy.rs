@@ -5018,8 +5018,13 @@ async fn the_brief_of_an_auto_hand_off_says_what_it_may_do() {
         })
     };
     handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
-    // Production: nothing to deploy or fill.
+    // Production: nothing to deploy or fill; the pull request, and the person merges and deploys.
     let b = brief(&s);
+    assert!(
+        b.next_step.contains("open the pull request"),
+        "{}",
+        b.next_step
+    );
     assert_eq!(
         b.auto,
         Some(AutoBrief {
@@ -5044,6 +5049,12 @@ async fn the_brief_of_an_auto_hand_off_says_what_it_may_do() {
         "{}",
         b.next_step
     );
+    // One instruction, not two: a test environment never gets a pull request.
+    assert!(
+        !b.next_step.contains("open the pull request"),
+        "{}",
+        b.next_step
+    );
     handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Production)).await;
     assert_eq!(
         brief(&s).auto,
@@ -5055,6 +5066,33 @@ async fn the_brief_of_an_auto_hand_off_says_what_it_may_do() {
     );
     handoff_of(&s, HandoffKind::Ready, None).await;
     assert_eq!(brief(&s).auto, None);
+}
+
+#[tokio::test]
+async fn an_environment_made_production_since_it_was_read_is_not_pushed_to() {
+    let s = setup(plan(false)).await;
+    direct(&s).await;
+    // The store still says not production; iii cloud says it is now.
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": ENV, "project_id": "p", "name": "production", "production": true, "branch": "main", "manifest": "worker-compose.yaml", "url": null, "settings": {}})))
+        .with_priority(1)
+        .mount(&s.server)
+        .await;
+    let before = git(&s.repo.origin, &["rev-parse", "main"]);
+    let e = iii_cloud::deploy::deploy(
+        &s.h.ctx,
+        DeployRequest {
+            handoff_id: None,
+            check_id: "chk".into(),
+            pr: None,
+            deployment_id: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code, "NOW_PRODUCTION");
+    assert_eq!(git(&s.repo.origin, &["rev-parse", "main"]), before);
 }
 
 /// What iii cloud has for the environment's variables, and a PUT that takes any.

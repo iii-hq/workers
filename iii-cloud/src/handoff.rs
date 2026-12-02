@@ -769,7 +769,9 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 h.agent.session_id.clone().map(|s| (s, asks))
             })
     });
-    if let (Some((session, asks)), Some(text)) = (previous, request.text.as_deref())
+    // An automatic one always starts in its own new chat, in its worktree, on the model the person picks there.
+    if request.kind != HandoffKind::Auto
+        && let (Some((session, asks)), Some(text)) = (previous, request.text.as_deref())
         && deliver(
             ctx,
             &session,
@@ -2606,8 +2608,9 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
     // Every kind but the import works in the worktree: on an assisted environment, none opens a pull request.
     let next_step = if pushes_directly && h.kind == HandoffKind::Auto {
         let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
+        // Its own words, not Ready's: Ready's end in a pull request, which a test environment never gets.
         format!(
-            "{next_step} No pull request: {env} is not production. Push only your fix branch, never a branch an environment deploys from. Once `iii-cloud::check {{run: true}}` says ready, deploy it with `iii-cloud::auto::deploy {{handoff_id}}`, never with `iii-cloud::deploy`, then `iii-cloud::watch` it. That is the page's assisted deploy: it points {env} at its own branch `iii-cloud/<env>` and at the checked compose file, and pushes the checked commit there."
+            "Fix the problems that are yours in the worktree, commit, push only your fix branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {{}}`, then `iii-cloud::check {{run: true}}` until it is ready. No pull request: {env} is not production. Never push a branch an environment deploys from. Once `iii-cloud::check {{run: true}}` says ready, deploy it with `iii-cloud::auto::deploy {{handoff_id}}`, never with `iii-cloud::deploy`, then `iii-cloud::watch` it. That is the page's assisted deploy: it points {env} at its own branch `iii-cloud/<env>` and at the checked compose file, and pushes the checked commit there."
         )
     } else if pushes_directly && h.kind != HandoffKind::Import {
         let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
