@@ -450,7 +450,7 @@ async fn seed_child(
         .unwrap_or(false);
 
     let ChildFunctions {
-        policy: functions,
+        policy: mut functions,
         dispatch_only,
     } = child_functions(
         cfg,
@@ -459,12 +459,13 @@ async fn seed_child(
         orchestrator,
     );
 
-    let preload_policy = crate::policy::CompiledPolicy::from(functions.as_ref());
     // Resolve the agent profile (if any) before anything else fallible — an
-    // unknown id must not leave a session behind.
+    // unknown id must not leave a session behind. It clamps `functions` to the
+    // profile's `functions_policy` AFTER the discovery grants were unioned in,
+    // so those survive only where the profile allows them.
     let agent = match agent_id {
         Some(id) => Some(
-            crate::agents::resolve(deps, cfg, id, &preload_policy)
+            crate::agents::resolve(deps, cfg, id, &mut functions)
                 .await
                 .map_err(|error| {
                     if inherited {
@@ -482,6 +483,7 @@ async fn seed_child(
         ),
         None => None,
     };
+    let preload_policy = crate::policy::CompiledPolicy::from(functions.as_ref());
     let display = normalize_display(merged_display(req.display.as_ref(), agent.as_ref()).as_ref())?;
 
     let agent_route = agent
@@ -1277,6 +1279,7 @@ mod tests {
             name: Some("Linkly".into()),
             icon: None,
             color: None,
+            functions_policy: None,
         });
         record
     }
@@ -2125,6 +2128,79 @@ mod tests {
         );
     }
 
+    /// The `seed_child` order: `child_functions` unions the discovery grants,
+    /// THEN `agents::resolve` clamps to the profile's `functions_policy`, so a
+    /// grant survives only where the profile allows it. Holds for a parentless
+    /// spawn and for an in-turn child that inherits a clamped parent's profile.
+    #[test]
+    fn a_profile_policy_clamps_the_child_after_the_discovery_grants() {
+        let cfg = WorkerConfig::default();
+        let ceiling = |allow: &[&str]| FunctionPolicy {
+            allow: allow.iter().map(|s| s.to_string()).collect(),
+            deny: vec!["shell::*".into()],
+            expose: Default::default(),
+        };
+        let spawn = |parent: Option<&TurnRecord>,
+                     requested: Option<&FunctionPolicy>,
+                     profile: &FunctionPolicy| {
+            let mut child = child_functions(&cfg, parent, requested, false);
+            policy::clamp_to(&mut child.policy, profile);
+            child
+        };
+        let narrow = FunctionPolicy {
+            allow: vec!["state::get".into(), "state::set".into()],
+            deny: vec![],
+            expose: Default::default(),
+        };
+
+        let child = spawn(None, Some(&narrow), &ceiling(&["state::get"]));
+        assert_eq!(child.policy.as_ref().unwrap().allow, vec!["state::get"]);
+        let compiled = policy::CompiledPolicy::from(child.policy.as_ref());
+        for id in [
+            "state::set",
+            "engine::functions::list",
+            "directory::skills::get",
+            "shell::exec",
+            "harness::spawn",
+        ] {
+            assert!(!compiled.allows(id), "{id} must be clamped away");
+        }
+        // The dropped grants stay in `dispatch_only`, which only filters the
+        // native toolset: nothing is seeded or granted from them.
+        assert!(
+            child
+                .dispatch_only
+                .contains(&"engine::functions::list".to_string())
+        );
+        assert_eq!(
+            child_contract_ids(child.policy.as_ref(), &child.dispatch_only, "", None),
+            vec!["state::get"]
+        );
+
+        // A profile that allows discovery keeps that grant, and only that one.
+        let child = spawn(
+            None,
+            Some(&narrow),
+            &ceiling(&["state::get", "engine::functions::*"]),
+        );
+        let compiled = policy::CompiledPolicy::from(child.policy.as_ref());
+        assert!(compiled.allows("engine::functions::list"));
+        assert!(compiled.allows("engine::functions::info"));
+        assert!(!compiled.allows("directory::skills::get"));
+
+        // An in-turn child of a clamped parent inherits the profile and is
+        // clamped again: the grants unioned onto the parent's list drop out.
+        let mut parent = parent_record(None);
+        parent.options.functions =
+            spawn(None, Some(&broad_policy()), &ceiling(&["state::get"])).policy;
+        let child = spawn(Some(&parent), None, &ceiling(&["state::get"]));
+        assert_eq!(child.policy.as_ref().unwrap().allow, vec!["state::get"]);
+        let compiled = policy::CompiledPolicy::from(child.policy.as_ref());
+        assert!(compiled.allows("state::get"));
+        assert!(!compiled.allows("state::set"));
+        assert!(!compiled.allows("engine::functions::list"));
+    }
+
     #[test]
     fn spawned_result_is_compact_for_fresh_and_reused_children() {
         let fresh = spawned_result(&ChildIds {
@@ -2241,6 +2317,7 @@ mod tests {
                 name: Some(name.to_string()),
                 icon: None,
                 color: None,
+                functions_policy: None,
             },
             prompt: format!("You are {name}. Work."),
             skills: Vec::new(),
