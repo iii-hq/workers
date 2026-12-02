@@ -3698,6 +3698,13 @@ fn failure_presentation(public_message: &str, failure: FailureInfo<'_>) -> Failu
             "The provider temporarily failed while generating a response.",
             &["Retry the turn in a moment."],
         ),
+        "llm.empty_reply" => (
+            "The model returned an empty reply.",
+            &[
+                "Retry the turn.",
+                "Choose another model if it happens again.",
+            ],
+        ),
         "router/provider_rejected" => (
             "The provider rejected this request.",
             &["Review the selected model and provider settings, then try again."],
@@ -4135,7 +4142,7 @@ fn empty_reply_error(
         );
     (blank_stop && !kept_reply && matches!(strategy, crate::contract::OutputStrategy::Text)).then(
         || ChatError {
-            code: None,
+            code: Some("llm.empty_reply".into()),
             message: "The model returned an empty reply.".into(),
             detail: Some(
                 "empty reply: the generation stopped normally with no text, thinking or function call"
@@ -7831,7 +7838,7 @@ mod tests {
         let blank = reply(vec![], StopReason::End);
         let error = empty_reply_error(&blank, &OutputStrategy::Text, false).unwrap();
         let failure = super::llm_failure_info(Some(&error), None, None, None);
-        assert_eq!(failure.code, "harness.empty_reply");
+        assert_eq!(failure.code, "llm.empty_reply");
         assert!(failure.retryable);
         assert_eq!(super::failure_class(failure), "llm.transient");
         // The user reads what happened, not the generic provider line.

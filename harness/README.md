@@ -70,7 +70,8 @@ it does not consume the partial-response recovery budget.
 A reply that stops normally with no text, thinking or function call is not an
 answer. The turn handles it as a transient generation failure: it asks again
 with the same model input, up to `max_transient_resumes` times, and then fails
-with `The model returned an empty reply.` Three blank replies are not failures:
+with `The model returned an empty reply.` (failure code `llm.empty_reply`).
+Three blank replies are not failures:
 the step after a reply kept beside `harness::set-description`, a turn whose
 output contract re-prompts on a missing result, and a `length`,
 `content_filter` or `refusal` stop.
