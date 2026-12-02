@@ -347,7 +347,9 @@ closed semantic tokens recorded with the child linkage in
 and reusing an existing `session_id` retains that session's original title and
 metadata. Icons are `agent`, `code`, `search`, `terminal`, `database`, `test`,
 `review`, `docs`, or `design`; colors are `neutral`, `blue`, `purple`, `teal`,
-`green`, `amber`, or `rose`.
+`green`, `amber`, or `rose`. An icon outside this set is dropped (the
+profile's icon or the UI default applies) and a color outside it becomes
+`neutral`; neither fails the spawn.
 
 No prompt prescribes an orchestration process — identity prompts carry tool
 guidance only, enforced repo-wide by [`tests/prompts.rs`](tests/prompts.rs).
