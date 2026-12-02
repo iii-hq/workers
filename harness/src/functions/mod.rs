@@ -55,8 +55,10 @@ pub const COMPACT_DESC: &str = "Compact a session's conversation now and wait fo
 pub const SPAWN_ID: &str = "harness::spawn";
 pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an observer target) and return \
      { child_session_id, child_turn_id } immediately; the child's outcome reaches you only \
-     through whatever destination its task names. Check `harness::status` for child health; children are leaves unless \
-     options.orchestrator is true.";
+     through whatever destination its task names. Arm a wake on that destination (e.g. `harness::observe` \
+     on `state::on-changed`) BEFORE spawning, then end your turn once every child is spawned. \
+     `harness::status` gives child health; a child transcript read while its status is running is partial. Children are \
+     leaves unless options.orchestrator is true.";
 
 pub const ASK_ID: &str = "harness::ask";
 pub const ASK_DESC: &str = "Ask the user for a decision between discrete options: 1-4 questions, 2-4 options each; \
@@ -854,8 +856,10 @@ mod tests {
             SPAWN_DESC,
             "Spawn a sub-agent in a child session (never an observer target) and return \
              { child_session_id, child_turn_id } immediately; the child's outcome reaches you only \
-             through whatever destination its task names. Check `harness::status` for child health; children are leaves unless \
-             options.orchestrator is true."
+             through whatever destination its task names. Arm a wake on that destination (e.g. `harness::observe` \
+             on `state::on-changed`) BEFORE spawning, then end your turn once every child is spawned. \
+             `harness::status` gives child health; a child transcript read while its status is running is partial. Children are \
+             leaves unless options.orchestrator is true."
         );
     }
 }
