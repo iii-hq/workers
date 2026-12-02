@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	iii "github.com/iii-hq/iii/sdk/packages/go/iii"
+	"github.com/iii-hq/workers/whatsapp/internal/databasestore"
 	validate "github.com/santhosh-tekuri/jsonschema/v6"
 	"go.mau.fi/whatsmeow/proto/waCompanionReg"
 	"go.yaml.in/yaml/v3"
@@ -224,6 +225,20 @@ type ConfigStatus struct {
 	Active                Config            `json:"active"`
 }
 
+// DatabaseConnections lists the database worker's connections for the
+// configuration form. Namespace is the configured database.namespace (empty
+// means the worker's own).
+type DatabaseConnections struct {
+	Namespace   string                     `json:"namespace"`
+	Connections []databasestore.Connection `json:"connections"`
+}
+
+// The database worker's error text may carry credentials, so it never reaches
+// the caller.
+func databaseUnavailableError() error {
+	return &iii.InvocationError{Code: "unavailable", Message: databasestore.ErrUnavailable.Error()}
+}
+
 func registerConfiguration(ctx context.Context, client *iii.Client, m *Manager, local bool) error {
 	active, err := m.ConfigContext(ctx)
 	if err != nil {
@@ -246,6 +261,24 @@ func registerConfiguration(ctx context.Context, client *iii.Client, m *Manager, 
 		}
 		defer mu.Unlock()
 		return status, nil
+	}, internal); err != nil {
+		return err
+	}
+	if _, err := iii.RegisterFunctionTyped(client, "whatsapp::database-connections", func(ctx context.Context, _ callbackRequest[callbackNotification]) (DatabaseConnections, error) {
+		if m.interfaceOnly {
+			return DatabaseConnections{}, databaseUnavailableError()
+		}
+		cfg := m.Config()
+		namespace := cfg.Database.Namespace
+		if namespace == "" {
+			namespace = Namespace()
+		}
+		timeout := time.Duration(cfg.OperationTimeoutSecs) * time.Second
+		connections, err := databasestore.Connections(ctx, databaseCall(client, namespace, timeout), timeout)
+		if err != nil {
+			return DatabaseConnections{}, databaseUnavailableError()
+		}
+		return DatabaseConnections{Namespace: cfg.Database.Namespace, Connections: connections}, nil
 	}, internal); err != nil {
 		return err
 	}

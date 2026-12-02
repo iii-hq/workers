@@ -52,6 +52,9 @@ func CheckLegacy(ctx context.Context, db *sql.DB, path string) error {
 	if err != nil || hash == "" {
 		return err
 	}
+	if dialect, _ := ConnectionScope(db); dialect != SQLite {
+		return errors.New("nonempty legacy SQLite storage cannot be opened on a non-SQLite connection")
+	}
 	var exists bool
 	if err = db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND tbl_name=?)", "storage_migration").Scan(&exists); err != nil {
 		return err
@@ -74,6 +77,9 @@ type migrationTable struct{ Name, SQL string }
 // Migrate copies a stopped, read-only source into an empty scoped store in one
 // transaction. Values remain bound parameters, including all native keys.
 func Migrate(ctx context.Context, source, dest *sql.DB, prefix, path string) (int64, error) {
+	if dialect, _ := ConnectionScope(dest); dialect != SQLite {
+		return 0, errors.New("whatsapp-migrate requires a SQLite destination")
+	}
 	hash, err := fingerprint(path)
 	if err != nil {
 		return 0, err

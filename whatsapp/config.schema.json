@@ -197,7 +197,7 @@
     "database": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Dedicated database worker SQLite pool. Changes require a restart. Empty namespace uses the WhatsApp namespace.",
+      "description": "Database worker connection for credentials and message archives: SQLite (dedicated pool, max 1), PostgreSQL or MySQL. Changes require a restart. Empty namespace uses the WhatsApp namespace.",
       "properties": {
         "name": {
           "type": "string",
