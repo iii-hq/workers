@@ -1,0 +1,7 @@
+# Excerpt of pci.ids (https://pci-ids.ucw.cz), the lines these tests use.
+1002  Advanced Micro Devices, Inc. [AMD/ATI]
+	13c0  Granite Ridge [Radeon Graphics]
+	7550  Navi 48 [Radeon RX 9070/9070 XT/9070 GRE]
+		1002 0b36  Radeon RX 9070 XT
+10de  NVIDIA Corporation
+	13c0  GM204 [GeForce GTX 980]

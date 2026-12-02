@@ -179,8 +179,8 @@ describe('Manage', () => {
     expect(text()).toContain('Your agent selected dev.')
   })
 
-  it('the header description is who is signed in, in every area', async () => {
-    const places: unknown[] = [
+  it('the header description is who is signed in, in every area but Home, which says it itself', async () => {
+    const places: { at: string; env?: string; adding?: boolean }[] = [
       { at: 'start' },
       { at: 'home' },
       { at: 'env', env: ENV.id },
@@ -191,7 +191,7 @@ describe('Manage', () => {
     ]
     for (const [i, at] of places.entries()) {
       await mount(live, ctx(at, i + 1))
-      expect(description()).toBe('you@example.com · team iii (Owner)')
+      expect(description()).toBe(at.at === 'start' ? '' : 'you@example.com · team iii (Owner)')
     }
   })
 

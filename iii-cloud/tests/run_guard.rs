@@ -357,6 +357,36 @@ async fn a_skipped_name_runs_with_an_empty_value() {
     assert!(!ws.join(".env").exists());
 }
 
+/// A long command's output reaches the page while it runs: a run event with its first line comes
+/// before the command ends, with its stage still running.
+#[tokio::test]
+async fn a_long_commands_lines_reach_the_page_while_it_runs() {
+    let server = MockServer::start().await;
+    let compose = "containers:\n  api:\n    worker: package://http\ncloud:\n  release:\n    worker: api\n    command: echo early-line; sleep 1; echo late-line\n";
+    let (h, _ws) = with_check(&server, compose).await;
+    *h.ctx.cfg.write().await = std::sync::Arc::new(iii_cloud::config::Config {
+        cloud_url: server.uri(),
+        iii_bin: "iii-not-installed-here".into(),
+        data_dir: h.dir.path().join("data").to_string_lossy().into_owned(),
+        ..iii_cloud::config::Config::default()
+    });
+    start(&h.ctx, "chk".into()).await.unwrap();
+    finished(&h).await;
+    let events = h.fake.events.lock().unwrap().clone();
+    let live = events.iter().filter(|e| e.kind == EventKind::Run).any(|e| {
+        let run: Run = serde_json::from_value(e.record.clone()).unwrap();
+        run.log_tail.iter().any(|l| l == "early-line")
+            && !run.log_tail.iter().any(|l| l == "late-line")
+            && run
+                .stages
+                .iter()
+                .any(|s| s.name == StageName::Release && s.status == StageStatus::Running)
+    });
+    assert!(live, "no event while the command ran");
+    // Each event is newer than the one before it: a page that gets them out of order keeps the newest.
+    assert!(events.windows(2).all(|w| w[0].rev < w[1].rev));
+}
+
 // ------------------------------------------------ one run per workspace, the workers stage
 
 const TWO_WORKERS: &str =
@@ -463,6 +493,36 @@ async fn waiting(h: &support::Harness, check: &str) -> Run {
         assert!(Instant::now() < deadline, "{:?}", run_of(h, check));
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+/// The site `cloud.web` serves is a plain server, never waited on to register (iii cloud waits for
+/// its port), and each `IIICLOUD_*` the file reads reaches `iii compose` set: iii refuses an unset
+/// `${NAME}`, and iii cloud sets those on every deployment.
+#[tokio::test]
+async fn the_site_is_not_waited_on_and_iii_cloud_names_reach_compose() {
+    let server = MockServer::start().await;
+    let compose = "cloud:\n  web:\n    container: site\ncontainers:\n  alpha:\n    worker: package://foo\n  site:\n    worker: package://bar\n    environment:\n      API_URL: ${IIICLOUD_URL}/v1\n";
+    let (h, _ws) = with_check(&server, compose).await;
+    let seen = h.dir.path().join("compose-env.txt");
+    let bin = fake_iii(
+        &h,
+        &format!(
+            "if printenv IIICLOUD_URL >/dev/null; then echo set > '{0}'; else echo unset > '{0}'; fi;",
+            seen.display()
+        ),
+    );
+    use_iii(&h, &server, &bin).await;
+    set_workers(&h, ONLY_ALPHA);
+    start(&h.ctx, "chk".into()).await.unwrap();
+    let run = ended(&h, "chk").await;
+    assert_eq!(run.workers.total, 1, "{run:?}");
+    assert!(
+        run.stages
+            .iter()
+            .any(|s| s.name == StageName::Workers && s.status == StageStatus::Passed),
+        "{run:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&seen).unwrap().trim(), "set");
 }
 
 #[tokio::test]
@@ -1165,7 +1225,7 @@ fn a_graceful_stop_leaves_no_stage_id_in_run_json() {
 }
 
 #[tokio::test]
-async fn a_run_that_leaves_over_five_hundred_files_says_so_in_the_run_it_publishes() {
+async fn a_run_that_leaves_over_five_hundred_files_in_a_new_folder_sets_them_aside_whole() {
     let server = MockServer::start().await;
     let (h, ws) = with_check(&server, SLOW_START).await;
     // A worker's folder, not the person's own: the leftovers of a run there are set aside.
@@ -1183,10 +1243,13 @@ async fn a_run_that_leaves_over_five_hundred_files_says_so_in_the_run_it_publish
     }
     let run = ended(&h, "chk").await;
     assert!(
-        run.log_tail.iter().any(|l| l.contains("more than 500")),
+        !run.log_tail.iter().any(|l| l.contains("more than 500")),
         "{:?}",
         run.log_tail
     );
+    // None of them is the agent's: a later check has nothing uncommitted to say.
+    let (agent, aside) = iii_cloud::run::dirty_split(&h.ctx, &ws).await.unwrap();
+    assert!(agent.is_empty() && aside.len() >= 501, "{agent:?}");
 }
 
 #[tokio::test]
@@ -1640,4 +1703,59 @@ async fn two_paths_that_redact_to_one_name_are_each_read_and_a_root_index_name_i
         .collect();
     got.sort();
     assert_eq!(got, ["one\n", "root\n", "two\n"]);
+}
+
+#[tokio::test]
+async fn a_run_does_not_start_while_a_value_it_needs_is_missing() {
+    let server = MockServer::start().await;
+    let (h, _ws) = with_check(&server, "containers: {}\nengine: nope\n").await;
+    h.ctx.store.update(|s| {
+        let mut p = iii_cloud::local::here(
+            "LOCAL_VARIABLE_UNSET",
+            "API_TOKEN has no value here".into(),
+            None,
+            Owner::Person,
+            None,
+        );
+        p.variable = Some("API_TOKEN".into());
+        s.check.as_mut().unwrap().problems.push(p);
+    });
+    let e = start(&h.ctx, "chk".into()).await.unwrap_err();
+    assert_eq!(e.code, "RUN_WAITS_FOR_VALUES");
+    assert!(e.message.contains("API_TOKEN"), "{}", e.message);
+    // Nothing started: no run, and the slot is free.
+    assert!(
+        h.ctx
+            .store
+            .read(|s| s.check.as_ref().unwrap().run.is_none())
+    );
+}
+
+#[tokio::test]
+async fn a_compose_that_exits_early_keeps_its_message_short_and_puts_the_cause_in_the_stage() {
+    let server = MockServer::start().await;
+    let (h, _ws) = with_check(&server, SLOW_START).await;
+    let bin = fake_iii(
+        &h,
+        "echo 'starting' >&2; echo 'Error: variable ${API_TOKEN} is not set' >&2; exit 1;",
+    );
+    use_iii(&h, &server, &bin).await;
+    set_workers(&h, ONLY_ALPHA);
+    start(&h.ctx, "chk".into()).await.unwrap();
+    let run = ended(&h, "chk").await;
+    let e = run.error.unwrap();
+    assert_eq!(e.code, "COMPOSE_FAILED");
+    assert_eq!(
+        e.message,
+        "`iii compose` exited 1 before the workers connected."
+    );
+    let stage = run
+        .stages
+        .iter()
+        .find(|s| s.status == StageStatus::Failed)
+        .unwrap();
+    assert_eq!(
+        stage.detail.as_deref(),
+        Some("Error: variable ${API_TOKEN} is not set")
+    );
 }

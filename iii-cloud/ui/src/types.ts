@@ -32,10 +32,12 @@ export type Status = {
   refreshed_at: string | null
   agent?: AgentRun | null
   handoff_brief?: HandoffBrief | null
-  /** The worker's `auto_fix` setting; absent on an older worker (read as on). */
+  /** The worker's `auto_fix` setting; absent on an older worker (read as off: nothing starts by itself). */
   auto_fix?: boolean
   /** The worktree's compose files for the app file picker; `choosable` false says why in `issue`. */
   compose_files?: ComposeFile[]
+  /** The same for `candidate`'s folder (an add-project step), also when iii cloud already has the repository. */
+  candidate_compose_files?: ComposeFile[]
   /** Folders and cloud projects used before, newest first: never the current one, nor a folder that is gone. */
   recent_projects?: RecentProject[]
   /** A folder `project::resolve` read while another project is selected: Setup's add-project steps show it. `project::use` selects it and clears this. */
@@ -433,6 +435,8 @@ export type ChangeEvent = {
   terminal: boolean
   summary: string
   record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts
+  /** Grows with every event: events can arrive out of order, and an older one than a record's last is dropped. */
+  rev?: number
 }
 
 // The agent's live hand-off (`status.agent`), from `iii-cloud::handoff`.
@@ -457,9 +461,23 @@ export type AgentRun = {
   note?: string | null
   /** What it waits for when `state` is `waiting` (a wake it armed): "the run here to end". */
   waiting_for?: string | null
+  /** The items this hand-off covers (`Problem.id`s, `local_run`); empty or absent: all of them. */
+  problem_ids?: string[]
+  /** The message waits in a chat for the person to send it: while `starting`, the agent has not begun. */
+  draft?: boolean
 }
 
 export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import'
+/** `iii-cloud::project::forget` answer: without `confirm`, what would be deleted. */
+export interface ProjectForgotten {
+  removed: boolean
+  worktrees: string[]
+  branches: string[]
+  /** Work only this machine holds: in a worktree (its folder) or on a branch with none. */
+  unsaved: { place: string; files: number; commits: number }[]
+  agent_working: boolean
+}
+
 export type HandoffResult = {
   id: string
   marker: string
@@ -497,6 +515,8 @@ export type HandoffBrief = {
   commit: string | null
   agent_problems: BriefProblem[]
   person_problems: BriefProblem[]
+  /** The items this hand-off covers (`Problem.id`s, `local_run`); empty or absent: all of them. */
+  problem_ids?: string[]
   deploy: {
     id: string
     stage: string | null

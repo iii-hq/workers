@@ -36,6 +36,43 @@ pub enum ConnectRequest {
 #[serde(deny_unknown_fields)]
 pub struct DisconnectRequest {}
 
+/// `iii-cloud::project::forget` input: the row of Home's projects on this machine to drop.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectForget {
+    /// The folder, as `recent_projects[].path` has it.
+    pub path: String,
+    pub cloud_project_id: String,
+    /// true: delete. Otherwise nothing is deleted and the answer says what would be.
+    #[serde(default)]
+    pub confirm: Option<bool>,
+}
+
+/// `iii-cloud::project::forget` answer.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct ProjectForgotten {
+    /// true: it was deleted. false: nothing was (no `confirm`, or the list had no such row).
+    pub removed: bool,
+    /// The worktrees this worker made of the folder.
+    pub worktrees: Vec<String>,
+    /// Its `iii-cloud/` branches.
+    pub branches: Vec<String>,
+    /// What only this machine holds and is lost with them.
+    pub unsaved: Vec<UnsavedWork>,
+    /// An agent is still working on the project: it is stopped.
+    pub agent_working: bool,
+}
+
+/// Work found only on this machine: in a worktree (`place` is its folder) or on a branch with none.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnsavedWork {
+    pub place: String,
+    /// Files changed and not committed.
+    pub files: usize,
+    /// Commits on no remote.
+    pub commits: usize,
+}
+
 /// `iii-cloud::check::cancel` input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -390,6 +427,14 @@ pub struct HandoffRequest {
     /// true when sent from the add-project steps: brief the folder being added.
     #[serde(default)]
     pub candidate: Option<bool>,
+    /// The items to fix: `Problem.id`s, and `"local_run"` for the check's failed local run.
+    /// Absent or empty: all of them.
+    #[serde(default)]
+    pub problem_ids: Option<Vec<String>>,
+    /// The page leaves the message in a new chat for the person to send (after choosing the
+    /// model) instead of sending it: the hand-off waits for that chat up to 30 minutes, not 90 s.
+    #[serde(default)]
+    pub draft: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -518,6 +563,13 @@ pub struct AgentState {
     /// worker made from the check's open problems. Absent when there is no question.
     #[serde(default)]
     pub question_source: Option<QuestionSource>,
+    /// The items this hand-off covers (`Problem.id`s, `"local_run"`); empty: all of them.
+    #[serde(default)]
+    pub problem_ids: Vec<String>,
+    /// The message waits in a chat for the person to send it: until a chat carries the
+    /// marker, the agent has not started.
+    #[serde(default)]
+    pub draft: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -761,6 +813,9 @@ pub struct HandoffBrief {
     pub agent_problems: Vec<BriefProblem>,
     /// The ones the person decides: bring each with a recommendation.
     pub person_problems: Vec<BriefProblem>,
+    /// The items this hand-off covers (`Problem.id`s, `"local_run"`); empty: all of them.
+    #[serde(default)]
+    pub problem_ids: Vec<String>,
     pub deploy: Option<BriefDeploy>,
     pub next_step: String,
 }
@@ -1629,6 +1684,10 @@ pub struct Status {
     /// plan by its name (`issue`: `NOT_WORKER_COMPOSE`).
     #[serde(default)]
     pub compose_files: Vec<ImportableManifest>,
+    /// The same for `candidate`'s folder (an add-project step): its files, even for a repository
+    /// iii cloud already has.
+    #[serde(default)]
+    pub candidate_compose_files: Vec<ImportableManifest>,
     /// The names the person skipped for now (`values::skip`) in the selected environment, sorted.
     #[serde(default)]
     pub skipped_values: Vec<String>,
@@ -1678,6 +1737,9 @@ pub struct ChangeEvent {
     pub summary: String,
     /// Connection, Project, Check, Run, SecretRequest, Deploy or Alerts.
     pub record: Value,
+    /// Grows with every event, across restarts (µs since the epoch, one more when two share it).
+    /// Events can arrive out of order: a page keeps a record's newest.
+    pub rev: u64,
 }
 
 // ------------------------------------------------------------------ alerts

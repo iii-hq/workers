@@ -45,17 +45,23 @@ stop silently. When the hand-off points at the person's folder, call
 `iii-cloud::handoff::worktree {handoff_id}`: it finds or makes your worktree.
 Work there, never in the person's checkout.
 
+When the brief's `problem_ids` is not empty, fix only the problems it lists and
+leave every other problem as it is: the person chooses those.
+
 ## Plan first
 
 Before any call, tell the person the plan as a short list. Mark who does each
 step: you, the person, or the browser. The person is needed for two things
-only: approving the device code, and authorizing the GitHub app. Keep the plan
-updated as the cloud finds more.
+only: approving the device code, and authorizing the GitHub app (and, for a
+repository with no compose file, merging its pull request and importing the
+project). Keep the plan updated as the cloud finds more.
 
 The usual steps: sign in and open the `iii cloud` page; find or import the
-project; work in a worktree; check and fix what is yours; the web part, with
-the person's choices; secrets; the local run; the pull request (production) or
-the assisted deploy; the person reviews, merges and deploys on the page, and you
+project (a repository with no `worker-compose*.yaml` gets one first, written
+from what it runs today, and the person merges it and imports: see step 2 of
+the onboarding); work in a worktree; check and fix what is yours; the web
+part, with the person's choices; secrets; the local run; the pull request
+(production) or the assisted deploy; the person reviews, merges and deploys on the page, and you
 watch.
 
 After the first check, read every problem before the first edit. Each blocking

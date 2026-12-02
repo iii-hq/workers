@@ -28,12 +28,14 @@ iii call memory-consolidate::run bank=blog
 
 The report names every group: the surviving memory, the retired duplicates, and anything skipped because it is pinned. The retired records stay on disk and remain queryable with `include_superseded: true`.
 
+Each bank's report also counts the live memories the pass read, dry runs included, from the same read and with no model call: `scanned`, `live_chars` (their text length in characters, not bytes), `ticket_lines` (those that name a ticket key such as `KAN-162`, by memory's rule), `agent_notes` (notes an agent saved from inside a turn) and `transient` (those tagged `transient`). Compared across the reports `status` keeps, they show whether a bank grows; they do not show how much the memories compress the transcripts they came from, which the counts never read.
+
 ## Functions
 
 | Function | Input | What it does |
 |---|---|---|
 | `memory-consolidate::run` | `{ bank?, dry_run? }` | One consolidation pass on demand, over every configured bank or one bank; returns the per-bank report |
-| `memory-consolidate::status` | `{}` | The schedule and the last passes: `enabled`, `interval_hours`, `last_run`, `due`, and `reports`, the last 30 pass reports newest first (`{ ms, dry_run, banks }`, each bank with its LLM calls, tokens and cost; only the newest keeps its banks' `groups`, `aliases` and `semantic` lists) |
+| `memory-consolidate::status` | `{}` | The schedule and the last passes: `enabled`, `interval_hours`, `last_run`, `due`, and `reports`, the last 30 pass reports newest first (`{ ms, dry_run, banks }`, each bank with its counts of live memories and its LLM calls, tokens and cost; only the newest keeps its banks' `groups`, `aliases` and `semantic` lists) |
 | `memory-consolidate::alias-undo` | `{ bank, from }` | Undo an alias merge: the pair turns `distinct` in the ledger, then each memory the merge retagged that is live, unpinned, still carries the canonical handle and does not already carry `from` gets it back; returns `{ bank, from, to, restored, skipped }`. Operator-only, like `run` |
 | `memory-consolidate::on-tick` | the `cron::on-tick` event | Internal: the schedule heartbeat |
 | `memory-consolidate::on-config-change` | the `configuration::on-updated` event | Internal: hot-reloads the configuration |
@@ -109,7 +111,7 @@ Fail-soft: an unavailable router just skips the tier (named in the report's `not
 
 Every change goes through `memory::supersede` and carries the judge's one-sentence `reason` on memory's `memory::on-item-changed` events. How it works:
 
-- **Candidates.** Neighbours come from the raw lexical and raw semantic `memory::recall` arms, interleaved, because a fused rank buries the near-duplicate.
+- **Candidates.** Neighbours come from the raw lexical and raw semantic `memory::recall` arms, interleaved, because a fused rank buries the near-duplicate. A memory that names a ticket key (`KAN-162`, by memory's rule for work items) also gets the bank's other live memories naming that key, newest first, up to `semantic_candidates`, so a newer status of the ticket can supersede an older one that shares no other word.
 - **Targets.** The judge may only pair a memory with one of its *own* candidates, through short per-batch aliases.
 - **Validation.** Before anything is written, every action is checked: pinned records are never retired; an unpinned agent's note never retires a memory that is not one (a merge is swapped, a supersede refused); direction follows `last stated`; a merge may not drop a number the survivor lacks or change an operator or sign; the reason is required; the per-run cap applies.
 - **Freshness.** Each record is re-read right before the write, so a record edited since the judge read it drops its action.
@@ -120,9 +122,9 @@ Every change goes through `memory::supersede` and carries the judge's one-senten
 - **Cursor.** Progress is a per-bank cursor in the state worker, keyed by `(updated_at, id)`, so edited or resurrected records are judged again. It advances only over batches that were fully judged and fully applied. While the tier waits for vectors, the same value also holds `waiting_since`, the time of the first deferral in ms.
 - **Dry runs** skip this tier with an `unevaluated` note.
 
-Config: `semantic_batch` (8 memories per LLM call), `semantic_candidates` (4 per arm), `semantic_max_per_run` (48 per bank per pass). The model comes from `llm_model`. `router::complete` has no temperature control, so the provider default applies.
+Config: `semantic_batch` (8 memories per LLM call), `semantic_candidates` (4 per arm, and up to 4 more naming the same ticket), `semantic_max_per_run` (48 per bank per pass). The model comes from `llm_model`. `router::complete` has no temperature control, so the provider default applies.
 
-**Judge eval.** `tests/judge_golden.rs` runs the real prompt and validator over 18 cases from memory's recall golden set: 8 supersedes, 4 merges and 6 keeps. It reports accuracy and **harmful** actions, which must be 0. With `claude-sonnet-5-5` the result was 18/18 with 0 harmful. Without an engine, `tests/offline_safety.rs` replays the golden merge pairs as supplied decisions through the validator on every `cargo test`. `UPDATE_CONSOLIDATION=1` records the decisions into memory's `tests/recall_quality/consolidation.json`, which memory's recall eval replays in its `hybrid-consolidated` mode: traps go from 2 to 0 and duplicate pollution from 23 to 0.
+**Judge eval.** `tests/judge_golden.rs` runs the real prompt and validator over 18 cases from memory's recall golden set (8 supersedes, 4 merges and 6 keeps) and 3 Portuguese ticket cases (2 status supersedes, and a decision written with the key that must survive a status of its ticket). It reports accuracy and **harmful** actions, which must be 0. With `claude-sonnet-5-5` the 18 golden cases scored 18/18 with 0 harmful; the ticket cases have not been run yet. Without an engine, `tests/offline_safety.rs` replays the golden merge pairs as supplied decisions through the validator on every `cargo test`. `UPDATE_CONSOLIDATION=1` records the golden cases' decisions into memory's `tests/recall_quality/consolidation.json`, which memory's recall eval replays in its `hybrid-consolidated` mode: traps go from 2 to 0 and duplicate pollution from 23 to 0.
 
 ```bash
 III_NAMESPACE=<ns> cargo test --test judge_golden -- --ignored --nocapture

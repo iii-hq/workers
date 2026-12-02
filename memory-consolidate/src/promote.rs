@@ -85,35 +85,12 @@ fn bracketed(text: &str) -> BTreeSet<String> {
     keys
 }
 
-/// Memory's standards and zones that look like ticket keys
-/// (`memory/src/types.rs`, `names_work_item`): keep both lists alike.
-const STANDARDS: [&str; 34] = [
-    "ADR", "AES", "BR", "COVID", "CRC", "CVE", "CWE", "ECMA", "EIP", "ERC", "ES", "FIPS", "GHSA",
-    "GLM", "GMT", "GPT", "HTTP", "IE", "IEEE", "IPV", "ISO", "MD", "PEP", "PG", "RFC", "RSA",
-    "RUSTSEC", "SHA", "SQL", "SSL", "TLS", "UTC", "UTF", "WCAG",
-];
-
-/// The ticket keys a text names, lowercased as memory stores entities. It is
-/// the ticket arm of memory's `names_work_item` (`\b([A-Z]{2,10})-\d+\b`
-/// less [`STANDARDS`], `memory/src/types.rs`), kept here by hand because
-/// this worker has no `regex`: keep both alike.
+/// The ticket keys a text names ([`crate::semantic::ticket_keys`], memory's
+/// rule), lowercased as memory stores entities.
 pub fn ticket_keys(text: &str) -> BTreeSet<String> {
-    let mut keys = BTreeSet::new();
-    for token in text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-')) {
-        let parts: Vec<&str> = token.split('-').collect();
-        for pair in parts.windows(2) {
-            let (prefix, number) = (pair[0], pair[1]);
-            if (2..=10).contains(&prefix.len())
-                && prefix.bytes().all(|b| b.is_ascii_uppercase())
-                && !number.is_empty()
-                && number.bytes().all(|b| b.is_ascii_digit())
-                && !STANDARDS.contains(&prefix)
-            {
-                keys.insert(format!("{prefix}-{number}").to_lowercase());
-            }
-        }
-    }
-    keys
+    crate::semantic::ticket_keys(text)
+        .map(str::to_lowercase)
+        .collect()
 }
 
 const CHANGED: &str = "changes more than the ticket keys and the connector words next to them";

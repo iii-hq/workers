@@ -464,13 +464,6 @@ async fn a_cloud_that_plans_another_file_or_none_is_a_cloud_error() {
             format!("iii cloud planned {said} instead of worker-compose-next.yaml.")
         );
         assert!(!c.ready);
-        // Without a plan the lock is looked for here, beside the asked file.
-        assert!(
-            c.problems.iter().any(|p| p.code == "LOCK_MISSING"
-                && p.file.as_deref() == Some("worker-compose-next.lock")),
-            "{:?}",
-            c.problems
-        );
     }
 }
 
@@ -1187,8 +1180,8 @@ async fn a_passed_run_is_reused_until_something_it_was_made_from_changes() {
     assert!(!running(other.run.as_ref()).reused);
 }
 
-/// Each part of the reuse key moves it: the Postgres image, the engine, the
-/// environment, its settings, and the compose file's content with the commit unchanged.
+/// Each part of the reuse key moves it: the engine, the environment, its settings, and the
+/// compose file's content with the commit unchanged.
 #[tokio::test]
 async fn each_part_of_the_reuse_key_changes_it() {
     use iii_cloud::check::run_key;
@@ -1197,15 +1190,11 @@ async fn each_part_of_the_reuse_key_changes_it() {
     let ws = &r.checkout;
     let skipped = std::collections::BTreeSet::new();
     let manifest = || Manifest::load(ws, Some("worker-compose.yaml")).unwrap();
-    let key = |image: &'static str,
-               engine: &'static str,
-               env: &'static str,
-               settings: serde_json::Value| {
+    let key = |engine: &'static str, env: &'static str, settings: serde_json::Value| {
         let m = manifest();
         let skipped = skipped.clone();
         async move {
             run_key(
-                image,
                 ws,
                 Some(&m),
                 Some(engine),
@@ -1219,33 +1208,20 @@ async fn each_part_of_the_reuse_key_changes_it() {
             .unwrap()
         }
     };
-    let base = key("pg:16", "0.27.0", "env-a", json!({})).await;
-    assert_eq!(base, key("pg:16", "0.27.0", "env-a", json!({})).await);
+    let base = key("0.27.0", "env-a", json!({})).await;
+    assert_eq!(base, key("0.27.0", "env-a", json!({})).await);
+    assert_ne!(base, key("0.27.1", "env-a", json!({})).await, "engine");
+    assert_ne!(base, key("0.27.0", "env-b", json!({})).await, "environment");
     assert_ne!(
         base,
-        key("pg:17", "0.27.0", "env-a", json!({})).await,
-        "image"
-    );
-    assert_ne!(
-        base,
-        key("pg:16", "0.27.1", "env-a", json!({})).await,
-        "engine"
-    );
-    assert_ne!(
-        base,
-        key("pg:16", "0.27.0", "env-b", json!({})).await,
-        "environment"
-    );
-    assert_ne!(
-        base,
-        key("pg:16", "0.27.0", "env-a", json!({"build_command": "x"})).await,
+        key("0.27.0", "env-a", json!({"build_command": "x"})).await,
         "settings"
     );
     // The compose file changed and not committed: the same HEAD, another key.
     std::fs::write(ws.join("worker-compose.yaml"), "containers: {}\n# edited\n").unwrap();
     assert_ne!(
         base,
-        key("pg:16", "0.27.0", "env-a", json!({})).await,
+        key("0.27.0", "env-a", json!({})).await,
         "compose file"
     );
     // Saving a `${NAME:-}` value in iii cloud changes the key: a failed run is not served again.
@@ -1260,7 +1236,6 @@ async fn each_part_of_the_reuse_key_changes_it() {
         let cloud_set: Vec<String> = cloud_set.iter().map(|n| n.to_string()).collect();
         async move {
             run_key(
-                "pg:16",
                 ws,
                 Some(m),
                 Some("0.27.0"),
@@ -1306,7 +1281,8 @@ async fn waiting_runs_stopping_as(h: &Harness, ws: &std::path::Path, compose: &s
     });
     std::fs::write(
         ws.join("worker-compose.yaml"),
-        "startup_timeout: 300s\ncontainers:\n  alpha:\n    worker: package://foo\n",
+        // 30 s under the test tick: a run that outlives the slowest test (3 s ended it mid-test).
+        "startup_timeout: 3000s\ncontainers:\n  alpha:\n    worker: package://foo\n",
     )
     .unwrap();
     git(ws, &["commit", "-qam", "a worker"]);
@@ -1506,6 +1482,8 @@ async fn a_hand_offs_check_of_another_environment_still_records_its_compose_file
             deployment_id: None,
             text: None,
             candidate: None,
+            problem_ids: None,
+            draft: None,
         },
     )
     .await

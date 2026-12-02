@@ -101,7 +101,7 @@ pub struct SkillAck {
 /// The agent profile a turn runs as, frozen at resolution time
 /// (`options.agent` on `harness::send`, `agent` on `harness::spawn`). Only
 /// what later turn machinery needs survives here: the id for display and
-/// inheritance. Which agent profile a spawn may name is the prompt's decision — the
+/// inheritance, and the profile's enforced function policy. Which agent profile a spawn may name is the prompt's decision — the
 /// profile body steers it; nothing gates it. Directory edits after
 /// resolution never reach a live session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -115,6 +115,11 @@ pub struct AgentIdentity {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// The profile's `functions_policy` ceiling (a missing `allow` is `["*"]`).
+    /// Every send that keeps this identity has its `options.functions`
+    /// clamped to it (`policy::clamp_to`); shed together with the identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functions_policy: Option<FunctionPolicy>,
 }
 
 /// The language every user-facing text of a session is written in: detected
@@ -204,6 +209,11 @@ pub struct TurnOptions {
     /// spawned children. `None` until a message is long enough to tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_language: Option<ResponseLanguage>,
+    /// The run settings picked in the composer for this turn's agent profile
+    /// (`crate::composer_args`), re-read from session metadata on every send
+    /// that seeds a turn and never inherited by a spawned child.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer_args: Option<String>,
     /// Cap on output-contract validation retries before finalising with a
     /// best-effort result (harness.md § Output contract).
     #[serde(default = "default_max_validation_retries")]
@@ -726,6 +736,7 @@ pub(crate) mod tests {
                 seeded_contracts: None,
                 system_prompt_ref: None,
                 response_language: None,
+                composer_args: None,
             },
             calls: Default::default(),
             parent: None,
@@ -1076,6 +1087,22 @@ pub(crate) mod tests {
         assert_eq!(r.options.preloaded_contracts, None);
         assert_eq!(r.options.seeded_contracts, None);
         assert_eq!(r.options.response_language, None);
+        assert_eq!(r.options.composer_args, None);
+    }
+
+    #[test]
+    fn composer_args_round_trip_and_stay_off_the_wire_when_absent() {
+        let mut r = record();
+        assert!(
+            serde_json::to_value(&r.options)
+                .unwrap()
+                .get("composer_args")
+                .is_none()
+        );
+        r.options.composer_args = Some("approve=on finish=pr".into());
+        let value = serde_json::to_value(&r).unwrap();
+        assert_eq!(value["options"]["composer_args"], "approve=on finish=pr");
+        assert_eq!(serde_json::from_value::<TurnRecord>(value).unwrap(), r);
     }
 
     #[test]
@@ -1093,6 +1120,11 @@ pub(crate) mod tests {
             name: Some("Tech Leader".into()),
             icon: Some("agent".into()),
             color: Some("purple".into()),
+            functions_policy: Some(FunctionPolicy {
+                allow: vec!["state::get".into()],
+                deny: vec!["shell::*".into()],
+                expose: ExposeMode::AgentCall,
+            }),
         });
         let back: TurnRecord = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
         assert_eq!(back, r);

@@ -583,6 +583,22 @@ rules:
   - tmux::status
   - tmux::sessions::list
   - tmux::ports::list
+  # system: reading the machine (now, its history, its volumes, GPUs,
+  # interfaces, disks and sensors) is safe. The native app's bundle and the
+  # on-* event functions, which only the worker calls for its observers, are
+  # plumbing.
+  - '!system::native-ui'
+  - '!system::on-sample'
+  - '!system::on-processes'
+  - '!system::on-workers'
+  - '!system::on-containers'
+  - system::snapshot
+  - system::history
+  - system::volumes
+  - system::gpus
+  - system::interfaces
+  - system::disks
+  - system::sensors
   # tailscale: read-only status/configuration are safe; share publishes the
   # Console on a new listener and stop tears a route down, so both stay
   # approval-gated. Config-reload callback and Console asset are bus-internal.
@@ -799,6 +815,8 @@ rules:
   - '!iii-cloud::handoff'
   # The page's sign-out and cancel of a waiting sign-in.
   - '!iii-cloud::disconnect'
+  # Removing a project from this machine deletes local work: the person's, on the page.
+  - '!iii-cloud::project::forget'
   # The person's "Stop" of a local run, on the page.
   - '!iii-cloud::check::cancel'
   # Making a project or an environment is the person's explicit choice, on the page.

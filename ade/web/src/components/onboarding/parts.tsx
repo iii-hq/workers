@@ -1,4 +1,5 @@
 import {
+  ArrowUp,
   Check,
   ChevronRight,
   Circle,
@@ -856,6 +857,71 @@ export function KeyField({
 }
 
 export { defaultKeyInput, keyInputReady }
+
+/**
+ * Why the footer's primary button is waiting, said right beside it. With a
+ * `target`, the hint is a button that scrolls to what it waits on and puts
+ * the focus there — the field to fill, the sign-in to finish — so a reader
+ * who ticked something far up the list is never left with a grey button
+ * and no reason.
+ */
+export function FooterHint({
+  children,
+  target,
+}: {
+  children: React.ReactNode
+  /** `data-setup-target` of what the hint points at. */
+  target?: string
+}) {
+  const reduceMotion = useReducedMotion()
+  const go = () => {
+    const element = document.querySelector<HTMLElement>(
+      `[data-setup-target="${CSS.escape(target ?? '')}"]`,
+    )
+    if (!element) return
+    element.scrollIntoView({
+      block: 'center',
+      behavior: reduceMotion ? 'auto' : 'smooth',
+    })
+    const field =
+      element.querySelector<HTMLElement>(
+        'input:not([type="checkbox"]):not([type="radio"]), button:not([disabled]):not([role="checkbox"])',
+      ) ?? element
+    field.focus({ preventScroll: true })
+    if (!reduceMotion) {
+      element.animate(
+        [
+          { boxShadow: '0 0 0 3px var(--color-ring)' },
+          { boxShadow: '0 0 0 3px transparent' },
+        ],
+        { duration: 1200, easing: 'ease-out' },
+      )
+    }
+  }
+  const body = (
+    <>
+      <span className="min-w-0 truncate">{children}</span>
+      {target ? <ArrowUp className="size-4 shrink-0" aria-hidden /> : null}
+    </>
+  )
+  return (
+    <span aria-live="polite" className="flex min-w-0">
+      {target ? (
+        <button
+          type="button"
+          onClick={go}
+          className="flex min-w-0 items-center gap-1.5 rounded-sm font-sans text-body text-muted-foreground transition-colors duration-150 hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          {body}
+        </button>
+      ) : (
+        <span className="flex min-w-0 items-center gap-1.5 font-sans text-body text-muted-foreground">
+          {body}
+        </span>
+      )}
+    </span>
+  )
+}
 
 /** A step: scrolling body over a footer that keeps its actions in reach. */
 export function StepLayout({

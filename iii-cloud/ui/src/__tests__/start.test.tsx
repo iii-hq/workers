@@ -55,9 +55,9 @@ describe('Home (desktop)', () => {
     expect(el.querySelector('[aria-label=Account]')).toBeNull()
     // registry-eu failed (it needs the person), billing deploys, then the order of the machine's projects.
     expect(homeNames()).toEqual(['registry-eu', 'billing', 'registry', 'registry-3', 'old'])
-    // A project's head: its name, the folder (mono) and the team.
+    // A project's head: its name, the folder (mono) and the team; one used before ends with Remove.
     expect(homeGroup('billing')?.querySelector('.iii-cloud-home-project')?.textContent).toBe(
-      'billing~/workspaces/billingteam acme',
+      'billing~/workspaces/billingteam acmeRemove',
     )
     expect(homeGroup('registry')?.querySelector('.iii-cloud-home-project .iii-cloud-mono')?.textContent).toBe(
       '~/workspaces/registry',
@@ -129,6 +129,42 @@ describe('Home (desktop)', () => {
     })
     expect(homeCell('registry', 'production', 'now')).toMatch(/^Needs you/)
     expect(homeCell('registry', 'production', 'last')).toBe('Open the check')
+  })
+
+  it('a project used before is removed from this machine after the person sees what goes; the one in use cannot', async () => {
+    const wt = `${billing.path}-iii-cloud`
+    const h = await showStart(startStatus, {
+      'iii-cloud::project::forget': {
+        removed: false,
+        worktrees: [wt],
+        branches: ['iii-cloud/ready-production'],
+        unsaved: [{ place: wt, files: 2, commits: 1 }],
+        agent_working: true,
+      },
+    })
+    const remove = homeGroup('billing')?.querySelector(
+      'button[aria-label^="Remove billing"]',
+    ) as HTMLButtonElement | null
+    expect(remove?.textContent).toBe('Remove')
+    await click(remove)
+    await settle()
+    const forgets = () => h.calls.filter((c) => c.id === 'iii-cloud::project::forget').map((c) => c.payload)
+    // Asked first: nothing is deleted until the person confirms, and the dialog names what is lost.
+    expect(forgets()).toEqual([{ path: billing.path, cloud_project_id: billing.cloud_project_id }])
+    const dialog = () => el.querySelector('[role=alertdialog]')
+    expect(dialog()?.textContent).toContain('Remove billing from this machine?')
+    expect(dialog()?.textContent).toContain('Your agent working on it stops.')
+    expect(dialog()?.textContent).toMatch(/-iii-cloud has 2 changed files and 1 commit not on GitHub\./)
+    await click([...(dialog()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === 'Remove') ?? null)
+    await settle()
+    expect(forgets()).toEqual([
+      { path: billing.path, cloud_project_id: billing.cloud_project_id },
+      { path: billing.path, cloud_project_id: billing.cloud_project_id, confirm: true },
+    ])
+    expect(dialog()).toBeNull()
+    const inUse = startStatus.project?.cloud_project?.name as string
+    expect(homeGroup(inUse)).toBeTruthy()
+    expect(homeGroup(inUse)?.querySelector('button[aria-label^="Remove"]')).toBeNull()
   })
 
   it('at most nine projects', async () => {

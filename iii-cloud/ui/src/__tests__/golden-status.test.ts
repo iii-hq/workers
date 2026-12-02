@@ -20,6 +20,7 @@ const STATUS_KEYS: Record<keyof Status, true> = {
   handoff_brief: true,
   auto_fix: true,
   compose_files: true,
+  candidate_compose_files: true,
   recent_projects: true,
   candidate: true,
   skipped_values: true,

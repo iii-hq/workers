@@ -897,6 +897,146 @@ async fn refresh_lists_the_checkouts_commits_the_environment_does_not_serve() {
     assert_eq!(refresh().await, None);
 }
 
+#[tokio::test]
+async fn forget_names_its_row_by_folder_and_cloud_project() {
+    let server = MockServer::start().await;
+    let h = connected(&server, "worker-compose.yaml").await;
+    let entry = |path: &str, cloud: &str| RecentProject {
+        path: path.into(),
+        repository: "ada/hello-iii".into(),
+        cloud_project_id: cloud.into(),
+        cloud_project_name: "registry".into(),
+        team_name: None,
+        environment_id: None,
+        environment_name: None,
+        mode: WorkspaceMode::Worktree,
+        used_at: "t".into(),
+        team_id: None,
+    };
+    h.ctx.store.update(|s| {
+        s.recent_projects = vec![entry("/a", "p"), entry("/a", "q"), entry("/b", "p")];
+    });
+    let forget = |path: &str, cloud: &str| {
+        let request = ProjectForget {
+            path: path.into(),
+            cloud_project_id: cloud.into(),
+            confirm: Some(true),
+        };
+        let ctx = h.ctx.clone();
+        async move {
+            iii_cloud::project::forget(&ctx, request)
+                .await
+                .unwrap()
+                .removed
+        }
+    };
+    // Its folder and cloud project together name the row: the folder's other project stays.
+    assert!(forget("/a", "p").await);
+    let keys = h.ctx.store.read(|s| {
+        s.recent_projects
+            .iter()
+            .map(|r| (r.path.clone(), r.cloud_project_id.clone()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        keys,
+        vec![("/a".into(), "q".into()), ("/b".into(), "p".into())]
+    );
+    // Gone already: nothing to take off.
+    assert!(!forget("/a", "p").await);
+}
+
+#[tokio::test]
+async fn forget_says_what_only_this_machine_has_then_deletes_it_and_keeps_the_checkout() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    let ws = use_project(&h.ctx, use_req(&r.checkout))
+        .await
+        .unwrap()
+        .workspace
+        .unwrap();
+    let wt = std::path::PathBuf::from(&ws.path);
+    let row = RecentProject {
+        path: r.checkout.to_string_lossy().into(),
+        repository: "ada/hello-iii".into(),
+        cloud_project_id: "p".into(),
+        cloud_project_name: "registry".into(),
+        team_id: None,
+        team_name: None,
+        environment_id: Some(ENV.into()),
+        environment_name: None,
+        mode: WorkspaceMode::Worktree,
+        used_at: "t".into(),
+    };
+    h.ctx.store.update(|s| {
+        s.recent_projects = vec![row.clone()];
+        s.project.as_mut().unwrap().cloud_project = Some(CloudProject {
+            id: "p".into(),
+            name: "registry".into(),
+            slug: "registry".into(),
+            created_at: None,
+            last_deployment_at: None,
+        });
+    });
+    let forget = |confirm: Option<bool>| {
+        let request = ProjectForget {
+            path: row.path.clone(),
+            cloud_project_id: row.cloud_project_id.clone(),
+            confirm,
+        };
+        let ctx = h.ctx.clone();
+        async move { iii_cloud::project::forget(&ctx, request).await }
+    };
+    // The project in use is never removed.
+    assert_eq!(forget(Some(true)).await.unwrap_err().code, "IN_USE");
+    // The agent's work no remote has: a commit, and a file not committed.
+    std::fs::write(wt.join("fix.txt"), "x").unwrap();
+    git(&wt, &["add", "fix.txt"]);
+    git(&wt, &["commit", "-qm", "fix"]);
+    std::fs::write(wt.join("more.txt"), "y").unwrap();
+    // Another project is in use; this one's records sit beside another environment's.
+    h.ctx.store.update(|s| {
+        s.project = None;
+        s.checks = vec![a_check(ENV, "a"), a_check("other-env", "b")];
+        s.skipped_values
+            .insert(ENV.into(), ["A".to_string()].into());
+        s.skipped_values
+            .insert("other-env".into(), ["B".to_string()].into());
+    });
+    // Asked first: nothing goes, and the answer names what would be lost.
+    let asked = forget(None).await.unwrap();
+    assert!(!asked.removed);
+    assert_eq!(asked.worktrees, vec![ws.path.clone()]);
+    assert_eq!(
+        asked.branches,
+        vec!["iii-cloud/ready-production".to_string()]
+    );
+    assert_eq!(asked.unsaved.len(), 1);
+    assert_eq!((asked.unsaved[0].files, asked.unsaved[0].commits), (1, 1));
+    assert!(wt.join("more.txt").exists());
+    assert_eq!(h.ctx.store.read(|s| s.recent_projects.len()), 1);
+
+    assert!(forget(Some(true)).await.unwrap().removed);
+    assert!(!wt.exists());
+    assert_eq!(git(&r.checkout, &["branch", "--list", "iii-cloud/*"]), "");
+    // The checkout stays; only the patterns iii-cloud alone uses leave its exclude.
+    assert_eq!(git(&r.checkout, &["status", "--porcelain"]), "");
+    let exclude = std::fs::read_to_string(r.checkout.join(".git/info/exclude")).unwrap();
+    assert!(!exclude.contains("iii-cloud-run"));
+    assert!(exclude.lines().any(|l| l == ".env"));
+    h.ctx.store.read(|s| {
+        assert!(s.recent_projects.is_empty());
+        let envs: Vec<&str> = s.checks.iter().map(|c| c.environment_id.as_str()).collect();
+        assert_eq!(envs, vec!["other-env"]);
+        assert_eq!(
+            s.skipped_values.keys().collect::<Vec<_>>(),
+            vec!["other-env"]
+        );
+        assert!(s.worktree_started.is_empty() && s.worktree_base.is_empty());
+    });
+}
+
 #[test]
 fn recent_projects_keep_one_entry_per_folder_and_project_and_at_most_eight() {
     let entry = |path: &str, cloud: &str| RecentProject {

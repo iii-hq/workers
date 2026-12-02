@@ -54,6 +54,7 @@ pub fn repo() -> Repo {
     std::fs::create_dir_all(&seed).unwrap();
     git(&seed, &["init", "-b", "main"]);
     std::fs::write(seed.join("worker-compose.yaml"), "containers: {}\n").unwrap();
+    std::fs::write(seed.join("worker-compose.lock"), "").unwrap();
     std::fs::write(seed.join("README.md"), "hello\n").unwrap();
     git(&seed, &["add", "."]);
     git(&seed, &["commit", "-m", "first"]);

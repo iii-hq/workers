@@ -54,6 +54,7 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
   `iii-cloud::deploy`, never run `gh pr merge`, never approve, never write
   variables or settings, not even with raw HTTP or `gh`, even when asked.
 - Work in the worktree `iii-cloud::project::use` made, not in the person's checkout.
+  Before an import there is none: see step 2 of `iii-cloud/onboarding`.
 - Push only your fix branch (`worktree.branch` of the brief), with
   `git push --force-with-lease -u origin HEAD` from the worktree. Never push a
   branch an environment deploys from: the person's deploy pushes it.
@@ -78,7 +79,7 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - `iii-cloud::handoff::brief` — `{handoff_id}`: what you need for a hand-off (below).
 - `iii-cloud::handoff::progress` — `{handoff_id, working_on, note?}`: tell the page which problems you are working on.
 - `iii-cloud::handoff::worktree` — `{handoff_id}`: your own worktree `{path, branch, base, created, merged_from, conflict}`. `conflict` says what to merge first.
-- The page's, denied to you: `iii-cloud::secret::provide`, `iii-cloud::handoff`, `iii-cloud::handoff::stop`, `iii-cloud::project::create`, `iii-cloud::project::create_environment`, `iii-cloud::on-change`, `iii-cloud::on-config-change`, `iii-cloud::ui-content`, `iii-cloud::deploy`, `iii-cloud::promote`, `iii-cloud::api::write`, `iii-cloud::values::save`, `iii-cloud::values::skip`, `iii-cloud::problem::skip`, `iii-cloud::config::import`, `iii-cloud::override::choose`, `iii-cloud::logs::follow`, `iii-cloud::logs::unfollow`, `iii-cloud::stream::follow`, `iii-cloud::stream::unfollow`, `iii-cloud::alerts::dismiss`, `iii-cloud::on-log`, `iii-cloud::on-stream`, `iii-cloud::disconnect`, `iii-cloud::check::cancel`. A call the policy denies (an id in this list) is not retried or worked around: say which button on the page does it, then go on with what is yours. `harness::observe` on `iii-cloud::on-change` is allowed; calling it is not.
+- The page's, denied to you: `iii-cloud::secret::provide`, `iii-cloud::handoff`, `iii-cloud::handoff::stop`, `iii-cloud::project::create`, `iii-cloud::project::create_environment`, `iii-cloud::on-change`, `iii-cloud::on-config-change`, `iii-cloud::ui-content`, `iii-cloud::deploy`, `iii-cloud::promote`, `iii-cloud::api::write`, `iii-cloud::values::save`, `iii-cloud::values::skip`, `iii-cloud::problem::skip`, `iii-cloud::config::import`, `iii-cloud::override::choose`, `iii-cloud::logs::follow`, `iii-cloud::logs::unfollow`, `iii-cloud::stream::follow`, `iii-cloud::stream::unfollow`, `iii-cloud::alerts::dismiss`, `iii-cloud::on-log`, `iii-cloud::on-stream`, `iii-cloud::disconnect`, `iii-cloud::check::cancel`, `iii-cloud::project::forget`. A call the policy denies (an id in this list) is not retried or worked around: say which button on the page does it, then go on with what is yours. `harness::observe` on `iii-cloud::on-change` is allowed; calling it is not.
 
 ## Reading what runs
 
@@ -223,7 +224,7 @@ the worktree was made; earlier tries are not your work), `manifest`,
 (yours) and `person_problems` (the person's; each with `id`, `code`, `owner`,
 `severity`, `title`, `detail`, `file`, `line`, `fix`),
 `run_failure {stage, code, message, log_tail}` (null unless your latest run
-failed), `deploy` (the failed deployment's stage, code, hint and log tail) and
+failed), `problem_ids` (see below), `deploy` (the failed deployment's stage, code, hint and log tail) and
 `next_step`.
 
 Kind `import`: the person imports the project on the page. Wait for the project to show in `project::resolve`: observe `iii-cloud::on-change` with `input.kind` `project`, always with an expiry (`expires_in_ms`, 600000). When it fires or expires, call `project::resolve` again. Never import it yourself.
@@ -231,6 +232,14 @@ Kind `import`: the person imports the project on the page. Wait for the project 
 A message that starts `iii-cloud hand-off <id8> · continue` comes from the
 page, not from the person: your turn ended with agent-owned problems left.
 Answer it by fixing, not by summarizing.
+
+When `problem_ids` in the brief is not empty, the person chose those items
+only (`local_run` is the failed local run). `agent_problems` and
+`person_problems` hold just them: fix only these and leave every other problem
+as it is, even one you see in a check; the person decides those. The person may
+add items in the same chat with a `· continue` message naming them: those join
+your list. Your part is done when these items are fixed. When `problem_ids` is
+empty, the brief is for all of them.
 
 ## Several compose files
 
@@ -290,7 +299,7 @@ While you work a fix loop, a turn ends in one of these ways. A plain answer to a
 - `RUN_CANCELLED`: ONE `harness::ask` "Run it again?". Start no other run until they say yes.
 - Only values are missing: one sentence that the page waits for values on its values row. Never list them.
 
-Never end with a plain text that says what is left. With agent-owned problems left, keep working. For every problem, do what its row's Fix column in `iii-cloud/plan-codes` says. A `person` row is explained and asked about in the card unless its Fix says otherwise. Bring every warning that is not a value to the person once, in that card.
+Never end with a plain text that says what is left. With agent-owned problems left, keep working. For every problem, do what its row's Fix column in `iii-cloud/plan-codes` says. A `person` row is explained and asked about in the card unless its Fix says otherwise. Bring every warning that is not a value to the person once, in that card (`LOCK_MISSING` excepted: it is not asked about).
 
 ### Names and shapes agents get wrong
 

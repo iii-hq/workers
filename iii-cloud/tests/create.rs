@@ -1280,6 +1280,45 @@ async fn an_importable_repository_lists_each_compose_files_workers_and_cloud_sec
 }
 
 #[tokio::test]
+async fn every_resolve_reads_github_access_again_and_the_folders_compose_files_show_before_any_copy()
+ {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = cloud(&server, false).await;
+    get_first(
+        &server,
+        &format!("/teams/{TEAM}/projects"),
+        json!({"projects": []}),
+    )
+    .await;
+    // The person has not authorized the repository on iii cloud yet.
+    get(
+        &server,
+        &format!("/teams/{TEAM}/github/repositories"),
+        json!({"repositories": []}),
+    )
+    .await;
+    let p = resolve(&h.ctx, resolve_req(&r.checkout)).await.unwrap();
+    assert_eq!(p.github_access, Some(false));
+    // No copy for the agent exists yet: the folder's own compose file is listed.
+    let status = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    let files: Vec<_> = status
+        .compose_files
+        .iter()
+        .map(|f| f.path.as_str())
+        .collect();
+    assert_eq!(files, vec!["worker-compose.yaml"]);
+
+    // They authorize it; the next resolve (focus, Refresh) sees it with no restart.
+    get_first(&server, &format!("/teams/{TEAM}/github/repositories"), json!({"repositories": [{"id": 77, "full_name": "ada/hello-iii", "default_branch": "main", "private": true, "manifests": []}]})).await;
+    let p = resolve(&h.ctx, resolve_req(&r.checkout)).await.unwrap();
+    assert_eq!(p.github_access, Some(true));
+    assert!(p.importable.is_some());
+}
+
+#[tokio::test]
 async fn a_new_environment_that_starts_empty_copies_nothing() {
     let server = MockServer::start().await;
     let r = repo();

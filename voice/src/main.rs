@@ -48,10 +48,7 @@ struct Cli {
     #[arg(long)]
     manifest: bool,
 
-    #[cfg(any(
-        target_os = "macos",
-        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-    ))]
+    #[cfg(voice_accelerator)]
     #[arg(long, hide = true)]
     sherpa_accelerator_worker: bool,
 }
@@ -78,10 +75,7 @@ async fn wait_for_shutdown() -> anyhow::Result<()> {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    #[cfg(any(
-        target_os = "macos",
-        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-    ))]
+    #[cfg(voice_accelerator)]
     if cli.sherpa_accelerator_worker {
         return voice::sherpa_accel::serve();
     }
@@ -150,10 +144,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     events::register(&iii);
     let emitter = Arc::new(Emitter::new(Arc::new(IiiDeliverer::new(iii.clone()))));
     let engine = Engine::new();
-    #[cfg(any(
-        target_os = "macos",
-        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-    ))]
+    #[cfg(voice_accelerator)]
     let engine = match std::env::current_exe() {
         Ok(exe) => engine.with_accelerator_helper(exe),
         Err(_) => engine,

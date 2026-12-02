@@ -3,6 +3,7 @@ import {
   Button,
   Chip,
   ConfirmDialog,
+  ErrorBoundary,
   IconButton,
   Panel,
   PanelBody,
@@ -298,6 +299,23 @@ export function Notice({ variant = 'info', className, headline, ...rest }: Statu
       {...rest}
       headline={<span className="iii-cloud-ink">{headline}</span>}
     />
+  )
+}
+
+/** One panel of the page: when it throws, it says so in plain words and the rest of the page keeps working. */
+export function Guard({ what, children }: { what: string; children: ReactNode }) {
+  return (
+    <ErrorBoundary
+      fallback={() => (
+        <Notice
+          variant="alert"
+          headline={`${what} can't be shown`}
+          detail="The rest of the page still works. Reload the page to try again."
+        />
+      )}
+    >
+      {children}
+    </ErrorBoundary>
   )
 }
 

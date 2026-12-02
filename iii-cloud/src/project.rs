@@ -1868,3 +1868,261 @@ async fn exclude_run_files(top: &Path) -> Res<()> {
     std::fs::write(&file, format!("{current}{sep}{add}"))
         .map_err(|e| CloudError::new("GIT_FAILED", e.to_string()))
 }
+
+/// The run patterns `exclude_run_files` adds that only iii-cloud uses. `.iii/` and `.env` stay: they may be the
+/// person's own, and a `.env` must never show up to be committed.
+const RUN_EXCLUDES: [&str; 3] = [
+    "*.iii-cloud-run.yaml",
+    "*.iii-cloud-run.lock",
+    "iii-cloud-run-*.yaml",
+];
+
+/// `iii-cloud::project::forget`: take a project off this machine; only what is in iii cloud stays. Its row on Home
+/// goes, with the worker's records of its environments (choices, checks, hand-offs, runs, plans), the worktrees this
+/// worker made of the folder, its `iii-cloud/` branches and the run patterns in `info/exclude`. The person's
+/// checkout stays. Without `confirm` nothing goes: the answer says what would, unsaved work included.
+pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgotten> {
+    let top = PathBuf::from(&request.path);
+    let cp = request.cloud_project_id.as_str();
+    let (row, in_use, shared, recorded) = ctx.store.read(|s| {
+        let here = |p: &str| same_path(Path::new(p), &top);
+        (
+            s.recent_projects
+                .iter()
+                .find(|r| here(&r.path) && r.cloud_project_id == cp)
+                .cloned(),
+            s.project.as_ref().is_some_and(|p| {
+                here(&p.path) && p.cloud_project.as_ref().is_some_and(|c| c.id == cp)
+            }),
+            // The folder is another cloud project's too: its worktrees and branches may be that one's.
+            s.recent_projects
+                .iter()
+                .any(|r| here(&r.path) && r.cloud_project_id != cp)
+                || s.project.as_ref().is_some_and(|p| here(&p.path)),
+            worktrees_made(s),
+        )
+    });
+    if in_use {
+        return Err(CloudError::new(
+            "IN_USE",
+            "This is the project in use: open another one before removing it.",
+        ));
+    }
+    let Some(row) = row else {
+        return Ok(ProjectForgotten::default());
+    };
+    let mut envs: std::collections::BTreeSet<String> = row.environment_id.iter().cloned().collect();
+    if let Some(team) = &row.team_id
+        && let Ok(list) = read_environments(ctx, team, cp).await
+    {
+        envs.extend(list.into_iter().map(|e| e.id));
+    }
+
+    // The folder's own part: none when another project shares it or it is gone.
+    let folder = !shared && top.is_dir();
+    if folder {
+        let _ = git(&top, &["worktree", "prune"]).await;
+    }
+    let list = match folder {
+        true => git(&top, &["worktree", "list", "--porcelain"])
+            .await
+            .map(|o| parse_worktrees(&o))
+            .unwrap_or_default(),
+        false => vec![],
+    };
+    let dir_name = top
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // A folder this worker makes beside the checkout: `<dir>-iii-cloud`, `<dir>-iii-cloud-<env>`.
+    let named = |p: &Path| {
+        p.parent()
+            .zip(top.parent())
+            .is_some_and(|(a, b)| same_path(a, b))
+            && p.file_name().is_some_and(|n| {
+                let n = n.to_string_lossy();
+                n == format!("{dir_name}-iii-cloud")
+                    || n.starts_with(&format!("{dir_name}-iii-cloud-"))
+            })
+    };
+    let (made, kept): (Vec<_>, Vec<_>) = list.into_iter().partition(|w| {
+        let p = Path::new(&w.path);
+        !same_path(p, &top) && (named(p) || recorded.iter().any(|o| same_path(Path::new(o), p)))
+    });
+    let branches: Vec<String> = match folder {
+        true => git(
+            &top,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads/iii-cloud/",
+            ],
+        )
+        .await
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        // Never the branch of a worktree that stays (the person's checkout, or one they made).
+        .filter(|b| !kept.iter().any(|w| w.branch.as_deref() == Some(b.as_str())))
+        .collect(),
+        false => vec![],
+    };
+    let unpushed = |b: String| {
+        let top = top.clone();
+        async move {
+            git(&top, &["rev-list", "--count", &b, "--not", "--remotes"])
+                .await
+                .ok()
+                .and_then(|n| n.trim().parse::<usize>().ok())
+                .unwrap_or(0)
+        }
+    };
+    let mut unsaved = vec![];
+    for w in &made {
+        let files = git(Path::new(&w.path), &["status", "--porcelain"])
+            .await
+            .map(|o| o.lines().count())
+            .unwrap_or(0);
+        let commits = match &w.branch {
+            Some(b) if branches.contains(b) => unpushed(b.clone()).await,
+            _ => 0,
+        };
+        if files + commits > 0 {
+            unsaved.push(UnsavedWork {
+                place: w.path.clone(),
+                files,
+                commits,
+            });
+        }
+    }
+    for b in &branches {
+        if made.iter().any(|w| w.branch.as_ref() == Some(b)) {
+            continue;
+        }
+        let commits = unpushed(b.clone()).await;
+        if commits > 0 {
+            unsaved.push(UnsavedWork {
+                place: b.clone(),
+                files: 0,
+                commits,
+            });
+        }
+    }
+    let working: Vec<String> = ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .filter(|h| envs.contains(&h.environment_id) && h.agent.session_id.is_some())
+            // Still running or about to (a wake it armed): one waiting for the person has nothing to stop.
+            .filter(|h| {
+                !matches!(
+                    h.agent.state,
+                    AgentPhase::WaitingForYou | AgentPhase::Done | AgentPhase::Stopped
+                )
+            })
+            .map(|h| h.id.clone())
+            .collect()
+    });
+    let mut out = ProjectForgotten {
+        removed: false,
+        worktrees: made.iter().map(|w| w.path.clone()).collect(),
+        branches: branches.clone(),
+        unsaved,
+        agent_working: !working.is_empty(),
+    };
+    if request.confirm != Some(true) {
+        return Ok(out);
+    }
+
+    // The agent first: it must not write into a worktree being deleted.
+    for id in working {
+        let _ = crate::handoff::stop(ctx, HandoffStopRequest { id }).await;
+    }
+    for w in &made {
+        git(&top, &["worktree", "remove", "--force", &w.path])
+            .await
+            .map_err(worktree_failed)?;
+    }
+    if !branches.is_empty() {
+        let mut args = vec!["branch", "-D"];
+        args.extend(branches.iter().map(String::as_str));
+        git(&top, &args).await?;
+    }
+    if folder && let Ok(rel) = git(&top, &["rev-parse", "--git-path", "info/exclude"]).await {
+        let file = top.join(rel.trim());
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            let left: String = text
+                .lines()
+                .filter(|l| !RUN_EXCLUDES.contains(l))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            if left != text {
+                let _ = std::fs::write(&file, left);
+            }
+        }
+    }
+
+    // The records: by environment, by check, and by folder (only when the folder is this project's alone).
+    let ours = |p: &str| {
+        let p = Path::new(p);
+        !shared
+            && (same_path(p, &top)
+                || named(p)
+                || made.iter().any(|w| same_path(Path::new(&w.path), p)))
+    };
+    let (runs, checks) = ctx.store.update(|s| {
+        s.recent_projects
+            .retain(|r| !(same_path(Path::new(&r.path), &top) && r.cloud_project_id == cp));
+        let (gone, kept): (Vec<Check>, Vec<Check>) = std::mem::take(&mut s.checks)
+            .into_iter()
+            .partition(|c| envs.contains(&c.environment_id));
+        s.checks = kept;
+        let checks: Vec<String> = gone.iter().map(|c| c.id.clone()).collect();
+        let runs: Vec<String> = gone
+            .iter()
+            .filter_map(|c| c.run.as_ref())
+            .map(|r| r.id.clone())
+            .collect();
+        s.check_sources.retain(|k, _| !checks.contains(k));
+        s.run_keys.retain(|k, _| !runs.contains(k));
+        s.merges.retain(|m| !checks.contains(&m.check_id));
+        s.handoffs
+            .retain(|h| !envs.contains(&h.environment_id) && !ours(&h.workspace_path));
+        s.skipped_values.retain(|k, _| !envs.contains(k));
+        s.skipped_problems.retain(|k, _| !envs.contains(k));
+        s.override_choices.retain(|k, _| !envs.contains(k));
+        s.env_switched.retain(|k, _| !envs.contains(k));
+        s.secrets.retain(|r| !envs.contains(&r.environment_id));
+        s.dismissed_alerts
+            .retain(|a| !envs.iter().any(|e| a.contains(e.as_str())));
+        let origins: Vec<String> = s
+            .deploy_origins
+            .iter()
+            .filter(|(_, o)| {
+                o.cloud_project_id.as_deref() == Some(cp) && same_path(Path::new(&o.path), &top)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        s.deploy_origins.retain(|id, _| !origins.contains(id));
+        s.worker_deploys.retain(|id| !origins.contains(id));
+        s.worktree_started
+            .retain(|k, _| !ours(k.split('\n').next().unwrap_or_default()));
+        s.worktree_base.retain(|k, _| !ours(k));
+        s.worktree_from_head.retain(|k, _| !ours(k));
+        s.worktree_source.retain(|k, _| !ours(k));
+        s.worktree_source_sha.retain(|k, _| !ours(k));
+        s.run_wrote.retain(|k, _| !ours(k));
+        s.run_unrecorded.retain(|k| !ours(k));
+        (runs, checks)
+    });
+    let data = ctx.config().await.data_path();
+    for id in runs {
+        let _ = std::fs::remove_dir_all(data.join("runs").join(id));
+    }
+    for id in checks {
+        let _ = std::fs::remove_file(crate::deploy::plan_file(ctx, &id));
+    }
+    // Its environments are watched no more.
+    crate::alerts::reconcile(ctx);
+    out.removed = true;
+    Ok(out)
+}

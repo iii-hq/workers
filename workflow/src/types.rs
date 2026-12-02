@@ -53,6 +53,62 @@ pub enum NodeState {
     Cancelled,
 }
 
+impl NodeState {
+    /// Done, Failed or Cancelled.
+    pub fn has_ended(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+    }
+}
+
+/// Token and cost totals over node attempts' session trees, as `harness::metrics`
+/// counts them. A counter is `null` while no summed read reported it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Usage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    pub cost_usd: Option<f64>,
+    /// No attempt is missing from the totals, and no ended attempt's read was
+    /// partial or had a generation without usage.
+    #[serde(default)]
+    pub complete: bool,
+}
+
+impl Usage {
+    /// A node `usage` (`harness::metrics` totals plus `complete`), complete when
+    /// the read was and every generation reported usage. Pure.
+    pub fn from_metrics(usage: &Value) -> Self {
+        let n = |key: &str| usage[key].as_u64();
+        Self {
+            input_tokens: n("input_tokens"),
+            output_tokens: n("output_tokens"),
+            cache_read_tokens: n("cache_read_tokens"),
+            cache_write_tokens: n("cache_write_tokens"),
+            reasoning_tokens: n("reasoning_tokens"),
+            cost_usd: usage["cost_usd"].as_f64(),
+            complete: usage["complete"] == true && n("unreported_generations").unwrap_or(0) == 0,
+        }
+    }
+
+    /// Adds `other`'s counters; incomplete once either is. Pure.
+    pub fn add(&mut self, other: &Self) {
+        fn sum<T: Copy + std::ops::Add<Output = T>>(total: &mut Option<T>, more: Option<T>) {
+            if let Some(more) = more {
+                *total = Some(total.map_or(more, |total| total + more));
+            }
+        }
+        sum(&mut self.input_tokens, other.input_tokens);
+        sum(&mut self.output_tokens, other.output_tokens);
+        sum(&mut self.cache_read_tokens, other.cache_read_tokens);
+        sum(&mut self.cache_write_tokens, other.cache_write_tokens);
+        sum(&mut self.reasoning_tokens, other.reasoning_tokens);
+        sum(&mut self.cost_usd, other.cost_usd);
+        self.complete &= other.complete;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Workflow definition types
 // ---------------------------------------------------------------------------
@@ -74,10 +130,14 @@ pub struct WorkflowDef {
     /// Dispatch policy inherited by every node that omits `agent.functions` (same
     /// shape); when unset those nodes get everything except `workflow::*`,
     /// `configuration::*`, `approval::*`, `harness::hook::*` and `harness::send`.
+    /// A run started from an agent turn stores it, and every node's own policy,
+    /// already narrowed to the caller session's policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_functions: Option<Value>,
     /// At most this many node sessions live at once (running, or reserved for a
-    /// send); further ready nodes wait for a slot. At least 1; unset means no cap.
+    /// send); further ready nodes wait for a slot. At least 1. `workflow::start`
+    /// fills the worker's `default_max_concurrency` when the request omits it, so
+    /// unset (no cap) only remains in a definition stored before that default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrency: Option<u32>,
 }
@@ -194,21 +254,60 @@ pub struct LoopSpec {
     /// The loop repeats while this condition holds on the loop node's JSON result.
     #[serde(rename = "while")]
     pub cond: LoopCondition,
-    /// Passes after the first, 1 to 9: `2` means at most 3 passes. The loop also
+    /// Passes after the first, 1 to 100: `2` means at most 3 passes. The loop also
     /// ends quietly at the run's materialized-node cap.
     pub max_repeats: u32,
+    /// Ends the loop early when a number in the loop node's result stops going down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall: Option<StallSpec>,
 }
 
-/// `field` of the loop node's result equals `equals`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// `field` of the loop node's result compared by exactly one operator. A missing
+/// field, a value of another type or a null result does not hold.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LoopCondition {
     /// Dotted path into the loop node's JSON result, e.g. `"verdict"`. The loop
     /// node's `schema` must list each segment in `required`.
     pub field: String,
-    /// The loop repeats while the field is this string; a missing field, a
-    /// non-string value or a null result does not hold.
-    pub equals: String,
+    /// Holds while the field is this string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equals: Option<String>,
+    /// Holds while the field is a string other than this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_equals: Option<String>,
+    /// Holds while the field is one of these strings.
+    #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
+    pub one_of: Option<Vec<String>>,
+    /// Holds while the field is a number below this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lt: Option<serde_json::Number>,
+    /// Holds while the field is a number at most this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lte: Option<serde_json::Number>,
+    /// Holds while the field is a number above this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gt: Option<serde_json::Number>,
+    /// Holds while the field is a number at least this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gte: Option<serde_json::Number>,
+    /// Holds while the field is this boolean.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is: Option<bool>,
+}
+
+/// The loop ends when `field` did not go down from the previous pass in each of
+/// the last `passes` passes; a missing or non-number value counts as not down.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StallSpec {
+    /// Dotted path to a number in the loop node's JSON result, e.g.
+    /// `"open_findings"`. The loop node's `schema` must list each segment in
+    /// `required`.
+    pub field: String,
+    /// Passes in a row without a decrease that end the loop: at least 1 and below
+    /// `max_repeats`.
+    pub passes: u32,
 }
 
 /// The sub-agent that runs a node (one harness session).
@@ -266,17 +365,18 @@ impl AgentSpec {
 }
 
 /// Where a node's input comes from: one source, or an array of `"node:<id>"` refs
-/// gathered into one object keyed by node id.
+/// gathered into one object keyed by each ref without `node:`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum InputFrom {
     /// `"run_input"` (the run's top-level input), `"node:<id>"` (that dependency's
-    /// result; a text node's result arrives as a JSON string), or `"fanout_item"`
+    /// result; a text node's result arrives as a JSON string), `"node:<id>.<path>"`
+    /// (one field of that JSON result, `null` when missing), or `"fanout_item"`
     /// (this fanout child's array element).
     // `"workflow.input"` is accepted as an alias of `"run_input"`.
     One(String),
-    /// Several `"node:<id>"` sources, each also listed in `depends_on`, joined into
-    /// one object keyed by node id.
+    /// Several `"node:<id>"` or `"node:<id>.<path>"` sources, each node also listed
+    /// in `depends_on`, joined into one object keyed by each ref without `node:`.
     // A fanout dep resolves to its array of child results.
     Many(Vec<String>),
 }
@@ -401,6 +501,11 @@ pub struct WorkflowRunRecord {
     /// Scoped idempotency key that points at this run; the GC deletes it with the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idem_key: Option<String>,
+    /// Usage of every node attempt that ended, added when the worker writes the
+    /// attempt's end (settle or refire). A run started before this field existed
+    /// reads incomplete.
+    #[serde(default)]
+    pub usage: Usage,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -462,6 +567,22 @@ impl NodeCheckpoint {
         self.state == NodeState::Running
             || (self.state == NodeState::Pending && self.session_id.is_some())
     }
+
+    /// This attempt's send reached the harness, or went out and failed without a
+    /// refusal (a timed-out send may still have been taken), so its session may
+    /// hold usage. A node deferred before its send, or refused, made none.
+    // shortcut: a send the harness took right before a crash (or a failed put_run)
+    // leaves a bare reservation, read here as not sent; the next tick's probe
+    // adopts it, but a stop before that probe drops its usage. Save send evidence
+    // before dispatch if that window matters.
+    pub fn was_sent(&self) -> bool {
+        self.pending_at.is_some()
+            || (self.sent_at.is_some()
+                && !self
+                    .result_error
+                    .as_deref()
+                    .is_some_and(crate::timeout::is_permanent_send_error))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -502,6 +623,46 @@ mod tests {
     }
 
     #[test]
+    fn usage_sums_reported_counters_and_stays_complete_only_while_every_part_is() {
+        let read = |v: Value| Usage::from_metrics(&v);
+        let first = read(
+            json!({"complete": true, "input_tokens": 10, "output_tokens": null,
+                                "reasoning_tokens": 3, "cost_usd": 0.25, "turns": 2}),
+        );
+        assert!(first.complete);
+        assert_eq!(first.output_tokens, None);
+        let mut total = Usage {
+            complete: true,
+            ..Default::default()
+        };
+        total.add(&first);
+        total.add(&read(json!({"complete": true, "input_tokens": 5,
+                                "output_tokens": 7, "cost_usd": 0.5})));
+        assert_eq!(
+            total,
+            Usage {
+                input_tokens: Some(15),
+                output_tokens: Some(7),
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+                reasoning_tokens: Some(3),
+                cost_usd: Some(0.75),
+                complete: true,
+            }
+        );
+        // A partial read, a generation without usage, or no read at all.
+        for part in [
+            read(json!({"complete": false, "input_tokens": 1})),
+            read(json!({"complete": true, "unreported_generations": 1})),
+            Usage::default(),
+        ] {
+            let mut t = total.clone();
+            t.add(&part);
+            assert!(!t.complete, "{part:?}");
+        }
+    }
+
+    #[test]
     fn record_round_trips_through_json() {
         let record = WorkflowRunRecord {
             run_id: "run_abc123".to_string(),
@@ -532,6 +693,7 @@ mod tests {
             caller_fs_root: Some("/home/u/proj".to_string()),
             title: None,
             idem_key: None,
+            usage: Default::default(),
             created_at: 1_700_000_000,
             updated_at: 1_700_000_001,
         };
@@ -600,10 +762,27 @@ mod tests {
         let spec = def.loop_spec.as_ref().expect("loop parsed");
         assert_eq!(spec.body, vec!["w".to_string()]);
         assert_eq!(spec.cond.field, "verdict");
-        assert_eq!(spec.cond.equals, "reject");
+        assert_eq!(spec.cond.equals.as_deref(), Some("reject"));
         assert_eq!(spec.max_repeats, 2);
+        assert_eq!(spec.stall, None);
         let out = serde_json::to_value(&def).unwrap();
-        assert_eq!(out["loop"], node["loop"]);
+        assert_eq!(
+            out["loop"], node["loop"],
+            "an existing loop stores as it was"
+        );
+
+        let operators = json!({"while": {"field": "errors", "gt": 0.5}, "max_repeats": 20,
+            "stall": {"field": "errors", "passes": 2}});
+        let spec: LoopSpec = serde_json::from_value(operators.clone()).unwrap();
+        assert_eq!(spec.cond.gt, serde_json::Number::from_f64(0.5));
+        assert_eq!(
+            serde_json::to_value(&spec).unwrap()["while"],
+            operators["while"]
+        );
+        assert_eq!(
+            serde_json::to_value(&spec).unwrap()["stall"],
+            operators["stall"]
+        );
 
         let body_default: LoopSpec = serde_json::from_value(
             json!({"while": {"field": "v", "equals": "x"}, "max_repeats": 1}),
@@ -614,6 +793,9 @@ mod tests {
         for bad in [
             json!({"while": {"field": "v", "equals": "x"}, "max_repeats": 1, "until": 1}),
             json!({"while": {"field": "v", "equals": "x", "not": true}, "max_repeats": 1}),
+            json!({"while": {"field": "v", "is": "yes"}, "max_repeats": 1}),
+            json!({"while": {"field": "v", "is": true}, "max_repeats": 1,
+                   "stall": {"field": "n", "passes": 1, "by": 1}}),
         ] {
             assert!(
                 serde_json::from_value::<LoopSpec>(bad.clone()).is_err(),

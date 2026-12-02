@@ -12,6 +12,7 @@ import {
   type ImportChoice,
   importMessage,
   pullRequestMessage,
+  scopedMessage,
   workerError,
 } from './model'
 import type { Deploy, HandoffKind, HandoffResult, Status } from './types'
@@ -31,8 +32,12 @@ export async function handOff(
   text?: string,
   /** `candidate`: an import for the folder Setup is adding, not the project in use. */
   more: {
-    candidate?: boolean /** Call the worker even when a hand-off of this kind exists: it sends the open problems into that chat. */
+    candidate?: boolean
+    /** The page started it, not a click: it never opens, selects or focuses a chat, only places it beside the page. */
+    auto?: boolean /** Call the worker even when a hand-off of this kind exists: it sends the open problems into that chat. */
     call?: boolean
+    /** Only these items (`Problem.id`s, `local_run`): one fix of the person's choice, not all. Always calls the worker. */
+    problems?: string[]
   } = {},
 ): Promise<boolean> {
   const compose = host.chat?.compose
@@ -43,10 +48,11 @@ export async function handOff(
   if (
     !text &&
     !more.call &&
+    !more.problems?.length &&
     activeSameKind(status, kind) &&
     (kind !== 'deploy_fix' || !deploy || fixingThis(status, deploy))
   ) {
-    openAgentChat(host, status)
+    if (!more.auto) openAgentChat(host, status)
     return true
   }
   const sentence =
@@ -57,7 +63,9 @@ export async function handOff(
         ? importMessage(status, choice)
         : kind === 'pull_request'
           ? pullRequestMessage(status)
-          : handoffMessage(status))
+          : more.problems?.length
+            ? scopedMessage(status, more.problems)
+            : handoffMessage(status))
   const plain = [sentence, HANDOFF_POINTER].join('\n')
   setLaunch({ kind: 'launching' })
   let made: HandoffResult | undefined
@@ -70,6 +78,9 @@ export async function handOff(
       ...(status.check ? { check_id: status.check.id } : {}),
       ...(deploy ? { deployment_id: deploy.id } : {}),
       ...(more.candidate ? { candidate: true } : {}),
+      ...(more.problems?.length ? { problem_ids: more.problems } : {}),
+      // A click leaves the message in the chat for the person to send (they may change the model first).
+      ...(more.auto ? {} : { draft: true }),
     })
   } catch (e) {
     // An older worker has no hand-off function, and a timeout or a lost connection may have come after the worker
@@ -90,13 +101,14 @@ export async function handOff(
   // The worker names the asking hand-off's own session; an older answer names none, and then the launch path below
   // runs as for a new hand-off, so none is left without a chat.
   if (made?.asks && made.session_id) {
-    openChatFor(host, made.session_id)
+    if (!more.auto) openChatFor(host, made.session_id)
     setLaunch({ kind: 'asks', check: status.check?.id })
     return true
   }
   // A hand-off the worker already had open delivers its own text: never start a second chat.
-  if (made?.reused) {
-    if (made.session_id) openChatFor(host, made.session_id)
+  // Reused with no chat and nothing sent (a "try again" inside the first 90 s): the page starts the chat below.
+  if (made?.reused && (made.session_id || made.sent === true || made.delivered === true)) {
+    if (made.session_id && !more.auto) openChatFor(host, made.session_id)
     // `sent: false`: the chat is open but nothing was put in it: the person tells it.
     const check = status.check?.id
     // Something went into the chat when the worker sent the open problems (`sent`) or delivered the page's text
@@ -116,7 +128,7 @@ export async function handOff(
     return true
   }
   if (made?.delivered && made.session_id) {
-    openChatFor(host, made.session_id)
+    if (!more.auto) openChatFor(host, made.session_id)
     setLaunch({ kind: 'sent' })
     return true
   }
@@ -126,9 +138,10 @@ export async function handOff(
     return true
   }
   const marked = [made?.marker, plain].filter(Boolean).join('\n')
-  const retry = () => void handOff(host, status, kind, deploy, choice, text, more)
+  // A retry is the person's click: never the automatic one.
+  const retry = () => void handOff(host, status, kind, deploy, choice, text, { ...more, auto: false })
   try {
-    const ok = await launchChat(host, status, marked, sentence)
+    const ok = await launchChat(host, status, marked, sentence, !!more.auto, made?.id)
     setLaunch(ok ? { kind: 'started' } : { kind: 'error', retry })
   } catch {
     setLaunch({ kind: 'error', retry })
@@ -142,37 +155,69 @@ const isMissingFunction = (e: unknown) => {
   return /function_not_found/i.test(code ?? '') || /function[^.]*not found|not found[^.]*function/i.test(message ?? '')
 }
 
-/** Starts the chat; false when the console could not take it (never silent). */
-async function launchChat(host: Host, status: Status, text: string, title: string): Promise<boolean> {
+/** The chat each hand-off's message waits in, unsent (this tab's memory): "Open chat" brings it back. */
+const drafts = new Map<string, string>()
+
+/**
+ * Starts the chat; false when the console could not take it (never silent). A click only puts the message in the
+ * chat, for the person to send once they have chosen the model; the automatic hand-off sends it.
+ */
+async function launchChat(
+  host: Host,
+  status: Status,
+  text: string,
+  title: string,
+  auto = false,
+  handoffId?: string,
+): Promise<boolean> {
   const compose = host.chat?.compose
   if (!compose) return false
   const folder = workFolder(status)
-  const chat = host.chat as ChatSlots
+  const chat = host.chat as NonNullable<Host['chat']>
   const refused = (r: unknown) => r === 'ambiguous' || r === 'unavailable'
-  if (chat.startChat && chat.startChatWorkingDir === true && folder) {
-    // (a) the console starts the chat in the worktree, on the cloud-ready profile
-    await chat.startChat({ text, agent: 'cloud-ready', workingDir: folder })
-    return true
+  // An automatic hand-off never takes the person's place: the console focuses the composer on every compose,
+  // so the focus goes back to where it was (only when it moved).
+  const held = auto ? document.activeElement : null
+  const restore = () => {
+    if (held instanceof HTMLElement && document.activeElement !== held) held.focus()
   }
   if (chat.openDraft && chat.requestWorkingDirectoryChange && folder) {
-    // (b) a draft chat, moved into the worktree by this click, then sent
-    const id = chat.openDraft({ text: '', title }, { show: true })
+    // (a) a draft chat, moved into the worktree: a click's holds the message, the automatic one's is sent
+    const id = chat.openDraft({ text: auto ? '' : text, title }, { show: !auto })
     if (typeof id === 'string' && id) {
-      const moved = chat.requestWorkingDirectoryChange({ sessionId: id, path: folder })
-      const sent = await compose({ sessionId: id, text, submit: true })
-      if (refused(sent)) return false
+      if (!auto && handoffId) drafts.set(handoffId, id)
+      // Automatic: the chat goes beside this page, which keeps the person's place.
+      if (auto) host.panels?.openScreen?.({ screen: `chat:${id}`, relativeTo: 'ext:iii-cloud' })
+      // The new chat mounts a moment after the draft opens: until it does, the console refuses the folder move
+      // (false) and the message ('unavailable'). Each is asked again every 100 ms, for up to 5 s; the move first, so
+      // the message starts the agent in its copy, not in the console's folder.
+      const again = async <T>(ask: () => T | Promise<T>, done: (r: T) => boolean): Promise<T> => {
+        let r = await ask()
+        restore()
+        for (let i = 0; !done(r) && i < 50; i++) {
+          await new Promise((ok) => setTimeout(ok, 100))
+          r = await ask()
+          restore()
+        }
+        return r
+      }
+      const moved = await again(
+        () => chat.requestWorkingDirectoryChange?.({ sessionId: id, path: folder }),
+        (r) => r === true,
+      )
       if (!moved && status.check) markFolderNote(status.check.id)
-      return true
+      if (!auto) return true
+      const sent = await again(
+        () => compose({ sessionId: id, text, submit: true }),
+        (r) => r !== 'unavailable',
+      )
+      return !refused(sent)
     }
   }
-  // (c) the chat in front of the person, wherever it is
-  return !refused(await compose({ text, submit: true, beside: 'ext:iii-cloud' }))
-}
-
-type ChatSlots = NonNullable<Host['chat']> & {
-  /** An ADE change: `startChat` accepts a folder. */
-  startChatWorkingDir?: boolean
-  startChat?: (request: { text: string; agent?: string; workingDir?: string }) => Promise<string>
+  // (b) the chat in front of the person, wherever it is
+  const sent = await compose({ text, submit: auto, beside: 'ext:iii-cloud' })
+  restore()
+  return !refused(sent)
 }
 
 /** Where the agent works: the worktree, or the checkout when there is none. */
@@ -202,8 +247,12 @@ export function openChatFor(host: Host, sessionId: string): boolean {
   }
 }
 
-/** Brings the agent's chat forward (when the console can and the hand-off has a session). */
+/** The agent's chat: its session, else the chat its message waits in to be sent (when this tab opened it). */
+export const chatOf = (a: { handoff_id: string; session_id?: string | null } | null | undefined) =>
+  a ? (a.session_id ?? drafts.get(a.handoff_id) ?? null) : null
+
+/** Brings the agent's chat forward (when the console can and the hand-off has a chat). */
 export function openAgentChat(host: Host, status: Status): boolean {
-  const id = status.agent?.session_id
+  const id = chatOf(status.agent)
   return id ? openChatFor(host, id) : false
 }

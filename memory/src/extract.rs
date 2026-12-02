@@ -78,7 +78,9 @@ expressions (today, tomorrow, next Friday, in two weeks) as the absolute date, r
 against the date of the line that contains them, and write the event's own date in the \
 text. Never add \"as of <date>\" or \"currently\" stamps to stable facts: each memory \
 already carries its own date.\n\
-- text: one self-contained sentence, max 200 characters, in the language of the source. \
+- text: one self-contained sentence, max 200 characters, in the language of the source, with \
+numbers, versions, ports, paths, commands, flags and identifiers copied exactly as the excerpt \
+writes them (an absolute date for a relative one is the only change). \
 Write facts about the person you are talking with as \"The user …\", never by their name or \
 in the first person; when they state their name, write \"The user's name is <name>.\" Other \
 people keep their names.\n\
@@ -1113,6 +1115,11 @@ pub struct PassTally {
     /// counted in `rules` only.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dropped: BTreeMap<&'static str, u64>,
+    /// Digit-bearing tokens (a port, a version, a count) of the memories past
+    /// the length and injection checks that neither the excerpt nor the
+    /// memory a correction replaces writes: values the model may have
+    /// changed. Counted, never dropped; `total` sums it since boot only.
+    pub unsourced_values: u64,
 }
 
 impl PassTally {
@@ -1153,7 +1160,84 @@ impl PassTally {
         for (why, n) in &other.dropped {
             *self.dropped.entry(why).or_default() += n;
         }
+        self.unsourced_values += other.unsourced_values;
     }
+}
+
+/// The digit-bearing tokens of `text` that no `sources` text holds: a value
+/// copied exactly counts 0, a changed one 1. Tokens are runs of letters,
+/// digits and `_`; a `.` or `,` between digits stays in ("22.04", "1.5"),
+/// and a `.`, `,` or `_` before a last group of three digits is a thousands
+/// separator, dropped on both sides ("1.000", "1,000", "1_000" read "1000").
+/// An ISO date (YYYY-MM-DD) is skipped on both sides: the model writes one
+/// for a relative date, and every excerpt line's prefix holds its own.
+// shortcut: a decimal with three places ("1.234") reads as a thousand,
+// "1,5" stays apart from "1.5", a source's two-item list ("22,80") holds
+// only itself, and a date written other than YYYY-MM-DD counts its numbers;
+// compare parsed values if those show up in the count.
+fn unsourced_values(text: &str, sources: &[&str]) -> usize {
+    // A source's "22,80,443" also holds each of its parts, so a list rewritten
+    // as "22, 80 and 443" is still copied exactly; one comma may be a decimal
+    // ("1,5"), whose parts are no values of their own.
+    let held: HashSet<String> = sources
+        .iter()
+        .flat_map(|s| value_tokens(s))
+        .flat_map(|t| {
+            let parts: Vec<String> = if t.matches(',').count() > 1 {
+                t.split(',').map(str::to_string).collect()
+            } else {
+                Vec::new()
+            };
+            std::iter::once(t).chain(parts)
+        })
+        .collect();
+    // An item's "22,80" is sourced by a whole match or by every one of its parts.
+    let sourced =
+        |t: &str| held.contains(t) || (t.contains(',') && t.split(',').all(|p| held.contains(p)));
+    value_tokens(text)
+        .into_iter()
+        .filter(|t| t.bytes().any(|b| b.is_ascii_digit()) && !sourced(t))
+        .count()
+}
+
+/// The tokens [`unsourced_values`] compares, every one, digits or not.
+fn value_tokens(text: &str) -> Vec<String> {
+    let c: Vec<char> = text.chars().collect();
+    let digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
+    // 1-3 digits, then groups of exactly 3: "1,234,567", never "22,80,443".
+    let thousands = |i: usize| {
+        let n = (0..i).rev().take_while(|&k| digit(k)).count();
+        let after_group = i - n >= 2 && matches!(c[i - n - 1], '.' | ',' | '_') && digit(i - n - 2);
+        (1..=3).contains(&n)
+            && (!after_group || n == 3)
+            && (1..=3).all(|k| digit(i + k))
+            && !digit(i + 4)
+    };
+    let iso_date = |i: usize| {
+        (0..10).all(|k| match k {
+            4 | 7 => c.get(i + k) == Some(&'-'),
+            _ => digit(i + k),
+        }) && !digit(i + 10)
+    };
+    let (mut tokens, mut token, mut i) = (Vec::new(), String::new(), 0);
+    while i < c.len() {
+        if token.is_empty() && iso_date(i) {
+            i += 10;
+            continue;
+        }
+        match c[i] {
+            '.' | ',' | '_' if thousands(i) => {}
+            '.' | ',' if i > 0 && digit(i - 1) && digit(i + 1) => token.push(c[i]),
+            ch if ch.is_alphanumeric() || ch == '_' => token.push(ch),
+            _ if !token.is_empty() => tokens.push(std::mem::take(&mut token)),
+            _ => {}
+        }
+        i += 1;
+    }
+    if !token.is_empty() {
+        tokens.push(token);
+    }
+    tokens
 }
 
 /// How passes have gone since boot, for `memory::doctor`: a pass that
@@ -2450,6 +2534,10 @@ async fn execute_run(
         }
         let now = now_ms();
         let target = correction_target(&known, item.replaces).cloned();
+        // Before any receipt skip, so a retried run counts each item once:
+        // a correction keeps the values of the line it rewrites.
+        let replaced = target.as_ref().map_or("", |t| t.text.as_str());
+        drops.unsourced_values += unsourced_values(text, &[&transcript, replaced]) as u64;
         let item_user = item.is_user();
         let (agent, up, retires) = lands(
             &item,
@@ -6080,6 +6168,7 @@ mod tests {
         (tally.saturated, tally.continuations) = (1, 2);
         tally.continuation_input_tokens = 30;
         tally.continuation_output_tokens = 4;
+        tally.unsourced_values = 3;
         total.add(&tally);
         total.add(&tally);
         assert_eq!(total.calls, 7);
@@ -6096,6 +6185,57 @@ mod tests {
         assert_eq!(total.cost_usd, Some(0.004));
         assert_eq!((total.created, total.superseded), (2, 2));
         assert_eq!(total.dropped.get("known"), Some(&8));
+        assert_eq!(total.unsourced_values, 6);
+    }
+
+    #[test]
+    fn unsourced_values_count_the_values_the_source_never_wrote() {
+        let excerpt = "user [2026-10-14 Wednesday]: The API listens on port 48213, \
+                       dev ports are 8080-8090, set FOO_BAR=1 and pin biome 2.5.4.";
+        let n = |text: &str| unsourced_values(text, &[excerpt, ""]);
+        assert_eq!(n("The API listens on port 48213."), 0, "copied exactly");
+        assert_eq!(n("The API listens on port 48231."), 1, "a changed port");
+        assert_eq!(n("Dev ports are 8080-8099."), 1, "a changed range end");
+        assert_eq!(n("Set FOO_BAR=2."), 1, "a changed env value");
+        assert_eq!(n("Pin biome 2.5.4, not 2.5."), 1, "a made-up version");
+        // A correction keeps the values of the line it rewrites.
+        let old = "The staging API listens on port 9443.";
+        let moved = "user [2026-10-14 Wednesday]: staging moved to the eu cluster";
+        let fixed = "The staging API listens on port 9443 in the eu cluster.";
+        assert_eq!(unsourced_values(fixed, &[moved, old]), 0);
+        assert_eq!(unsourced_values(fixed, &[moved, ""]), 1);
+        // The absolute date the model resolved for "next Friday".
+        let trip = "user [2026-10-14 Wednesday]: I fly to Lisbon next Friday.";
+        assert_eq!(
+            unsourced_values("The user flies to Lisbon on 2026-10-23.", &[trip]),
+            0
+        );
+        // Thousands separators read alike; a decimal keeps its point.
+        let pt = "user [2026-10-14 quarta-feira]: o limite é 1.000 requisições por minuto";
+        assert_eq!(
+            unsourced_values("O limite é 1000 requisições por minuto.", &[pt]),
+            0
+        );
+        assert_eq!(unsourced_values("The limit is 1,000 or 1_000.", &[pt]), 0);
+        assert_eq!(
+            unsourced_values("The runner is ubuntu-22.4.", &["ubuntu-22.04"]),
+            1
+        );
+        // A list is no thousand; a grouped million still is.
+        let ports = "user [2026-10-14 Wednesday]: open ports 22,80,443 and cap 1,234,567";
+        assert_eq!(
+            unsourced_values("Open ports 22, 80 and 443; cap 1234567.", &[ports]),
+            0
+        );
+        assert_eq!(unsourced_values("Open port 8443.", &[ports]), 1);
+        // A decimal comma's digits are not values of their own.
+        let limit = "user [2026-10-14 quarta-feira]: o limite é 1,5 unidades";
+        assert_eq!(unsourced_values("O limite é 1,5 unidades.", &[limit]), 0);
+        assert_eq!(unsourced_values("O limite é 5 unidades.", &[limit]), 1);
+        // An item's list is sourced by its parts.
+        let two = "user [2026-10-14 Wednesday]: open ports 22 and 80";
+        assert_eq!(unsourced_values("Open ports 22,80.", &[two]), 0);
+        assert_eq!(unsourced_values("Open ports 22,81.", &[two]), 1);
     }
 
     #[test]

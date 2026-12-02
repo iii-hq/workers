@@ -87,6 +87,13 @@ iii call iii-cloud::connect method=api_key secret=<secret name>
 `iii-cloud::disconnect` signs out: it stops a sign-in that is waiting and
 forgets the stored credential. It never deletes the secret from the vault.
 
+`iii-cloud::project::forget` removes a project from this machine. Only what
+is in iii cloud stays, along with the person's own checkout. Its row on Home
+goes, with the worker's records of its environments (choices, checks,
+hand-offs, local runs) and the worktrees and `iii-cloud/` branches the worker
+made. Without `confirm` it deletes nothing and lists what would go, including
+work that is on no remote. A running agent on the project is stopped first.
+
 The worker finds the key's team and environment through the cloud. Older
 clouds cannot do that: pass `team_id` and `environment_id` too. A key can check
 and deploy one environment. It cannot import a project or change settings.
@@ -102,10 +109,9 @@ cloud_url: https://cloud.iii.dev   # the console; calls go to its functions at <
 iii_bin: iii                       # the iii the run here uses; it must be the version iii cloud's engine runs
 gh_bin: gh                         # the GitHub CLI the check asks whether you are logged in (`gh auth status`)
 merge_method: squash               # merge, squash or rebase: the gh pr merge flag
-postgres_image: pgvector/pgvector:pg17        # the local Postgres for a database resource
 run_timeout_s: 900                 # the whole run here, from install to healthcheck
 data_dir: data/iii-cloud           # records and run logs, relative to the compose directory
-auto_fix: true                     # a check the person starts hands the agent the problems that are its to fix
+auto_fix: false                    # true: a check the person starts hands the agent every problem that is its to fix by itself. Off: the person picks one item or all on the page
 ```
 
 ## Event functions

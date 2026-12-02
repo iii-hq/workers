@@ -111,6 +111,7 @@ fn new_record(def_input: Value) -> WorkflowRunRecord {
         caller_fs_root: None,
         title: None,
         idem_key: None,
+        usage: Default::default(),
         created_at: 0,
         updated_at: 0,
     }

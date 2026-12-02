@@ -129,12 +129,15 @@ impl Drop for GroupKill {
 struct Fail {
     code: String,
     message: String,
+    /// The line of the tool's own output that says why (redacted): the stage row shows it.
+    cause: Option<String>,
 }
 
 fn fail(code: &str, message: impl Into<String>) -> Fail {
     Fail {
         code: code.into(),
         message: message.into(),
+        cause: None,
     }
 }
 
@@ -597,6 +600,25 @@ pub async fn start_with(
     key: Option<String>,
     until: Instant,
 ) -> Res<Run> {
+    // A value the run needs and does not have: the run would only fail on it. The page asks for it
+    // and checks again once it is saved.
+    let missing: Vec<String> = ctx.store.read(|s| {
+        s.find_check(&check_id)
+            .into_iter()
+            .flat_map(|c| c.problems.iter())
+            .filter(|p| p.code == "LOCAL_VARIABLE_UNSET" && !p.skipped)
+            .filter_map(|p| p.variable.clone())
+            .collect()
+    });
+    if !missing.is_empty() {
+        return Err(CloudError::new(
+            "RUN_WAITS_FOR_VALUES",
+            format!(
+                "The local run waits for a value: {}. The page asks for it; it runs again once the value is saved.",
+                missing.join(", ")
+            ),
+        ));
+    }
     let slot = sel.workspace.to_string_lossy().into_owned();
     let (id, cancel_rx, guard, followers) = 'slot: loop {
         let step = {
@@ -752,6 +774,17 @@ pub async fn start_with(
         }
     });
     Ok(run)
+}
+
+/// The first line of a process's output that reads as an error (at most 300 characters).
+fn first_error_line(text: &str) -> Option<String> {
+    text.lines().map(str::trim).find_map(|l| {
+        let low = l.to_lowercase();
+        ["error", "not set", "failed"]
+            .iter()
+            .any(|w| low.contains(w))
+            .then(|| l.chars().take(300).collect())
+    })
 }
 
 /// `HH:MM` on this machine's clock of an RFC 3339 time (the run's `started_at`).
@@ -1023,11 +1056,22 @@ impl Exec {
         redact(text, &self.secrets)
     }
 
-    fn publish(&mut self) {
-        self.run.log_tail = tail_of(&self.dir.join("run.log"))
+    fn log_tail(&self) -> Vec<String> {
+        tail_of(&self.dir.join("run.log"))
             .iter()
             .map(|l| cut(&self.redact(l), 400))
-            .collect();
+            .collect()
+    }
+
+    /// What a long command wrote reaches the page while it runs, not only when its stage ends.
+    fn publish_if_log_moved(&mut self) {
+        if self.log_tail() != self.run.log_tail {
+            self.publish();
+        }
+    }
+
+    fn publish(&mut self) {
+        self.run.log_tail = self.log_tail();
         let mut run = self.run.clone();
         for stage in &mut run.stages {
             stage.detail = stage.detail.as_deref().map(|d| self.redact(d));
@@ -1222,7 +1266,14 @@ impl Exec {
         }
         self.run.waiting_on = None;
         self.note(&format!("!! {:?} failed: {}: {}", stage, f.code, f.message));
-        self.set(stage, StageStatus::Failed, Some(cut(&f.message, 200)));
+        if let Some(cause) = &f.cause {
+            self.note(&format!("!! cause: {cause}"));
+        }
+        self.set(
+            stage,
+            StageStatus::Failed,
+            Some(cut(f.cause.as_deref().unwrap_or(&f.message), 200)),
+        );
         self.run.status = RunStatus::Failed;
         self.run.error = Some(RunError {
             stage,
@@ -1301,8 +1352,19 @@ impl Exec {
             }
         }
         run_env.extend(filled.into_iter().map(|(name, value, _)| (name, value)));
-        // A name skipped for now with no value runs with an empty one (process env only).
-        for name in crate::values::skipped_of(&self.ctx, &self.env.id) {
+        // A name skipped for now with no value runs with an empty one (process env only), and so
+        // does each `IIICLOUD_*` the file reads: iii cloud sets those on every deployment, and
+        // `iii compose` refuses a `${NAME}` that is not set.
+        let builtins = manifest
+            .variable_uses()
+            .0
+            .into_iter()
+            .map(|u| u.name)
+            .filter(|n| n.starts_with("IIICLOUD_"));
+        for name in crate::values::skipped_of(&self.ctx, &self.env.id)
+            .into_iter()
+            .chain(builtins)
+        {
             if !run_env.iter().any(|(n, _)| *n == name) {
                 run_env.push((name, String::new()));
             }
@@ -1378,7 +1440,15 @@ impl Exec {
         self.stage_start = child.id().and_then(proc_start);
         self.persist_run();
         let pumps = self.pump_output(&mut child, "run.log");
-        let result = match tokio::time::timeout(limit, child.wait()).await {
+        let deadline = tokio::time::Instant::now() + limit;
+        let waited = loop {
+            tokio::select! {
+                w = child.wait() => break Ok(w),
+                _ = tokio::time::sleep_until(deadline) => break Err(()),
+                _ = tokio::time::sleep(self.ctx.secs(2)) => self.publish_if_log_moved(),
+            }
+        };
+        let result = match waited {
             Ok(Ok(status)) => {
                 group.0 = None;
                 // Its output is in the log before its result counts; a process
@@ -1578,17 +1648,11 @@ impl Exec {
     }
 
     async fn release(&mut self) -> Result<Done, Fail> {
-        let (aliases, image) = {
-            let p = self.prep.as_ref().unwrap();
-            (
-                p.manifest.database_aliases(),
-                self.ctx.config().await.postgres_image.clone(),
-            )
-        };
+        let aliases = self.prep.as_ref().unwrap().manifest.database_aliases();
         let mut started = false;
         for (container, names) in aliases {
             for alias in names {
-                let url = self.start_postgres(&image).await?;
+                let url = self.start_postgres().await?;
                 self.secrets.push(url.clone());
                 started = true;
                 let p = self.prep.as_mut().unwrap();
@@ -1693,7 +1757,7 @@ impl Exec {
         }
     }
 
-    async fn start_postgres(&mut self, image: &str) -> Result<String, Fail> {
+    async fn start_postgres(&mut self) -> Result<String, Fail> {
         let name = format!("iii-cloud-run-pg-{}-{}", &self.run.id[..8], self.pg.len());
         let password = hex::encode(rand::random::<[u8; 12]>());
         let port = reserve_port(&self.ctx, &mut self.ports);
@@ -1706,7 +1770,16 @@ impl Exec {
         let out = tool::run(
             "docker",
             &[
-                "run", "-d", "--rm", "--name", &name, "-e", &pw, "-p", &publish, image,
+                "run",
+                "-d",
+                "--rm",
+                "--name",
+                &name,
+                "-e",
+                &pw,
+                "-p",
+                &publish,
+                POSTGRES_IMAGE,
             ],
             None,
             None,
@@ -1758,14 +1831,9 @@ impl Exec {
         // login has fails here as it would there.
         let login_password = hex::encode(rand::random::<[u8; 12]>());
         self.secrets.push(login_password.clone());
-        let vector = setup_cloud_roles(&name, CLOUD_LOGIN, &login_password)
+        setup_cloud_roles(&name, CLOUD_LOGIN, &login_password)
             .await
             .map_err(|m| fail("RELEASE_FAILED", m))?;
-        if !vector {
-            self.note(&format!(
-                "{image} has no pgvector, so this database has no `vector` (iii cloud's has it); set postgres_image to pgvector/pgvector:pg17 to have it here"
-            ));
-        }
         Ok(format!(
             "postgres://{CLOUD_LOGIN}:{login_password}@127.0.0.1:{port}/app"
         ))
@@ -1791,12 +1859,7 @@ impl Exec {
             std::fs::write(&p.copy, text).map_err(|e| fail("COMPOSE_FAILED", e.to_string()))?;
             let mut env = p.run_env.clone();
             env.extend(p.bindings.iter().cloned());
-            let names: Vec<String> = p
-                .manifest
-                .containers()
-                .into_iter()
-                .map(|(n, _)| n)
-                .collect();
+            let names = p.manifest.worker_names();
             (
                 p.copy.clone(),
                 p.manifest.lock_path(),
@@ -1805,8 +1868,11 @@ impl Exec {
                 names,
             )
         };
+        // The person's lock, or none: a run lock a crash left behind is never reused.
         if lock_from.exists() {
             let _ = std::fs::copy(&lock_from, copy.with_extension("lock"));
+        } else {
+            let _ = std::fs::remove_file(copy.with_extension("lock"));
         }
         self.run.workers.total = names.len() as u32;
         self.config_before = Some((dir.join("config"), file_names(&dir.join("config"))));
@@ -1817,7 +1883,7 @@ impl Exec {
         command
             .args(["compose", "--up", "-f"])
             .arg(&copy)
-            .args(["-n", "iii-cloud-run", "--frozen"])
+            .args(["-n", "iii-cloud-run"])
             .current_dir(&dir)
             .env_clear()
             .envs(Self::base_env())
@@ -1866,16 +1932,12 @@ impl Exec {
             .flatten()
     }
 
+    // ponytail: the web container is only watched for exiting, not for its port; the cloud also
+    // waits for the port (5 min), add that here if a site that runs but never listens passes.
     fn container_names(&self) -> Vec<String> {
         self.prep
             .as_ref()
-            .map(|p| {
-                p.manifest
-                    .containers()
-                    .into_iter()
-                    .map(|(n, _)| n)
-                    .collect()
-            })
+            .map(|p| p.manifest.worker_names())
             .unwrap_or_default()
     }
 
@@ -1918,10 +1980,13 @@ impl Exec {
                 let gone = self.exited_in_compose_log();
                 if gone.is_empty() {
                     self.append_compose_log();
-                    return Err(fail(
+                    // The first line that says why, so nobody has to open the raw log.
+                    let mut f = fail(
                         "COMPOSE_FAILED",
                         format!("`iii compose` exited {code} before the workers connected."),
-                    ));
+                    );
+                    f.cause = self.compose_error_line().await;
+                    return Err(f);
                 }
                 return Err(self.workers_fail(
                     format!("{} exited before it connected.", gone.join(", ")),
@@ -2112,6 +2177,19 @@ impl Exec {
                 Some(rest.split_once('\'')?.0.to_string())
             })
             .collect()
+    }
+
+    /// The first line of compose's output that says why it stopped, redacted. Its output pump may
+    /// still be writing when the exit is seen: looked for for up to a second.
+    async fn compose_error_line(&self) -> Option<String> {
+        for _ in 0..20 {
+            let text = std::fs::read_to_string(self.dir.join("compose.log")).unwrap_or_default();
+            if let Some(l) = first_error_line(&text) {
+                return Some(self.redact(&l));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        None
     }
 
     fn append_compose_log(&self) {
@@ -2400,29 +2478,24 @@ async fn psql(container: &str, db: &str, sql: &str) -> Result<(), String> {
     }
 }
 
+/// iii cloud's Postgres: pgvector, so `CREATE EXTENSION vector` works here as it does there.
+pub const POSTGRES_IMAGE: &str = "pgvector/pgvector:pg17";
+
 /// Give the local Postgres iii cloud's database roles (iii-cloud
 /// `crates/resources/src/postgres.rs`: `shared_database`, `login_generation`):
 /// the database `app` owned by a NOLOGIN role of the same name, `REVOKE ALL ON
 /// DATABASE FROM PUBLIC`, `vector` created in template1 only, and the app
 /// connecting as a separate login that is a member of the owner and whose
-/// sessions `SET role` to it, never as the superuser. `false`: the image has no
-/// pgvector (a `postgres_image` without it), so the database has no `vector`.
-pub async fn setup_cloud_roles(
-    container: &str,
-    login: &str,
-    password: &str,
-) -> Result<bool, String> {
+/// sessions `SET role` to it, never as the superuser.
+pub async fn setup_cloud_roles(container: &str, login: &str, password: &str) -> Result<(), String> {
     psql(container, "postgres", r#"CREATE ROLE "app" NOLOGIN"#).await?;
     // pgvector lives in template1, so the new database has it (as in the cloud).
-    // An image without it is this machine's setting, not the app's fault: the run
-    // goes on without it, and only an app that needs `vector` fails, at its own use.
-    let vector = psql(
+    psql(
         container,
         "template1",
         "CREATE EXTENSION IF NOT EXISTS vector",
     )
-    .await
-    .is_ok();
+    .await?;
     psql(
         container,
         "postgres",
@@ -2453,7 +2526,7 @@ pub async fn setup_cloud_roles(
         &format!(r#"ALTER ROLE "{login}" IN DATABASE "app" SET role = 'app'"#),
     )
     .await?;
-    Ok(vector)
+    Ok(())
 }
 
 /// Delete the run copy, its lock and the compose state of the run's namespace.
@@ -2774,4 +2847,19 @@ pub fn missing_script(cmd: &str, dir: &Path) -> Option<String> {
         .and_then(Value::as_object)
         .is_some_and(|s| s.contains_key(script));
     (!has).then(|| script.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_error_line;
+
+    #[test]
+    fn the_first_error_line_of_compose_names_the_cause() {
+        let log = "starting\n  \nError: variable ${API_TOKEN} is not set\nother error\n";
+        assert_eq!(
+            first_error_line(log).as_deref(),
+            Some("Error: variable ${API_TOKEN} is not set")
+        );
+        assert_eq!(first_error_line("all fine\n"), None);
+    }
 }

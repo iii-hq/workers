@@ -21,6 +21,8 @@ import {
   sendLabel,
   sha7,
   stageRows,
+  UNSENT,
+  unsent,
   waitsFor,
   when,
 } from './model'
@@ -89,6 +91,8 @@ function fixBar(
     }
   switch (a.state) {
     case 'starting':
+      if (unsent(a))
+        return { mark: 'dashed', title: 'Send the message in the chat', sub: UNSENT, acts: acts('Open chat') }
       return {
         mark: 'ring',
         title: 'Your agent is starting',

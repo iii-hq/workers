@@ -1113,7 +1113,10 @@ fn reject_forbidden_source(function_id: &str) -> Result<(), HarnessError> {
         return Err(HarnessError::InvalidRequest(format!(
             "cannot observe harness function `{function_id}`: turn events are not \
              agent-observable. Watch what the work WRITES instead — observe the state keys or \
-             database rows the tasks update (omit `target` for a wake). An agent observes only \
+             database rows the tasks update (omit `target` for a wake). To wait on a child, \
+             arm this BEFORE `harness::spawn`: `harness::observe {{ \"function_id\": \
+             \"state::on-changed\", \"filters\": {{ \"input.scope\": {{ \"$eq\": \"<scope>\" }}, \
+             \"input.key\": {{ \"$eq\": \"<key the child writes>\" }} }} }}`. An agent observes only \
              `{}`, and `{}` with a validator `target` scoped to its own session or to \
              the children it names under the `<session_id>-` prefix.",
             crate::timer::ON_TIMER_FN,
@@ -2108,6 +2111,12 @@ pub(crate) mod tests {
             assert!(
                 err.contains("observe the state keys"),
                 "{id} must point at the medium instead: {err}"
+            );
+            assert!(
+                err.contains("BEFORE `harness::spawn`")
+                    && err.contains("\"function_id\": \"state::on-changed\"")
+                    && err.contains("\"input.key\": { \"$eq\""),
+                "{id} must show a valid child-wait observe: {err}"
             );
         }
         assert!(reject_forbidden_source(STATE_ON_CHANGED_FN).is_ok());

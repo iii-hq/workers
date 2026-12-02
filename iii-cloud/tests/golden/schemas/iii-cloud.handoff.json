@@ -51,8 +51,27 @@
           "null"
         ]
       },
+      "draft": {
+        "default": null,
+        "description": "The page leaves the message in a new chat for the person to send (after choosing the model) instead of sending it: the hand-off waits for that chat up to 30 minutes, not 90 s.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "kind": {
         "$ref": "#/definitions/HandoffKind"
+      },
+      "problem_ids": {
+        "default": null,
+        "description": "The items to fix: `Problem.id`s, and `\"local_run\"` for the check's failed local run. Absent or empty: all of them.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
       },
       "text": {
         "default": null,

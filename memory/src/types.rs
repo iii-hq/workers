@@ -135,6 +135,8 @@ pub const TRANSIENT_TAG: &str = "transient";
 
 /// The ticket keys a text names (`KAN-158`), in order: what a board's closed
 /// tickets are matched against ([`crate::resolved::ClosedTickets`]).
+/// memory-consolidate's `semantic::ticket_keys` copies this rule; both run
+/// memory/tests/fixtures/ticket-key-cases.json, so they cannot drift apart.
 // shortcut: a denylist keeps standards and zones (UTF-8, UTC-3) apart from
 // ticket keys; a project key in the list is missed.
 pub fn ticket_keys(text: &str) -> Vec<String> {
@@ -280,6 +282,16 @@ mod tests {
             ticket_keys("KAN-158 waits on MOT-5934 (UTF-8, UTC-3, GLM-4)."),
             ["KAN-158", "MOT-5934"]
         );
+    }
+
+    #[test]
+    fn ticket_keys_follow_the_shared_case_table() {
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/ticket-key-cases.json")).unwrap();
+        for case in &cases {
+            let text = case["text"].as_str().unwrap();
+            assert_eq!(serde_json::json!(ticket_keys(text)), case["keys"], "{text}");
+        }
     }
 
     #[test]

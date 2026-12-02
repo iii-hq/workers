@@ -547,6 +547,7 @@ async fn start_with_delivery_lock(
         prev.as_ref().and_then(|p| p.options.functions.as_ref()),
     )
     .cloned();
+    clamp_to_inherited_profile(&mut functions, &req, prev.as_ref());
     let is_side_chat = existing_metadata
         .as_ref()
         .or_else(|| {
@@ -600,7 +601,7 @@ async fn start_with_delivery_lock(
             .await?;
         }
     }
-    let agent = resolve_send_agent(deps, &cfg, &req, prev.as_ref(), functions.as_ref()).await?;
+    let agent = resolve_send_agent(deps, &cfg, &req, prev.as_ref(), &mut functions).await?;
 
     // A profile-associated model is authoritative for that profile. Console
     // locks its picker to the same value, while this server-side precedence
@@ -696,18 +697,20 @@ async fn start_with_delivery_lock(
     // Normalise the incoming message and validate its role.
     let message = normalize_message(req.message)?;
     tag_send_span_with_message(&message);
+    let settings = send_metadata(existing_metadata.as_ref(), req.session.as_ref());
     options.response_language = resolve_response_language(
-        existing_metadata
-            .as_ref()
-            .or(req
-                .session
-                .as_ref()
-                .and_then(|init| init.metadata.as_ref())
-                .and_then(Value::as_object))
-            .and_then(crate::language::from_metadata),
+        settings.and_then(crate::language::from_metadata),
         prev.as_ref().map(|record| &record.options),
         &message,
     );
+    // Re-read on every send that seeds a turn; a merged send keeps the
+    // running turn's (`seed_or_merge`), and `seed_new` never inherits it.
+    options.composer_args = settings.and_then(|metadata| {
+        crate::composer_args::from_metadata(
+            metadata,
+            options.agent.as_ref().map(|agent| agent.id.as_str()),
+        )
+    });
 
     // Resolve the session (ensure if id given, else create).
     let (title, metadata, kind) = req
@@ -982,6 +985,16 @@ fn read_only_error(session_id: &str) -> HarnessError {
     HarnessError::InvalidRequest(format!(
         "session `{session_id}` is read-only and cannot accept messages"
     ))
+}
+
+/// The metadata a send reads its session settings (response language,
+/// composer args) from: the stored session's, else the metadata a send that
+/// creates the session carries.
+fn send_metadata<'a>(
+    existing: Option<&'a serde_json::Map<String, Value>>,
+    init: Option<&'a SessionInit>,
+) -> Option<&'a serde_json::Map<String, Value>> {
+    existing.or_else(|| init?.metadata.as_ref()?.as_object())
 }
 
 async fn writable_session_metadata(
@@ -1596,14 +1609,15 @@ fn build_options(
         seeded_contracts: None,
         // Resolved in `start` once the message is normalised.
         response_language: None,
+        composer_args: None,
     }
 }
 
 /// The options a send that names nothing would start the session's next
 /// turn on, after `prev`: its model, provider, reasoning, prompt, agent
-/// identity, skills, policy, budget and language, with the configured
-/// per-turn limits and none of the last send's own metadata (`seed_new`
-/// keeps its working folder). `harness::retry` runs a failed turn again on
+/// identity, skills, policy, budget, language and composer args, with the
+/// configured per-turn limits and none of the last send's own metadata
+/// (`seed_new` keeps its working folder). `harness::retry` runs a failed turn again on
 /// them (chat-projects §4.2.4), with the failed turn's output contract, the
 /// part of the exchange it re-runs. The Claude Code account is left for the
 /// turn's first step to resolve.
@@ -1630,6 +1644,7 @@ pub(crate) async fn next_turn_options(
     inherit_prior_reasoning(&mut options, &prev.options);
     prepare_skill_context(deps, &mut options, Some(&prev.options), None, true).await?;
     options.response_language = prev.options.response_language.clone();
+    options.composer_args = prev.options.composer_args.clone();
     options.output = prev.options.output.clone();
     crate::budget::prepare_root(deps, &prev.session_id, &mut options, Some(prev)).await?;
     if let Some(provider_options) = options.provider_options.as_mut() {
@@ -1711,6 +1726,25 @@ fn send_functions<'a>(
                 .and_then(|o| o.agent.as_ref())
                 .and(cfg.default_functions.as_ref())
         })
+}
+
+/// A later send that keeps the frozen identity (names no prompt field) stays
+/// inside its profile's `functions_policy`: an explicit `options.functions`
+/// wins over the prior turn's policy, so without this `allow: ["*"]` would
+/// undo the profile. A prompt field sheds the identity, and the ceiling with
+/// it. Idempotent, so an inherited (already clamped) policy is unchanged.
+fn clamp_to_inherited_profile(
+    functions: &mut Option<FunctionPolicy>,
+    req: &SendRequest,
+    prev: Option<&TurnRecord>,
+) {
+    if let Some(ceiling) = prev
+        .filter(|_| prompt_fields_omitted(req.options.as_ref()))
+        .and_then(|p| p.options.agent.as_ref())
+        .and_then(|agent| agent.functions_policy.as_ref())
+    {
+        policy::clamp_to(functions, ceiling);
+    }
 }
 
 fn cap_side_chat_functions(functions: &mut Option<FunctionPolicy>, ceiling: &[String]) -> bool {
@@ -1876,20 +1910,20 @@ fn inherit_prior_reasoning(options: &mut TurnOptions, prev: &TurnOptions) {
     options.provider_options = prev.provider_options.clone();
 }
 
-/// Resolve `options.agent` for this send, or `None` when absent. Validation
-/// happens before any session/budget side effects.
+/// Resolve `options.agent` for this send, or `None` when absent, clamping
+/// `functions` to the profile's `functions_policy`. Validation happens before
+/// any session/budget side effects.
 async fn resolve_send_agent(
     deps: &Deps,
     cfg: &WorkerConfig,
     req: &SendRequest,
     prev: Option<&TurnRecord>,
-    functions: Option<&FunctionPolicy>,
+    functions: &mut Option<FunctionPolicy>,
 ) -> Result<Option<crate::agents::ResolvedAgent>, HarnessError> {
     let Some(id) = agent_send_id(req.options.as_ref(), prev.is_some())? else {
         return Ok(None);
     };
-    let policy = crate::policy::CompiledPolicy::from(functions);
-    crate::agents::resolve(deps, cfg, id, &policy)
+    crate::agents::resolve(deps, cfg, id, functions)
         .await
         .map(Some)
 }
@@ -2396,6 +2430,59 @@ mod tests {
         assert!(!merge_refresh_needed(&pinned, &incoming));
     }
 
+    /// Prevents: a started chat's composer picks read from a stale
+    /// `session.metadata` the send carries instead of the stored session.
+    #[test]
+    fn session_settings_come_from_the_stored_session_first() {
+        let stored = serde_json::json!({ "profile_args": { "workflow": { "finish": "pr" } } });
+        let stored = stored.as_object().unwrap();
+        let init = SessionInit {
+            metadata: Some(
+                serde_json::json!({ "profile_args": { "workflow": { "finish": "keep" } } }),
+            ),
+            ..SessionInit::default()
+        };
+        assert_eq!(send_metadata(Some(stored), Some(&init)), Some(stored));
+        let created = send_metadata(None, Some(&init)).unwrap();
+        assert_eq!(
+            crate::composer_args::from_metadata(created, Some("workflow")).as_deref(),
+            Some("finish=keep")
+        );
+        let not_an_object = SessionInit {
+            metadata: Some(serde_json::json!("x")),
+            ..SessionInit::default()
+        };
+        assert_eq!(send_metadata(None, Some(&not_an_object)), None);
+        assert_eq!(send_metadata(None, None), None);
+    }
+
+    #[test]
+    fn composer_args_never_reach_a_running_turn() {
+        let mut running = options_with(None);
+        running.composer_args = Some("approve=on".into());
+        let mut incoming = options_with(None);
+        incoming.composer_args = Some("finish=pr".into());
+        assert!(!merge_refresh_needed(&running, &incoming));
+        incoming.response_language = Some(language("eng", "English"));
+        assert!(running.adopt_response_language_from(&incoming));
+        assert_eq!(running.composer_args.as_deref(), Some("approve=on"));
+    }
+
+    #[tokio::test]
+    async fn a_retried_turn_keeps_its_composer_args() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let mut prev = crate::types::turn::tests::record();
+        prev.options.composer_args = Some("approve=on".into());
+        let options = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            next_turn_options(&deps, &WorkerConfig::default(), &prev),
+        )
+        .await
+        .expect("no engine call")
+        .unwrap();
+        assert_eq!(options.composer_args.as_deref(), Some("approve=on"));
+    }
+
     #[test]
     fn a_reused_session_must_be_writable() {
         let metadata = |value: Value| value.as_object().unwrap().clone();
@@ -2892,6 +2979,7 @@ mod tests {
             seeded_contracts: None,
             system_prompt_ref: None,
             response_language: None,
+            composer_args: None,
         }
     }
 
@@ -3772,6 +3860,7 @@ mod tests {
                 name: Some("Tech Leader".into()),
                 icon: None,
                 color: None,
+                functions_policy: None,
             },
             prompt: "You are Tech Leader.\n\nDelegate everything.".into(),
             skills: vec!["review".into()],
@@ -4084,6 +4173,56 @@ mod tests {
         );
         assert_eq!(explicit.agent, None);
     }
+    #[test]
+    fn a_later_send_stays_inside_the_frozen_profile_policy() {
+        let mut prev = terminal_record_with_skill_state(1, true);
+        prev.options.agent = Some(crate::types::turn::AgentIdentity {
+            id: "ro-check".into(),
+            name: None,
+            icon: None,
+            color: None,
+            functions_policy: Some(FunctionPolicy {
+                allow: vec!["state::get".into()],
+                deny: vec!["shell::*".into()],
+                expose: Default::default(),
+            }),
+        });
+        let wide = || {
+            Some(FunctionPolicy {
+                allow: vec!["*".into()],
+                deny: Vec::new(),
+                expose: Default::default(),
+            })
+        };
+        let clamped = |options: SendOptions, prev: Option<&TurnRecord>| {
+            let mut functions = wide();
+            clamp_to_inherited_profile(&mut functions, &agent_send_request(options), prev);
+            functions
+        };
+
+        let kept = clamped(
+            SendOptions {
+                functions: wide(),
+                ..Default::default()
+            },
+            Some(&prev),
+        )
+        .unwrap();
+        assert_eq!(kept.allow, vec!["state::get"]);
+        assert_eq!(kept.deny, vec!["shell::*"]);
+        // A prompt field sheds the identity, and its ceiling with it.
+        let shed = SendOptions {
+            functions: wide(),
+            system_prompt: Some("be terse".into()),
+            ..Default::default()
+        };
+        assert_eq!(clamped(shed, Some(&prev)), wide());
+        // No prior turn, or one without a profile policy: unchanged.
+        assert_eq!(clamped(SendOptions::default(), None), wide());
+        prev.options.agent.as_mut().unwrap().functions_policy = None;
+        assert_eq!(clamped(SendOptions::default(), Some(&prev)), wide());
+    }
+
     #[tokio::test]
     async fn agent_send_validation_runs_before_profile_rpc() {
         let deps = crate::functions::observe::tests::disconnected_deps();
@@ -4095,7 +4234,7 @@ mod tests {
         });
         let error = tokio::time::timeout(
             std::time::Duration::from_millis(100),
-            resolve_send_agent(&deps, &cfg, &invalid, None, None),
+            resolve_send_agent(&deps, &cfg, &invalid, None, &mut None),
         )
         .await
         .expect("validation must run before profile RPC")

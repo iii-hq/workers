@@ -229,7 +229,11 @@ impl ConsolidationTransport for Boundary {
                     if !(inner.guarded && reinforced) {
                         return Ok(json!({"reinforced":reinforced}));
                     }
+                    let loser_at = inner.rows[loser]["updated_at"].as_u64().unwrap();
                     let survivor = &mut inner.rows[winner];
+                    // memory's `supersede_transition`: the later of the two.
+                    let at = survivor["updated_at"].as_u64().unwrap().max(loser_at);
+                    survivor["updated_at"] = json!(at);
                     survivor["revision"] = json!(survivor["revision"].as_u64().unwrap() + 1);
                     survivor["corroboration"] =
                         json!(survivor["corroboration"].as_u64().unwrap() + 1);
@@ -556,6 +560,52 @@ async fn configured_dry_run_and_rejected_bank_preserve_state() {
             "state::set last_run"
         ]
     );
+}
+
+#[tokio::test]
+async fn a_dry_run_counts_bank_health_into_the_kept_report() {
+    let mut note = row("note", "The agent saved this.", 3);
+    note["confidence"] = json!("stated");
+    note["source"]["turn_id"] = json!("turn-1");
+    let mut temp = row("temp", "Build is red today.", 4);
+    temp["tags"] = json!(["transient"]);
+    let boundary = Boundary::with_rows(vec![
+        // None of the three kinds; 31 chars in 34 bytes.
+        row("plain", "Usuário prefere café às sextas.", 1),
+        row("ticket", "KAN-158 foi para Done.", 2),
+        note,
+        temp,
+    ]);
+    let cfg = WorkerConfig {
+        dry_run: true,
+        banks: vec!["offline".into()],
+        ..WorkerConfig::default()
+    };
+    let response = functions::run_with_transport(&deps(cfg), RunRequest::default(), &boundary)
+        .await
+        .unwrap();
+    assert!(response.dry_run);
+    let bank = &response.banks[0];
+    assert_eq!(
+        (
+            bank.scanned,
+            bank.live_chars,
+            bank.ticket_lines,
+            bank.agent_notes,
+            bank.transient
+        ),
+        (4, 93, 1, 1, 1)
+    );
+    // The report `status` returns carries them too.
+    let kept = &boundary.snapshot()["state"]["reports"][0]["banks"][0];
+    for (field, n) in [
+        ("live_chars", 93),
+        ("ticket_lines", 1),
+        ("agent_notes", 1),
+        ("transient", 1),
+    ] {
+        assert_eq!(kept[field], n, "{field}");
+    }
 }
 
 #[tokio::test]
@@ -1740,6 +1790,52 @@ async fn an_older_memory_worker_without_coverage_is_judged_as_before_with_a_note
     assert_eq!(report.superseded, 1);
     assert_eq!(stored_cursor(&boundary), json!({"updated_at":2,"id":"b"}));
     assert_eq!(report.notes, [semantic::NOTE_NO_COVERAGE]);
+}
+
+#[tokio::test]
+async fn a_ticket_status_is_judged_next_to_the_newest_live_status_of_its_key() {
+    let boundary = Boundary::with_rows(vec![
+        row("a", "KAN-1 voltou para In review.", 1),
+        row("b", "O KAN-1 foi para Done.", 2),
+        row("c", "Usuário prefere chá.", 3),
+        row("d", "KAN-1 ganhou um segundo revisor.", 4),
+    ]);
+    // Both recall arms come back empty: only the ticket key pairs the lines.
+    boundary.0.lock().unwrap().vectors = ids(&[]);
+    boundary.0.lock().unwrap().no_coverage = true;
+    boundary.0.lock().unwrap().guarded = true;
+    boundary.decision(json!({"actions":[{"type":"merge","survivor":"n1","retired":"c1","reason":"Synthetic supplied equivalence."}]}));
+    boundary.decision(json!({"actions":[{"type":"supersede","old":"c1","new":"n1","reason":"Synthetic supplied state change."}]}));
+    let (mut budget, mut report) = (usize::MAX, consolidate::BankReport::default());
+    let opts = SemanticOptions {
+        max_per_run: 3,
+        ..options()
+    };
+    semantic::run_semantic_tier(&boundary, "offline", &opts, &mut budget, &mut report).await;
+
+    let prompts: Vec<String> = boundary
+        .calls()
+        .into_iter()
+        .filter(|(f, _)| f == "router::complete")
+        .map(|(_, p)| p["prompt"].as_str().unwrap().to_string())
+        .collect();
+    // The line with no key found no candidate: no third call.
+    assert_eq!(prompts.len(), 2, "{:?}", report.notes);
+    // `a` gets the newest same-key line only (one candidate per arm).
+    assert!(prompts[0].contains("KAN-1 ganhou"), "{}", prompts[0]);
+    assert!(!prompts[0].contains("foi para Done"), "{}", prompts[0]);
+    assert!(!prompts[0].contains("chá"), "{}", prompts[0]);
+    // `d`, retired by the first batch, gives way to `a` in the second.
+    assert!(prompts[1].contains("KAN-1 voltou"), "{}", prompts[1]);
+    assert!(!prompts[1].contains("KAN-1 ganhou"), "{}", prompts[1]);
+    // Absorbing `d` made `a` last stated after `b`: retiring it is refused.
+    let retired: Vec<(Value, Value)> = supersedes(&boundary)
+        .iter()
+        .map(|p| (p["id"].clone(), p["superseded_by"].clone()))
+        .collect();
+    assert_eq!(retired, [(json!("d"), json!("a"))], "{:?}", report.notes);
+    assert_eq!(report.semantic_rejected, 1);
+    assert_eq!(stored_cursor(&boundary), json!({"updated_at":3,"id":"c"}));
 }
 
 #[tokio::test]

@@ -1,6 +1,7 @@
 // A stand-in for the console's runtime module (its import map serves the real one).
 // Only the host boundary is substituted: the page, hooks, and model code stay real.
 import {
+  Component,
   createContext,
   type HTMLAttributes,
   type ReactElement,
@@ -76,6 +77,18 @@ export const PageHeader = ({ title, description, actions, children, onClose }: P
     {onClose ? <button type="button" aria-label="Close" onClick={onClose as () => void} /> : null}
   </header>
 )
+export class ErrorBoundary extends Component<
+  { children: ReactNode; fallback?: (e: Error) => ReactNode },
+  { error: Error | null }
+> {
+  state = { error: null as Error | null }
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+  render() {
+    return this.state.error ? (this.props.fallback?.(this.state.error) ?? null) : this.props.children
+  }
+}
 export const Card = passthrough('div')
 export const Panel = passthrough('section')
 export const PanelHeader = passthrough('div')
@@ -435,11 +448,12 @@ export const Breadcrumb = ({ items }: P) => (
 )
 export const DropdownMenuGroup = ({ children }: P) => <div data-group>{children}</div>
 export const DropdownMenuLabel = ({ children }: P) => <div>{children}</div>
-export const DirectoryPicker = ({ value, onChange, emptyLabel }: P) => (
+export const DirectoryPicker = ({ value, onChange, emptyLabel, triggerAppearance }: P) => (
   <input
     aria-label="Folder"
     placeholder={emptyLabel as string | undefined}
     data-directory-picker
+    data-appearance={(triggerAppearance as string | undefined) ?? 'default'}
     value={(value as string) ?? ''}
     onChange={(e) => cb(onChange)(e.target.value)}
   />

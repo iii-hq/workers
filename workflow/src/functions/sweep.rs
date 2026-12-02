@@ -197,7 +197,7 @@ async fn sweep_one_run(
     }
 
     // Keep finished_at <= updated_at; max() as a tick may have written a later updated_at since `now`.
-    if super::tick::stamp_finished(&mut record.nodes, now) || timed_out_any {
+    if super::tick::settle_ended(deps, &mut record, now).await || timed_out_any {
         record.updated_at = record.updated_at.max(now);
     }
     state::put_run(&deps.iii, &record).await?;

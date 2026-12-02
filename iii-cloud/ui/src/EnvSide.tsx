@@ -47,7 +47,6 @@ export function issueWords(i: PlanIssue): { where: string | null; what: string }
         .replace(/ does not exist$/, " doesn't exist")}.`,
     }
   }
-  if (i.code === 'LOCK_MISSING') return { where, what: "The lock file isn't in the repository." }
   const words = i.code.toLowerCase().replace(/_/g, ' ')
   return { where, what: `${words.charAt(0).toUpperCase()}${words.slice(1)}.` }
 }
@@ -171,7 +170,7 @@ export function WorkersPanel({
   /** The environment in the console: a restart is made there, never from this page. */
   restartUrl?: string | null
 }) {
-  if (!health?.workers.length) return null
+  if (!health?.workers?.length) return null
   const groups = machines?.groups ?? []
   const restarting = health.workers.filter((w) => w.crashloop || (w.restarts ?? 0) > 0)
   const down = health.workers.filter((w) => !w.ready)

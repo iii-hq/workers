@@ -19,6 +19,7 @@ import {
   barParts,
   barTotal,
   cap,
+  chatDidntStart,
   cloudStageLabel,
   DOING,
   deployOrigin,
@@ -93,9 +94,10 @@ export { Section }
 /** "11 of 11 workers up", or that it is stopped, with the dot it gets. */
 export function healthOf(h: Health, envName: string): { text: string; tone: Tone } {
   if (h.status === 'stopped') return { text: `${envName} is stopped`, tone: 'ghost' }
-  const up = h.workers.filter((w) => w.ready).length
+  const all = h.workers ?? []
+  const up = all.filter((w) => w.ready).length
   return {
-    text: `${up} of ${h.workers.length} workers up`,
+    text: `${up} of ${all.length} workers up`,
     tone: h.status === 'healthy' ? 'ok' : h.status === 'degraded' ? 'warn' : 'alert',
   }
 }
@@ -306,7 +308,7 @@ export function nextAction(
     }
   }
   // The agent waits for an answer or is stuck: the check needs the person, and a new check would start in its copy.
-  if (s.agent && (agentAsks(s) || s.agent.state === 'stalled')) {
+  if (s.agent && (agentAsks(s) || (s.agent.state === 'stalled' && !chatDidntStart(s)))) {
     return {
       state: 'you',
       wait: true,
@@ -943,7 +945,7 @@ export function WatchPanel({ watch }: { watch: Watch }) {
   const nowAt = at(now)
   const left = Math.max(1, Math.ceil((until - now) / 60_000))
   const tile = (w: string) => {
-    const state = health?.workers.find((x) => x.worker === w)
+    const state = health?.workers?.find((x) => x.worker === w)
     const n = seen.count(w)
     return { name: w, restarts: n, bad: seen.names.includes(w) || state?.ready === false }
   }
@@ -991,7 +993,19 @@ export function WatchPanel({ watch }: { watch: Watch }) {
           <span className="iii-cloud-watch-time iii-cloud-watch-low" style={{ left: 0, transform: 'none' }}>
             {clock(serving.since)} live
           </span>
-          <span className="iii-cloud-watch-time iii-cloud-watch-low" data-now="" style={{ left: nowAt }}>
+          {/* "now" sits on the row above the rail, so it never meets "live" or the end time; at an edge it stays inside. */}
+          <span
+            className="iii-cloud-watch-time iii-cloud-watch-low"
+            data-now=""
+            style={{
+              left: nowAt,
+              ...(parseFloat(nowAt) < 8
+                ? { transform: 'none' }
+                : parseFloat(nowAt) > 92
+                  ? { transform: 'translateX(-100%)' }
+                  : {}),
+            }}
+          >
             now {clock(new Date(now).toISOString())}
           </span>
           <span

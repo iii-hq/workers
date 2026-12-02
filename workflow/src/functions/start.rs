@@ -30,8 +30,13 @@ const MIN_NODE_TIMEOUT_MS: u64 = 1000;
 const MAX_NODE_RETRIES: u32 = 10;
 const MAX_LABEL_CHARS: usize = 80;
 const MAX_TITLE_CHARS: usize = 80;
-// One digit in `#it<k>`, so every listing sorts passes in order.
-const MAX_LOOP_REPEATS: u32 = 9;
+// Each pass of each node of a loop is a new agent session: 100 is far past any
+// loop that converges, and the run-wide 50,000-node cap still bounds the run.
+const MAX_LOOP_REPEATS: u32 = 100;
+// Declared JSON types each loop operator compares (`check_loop_field`).
+const STRING: &[&str] = &["string"];
+const NUMBER: &[&str] = &["number", "integer"];
+const BOOLEAN: &[&str] = &["boolean"];
 
 // ---------------------------------------------------------------------------
 // Request / Response
@@ -71,17 +76,21 @@ struct RequestWire {
     /// reads (one such node: its result as is).
     output: Option<NodeRefs>,
     /// At most this many node sessions live at once (running, or reserved for a
-    /// send); further ready nodes wait for a slot. At least 1; unset means no cap.
+    /// send); further ready nodes wait for a slot. At least 1; unset means the
+    /// worker's `default_max_concurrency` (host parallelism minus 2, 1 to 16).
     max_concurrency: Option<u32>,
     /// Dispatch policy inherited by every node that omits `functions` (same
     /// shape); when unset those nodes get everything except `workflow::*`,
     /// `configuration::*`, `approval::*`, `harness::hook::*` and `harness::send`.
+    /// From an agent turn, no node gets more than your session may call, and
+    /// your session's denies are added.
     default_functions: Option<Value>,
     /// Dedupe key; a repeated key returns the original `run_id` instead of launching
     /// a duplicate run.
     idempotency_key: Option<String>,
     /// Completion callback called once when the run reaches a terminal state,
-    /// instead of polling `workflow::status`.
+    /// instead of polling `workflow::status`. Worker callers only: refused on a
+    /// call from an agent turn.
     notify: Option<NotifySpec>,
     /// Orchestrator session, stamped by the `workflow::stamp-reply` hook from the
     /// caller's turn; never trusted from the agent.
@@ -108,9 +117,11 @@ struct Node {
     task: String,
     /// The node(s) whose result this node receives; it runs after them. One id
     /// delivers that result as is (a text node arrives as a JSON string, a
-    /// fanout node as the array of its copies' results); an array of ids
-    /// delivers an object keyed by id. Omit it to receive the run `input`. On a
-    /// `fanout` node the value arrives under `input`.
+    /// fanout node as the array of its copies' results); `"<id>.<path>"`
+    /// delivers one field of that node's JSON result (the node needs `schema`,
+    /// declaring the field; `null` when the result lacks it); an array delivers
+    /// an object keyed by each entry as written. Omit it to receive the run
+    /// `input`. On a `fanout` node the value arrives under `input`.
     reads: Option<NodeRefs>,
     /// One copy of this node runs per element of an array: `"<id>.<path>"` names
     /// an array in that node's JSON result (that node needs `schema`), or write
@@ -139,6 +150,7 @@ struct Node {
     system_prompt: Option<String>,
     /// Child dispatch policy: an allow-list array, a single string, or
     /// `{ "allow": [...], "deny": [...] }`; omit to inherit `default_functions`.
+    /// Narrowed to what your session may call.
     functions: Option<Value>,
     /// Absolute folder the node's session runs in, in place of the caller's
     /// folder. It must lie inside the caller's folder (symlinks resolved), which
@@ -151,9 +163,9 @@ struct Node {
     /// its last pass; `output` may also name a body node, which returns its last
     /// pass (`null` when that pass failed). Put the loop node in `output`, or
     /// read it from a later node.
-    /// After the run, a result whose `while.field` still equals `equals` means the
-    /// loop gave up: the repeats ran out, or a node of the last pass failed (see
-    /// `failed_nodes`). Any other value means the condition stopped holding. The
+    /// After the run, a result that still meets `while` means the loop gave up:
+    /// the repeats ran out, `stall` ended it, or a node of the last pass failed
+    /// (see `failed_nodes`). Any other value means the condition stopped holding. The
     /// pass count is the number of `<id>#it<k>` uids in `nodes`, plus one. Say in
     /// the `task` of each node of the loop how to use `loop_previous` (for
     /// example: fix every finding in it), and in a body node whose result is the
@@ -231,7 +243,7 @@ const SHAPE_HINT: &str = "Shape: {\"nodes\":{\"a\":{\"task\":\"<what a does>\"},
     Node keys: task (required), reads, fanout, schema, model, profile, provider, system_prompt, \
     functions, filesystem_root, loop, label, phase, timeout_ms, retries, read_only, on_error.\n\
     Top-level keys: nodes (required), input, output, max_concurrency, default_functions, \
-    idempotency_key, notify, title.\n\
+    idempotency_key, title.\n\
     Omit `model` to run a node on your own model. Omit `output` to return every node no other \
     node reads.";
 
@@ -607,16 +619,16 @@ fn collect_node_problems(
                 ));
             } else if names_run_input(entry, ids) {
                 p.push(run_input_problem(id));
-            } else if entry.contains('.') && ids.contains(&base) {
+            } else if !ids.contains(&base) {
                 p.push(format!(
-                    "node `{id}`: `reads` takes a whole result; only `fanout` takes a path. \
-                     Write `{base}`"
-                ));
-            } else if !ids.contains(&entry) {
-                p.push(format!(
-                    "node `{id}`: `reads` names `{entry}`, which is not a node (nodes: {}). Omit \
+                    "node `{id}`: `reads` names `{base}`, which is not a node (nodes: {}). Omit \
                      `reads` to receive the run `input`",
                     list_ids(ids)
+                ));
+            } else if entry.split('.').any(str::is_empty) {
+                p.push(format!(
+                    "node `{id}`: `reads` \"{entry}\" has an empty path segment: write \
+                     \"{base}\" or \"{base}.<field>\""
                 ));
             }
         }
@@ -725,7 +737,11 @@ fn lower(w: RequestWire) -> StartRequest {
             Some(Fanout::Path(path)) => path.split('.').next(),
             _ => None,
         };
-        let reads = n.reads.iter().flat_map(NodeRefs::ids).map(String::as_str);
+        let reads = n
+            .reads
+            .iter()
+            .flat_map(NodeRefs::ids)
+            .map(|r| r.split('.').next().unwrap_or(r));
         read.extend(reads.chain(fanout_src).filter(|r| *r != id.as_str()));
     }
     let unread: Vec<&String> = w
@@ -932,6 +948,33 @@ fn is_profile_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
 }
 
+/// A JSON node delivers its result with workflow-result::submit; the harness
+/// lets a deny win over the allow tick::with_submit adds, so every submit fails.
+/// The first such deny, described; `None` when no JSON node has one. Pure.
+fn submit_blocked(def: &WorkflowDef) -> Option<String> {
+    let submit = crate::functions::submit::SUBMIT_ID;
+    def.nodes.iter().find_map(|(node_id, node)| {
+        node.agent.json_output()?;
+        let (policy, from) = match &node.agent.functions {
+            Some(own) => (own, "its functions"),
+            None => (def.default_functions.as_ref()?, "default_functions"),
+        };
+        // Same glob rules as the harness's deny set; a glob that does not compile makes
+        // the harness deny every call, which the submit failure then reports.
+        let glob = policy
+            .get("deny")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find(|g| globset::Glob::new(g).is_ok_and(|g| g.compile_matcher().is_match(submit)))?;
+        Some(format!(
+            "node '{node_id}': deny entry \"{glob}\" in {from} blocks {submit}, which a JSON \
+             node delivers its result with"
+        ))
+    })
+}
+
 /// Validate a lowered `WorkflowDef` for structural correctness. Messages use the
 /// request's names (`schema`, `reads`, `fanout`, `output`), not the stored ones.
 ///
@@ -946,11 +989,15 @@ fn is_profile_id(id: &str) -> bool {
 /// 2. Any node referenced by another node's `fanout.over` (strip `node:`,
 ///    take the part before the first `.`) MUST have `agent.output` be a JSON
 ///    object with `"type" == "json"`. A node read by `input.from` may be text.
+///    A `node:<id>.<path>` read needs a JSON, non-fanout `<id>` whose static schema
+///    declares the path (2c).
 /// 3. The `depends_on` graph must be acyclic (and reference existing nodes).
-/// 6. A `loop` is well formed (`validate_loops`): `max_repeats` 1 to 9, a JSON loop
-///    node whose declared schema has `while.field` (and `while.equals` in its enum),
-///    a body of distinct other nodes that all feed the loop node, at most one loop
-///    per node, no fanout in a loop, and nothing outside the loop reads a body node.
+/// 6. A `loop` is well formed (`validate_loops`): `max_repeats` 1 to 100, one
+///    `while` operator, a JSON loop node whose declared schema has `while.field`
+///    (and `stall.field`) of the type the operator compares (string operands in
+///    its enum), a body of distinct other nodes that all feed the loop node, at
+///    most one loop per node, no fanout in a loop, and nothing outside the loop
+///    reads a body node.
 ///    Runs before Rule 3 and reads `depends_on` after `add_read_dependencies`.
 pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
     // Rule 0a: supported schema version.
@@ -1082,34 +1129,10 @@ pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
         }
     }
 
-    // A JSON node delivers its result with workflow-result::submit; the harness
-    // lets a deny win over the allow tick::with_submit adds, so every submit fails.
-    let submit = crate::functions::submit::SUBMIT_ID;
-    for (node_id, node) in &def.nodes {
-        if node.agent.json_output().is_none() {
-            continue;
-        }
-        let (policy, from) = match &node.agent.functions {
-            Some(own) => (own, "its functions"),
-            None => match &def.default_functions {
-                Some(default) => (default, "default_functions"),
-                None => continue,
-            },
-        };
-        // shortcut: exact and trailing-* globs only, not ?/[..]/inner *; use globset if defs start writing those
-        let blocking = policy
-            .get("deny")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .find(|g| *g == submit || g.strip_suffix('*').is_some_and(|p| submit.starts_with(p)));
-        if let Some(glob) = blocking {
-            return Err(WorkflowError::InvalidDef(format!(
-                "node '{node_id}': deny entry \"{glob}\" in {from} blocks {submit}, which a JSON \
-                 node delivers its result with; remove it or narrow it"
-            )));
-        }
+    if let Some(why) = submit_blocked(def) {
+        return Err(WorkflowError::InvalidDef(format!(
+            "{why}; remove it or narrow it"
+        )));
     }
 
     // Rule 1c: a JSON output contract whose `schema` is an object must give that
@@ -1190,9 +1213,8 @@ pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
     // in `dag::resolve_over_path` ("value at path is string (not an array)") —
     // minutes and real tokens into a paid run. We only fail when we can PROVE it
     // (a constant `node:` path landing on an explicitly-typed non-array leaf);
-    // dynamic shapes ($ref / anyOf / additionalProperties / untyped / undeclared
-    // segment) fall through to the runtime guard, so this never rejects a
-    // legitimate def.
+    // dynamic shapes ($ref / anyOf / untyped / undeclared segment) fall through
+    // to the runtime guard, so this never rejects a legitimate def.
     for (node_id, node) in &def.nodes {
         if let Some(fanout) = &node.fanout
             && let Some(leaf_type) = fanout_over_proven_nonarray(def, &fanout.over)
@@ -1206,6 +1228,46 @@ pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
                      several agents over one value, for example several critics over one draft, \
                      write the angles as an array in `fanout` and name the value in `reads`: \
                      {{\"fanout\":[\"security\",\"cost\"],\"reads\":\"draft\"}}.)"
+            )));
+        }
+    }
+
+    // Rule 2c: a `reads` path picks a field of a JSON node's result, so a fanout
+    // node (an array) or a text node cannot have one, and a segment a static
+    // schema does not declare is refused as `loop.while.field` is. A dynamic or
+    // unprovable shape defers to the run, where a missing field reads `null`.
+    for (node_id, node) in &def.nodes {
+        for src in node.input.from.sources() {
+            let Some((dep, path)) = src.strip_prefix("node:").and_then(|r| r.split_once('.'))
+            else {
+                continue;
+            };
+            // Rule 3 names an unknown node.
+            let Some(producer) = def.nodes.get(dep) else {
+                continue;
+            };
+            let segs: Vec<&str> = path.split('.').collect();
+            let why = match producer.agent.json_output() {
+                _ if producer.fanout.is_some() => format!(
+                    "picks a field, but '{dep}' is a fanout node: its result is the array of its \
+                     copies' results. Read \"{dep}\" whole"
+                ),
+                None => format!(
+                    "picks a field, but '{dep}' has no `schema`, so its result is text. Give \
+                     '{dep}' a `schema` that declares the field, or read \"{dep}\" whole"
+                ),
+                Some(output) => match output.get("schema").filter(|s| s.is_object()) {
+                    Some(schema) => match schema_at(schema, &segs) {
+                        Err(Some(seg)) => format!(
+                            "is not declared in node '{dep}'s schema (missing segment '{seg}')"
+                        ),
+                        _ => continue,
+                    },
+                    None => continue,
+                },
+            };
+            return Err(WorkflowError::InvalidDef(format!(
+                "node '{node_id}': reads \"{dep}.{path}\" {why}"
             )));
         }
     }
@@ -1233,16 +1295,39 @@ fn validate_loops(def: &WorkflowDef) -> Result<(), String> {
                 "node '{id}': loop.max_repeats must be between 1 and {MAX_LOOP_REPEATS}"
             ));
         }
-        let field = &spec.cond.field;
-        let segs: Vec<&str> = field.split('.').collect();
-        if segs.iter().any(|s| s.is_empty()) {
+        let c = &spec.cond;
+        // (operator, the declared types it can hold on, its string operands)
+        let ops: Vec<(&str, &[&str], Vec<&str>)> = [
+            c.equals.as_deref().map(|v| ("equals", STRING, vec![v])),
+            c.not_equals
+                .as_deref()
+                .map(|v| ("not_equals", STRING, vec![v])),
+            c.one_of
+                .as_ref()
+                .map(|vs| ("in", STRING, vs.iter().map(String::as_str).collect())),
+            c.lt.as_ref().map(|_| ("lt", NUMBER, vec![])),
+            c.lte.as_ref().map(|_| ("lte", NUMBER, vec![])),
+            c.gt.as_ref().map(|_| ("gt", NUMBER, vec![])),
+            c.gte.as_ref().map(|_| ("gte", NUMBER, vec![])),
+            c.is.map(|_| ("is", BOOLEAN, vec![])),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let [(op, types, values)] = ops.as_slice() else {
+            let given: Vec<&str> = ops.iter().map(|o| o.0).collect();
             return Err(format!(
-                "node '{id}': loop.while.field must be a dotted path without empty segments; got \"{field}\""
+                "node '{id}': loop.while takes exactly one operator of equals, not_equals, in, \
+                 lt, lte, gt, gte and is; got {}",
+                if given.is_empty() {
+                    "none".to_string()
+                } else {
+                    given.join(", ")
+                }
             ));
-        }
-        let equals = &spec.cond.equals;
-        if equals.is_empty() {
-            return Err(format!("node '{id}': loop.while.equals must not be empty"));
+        };
+        if *types == STRING && (values.is_empty() || values.contains(&"")) {
+            return Err(format!("node '{id}': loop.while.{op} must not be empty"));
         }
         let output = node.agent.output.as_ref();
         if output.and_then(|o| o.get("type")).and_then(Value::as_str) != Some("json") {
@@ -1250,64 +1335,20 @@ fn validate_loops(def: &WorkflowDef) -> Result<(), String> {
                 "node '{id}': loop.while reads this node's result, so the node needs a `schema`"
             ));
         }
-        if let Some(schema) = output
+        let schema = output
             .and_then(|o| o.get("schema"))
-            .filter(|s| s.is_object())
-        {
-            match schema_at(schema, &segs) {
-                Err(Some(seg)) => {
-                    return Err(format!(
-                        "node '{id}': loop.while.field = \"{field}\" is not declared in the node's \
-                         schema (missing segment '{seg}')"
-                    ));
-                }
-                Ok(leaf) => {
-                    // `dag::condition_holds` compares strings only, so a non-string leaf never holds.
-                    let non_string = match leaf.get("type") {
-                        _ if schema_is_dynamic(leaf) => None,
-                        Some(Value::String(t)) if t != "string" => Some(t.clone()),
-                        Some(Value::Array(types)) if !types.iter().any(|t| t == "string") => Some(
-                            types
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .collect::<Vec<_>>()
-                                .join("|"),
-                        ),
-                        _ => None,
-                    };
-                    if let Some(t) = non_string {
-                        return Err(format!(
-                            "node '{id}': loop.while.field = \"{field}\" is declared as {t}; the \
-                             loop compares strings only"
-                        ));
-                    }
-                    if let Some(values) = leaf.get("enum").and_then(Value::as_array)
-                        && !values.iter().any(|v| v.as_str() == Some(equals.as_str()))
-                    {
-                        let listed: Vec<String> = values
-                            .iter()
-                            .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
-                            .collect();
-                        return Err(format!(
-                            "node '{id}': loop.while.equals = \"{equals}\" is not one of the \
-                                 values the schema declares for '{field}' ({})",
-                            listed.join(", ")
-                        ));
-                    }
-                }
-                Err(None) => {}
-            }
-            if let Some(seg) = unrequired_segment(schema, &segs) {
-                let at = if segs.len() > 1 {
-                    format!(" (segment '{seg}')")
-                } else {
-                    String::new()
-                };
+            .filter(|s| s.is_object());
+        check_loop_field(id, "while", &c.field, op, types, values, schema)?;
+        if let Some(stall) = &spec.stall {
+            // A stall over `max_repeats` passes could fire only when the repeats ran out.
+            if stall.passes == 0 || stall.passes >= spec.max_repeats {
                 return Err(format!(
-                    "node '{id}': loop.while.field = \"{field}\" must be listed in the schema's \
-                     `required`{at}; a result without it ends the loop after one pass"
+                    "node '{id}': loop.stall.passes must be at least 1 and below \
+                     loop.max_repeats ({})",
+                    spec.max_repeats
                 ));
             }
+            check_loop_field(id, "stall", &stall.field, "stall", NUMBER, &[], schema)?;
         }
         let mut seen = BTreeSet::new();
         for b in &spec.body {
@@ -1398,23 +1439,101 @@ fn validate_loops(def: &WorkflowDef) -> Result<(), String> {
     Ok(())
 }
 
+/// Rule 6 for a loop's `while.field` or `stall.field` (`key`): a dotted path that
+/// the loop node's `schema`, where it declares the path, types as one of `types`
+/// (`op` compares those only), with each of `values` in its `enum`, and lists in
+/// `required`.
+fn check_loop_field(
+    id: &str,
+    key: &str,
+    field: &str,
+    op: &str,
+    types: &[&str],
+    values: &[&str],
+    schema: Option<&Value>,
+) -> Result<(), String> {
+    let segs: Vec<&str> = field.split('.').collect();
+    if segs.iter().any(|s| s.is_empty()) {
+        return Err(format!(
+            "node '{id}': loop.{key}.field must be a dotted path without empty segments; got \"{field}\""
+        ));
+    }
+    let Some(schema) = schema else {
+        return Ok(());
+    };
+    match schema_at(schema, &segs) {
+        Err(Some(seg)) => {
+            return Err(format!(
+                "node '{id}': loop.{key}.field = \"{field}\" is not declared in the node's \
+                 schema (missing segment '{seg}')"
+            ));
+        }
+        Ok(leaf) => {
+            // `dag::condition_holds` and `dag::stalled` never hold on another type.
+            let declared: Vec<&str> = match leaf.get("type") {
+                Some(Value::String(t)) => vec![t.as_str()],
+                Some(Value::Array(ts)) => ts.iter().filter_map(Value::as_str).collect(),
+                _ => vec![],
+            };
+            if !schema_is_dynamic(leaf)
+                && !declared.is_empty()
+                && !declared.iter().any(|t| types.contains(t))
+            {
+                return Err(format!(
+                    "node '{id}': loop.{key}.field = \"{field}\" is declared as {}; `{op}` \
+                     compares {}s",
+                    declared.join("|"),
+                    types[0]
+                ));
+            }
+            if let Some(allowed) = leaf.get("enum").and_then(Value::as_array)
+                && let Some(v) = values
+                    .iter()
+                    .find(|v| !allowed.iter().any(|a| a.as_str() == Some(**v)))
+            {
+                let listed: Vec<String> = allowed
+                    .iter()
+                    .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+                    .collect();
+                return Err(format!(
+                    "node '{id}': loop.{key}.{op} = \"{v}\" is not one of the values the \
+                     schema declares for '{field}' ({})",
+                    listed.join(", ")
+                ));
+            }
+        }
+        Err(None) => {}
+    }
+    if let Some(seg) = unrequired_segment(schema, &segs) {
+        let at = if segs.len() > 1 {
+            format!(" (segment '{seg}')")
+        } else {
+            String::new()
+        };
+        let without = if key == "stall" {
+            "counts as a stalled pass"
+        } else {
+            "ends the loop after one pass"
+        };
+        return Err(format!(
+            "node '{id}': loop.{key}.field = \"{field}\" must be listed in the schema's \
+             `required`{at}; a result without it {without}"
+        ));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Static fanout-type checking (Rule 2b)
 // ---------------------------------------------------------------------------
 
-/// JSON Schema composition / dynamic keys that make a schema's effective type
+/// JSON Schema composition / reference keys that make a schema's effective type
 /// impossible to pin down statically. If any is present we cannot prove the
-/// shape, so the static fanout check bails and the runtime guard takes over.
+/// shape, so the static check bails and the runtime guard takes over.
+/// `additionalProperties` and `patternProperties` are not here: they never change
+/// a declared property or the schema's own `type` (see `schema_at`).
 fn schema_is_dynamic(schema: &Value) -> bool {
-    const DYNAMIC_KEYS: [&str; 7] = [
-        "additionalProperties",
-        "patternProperties",
-        "$ref",
-        "$dynamicRef",
-        "anyOf",
-        "oneOf",
-        "allOf",
-    ];
+    const DYNAMIC_KEYS: [&str; 5] = ["$ref", "$dynamicRef", "anyOf", "oneOf", "allOf"];
     DYNAMIC_KEYS.iter().any(|k| schema.get(*k).is_some())
 }
 
@@ -1468,7 +1587,9 @@ fn fanout_over_proven_nonarray(def: &WorkflowDef, over: &str) -> Option<String> 
 
 /// Walk `segs` through a declared schema's `properties`: `Ok(leaf)`, `Err(Some(seg))`
 /// when a static object schema does not declare `seg`, `Err(None)` when the shape
-/// cannot be proven (a dynamic schema, or no `properties` to check).
+/// cannot be proven (a dynamic schema, no `properties` to check, or an undeclared
+/// `seg` that `additionalProperties` other than `false` or `patternProperties`
+/// may admit). A declared `seg` is walked whatever `additionalProperties` says.
 fn schema_at<'a>(schema: &'a Value, segs: &[&str]) -> Result<&'a Value, Option<String>> {
     let mut cur = schema;
     for seg in segs {
@@ -1476,7 +1597,15 @@ fn schema_at<'a>(schema: &'a Value, segs: &[&str]) -> Result<&'a Value, Option<S
             return Err(None);
         }
         let props = cur.get("properties").ok_or(None)?;
-        cur = props.get(*seg).ok_or_else(|| Some(seg.to_string()))?;
+        cur = match props.get(*seg) {
+            Some(next) => next,
+            None if cur.get("patternProperties").is_some()
+                || cur.get("additionalProperties").is_some_and(|a| *a != false) =>
+            {
+                return Err(None);
+            }
+            None => return Err(Some(seg.to_string())),
+        };
     }
     Ok(cur)
 }
@@ -1701,6 +1830,119 @@ fn model_step(
     model_problems(&unknown, &missing, caller, registered).map_or(Ok(()), Err)
 }
 
+/// The caller session's dispatch policy, as its harness turn record holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CallerPolicy {
+    pub(crate) allow: Vec<String>,
+    pub(crate) deny: Vec<String>,
+}
+
+/// The string entries of a policy list; anything else reads as empty.
+fn glob_list(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+/// A `harness_turn` record's `options.functions`; `None` when the record or its
+/// policy is missing. Pure.
+fn caller_policy_from_turn(turn: &Value) -> Option<CallerPolicy> {
+    let functions = turn
+        .pointer("/options/functions")
+        .filter(|f| f.is_object())?;
+    Some(CallerPolicy {
+        allow: glob_list(functions.get("allow")),
+        deny: glob_list(functions.get("deny")),
+    })
+}
+
+/// `laptop/shell::*` → `(Some("laptop"), "shell::*")`; an id holding a `/`
+/// (`api::get/x`) stays whole. Same rule as the harness's `split_namespace_pattern`.
+fn split_namespace(pattern: &str) -> (Option<&str>, &str) {
+    match pattern.split_once('/') {
+        Some((namespace, id)) if !namespace.is_empty() && !namespace.contains(':') => {
+            (Some(namespace), id)
+        }
+        _ => (None, pattern),
+    }
+}
+
+/// Whether glob `wide` matches every id `narrow` matches: equal, `*`, or a
+/// `<prefix>::*` that `narrow` starts with. Same rule as the harness's `glob_covered`.
+fn covers(wide: &str, narrow: &str) -> bool {
+    wide == narrow
+        || wide == "*"
+        || wide
+            .strip_suffix('*')
+            .is_some_and(|prefix| prefix.ends_with("::") && narrow.starts_with(prefix))
+}
+
+/// The one glob matching what both `a` and `b` match; `None` when they share nothing.
+// shortcut: globs that overlap without one covering the other (`shell::ex*` vs `shell::exec`) count as disjoint, so the node loses the entry; use globset if policies start writing those
+fn intersect_glob(a: &str, b: &str) -> Option<String> {
+    let ((ns_a, a), (ns_b, b)) = (split_namespace(a), split_namespace(b));
+    let namespace = match (ns_a, ns_b) {
+        (Some(x), Some(y)) if x != y => return None,
+        (x, y) => x.or(y),
+    };
+    let id = if covers(a, b) {
+        b
+    } else if covers(b, a) {
+        a
+    } else {
+        return None;
+    };
+    Some(namespace.map_or_else(|| id.to_string(), |ns| format!("{ns}/{id}")))
+}
+
+/// `policy` (any `functions` shape) narrowed to `caller`: each allow glob
+/// intersected with each of the caller's, the caller's denies added, other keys
+/// (`expose`) kept. Pure.
+fn clamp_policy(policy: Value, caller: &CallerPolicy) -> Value {
+    let mut policy = super::tick::normalize_functions(Some(policy)).unwrap_or_else(|| json!({}));
+    let Some(obj) = policy.as_object_mut() else {
+        // validate_def refuses other shapes; never let one through unclamped.
+        return json!({ "allow": [], "deny": caller.deny });
+    };
+    let mut allow: Vec<String> = Vec::new();
+    for ours in glob_list(obj.get("allow")) {
+        for theirs in &caller.allow {
+            if let Some(both) = intersect_glob(&ours, theirs)
+                && !allow.contains(&both)
+            {
+                allow.push(both);
+            }
+        }
+    }
+    let mut deny = glob_list(obj.get("deny"));
+    for glob in &caller.deny {
+        if !deny.contains(glob) {
+            deny.push(glob.clone());
+        }
+    }
+    obj.insert("allow".into(), json!(allow));
+    obj.insert("deny".into(), json!(deny));
+    policy
+}
+
+/// Narrow every node's policy to the caller's: the run default (or the implicit
+/// one) and each node's own `functions`. Pure.
+pub(crate) fn clamp_to_caller(def: &mut WorkflowDef, caller: &CallerPolicy) {
+    let default = def
+        .default_functions
+        .take()
+        .unwrap_or_else(super::tick::implicit_node_functions);
+    def.default_functions = Some(clamp_policy(default, caller));
+    for node in def.nodes.values_mut() {
+        if let Some(own) = node.agent.functions.take() {
+            node.agent.functions = Some(clamp_policy(own, caller));
+        }
+    }
+}
+
 /// Every `filesystem_root` must be absolute, without `..`, and lie inside
 /// the caller's folder with symlinks resolved on this host, so a symlink inside
 /// the caller's folder cannot root a node outside it. Checked once, at start.
@@ -1887,6 +2129,14 @@ async fn caller_workflow_depth(
     Ok(depth)
 }
 
+/// A run that omits `max_concurrency` gets the worker's default, written into the
+/// stored definition: every tick reads one value, a config change never re-caps a
+/// live run, and a run stored before the default existed keeps no cap. Pure.
+pub(crate) fn default_concurrency(def: &mut WorkflowDef, cfg: &crate::config::WorkerConfig) {
+    def.max_concurrency
+        .get_or_insert_with(|| cfg.default_max_concurrency().get());
+}
+
 /// Start a run: validate, resolve the caller session, dedupe on the idempotency
 /// key, persist the Running record, and enqueue the first tick. Fire-and-forget —
 /// the caller gets the `run_id` back immediately and receives the outcome through
@@ -1904,6 +2154,15 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         ));
     }
     validate_folders(&req.definition, req.caller_fs_root.as_deref())?;
+    // `notify` calls a function at run end outside every node policy and the
+    // approval gate, so an agent turn cannot name one (MOT-6005).
+    if req.caller_session_id.is_some() && req.notify.is_some() {
+        return Err(WorkflowError::InvalidDef(
+            "`notify` is for worker callers; from an agent turn make the `harness::observe` \
+             call that `next` gives"
+                .into(),
+        ));
+    }
 
     // The hook-stamped caller/orchestrator session; `None` for a non-agent caller.
     // Used to nest node sessions in the console, to scope the idempotency key
@@ -1958,6 +2217,26 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
     model_step(&mut req.definition, registered.as_ref(), &caller)
         .map_err(WorkflowError::InvalidDef)?;
 
+    // A node never gets more than its caller may call (MOT-6005). Read once and
+    // written into the stored definition, like the model, so retries, loop passes
+    // and fanout copies keep it; a nested run's caller is a clamped node session.
+    if let Some(session_id) = caller_session_id.as_deref() {
+        let turn = state::get_harness_turn(&deps.iii, session_id).await?;
+        let caller = caller_policy_from_turn(&turn).ok_or_else(|| {
+            WorkflowError::InvalidDef(format!(
+                "the dispatch policy of session `{session_id}` could not be read, so the run \
+                 was not started"
+            ))
+        })?;
+        clamp_to_caller(&mut req.definition, &caller);
+        // validate_def checked the def's own denies; the caller's were just added.
+        if let Some(why) = submit_blocked(&req.definition) {
+            return Err(WorkflowError::InvalidDef(format!(
+                "{why}; the entry comes from the dispatch policy of session `{session_id}`"
+            )));
+        }
+    }
+
     let _idem_guard = match &idem_key {
         Some(_) => Some(deps.locks.guard(IDEM_LOCK).await),
         None => None,
@@ -1978,6 +2257,7 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
     if let Some(key) = &idem_key {
         state::put_idem(&deps.iii, key, &run_id).await?;
     }
+    default_concurrency(&mut req.definition, &*deps.cfg().await);
     state::put_def(&deps.iii, &run_id, &req.definition).await?;
 
     let now = deps.now_ms();
@@ -1997,6 +2277,11 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         caller_fs_root: req.caller_fs_root,
         title: req.title,
         idem_key,
+        // Every attempt is counted from the start.
+        usage: crate::types::Usage {
+            complete: true,
+            ..Default::default()
+        },
         created_at: now,
         updated_at: now,
     };
@@ -2509,6 +2794,181 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn notify_is_refused_from_a_session_caller() {
+        let req = flat(|v| {
+            v["caller_session_id"] = json!("s_chat");
+            v["notify"] = json!({ "function_id": "myworker::wf-done" });
+        })
+        .expect("StartRequest with caller_session_id and notify");
+        let err = handle(&offline_deps(), req).await.unwrap_err().to_string();
+        assert!(err.contains("`notify` is for worker callers"), "{err}");
+    }
+
+    fn caller(allow: &[&str], deny: &[&str]) -> CallerPolicy {
+        CallerPolicy {
+            allow: allow.iter().map(|s| s.to_string()).collect(),
+            deny: deny.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn intersect_glob_keeps_the_narrower_glob_or_nothing() {
+        for (a, b, want) in [
+            ("shell::exec", "shell::exec", Some("shell::exec")),
+            ("*", "shell::exec", Some("shell::exec")),
+            ("shell::exec", "*", Some("shell::exec")),
+            ("shell::*", "shell::exec", Some("shell::exec")),
+            ("shell::exec", "shell::*", Some("shell::exec")),
+            ("a::*", "b::*", None),
+            ("a::*", "a::b::*", Some("a::b::*")),
+            ("a::b::*", "a::*", Some("a::b::*")),
+            ("shell::exec", "shell::read", None),
+            ("laptop/shell::*", "shell::exec", Some("laptop/shell::exec")),
+            ("laptop/x", "hub/x", None),
+            ("laptop/*", "*", Some("laptop/*")),
+            ("api::get/x", "api::*", Some("api::get/x")),
+            // The shortcut: overlapping globs where neither contains the other.
+            ("shell::ex*", "shell::exec", None),
+            ("*", "shell::ex*", Some("shell::ex*")),
+        ] {
+            assert_eq!(intersect_glob(a, b).as_deref(), want, "{a} ∩ {b}");
+        }
+    }
+
+    #[test]
+    fn clamp_policy_narrows_every_shape_and_adds_the_callers_denies() {
+        let narrow = caller(&["shell::*", "web::fetch"], &["shell::rm", "approval::*"]);
+        let router = ["router::chat", "router::complete"];
+        assert_eq!(
+            clamp_policy(json!(["*", "shell::exec"]), &narrow),
+            json!({
+                "allow": ["shell::*", "web::fetch", "shell::exec"],
+                "deny": [router[0], router[1], "shell::rm", "approval::*"],
+            })
+        );
+        assert_eq!(
+            clamp_policy(json!("web::fetch"), &narrow)["allow"],
+            json!(["web::fetch"])
+        );
+        // Deny union without duplicates, `expose` kept.
+        assert_eq!(
+            clamp_policy(
+                json!({"allow": ["db::*"], "deny": ["approval::*"], "expose": "native"}),
+                &narrow
+            ),
+            json!({
+                "allow": [],
+                "deny": ["approval::*", router[0], router[1], "shell::rm"],
+                "expose": "native",
+            })
+        );
+        // A deny-only policy stays allow-empty; a caller allowing nothing empties the allow.
+        assert_eq!(
+            clamp_policy(json!({"deny": ["x"]}), &narrow)["allow"],
+            json!([])
+        );
+        assert_eq!(
+            clamp_policy(json!(["*"]), &caller(&[], &[]))["allow"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn a_console_caller_adds_its_denies_to_an_allow_everything_node() {
+        let console = caller(&["*"], &["approval::*", "configuration::register"]);
+        let got = clamp_policy(json!(["*"]), &console);
+        assert_eq!(got["allow"], json!(["*"]));
+        let deny = got["deny"].as_array().unwrap();
+        assert!(deny.contains(&json!("approval::*")), "{got}");
+        assert!(deny.contains(&json!("configuration::register")), "{got}");
+    }
+
+    #[test]
+    fn a_sub_run_node_keeps_workflow_start_only_when_the_caller_may() {
+        let node = json!(["workflow::start", "workflow::on-run-completed"]);
+        assert_eq!(
+            clamp_policy(node.clone(), &caller(&["*"], &[]))["allow"],
+            node
+        );
+        assert_eq!(
+            clamp_policy(node, &caller(&["shell::*"], &[]))["allow"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn clamp_to_caller_narrows_the_default_and_each_node() {
+        let mut def = well_formed_def();
+        def.nodes.get_mut("plan").unwrap().agent.functions = Some(json!(["*"]));
+        clamp_to_caller(&mut def, &caller(&["web::fetch"], &["approval::*"]));
+        // No default_functions: the implicit default is narrowed and stored.
+        let default = def.default_functions.as_ref().unwrap();
+        assert_eq!(default["allow"], json!(["web::fetch"]));
+        assert!(
+            default["deny"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("workflow::*")),
+            "{default}"
+        );
+        let plan = def.nodes["plan"].agent.functions.as_ref().unwrap();
+        assert_eq!(plan["allow"], json!(["web::fetch"]));
+        assert!(
+            plan["deny"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("approval::*"))
+        );
+        assert!(def.nodes["summarize"].agent.functions.is_none());
+    }
+
+    #[test]
+    fn a_caller_deny_on_submit_is_caught_after_the_clamp() {
+        // `plan` and `read` are JSON nodes; the def itself passes validate_def.
+        let mut def = well_formed_def();
+        assert_eq!(submit_blocked(&def), None);
+        clamp_to_caller(&mut def, &caller(&["*"], &["workflow-result::*"]));
+        let why = submit_blocked(&def).expect("the caller's deny blocks submit");
+        assert!(why.contains("deny entry \"workflow-result::*\""), "{why}");
+
+        // Any glob the harness would match counts, not only exact and trailing `*`.
+        for glob in [
+            "workflow-result::submi?",
+            "workflow-*::submit",
+            "{a,workflow-result}::*",
+        ] {
+            let mut def = well_formed_def();
+            clamp_to_caller(&mut def, &caller(&["*"], &[glob]));
+            assert!(submit_blocked(&def).is_some(), "{glob}");
+        }
+
+        let mut def = well_formed_def();
+        clamp_to_caller(&mut def, &caller(&["*"], &["approval::*"]));
+        assert_eq!(submit_blocked(&def), None);
+    }
+
+    #[test]
+    fn caller_policy_is_the_turn_records_options_functions() {
+        let turn = json!({"options": {"functions": {"allow": ["*"], "deny": ["approval::*"], "expose": "agent_call"}}});
+        assert_eq!(
+            caller_policy_from_turn(&turn),
+            Some(caller(&["*"], &["approval::*"]))
+        );
+        assert_eq!(
+            caller_policy_from_turn(&json!({"options": {"functions": {"allow": ["x"]}}})),
+            Some(caller(&["x"], &[]))
+        );
+        for missing in [
+            Value::Null,
+            json!({}),
+            json!({"options": {}}),
+            json!({"options": {"functions": null}}),
+        ] {
+            assert_eq!(caller_policy_from_turn(&missing), None, "{missing}");
+        }
+    }
+
     /// `well_formed_def` with `plan` rooted at `folder`.
     fn folder_def(folder: &str) -> WorkflowDef {
         let mut def = well_formed_def();
@@ -2957,6 +3417,35 @@ mod tests {
     }
 
     #[test]
+    fn rejects_fanout_over_non_array_leaf_in_closed_schema() {
+        // `additionalProperties: false` (OpenAI strict mode) closes the object; it
+        // does not hide the type of a declared property.
+        let mut def = well_formed_def();
+        for (docs, ty) in [
+            (json!({"type": "string"}), "string"),
+            (
+                json!({"type": "object", "additionalProperties": false}),
+                "object",
+            ),
+        ] {
+            def.nodes.get_mut("plan").unwrap().agent.output = Some(json!({
+                "type": "json",
+                "schema": {"type": "object", "additionalProperties": false,
+                           "properties": {"docs": docs}, "required": ["docs"]}
+            }));
+            let err = validate_def(&def).unwrap_err().to_string();
+            assert!(err.contains(&format!("resolves to a {ty}")), "{err}");
+        }
+        // An undeclared key that `additionalProperties` may admit defers to the runtime.
+        def.nodes.get_mut("plan").unwrap().agent.output = Some(json!({
+            "type": "json",
+            "schema": {"type": "object", "properties": {},
+                       "additionalProperties": {"type": "array"}}
+        }));
+        assert!(validate_def(&def).is_ok());
+    }
+
+    #[test]
     fn fanout_over_unprovable_leaf_defers_to_runtime() {
         // A union that includes "array" (or any dynamic schema) can't be proven
         // non-array statically, so start must NOT reject it — the runtime guard
@@ -3066,20 +3555,39 @@ mod tests {
         let err = refusal(json!({"nodes": {"v": {"task": "t", "loop": {
             "while": {"field": "verdict", "equals": "x"}, "max_repeats": 1, "until": 1}}}}));
         assert!(err.contains("until") && err.contains("Shape: "), "{err}");
+        // A request with a number operator, a stall stop and more than 9 repeats.
+        let req: StartRequest = serde_json::from_value(json!({"nodes": {
+            "w": {"task": "t"},
+            "v": {"task": "t", "reads": "w", "schema": {"type": "object",
+                    "properties": {"errors": {"type": "integer"}}, "required": ["errors"]},
+                  "loop": {"body": ["w"], "while": {"field": "errors", "gt": 0},
+                           "max_repeats": 20, "stall": {"field": "errors", "passes": 2}}}}}))
+        .expect("request parses");
+        let spec = req.definition.nodes["v"].loop_spec.as_ref().expect("loop");
+        assert_eq!(
+            (spec.cond.gt.clone(), spec.max_repeats),
+            (Some(serde_json::Number::from(0)), 20)
+        );
+        assert_eq!(
+            validate_def(&req.definition).map_err(|e| e.to_string()),
+            Ok(())
+        );
     }
 
     #[test]
     fn rejects_loop_max_repeats_out_of_range() {
-        for n in [0, 10] {
+        for n in [0, 101] {
             let err = loop_err(|v| v["nodes"]["verify"]["loop"]["max_repeats"] = json!(n));
             assert!(
-                err.contains("node 'verify': loop.max_repeats must be between 1 and 9"),
+                err.contains("node 'verify': loop.max_repeats must be between 1 and 100"),
                 "{err}"
             );
         }
-        let mut v = loop_json();
-        v["nodes"]["verify"]["loop"]["max_repeats"] = json!(9);
-        assert_eq!(check_loop(v), Ok(()));
+        for n in [9, 10, 100] {
+            let mut v = loop_json();
+            v["nodes"]["verify"]["loop"]["max_repeats"] = json!(n);
+            assert_eq!(check_loop(v), Ok(()), "{n}");
+        }
     }
 
     #[test]
@@ -3100,6 +3608,244 @@ mod tests {
         let err = loop_err(|v| v["nodes"]["verify"]["loop"]["while"]["equals"] = json!(""));
         assert!(
             err.contains("node 'verify': loop.while.equals must not be empty"),
+            "{err}"
+        );
+        for (op, operand) in [
+            ("not_equals", json!("")),
+            ("in", json!([])),
+            ("in", json!(["pass", ""])),
+        ] {
+            let err = loop_err(|v| {
+                v["nodes"]["verify"]["loop"]["while"] = json!({"field": "verdict", op: operand});
+            });
+            assert!(
+                err.contains(&format!("node 'verify': loop.while.{op} must not be empty")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn loop_while_takes_exactly_one_operator() {
+        for (cond, got) in [
+            (json!({"field": "verdict"}), "none"),
+            (
+                json!({"field": "verdict", "equals": "reject", "not_equals": "pass"}),
+                "equals, not_equals",
+            ),
+        ] {
+            let err = loop_err(|v| v["nodes"]["verify"]["loop"]["while"] = cond);
+            assert!(
+                err.contains(&format!(
+                    "node 'verify': loop.while takes exactly one operator of equals, not_equals, \
+                     in, lt, lte, gt, gte and is; got {got}"
+                )),
+                "{err}"
+            );
+        }
+    }
+
+    /// `loop_json` with `verify` answering `{"verdict", "errors": integer, "done": boolean}`.
+    fn typed_loop(edit: impl FnOnce(&mut Value)) -> Result<(), String> {
+        let mut v = loop_json();
+        let schema = &mut v["nodes"]["verify"]["agent"]["output"]["schema"];
+        schema["properties"]["errors"] = json!({"type": "integer"});
+        schema["properties"]["done"] = json!({"type": "boolean"});
+        schema["required"] = json!(["verdict", "findings", "errors", "done"]);
+        edit(&mut v);
+        check_loop(v)
+    }
+
+    #[test]
+    fn loop_operators_are_checked_against_the_declared_type() {
+        let ok = [
+            json!({"field": "verdict", "not_equals": "pass"}),
+            json!({"field": "verdict", "in": ["reject"]}),
+            json!({"field": "errors", "lt": 1}),
+            json!({"field": "errors", "lte": 0}),
+            json!({"field": "errors", "gt": 0}),
+            json!({"field": "errors", "gte": 1.5}),
+            json!({"field": "done", "is": false}),
+        ];
+        for cond in ok {
+            assert_eq!(
+                typed_loop(|v| v["nodes"]["verify"]["loop"]["while"] = cond.clone()),
+                Ok(()),
+                "{cond}"
+            );
+        }
+        let bad = [
+            (
+                json!({"field": "errors", "equals": "0"}),
+                "errors",
+                "integer",
+                "`equals` compares strings",
+            ),
+            (
+                json!({"field": "verdict", "gt": 0}),
+                "verdict",
+                "string",
+                "`gt` compares numbers",
+            ),
+            (
+                json!({"field": "errors", "is": true}),
+                "errors",
+                "integer",
+                "`is` compares booleans",
+            ),
+            (
+                json!({"field": "done", "lt": 1}),
+                "done",
+                "boolean",
+                "`lt` compares numbers",
+            ),
+        ];
+        for (cond, field, ty, tail) in bad {
+            let err = typed_loop(|v| v["nodes"]["verify"]["loop"]["while"] = cond.clone())
+                .expect_err("a type the operator does not compare is refused");
+            assert!(
+                err.contains(&format!(
+                    "node 'verify': loop.while.field = \"{field}\" is declared as {ty}; {tail}"
+                )),
+                "{err}"
+            );
+        }
+        // A number field may be declared `number` or `integer`.
+        assert_eq!(
+            typed_loop(|v| {
+                v["nodes"]["verify"]["agent"]["output"]["schema"]["properties"]["errors"] =
+                    json!({"type": ["number", "null"]});
+                v["nodes"]["verify"]["loop"]["while"] = json!({"field": "errors", "gt": 0});
+            }),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn closed_schema_still_checks_loop_fields() {
+        // OpenAI strict mode puts `additionalProperties: false` on every object.
+        let strict = |v: &mut Value| {
+            let schema = &mut v["nodes"]["verify"]["agent"]["output"]["schema"];
+            schema["additionalProperties"] = json!(false);
+            schema["properties"]["meta"] = json!({"type": "object",
+                "additionalProperties": false,
+                "properties": {"n": {"type": "string"}}, "required": ["n"]});
+            schema["required"] = json!(["verdict", "findings", "errors", "done", "meta"]);
+        };
+        let gt = |field: &str| json!({"field": field, "gt": 0});
+        let cases = [
+            (
+                gt("meta.n"),
+                "loop.while.field = \"meta.n\" is declared as string; `gt` compares numbers",
+            ),
+            (
+                gt("meta"),
+                "loop.while.field = \"meta\" is declared as object; `gt` compares numbers",
+            ),
+            (
+                gt("meta.gone"),
+                "loop.while.field = \"meta.gone\" is not declared in the node's schema \
+                 (missing segment 'gone')",
+            ),
+        ];
+        for (cond, msg) in cases {
+            let err = typed_loop(|v| {
+                strict(v);
+                v["nodes"]["verify"]["loop"]["while"] = cond.clone();
+            })
+            .expect_err("a closed schema is still checked");
+            assert!(err.contains(&format!("node 'verify': {msg}")), "{err}");
+        }
+        let err = typed_loop(|v| {
+            strict(v);
+            v["nodes"]["verify"]["loop"]["max_repeats"] = json!(5);
+            v["nodes"]["verify"]["loop"]["stall"] = json!({"field": "verdict", "passes": 1});
+        })
+        .expect_err("a closed schema is still checked");
+        assert!(
+            err.contains(
+                "loop.stall.field = \"verdict\" is declared as string; `stall` compares numbers"
+            ),
+            "{err}"
+        );
+        assert_eq!(
+            typed_loop(|v| {
+                strict(v);
+                v["nodes"]["verify"]["loop"]["while"] = gt("errors");
+            }),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn rejects_loop_string_operand_outside_declared_enum() {
+        for (op, operand, bad) in [
+            ("not_equals", json!("fail"), "fail"),
+            ("in", json!(["reject", "redo"]), "redo"),
+        ] {
+            let err = loop_err(|v| {
+                v["nodes"]["verify"]["loop"]["while"] = json!({"field": "verdict", op: operand});
+            });
+            assert!(
+                err.contains(&format!(
+                    "node 'verify': loop.while.{op} = \"{bad}\" is not one of the values the \
+                     schema declares for 'verdict' (pass, reject)"
+                )),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn loop_stall_needs_a_required_number_field_and_fewer_passes_than_repeats() {
+        let with_stall = |stall: Value| {
+            typed_loop(|v| {
+                v["nodes"]["verify"]["loop"]["max_repeats"] = json!(5);
+                v["nodes"]["verify"]["loop"]["stall"] = stall;
+            })
+        };
+        assert_eq!(with_stall(json!({"field": "errors", "passes": 2})), Ok(()));
+        for passes in [0, 5] {
+            let err = with_stall(json!({"field": "errors", "passes": passes}))
+                .expect_err("passes out of range");
+            assert!(
+                err.contains(
+                    "node 'verify': loop.stall.passes must be at least 1 and below \
+                     loop.max_repeats (5)"
+                ),
+                "{err}"
+            );
+        }
+        let cases = [
+            (
+                "verdict",
+                "loop.stall.field = \"verdict\" is declared as string; `stall` compares numbers",
+            ),
+            (
+                "gone",
+                "loop.stall.field = \"gone\" is not declared in the node's schema (missing segment 'gone')",
+            ),
+            (
+                "a..b",
+                "loop.stall.field must be a dotted path without empty segments; got \"a..b\"",
+            ),
+        ];
+        for (field, msg) in cases {
+            let err = with_stall(json!({"field": field, "passes": 1})).expect_err(field);
+            assert!(err.contains(&format!("node 'verify': {msg}")), "{err}");
+        }
+        let err = typed_loop(|v| {
+            v["nodes"]["verify"]["loop"]["max_repeats"] = json!(5);
+            v["nodes"]["verify"]["loop"]["stall"] = json!({"field": "errors", "passes": 1});
+            v["nodes"]["verify"]["agent"]["output"]["schema"]["required"] =
+                json!(["verdict", "findings"]);
+        })
+        .expect_err("an unrequired stall field is refused");
+        assert!(
+            err.contains(
+                "node 'verify': loop.stall.field = \"errors\" must be listed in the schema's \
+                 `required`; a result without it counts as a stalled pass"
+            ),
             "{err}"
         );
     }
@@ -3292,8 +4038,8 @@ mod tests {
             });
             assert!(
                 err.contains(&format!(
-                    "node 'verify': loop.while.field = \"verdict\" is declared as {shown}; the \
-                     loop compares strings only"
+                    "node 'verify': loop.while.field = \"verdict\" is declared as {shown}; \
+                     `equals` compares strings"
                 )),
                 "{err}"
             );
@@ -3445,6 +4191,51 @@ mod tests {
         assert_eq!(
             validate_def(&req.definition).map_err(|e| e.to_string()),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn reads_path_needs_a_json_node_that_declares_it() {
+        let check = |reads: Value, plan: Value| {
+            let req = parse(json!({"nodes": {
+                "plan": plan,
+                "crit": {"task": "t", "fanout": ["a", "b"]},
+                "use": {"task": "t", "reads": reads}
+            }}));
+            validate_def(&req.definition).map_err(|e| e.to_string())
+        };
+        let json_plan = json!({"task": "t",
+            "schema": {"type": "object", "properties": {"summary": {"type": "string"}}}});
+        assert_eq!(check(json!("plan.summary"), json_plan.clone()), Ok(()));
+        assert_eq!(
+            check(json!(["plan", "plan.summary"]), json_plan.clone()),
+            Ok(())
+        );
+        let open = json!({"task": "t",
+            "schema": {"type": "object", "additionalProperties": true}});
+        assert_eq!(
+            check(json!("plan.extra"), open),
+            Ok(()),
+            "a dynamic schema defers to the run"
+        );
+
+        let err = check(json!("plan.sumary"), json_plan).unwrap_err();
+        assert!(
+            err.contains(
+                "node 'use': reads \"plan.sumary\" is not declared in node 'plan's schema \
+                 (missing segment 'sumary')"
+            ),
+            "{err}"
+        );
+        let err = check(json!("plan.summary"), json!({"task": "t"})).unwrap_err();
+        assert!(
+            err.contains("but 'plan' has no `schema`, so its result is text"),
+            "{err}"
+        );
+        let err = check(json!(["plan", "crit.score"]), json!({"task": "t"})).unwrap_err();
+        assert!(
+            err.contains("node 'use': reads \"crit.score\" picks a field, but 'crit' is a fanout"),
+            "{err}"
         );
     }
 
@@ -3739,11 +4530,15 @@ mod tests {
                 "node `a`: write the bare id `b.x`, not `node:b.x`",
             ),
             (
-                node(json!({"reads": "b.result"})),
-                "node `a`: `reads` takes a whole result; only `fanout` takes a path. Write `b`",
+                node(json!({"reads": ["b", "b..x"]})),
+                "node `a`: `reads` \"b..x\" has an empty path segment: write \"b\" or \"b.<field>\"",
             ),
             (
                 node(json!({"reads": "x"})),
+                "node `a`: `reads` names `x`, which is not a node (nodes: a, b). Omit `reads`",
+            ),
+            (
+                node(json!({"reads": "x.y"})),
                 "node `a`: `reads` names `x`, which is not a node (nodes: a, b). Omit `reads`",
             ),
             (

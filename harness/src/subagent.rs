@@ -151,7 +151,12 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
     } else {
         ""
     };
-    let text = format!("{ids}{reuse_note}");
+    let text = format!(
+        "{ids}{reuse_note}\nTo wait for its result: arm a wake on the destination its task \
+         writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
+         arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` gives \
+         child health; its transcript is partial while status is running."
+    );
     ResultData {
         content: vec![ContentBlock::text(text)],
         is_error: false,
@@ -450,7 +455,7 @@ async fn seed_child(
         .unwrap_or(false);
 
     let ChildFunctions {
-        policy: functions,
+        policy: mut functions,
         dispatch_only,
     } = child_functions(
         cfg,
@@ -459,12 +464,13 @@ async fn seed_child(
         orchestrator,
     );
 
-    let preload_policy = crate::policy::CompiledPolicy::from(functions.as_ref());
     // Resolve the agent profile (if any) before anything else fallible — an
-    // unknown id must not leave a session behind.
+    // unknown id must not leave a session behind. It clamps `functions` to the
+    // profile's `functions_policy` AFTER the discovery grants were unioned in,
+    // so those survive only where the profile allows them.
     let agent = match agent_id {
         Some(id) => Some(
-            crate::agents::resolve(deps, cfg, id, &preload_policy)
+            crate::agents::resolve(deps, cfg, id, &mut functions)
                 .await
                 .map_err(|error| {
                     if inherited {
@@ -482,6 +488,7 @@ async fn seed_child(
         ),
         None => None,
     };
+    let preload_policy = crate::policy::CompiledPolicy::from(functions.as_ref());
     let display = normalize_display(merged_display(req.display.as_ref(), agent.as_ref()).as_ref())?;
 
     let agent_route = agent
@@ -641,6 +648,9 @@ async fn seed_child(
         // language the root session pinned. A parentless spawn has none to
         // copy; a reused child session keeps its own (`send::seed_new`).
         response_language: parent_record.and_then(|p| p.options.response_language.clone()),
+        // Composer args are the person's picks for their own chat: never
+        // inherited, so a child's runtime context has no Composer line.
+        composer_args: None,
         max_validation_retries: req
             .options
             .as_ref()
@@ -1239,6 +1249,7 @@ mod tests {
                 seeded_contracts: None,
                 system_prompt_ref: None,
                 response_language: None,
+                composer_args: None,
             },
             calls: Default::default(),
             parent: None,
@@ -1277,6 +1288,7 @@ mod tests {
             name: Some("Linkly".into()),
             icon: None,
             color: None,
+            functions_policy: None,
         });
         record
     }
@@ -2125,8 +2137,85 @@ mod tests {
         );
     }
 
+    /// The `seed_child` order: `child_functions` unions the discovery grants,
+    /// THEN `agents::resolve` clamps to the profile's `functions_policy`, so a
+    /// grant survives only where the profile allows it. Holds for a parentless
+    /// spawn and for an in-turn child that inherits a clamped parent's profile.
+    #[test]
+    fn a_profile_policy_clamps_the_child_after_the_discovery_grants() {
+        let cfg = WorkerConfig::default();
+        let ceiling = |allow: &[&str]| FunctionPolicy {
+            allow: allow.iter().map(|s| s.to_string()).collect(),
+            deny: vec!["shell::*".into()],
+            expose: Default::default(),
+        };
+        let spawn = |parent: Option<&TurnRecord>,
+                     requested: Option<&FunctionPolicy>,
+                     profile: &FunctionPolicy| {
+            let mut child = child_functions(&cfg, parent, requested, false);
+            policy::clamp_to(&mut child.policy, profile);
+            child
+        };
+        let narrow = FunctionPolicy {
+            allow: vec!["state::get".into(), "state::set".into()],
+            deny: vec![],
+            expose: Default::default(),
+        };
+
+        let child = spawn(None, Some(&narrow), &ceiling(&["state::get"]));
+        assert_eq!(child.policy.as_ref().unwrap().allow, vec!["state::get"]);
+        let compiled = policy::CompiledPolicy::from(child.policy.as_ref());
+        for id in [
+            "state::set",
+            "engine::functions::list",
+            "directory::skills::get",
+            "shell::exec",
+            "harness::spawn",
+        ] {
+            assert!(!compiled.allows(id), "{id} must be clamped away");
+        }
+        // The dropped grants stay in `dispatch_only`, which only filters the
+        // native toolset: nothing is seeded or granted from them.
+        assert!(
+            child
+                .dispatch_only
+                .contains(&"engine::functions::list".to_string())
+        );
+        assert_eq!(
+            child_contract_ids(child.policy.as_ref(), &child.dispatch_only, "", None),
+            vec!["state::get"]
+        );
+
+        // A profile that allows discovery keeps that grant, and only that one.
+        let child = spawn(
+            None,
+            Some(&narrow),
+            &ceiling(&["state::get", "engine::functions::*"]),
+        );
+        let compiled = policy::CompiledPolicy::from(child.policy.as_ref());
+        assert!(compiled.allows("engine::functions::list"));
+        assert!(compiled.allows("engine::functions::info"));
+        assert!(!compiled.allows("directory::skills::get"));
+
+        // An in-turn child of a clamped parent inherits the profile and is
+        // clamped again: the grants unioned onto the parent's list drop out.
+        let mut parent = parent_record(None);
+        parent.options.functions =
+            spawn(None, Some(&broad_policy()), &ceiling(&["state::get"])).policy;
+        let child = spawn(Some(&parent), None, &ceiling(&["state::get"]));
+        assert_eq!(child.policy.as_ref().unwrap().allow, vec!["state::get"]);
+        let compiled = policy::CompiledPolicy::from(child.policy.as_ref());
+        assert!(compiled.allows("state::get"));
+        assert!(!compiled.allows("state::set"));
+        assert!(!compiled.allows("engine::functions::list"));
+    }
+
     #[test]
     fn spawned_result_is_compact_for_fresh_and_reused_children() {
+        const WAIT: &str = "\nTo wait for its result: arm a wake on the destination its task \
+             writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
+             arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` \
+             gives child health; its transcript is partial while status is running.";
         let fresh = spawned_result(&ChildIds {
             session_id: "s_child".into(),
             turn_id: "t_child".into(),
@@ -2134,9 +2223,9 @@ mod tests {
         });
         assert_eq!(
             fresh.content,
-            vec![ContentBlock::text(
-                r#"{"child_session_id":"s_child","child_turn_id":"t_child"}"#,
-            )]
+            vec![ContentBlock::text(format!(
+                r#"{{"child_session_id":"s_child","child_turn_id":"t_child"}}{WAIT}"#,
+            ))]
         );
         assert_eq!(
             fresh.details,
@@ -2155,11 +2244,11 @@ mod tests {
         });
         assert_eq!(
             reused.content,
-            vec![ContentBlock::text(
-                "{\"child_session_id\":\"s_child\",\"child_turn_id\":\"t_child\"}\nreused: \
+            vec![ContentBlock::text(format!(
+                "{{\"child_session_id\":\"s_child\",\"child_turn_id\":\"t_child\"}}\nreused: \
                  the named session already existed (inside your own tree) — its prior transcript is \
-                 retained and this task was appended to it.",
-            )]
+                 retained and this task was appended to it.{WAIT}",
+            ))]
         );
         assert_eq!(
             reused.details,
@@ -2241,6 +2330,7 @@ mod tests {
                 name: Some(name.to_string()),
                 icon: None,
                 color: None,
+                functions_policy: None,
             },
             prompt: format!("You are {name}. Work."),
             skills: Vec::new(),

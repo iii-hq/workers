@@ -1,0 +1,12 @@
+version: 1
+
+# Router-internal entry points: only llm-router should call these.
+rules:
+  - '!provider::antigravity::stream'
+  - '!provider::antigravity::abort'
+  - '!provider::antigravity::on_router_ready'
+  # Spawns `agy models` and re-registers the catalog: a person presses Check again, not an agent.
+  - '!provider::antigravity::refresh_models'
+  # Console and configuration plumbing. provider::antigravity::status stays callable: no secrets.
+  - '!provider-antigravity::ui-content'
+  - '!provider-antigravity::on-config-change'

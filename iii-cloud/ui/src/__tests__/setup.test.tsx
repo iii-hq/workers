@@ -158,6 +158,48 @@ describe('sign in (First1)', () => {
     expect(h.calls.filter((c) => JSON.stringify(c).includes('k-123')).map((c) => c.id)).toEqual(['secrets::set'])
   })
 
+  it('a secret this save created is deleted when the key is definitively refused; never an existing one, never on a timeout', async () => {
+    const cases = [
+      [[], 'KEY_REJECTED', 1],
+      [[], 'KEY_SIGN_IN_UNAVAILABLE', 1],
+      [[{ name: 'IIICLOUD_API_KEY' }], 'KEY_REJECTED', 0],
+      [[], 'TIMEOUT', 0],
+    ] as const
+    for (const [existing, code, deletes] of cases) {
+      const refuse = Object.assign(new Error('no'), { code })
+      const h = await mount(
+        { ...boards['setup-signin'].status, connection: { ...cardRecords.signedOut } },
+        ctx({ at: 'setup' }),
+        { 'secrets::list': { secrets: existing }, 'iii-cloud::connect': refuse },
+      )
+      await click(btn("Can't use a browser here? Use an API key"))
+      await type(el.querySelector('input[type="password"]'), 'k-123')
+      await click(btn('Save key'))
+      await flush()
+      expect(of(h, 'iii-cloud::connect').at(-1)).toEqual({ method: 'api_key', secret: 'IIICLOUD_API_KEY' })
+      expect(of(h, 'secrets::delete')).toHaveLength(deletes)
+      if (deletes) expect(of(h, 'secrets::delete')[0]).toEqual({ name: 'IIICLOUD_API_KEY' })
+    }
+  })
+
+  it('KEY_SIGN_IN_UNAVAILABLE: plain words and a browser sign-in, not an error about ids', async () => {
+    const err = Object.assign(new Error("This iii cloud can't sign in with an API key yet."), {
+      code: 'KEY_SIGN_IN_UNAVAILABLE',
+    })
+    const h = await mount(
+      { ...boards['setup-signin'].status, connection: { ...cardRecords.signedOut } },
+      ctx({ at: 'setup' }),
+      { 'iii-cloud::connect': (p: Record<string, unknown>) => (p.method === 'api_key' ? Promise.reject(err) : {}) },
+    )
+    await click(btn("Can't use a browser here? Use an API key"))
+    await type(el.querySelector('input[type="password"]'), 'k-123')
+    await click(btn('Save key'))
+    expect(text()).toContain("can't sign in with an API key yet. Sign in with the browser instead.")
+    expect(text()).not.toContain('Something went wrong')
+    await click(btn('Sign in with the browser'))
+    expect(lastCall(h.calls)).toEqual({ id: 'iii-cloud::connect', payload: { method: 'browser' } })
+  })
+
   it('BROWSER_SIGN_IN_UNAVAILABLE: a warn panel with Try again; the key opens with its name focused', async () => {
     const err = Object.assign(new Error('This iii cloud does not accept worker sign-in yet; use an API key.'), {
       code: 'BROWSER_SIGN_IN_UNAVAILABLE',
@@ -260,7 +302,7 @@ describe('Change: each row opens in place, one at a time', () => {
     )
     expect(text()).toContain('iii-hq/registry on GitHub')
     expect(text()).toContain('4 uncommitted changes; they stay in your folder')
-    expect(text()).toContain('Another folder reads again')
+    expect(text()).toContain('To use another folder, click the folder above.')
     expect(el.querySelector('[role=alertdialog]')).toBeNull()
     expect(btn('Let your agent edit this folder instead of a copy')).toBeTruthy()
     await type(el.querySelector('[data-directory-picker]'), '/home/you/workspaces/other')
@@ -413,6 +455,64 @@ describe('Change: each row opens in place, one at a time', () => {
     expect(
       plainMessage({ code: 'NO_PROJECT', message: 'No environment is selected. Call iii-cloud::project::use.' }),
     ).not.toContain('iii-cloud::')
+  })
+
+  it("a test fixture is never the default compose file, though it is listed first and is the environment's own", async () => {
+    const fixture = 'apps/iii-api/test/race/worker-compose.yaml'
+    const real = 'apps/iii-api/worker-compose.yaml'
+    const file = (path: string) => ({ path, choosable: true, suggested_environment: null, issue: null, workers: 2 })
+    const s = boards['setup-existing'].status
+    await mount(
+      {
+        ...s,
+        project: { ...s.project!, environment: { ...s.project!.environment!, manifest: fixture } },
+        compose_files: [file(fixture), file(real)],
+      },
+      ctx({ at: 'setup', step: 'confirm' }),
+    )
+    expect(detail('Compose file')?.value).toBe(real)
+    await click(changeOf('Compose file') ?? null)
+    expect(radios('Compose file the cloud runs').map((r) => r.textContent)).toEqual([
+      `${real}Recommended · 2 workers`,
+      `${fixture}Looks like a test file · 2 workers`,
+    ])
+    await click(radio('Compose file the cloud runs', fixture) ?? null)
+    expect(checked('Compose file the cloud runs')).toContain(fixture)
+  })
+
+  it('among test-looking files only, the environment keeps its own compose file', async () => {
+    const own = 'examples/b/worker-compose.yaml'
+    const other = 'examples/a/worker-compose.yaml'
+    const file = (path: string) => ({ path, choosable: true, suggested_environment: null, issue: null, workers: 2 })
+    const s = boards['setup-existing'].status
+    await mount(
+      {
+        ...s,
+        project: {
+          ...s.project!,
+          environment: { ...s.project!.environment!, manifest: own },
+          environments: s.project!.environments.map((e) => ({ ...e, manifest: own })),
+          // The environment on screen is the cloud project's: its file is the one to keep.
+          cloud_projects: s.project!.cloud_projects?.map((c) => ({
+            ...c,
+            environments: c.environments?.map((e) => ({ ...e, manifest: own })),
+          })),
+        },
+        compose_files: [file(other), file(own)],
+      },
+      ctx({ at: 'setup', step: 'confirm' }),
+    )
+    expect(detail('Compose file')?.value).toBe(own)
+  })
+
+  it('adding a folder of a project iii cloud already has still lists its compose files', async () => {
+    const s = boards['setup-existing'].status
+    const file = { path: 'worker-compose.yaml', choosable: true, suggested_environment: null, issue: null, workers: 1 }
+    await mount(
+      { ...s, compose_files: [], candidate: { ...s.project!, importable: null }, candidate_compose_files: [file] },
+      ctx({ at: 'setup', adding: true, path: s.project!.path, step: 'confirm' } as never),
+    )
+    expect(text()).not.toContain('No compose file was found')
   })
 
   it('Compose file: the files, the recommended one marked, one iii cloud cannot take off; the pick changes the row', async () => {
@@ -632,6 +732,26 @@ describe('the button: imports only, then the environment page', () => {
     expect(h.compose.mock.calls[0][0].text).toContain('Import iii-hq/registry')
   })
 
+  it('while the repository is not visible, coming back to the window and Refresh read it again', async () => {
+    const unseen = { ...notImported, github_access: false, team: null }
+    const h = fakeHost({ ...base, project: unseen, check: null }, { 'iii-cloud::project::resolve': {} })
+    await act(async () =>
+      root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...ctx({ at: 'setup', step: 'confirm' })} />),
+    )
+    await flush()
+    expect(of(h, 'iii-cloud::project::resolve')).toHaveLength(0)
+    expect(text()).toContain('checks again when you come back')
+    // One return to the window fires both events: one read, and no team the person did not pick.
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      window.dispatchEvent(new Event('focus'))
+    })
+    await flush()
+    expect(of(h, 'iii-cloud::project::resolve')).toEqual([{ path: unseen.path }])
+    await click(btn('Refresh'))
+    expect(of(h, 'iii-cloud::project::resolve')).toHaveLength(2)
+  })
+
   it('a new environment with no name yet: the button waits and says why', async () => {
     await board('setup-existing')
     await click(changeOf('Environment') ?? null)
@@ -661,6 +781,8 @@ describe('no folder known yet, and adding a project', () => {
     )
     expect(text()).not.toContain('does not exist')
     expect(el.querySelector('[data-directory-picker]')?.getAttribute('placeholder')).toBe('Choose folder')
+    // A person must see it is a choice: the dropdown-looking trigger, with a caret, never plain text.
+    expect(el.querySelector('[data-directory-picker]')?.getAttribute('data-appearance')).toBe('chip')
   })
 
   it('the first step: the Folder editor is in a card, the picker says "Choose folder", no Done and no note about a button below', async () => {

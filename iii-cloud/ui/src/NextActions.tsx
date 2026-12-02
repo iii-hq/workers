@@ -64,7 +64,7 @@ export function usePromote(host: Host, status: Status, envId: string, serving: S
     serving: { number: dev.number, sha: dev.sha, since: dev.since },
     target,
     commits: ahead,
-    restarts: health.data ? health.data.workers.reduce((n, w) => n + (w.restarts ?? 0), 0) : null,
+    restarts: health.data ? (health.data.workers ?? []).reduce((n, w) => n + (w.restarts ?? 0), 0) : null,
     errors: histogram.data
       ? histogram.data.buckets.filter((b) => Date.parse(b.start) + step > since).reduce((n, b) => n + b.error, 0)
       : null,

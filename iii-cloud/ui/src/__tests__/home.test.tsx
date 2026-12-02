@@ -1,6 +1,6 @@
 // Home, the project selector and the New environment dialog: the three Home boards of the canvas ("Next").
 import { describe, expect, it } from 'vitest'
-import { TEAM } from '../fixtures/base'
+import { agent, TEAM } from '../fixtures/base'
 import { boards } from '../fixtures/start'
 import type { Status } from '../types'
 import {
@@ -33,6 +33,29 @@ const trigger = () => el.querySelector('button.iii-cloud-sel') as HTMLButtonElem
 const items = () => [...el.querySelectorAll('[role=menuitemradio]')]
 const uses = (h: { calls: { id: string; payload?: Record<string, unknown> }[] }) =>
   h.calls.filter((c) => c.id === 'iii-cloud::project::use').map((c) => c.payload)
+
+describe('Home: an agent hand-off', () => {
+  const ask = (question: string): Status => ({
+    ...boards.home.status,
+    secrets: [],
+    agent: { ...agent('waiting_for_you'), question, question_source: 'agent' as const },
+  })
+  it("a real question is a need; a chat that didn't start is not", async () => {
+    await mount(ask('Keep path:// for http?'), ctx({ at: 'start' }), cloudAnswers(boards.home.cloud))
+    await settle()
+    expect(text()).toContain('Keep path:// for http?')
+    await mount(
+      ask("The chat didn't start. Hand it off again from the page."),
+      ctx({ at: 'start' }),
+      cloudAnswers(boards.home.cloud),
+    )
+    await settle()
+    // Not a question for the person, but said: the agent got no message, and the page offers it again.
+    expect(text()).toContain("The chat didn't start")
+    expect(btn('Hand off again')).toBeTruthy()
+    expect(text()).not.toContain('asks you one thing')
+  })
+})
 
 describe('Home (board Home4)', () => {
   it('the bar, the counts, a row per environment: what needs you first with its action, then what deploys', async () => {

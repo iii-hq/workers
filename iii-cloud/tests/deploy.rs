@@ -2546,6 +2546,8 @@ async fn the_deploy_fix_brief_carries_the_failure_the_log_and_the_release_comman
             deployment_id: Some(DEP_ID.into()),
             text: None,
             candidate: None,
+            problem_ids: None,
+            draft: None,
         },
     )
     .await
@@ -2684,6 +2686,8 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
             deployment_id: None,
             text: None,
             candidate: None,
+            problem_ids: None,
+            draft: None,
         },
     )
     .await
@@ -2728,6 +2732,8 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
             deployment_id: None,
             text: None,
             candidate: None,
+            problem_ids: None,
+            draft: None,
         },
     )
     .await

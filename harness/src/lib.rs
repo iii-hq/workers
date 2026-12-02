@@ -18,6 +18,7 @@ pub mod budget;
 pub mod call;
 pub mod clients;
 pub mod compaction;
+pub mod composer_args;
 pub mod conditions;
 pub mod config;
 pub mod configuration;

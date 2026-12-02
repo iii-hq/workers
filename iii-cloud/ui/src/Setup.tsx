@@ -5,7 +5,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog, DirectoryPicker, List, ListItem, PageMain, Select, Skeleton } from '@iii-dev/console-ui'
 import { Circle, CircleDot } from 'lucide-react'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { type Listed, ReadFailure, Refusal, useAccountProjects } from './AddProject'
 import { useCloud } from './api'
 import { useLaunch } from './asked'
@@ -27,9 +27,11 @@ import { hubOf, useActions, useChecking } from './hub'
 import {
   ASSISTED,
   assistedHow,
+  bestFile,
   COMPOSE_ISSUE,
   composeFile,
   liveOf,
+  looksLikeTest,
   needsConnect,
   plural,
   pullRequestWay,
@@ -43,24 +45,26 @@ import { type AreaProps, pathOf, type Route, type RouteAt } from './route'
 import type { CloudProjectChoice, ComposeFile, DeploymentList, Project, Status } from './types'
 
 /** The compose files to pick from: the repository's on GitHub before it is imported, else the worktree's. */
-const appFiles = (s: Status): ComposeFile[] => s.project?.importable?.manifests ?? s.compose_files ?? []
+const appFiles = (s: Status): ComposeFile[] =>
+  [...(s.project?.importable?.manifests ?? s.compose_files ?? [])].sort(
+    (a, b) => Number(looksLikeTest(a.path)) - Number(looksLikeTest(b.path)),
+  )
 
-/** The picked compose file, else the recommended one: the environment's, else one with a cloud section. */
 /** The file shown: the person's pick, else the environment's own (`own`: the one on screen, not the selection's). */
 function pickFile(s: Status, picked: string | null, own: string | null | undefined): ComposeFile | undefined {
   const ok = appFiles(s).filter((f) => f.choosable)
-  const current = composeFile(own)
-  return (
-    ok.find((f) => f.path === picked) ??
-    ok.find((f) => f.path === current) ??
-    ok.find((f) => f.has_cloud_block) ??
-    ok[0]
-  )
+  const current = ok.find((f) => f.path === composeFile(own))
+  // The environment's own file, unless it looks like a test file and one that does not exists (`bestFile`): among
+  // test-looking files only, the environment keeps its own.
+  const best = bestFile(ok)
+  const keep = current && (!looksLikeTest(current.path) || !best || looksLikeTest(best.path))
+  return ok.find((f) => f.path === picked) ?? (keep ? current : best)
 }
 
 function fileNote(f: ComposeFile, recommended: boolean, suggest = true): string {
   return [
     recommended ? 'Recommended' : null,
+    looksLikeTest(f.path) ? 'Looks like a test file' : null,
     f.has_cloud_block === true
       ? 'Has its iii cloud settings'
       : f.has_cloud_block === false
@@ -268,7 +272,9 @@ function Confirm({
       : fresh && !selected?.workspace && selected?.path === path
         ? selected
         : null
-  const view: Status = adding ? { ...status, project: candidate, check: null, compose_files: [] } : status
+  const view: Status = adding
+    ? { ...status, project: candidate, check: null, compose_files: status.candidate_compose_files ?? [] }
+    : status
   const project = view.project
 
   const [open, setOpen] = useState<Row | null>(route.open ?? null)
@@ -377,6 +383,39 @@ function Confirm({
     project?.team?.id ||
     teams[0]?.id ||
     ''
+  // GitHub access is authorized on iii cloud's website, outside this page: read it again when the person comes back,
+  // and on Refresh, without resetting what they picked here.
+  const noAccessNow = creatingProject && project?.github_access === false && !project.cloud_project
+  // One return to the window fires `visibilitychange` and `focus`: one read at a time.
+  const rechecking = useRef(false)
+  const recheck = () => {
+    if (!project || !noAccessNow || actions.busy || rechecking.current) return
+    rechecking.current = true
+    // The team only when the person picked one (the project has it then): another team may hold the authorization.
+    void actions
+      .call<Project>('resolve', 'iii-cloud::project::resolve', {
+        path: project.path,
+        ...(project.team ? { team_id: project.team.id } : {}),
+      })
+      .then((out) => (out === null ? undefined : hubOf(host).refresh(false)))
+      .finally(() => {
+        rechecking.current = false
+      })
+  }
+  const again = useRef(recheck)
+  again.current = recheck
+  useEffect(() => {
+    if (!noAccessNow) return
+    const back = () => {
+      if (document.visibilityState !== 'hidden') again.current()
+    }
+    window.addEventListener('focus', back)
+    document.addEventListener('visibilitychange', back)
+    return () => {
+      window.removeEventListener('focus', back)
+      document.removeEventListener('visibilitychange', back)
+    }
+  }, [noAccessNow])
   const envName = creatingProject ? np.env.trim() : creatingEnv ? ne.name.trim() : (env?.name ?? '')
   const base = project?.default_branch ?? 'main'
   const newEnv: NewEnv = { ...ne, branch: ne.branch || base }
@@ -396,7 +435,7 @@ function Confirm({
     (project?.importable?.manifests.length ?? 0) > 1 && file
       ? { path: file.path, environment: file.suggested_environment }
       : undefined
-  const noAccess = creatingProject && project?.github_access === false && !project.cloud_project
+  const noAccess = noAccessNow
   const err = actions.error
   const refused = err && ['AGENT_COPY', 'REPOSITORY_MISMATCH'].includes(err.code) ? err : null
 
@@ -528,6 +567,7 @@ function Confirm({
         value={path || null}
         defaultDir={workingDir ?? null}
         emptyLabel="Choose folder"
+        triggerAppearance="chip"
         onChange={(dir) => pickFolder(dir)}
       />
       {refused && !project ? <Refusal error={refused} onPath={(dir) => pickFolder(dir, pin)} /> : null}
@@ -560,7 +600,8 @@ function Confirm({
           </dl>
           {refused && !pin ? <Refusal error={refused} onPath={pickFolder} /> : null}
           <p className="iii-cloud-desc">
-            Another folder reads again: its repository decides the project, the environment and the compose file below.
+            To use another folder, click the folder above. Its repository decides the project, the environment and the
+            compose file below.
           </p>
           {mode === 'worktree' ? (
             <StepLink onClick={() => setAskCheckout(true)}>Let your agent edit this folder instead of a copy</StepLink>
@@ -661,6 +702,7 @@ function Confirm({
             value={null}
             defaultDir={workingDir ?? null}
             emptyLabel="Choose folder"
+            triggerAppearance="chip"
             onChange={(dir) => pickFolder(dir, pin)}
           />
           {refused ? <Refusal error={refused} onPath={(dir) => pickFolder(dir, pin)} /> : null}
@@ -841,20 +883,25 @@ function Confirm({
         <Notice
           variant="info"
           headline={`iii cloud can't see ${project.repository} on GitHub yet`}
-          detail={`Your agent imports it; iii cloud's website asks you to authorize it on GitHub once.${
+          detail={`Your agent imports it; iii cloud's website asks you to authorize it on GitHub once. This page checks again when you come back.${
             host.chat?.compose ? '' : " Open an agent chat in this console first: the import is the agent's step."
           }`}
           action={
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={!host.chat?.compose || launching}
-              onClick={() =>
-                void handOff(host, status, 'import', undefined, importChoice, undefined, { candidate: adding })
-              }
-            >
-              Ask the agent to import it
-            </Button>
+            <span className="iii-cloud-agent-acts">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!host.chat?.compose || launching}
+                onClick={() =>
+                  void handOff(host, status, 'import', undefined, importChoice, undefined, { candidate: adding })
+                }
+              >
+                Ask the agent to import it
+              </Button>
+              <Button size="sm" variant="secondary" disabled={resolving} onClick={recheck}>
+                Refresh
+              </Button>
+            </span>
           }
         />
       ) : null}

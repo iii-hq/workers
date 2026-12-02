@@ -257,6 +257,22 @@ pub async fn dirty_snapshot(ws: &Path) -> Option<std::collections::BTreeMap<Stri
 /// The prefix of a snapshot entry that is a directory, not a changed file.
 const DIR_KEY: &str = "\0dir:";
 
+/// In a run's record (`RunWrote::files`), `<SET_ASIDE_DIR><top dir>` says the whole directory
+/// is the run's, whatever its file count; its files are not listed.
+const SET_ASIDE_DIR: &str = "\0all:";
+
+/// In a run's record, `<DEP_KEY><top dir>`: a dependency directory the run left that the repo does
+/// not ignore (`unignored_deps`).
+const DEP_KEY: &str = "\0dep:";
+
+/// Every folder above a path, the highest first: `a/b/c.txt` is `a`, `a/b`.
+fn ancestors(path: &str) -> Vec<&str> {
+    path.match_indices('/').map(|(i, _)| &path[..i]).collect()
+}
+
+/// The dependency directories a run installs into.
+const DEP_DIRS: [&str; 3] = ["node_modules", ".venv", "target"];
+
 /// A run ended: what it changed or added since `before` is its own, not the agent's, as long as the
 /// content stays what it left; what an earlier run left and is still there with that content stays
 /// the run's (a run that writes nothing, or the same bytes again, drops nothing). A path that was
@@ -337,6 +353,27 @@ pub async fn set_aside_run_with(
         .store
         .read(|s| s.run_wrote.get(&ws.to_string_lossy().into_owned()).cloned())
         .unwrap_or_default();
+    // Dependency directories the repo does not ignore (`status` never lists an ignored path).
+    let dep_dir = |p: &str| {
+        ancestors(p)
+            .into_iter()
+            .find(|d| DEP_DIRS.contains(&d.rsplit('/').next().unwrap_or(d)))
+            .map(str::to_owned)
+    };
+    // A folder the run did not create (a tracked source folder named `target`) is not its install.
+    let is_new = |d: &str| !before.contains_key(&format!("{DIR_KEY}{d}"));
+    let deps: std::collections::BTreeSet<String> = after
+        .keys()
+        .filter_map(|p| dep_dir(p))
+        .filter(|d| is_new(d))
+        .collect();
+    // Directories an earlier run set aside whole.
+    let prev_dirs: std::collections::BTreeSet<String> = previous
+        .files
+        .keys()
+        .filter_map(|k| k.strip_prefix(SET_ASIDE_DIR).map(str::to_owned))
+        .collect();
+    let in_prev = |p: &str| ancestors(p).iter().any(|d| prev_dirs.contains(*d));
     // Tracked files the run rewrote or deleted, clean when it began: back as committed.
     let mut restored: Vec<String> = vec![];
     let mut moved: Vec<String> = vec![];
@@ -453,7 +490,7 @@ pub async fn set_aside_run_with(
         .filter(|(p, _)| {
             before
                 .get(p)
-                .is_none_or(|b| previous.files.get(p) == Some(b))
+                .is_none_or(|b| previous.files.get(p) == Some(b) || in_prev(p))
         })
         .collect();
     // What the run created (untracked, and not there when it began): the agent never guesses
@@ -471,10 +508,55 @@ pub async fn set_aside_run_with(
     let mut created: Vec<String> = files
         .keys()
         .filter(|p| {
-            untracked.contains(*p) && (!before.contains_key(*p) || previous.created.contains(*p))
+            untracked.contains(*p)
+                && (!before.contains_key(*p) || previous.created.contains(*p) || in_prev(p))
         })
         .cloned()
         .collect();
+    // A folder set aside whole is one entry, not one per file (`npm ci` writes thousands): a
+    // dependency folder the run made, one that an earlier run set aside whole and still holds
+    // files, and the lowest new folder that alone passes the cap. A folder with fewer files may
+    // hold the agent's own work beside the run's, so its files stay listed.
+    let mut whole: std::collections::BTreeSet<String> = prev_dirs
+        .iter()
+        .filter(|d| files.keys().any(|p| ancestors(p).contains(&d.as_str())))
+        .cloned()
+        .collect();
+    whole.extend(
+        created
+            .iter()
+            .filter_map(|p| dep_dir(p))
+            .filter(|d| is_new(d)),
+    );
+    let mut per_dir: std::collections::BTreeMap<&str, usize> = Default::default();
+    for p in &created {
+        if ancestors(p).iter().any(|d| whole.contains(*d)) {
+            continue;
+        }
+        for d in ancestors(p).into_iter().filter(|d| is_new(d)) {
+            *per_dir.entry(d).or_default() += 1;
+        }
+    }
+    // The lowest folder that alone passes the cap: a higher one may hold the agent's own files.
+    let over: Vec<&str> = per_dir
+        .iter()
+        .filter(|(_, n)| **n > MAX_WROTE)
+        .map(|(d, _)| *d)
+        .collect();
+    let big: Vec<String> = over
+        .iter()
+        .filter(|d| !over.iter().any(|o| o.starts_with(&format!("{d}/"))))
+        .map(|d| (*d).to_owned())
+        .collect();
+    whole.extend(big);
+    let under = |p: &str| ancestors(p).iter().any(|d| whole.contains(*d));
+    files.retain(|p, _| !under(p));
+    created.retain(|p| !under(p));
+    files.extend(
+        whole
+            .iter()
+            .map(|d| (format!("{SET_ASIDE_DIR}{d}"), String::new())),
+    );
     let note = (files.len() > MAX_WROTE).then(|| {
         format!(
             "The run left more than {MAX_WROTE} changed files in the worktree; none are set aside, so all of them count as uncommitted changes."
@@ -487,6 +569,10 @@ pub async fn set_aside_run_with(
         // call these the agent's own.
         mark_unrecorded(ctx, ws);
     }
+    files.extend(
+        deps.iter()
+            .map(|d| (format!("{DEP_KEY}{d}"), String::new())),
+    );
     ctx.store.update(|s| {
         // A record of a worktree that is gone goes with it.
         s.run_wrote.retain(|p, _| Path::new(p).exists());
@@ -731,6 +817,48 @@ pub async fn tracked_aside_dirty(ctx: &Ctx, ws: &Path) -> bool {
         .is_ok_and(|o| o.split('\0').any(|p| aside.iter().any(|a| a == p)))
 }
 
+/// The folders the last run's record sets aside whole.
+pub fn whole_dirs(ctx: &Ctx, ws: &Path) -> Vec<String> {
+    ctx.store.read(|s| {
+        s.run_wrote
+            .get(&ws.to_string_lossy().into_owned())
+            .map(|w| {
+                w.files
+                    .keys()
+                    .filter_map(|k| k.strip_prefix(SET_ASIDE_DIR).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// The dependency directories the last run left in `ws` that the repo does not ignore.
+pub async fn unignored_deps(ctx: &Ctx, ws: &Path) -> Vec<String> {
+    let recorded: Vec<String> = ctx.store.read(|s| {
+        s.run_wrote
+            .get(&ws.to_string_lossy().into_owned())
+            .map(|w| {
+                w.files
+                    .keys()
+                    .filter_map(|k| k.strip_prefix(DEP_KEY).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    let mut out = vec![];
+    for d in recorded {
+        let seen = tool::git(
+            ws,
+            &["ls-files", "--others", "--exclude-standard", "--", &d],
+        )
+        .await;
+        if seen.is_ok_and(|o| !o.trim().is_empty()) {
+            out.push(d);
+        }
+    }
+    out
+}
+
 /// The worktree has a run's unrecorded leftovers (see `mark_unrecorded`).
 pub fn unrecorded(ctx: &Ctx, ws: &Path) -> bool {
     ctx.store.read(|s| {
@@ -759,9 +887,12 @@ pub async fn dirty_split(ctx: &Ctx, ws: &Path) -> Option<(Vec<String>, Vec<Strin
         None => dirty_entries(ws, Fingerprints::None).await?,
     };
     let left = left.unwrap_or_default();
-    let (aside, agent): (Vec<_>, Vec<_>) = now
-        .into_iter()
-        .partition(|(p, h)| left.files.get(p) == Some(h));
+    let (aside, agent): (Vec<_>, Vec<_>) = now.into_iter().partition(|(p, h)| {
+        left.files.get(p) == Some(h)
+            || ancestors(p)
+                .iter()
+                .any(|d| left.files.contains_key(&format!("{SET_ASIDE_DIR}{d}")))
+    });
     // Nothing of the agent's is dirty: whatever a run left unrecorded is gone or set aside.
     if agent.is_empty() && unrecorded(ctx, ws) {
         ctx.store
