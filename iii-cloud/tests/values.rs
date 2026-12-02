@@ -944,6 +944,26 @@ async fn a_secret_request_is_for_a_secret_the_compose_file_reads() {
 }
 
 #[tokio::test]
+async fn what_iii_cloud_binds_for_a_managed_state_queue_or_storage_is_never_asked() {
+    use iii_cloud::secret::ask;
+    let w = world(false, "developer").await;
+    let compose = "containers:\n  state:\n    worker: package://state\n  queue:\n    worker: package://queue\n  files:\n    worker: package://storage\n  api:\n    worker: path://./workers/api\n    environment:\n      S: ${STATE_URL}\n      Q: ${QUEUE_URL}\n      B: ${STORAGE_SCRATCH_BUCKET}\n      GH_TOKEN: ${GH_TOKEN}\n";
+    for dir in [&w.checkout, &w.ws] {
+        std::fs::write(dir.join(MANIFEST), compose).unwrap();
+    }
+    // The values card lists the app's own names only: the deploy sets the others.
+    let v = read(&w).await;
+    assert!(v.items.iter().any(|i| i.name == "GH_TOKEN"));
+    for bound in ["STATE_URL", "QUEUE_URL", "STORAGE_SCRATCH_BUCKET"] {
+        assert!(!v.items.iter().any(|i| i.name == bound), "{bound}");
+        // The agent cannot ask the person for one either.
+        let e = ask(&w.h.ctx, ask_of(bound, None)).await.unwrap_err();
+        assert_eq!(e.code, "BOUND_BY_CLOUD", "{bound}");
+    }
+    assert_eq!(w.h.ctx.store.read(|s| s.secrets.len()), 0);
+}
+
+#[tokio::test]
 async fn more_than_four_names_with_uneven_delays_never_run_more_than_four_at_once() {
     let w = world(false, "developer").await;
     let arrivals: std::sync::Arc<std::sync::Mutex<Vec<(std::time::Instant, u64)>>> =

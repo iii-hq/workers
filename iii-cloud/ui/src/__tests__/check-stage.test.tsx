@@ -13,6 +13,7 @@ import { agent, apiPath, base, failedDeploy, pr, problems, ready } from '../fixt
 import { found, passed, rcFixing, rcFixingHere, rcVariables } from '../fixtures/check'
 import { DEV, live6, serving5 } from '../fixtures/deploy'
 import { rcValues, valueItem } from '../fixtures/values'
+import { handOff } from '../handoff'
 import { hubOf, useStatus } from '../hub'
 import { agentAsks, checklist, handoffMessage, notConnected, openProblems, runTail, wayOf } from '../model'
 import { secretLike, waitingElsewhere } from '../parts'
@@ -308,6 +309,42 @@ describe('Your agent', () => {
     await click(btn('Fix all with your agent'))
     expect(clickDraft).toHaveBeenCalledWith(expect.anything(), { show: true })
   })
+
+  it('Do it for me asks how far to go and opens the chat with the message ready, not sent', async () => {
+    const h = await stage({ ...B('deploy-checking'), auto_fix: false }, marker)
+    const chat = (h.host as unknown as { chat: Record<string, unknown> }).chat
+    const openDraft = vi.fn(() => 'd1')
+    Object.assign(chat, {
+      openDraft,
+      requestWorkingDirectoryChange: vi.fn(() => true),
+      compose: vi.fn(() => 'composed'),
+    })
+    await fire(h, ended(found))
+    await flush()
+    await click(btn('Do it for me'))
+    expect(handoffs(h)).toHaveLength(0)
+    const choices = [...el.querySelectorAll('[role=dialog] button')].map((b) => b.textContent)
+    // The recommended one first and marked; each choice is tied to its explanation.
+    expect(choices[0]).toMatch(/\(recommended\)$/)
+    expect(el.querySelector('[role=dialog] button[aria-describedby]')?.getAttribute('aria-describedby')).toMatch(
+      /^iii-cloud-auto-/,
+    )
+    expect(text()).toContain('pick its model, then send it')
+    await click(btn('Get it production-ready') ?? btn('Get it production-ready (recommended)'))
+    expect(handoffs(h)[0].payload).toMatchObject({ kind: 'auto', mode: 'production', draft: true })
+    // The click path: the draft is shown, and nothing is submitted.
+    expect(openDraft).toHaveBeenCalledWith(expect.anything(), { show: true })
+    expect(chat.compose as Mock).not.toHaveBeenCalled()
+  })
+
+  it('an automatic hand-off whose chat could not be moved into the worktree is left unsent', async () => {
+    const h = await stage(B('deploy-checking'), marker)
+    const compose = vi.fn(() => 'composed')
+    const chat = (h.host as unknown as { chat: Record<string, unknown> }).chat
+    Object.assign(chat, { openDraft: vi.fn(() => 'd1'), requestWorkingDirectoryChange: vi.fn(() => false), compose })
+    await handOff(h.host, B('deploy-checking'), 'ready', undefined, undefined, undefined, { auto: true })
+    expect(compose).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'd1', submit: false }))
+  }, 20_000)
 
   it('starts by itself only with auto_fix on: not when it is off or absent; the page offers the buttons instead', async () => {
     const on = await stage({ ...B('deploy-checking'), auto_fix: true }, marker)
@@ -2319,23 +2356,30 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     expect(buttonsOf()).toEqual(['Fix with your agent', 'Run again'])
   })
 
-  it("person: a tool missing on this machine is the person's, with no offer and no count", async () => {
-    await stageRun(
+  it("person: a tool missing on this machine is the person's, no count; the agent can still be asked about it", async () => {
+    const h = await stageRun(
       owned('person', { code: 'TOOL_MISSING', stage: 'install', message: '`pnpm` is not installed or not on PATH' }),
+      { 'iii-cloud::handoff': { id: 'ho-d', marker: '[m]', reused: true, sent: true, session_id: 'sess-1' } },
+      { openScreen: vi.fn() },
     )
     expect(title() ?? '').not.toContain('problem before')
-    expect(stop()?.textContent).toContain("This one is yours to fix here, not your agent's.")
-    expect(buttonsOf()).toEqual(['Run again'])
+    expect(stop()?.textContent).toContain('This one is yours to fix here; your agent can explain it.')
+    expect(buttonsOf()).toEqual(['Run again', 'Ask the agent'])
+    // The hand-off carries the failed run, as "Fix with your agent" does.
+    await click([...(stop()?.querySelectorAll('button') ?? [])][1])
+    await flush()
+    expect(handoffs(h)[0].payload).toMatchObject({ problem_ids: ['local_run'] })
+    expect(stop()?.textContent).toContain("Sent to your agent's chat.")
   })
 
-  it('interrupted: a crash of the worker only offers Run again', async () => {
+  it('interrupted: a crash of the worker offers Run again, and the agent beside it', async () => {
     await stageRun(owned('interrupted', { code: 'RUN_PANIC', message: 'The run stopped unexpectedly.' }))
     expect(title() ?? '').not.toContain('problem before')
     expect(stop()?.textContent).toContain('interrupted')
-    expect(buttonsOf()).toEqual(['Run again'])
+    expect(buttonsOf()).toEqual(['Run again', 'Ask the agent'])
   })
 
-  it("withheld: the person's open thing comes first, no offer and no count", async () => {
+  it("withheld: the person's open thing comes first, no fix offered and no count", async () => {
     const need = {
       ...rcVariables[0],
       id: 'p-cred',
@@ -2350,7 +2394,7 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     }
     await stageRun(owned('agent', {}, true, [need]))
     expect(stop()?.textContent).toContain('Your part comes first: A literal credential is in the compose file.')
-    expect(buttonsOf()).toEqual(['Run again'])
+    expect(buttonsOf()).toEqual(['Run again', 'Ask the agent'])
     expect(problemsText()).not.toContain('The local run stopped at Release')
   })
 

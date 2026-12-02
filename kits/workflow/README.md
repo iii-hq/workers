@@ -153,6 +153,8 @@ args: max_rounds=2 concurrency=4 budget_usd=5
 | `project` | picked by the run | kanban project (id or name) to file the run under; see [Projects](#projects) |
 | `resume` | none | an earlier run ticket to adopt |
 
+**Run settings.** The composer shows the Workflow profile's settings: Approvals (`approve=on`), Design (`design=on` or `off`), When done (`finish=pr` or `keep`), Models (`models=mixed` or `own`) and Token budget (`budget_tokens=`, no limit). A pick applies when your next message starts a goal, on top of the defaults, and a typed arg wins. The Start card lists each pick it applied under `My calls`. A pick changes no run already going: a pick made while the brief's card is open waits for the next goal, and a resume keeps the run ticket's args.
+
 Every run's nodes carry a phase, in the order the run goes: `baseline`, `explore`, `design`, `refute`, `plan`, `implement` (plain flow: `work`), `verify`, `review`. The ADE's Workflow section lists them per run.
 
 Watch the run on the board, or open the run ticket's waves with `workflow::status {"run_id":"…","details":true}`: phases, labels, the model and usage of every node.

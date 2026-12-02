@@ -417,3 +417,8 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow][data-mode='dialog'] .iii-cloud-val-sum {
   flex: 1 1 120px;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-val-filled {
+  height: auto;
+  min-height: 24px;
+  white-space: normal;
+}

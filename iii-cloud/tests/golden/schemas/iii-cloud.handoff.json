@@ -5,6 +5,23 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
     "definitions": {
+      "AutoMode": {
+        "oneOf": [
+          {
+            "enum": [
+              "production"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person only wants to see it deployed: generated secrets and placeholders may fill the names the app needs, in a non-production environment.",
+            "enum": [
+              "test"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "HandoffKind": {
         "oneOf": [
           {
@@ -19,6 +36,13 @@
             "description": "The project is not in iii cloud yet.",
             "enum": [
               "import"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The whole way: import (the person's click), readiness, the local run, and the deploy of a non-production environment.",
+            "enum": [
+              "auto"
             ],
             "type": "string"
           }
@@ -61,6 +85,18 @@
       },
       "kind": {
         "$ref": "#/definitions/HandoffKind"
+      },
+      "mode": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/AutoMode"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Required for `auto` (`MODE_REQUIRED`): the person's choice on the page. `test` (see the deploy work, placeholders allowed in a non-production environment) or `production` (get it production-ready)."
       },
       "problem_ids": {
         "default": null,

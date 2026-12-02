@@ -87,6 +87,7 @@ fn ready_req() -> HandoffRequest {
         candidate: None,
         problem_ids: None,
         draft: None,
+        mode: None,
     }
 }
 

@@ -32,6 +32,8 @@ pub const CHECK_READ_ID: &str = "iii-cloud::check::read";
 pub const SECRET_ID: &str = "iii-cloud::secret";
 pub const PROVIDE_ID: &str = "iii-cloud::secret::provide";
 pub const DEPLOY_ID: &str = "iii-cloud::deploy";
+pub const AUTO_DEPLOY_ID: &str = "iii-cloud::auto::deploy";
+pub const AUTO_FILL_ID: &str = "iii-cloud::auto::fill";
 pub const PROMOTE_ID: &str = "iii-cloud::promote";
 pub const PROPOSE_ID: &str = "iii-cloud::propose";
 pub const WATCH_ID: &str = "iii-cloud::watch";
@@ -72,6 +74,8 @@ pub const CHECK_GET_DESC: &str = "Read one kept check by id (status.checks lists
 pub const SECRET_DESC: &str = "Ask the person, on the page, for the value of one secret the compose file reads (a name like STRIPE_KEY in ${STRIPE_KEY}), or mark such a name as not needed (mode: not_needed). It is not for workers, groups or any choice that is not a variable: a decision goes to the person with harness::ask.";
 pub const PROVIDE_DESC: &str = "The page's own: the person's secret value goes to iii cloud and the worktree's .env. Agents never call it, and the value never comes back.";
 pub const DEPLOY_DESC: &str = "The page's own: merge the pull request and deploy, push the checked commit to an environment's own branch and deploy it, or confirm a waiting deployment, pinned to the plan the person saw. A check of another compose file switches the environment to it first. Only the person deploys; agents never call it.";
+pub const AUTO_DEPLOY_DESC: &str = "Deploy the automatic hand-off's newest ready check to its environment, only when the environment is not production (production is the person's, on the page) and `check {run: true}` said ready. Refuses with NOT_AUTOMATIC, PRODUCTION_IS_THE_PERSONS or NOT_READY. Answers like `iii-cloud::deploy`; follow it with `iii-cloud::watch`.";
+pub const AUTO_FILL_DESC: &str = "Test mode of an automatic hand-off, non-production only: the worker itself writes a generated value (`generate`) or a marked placeholder (`placeholder`), as a secret, for names the compose file reads and iii cloud lacks. You never supply or receive a value: the answer is names and how. Refuses the whole call (nothing written) for a name that is not read by the file, is iii's own, a database URL, bound by iii cloud, or already set (ALREADY_SET: the person's value is never overwritten).";
 pub const PROMOTE_DESC: &str = "The page's own: open a pull request from one environment's branch into another's (dev into production) with the person's gh, in their project folder, listing the commits; returns the one already open for that head and base instead of a second. Merging it and the deploy stay the person's. Agents never call it.";
 pub const PROPOSE_DESC: &str = "Prepare a rollback, a cancel or a retry of one deployment for the person to confirm. It only reads (GET) and changes nothing in iii cloud: it checks the deployment can take the action, and answers the proposal (action, environment, project, the deployment, what serves now, and for a rollback what comes back and what stays) or an error with a code and a message to repeat to the person (ALREADY_LIVE, NOT_A_ROLLBACK_TARGET, NOT_RUNNING, NOT_RETRYABLE). The chat draws a card from the answer, and the person confirms there, on the page; you never do. Say the confirmation waits on the card, never that it was done.";
 pub const WATCH_DESC: &str = "Follow a deploy to Ready and bring back the evidence when it fails.";
@@ -147,6 +151,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<SecretAsk, SecretRequest>(SECRET_ID, SECRET_DESC),
         spec::<ProvideRequest, SecretRequest>(PROVIDE_ID, PROVIDE_DESC),
         spec::<DeployRequest, Deploy>(DEPLOY_ID, DEPLOY_DESC),
+        spec::<AutoDeployRequest, Deploy>(AUTO_DEPLOY_ID, AUTO_DEPLOY_DESC),
+        spec::<AutoFillRequest, AutoFilled>(AUTO_FILL_ID, AUTO_FILL_DESC),
         spec::<PromoteRequest, Promoted>(PROMOTE_ID, PROMOTE_DESC),
         spec::<ProposeRequest, Proposal>(PROPOSE_ID, PROPOSE_DESC),
         spec::<WatchRequest, Deploy>(WATCH_ID, WATCH_DESC),
@@ -411,6 +417,22 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         DEPLOY_DESC,
         false,
         |c, r: DeployRequest| async move { crate::deploy::deploy(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        AUTO_DEPLOY_ID,
+        AUTO_DEPLOY_DESC,
+        false,
+        |c, r: AutoDeployRequest| async move { crate::auto::deploy(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        AUTO_FILL_ID,
+        AUTO_FILL_DESC,
+        false,
+        |c, r: AutoFillRequest| async move { crate::auto::fill(&c, r).await },
     );
     register(
         iii,

@@ -151,7 +151,12 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
     } else {
         ""
     };
-    let text = format!("{ids}{reuse_note}");
+    let text = format!(
+        "{ids}{reuse_note}\nTo wait for its result: arm a wake on the destination its task \
+         writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
+         arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` gives \
+         child health; its transcript is partial while status is running."
+    );
     ResultData {
         content: vec![ContentBlock::text(text)],
         is_error: false,
@@ -643,6 +648,9 @@ async fn seed_child(
         // language the root session pinned. A parentless spawn has none to
         // copy; a reused child session keeps its own (`send::seed_new`).
         response_language: parent_record.and_then(|p| p.options.response_language.clone()),
+        // Composer args are the person's picks for their own chat: never
+        // inherited, so a child's runtime context has no Composer line.
+        composer_args: None,
         max_validation_retries: req
             .options
             .as_ref()
@@ -1241,6 +1249,7 @@ mod tests {
                 seeded_contracts: None,
                 system_prompt_ref: None,
                 response_language: None,
+                composer_args: None,
             },
             calls: Default::default(),
             parent: None,
@@ -2203,6 +2212,10 @@ mod tests {
 
     #[test]
     fn spawned_result_is_compact_for_fresh_and_reused_children() {
+        const WAIT: &str = "\nTo wait for its result: arm a wake on the destination its task \
+             writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
+             arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` \
+             gives child health; its transcript is partial while status is running.";
         let fresh = spawned_result(&ChildIds {
             session_id: "s_child".into(),
             turn_id: "t_child".into(),
@@ -2210,9 +2223,9 @@ mod tests {
         });
         assert_eq!(
             fresh.content,
-            vec![ContentBlock::text(
-                r#"{"child_session_id":"s_child","child_turn_id":"t_child"}"#,
-            )]
+            vec![ContentBlock::text(format!(
+                r#"{{"child_session_id":"s_child","child_turn_id":"t_child"}}{WAIT}"#,
+            ))]
         );
         assert_eq!(
             fresh.details,
@@ -2231,11 +2244,11 @@ mod tests {
         });
         assert_eq!(
             reused.content,
-            vec![ContentBlock::text(
-                "{\"child_session_id\":\"s_child\",\"child_turn_id\":\"t_child\"}\nreused: \
+            vec![ContentBlock::text(format!(
+                "{{\"child_session_id\":\"s_child\",\"child_turn_id\":\"t_child\"}}\nreused: \
                  the named session already existed (inside your own tree) — its prior transcript is \
-                 retained and this task was appended to it.",
-            )]
+                 retained and this task was appended to it.{WAIT}",
+            ))]
         );
         assert_eq!(
             reused.details,

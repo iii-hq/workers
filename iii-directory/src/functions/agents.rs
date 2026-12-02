@@ -224,6 +224,10 @@ pub struct AgentGetOutput {
     /// profile's own value, never inherited; omitted when absent or blank.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub composer_placeholder: Option<String>,
+    /// The profile's own composer run settings (`options:`), never inherited
+    /// through `extends`; omitted when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<fs_source::AgentOption>,
     /// Bundled with the worker, no file behind it (see `list`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub builtin: bool,
@@ -375,7 +379,8 @@ fn register_get(iii: &Arc<IIIClient>, cfg: &SharedConfig, cache: &Arc<Registered
              function ids the harness pre-loads into the session prompt) plus \
              `unknown_functions`, `functions_policy` (the enforced allow/deny ceiling the \
              harness narrows sessions to), model, reasoning_effort, `skills_index` (false = sessions \
-             start without the skills index), and `inheritance_error` when \
+             start without the skills index), the profile's own `options` (composer run \
+             settings: key, label, choices; never inherited, omitted when none), and `inheritance_error` when \
              the chain does not resolve. Pass raw: true for the exact on-disk file to \
              edit with directory::agents::update.",
         ),
@@ -843,6 +848,7 @@ pub fn get_agent(
         extends: agent.extends.clone(),
         hidden: agent.hidden,
         composer_placeholder: agent.composer_placeholder.clone(),
+        options: agent.options.clone(),
         builtin: agent.builtin,
         inheritance_error,
         raw,
@@ -1752,6 +1758,11 @@ mod tests {
                 "---\nname: X\ncolor: ultraviolet\n---\nbody\n",
                 "`color` must be one of",
             ),
+            ("---\nname: X\noptions: nope\n---\nbody\n", "options"),
+            (
+                "---\nname: X\noptions:\n  - key: Bad\n    label: B\n    choices:\n      - { value: x, label: X }\n---\nbody\n",
+                "`options`: key",
+            ),
         ] {
             let err = create_agent(
                 &cfg,
@@ -1945,6 +1956,100 @@ mod tests {
             },
             &[],
         )
+    }
+
+    const WITH_OPTIONS: &str = "---\nname: Flow\noptions:\n  - key: finish\n    label: Finish\n    default_help: Asks at the end\n    choices:\n      - { value: pr, label: Open a PR, help: \"Push and open a pull request\" }\n      - { value: keep, label: Keep the branch }\n---\nFlow.\n";
+
+    #[test]
+    fn options_round_trip_through_create_and_get() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        create_agent(
+            &cfg,
+            &AgentCreateInput {
+                id: "flow".into(),
+                content: WITH_OPTIONS.into(),
+            },
+        )
+        .unwrap();
+        let got = get(&cfg, "flow", true).unwrap();
+        assert_eq!(got.options.len(), 1);
+        assert_eq!(got.options[0].key, "finish");
+        let values: Vec<&str> = got.options[0]
+            .choices
+            .iter()
+            .map(|c| c.value.as_str())
+            .collect();
+        assert_eq!(values, ["pr", "keep"]);
+        let json = serde_json::to_value(&got).unwrap();
+        assert_eq!(json["options"][0]["default_help"], "Asks at the end");
+        assert_eq!(
+            json["options"][0]["choices"][0]["help"],
+            "Push and open a pull request"
+        );
+        assert_eq!(
+            json["options"][0]["choices"][1],
+            serde_json::json!({ "value": "keep", "label": "Keep the branch" })
+        );
+        // a raw edit of another field keeps the block
+        let edited = got.raw.unwrap().replace("name: Flow", "name: Flow Two");
+        update_agent(
+            &cfg,
+            &AgentUpdateInput {
+                id: "flow".into(),
+                content: edited,
+            },
+        )
+        .unwrap();
+        assert_eq!(get(&cfg, "flow", false).unwrap().options.len(), 1);
+        // list is unchanged, and a profile without options serves no key
+        let listed = list_agents(&cfg);
+        let row = listed.agents.iter().find(|a| a.id == "flow").unwrap();
+        assert!(serde_json::to_value(row).unwrap().get("options").is_none());
+        write_fixture(
+            tmp.path(),
+            "agents/plain.md",
+            "---\nname: Plain\n---\nHi.\n",
+        );
+        assert!(
+            serde_json::to_value(get(&cfg, "plain", false).unwrap())
+                .unwrap()
+                .get("options")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn options_are_not_inherited() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        write_fixture(
+            tmp.path(),
+            "agents/parent.md",
+            &WITH_OPTIONS.replace("name: Flow", "name: Parent"),
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/child.md",
+            "---\nname: Child\nextends: parent\n---\nChild.\n",
+        );
+        let child = get(&cfg, "child", false).unwrap();
+        assert!(child.inheritance_error.is_none());
+        assert!(child.options.is_empty());
+        assert_eq!(get(&cfg, "parent", false).unwrap().options.len(), 1);
+    }
+
+    #[test]
+    fn an_invalid_options_block_hides_the_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        write_fixture(
+            tmp.path(),
+            "agents/bad.md",
+            "---\nname: Bad\noptions:\n  - key: Bad\n    label: B\n    choices:\n      - { value: x, label: X }\n---\nBad.\n",
+        );
+        assert!(list_agents(&cfg).agents.iter().all(|a| a.id != "bad"));
+        assert!(get(&cfg, "bad", false).is_err());
     }
 
     #[test]

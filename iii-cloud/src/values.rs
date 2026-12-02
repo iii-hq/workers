@@ -25,14 +25,18 @@ const MAX_VALUE: usize = 64 << 10;
 const INVALID_NAME: &str = "iii cloud takes names of A-Z, 0-9 and _ that don't start with a digit: rename it in the compose file.";
 
 /// What iii cloud stores for a name (`GET .../variables`).
-struct Stored {
+pub(crate) struct Stored {
     kind: String,
-    set: bool,
+    pub(crate) set: bool,
     value: Option<String>,
     updated_at: Option<String>,
 }
 
-async fn stored(ctx: &Ctx, team_id: &str, env_id: &str) -> Option<HashMap<String, Stored>> {
+pub(crate) async fn stored(
+    ctx: &Ctx,
+    team_id: &str,
+    env_id: &str,
+) -> Option<HashMap<String, Stored>> {
     let body = ctx
         .call(&Req::get(format!(
             "/teams/{team_id}/environments/{env_id}/variables"
@@ -140,14 +144,13 @@ pub fn fill_here(
 /// default, never iii's own, a binding or a database URL (the run makes its
 /// databases, and a production one must never be used here).
 fn run_needs(m: &Manifest, have: &[String], cloud_set: &[String]) -> Vec<String> {
-    let bindings = m.database_bindings();
     crate::local::required_variables(m)
         .into_iter()
         .chain(applying_empty_defaults(m, cloud_set))
         .filter(|n| {
             !n.starts_with("IIICLOUD_")
                 && !n.starts_with("III_")
-                && !bindings.contains(n)
+                && !m.binds(n)
                 && !crate::local::database_shaped(n)
                 && !have.contains(n)
         })
@@ -283,12 +286,8 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             format!("{manifest} isn't in {}, or isn't YAML.", root.display()),
         )
     })?;
-    let bindings = m.database_bindings();
-    let skip = |name: &str| {
-        name.starts_with("IIICLOUD_")
-            || name.starts_with("III_")
-            || bindings.iter().any(|b| b == name)
-    };
+    let skip =
+        |name: &str| name.starts_with("IIICLOUD_") || name.starts_with("III_") || m.binds(name);
     // The names, in the file's order; a name read with no default anywhere is required.
     let mut items: Vec<ValueItem> = vec![];
     for u in m.variable_uses().0 {
@@ -332,6 +331,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             here: Here::NotNeeded,
             here_file: None,
             skipped: false,
+            filled_by_agent: None,
         });
     }
     // An agent's open ask for a name the file does not read is a row too.
@@ -361,6 +361,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
                 here: Here::NotNeeded,
                 here_file: None,
                 skipped: false,
+                filled_by_agent: None,
             });
         }
     }
@@ -387,6 +388,8 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             })
             .collect();
     let url = sel.env.url.clone();
+    // What the agent filled, by environment: a placeholder or a generated value is never offered as a copy.
+    let marks = ctx.store.read(|s| s.auto_filled.clone());
     for item in &mut items {
         item.asked = asks
             .iter()
@@ -427,7 +430,11 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             .extend(file_suggestions(&files, &item.name, pick, true));
         if open {
             for (env, list) in &others {
-                if list.get(&item.name).is_some_and(|s| s.set) {
+                if list.get(&item.name).is_some_and(|s| s.set)
+                    && !marks
+                        .get(&env.id)
+                        .is_some_and(|m| m.contains_key(&item.name))
+                {
                     item.suggestions.push(Suggestion::Copy {
                         environment_id: env.id.clone(),
                         environment: env.name.clone(),
@@ -488,6 +495,12 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
     let skipped = skipped_of(ctx, &sel.env.id);
     for item in &mut items {
         item.skipped = skipped.contains(&item.name);
+        // A mark of a name iii cloud no longer has set (deleted in the console) is not shown.
+        item.filled_by_agent = marks
+            .get(&sel.env.id)
+            .and_then(|f| f.get(&item.name))
+            .copied()
+            .filter(|_| item.in_cloud != InCloud::Unset);
     }
     let save = may_save(&ctx.conn().await, &sel);
     Ok(Values {
@@ -996,6 +1009,14 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
     for r in &answered {
         crate::secret::emit(ctx, r);
     }
+    // The person's own value replaces what the agent had filled.
+    ctx.store.update(|s| {
+        if let Some(marks) = s.auto_filled.get_mut(&sel.env.id) {
+            for (name, _) in &set_names {
+                marks.remove(name);
+            }
+        }
+    });
     crate::status::refresh_variables(ctx, &sel).await;
     Ok(ValuesSaved {
         environment_id: sel.env.id.clone(),

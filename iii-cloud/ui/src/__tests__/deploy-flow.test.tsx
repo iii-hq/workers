@@ -658,6 +658,32 @@ describe('the deployment', () => {
     })
   })
 
+  it('Hand off again of the whole way keeps the mode the person chose', async () => {
+    const failed = boards['deploy-follow-failed'].status
+    const dead = {
+      ...failed,
+      handoff_brief: { kind: 'auto', auto: { mode: 'test', may_deploy: true, may_fill: true } },
+      agent: {
+        handoff_id: 'ho-5',
+        session_id: null,
+        state: 'stopped',
+        kind: 'auto',
+        started_at: new Date().toISOString(),
+        last_activity_at: new Date().toISOString(),
+        steps: 0,
+        current: null,
+        question: null,
+        note: "The chat didn't start. Hand it off again from the page.",
+      },
+    } as unknown as Status
+    const h = await mount(dead, ctx({ at: 'deploy', env: DEV.id, deploy: 'dep-6' }), {
+      'iii-cloud::handoff': { id: 'ho-6', marker: '[iii-cloud handoff ho-6]', delivered: false },
+    })
+    await click(btn('Hand off again'))
+    await flush()
+    expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({ kind: 'auto', mode: 'test' })
+  })
+
   it('a ready check has no "The chat didn\'t start" notice', async () => {
     const stopped = boards['state-stopped'].status
     const s = {

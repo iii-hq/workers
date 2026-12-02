@@ -437,7 +437,7 @@ async fn join_active(
     let delivered = match &active.agent.session_id {
         // A real ask of the agent's is open: the page's text would read as its answer.
         Some(_) if asks => false,
-        Some(session) => deliver(ctx, session, &text, &new_id()).await,
+        Some(session) => deliver(ctx, session, &text, &new_id(), &active.workspace_path).await,
         None => {
             ctx.store.update(|s| {
                 if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == active.id) {
@@ -457,6 +457,32 @@ async fn join_active(
 
 pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffResponse> {
     let sel = selected(ctx)?;
+    // The whole way starts from an imported environment, with a check, and the person's own choice
+    // of how far (the import is the person's click, and a project they did not choose is not ours).
+    if request.kind == HandoffKind::Auto {
+        if !ctx.store.read(|s| {
+            s.project
+                .as_ref()
+                .is_some_and(|p| p.cloud_project.is_some())
+        }) {
+            return Err(CloudError::new(
+                "NOT_IMPORTED",
+                "The project is not in iii cloud yet: the person imports it first, then asks for the whole way.",
+            ));
+        }
+        if request.check_id.is_none() {
+            return Err(CloudError::new(
+                "CHECK_FIRST",
+                "The whole way starts from a check of the environment: check it first.",
+            ));
+        }
+        if request.mode.is_none() {
+            return Err(CloudError::new(
+                "MODE_REQUIRED",
+                "The person chooses how far to go (test or production) on the page.",
+            ));
+        }
+    }
     // `import` is for a project iii cloud does not have yet: no check to point at. A `deploy_fix`
     // names its deployment, which may come from the console or an API key, with no check here.
     let check_id = match (&request.check_id, request.kind) {
@@ -518,6 +544,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             .find(|h| {
                 h.environment_id == sel.env.id
                     && h.kind == request.kind
+                    && h.mode == request.mode
                     && h.deployment_id == request.deployment_id
                     && h.check_id == check_id
                     && match h.agent.state {
@@ -564,6 +591,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 .find(|h| {
                     h.environment_id == sel.env.id
                         && h.kind == request.kind
+                        && h.mode == request.mode
                         && h.deployment_id == request.deployment_id
                         && h.agent.session_id.is_some()
                         // The same bound for every idle state: a hand-off quiet for 30 minutes
@@ -594,6 +622,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             .find(|h| {
                 h.environment_id == sel.env.id
                     && h.kind == request.kind
+                    && h.mode == request.mode
                     && h.deployment_id == request.deployment_id
                     && h.agent.session_id.is_some()
                     && h.agent.state == AgentPhase::WaitingForYou
@@ -631,7 +660,14 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         } else {
             match (&h.agent.session_id, request.text.as_deref()) {
                 (Some(session), Some(text)) => {
-                    deliver(ctx, session, &format!("{}\n{text}", h.marker), &new_id()).await
+                    deliver(
+                        ctx,
+                        session,
+                        &format!("{}\n{text}", h.marker),
+                        &new_id(),
+                        &h.workspace_path,
+                    )
+                    .await
                 }
                 (Some(_), None) => true,
                 // No chat yet: nothing to deliver to. The page starts the chat with the marker
@@ -680,6 +716,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         check_id,
         kind: request.kind,
         deployment_id: request.deployment_id,
+        mode: request.mode,
         asked_at_ms: asked,
         agent: AgentState {
             handoff_id: id.clone(),
@@ -733,12 +770,15 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 h.agent.session_id.clone().map(|s| (s, asks))
             })
     });
-    if let (Some((session, asks)), Some(text)) = (previous, request.text.as_deref())
+    // An automatic one always starts in its own new chat, in its worktree, on the model the person picks there.
+    if request.kind != HandoffKind::Auto
+        && let (Some((session, asks)), Some(text)) = (previous, request.text.as_deref())
         && deliver(
             ctx,
             &session,
             &format!("{marker}\n{}{text}", if asks { SET_ASIDE } else { "" }),
             &id,
+            &handoff.workspace_path,
         )
         .await
     {
@@ -777,7 +817,8 @@ fn function_policy() -> Value {
 /// console's `buildSendRequest`: the session's own model and folder, never an
 /// agent (that would change an existing session's profile). The harness queues
 /// it when the session is busy. False when the session is gone or the send fails.
-async fn deliver(ctx: &Ctx, session: &str, message: &str, handoff_id: &str) -> bool {
+/// `folder` is the hand-off's worktree: the turn's root when the session has none.
+async fn deliver(ctx: &Ctx, session: &str, message: &str, handoff_id: &str, folder: &str) -> bool {
     let Ok(meta) = ctx
         .plat
         .call("session::get", json!({ "session_id": session }))
@@ -804,13 +845,16 @@ async fn deliver(ctx: &Ctx, session: &str, message: &str, handoff_id: &str) -> b
         request["model"] = json!(model);
         request["provider"] = json!(provider);
     }
-    // The session's own root, so the turn works where the chat does.
-    let root = metadata.and_then(|m| {
-        m.pointer("/fs_scope/root")
-            .or_else(|| m.get("working_dir"))
-            .or_else(|| m.get("root"))
-            .and_then(Value::as_str)
-    });
+    // The session's own root, so the turn works where the chat does. A chat that never got a folder (the page
+    // could not move it into the worktree) works in the hand-off's, not in the console's.
+    let root = metadata
+        .and_then(|m| {
+            m.pointer("/fs_scope/root")
+                .or_else(|| m.get("working_dir"))
+                .or_else(|| m.get("root"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| (!folder.is_empty()).then_some(folder));
     if let Some(root) = root {
         request["options"]["metadata"] = json!({ "fs_scope": { "root": root } });
     }
@@ -1182,6 +1226,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             &session,
             &format!("{}\n{text}", handoff.marker),
             &new_id(),
+            &handoff.workspace_path,
         )
         .await
         {
@@ -1362,7 +1407,10 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     if phase == AgentPhase::Done
         && waiting_for.is_none()
         && !confirm_pending
-        && matches!(handoff.kind, HandoffKind::Ready | HandoffKind::DeployFix)
+        && matches!(
+            handoff.kind,
+            HandoffKind::Ready | HandoffKind::DeployFix | HandoffKind::Auto
+        )
         && let Some(check_id) = handoff
             .person_check
             .clone()
@@ -1463,7 +1511,10 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             // The agent proposed a worktree folder and waits for the person's confirmation.
             phase = AgentPhase::WaitingForYou;
             question = Some(CONFIRM_TEXT.to_string());
-        } else if matches!(handoff.kind, HandoffKind::Ready | HandoffKind::DeployFix) {
+        } else if matches!(
+            handoff.kind,
+            HandoffKind::Ready | HandoffKind::DeployFix | HandoffKind::Auto
+        ) {
             // One fast check per idle stretch: does the agent still have problems to fix?
             // The agent's own mistake (the worktree on another branch) is its to fix;
             // another failure is retried, and after three in a row the hand-off stalls.
@@ -1817,7 +1868,7 @@ pub fn awaits_confirmation(items: &[Value]) -> bool {
 /// The checks that are this hand-off's, newest first: the one it was made from
 /// and the ones its agent (or the worker, after a turn) asked for. A check the
 /// person started in their own folder is not.
-fn own_checks<'a>(
+pub(crate) fn own_checks<'a>(
     s: &'a crate::store::State,
     h: &'a Handoff,
 ) -> impl Iterator<Item = &'a Check> + 'a {
@@ -2123,7 +2174,7 @@ async fn send_continue(
         Some(run) => format!("{}-waiting-{run}", handoff.id),
         None => format!("{}-continue-{n}", handoff.id),
     };
-    let sent = deliver(ctx, session, &text, &key).await;
+    let sent = deliver(ctx, session, &text, &key, &handoff.workspace_path).await;
     ctx.store.update(|s| {
         if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == handoff.id) {
             h.continue_at_ms = Some(now_ms());
@@ -2513,6 +2564,10 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         HandoffKind::DeployFix => "Read the failure, fix it in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open a new pull request.",
         HandoffKind::Import => "You cannot import the project: the person imports it on the page (the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use`.",
         HandoffKind::PullRequest => "Push the worktree's branch and open the pull request with `gh pr create`, using the ready check's report as the body.",
+        // The whole way, from an imported environment: Ready's work, and on a non-production
+        // environment the deploy is the agent's own (the pushes_directly text below). On production
+        // it is Ready's: the pull request, and the merge and deploy are the person's.
+        HandoffKind::Auto => "Fix the problems that are yours in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open the pull request and hand the merge and deploy to the person (production is theirs: you never deploy it).",
     }
     .to_string();
     let next_step = if diagnosed && h.kind == HandoffKind::DeployFix {
@@ -2552,7 +2607,13 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         .unwrap_or_default();
     let pushes_directly = env.is_some_and(|e| !e.production);
     // Every kind but the import works in the worktree: on an assisted environment, none opens a pull request.
-    let next_step = if pushes_directly && h.kind != HandoffKind::Import {
+    let next_step = if pushes_directly && h.kind == HandoffKind::Auto {
+        let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
+        // Its own words, not Ready's: Ready's end in a pull request, which a test environment never gets.
+        format!(
+            "Fix the problems that are yours in the worktree, commit, push only your fix branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {{}}`, then `iii-cloud::check {{run: true}}` until it is ready. No pull request: {env} is not production. Never push a branch an environment deploys from. Once `iii-cloud::check {{run: true}}` says ready, deploy it with `iii-cloud::auto::deploy {{handoff_id}}`, never with `iii-cloud::deploy`, then `iii-cloud::watch` it. That is the page's assisted deploy: it points {env} at its own branch `iii-cloud/<env>` and at the checked compose file, and pushes the checked commit there."
+        )
+    } else if pushes_directly && h.kind != HandoffKind::Import {
         let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
         format!(
             "Fix what is yours in the worktree, commit, push only your fix branch, run `iii-cloud::check {{}}`, then `iii-cloud::check {{run: true}}` until it is ready. No pull request: {env} gets an assisted deploy. The person confirms it on the page, and the page sends the checked commit to {env}'s own branch, where iii cloud deploys it. Never push a branch an environment deploys from. Your job ends there: tell the person to review and deploy on the page; you never deploy."
@@ -2657,6 +2718,14 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         },
         problem_ids: h.agent.problem_ids.clone(),
         deploy,
+        auto: (h.kind == HandoffKind::Auto).then(|| {
+            let may_deploy = crate::auto::may_deploy(h);
+            AutoBrief {
+                mode: h.mode,
+                may_deploy,
+                may_fill: may_deploy && h.mode == Some(AutoMode::Test),
+            }
+        }),
         next_step,
     }
 }
