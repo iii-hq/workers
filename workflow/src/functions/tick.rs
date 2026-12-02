@@ -1079,6 +1079,55 @@ mod tests {
         }
     }
 
+    /// A run started without `max_concurrency` and more ready nodes than the
+    /// worker's configured default fires the default's worth; the rest queue for
+    /// a slot. A run that sets its own cap keeps it.
+    #[test]
+    fn a_run_without_max_concurrency_queues_past_the_default_cap() {
+        use crate::config::WorkerConfig;
+        use crate::functions::start::{StartRequest, default_concurrency};
+        let cfg = WorkerConfig::from_json(&json!({ "default_max_concurrency": 2 })).unwrap();
+        let start = |max_concurrency: Option<u32>| {
+            let nodes: serde_json::Map<String, Value> = (0..5)
+                .map(|i| (format!("n{i}"), json!({ "task": "t", "model": "m" })))
+                .collect();
+            let request = json!({ "nodes": nodes, "max_concurrency": max_concurrency });
+            let mut req: StartRequest = serde_json::from_value(request).expect("request parses");
+            default_concurrency(&mut req.definition, &cfg);
+            req.definition
+        };
+
+        assert_eq!(start(Some(5)).max_concurrency, Some(5));
+        let def = start(None);
+        assert_eq!(def.max_concurrency, Some(2));
+        let mut unset = def.clone();
+        unset.max_concurrency = None;
+        default_concurrency(&mut unset, &WorkerConfig::default());
+        assert_eq!(
+            unset.max_concurrency,
+            Some(WorkerConfig::default().default_max_concurrency().get()),
+            "an unset key falls back to the host's parallelism"
+        );
+
+        let mut record = fresh_record();
+        let TickDecision::Fire(first) = decide(&def, &record) else {
+            panic!("expected Fire");
+        };
+        assert_eq!(first, ["n0", "n1"]);
+        for uid in &first {
+            record.nodes.insert(uid.clone(), running_cp());
+        }
+        assert!(
+            matches!(decide(&def, &record), TickDecision::Park),
+            "n2..n4 queue while both slots are live"
+        );
+        record.nodes.insert("n0".into(), done_cp());
+        match decide(&def, &record) {
+            TickDecision::Fire(uids) => assert_eq!(uids, ["n2"]),
+            other => panic!("expected Fire([n2]), got {other:?}"),
+        }
+    }
+
     #[test]
     fn pending_send_retry_holds_a_slot() {
         let (def, mut record) = fanout_record(2, 3);
