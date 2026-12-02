@@ -482,6 +482,7 @@ impl SkillCorrectionStore for SessionClient {
             &update.content,
             None,
             None,
+            false,
             Some(&json!({ "skill_update": true })),
         )
         .await
@@ -1508,7 +1509,12 @@ async fn generate_step(
     // deltas into it, then write the final message.
     let assistant_id = ids::assistant_entry_id(&record.turn_id, payload.step);
     let provider = record.options.provider.clone().unwrap_or_default();
-    let empty = empty_assistant(&provider, &record.options.model);
+    // Marked streaming until the final write records the real stop reason,
+    // so a reader never takes the placeholder `end` for a finished reply.
+    let empty = AssistantMessage {
+        streaming: true,
+        ..empty_assistant(&provider, &record.options.model)
+    };
     // A redelivered step regenerating over a reply that was already billed
     // keeps that generation's usage first, so metrics still see the spend.
     let superseded = superseded_generation(&entries, &record.turn_id, payload.step);
@@ -1536,6 +1542,9 @@ async fn generate_step(
                     &[],
                     Some(&crate::types::event::Usage::default()),
                     None,
+                    // The idempotent append below keeps this entry, so the
+                    // clear reopens its stream.
+                    true,
                     Some(&assistant_origin),
                 )
                 .await?;
@@ -1862,7 +1871,8 @@ async fn generate_step(
             &assistant_id,
             &outcome.message.content,
             outcome.message.usage.as_ref(),
-            None,
+            Some(outcome.message.stop_reason),
+            false,
             Some(&assistant_origin),
         )
         .await?;
@@ -5868,6 +5878,7 @@ impl StreamSink for SessionStreamSink {
                 &message.content,
                 message.usage.as_ref(),
                 None,
+                true,
                 Some(&origin),
             )
             .await
