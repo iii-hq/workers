@@ -427,20 +427,21 @@ describe('the environment page', () => {
     // The commit in the card is mono; "Next" is the label, not a note.
     expect(card()?.querySelector('.iii-cloud-mono')?.textContent).toBe('2be71d0')
     expect(card()?.querySelector('.iii-cloud-next-label')?.textContent).toBe('Next')
-    // Something serves: its machines and its logs are the card's foot; how dev deploys moves beside the Next card.
-    expect(liveNow).toContain('Machines3 groups · 1x, 0.25x · 4 replicasroom for 3 groups, up to 4x')
-    expect(liveNow).toContain('Logs, last 7 days6 errors · 227 warnings · Read them')
-    // It opens the page's own Logs, warnings and errors (logs.test.tsx); only the Logs page links to the console.
-    expect(byText('button', 'Read them')).toBeTruthy()
+    // Something serves: its logs' counts are the card's foot (the machines are each group's, in Workers); how dev
+    // deploys moves beside the Next card.
+    expect(liveNow).toContain('Logs6 errors · 227 warnings, last 7 days')
+    // Logs opens the page's own Logs, warnings and errors (logs.test.tsx); only the Logs page links to the console.
+    expect(byText('button', 'Logs')).toBeTruthy()
     expect(liveNow).not.toContain('Deploys from')
     expect(card()?.querySelector('.iii-cloud-next-aside')?.textContent).toBe(
       "Deploys from this machine, after the check.A push to dev's branch deploys without it.",
     )
     // Under the card: the workers, then what iii cloud made beside the other environments; the secrets under the list.
     const side = (name: string) => el.querySelector(`[aria-label="${name}"]`)?.textContent ?? ''
-    expect(side('Workers')).toContain('All ready, none restarting.')
-    expect(side('Data')).toContain('Postgres primaryshared tier · used by database')
-    expect(side('Data')).toContain('State defaultused by state')
+    expect(side('Workers')).toContain('11 of 11 up')
+    expect(side('Workers')).toContain('appRunning')
+    expect(side('Data')).toContain('Postgres primaryShared · used by databaseReady')
+    expect(side('Data')).toContain('State defaultused by stateReady')
     expect(el.querySelector('[aria-label="Activity"]')).toBeNull()
     expect(side('Other environments')).toContain('production')
     expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toBe('Secrets and variables · 22')

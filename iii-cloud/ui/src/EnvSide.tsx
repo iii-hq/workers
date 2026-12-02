@@ -3,23 +3,15 @@
 // through `iii-cloud::api`; a read that fails or answers nothing hides its part.
 
 import type { Host } from '@iii-dev/console-ui'
+import { Panel, PanelHeader } from '@iii-dev/console-ui'
+import { Box, Database, HardDrive, Layers, ListOrdered, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
-import { envPageUrl, plural, when } from './model'
-import { Dot, Mono, NewTabHint, SectionCard } from './parts'
+import { plural, type Tone, when } from './model'
+import { Dot, Mono, NewTabHint, SectionCard, StatePill } from './parts'
 import type { Route } from './route'
-import type {
-  Activity,
-  CloudPlan,
-  Domains,
-  Health,
-  LogHistogram,
-  Machines,
-  PlanIssue,
-  Resources,
-  Status,
-} from './types'
+import type { Activity, CloudPlan, Health, LogHistogram, Machines, PlanIssue, Resources, Status } from './types'
 
 /** The plan of a branch that deploys by pull request: its blocking issues, or null when it can deploy (or isn't read). */
 export function usePlanBlock(host: Host, status: Status, envId: string, read: boolean) {
@@ -191,147 +183,103 @@ export function WorkersPanel({
 }: {
   health: Health | null
   machines: Machines | null
-  /** The environment in the console: a restart is made there, never from this page. */
+  /** The environment in the console: a restart or a new size is made there, never from this page. */
   restartUrl?: string | null
 }) {
   if (!health?.workers?.length) return null
-  const groups = machines?.groups ?? []
-  const restarting = health.workers.filter((w) => w.crashloop || (w.restarts ?? 0) > 0)
-  const down = health.workers.filter((w) => !w.ready)
-  const end =
-    groups.length === 1
-      ? `group ${groups[0].name} · ${groups[0].effective_size ?? groups[0].size}`
-      : groups.length
-        ? plural(groups.length, 'group')
-        : undefined
-  const workers = [...health.workers].sort((a, b) => a.worker.localeCompare(b.worker))
-  // Several groups run workers of the same name (database, queue, state): each tile sits under its group's name.
-  const names = [...new Set(workers.map((w) => w.group ?? ''))].sort()
-  const byGroup = names.length > 1 ? names : ['*']
+  const ws = [...health.workers].sort((a, b) => a.worker.localeCompare(b.worker))
+  const up = ws.filter((w) => w.ready).length
+  const restarts = (w: (typeof ws)[number]) => w.crashloop || (w.restarts ?? 0) > 0
+  const trouble = up < ws.length || ws.some(restarts)
+  // One card per machine group, as iii cloud's console shows them: its state, its machines and its workers.
+  const groups = [...new Set(ws.map((w) => w.group ?? ''))].sort()
   return (
-    <SectionCard title="Workers" end={end ? <span className="iii-cloud-desc">{end}</span> : undefined}>
-      {byGroup.map((g) => (
-        <div key={g}>
-          {g === '*' ? null : <p className="iii-cloud-lbl iii-cloud-faint">{g ? `Group ${g}` : 'No group'}</p>}
-          <ul className="iii-cloud-workers">
-            {workers
-              .filter((w) => g === '*' || (w.group ?? '') === g)
-              .map((w) => (
-                <li key={`${w.group ?? ''}/${w.worker}`} className="iii-cloud-worker">
-                  <Dot tone={!w.ready ? 'alert' : w.crashloop || (w.restarts ?? 0) > 0 ? 'warn' : 'ok'} />
-                  {w.worker}
-                </li>
-              ))}
-          </ul>
-        </div>
-      ))}
-      <p className="iii-cloud-desc iii-cloud-workers-foot">
-        <span className="iii-cloud-grow">
-          {down.length
-            ? `${plural(down.length, 'worker')} ${down.length === 1 ? 'is' : 'are'} not ready: ${down.map((w) => w.worker).join(', ')}.`
-            : restarting.length
-              ? `Restarting: ${restarting.map((w) => `${w.worker}${w.restarts ? ` (${w.restarts})` : ''}`).join(', ')}.`
-              : 'All ready, none restarting.'}
+    <Panel className="iii-cloud-panel" role="region" aria-label="Workers">
+      <PanelHeader className="iii-cloud-panel-head">
+        <span className="iii-cloud-row">
+          Workers
+          <StatePill state={{ label: `${up} of ${ws.length} up`, tone: up === ws.length ? 'ok' : 'alert' }} />
         </span>
         {restartUrl ? (
-          <a className="iii-cloud-link" href={restartUrl} target="_blank" rel="noreferrer">
-            Restart in iii cloud
+          <a className="iii-cloud-linkbtn iii-cloud-headlink" href={restartUrl} target="_blank" rel="noreferrer">
+            {trouble ? 'Restart in iii cloud' : 'Adjust size in iii cloud'}
             <NewTabHint />
           </a>
         ) : null}
-      </p>
-    </SectionCard>
+      </PanelHeader>
+      <div className="iii-cloud-wgroups">
+        {groups.map((g) => {
+          const mine = ws.filter((w) => (w.group ?? '') === g)
+          const m = machines?.groups.find((x) => x.name === g)
+          const down = mine.filter((w) => !w.ready).length
+          const state: { label: string; tone: Tone } = down
+            ? { label: `${down} not ready`, tone: 'alert' }
+            : mine.some(restarts)
+              ? { label: 'Restarting', tone: 'warn' }
+              : { label: 'Running', tone: 'ok' }
+          return (
+            <section key={g} className="iii-cloud-wgroup" aria-label={g ? `Group ${g}` : 'No group'}>
+              <span className="iii-cloud-wgroup-head">
+                <span className="iii-cloud-strong">{g || 'No group'}</span>
+                <StatePill state={state} />
+              </span>
+              {m ? (
+                <span className="iii-cloud-desc">{`${plural(m.replicas.current, 'machine')} · ${m.effective_size ?? m.size}`}</span>
+              ) : null}
+              <ul className="iii-cloud-wchips">
+                {mine.map((w) => (
+                  <li key={w.worker} className="iii-cloud-wchip">
+                    {!w.ready ? <Dot tone="alert" /> : restarts(w) ? <Dot tone="warn" /> : null}
+                    {w.restarts ? `${w.worker} (${w.restarts})` : w.worker}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )
+        })}
+      </div>
+    </Panel>
   )
 }
 
-const KIND: Record<string, string> = { database: 'Postgres', state: 'State' }
+const KIND: Record<string, [string, LucideIcon]> = {
+  database: ['Postgres', Database],
+  state: ['State', Layers],
+  queue: ['Queue', ListOrdered],
+  storage: ['Storage', HardDrive],
+}
 
-/** What iii cloud made for the environment: a database, state. */
+/** What iii cloud made for the environment: a database, state; a row each with its icon and whether it is ready. */
 export function DataPanel({ host, status, envId }: { host: Host; status: Status; envId: string }) {
   const r = useCloud<Resources>(host, status, envId, '/resources').data
   if (!r?.resources.length) return null
+  const cap = (s: string) => `${s.charAt(0).toUpperCase()}${s.slice(1)}`
   return (
     <SectionCard title="Data" flush end={<span className="iii-cloud-desc">made by iii cloud</span>}>
       <ul className="iii-cloud-siderows">
-        {r.resources.map((x) => (
-          <li key={x.id} className="iii-cloud-siderow">
-            <Dot tone={x.status === 'ready' ? 'ok' : 'warn'} />
-            <span className="iii-cloud-text">
-              {KIND[x.kind] ?? `${x.kind.charAt(0).toUpperCase()}${x.kind.slice(1)}`} <Mono>{x.alias}</Mono>
-            </span>
-            <span className="iii-cloud-desc">
-              {[
-                x.status === 'ready' ? null : x.status,
-                x.tier ? `${x.tier} tier` : null,
-                x.used_by?.length ? `used by ${x.used_by.join(', ')}` : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </SectionCard>
-  )
-}
-
-const DOMAIN: Record<string, [string, 'ok' | 'warn' | 'alert']> = {
-  active: ['active', 'ok'],
-  pending_dns: ['waiting for DNS', 'warn'],
-  verifying: ['verifying', 'warn'],
-  failed: ['failed', 'alert'],
-}
-
-/** The environment's address, and its own domains (or the way to add one). */
-export function AddressPanel({
-  host,
-  status,
-  envId,
-  envName,
-}: {
-  host: Host
-  status: Status
-  envId: string
-  envName: string
-}) {
-  const d = useCloud<Domains>(host, status, envId, '/domains').data
-  const url = status.project?.environment?.id === envId ? status.project.environment.url : null
-  if (!url && !d?.domains.length) return null
-  const console = envPageUrl(status, '', envName)
-  return (
-    <SectionCard title="Address">
-      <div className="iii-cloud-addr">
-        {url ? (
-          <a className="iii-cloud-mono iii-cloud-url iii-cloud-link" href={url} target="_blank" rel="noreferrer">
-            {url.replace(/^https?:\/\//, '')}
-            <NewTabHint />
-          </a>
-        ) : null}
-        {d?.domains.map((x) => {
-          const [word, tone] = DOMAIN[x.status] ?? [x.status, 'warn']
+        {r.resources.map((x) => {
+          const [kind, Icon] = KIND[x.kind] ?? [cap(x.kind), Box]
           return (
-            <span key={x.id} className="iii-cloud-row">
-              <Dot tone={tone} />
-              <Mono>{x.hostname}</Mono>
-              <span className="iii-cloud-desc">{word}</span>
-            </span>
+            <li key={x.id} className="iii-cloud-datarow">
+              <span className="iii-cloud-dataicon" aria-hidden>
+                <Icon />
+              </span>
+              <span className="iii-cloud-twolines">
+                <span className="iii-cloud-strong">{`${kind} ${x.alias}`}</span>
+                <span className="iii-cloud-desc">
+                  {[x.tier ? cap(x.tier) : null, x.used_by?.length ? `used by ${x.used_by.join(', ')}` : null]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </span>
+              <span className="iii-cloud-row">
+                <Dot tone={x.status === 'ready' ? 'ok' : 'warn'} />
+                {cap(x.status)}
+              </span>
+            </li>
           )
         })}
-        {d && !d.domains.length ? (
-          <span className="iii-cloud-desc">
-            No domain of your own.
-            {console ? (
-              <>
-                {' '}
-                <a className="iii-cloud-link" href={console} target="_blank" rel="noreferrer">
-                  Add one in iii cloud
-                  <NewTabHint />
-                </a>
-              </>
-            ) : null}
-          </span>
-        ) : null}
-      </div>
+      </ul>
     </SectionCard>
   )
 }

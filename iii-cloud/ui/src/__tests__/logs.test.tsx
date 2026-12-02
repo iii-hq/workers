@@ -401,11 +401,11 @@ describe('a trace', () => {
 
 describe('the places that lead here', () => {
   it('the environment’s Logs cell reads warnings and errors on the page, not in the console', async () => {
-    // 30 minutes on: what went live is past its first 10, so Live now is the strip with the Logs cell.
+    // 30 minutes on: what went live is past its first 10, so the deployment card shows, with Logs at its foot.
     at(new Date(Date.now() + 30 * 60_000).toISOString())
     const h = await board('env-page')
     for (let i = 0; i < 5; i++) await flush()
-    await click(byText('button', 'Read them'))
+    await click(byText('button', 'Logs'))
     expect(text()).toContain('Home / registry · dev / Logs')
     expect(logsRead(h)?.level).toBe('warn')
   })

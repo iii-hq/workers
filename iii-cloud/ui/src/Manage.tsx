@@ -21,7 +21,7 @@ import {
   WatchWarn,
 } from './EnvOverview'
 import { EnvSettings } from './EnvSettings'
-import { ActivityPanel, AddressPanel, DataPanel, PlanIssues, usePlanBlock, WorkersPanel } from './EnvSide'
+import { ActivityPanel, DataPanel, PlanIssues, usePlanBlock, WorkersPanel } from './EnvSide'
 import { useActions, useLocked, useStale } from './hub'
 import { LogsPage } from './Logs'
 import {
@@ -350,6 +350,7 @@ function EnvHome({
           <WatchPanel watch={watch} />
         ) : !narrow && live && env ? (
           <DeploymentCard
+            host={host}
             status={status}
             envId={envId}
             envName={env.name}
@@ -359,7 +360,6 @@ function EnvHome({
             rollback={target}
             onRollback={setRollingBack}
             histogram={reads.histogram}
-            machines={machines}
           />
         ) : (
           <LiveNow host={host} status={status} envId={envId} feed={feed} narrow={narrow} reads={reads} go={go} />
@@ -379,11 +379,6 @@ function EnvHome({
           <Guard what="Data">
             <DataPanel host={host} status={status} envId={envId} />
           </Guard>
-          {live && env ? (
-            <Guard what="The address">
-              <AddressPanel host={host} status={status} envId={envId} envName={env.name} />
-            </Guard>
-          ) : null}
         </div>
         <OtherEnvironments status={status} envId={envId} lines={lines} go={go} />
       </div>

@@ -47,7 +47,12 @@ describe('Deployments', () => {
     expect(rowOf(6)?.textContent).toContain('Search: rank by stars')
     expect(rowOf(5)?.textContent).toContain('Replaced')
     expect(rowOf(2)?.textContent).toContain('Failed')
-    expect(text()).not.toMatch(/Ready|Superseded|Cancelled/)
+    // iii cloud's words for a deployment never show; Data's "Ready" is a resource's.
+    const deployments = el.querySelector('[aria-label="Deployments"]')?.textContent ?? ''
+    expect(deployments).not.toMatch(/Ready|Superseded|Cancelled/)
+    expect(el.querySelector('[aria-label="dev deployment"]')?.textContent ?? '').not.toMatch(
+      /Ready|Superseded|Cancelled/,
+    )
   })
 
   it('a failed one says its cause in a sentence and has Open; the others have no Open', async () => {

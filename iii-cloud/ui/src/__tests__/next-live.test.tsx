@@ -175,7 +175,7 @@ describe('board 4: a deployment that did not start here', () => {
 
     const live = el.querySelector('section[aria-label="dev deployment"]')?.textContent ?? ''
     expect(live).toContain('#7, your rollback to #5, since 14:41')
-    expect(el.querySelector('section[aria-label="Workers"]')?.textContent).toContain('All ready, none restarting.')
+    expect(el.querySelector('section[aria-label="Workers"]')?.textContent).toContain('11 of 11 up')
 
     expect(rows().map((r) => r.querySelector('.iii-cloud-mono')?.textContent)).toEqual(['#8', '#7', '#6', '#5'])
     expect(rowOf(8)?.textContent).toContain('Deploying')

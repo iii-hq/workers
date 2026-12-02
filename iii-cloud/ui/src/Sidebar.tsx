@@ -244,6 +244,17 @@ export function ProjectShell({
       </div>
     ) : null
 
+  // The check's word beside Check, as the console's sidebar says it: passed, running, or its problems.
+  const check = status.check?.environment_id === route.env ? status.check : null
+  const checkWord = !check
+    ? null
+    : check.run?.status === 'running'
+      ? 'running'
+      : check.ready
+        ? 'passed'
+        : check.problems.length
+          ? `${check.problems.length} to fix`
+          : null
   return (
     <Feeds.Provider value={feeds}>
       <EnvLines.Provider value={Object.fromEntries(envs.map(({ e, line }) => [e.id, line]))}>
@@ -364,6 +375,11 @@ export function ProjectShell({
                         key={pl.at}
                         leading={<pl.icon />}
                         label={pl.label}
+                        trailing={
+                          pl.at === 'deploy' && checkWord ? (
+                            <span className="iii-cloud-psmall">{checkWord}</span>
+                          ) : undefined
+                        }
                         selected={route.at === pl.at}
                         aria-current={route.at === pl.at ? 'page' : undefined}
                         onClick={() => go({ at: pl.at, env: route.env })}

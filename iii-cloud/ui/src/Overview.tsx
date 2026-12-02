@@ -1,48 +1,50 @@
 // The environment's overview in iii cloud's console layout (canvas page "Overview, like iii cloud"): the head, the
 // deployment that serves, and the project's other environments. The rest of the page reuses its panels.
 
+import type { Host } from '@iii-dev/console-ui'
 import { Panel, PanelHeader } from '@iii-dev/console-ui'
-import { ArrowRight, GitBranch, GitCommitHorizontal, Logs, Undo2 } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { ArrowRight, BookMarked, ExternalLink, GitBranch, GitCommitHorizontal, Logs, Plus, Undo2 } from 'lucide-react'
+import { useCloud } from './api'
 import { servingLine, servingOf } from './EnvOverview'
-import { LogsCell, MachinesCell } from './EnvSide'
-import { deployOrigin, type Live, lapse, projectName, sha7, type Tone, when } from './model'
+import { deployOrigin, envPageUrl, type Live, lapse, plural, projectName, sha7, type Tone, when } from './model'
+import { newEnvironmentWhy } from './NewEnvDialog'
 import { Dot, Mono, NewTabHint, StatePill } from './parts'
 import type { Route } from './route'
-import type { CloudDeployment, DeploymentList, LogHistogram, Machines, Members, Status } from './types'
+import type { CloudDeployment, DeploymentList, Domains, LogHistogram, Members, Status } from './types'
 
 /** The project, its repository and environment with its state, then the console's link and the site's. */
-export function OverviewHead({
-  status,
-  envId,
-  live,
-  end,
-}: {
-  status: Status
-  envId: string
-  live: Live | null
-  /** Right of the title, before the links: the refresh. */
-  end?: ReactNode
-}) {
+export function OverviewHead({ status, envId, live }: { status: Status; envId: string; live: Live | null }) {
   const p = status.project
   const env = p?.environments.find((e) => e.id === envId)
-  const url = p?.environment?.id === envId ? p.environment.url : null
   if (!p || !env) return null
+  const url = p.environment?.id === envId ? p.environment.url : null
+  const console = envPageUrl(status, '', env.name)
   return (
     <div className="iii-cloud-ovhead">
       <div className="iii-cloud-ovhead-text">
         <h2 className="iii-cloud-ovtitle">{projectName(status)}</h2>
         <span className="iii-cloud-ovhead-line">
           {/* A project named after its repository says it once. */}
-          {p.repository === projectName(status) ? null : <span>{p.repository}</span>}
+          {p.repository === projectName(status) ? null : (
+            <span className="iii-cloud-row">
+              <BookMarked aria-hidden />
+              {p.repository}
+            </span>
+          )}
           <span>{`${env.name} environment`}</span>
           {live ? <StatePill state={live} /> : null}
         </span>
       </div>
-      {end}
+      {console ? (
+        <a className="iii-cloud-ovlink" href={console} target="_blank" rel="noreferrer">
+          Open in iii cloud
+          <NewTabHint />
+        </a>
+      ) : null}
       {url ? (
         <a className="iii-cloud-ovlink" data-primary="" href={url} target="_blank" rel="noreferrer">
           Visit
+          <ExternalLink aria-hidden />
           <NewTabHint />
         </a>
       ) : null}
@@ -50,11 +52,18 @@ export function OverviewHead({
   )
 }
 
+const DOMAIN: Record<string, [string, Tone]> = {
+  pending_dns: ['waiting for DNS', 'warn'],
+  verifying: ['verifying', 'warn'],
+  failed: ['failed', 'alert'],
+}
+
 /**
  * The deployment that serves, as iii cloud's "Production deployment" card: the address on the left, what it is on the
- * right, its machines, logs and the rollback under it. One going on is the Next card's, above.
+ * right, the logs and the rollback under it. One going on is the Next card's, above.
  */
 export function DeploymentCard({
+  host,
   status,
   envId,
   envName,
@@ -64,8 +73,8 @@ export function DeploymentCard({
   rollback,
   onRollback,
   histogram,
-  machines,
 }: {
+  host: Host
   status: Status
   envId: string
   envName: string
@@ -75,10 +84,10 @@ export function DeploymentCard({
   /** The deployment a rollback would bring back; null: none can be. */
   rollback: CloudDeployment | null
   onRollback: (d: CloudDeployment) => void
-  /** Warnings and errors per few hours: the logs' line under the card. */
+  /** Warnings and errors per few hours: the counts beside Logs. */
   histogram: LogHistogram | null
-  machines: Machines | null
 }) {
+  const domains = useCloud<Domains>(host, status, envId, '/domains').data?.domains ?? []
   const serving = servingOf(status, envId, feed?.deployments)
   if (!serving) return null
   const cloud = feed?.deployments.find((d) => d.id === serving.id) ?? null
@@ -88,11 +97,27 @@ export function DeploymentCard({
   const url = status.project?.environment?.id === envId ? status.project.environment.url : null
   const Tile = url ? 'a' : 'div'
   const branch = cloud?.commit.branch
-  const ready: { label: string; tone: Tone } = { label: 'Ready', tone: 'ok' }
+  const b = histogram?.buckets ?? []
+  const errors = b.reduce((n, x) => n + x.error, 0)
+  const warns = b.reduce((n, x) => n + x.warn, 0)
+  const days = histogram ? Math.round((b.length * histogram.step_seconds) / 86_400) : 0
   return (
     <Panel className="iii-cloud-panel iii-cloud-depcard" role="region" aria-label={`${envName} deployment`}>
       <PanelHeader className="iii-cloud-panel-head">
         <span>{`${envName} deployment`}</span>
+        <button
+          type="button"
+          className="iii-cloud-linkbtn iii-cloud-headlink"
+          onClick={(e) =>
+            e.currentTarget
+              .closest('.iii-cloud-body')
+              ?.querySelector('[role=region][aria-label="Deployments"]')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          }
+        >
+          View deployments
+          <ArrowRight aria-hidden />
+        </button>
       </PanelHeader>
       <div className="iii-cloud-depcard-body">
         <Tile className="iii-cloud-deptile" {...(url ? { href: url, target: '_blank', rel: 'noreferrer' } : {})}>
@@ -112,7 +137,7 @@ export function DeploymentCard({
         <dl className="iii-cloud-depfacts">
           <div>
             <dt>Deployment</dt>
-            <dd>
+            <dd className="iii-cloud-strong">
               {`#${serving.number} · `}
               <Mono>{sha7(serving.sha)}</Mono>
             </dd>
@@ -120,11 +145,45 @@ export function DeploymentCard({
           <div>
             <dt>Status</dt>
             <dd>
-              <StatePill state={ready} />
+              <StatePill state={{ label: 'Live', tone: 'ok' }} />
             </dd>
           </div>
+          {url || domains.length ? (
+            <div>
+              <dt>Address</dt>
+              <dd className="iii-cloud-depfacts-list">
+                {url ? (
+                  <a className="iii-cloud-link iii-cloud-strong" href={url} target="_blank" rel="noreferrer">
+                    {url.replace(/^https?:\/\//, '')}
+                    <NewTabHint />
+                  </a>
+                ) : null}
+                {domains.map((d) => {
+                  const [word, tone] = DOMAIN[d.status] ?? [d.status === 'active' ? null : d.status, 'warn']
+                  return word ? (
+                    <span key={d.id} className="iii-cloud-row">
+                      <Dot tone={tone} />
+                      {d.hostname}
+                      <span className="iii-cloud-desc">{word}</span>
+                    </span>
+                  ) : (
+                    <a
+                      key={d.id}
+                      className="iii-cloud-link"
+                      href={`https://${d.hostname}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {d.hostname}
+                      <NewTabHint />
+                    </a>
+                  )
+                })}
+              </dd>
+            </div>
+          ) : null}
           <div>
-            <dt>Started</dt>
+            <dt>Created</dt>
             <dd>{`${when(cloud?.created_at ?? serving.since)} · ${origin.origin}`}</dd>
           </div>
           <div>
@@ -137,36 +196,37 @@ export function DeploymentCard({
           </div>
           <div className="iii-cloud-depfacts-wide">
             <dt>Source</dt>
-            <dd>
+            <dd className="iii-cloud-depfacts-list">
               {branch ? (
                 <span className="iii-cloud-row">
                   <GitBranch aria-hidden />
                   {branch}
                 </span>
               ) : null}
-              <span className="iii-cloud-row">
+              <span className="iii-cloud-row iii-cloud-depfacts-commit">
                 <GitCommitHorizontal aria-hidden />
                 <Mono>{sha7(serving.sha)}</Mono>
-                <span>{serving.message?.split('\n')[0] ?? ''}</span>
+                <span className="iii-cloud-depfacts-msg">{serving.message?.split('\n')[0] ?? ''}</span>
               </span>
             </dd>
           </div>
         </dl>
       </div>
       <div className="iii-cloud-depcard-foot">
-        <MachinesCell machines={machines} />
-        {histogram?.buckets.length ? (
-          <LogsCell envId={envId} histogram={histogram} go={go} />
-        ) : (
-          <button
-            type="button"
-            className="iii-cloud-ovlink"
-            onClick={() => go({ at: 'logs', env: envId, level: 'warn' })}
-          >
-            <Logs aria-hidden />
-            Logs
-          </button>
-        )}
+        <button
+          type="button"
+          className="iii-cloud-ovlink"
+          onClick={() => go({ at: 'logs', env: envId, level: 'warn' })}
+        >
+          <Logs aria-hidden />
+          Logs
+        </button>
+        {histogram ? (
+          <span className="iii-cloud-desc">
+            <span className={errors ? 'iii-cloud-alert-text' : undefined}>{plural(errors, 'error')}</span>
+            {` · ${plural(warns, 'warning')}, last ${plural(days, 'day')}`}
+          </span>
+        ) : null}
         <span className="iii-cloud-grow" />
         {rollback ? (
           <button type="button" className="iii-cloud-ovlink" onClick={() => onRollback(rollback)}>
@@ -179,7 +239,7 @@ export function DeploymentCard({
   )
 }
 
-/** The project's other environments, each with its state line; opening one is the sidebar's switch. */
+/** The project's other environments, each with its branch and state; opening one is the sidebar's switch. */
 export function OtherEnvironments({
   status,
   envId,
@@ -192,23 +252,32 @@ export function OtherEnvironments({
   go: (r: Route) => void
 }) {
   const others = status.project?.environments.filter((e) => e.id !== envId) ?? []
+  const why = newEnvironmentWhy(status)
   return (
     <Panel className="iii-cloud-panel" role="region" aria-label="Other environments">
       <PanelHeader className="iii-cloud-panel-head">
         <span>Other environments</span>
+        <button
+          type="button"
+          className="iii-cloud-ovlink iii-cloud-ovlink-sm"
+          disabled={!!why}
+          title={why ?? undefined}
+          onClick={() => go({ at: 'env', env: envId, newEnv: true })}
+        >
+          <Plus aria-hidden />
+          New environment
+        </button>
       </PanelHeader>
       {others.length ? (
         <ul className="iii-cloud-siderows">
           {others.map((e) => (
             <li key={e.id}>
-              <button
-                type="button"
-                className="iii-cloud-siderow iii-cloud-otherenv"
-                onClick={() => go({ at: 'env', env: e.id })}
-              >
+              <button type="button" className="iii-cloud-otherenv" onClick={() => go({ at: 'env', env: e.id })}>
                 <Dot tone={lines[e.id]?.tone ?? 'ghost'} />
-                <span className="iii-cloud-text">{e.name}</span>
-                <span className="iii-cloud-desc iii-cloud-grow">{lines[e.id]?.text || e.branch}</span>
+                <span className="iii-cloud-twolines">
+                  <span className="iii-cloud-strong">{e.name}</span>
+                  <span className="iii-cloud-desc">{[e.branch, lines[e.id]?.text].filter(Boolean).join(' · ')}</span>
+                </span>
                 <ArrowRight aria-hidden />
               </button>
             </li>
