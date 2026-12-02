@@ -1,7 +1,0 @@
-# Config only, no `packages`: this worker is its own pnpm project root, so
-# `pnpm install` here does not reach the repo-root console-UI workspace.
-minimumReleaseAgeExclude:
-  - iii-sdk@0.26.0
-
-allowBuilds:
-  esbuild: true

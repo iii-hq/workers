@@ -76,8 +76,10 @@ again** button.
   `agent_message_chunk` updates stream as router text, `agent_thought_chunk`
   updates as thinking, and the prompt's `usage` becomes the turn's usage.
 - **Function calling is native.** The caller's functions are declared as tools
-  of a stub MCP server named `iii` (`src/mcp-stub.ts`), so the model calls them
-  with real structured arguments. Bus ids are encoded as `engine__workers__list`.
+  of a stub MCP server named `iii`, so the model calls them with real
+  structured arguments. agy launches the stub as this same binary,
+  `provider-antigravity mcp-stub <tools.json>`, with the tool list written to
+  the turn's workspace. Bus ids are encoded as `engine__workers__list`.
   The stub never runs anything.
   - A `.agents/hooks.json` `PreToolUse` hook in the workspace denies every tool
     call before it runs.
@@ -110,8 +112,9 @@ again** button.
   `<agy path> acp --login`. agy's own message follows as the detail.
 
   `stopReason: max_tokens` ends the turn with `stop_reason: length`.
-- **Abort.** The router's `abort` (keyed by `resolution_key`) or a closed
-  channel kills agy's process group: SIGTERM first, then SIGKILL after 3s.
+- **Abort.** The router's `abort` (keyed by `resolution_key`), a closed
+  channel (seen at the next frame or keep-alive ping, at most 25s) or a worker
+  shutdown kills agy's process group: SIGTERM first, then SIGKILL after 3s.
 - **Images.** Each image block, including those inside function results, stays
   as an `[image N]` marker in the flattened text. The image itself goes after
   the conversation as an ACP image block, behind a matching `[image N]` text
@@ -130,21 +133,43 @@ again** button.
 
 ## Run
 
-Requires Node >= 22.18, which runs the TypeScript directly, and an installed,
-signed-in `agy` ([Setup](#setup)). `pnpm run build:bundle` writes the published
-artifact to `dist/bundle` (the worker and the MCP stub it spawns).
+Requires an installed, signed-in `agy` ([Setup](#setup)) on the same machine.
+Without agy the worker still starts and registers its functions; turns then
+fail with the install instructions, and the setup screen shows step 1 as not
+done.
 
 ```sh
-pnpm install
-pnpm test
-III_URL=ws://127.0.0.1:49134 pnpm start
+cargo run --release -- --url ws://127.0.0.1:49134
 ```
+
+`iii.worker.yaml` gives a supervisor the same thing: `cargo build --release`,
+then `./target/release/provider-antigravity`. Stop it with SIGINT or SIGTERM:
+it aborts the turns in flight, waits up to 5s for them to report, and exits
+within 8s.
+
+## Build
+
+```sh
+cargo build --release
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --all-features
+```
+
+The release binary is the whole artifact: the worker, the MCP stub
+(`mcp-stub` subcommand) and the ADE screen (`assets/`, embedded at build time).
+Published builds cover macOS and Linux only, where agy runs.
+
+`--url` sets the engine URL. Without it: `III_URL`, then `III_ENGINE_URL`,
+then `ws://127.0.0.1:49134`.
 
 | Env var | Purpose |
 |---|---|
 | `AGY_BIN` | agy binary, used when the saved `agy_bin` setting is empty. Default: `~/.local/bin/agy`, then `agy` on `PATH` |
 | `III_CONFIG_NAME` | id of the configuration entry. Compose sets it (`<namespace>-provider-antigravity`); default `provider-antigravity` |
-| `III_URL` | engine URL. Compose sets it |
+| `III_URL` | engine URL when `--url` is not given. Compose sets it |
+| `III_ENGINE_URL` | engine URL when neither `--url` nor `III_URL` is given |
+| `RUST_LOG` | log filter. Default `info` |
 
 agy runs with only these variables from the worker's environment:
 
@@ -175,10 +200,11 @@ does not answer at start, the worker runs on `AGY_BIN` and the defaults and
 retries in the background (1 s, doubling to 30 s) until it answers, then applies
 the saved value with no restart.
 
-The worker injects one ADE script (`provider-antigravity::ui-content` behind
-two `ade::ui::asset` observers). It is plain ESM kept as a string in
-`src/ui-page.ts`, so there is no build step. The script registers two forms,
-both led by the same setup checklist for the worker's host:
+The worker injects one ADE stylesheet and one script through
+`iii-console-ui` (`provider-antigravity::ui-content` behind the
+`ade::ui::asset` observers). Both are hand-written files in `assets/`,
+embedded in the binary, so there is no frontend build. The script registers
+two forms, both led by the same setup checklist for the worker's host:
 
 1. **Install the Antigravity CLI**: done when agy runs (path, where it came
    from, version). Otherwise the install command, with a Copy button.
@@ -225,10 +251,17 @@ describe how agy may be signed in; `signed_in` is the truth.
 
 ## Code
 
-- `src/acp.ts`: the ACP transport (one turn against a fresh `agy acp`).
-- `src/mcp-stub.ts`: the stub MCP server that declares the caller's functions.
-- `src/antigravity.ts`: agy specifics (binary, models, efforts, errors, probe,
-  session cleanup), behind the `Antigravity` type in `src/types.ts`.
-- `src/provider.ts`: llm-router plumbing, `status` and `refresh_models`.
-- `src/configuration.ts`, `src/ui.ts`, `src/ui-page.ts`: the setting and the
-  ADE screens.
+- `src/main.rs`: the CLI, boot order and shutdown.
+- `src/acp.rs`: the ACP transport (one turn against a fresh `agy acp`).
+- `src/mcp_stub.rs`: the stub MCP server that declares the caller's functions.
+- `src/antigravity.rs`: agy specifics (binary, environment, models, efforts,
+  errors, probe, session cleanup).
+- `src/prompt.rs`: the conversation flattened into one ACP prompt, and the
+  host instructions.
+- `src/frames.rs`: router stream frames.
+- `src/provider.rs`: llm-router plumbing, `status` and `refresh_models`.
+- `src/configuration.rs`, `src/ui.rs`, `assets/`: the setting and the ADE
+  screens.
+- `tests/fixtures/`: `fake-agy.mjs` and `fake-agy-signed-out.mjs`, test doubles
+  of agy, and `render-page.mjs`, which renders the served page for
+  `tests/ui.rs` (all need Node).
