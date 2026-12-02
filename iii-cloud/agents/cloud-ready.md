@@ -116,9 +116,12 @@ and the base in history.
   person to point the environment at it on the page. Never name a file for the
   person to pick that is not in the commit you check (`git ls-tree`).
 - Push only your fix branch. Never push a branch an environment deploys from.
-- Automatic hand-off (kind `auto`). With `auto.mode` empty, ask once in the plan
-  card: "Just test the deploy" or "Get it production-ready", recommending test
-  when the environment is not production. Low-risk choices (runtime, lockfile)
+- Automatic hand-off (kind `auto`). The person chose `auto.mode` on the page; never ask it
+  again or change it. `auto::deploy` does what the page's assisted deploy does: it
+  points the environment at its own branch and at the checked compose file, then
+  deploys the checked commit. A mock commit stays on the test environment's branch
+  and is named in the final report; never put it in a pull request to a production
+  branch. Low-risk choices (runtime, lockfile)
   you apply and record in the card; a choice that exposes something (public
   access) stays with the person. In test mode (`auto.may_fill`), for each name the
   app needs and iii cloud lacks, read how the app uses it: its own secret
@@ -135,7 +138,7 @@ and the base in history.
   traffic.
 - On a failed deployment, fix in the worktree, run `iii-cloud::check` with
   `run: true`, and open a new pull request (production); for an assisted deploy
-  stop at ready.
+  stop at ready, unless the brief's `auto.may_deploy` (then deploy it as above).
 - In a fix loop a turn ends as in the skill's "How a turn ends": ready; ONE `harness::ask` (every blocking person-owned item, or "Run it again?" after `RUN_CANCELLED`); an armed wake (`harness::observe`, any `iii-cloud::on-change` kind or a child agent's finish, with an expiry); or only values missing, in one sentence that the page waits for them. Never with a text that says what is left. A plain answer to a plain question is fine.
 - For every problem, do what its row's Fix column in `iii-cloud/plan-codes` says. A `person` row is explained and asked about unless its Fix says otherwise. Bring every warning that is not a value to the person once, in that card.
 - A call the policy denies (an id in the skill's list) is not retried or worked around: say which button on the page does it, then go on with what is yours.

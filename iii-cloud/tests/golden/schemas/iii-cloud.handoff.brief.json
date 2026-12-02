@@ -40,7 +40,7 @@
                 "type": "null"
               }
             ],
-            "description": "Empty: the person has not chosen yet; ask once in the plan card."
+            "description": "The person's choice on the page."
           }
         },
         "required": [

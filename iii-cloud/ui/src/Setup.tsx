@@ -7,7 +7,6 @@ import { Button, ConfirmDialog, DirectoryPicker, List, ListItem, PageMain, Selec
 import { Circle, CircleDot } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { type Listed, ReadFailure, Refusal, useAccountProjects } from './AddProject'
-import { AutoButton } from './AutoButton'
 import { useCloud } from './api'
 import { useLaunch } from './asked'
 import { ConnectView } from './ConnectView'
@@ -899,7 +898,6 @@ function Confirm({
               >
                 Ask the agent to import it
               </Button>
-              <AutoButton host={host} status={status} candidate={adding} size="sm" />
               <Button size="sm" variant="secondary" disabled={resolving} onClick={recheck}>
                 Refresh
               </Button>

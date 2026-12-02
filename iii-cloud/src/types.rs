@@ -435,8 +435,9 @@ pub struct HandoffRequest {
     /// model) instead of sending it: the hand-off waits for that chat up to 30 minutes, not 90 s.
     #[serde(default)]
     pub draft: Option<bool>,
-    /// Only for `auto`: `test` (see the deploy work, placeholders allowed in a non-production
-    /// environment) or `production` (get it production-ready). Absent: the agent asks once.
+    /// Required for `auto` (`MODE_REQUIRED`): the person's choice on the page. `test` (see the
+    /// deploy work, placeholders allowed in a non-production environment) or `production`
+    /// (get it production-ready).
     #[serde(default)]
     pub mode: Option<AutoMode>,
 }
@@ -884,7 +885,7 @@ pub struct HandoffBrief {
 /// The automatic hand-off's powers, decided by the worker from its environment and mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AutoBrief {
-    /// Empty: the person has not chosen yet; ask once in the plan card.
+    /// The person's choice on the page.
     pub mode: Option<AutoMode>,
     /// The environment is known not to be production: `iii-cloud::auto::deploy` works.
     pub may_deploy: bool,

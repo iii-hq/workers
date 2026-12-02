@@ -406,6 +406,14 @@ pub async fn create_environment(
             "iii cloud sent an environment without an id.",
         ));
     }
+    // The copy carries what the agent filled in the source: the new environment's chips say so.
+    if let Some(from) = &copy_from {
+        ctx.store.update(|s| {
+            if let Some(marks) = s.auto_filled.get(from).cloned() {
+                s.auto_filled.insert(environment_id.clone(), marks);
+            }
+        });
+    }
     if of_candidate {
         let project = resolve(
             ctx,

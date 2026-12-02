@@ -388,6 +388,8 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             })
             .collect();
     let url = sel.env.url.clone();
+    // What the agent filled, by environment: a placeholder or a generated value is never offered as a copy.
+    let marks = ctx.store.read(|s| s.auto_filled.clone());
     for item in &mut items {
         item.asked = asks
             .iter()
@@ -428,7 +430,11 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             .extend(file_suggestions(&files, &item.name, pick, true));
         if open {
             for (env, list) in &others {
-                if list.get(&item.name).is_some_and(|s| s.set) {
+                if list.get(&item.name).is_some_and(|s| s.set)
+                    && !marks
+                        .get(&env.id)
+                        .is_some_and(|m| m.contains_key(&item.name))
+                {
                     item.suggestions.push(Suggestion::Copy {
                         environment_id: env.id.clone(),
                         environment: env.name.clone(),
@@ -487,10 +493,14 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
         };
     }
     let skipped = skipped_of(ctx, &sel.env.id);
-    let filled = ctx.store.read(|s| s.auto_filled.get(&sel.env.id).cloned());
     for item in &mut items {
         item.skipped = skipped.contains(&item.name);
-        item.filled_by_agent = filled.as_ref().and_then(|f| f.get(&item.name)).copied();
+        // A mark of a name iii cloud no longer has set (deleted in the console) is not shown.
+        item.filled_by_agent = marks
+            .get(&sel.env.id)
+            .and_then(|f| f.get(&item.name))
+            .copied()
+            .filter(|_| item.in_cloud != InCloud::Unset);
     }
     let save = may_save(&ctx.conn().await, &sel);
     Ok(Values {

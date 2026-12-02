@@ -4897,8 +4897,26 @@ async fn a_push_made_with_the_old_file_is_not_adopted_and_the_switch_comes_right
 
 // ------------------------------------------------------------------ automatic mode
 
+/// The project is in iii cloud (the fixture's has no cloud project record).
+fn imported(s: &Setup) {
+    s.h.ctx.store.update(|st| {
+        st.project
+            .as_mut()
+            .unwrap()
+            .cloud_project
+            .get_or_insert(CloudProject {
+                id: "p".into(),
+                name: "p".into(),
+                slug: "p".into(),
+                created_at: None,
+                last_deployment_at: None,
+            });
+    });
+}
+
 /// A new hand-off of `kind` over the check `chk`, the open one set aside (one per environment).
 async fn handoff_of(s: &Setup, kind: HandoffKind, mode: Option<AutoMode>) -> String {
+    imported(s);
     s.h.ctx.store.update(|st| {
         st.handoffs
             .iter_mut()
@@ -5026,11 +5044,11 @@ async fn the_brief_of_an_auto_hand_off_says_what_it_may_do() {
         "{}",
         b.next_step
     );
-    handoff_of(&s, HandoffKind::Auto, None).await;
+    handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Production)).await;
     assert_eq!(
         brief(&s).auto,
         Some(AutoBrief {
-            mode: None,
+            mode: Some(AutoMode::Production),
             may_deploy: true,
             may_fill: false
         })
@@ -5094,13 +5112,11 @@ async fn the_worker_fills_names_only_in_test_mode_of_a_non_production_environmen
         "NOT_AUTOMATIC"
     );
     // No mode, or the production-ready one: no test fill.
-    for mode in [None, Some(AutoMode::Production)] {
-        let id = handoff_of(&s, HandoffKind::Auto, mode).await;
-        assert_eq!(
-            code(iii_cloud::auto::fill(&s.h.ctx, one(&id)).await),
-            "NOT_TEST_MODE"
-        );
-    }
+    let id = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Production)).await;
+    assert_eq!(
+        code(iii_cloud::auto::fill(&s.h.ctx, one(&id)).await),
+        "NOT_TEST_MODE"
+    );
     let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
     // Each refusal takes the whole call: the good name beside it is not written.
     for (bad, why) in [
@@ -5198,6 +5214,20 @@ async fn a_fill_writes_secrets_the_worker_made_marks_them_and_answers_names_only
     let answer = serde_json::to_string(&out).unwrap();
     assert!(!answer.contains(&generated) && !answer.contains("iii-placeholder"));
     assert_eq!(out.filled.len(), 2);
+    // iii cloud now has both set (a mark of a name it lacks is not shown).
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/variables"
+        )))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"variables": [
+                {"name": "SESSION_SECRET", "type": "secret", "status": "set"},
+                {"name": "TOKEN", "type": "secret", "status": "set"}
+            ]})),
+        )
+        .with_priority(1)
+        .mount(&s.server)
+        .await;
     // The values card marks them.
     let marks = |v: &Values| -> Vec<(String, Option<AutoHow>)> {
         v.items
@@ -5235,5 +5265,278 @@ async fn a_fill_writes_secrets_the_worker_made_marks_them_and_answers_names_only
             ("SESSION_SECRET".to_string(), Some(AutoHow::Generate)),
             ("TOKEN".to_string(), None)
         ]
+    );
+}
+
+/// iii cloud now says the environment is production, whatever the hand-off stored.
+async fn cloud_says(s: &Setup, production: bool) {
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": ENV, "project_id": "p", "name": "production", "production": production, "branch": "main", "manifest": "worker-compose.yaml", "url": null, "settings": {}})))
+        .with_priority(1)
+        .mount(&s.server)
+        .await;
+}
+
+#[tokio::test]
+async fn an_environment_that_became_production_stops_both_powers() {
+    let s = setup(plan(false)).await;
+    variables_in_cloud(&s, &[]).await;
+    direct(&s).await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    cloud_says(&s, true).await;
+    let d = iii_cloud::auto::deploy(&s.h.ctx, auto_deploy(&auto)).await;
+    assert_eq!(d.unwrap_err().code, "PRODUCTION_IS_THE_PERSONS");
+    let f = iii_cloud::auto::fill(
+        &s.h.ctx,
+        fill_of(&auto, &[("SESSION_SECRET", AutoHow::Generate)]),
+    )
+    .await;
+    assert_eq!(f.unwrap_err().code, "PRODUCTION_IS_THE_PERSONS");
+    assert!(puts(&s).await.is_empty());
+    assert!(!argv(&s).contains("push"));
+}
+
+#[tokio::test]
+async fn an_environment_iii_cloud_cannot_be_read_for_is_refused() {
+    let s = setup(plan(false)).await;
+    direct(&s).await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}")))
+        .respond_with(ResponseTemplate::new(500).set_body_json(json!({"message": "down"})))
+        .with_priority(1)
+        .mount(&s.server)
+        .await;
+    let d = iii_cloud::auto::deploy(&s.h.ctx, auto_deploy(&auto)).await;
+    assert_eq!(d.unwrap_err().code, "CLOUD_UNREADABLE");
+}
+
+#[tokio::test]
+async fn a_stopped_or_long_ended_hand_off_has_no_powers() {
+    let s = setup(plan(false)).await;
+    variables_in_cloud(&s, &[]).await;
+    direct(&s).await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    let one = || fill_of(&auto, &[("SESSION_SECRET", AutoHow::Generate)]);
+    for (state, asked) in [(AgentPhase::Stopped, None), (AgentPhase::Done, Some(0))] {
+        s.h.ctx.store.update(|st| {
+            let h = st.handoffs.iter_mut().find(|h| h.id == auto).unwrap();
+            h.agent.state = state;
+            h.agent.last_activity_at = None;
+            if let Some(ms) = asked {
+                h.asked_at_ms = ms;
+            }
+        });
+        let d = iii_cloud::auto::deploy(&s.h.ctx, auto_deploy(&auto)).await;
+        assert_eq!(d.unwrap_err().code, "HANDOFF_ENDED");
+        let f = iii_cloud::auto::fill(&s.h.ctx, one()).await;
+        assert_eq!(f.unwrap_err().code, "HANDOFF_ENDED");
+    }
+    assert!(puts(&s).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_value_the_person_has_in_a_dot_env_here_is_never_filled() {
+    let s = setup(plan(false)).await;
+    variables_in_cloud(&s, &[]).await;
+    direct(&s).await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    // The run's own `.env` in the worktree, and an env file of the person's folder.
+    std::fs::write(s.ws.join(".env"), "SESSION_SECRET=mine\n").unwrap();
+    std::fs::write(s.repo.checkout.join(".env.local"), "TOKEN=mine-too\n").unwrap();
+    for name in ["SESSION_SECRET", "TOKEN"] {
+        let err = iii_cloud::auto::fill(&s.h.ctx, fill_of(&auto, &[(name, AutoHow::Placeholder)]))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "ALREADY_SET", "{name}");
+    }
+    assert!(puts(&s).await.is_empty());
+}
+
+/// Answers the variables list: `set` after `after` reads.
+struct BecomesSet {
+    reads: std::sync::atomic::AtomicUsize,
+    after: usize,
+}
+
+impl Respond for BecomesSet {
+    fn respond(&self, _: &Request) -> ResponseTemplate {
+        let n = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let rows = if n >= self.after {
+            json!([{"name": "TOKEN", "type": "secret", "status": "set"}])
+        } else {
+            json!([])
+        };
+        ResponseTemplate::new(200).set_body_json(json!({ "variables": rows }))
+    }
+}
+
+#[tokio::test]
+async fn a_name_the_person_sets_while_the_fill_runs_stops_it_and_only_written_names_are_marked() {
+    let s = setup(plan(false)).await;
+    direct(&s).await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/variables"
+        )))
+        .respond_with(BecomesSet {
+            reads: 0.into(),
+            after: 3,
+        })
+        .mount(&s.server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/variables/[A-Z_]+$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&s.server)
+        .await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    // Reads: the check (1), before SESSION_SECRET's write (2), before TOKEN's write (3: now set).
+    let err = iii_cloud::auto::fill(
+        &s.h.ctx,
+        fill_of(
+            &auto,
+            &[
+                ("SESSION_SECRET", AutoHow::Generate),
+                ("TOKEN", AutoHow::Placeholder),
+            ],
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "NOT_FILLED");
+    assert!(
+        err.message.contains("TOKEN became set")
+            && err.message.contains("Filled before it: SESSION_SECRET"),
+        "{}",
+        err.message
+    );
+    let sent = puts(&s).await;
+    assert_eq!(
+        sent.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        vec!["SESSION_SECRET"]
+    );
+    let marks =
+        s.h.ctx
+            .store
+            .read(|st| st.auto_filled.get(ENV).cloned().unwrap_or_default());
+    assert_eq!(marks.keys().collect::<Vec<_>>(), vec!["SESSION_SECRET"]);
+}
+
+#[tokio::test]
+async fn auto_starts_only_from_an_imported_environment_with_a_check_and_the_persons_mode() {
+    let s = setup(plan(false)).await;
+    direct(&s).await;
+    let make = |check: Option<&str>, mode| HandoffRequest {
+        check_id: check.map(Into::into),
+        kind: HandoffKind::Auto,
+        deployment_id: None,
+        text: None,
+        candidate: None,
+        problem_ids: None,
+        draft: None,
+        mode,
+    };
+    let code = |r: Result<HandoffResponse, iii_cloud::error::CloudError>| r.unwrap_err().code;
+    let ctx = &s.h.ctx;
+    assert_eq!(
+        code(iii_cloud::handoff::create(ctx, make(Some("chk"), Some(AutoMode::Test))).await),
+        "NOT_IMPORTED"
+    );
+    imported(&s);
+    assert_eq!(
+        code(iii_cloud::handoff::create(ctx, make(Some("chk"), None)).await),
+        "MODE_REQUIRED"
+    );
+    assert_eq!(
+        code(iii_cloud::handoff::create(ctx, make(None, Some(AutoMode::Test))).await),
+        "CHECK_FIRST"
+    );
+    iii_cloud::handoff::create(ctx, make(Some("chk"), Some(AutoMode::Test)))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_filled_name_is_never_offered_as_a_copy_and_the_persons_save_through_provide_drops_its_mark()
+ {
+    let s = setup(plan(false)).await;
+    variables_in_cloud(&s, &[]).await;
+    direct(&s).await;
+    // Another environment of the project has TOKEN and SESSION_SECRET set.
+    s.h.ctx.store.update(|st| {
+        st.project.as_mut().unwrap().environments = vec![EnvironmentBrief {
+            id: "qa".into(),
+            name: "qa".into(),
+            production: false,
+            branch: "qa".into(),
+        }];
+    });
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/qa/variables"
+        )))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"variables": [
+                {"name": "TOKEN", "type": "secret", "status": "set"},
+                {"name": "SESSION_SECRET", "type": "secret", "status": "set"}
+            ]})),
+        )
+        .mount(&s.server)
+        .await;
+    s.h.ctx.store.update(|st| {
+        st.auto_filled
+            .entry("qa".into())
+            .or_default()
+            .insert("TOKEN".into(), AutoHow::Placeholder);
+    });
+    let v = iii_cloud::values::values(&s.h.ctx, ValuesRequest::default())
+        .await
+        .unwrap();
+    let copies = |name: &str| {
+        v.items
+            .iter()
+            .find(|i| i.name == name)
+            .unwrap()
+            .suggestions
+            .iter()
+            .filter(|x| matches!(x, Suggestion::Copy { .. }))
+            .count()
+    };
+    assert_eq!((copies("TOKEN"), copies("SESSION_SECRET")), (0, 1));
+    // `provide` of the person's value drops the mark of its name.
+    s.h.ctx.store.update(|st| {
+        st.auto_filled
+            .entry(ENV.into())
+            .or_default()
+            .insert("SESSION_SECRET".into(), AutoHow::Generate);
+    });
+    let ask_rec = ask(
+        &s.h.ctx,
+        SecretAsk {
+            handoff_id: None,
+            name: "SESSION_SECRET".into(),
+            description: "x".into(),
+            mode: None,
+            external: None,
+        },
+    )
+    .await
+    .unwrap();
+    provide(
+        &s.h.ctx,
+        ProvideRequest {
+            request_id: ask_rec.id,
+            value: Some("the-persons-own-value".into()),
+            leave_empty: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        s.h.ctx
+            .store
+            .read(|st| st.auto_filled.get(ENV).is_none_or(|m| m.is_empty()))
     );
 }

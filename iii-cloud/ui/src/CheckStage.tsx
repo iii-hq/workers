@@ -2063,7 +2063,7 @@ export function CheckStage(props: CheckStageProps) {
     }
   }
   // The whole way, for a check that is not ready and no agent is on: beside "Check again", the most visible place.
-  const doItForMe = !c?.ready && !agentOn(s) && host.chat?.compose ? <AutoButton host={host} status={s} /> : null
+  const doItForMe = c && !c.ready && !agentOn(s) && host.chat?.compose ? <AutoButton host={host} status={s} /> : null
   const action = (
     <span className="iii-cloud-row">
       {checkBtn}

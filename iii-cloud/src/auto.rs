@@ -19,7 +19,11 @@ pub fn may_deploy(h: &Handoff) -> bool {
     h.env.as_ref().is_some_and(|e| !e.production)
 }
 
-fn own(ctx: &Ctx, handoff_id: &str) -> Res<Handoff> {
+/// The hand-off's own, still going, and its environment read live from iii cloud: a flag stored
+/// when the hand-off was made may be old (the person can have made the environment production
+/// since). Unreadable counts as refused. Answers the hand-off with its environment and the
+/// selection for it, both fresh.
+async fn own(ctx: &Arc<Ctx>, handoff_id: &str) -> Res<(Handoff, crate::check::Selected)> {
     let h = ctx
         .store
         .read(|s| s.handoffs.iter().find(|h| h.is(handoff_id)).cloned())
@@ -30,18 +34,45 @@ fn own(ctx: &Ctx, handoff_id: &str) -> Res<Handoff> {
             "This hand-off is not an automatic one: the person starts that with \"Do it for me\" on the page.",
         ));
     }
-    if !may_deploy(&h) {
+    // Stopped by the person, or quiet for 30 minutes after it ended: its powers end with it.
+    if h.agent.state == AgentPhase::Stopped || crate::handoff::retired(ctx, &h) {
         return Err(CloudError::new(
-            "PRODUCTION_IS_THE_PERSONS",
-            "The person deploys production on the page with \"Merge and deploy\"; you only deploy an environment that is not production.",
+            "HANDOFF_ENDED",
+            "This hand-off has ended (the person stopped it, or it has been quiet too long). The person starts a new one on the page.",
         ));
     }
-    Ok(h)
+    let production = || {
+        CloudError::new(
+            "PRODUCTION_IS_THE_PERSONS",
+            "The person deploys production on the page with \"Merge and deploy\"; you only deploy an environment that is not production.",
+        )
+    };
+    if !may_deploy(&h) {
+        return Err(production());
+    }
+    let mut sel = crate::check::selected_for(ctx, Some(&h.id)).await?;
+    let fresh = crate::status::refresh_environment(ctx, &sel)
+        .await
+        .ok_or_else(|| {
+            CloudError::new(
+                "CLOUD_UNREADABLE",
+                "iii cloud's environment can't be read now, so production can't be ruled out. Try again.",
+            )
+        })?;
+    if fresh.production {
+        return Err(production());
+    }
+    sel.env = fresh;
+    let h = ctx
+        .store
+        .read(|s| s.handoffs.iter().find(|x| x.id == h.id).cloned())
+        .unwrap_or(h);
+    Ok((h, sel))
 }
 
 /// Deploy the hand-off's newest ready check to its non-production environment.
 pub async fn deploy(ctx: &Arc<Ctx>, request: AutoDeployRequest) -> Res<Deploy> {
-    let h = own(ctx, &request.handoff_id)?;
+    let (h, _) = own(ctx, &request.handoff_id).await?;
     let ready = ctx.store.read(|s| {
         crate::handoff::own_checks(s, &h)
             .next()
@@ -69,7 +100,7 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: AutoDeployRequest) -> Res<Deploy> {
 /// Write generated values and placeholders, as secrets, for names the app reads and iii cloud
 /// lacks. All refused before any is written.
 pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
-    let h = own(ctx, &request.handoff_id)?;
+    let (h, sel) = own(ctx, &request.handoff_id).await?;
     if h.mode != Some(AutoMode::Test) {
         return Err(CloudError::new(
             "NOT_TEST_MODE",
@@ -79,7 +110,6 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
     if request.items.is_empty() {
         return Err(CloudError::invalid("items is empty"));
     }
-    let sel = crate::check::selected_for(ctx, Some(&h.id)).await?;
     let manifest = crate::values::manifest_of(ctx, &sel, None)?;
     let m = crate::local::Manifest::load(&sel.workspace, Some(&manifest)).ok_or_else(|| {
         CloudError::new(
@@ -91,12 +121,25 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
     // Unreadable cloud: nothing is known to be unset, so nothing is written.
     let stored = crate::values::stored(ctx, &sel.team_id, &sel.env.id)
         .await
-        .ok_or_else(|| {
-            CloudError::new(
-                "CLOUD_UNREADABLE",
-                "iii cloud's variables can't be read now, so nothing was filled. Try again.",
-            )
-        })?;
+        .ok_or_else(unreadable)?;
+    // A value the person already has here (the run's `.env`, or an env file of their folder) is theirs.
+    let checkout = ctx.store.read(|s| {
+        s.project
+            .as_ref()
+            .map(|p| std::path::PathBuf::from(&p.path))
+    });
+    let names: Vec<String> = request.items.iter().map(|i| i.name.clone()).collect();
+    let mut local: Vec<String> = crate::local::worktree_env(&sel.workspace, &m)
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    if let Some(checkout) = checkout {
+        local.extend(
+            crate::values::fill_here(&checkout, &manifest, &sel.env, &names)
+                .into_iter()
+                .map(|(k, _, _)| k),
+        );
+    }
     for (i, item) in request.items.iter().enumerate() {
         let name = item.name.as_str();
         let refuse = |code: &str, why: &str| {
@@ -129,9 +172,37 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
                 "it is already set: the person's value stays.",
             );
         }
+        if local.iter().any(|n| n == name) {
+            return refuse(
+                "ALREADY_SET",
+                "the person already has a value for it in a .env file here: it stays.",
+            );
+        }
     }
     let mut filled: Vec<AutoFillItem> = vec![];
     for item in &request.items {
+        let stop = |why: String, filled: &[AutoFillItem]| {
+            let done: Vec<&str> = filled.iter().map(|f| f.name.as_str()).collect();
+            CloudError::new(
+                "NOT_FILLED",
+                format!("{why} Filled before it: {}.", done.join(", ")),
+            )
+        };
+        // Read again right before the write: the person may have set it since the check above.
+        // ponytail: a person's save landing between this read and the PUT still loses; iii cloud
+        // has no "create only" write, so the window is the one round trip.
+        let now = crate::values::stored(ctx, &sel.team_id, &sel.env.id)
+            .await
+            .ok_or_else(unreadable)?;
+        if now.get(&item.name).is_some_and(|s| s.set) {
+            return Err(stop(
+                format!(
+                    "{} became set while this ran: the person's value stays.",
+                    item.name
+                ),
+                &filled,
+            ));
+        }
         let value = match item.how {
             AutoHow::Generate => {
                 let mut bytes = [0u8; 32];
@@ -152,15 +223,20 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
             false,
         )
         .await;
+        // Fully written: iii cloud took it and, when the run needs it, so did the run's `.env`.
         if let Some(e) = written.cloud_error {
-            let done: Vec<&str> = filled.iter().map(|f| f.name.as_str()).collect();
-            return Err(CloudError::new(
-                &e.code,
+            return Err(stop(
+                format!("iii cloud did not take {} ({}).", item.name, e.code),
+                &filled,
+            ));
+        }
+        if let Some(e) = written.local_error {
+            return Err(stop(
                 format!(
-                    "iii cloud did not take {}. Filled before it: {}.",
-                    item.name,
-                    done.join(", ")
+                    "{} is in iii cloud but the run's .env could not be written ({}).",
+                    item.name, e.code
                 ),
+                &filled,
             ));
         }
         ctx.store.update(|s| {
@@ -176,4 +252,11 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
         environment: sel.env.name.clone(),
         filled,
     })
+}
+
+fn unreadable() -> CloudError {
+    CloudError::new(
+        "CLOUD_UNREADABLE",
+        "iii cloud's variables can't be read now, so nothing more was filled. Try again.",
+    )
 }

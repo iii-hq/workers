@@ -100,17 +100,19 @@ and deploy one environment. It cannot import a project or change settings.
 
 ## Automatic mode
 
-The page's "Do it for me" hands the agent the whole way: import (the person's
-click), readiness, the local run, and the deploy of an environment that is not
-production. `iii-cloud::handoff` takes `kind: "auto"` and an optional `mode`
-(`test` or `production`; only meaningful for `auto`). The agent's two powers are
+The page's "Do it for me" (on the check stage of an imported environment, once it
+has a check) hands the agent the whole way: readiness, the local run, and the
+deploy of an environment that is not production. The import stays the person's
+click. `iii-cloud::handoff` takes `kind: "auto"` with a required `mode` (`test` or
+`production`, the person's choice on the page) and refuses with `NOT_IMPORTED`,
+`CHECK_FIRST` or `MODE_REQUIRED`. The agent's two powers are
 functions that check everything from the hand-off id; `iii-cloud::deploy` and
 `iii-cloud::values::save` stay the person's.
 
 | Function | Args | Does |
 |---|---|---|
-| `iii-cloud::auto::deploy` | `handoff_id` | Deploys the hand-off's newest check when it is `ready`, only on an environment known not to be production. Refuses with `NOT_AUTOMATIC`, `PRODUCTION_IS_THE_PERSONS` or `NOT_READY`. Answers like `iii-cloud::deploy`. |
-| `iii-cloud::auto::fill` | `handoff_id`, `items: [{name, how: "generate" \| "placeholder"}]` | Test mode only, non-production only. The worker makes the value (32 random bytes as hex, or `iii-placeholder-not-a-real-value`), writes it as a secret and answers names only. Refuses the whole call for a name the compose file does not read, `IIICLOUD_*` or `III_*`, a database URL, a name iii cloud binds, or one already set. The values card marks such a name until the person saves their own. |
+| `iii-cloud::auto::deploy` | `handoff_id` | Deploys the hand-off's newest check when it is `ready`, only while the hand-off is going and iii cloud says now that the environment is not production. It does what the page's assisted deploy does, including pointing the environment at its own branch and at the checked compose file. Refuses with `NOT_AUTOMATIC`, `HANDOFF_ENDED`, `PRODUCTION_IS_THE_PERSONS`, `CLOUD_UNREADABLE` or `NOT_READY`. Answers like `iii-cloud::deploy`. |
+| `iii-cloud::auto::fill` | `handoff_id`, `items: [{name, how: "generate" \| "placeholder"}]` | Test mode only, non-production only. The worker makes the value (32 random bytes as hex, or `iii-placeholder-not-a-real-value`), writes it as a secret and answers names only. Refuses the whole call for a name the compose file does not read, `IIICLOUD_*` or `III_*`, a database URL, a name iii cloud binds, or one already set in iii cloud or in a `.env` file here (`ALREADY_SET`). The values card marks such a name until the person saves their own. |
 
 ## Configuration
 

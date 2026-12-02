@@ -96,7 +96,7 @@
           }
         ],
         "default": null,
-        "description": "Only for `auto`: `test` (see the deploy work, placeholders allowed in a non-production environment) or `production` (get it production-ready). Absent: the agent asks once."
+        "description": "Required for `auto` (`MODE_REQUIRED`): the person's choice on the page. `test` (see the deploy work, placeholders allowed in a non-production environment) or `production` (get it production-ready)."
       },
       "problem_ids": {
         "default": null,

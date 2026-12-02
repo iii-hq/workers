@@ -211,7 +211,18 @@ export function ChatDidntStart({ host, status }: { host: Host; status: Status })
           <Button
             variant="secondary"
             disabled={!host.chat?.compose || launching}
-            onClick={() => void handOff(host, status, kind, deploy)}
+            onClick={() =>
+              void handOff(
+                host,
+                status,
+                kind,
+                deploy,
+                undefined,
+                undefined,
+                // The whole way goes again as the person chose it.
+                kind === 'auto' && brief?.auto?.mode ? { mode: brief.auto.mode } : {},
+              )
+            }
           >
             Hand off again
           </Button>

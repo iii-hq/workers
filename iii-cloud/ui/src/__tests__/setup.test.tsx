@@ -732,32 +732,6 @@ describe('the button: imports only, then the environment page', () => {
     expect(h.compose.mock.calls[0][0].text).toContain('Import iii-hq/registry')
   })
 
-  it('Do it for me asks how far to go, recommends a test, and hands the agent an auto hand-off with the mode', async () => {
-    const unseen = { ...notImported, github_access: false }
-    const h = fakeHost({ ...base, project: unseen, check: null }, { 'iii-cloud::handoff': { id: 'h', marker: '[m]' } })
-    await act(async () =>
-      root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...ctx({ at: 'setup', step: 'confirm' })} />),
-    )
-    await flush()
-    await click(btn('Do it for me'))
-    expect(of(h, 'iii-cloud::handoff')).toHaveLength(0)
-    // The recommended choice is first and marked: not imported yet, so a test.
-    const choices = [...el.querySelectorAll('[role=dialog] button')].map((b) => b.textContent)
-    expect(choices.slice(0, 2)).toEqual(['Just test the deploy (recommended)', 'Get it production-ready'])
-    await click(btn('Just test the deploy (recommended)'))
-    expect(of(h, 'iii-cloud::handoff')[0]).toMatchObject({ kind: 'auto', mode: 'test' })
-    expect(h.compose.mock.calls[0][0].text).toContain('the whole way')
-    // The other choice sends its own mode.
-    const h2 = fakeHost({ ...base, project: unseen, check: null }, { 'iii-cloud::handoff': { id: 'h', marker: '[m]' } })
-    await act(async () =>
-      root.render(<CloudPage host={h2.host} panelSide="right" tabId="t" {...ctx({ at: 'setup', step: 'confirm' })} />),
-    )
-    await flush()
-    await click(btn('Do it for me'))
-    await click(btn('Get it production-ready'))
-    expect(of(h2, 'iii-cloud::handoff')[0]).toMatchObject({ kind: 'auto', mode: 'production' })
-  })
-
   it('while the repository is not visible, coming back to the window and Refresh read it again', async () => {
     const unseen = { ...notImported, github_access: false, team: null }
     const h = fakeHost({ ...base, project: unseen, check: null }, { 'iii-cloud::project::resolve': {} })

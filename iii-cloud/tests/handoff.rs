@@ -1663,6 +1663,52 @@ async fn a_chat_that_starts_after_the_hand_off_ended_revives_it() {
 }
 
 #[tokio::test]
+async fn a_chat_with_no_folder_works_in_the_hand_offs_worktree() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let first = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &first.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.session_id.as_deref() == Some("s-ours")).await;
+    let (status, last) = (w.status.clone(), w.last_ms.clone());
+    // The chat has a model but no folder (the page could not move it into the worktree).
+    h.fake.on("session::get", move |_| Ok(json!({"meta": {"session_id": "s-ours", "status": status.lock().unwrap().clone(), "updated_at": *last.lock().unwrap(), "metadata": {"model": "anthropic::claude-x"}}})));
+    h.fake.on("harness::send", |_| {
+        Ok(json!({"session_id": "s-ours", "turn_id": "t"}))
+    });
+    *w.status.lock().unwrap() = "idle".into();
+    *w.last_ms.lock().unwrap() = NOW_FN() - 3_600_000;
+    h.ctx
+        .store
+        .update(|s| s.handoffs[0].agent.state = AgentPhase::Done);
+    let req = HandoffRequest {
+        check_id: Some("chk".into()),
+        kind: HandoffKind::PullRequest,
+        deployment_id: None,
+        text: Some("Please open the pull request.".into()),
+        candidate: None,
+        problem_ids: None,
+        draft: None,
+        mode: None,
+    };
+    create(&h.ctx, req).await.unwrap();
+    let folder = h.ctx.store.read(|s| s.handoffs[0].workspace_path.clone());
+    assert!(!folder.is_empty());
+    let sent = h
+        .fake
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(f, _)| f == "harness::send")
+        .map(|(_, p)| p.clone())
+        .unwrap();
+    assert_eq!(
+        sent["options"]["metadata"]["fs_scope"]["root"],
+        json!(folder)
+    );
+}
+
+#[tokio::test]
 async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
     let (h, _s, _r, _ws) = setup().await;
     let w = world();

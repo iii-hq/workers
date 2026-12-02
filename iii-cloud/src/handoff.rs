@@ -457,10 +457,35 @@ async fn join_active(
 
 pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffResponse> {
     let sel = selected(ctx)?;
+    // The whole way starts from an imported environment, with a check, and the person's own choice
+    // of how far (the import is the person's click, and a project they did not choose is not ours).
+    if request.kind == HandoffKind::Auto {
+        if !ctx.store.read(|s| {
+            s.project
+                .as_ref()
+                .is_some_and(|p| p.cloud_project.is_some())
+        }) {
+            return Err(CloudError::new(
+                "NOT_IMPORTED",
+                "The project is not in iii cloud yet: the person imports it first, then asks for the whole way.",
+            ));
+        }
+        if request.check_id.is_none() {
+            return Err(CloudError::new(
+                "CHECK_FIRST",
+                "The whole way starts from a check of the environment: check it first.",
+            ));
+        }
+        if request.mode.is_none() {
+            return Err(CloudError::new(
+                "MODE_REQUIRED",
+                "The person chooses how far to go (test or production) on the page.",
+            ));
+        }
+    }
     // `import` is for a project iii cloud does not have yet: no check to point at.
     let check_id = match (&request.check_id, request.kind) {
-        // `auto` may start before the project is in iii cloud, like `import`.
-        (None, HandoffKind::Import | HandoffKind::Auto) => None,
+        (None, HandoffKind::Import) => None,
         (Some(id), _) => {
             let found = ctx
                 .store
@@ -596,6 +621,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             .find(|h| {
                 h.environment_id == sel.env.id
                     && h.kind == request.kind
+                    && h.mode == request.mode
                     && h.deployment_id == request.deployment_id
                     && h.agent.session_id.is_some()
                     && h.agent.state == AgentPhase::WaitingForYou
@@ -633,7 +659,14 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         } else {
             match (&h.agent.session_id, request.text.as_deref()) {
                 (Some(session), Some(text)) => {
-                    deliver(ctx, session, &format!("{}\n{text}", h.marker), &new_id(), &h.workspace_path).await
+                    deliver(
+                        ctx,
+                        session,
+                        &format!("{}\n{text}", h.marker),
+                        &new_id(),
+                        &h.workspace_path,
+                    )
+                    .await
                 }
                 (Some(_), None) => true,
                 // No chat yet: nothing to deliver to. The page starts the chat with the marker
@@ -664,10 +697,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     // A hand-off never works in the person's checkout ("edits this folder"),
     // nor on a branch that is not a fix branch: it gets the worker's worktree.
     let mut worktree_note = None;
-    // An `auto` with no check is of a project not imported yet: no worktree before the import.
-    let importing = request.kind == HandoffKind::Import
-        || (request.kind == HandoffKind::Auto && check_id.is_none());
-    if !importing
+    if request.kind != HandoffKind::Import
         && !workspace_path.is_empty()
         && !own_worktree(&checkout, &workspace_path, &branch)
     {
@@ -2531,10 +2561,10 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         HandoffKind::DeployFix => "Read the failure, fix it in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open a new pull request.",
         HandoffKind::Import => "You cannot import the project: the person imports it on the page (the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use`.",
         HandoffKind::PullRequest => "Push the worktree's branch and open the pull request with `gh pr create`, using the ready check's report as the body.",
-        // The whole way: the import stays the person's click, then it is Ready's work, and the
-        // deploy of a non-production environment is the agent's own (the pushes_directly text below).
-        HandoffKind::Auto if h.check_id.is_none() => "The project is not in iii cloud yet. You cannot import it: the person imports it on the page (the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use` and follow the onboarding: fix the problems that are yours in the worktree, commit, push the branch, run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready.",
-        HandoffKind::Auto => "Fix the problems that are yours in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready. Production is the person's: you never deploy it.",
+        // The whole way, from an imported environment: Ready's work, and on a non-production
+        // environment the deploy is the agent's own (the pushes_directly text below). On production
+        // it is Ready's: the pull request, and the merge and deploy are the person's.
+        HandoffKind::Auto => "Fix the problems that are yours in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open the pull request and hand the merge and deploy to the person (production is theirs: you never deploy it).",
     }
     .to_string();
     let next_step = if diagnosed && h.kind == HandoffKind::DeployFix {
@@ -2577,7 +2607,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
     let next_step = if pushes_directly && h.kind == HandoffKind::Auto {
         let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
         format!(
-            "{next_step} No pull request: {env} is not production. Push only your fix branch, never a branch an environment deploys from. Once `iii-cloud::check {{run: true}}` says ready, deploy it with `iii-cloud::auto::deploy {{handoff_id}}`, never with `iii-cloud::deploy`, then `iii-cloud::watch` it."
+            "{next_step} No pull request: {env} is not production. Push only your fix branch, never a branch an environment deploys from. Once `iii-cloud::check {{run: true}}` says ready, deploy it with `iii-cloud::auto::deploy {{handoff_id}}`, never with `iii-cloud::deploy`, then `iii-cloud::watch` it. That is the page's assisted deploy: it points {env} at its own branch `iii-cloud/<env>` and at the checked compose file, and pushes the checked commit there."
         )
     } else if pushes_directly && h.kind != HandoffKind::Import {
         let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");

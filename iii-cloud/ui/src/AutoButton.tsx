@@ -19,50 +19,41 @@ const CHOICES: Record<AutoMode, { label: string; what: string }> = {
   },
 }
 
-export function AutoButton({
-  host,
-  status,
-  candidate,
-  size,
-}: {
-  host: Host
-  status: Status
-  /** Setup's add-project steps: the folder being added, not the project in use. */
-  candidate?: boolean
-  size?: 'sm'
-}) {
+export function AutoButton({ host, status }: { host: Host; status: Status }) {
   const [asking, setAsking] = useState(false)
   const launching = useLaunch()?.kind === 'launching'
   const best = recommendedMode(status)
   const order: AutoMode[] = best === 'test' ? ['test', 'production'] : ['production', 'test']
   const pick = (mode: AutoMode) => {
     setAsking(false)
-    // The person's click is the go-ahead: the message is sent, not left in the chat to send.
-    void handOff(host, status, 'auto', undefined, undefined, undefined, { auto: true, mode, candidate })
+    // The click path: the chat opens in front with the message ready, so the person picks the model and sends it.
+    void handOff(host, status, 'auto', undefined, undefined, undefined, { mode })
   }
   return (
     <>
-      <Button
-        size={size}
-        variant="secondary"
-        disabled={!host.chat?.compose || launching}
-        onClick={() => setAsking(true)}
-      >
+      <Button variant="secondary" disabled={!host.chat?.compose || launching} onClick={() => setAsking(true)}>
         Do it for me
       </Button>
       <Dialog open={asking} onOpenChange={setAsking}>
         <DialogContent>
           <DialogTitle>How far should your agent go?</DialogTitle>
-          <DialogDescription>It takes the project to iii cloud from where it is now.</DialogDescription>
+          <DialogDescription>It takes this environment from its latest check to a deploy.</DialogDescription>
           {order.map((mode) => (
             <div key={mode} className="iii-cloud-auto-choice">
-              <Button variant={mode === best ? 'primary' : 'secondary'} onClick={() => pick(mode)}>
+              <Button
+                variant={mode === best ? 'primary' : 'secondary'}
+                aria-describedby={`iii-cloud-auto-${mode}`}
+                onClick={() => pick(mode)}
+              >
                 {CHOICES[mode].label}
                 {mode === best ? ' (recommended)' : ''}
               </Button>
-              <span className="iii-cloud-desc">{CHOICES[mode].what}</span>
+              <span id={`iii-cloud-auto-${mode}`} className="iii-cloud-desc">
+                {CHOICES[mode].what}
+              </span>
             </div>
           ))}
+          <p className="iii-cloud-desc">The chat opens with the message ready: pick its model, then send it.</p>
           <Button variant="ghost" onClick={() => setAsking(false)}>
             Cancel
           </Button>
