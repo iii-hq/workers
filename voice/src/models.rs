@@ -494,10 +494,7 @@ pub async fn download(
     Ok(written)
 }
 
-#[cfg(any(
-    target_os = "macos",
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-))]
+#[cfg(voice_accelerator)]
 pub(crate) fn accelerator_download_client() -> Result<reqwest::Client, reqwest::Error> {
     use std::time::Duration;
 
@@ -508,10 +505,7 @@ pub(crate) fn accelerator_download_client() -> Result<reqwest::Client, reqwest::
         .build()
 }
 
-#[cfg(any(
-    target_os = "macos",
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-))]
+#[cfg(voice_accelerator)]
 pub(crate) async fn download_accelerator_weights(
     spec: &ModelSpec,
     file: &ModelFile,
@@ -665,10 +659,7 @@ pub async fn remove(spec: &ModelSpec, models_dir: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    #[cfg(any(
-        target_os = "macos",
-        all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
-    ))]
+    #[cfg(voice_accelerator)]
     #[tokio::test]
     async fn failed_accelerator_download_emits_terminal_error() {
         let spec = find(DEFAULT_FINAL_MODEL).unwrap();

@@ -150,6 +150,7 @@ pub(super) fn load(
             .weights(spec)
             .context("model has no Vulkan weights")?;
         return Ok(Box::new(vulkan::load(
+            vulkan::Backend::Vulkan,
             runtime,
             &model_dir.join(weights.name),
             threads,

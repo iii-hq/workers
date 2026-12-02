@@ -1,6 +1,7 @@
-//! Vulkan inference for GGUF exports of Voice's offline Parakeet models.
+//! Native GPU inference for GGUF exports of Voice's offline Parakeet models.
 
 use std::ffi::{CStr, CString, c_char, c_void};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::{self, NonNull};
@@ -8,11 +9,15 @@ use std::ptr::{self, NonNull};
 use anyhow::{Context, Result, ensure};
 use libloading::Library;
 
+#[cfg(target_os = "linux")]
 use super::Archive;
 use crate::models::{ModelFile, ModelSpec};
 
-const RELEASE: &str = "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.4.1";
+pub(super) const RELEASE: &str =
+    "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.4.1";
+#[cfg(target_os = "linux")]
 const ARTIFACT: &str = "transcribe-native-0.4.1-linux-x86_64-cpu-vulkan";
+#[cfg(target_os = "linux")]
 const LIBRARIES: &[&str] = &[
     "libtranscribe.so",
     "libggml.so",
@@ -34,6 +39,7 @@ const LIBRARIES: &[&str] = &[
     "libggml-cpu-zen4.so",
 ];
 
+#[cfg(target_os = "linux")]
 pub(super) fn archive() -> Archive {
     Archive {
         url: format!("{RELEASE}/{ARTIFACT}.tar.gz"),
@@ -119,29 +125,57 @@ impl Session {
         // the synchronous call. Copy the session-owned result before the next run.
         unsafe {
             let status = (self.run)(self.session.as_ptr(), samples.as_ptr(), len, ptr::null());
-            ensure!(
-                status == 0,
-                "Vulkan transcription failed with status {status}"
-            );
+            ensure!(status == 0, "GPU transcription failed with status {status}");
             let text = (self.text)(self.session.as_ptr());
-            ensure!(!text.is_null(), "Vulkan transcription returned no text");
+            ensure!(!text.is_null(), "GPU transcription returned no text");
             Ok(CStr::from_ptr(text).to_str()?.trim().to_owned())
         }
     }
 }
 
+#[repr(i32)]
+#[derive(Clone, Copy)]
+pub(super) enum Backend {
+    Vulkan = 3,
+    #[cfg(windows)]
+    Cuda = 5,
+}
+
 pub(super) fn load(
+    backend: Backend,
     runtime: &Path,
     model: &Path,
     threads: usize,
 ) -> Result<impl FnMut(&[f32]) -> Result<String> + use<>> {
-    let artifact_dir = CString::new(runtime.as_os_str().as_bytes())?;
-    let model = CString::new(model.as_os_str().as_bytes())?;
+    fn native_path(path: &Path) -> Result<CString> {
+        #[cfg(unix)]
+        let bytes = path.as_os_str().as_bytes();
+        #[cfg(windows)]
+        let bytes = path
+            .to_str()
+            .context("native model path is not UTF-8")?
+            .as_bytes();
+        Ok(CString::new(bytes)?)
+    }
+    let artifact_dir = native_path(runtime)?;
+    let model = native_path(model)?;
     let threads = i32::try_from(threads)?;
     // SAFETY: the archive pins the native ABI. Verify its public struct sizes
     // before passing pointers, and retain the library for each copied symbol.
     let session = unsafe {
+        #[cfg(unix)]
         let library = Library::new(runtime.join("libtranscribe.so"))?;
+        #[cfg(windows)]
+        let library: Library = {
+            use libloading::os::windows::{
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
+            };
+            Library::load_with_flags(
+                runtime.join("transcribe.dll").canonicalize()?,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )?
+            .into()
+        };
         let abi_size =
             library.get::<unsafe extern "C" fn(i32) -> usize>(b"transcribe_abi_struct_size")?;
         ensure!(
@@ -153,7 +187,7 @@ pub(super) fn load(
         let status = init(artifact_dir.as_ptr());
         ensure!(
             status == 0,
-            "Vulkan backend initialization failed with status {status}"
+            "GPU backend initialization failed with status {status}"
         );
         let open = library.get::<Open>(b"transcribe_open")?;
         let run = *library.get::<Run>(b"transcribe_run")?;
@@ -161,7 +195,7 @@ pub(super) fn load(
         let free = *library.get::<Free>(b"transcribe_session_free")?;
         let load = LoadParams {
             struct_size: size_of::<LoadParams>() as u64,
-            backend: 3, // TRANSCRIBE_BACKEND_VULKAN requires a Vulkan device.
+            backend: backend as i32, // Never request AUTO: the reported device must be real.
             device: ptr::null_mut(),
             no_mmap: false,
         };
@@ -173,8 +207,8 @@ pub(super) fn load(
         };
         let mut raw = ptr::null_mut();
         let status = open(model.as_ptr(), &load, &params, &mut raw);
-        ensure!(status == 0, "Vulkan model load failed with status {status}");
-        let session = NonNull::new(raw).context("Vulkan model load returned no session")?;
+        ensure!(status == 0, "GPU model load failed with status {status}");
+        let session = NonNull::new(raw).context("GPU model load returned no session")?;
         Session {
             _library: library,
             session,
