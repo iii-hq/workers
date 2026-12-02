@@ -307,6 +307,7 @@ function WorkflowPhaseRow({
         `${phase.phase} phase`,
         phase.failed > 0 && `${phase.failed} failed`,
         phase.cancelled > 0 && `${phase.cancelled} cancelled`,
+        phase.skipped > 0 && `${phase.skipped} skipped`,
         `${phase.done} of ${phase.total} done (${state})`,
       ]
         .filter(Boolean)

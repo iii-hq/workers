@@ -2667,4 +2667,47 @@ mod tests {
         materialize(&d, &mut r, &results);
         assert_eq!(r, before, "idempotent");
     }
+
+    /// A gate on a loop node waits for its last pass: a mid-loop pass whose field
+    /// fails the gate neither skips nor fires the reader.
+    #[test]
+    fn a_gate_on_a_loop_node_waits_for_the_last_pass() {
+        let mut d = loop_def(2);
+        d.nodes.get_mut("out").unwrap().when =
+            Some(serde_json::from_value(json!({"field": "v.verdict", "equals": "pass"})).unwrap());
+        let (mut r, mut results) = first_pass_done("reject");
+        materialize(&d, &mut r, &results);
+        assert!(!r.nodes.contains_key("out"), "not gated on pass 0");
+        assert!(!ready_frontier(&d, &r).contains(&"out".to_string()));
+        set_done(&mut r, &mut results, "w#it1", json!("work 1"));
+        set_done(&mut r, &mut results, "v#it1", json!({"verdict": "pass"}));
+        materialize(&d, &mut r, &results);
+        assert!(!r.nodes.contains_key("out"), "the last pass holds");
+        assert!(ready_frontier(&d, &r).contains(&"out".to_string()));
+    }
+
+    /// `skip_if_read_skipped` on a fanout node that only depends on a skipped node
+    /// skips it whole; without the flag the fanout expands as usual.
+    #[test]
+    fn a_fanout_passes_on_a_skip_only_with_the_flag() {
+        let d = gated_def(
+            json!({
+                "a": {},
+                "b": {"depends_on": ["a"], "when": {"field": "a.go", "is": true}},
+                "f": {"input": {"from": "fanout_item"}, "depends_on": ["b"],
+                      "fanout": {"items": [1, 2]}, "skip_if_read_skipped": true},
+                "g": {"input": {"from": "fanout_item"}, "depends_on": ["b"],
+                      "fanout": {"items": [1, 2]}}
+            }),
+            json!(["node:f", "node:g"]),
+        );
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        set_done(&mut r, &mut results, "a", json!({"go": false}));
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.nodes["b"].state, NodeState::Skipped);
+        assert_eq!(r.nodes["f"].state, NodeState::Skipped);
+        assert!(fanned_uids(&r, "f").is_empty());
+        assert_eq!(fanned_uids(&r, "g").len(), 2, "no flag: it still runs");
+    }
 }

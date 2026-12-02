@@ -126,7 +126,7 @@ for each moved key.
 |---|---|---|
 | `nodes` | required | One sub-agent session per node, keyed by node id. An id has no `#`, `.` or `/`. |
 | `input` | `null` | Any JSON. Every node without `reads` or `fanout` receives it. |
-| `output` | every unread node | A node id returns that result as is; an array of ids returns an object keyed by id. An unread node is one no other node names in `reads` or `fanout`: one returns its result as is, several an object keyed by id. A loop node or a loop body node returns its last pass; see [Loops](#loops). |
+| `output` | every unread node | A node id returns that result as is; an array of ids returns an object keyed by id. An unread node is one no other node names in `reads`, `fanout` or `when`: one returns its result as is, several an object keyed by id. A loop node or a loop body node returns its last pass; see [Loops](#loops). |
 | `max_concurrency` | `default_max_concurrency` in the `workflow` configuration entry; unset, the worker host's parallelism minus 2 (1 to 16) | Live node sessions at once (running, or reserved for a send); further ready nodes queue for a slot. At least 1. Start writes the value into the run's stored definition, so a change to the configuration key reaches new runs only, and a run stored before this default keeps no cap. A sub-run a node starts gets its own cap, not a share of its parent's. |
 | `default_functions` | everything except `workflow::*`, `configuration::*`, `approval::*`, `harness::hook::*` and `harness::send` | Dispatch policy of every node without `functions`. From an agent turn it is narrowed to what the caller session may call; see **The node policy** below. |
 | `idempotency_key`, `notify` | none | See [Getting the result back](#getting-the-result-back-dont-poll). |
@@ -326,9 +326,9 @@ without repeating calls that already returned, and to deliver its result.
 - `when` takes a loop's `while` shape and operators (`equals`, `not_equals`,
   `in`, `lt`, `lte`, `gt`, `gte`, `is`; see [Loops](#loops)). Its `field`
   starts with the node it reads, `"<id>.<path>"`; the node runs after that
-  one, and the start checks the field against that node's `schema` as it
-  checks `while.field`: the schema must declare it with a type the operator
-  compares, and list it in `required`.
+  one. That node must not be a fanout node and must have a `schema`; the start
+  checks the field against it as it checks `while.field`: the schema must
+  declare it with a type the operator compares, and list it in `required`.
 - When the condition does not hold, the node settles as `skipped`: no
   session, no retry, no error, no usage. A producer without a result (failed
   under `on_error: "continue"`, or itself skipped) does not hold either.
@@ -340,6 +340,10 @@ without repeating calls that already returned, and to deliver its result.
   `"apply"` (`skip_if_read_skipped`) ends the run at once when `discover`
   finds nothing. A fanout over a skipped node is always skipped: `null` has no
   elements.
+- A skipped output node makes a completed run's `result` `null`, as a failed
+  one under `on_error: "continue"` does; `workflow::status` tells them apart.
+  A node only a `when` reads is not unread, so name it in `output` to keep its
+  result (`["discover", "apply"]` above).
 - A fanout node with `when` is gated once as a whole: skipped, it has no
   copies and its readers receive `null`, not `[]`.
 - If/else is two nodes with opposite conditions (`equals` / `not_equals`,

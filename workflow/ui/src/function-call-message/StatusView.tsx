@@ -91,9 +91,21 @@ export function StatusView({ input, output, running }: StatusViewProps) {
             <span>Failed</span>
           </WfChip>
         ) : null}
+        {counts.skipped > 0 ? (
+          <WfChip>
+            <span className="wf-num">{counts.skipped}</span>
+            <span className="wf-faint">Skipped</span>
+          </WfChip>
+        ) : null}
       </MetaRow>
       {runId ? <RunIdRow runId={runId} /> : null}
-      <ProgressBar done={counts.done} running={counts.running} failed={counts.failed} total={counts.total} />
+      <ProgressBar
+        done={counts.done}
+        running={counts.running}
+        failed={counts.failed}
+        skipped={counts.skipped}
+        total={counts.total}
+      />
       {nodeEntries.length === 0 ? (
         <GhostRow label="no nodes materialized yet" />
       ) : (
