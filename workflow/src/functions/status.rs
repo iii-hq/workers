@@ -70,7 +70,7 @@ pub struct StatusResponse {
     /// Usage summed over every node and attempt: the stored total of the ended
     /// attempts plus, with `details: true`, the live usage of the sent ones still
     /// running. Without details a running attempt is left out and `complete` is
-    /// false; with them its read is a snapshot, complete once its turns settle.
+    /// false; with them its read is a snapshot, which can be complete once its turns settle.
     pub usage: Usage,
     /// Only with `details: true`: per-node detail keyed by node uid.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
