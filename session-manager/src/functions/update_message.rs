@@ -21,6 +21,11 @@ pub struct UpdateMessageRequest {
     /// Final token/cost accounting — only for `assistant` messages. Omit for
     /// streaming content updates that do not yet have terminal usage.
     pub usage: Option<Usage>,
+    /// The message's own time (epoch ms). The final write of a streamed
+    /// reply sets it to when the reply finished; omit it to keep the old
+    /// value. The entry's `timestamp` (append time, the ordering anchor)
+    /// never changes.
+    pub timestamp: Option<i64>,
     /// Optimistic concurrency: when supplied and it does not match the
     /// entry's current revision, nothing is written and
     /// `{ updated: false, revision }` returns the current revision.

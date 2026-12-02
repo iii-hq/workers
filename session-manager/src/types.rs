@@ -318,6 +318,15 @@ impl AgentMessage {
 
     /// Set terminal usage on an assistant message. Returns false for roles
     /// that cannot carry model usage.
+    pub fn set_timestamp(&mut self, new_timestamp: i64) {
+        match self {
+            AgentMessage::User { timestamp, .. }
+            | AgentMessage::Assistant { timestamp, .. }
+            | AgentMessage::FunctionResult { timestamp, .. }
+            | AgentMessage::Custom { timestamp, .. } => *timestamp = new_timestamp,
+        }
+    }
+
     pub fn set_usage(&mut self, new_usage: Usage) -> bool {
         let AgentMessage::Assistant { usage, .. } = self else {
             return false;

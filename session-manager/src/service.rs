@@ -1012,6 +1012,9 @@ impl SessionService {
         }
 
         message.set_content(req.content);
+        if let Some(new_timestamp) = req.timestamp {
+            message.set_timestamp(new_timestamp);
+        }
         if let Some(new_usage) = req.usage
             && !message.set_usage(new_usage)
         {
@@ -2112,6 +2115,7 @@ mod tests {
                     }],
                     details: None,
                     usage: None,
+                    timestamp: None,
                     expected_revision: None,
                     origin: None,
                 },

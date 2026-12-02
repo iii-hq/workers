@@ -265,6 +265,14 @@
       "session_id": {
         "type": "string"
       },
+      "timestamp": {
+        "description": "The message's own time (epoch ms). The final write of a streamed reply sets it to when the reply finished; omit it to keep the old value. The entry's `timestamp` (append time, the ordering anchor) never changes.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "usage": {
         "anyOf": [
           {

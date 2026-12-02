@@ -482,6 +482,7 @@ impl SkillCorrectionStore for SessionClient {
             &update.content,
             None,
             None,
+            None,
             Some(&json!({ "skill_update": true })),
         )
         .await
@@ -1536,6 +1537,7 @@ async fn generate_step(
                     &[],
                     Some(&crate::types::event::Usage::default()),
                     None,
+                    None,
                     Some(&assistant_origin),
                 )
                 .await?;
@@ -1863,6 +1865,7 @@ async fn generate_step(
             &outcome.message.content,
             outcome.message.usage.as_ref(),
             None,
+            Some(AgentMessage::now_ms()),
             Some(&assistant_origin),
         )
         .await?;
@@ -5867,6 +5870,7 @@ impl StreamSink for SessionStreamSink {
                 &self.entry_id,
                 &message.content,
                 message.usage.as_ref(),
+                None,
                 None,
                 Some(&origin),
             )

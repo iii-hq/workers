@@ -472,6 +472,32 @@ async fn a_generation_billing_what_the_one_before_did_is_still_kept() {
     assert!(kept < cleared, "cleared before it was kept");
 }
 
+/// The reply's final write stamps the message with the time it finished; the
+/// placeholder's append time would otherwise end the turn at its step's
+/// start. No other write to the reply touches the time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_final_write_stamps_the_reply_time() {
+    let before = AgentMessage::now_ms();
+    let (result, calls, _) = generate(text_reply(0.25)["message"].clone()).await;
+    result.expect("the step ends");
+    let updates: Vec<&Value> = calls
+        .iter()
+        .filter(|(f, data)| {
+            f == "session::update-message" && data["entry_id"] == "e_t1_1_assistant"
+        })
+        .map(|(_, data)| data)
+        .collect();
+    let (last, earlier) = updates.split_last().expect("the reply is written");
+    assert!(
+        last["timestamp"].as_i64().is_some_and(|t| t >= before),
+        "{last}"
+    );
+    assert!(
+        earlier.iter().all(|u| u.get("timestamp").is_none()),
+        "{updates:?}"
+    );
+}
+
 fn hold_reply() -> Value {
     json!({"entry_id": "e_t1_1_assistant", "message": {
         "role": "assistant", "stop_reason": "function_call",
