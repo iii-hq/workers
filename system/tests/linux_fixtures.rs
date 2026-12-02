@@ -21,7 +21,7 @@ use iii_system::roster::{Member, Roster};
 use iii_system::sampler::State;
 use iii_system::streams::{Scanning, workers_event};
 
-fn fixture(name: &str) -> PathBuf {
+fn fixture_source(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/linux")
         .join(name)
@@ -34,7 +34,14 @@ fn probe(root: &Path) -> Probe {
 /// A copy of a fixture the test can change.
 fn scratch(name: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    copy_tree(&fixture(name), dir.path());
+    copy_tree(&fixture_source(name), dir.path());
+    // NTFS cannot check out the colon in a sysfs RAPL domain name. Restore
+    // the kernel spelling only in this Linux test's private fixture tree.
+    let powercap = dir.path().join("sys/class/powercap");
+    let portable = powercap.join("intel-rapl-0");
+    if portable.is_dir() {
+        std::fs::rename(portable, powercap.join("intel-rapl:0")).unwrap();
+    }
     dir
 }
 
@@ -96,7 +103,8 @@ fn net_dev(lines: &[(&str, u64, u64)]) -> String {
 
 #[test]
 fn the_workstation_has_two_gpus_two_disks_two_interfaces() {
-    let mut p = probe(&fixture("workstation"));
+    let dir = scratch("workstation");
+    let mut p = probe(dir.path());
     let devices = p.discover(&Config::default());
     let gpus: Vec<(&str, &str)> = devices
         .gpus
@@ -125,7 +133,8 @@ fn the_workstation_has_two_gpus_two_disks_two_interfaces() {
 
 #[test]
 fn the_listers_offer_the_choice_of_all_first() {
-    let mut state = State::new(Config::default(), probe(&fixture("workstation")));
+    let dir = scratch("workstation");
+    let mut state = State::new(Config::default(), probe(dir.path()));
     let options = |list: iii_system::model::Options| -> Vec<(String, String, Option<String>)> {
         list.options
             .into_iter()
@@ -180,7 +189,8 @@ fn a_machine_without_disks_or_interfaces_lists_no_choice_of_all() {
 
 #[test]
 fn the_workstation_reads_its_gauges_and_counters() {
-    let mut p = probe(&fixture("workstation"));
+    let dir = scratch("workstation");
+    let mut p = probe(dir.path());
     let devices = p.discover(&Config::default());
     let mut r = Reading::sized(&devices);
     p.read(&mut r);
@@ -241,7 +251,8 @@ fn rates_come_from_two_readings_over_the_time_between() {
 
 #[test]
 fn the_workstation_snapshot_describes_the_host_and_its_sensors() {
-    let mut state = State::new(Config::default(), probe(&fixture("workstation")));
+    let dir = scratch("workstation");
+    let mut state = State::new(Config::default(), probe(dir.path()));
     let s = state.snapshot(false);
     assert_eq!(s.host.name, "workstation");
     assert_eq!(s.host.os, "Ubuntu 26.04.1 LTS");
@@ -285,7 +296,8 @@ fn the_workstation_snapshot_describes_the_host_and_its_sensors() {
 
 #[test]
 fn an_intel_laptop_reads_coretemp_and_leaves_its_igpu_out() {
-    let mut state = State::new(Config::default(), probe(&fixture("laptop-intel")));
+    let dir = scratch("laptop-intel");
+    let mut state = State::new(Config::default(), probe(dir.path()));
     let s = state.snapshot(false);
     assert_eq!(s.host.name, "laptop");
     assert_eq!(s.host.os, "Fedora Linux 41 (Workstation Edition)");
@@ -331,7 +343,8 @@ fn without_coretemp_the_package_thermal_zone_is_the_cpu() {
 
 #[test]
 fn an_arm_board_reads_cpu_thermal_and_its_sd_card() {
-    let mut state = State::new(Config::default(), probe(&fixture("arm-board")));
+    let dir = scratch("arm-board");
+    let mut state = State::new(Config::default(), probe(dir.path()));
     let s = state.snapshot(false);
     assert_eq!(s.host.name, "raspberrypi");
     assert_eq!(s.host.os, "Debian GNU/Linux 12 (bookworm)");
@@ -362,7 +375,8 @@ fn an_arm_board_reads_cpu_thermal_and_its_sd_card() {
 
 #[test]
 fn a_container_says_so_and_has_no_sensors_interfaces_or_volumes() {
-    let mut state = State::new(Config::default(), probe(&fixture("container")));
+    let dir = scratch("container");
+    let mut state = State::new(Config::default(), probe(dir.path()));
     let s = state.snapshot(false);
     assert_eq!(s.host.virtualized.as_deref(), Some("container"));
     assert_eq!(s.host.os, "Alpine Linux v3.21");
@@ -387,7 +401,8 @@ fn a_container_says_so_and_has_no_sensors_interfaces_or_volumes() {
 #[test]
 fn net_include_admits_a_virtual_interface() {
     let config = Config::from_yaml("net: { include: ['eth*'] }").unwrap();
-    let mut p = probe(&fixture("container"));
+    let dir = scratch("container");
+    let mut p = probe(dir.path());
     let devices = p.discover(&config);
     assert_eq!(devices.nets, ["eth0"]);
     assert_eq!(devices.net_virtual, ["lo"]);
@@ -620,7 +635,8 @@ fn the_workstation_snapshot_has_limits_fans_power_pressure_and_no_battery() {
 
 #[test]
 fn an_nvme_log_refused_says_permission_and_one_read_gives_health() {
-    let mut p = probe(&fixture("workstation"));
+    let dir = scratch("workstation");
+    let mut p = probe(dir.path());
     p.discover(&Config::default());
     let denied = p.ssd_with(|_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
     assert_eq!(denied[0].health, Err(SsdError::Permission));
@@ -628,7 +644,8 @@ fn an_nvme_log_refused_says_permission_and_one_read_gives_health() {
     assert_eq!(denied[0].c, Some(38.85));
 
     // A fresh probe (the answer is kept an hour): a log page that reads.
-    let mut p = probe(&fixture("workstation"));
+    let dir = scratch("workstation");
+    let mut p = probe(dir.path());
     p.discover(&Config::default());
     let mut page = vec![0u8; 512];
     page[1..3].copy_from_slice(&312u16.to_le_bytes());
@@ -755,7 +772,8 @@ fn a_mouse_battery_is_not_the_machines() {
 #[test]
 fn missing_files_leave_series_out_and_never_fail() {
     // The ARM board has no PSI, RAPL, battery, fans or NVMe.
-    let mut state = State::new(Config::default(), probe(&fixture("arm-board")));
+    let dir = scratch("arm-board");
+    let mut state = State::new(Config::default(), probe(dir.path()));
     let s = state.snapshot(false);
     assert!(s.fans.is_empty() && s.power.is_empty() && s.ssd.is_empty());
     assert!(s.pressure.is_none() && s.battery.is_none());
@@ -815,15 +833,15 @@ fn widgets_dropped(root: &Path) -> Vec<String> {
 #[test]
 fn each_machine_shows_the_widgets_its_hardware_has() {
     // No battery.
-    assert_eq!(widgets_dropped(&fixture("workstation")), ["battery"]);
+    assert_eq!(widgets_dropped(scratch("workstation").path()), ["battery"]);
     // An Intel iGPU (no busy figure), no PSI, no cgroup v2.
     assert_eq!(
-        widgets_dropped(&fixture("laptop-intel")),
+        widgets_dropped(scratch("laptop-intel").path()),
         ["gpu", "pressure", "containers"]
     );
     // A board with an SD card and a CPU sensor.
     assert_eq!(
-        widgets_dropped(&fixture("arm-board")),
+        widgets_dropped(scratch("arm-board").path()),
         [
             "gpu",
             "power",
@@ -971,7 +989,8 @@ fn containers_from_their_cgroups_named_by_short_id_without_docker() {
 
 #[test]
 fn without_cgroup_v2_containers_are_unsupported() {
-    let mut scanning = scanning(&fixture("laptop-intel"));
+    let dir = scratch("laptop-intel");
+    let mut scanning = scanning(dir.path());
     assert!(!scanning.containers_supported());
     let measured = scanning.scan([false, false, true], Instant::now());
     assert_eq!(measured, [false, false, true]);
