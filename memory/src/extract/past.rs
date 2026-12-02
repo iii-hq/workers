@@ -37,9 +37,9 @@ pub const UNAVAILABLE: &str = "session-search-unavailable";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ConversationsRequest {
-    /// 2 to 5 distinctive words, every one of them somewhere in a
-    /// session; its line is the session's best message, which may hold
-    /// only some of them.
+    /// 2 to 5 distinctive words, each matched (as a word's start or a
+    /// typo away) somewhere in a session's messages of the bank; its line
+    /// is the session's best message, which may hold only some of them.
     pub query: String,
     /// Bank whose conversations are searched; omitted: the calling turn's
     /// bank, else the configured default. From a turn, only its own bank.
