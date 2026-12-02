@@ -59,7 +59,8 @@ export const where = () => {
   const top = el.querySelector('nav[aria-label="Location"]')
   if (!top) return el.querySelector('[role=toolbar] nav, [role=toolbar] h2')?.textContent
   const name = (label: string) => top.querySelector(`[aria-label^="${label}"] .iii-cloud-topname`)?.textContent
-  const place = el.querySelector('[role=toolbar] h2')?.textContent
+  // A place's title: the bar's, or a title row of its own (Deployments, canvas Ov6).
+  const place = el.querySelector('[role=toolbar] h2, .iii-cloud-placetitle h2')?.textContent
   return `Home / ${name('Project:')} · ${name('Environment:')}${place ? ` / ${place}` : ''}`
 }
 /** The sidebar's environment switch (canvas Ov1): an environment's item in its menu, by name. */

@@ -28,14 +28,12 @@ import {
   deletionsUrl,
   deployState,
   envPageUrl,
-  LIST_SHOWN,
   plural,
   rollbackTarget,
   servingId,
   shortDate,
   signInRequired,
   wayOf,
-  when,
 } from './model'
 import { FailedActions, PromoteAction, useMissing, usePromote } from './NextActions'
 import { DeploymentCard, OtherEnvironments, OverviewHead } from './Overview'
@@ -199,13 +197,6 @@ function ElsewhereEnv({ host, status, route, go }: ManageProps) {
       {dialog}
     </div>
   )
-}
-
-/** Under the list: how many deployments it doesn't show, since when. */
-function moreLine(s: Status, envId: string): string {
-  const mine = s.deploys.filter((d) => d.environment_id === envId)
-  const more = mine.length - LIST_SHOWN
-  return more > 0 ? `${more} more, since ${when(mine[mine.length - 1].created_at)}` : ''
 }
 
 /** An environment: what to do next, what is live, its deployments, and the way to its secrets and variables. */
@@ -456,15 +447,7 @@ function DeploymentsPlace({
   const cloud = feed.data
   return (
     <>
-      <Deployments
-        host={host}
-        status={status}
-        envId={envId}
-        cloud={cloud}
-        go={go}
-        onRollback={setRollingBack}
-        foot={moreLine(status, envId) || undefined}
-      />
+      <Deployments host={host} status={status} envId={envId} cloud={cloud} go={go} onRollback={setRollingBack} />
       {rollingBack ? (
         <RollbackDialog
           host={host}
@@ -527,8 +510,8 @@ function EnvPage(props: ManageProps) {
   const chip = record ? deployState(record, servingId(status, route.env, feed.data?.deployments)) : home ? live : null
   return (
     <>
-      {/* On a wide pane the overview's head is its title (the top bar says where it is). */}
-      {home && inShell ? null : (
+      {/* The overview's head and the Deployments title row are their own titles (the top bar says where it is). */}
+      {(home || route.at === 'deployments') && inShell ? null : (
         <PathBar
           path={pathOf(route, status)}
           status={status}

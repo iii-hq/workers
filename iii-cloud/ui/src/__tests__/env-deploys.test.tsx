@@ -140,6 +140,38 @@ describe('Deployments', () => {
     expect(rowOf(4)?.textContent).toContain('#5 replaced it before approval')
   })
 
+  it('the place as a title row and a table (canvas Ov6): column heads, then 10, and Show more adds 20 at a time', async () => {
+    // 33 of dev's: the fixture's six, copied with new numbers under them.
+    const old = Array.from({ length: 27 }, (_, i) => ({
+      ...devDeploys[devDeploys.length - 1],
+      id: `old-${i}`,
+      number: -i,
+    }))
+    await mount(
+      { ...envPageStatus, deploys: [...envPageStatus.deploys, ...old] },
+      ctx({ at: 'deployments', env: DEV.id }),
+      cloud,
+    )
+    await settle()
+    expect(el.querySelector('.iii-cloud-placetitle h2')?.textContent).toBe('Deployments')
+    expect(el.querySelector('.iii-cloud-placetitle')?.textContent).toContain("dev's deployments, newest first")
+    expect([...el.querySelectorAll('.iii-cloud-dephead > span')].map((s) => s.textContent)).toEqual([
+      '#',
+      'State',
+      'What and who',
+      'Stages',
+      'Took',
+      '',
+    ])
+    const all = envPageStatus.deploys.filter((d) => d.environment_id === DEV.id).length + old.length
+    expect(rows()).toHaveLength(10)
+    await click(btn('Show 20 more'))
+    expect(rows()).toHaveLength(30)
+    await click(btn(`Show ${all - 30} more`))
+    expect(rows()).toHaveLength(all)
+    expect([...el.querySelectorAll('button')].some((b) => /^Show \d+ more$/.test(b.textContent ?? ''))).toBe(false)
+  })
+
   it('its header goes to iii cloud for the full list and the logs; with none yet it says so', async () => {
     await board('env-page', ctx({ at: 'deployments', env: DEV.id }))
     await settle()
