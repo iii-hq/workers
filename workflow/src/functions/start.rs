@@ -207,9 +207,17 @@ struct Node {
     /// the node's JSON result, checked against `schema`. No session, no tokens:
     /// it settles in the tick. It takes no `task`, `model`, `profile`,
     /// `provider`, `system_prompt`, `functions`, `filesystem_root`,
-    /// `timeout_ms`, `retries` or `read_only`. From an agent turn the function
+    /// `timeout_ms`, `retries`, `read_only` or `effort`. From an agent turn the function
     /// must be one your session may call.
     call: Option<CallSpec>,
+    /// Reasoning effort of the node's session: `off`, `minimal`, `low`, `medium`,
+    /// `high` or `xhigh` (the provider maps a level the model lacks), or a
+    /// provider-native string such as `max`, sent under the node's `provider` (so a
+    /// node whose provider is not known here must set `provider`). At most 80
+    /// characters. Omit it, or write `default`, to use the profile's
+    /// `reasoning_effort`, else the provider default. Fanout copies, loop passes and
+    /// retries keep it.
+    effort: Option<String>,
 }
 
 /// A node id, or an array of node ids.
@@ -252,7 +260,7 @@ const SHAPE_HINT: &str = "Shape: {\"nodes\":{\"a\":{\"task\":\"<what a does>\"},
     does>\",\"reads\":\"a\"}},\"input\":<any JSON>}.\n\
     Node keys: task (required unless call), reads, fanout, schema, model, profile, provider, \
     system_prompt, functions, filesystem_root, loop, label, phase, timeout_ms, retries, \
-    read_only, on_error, call. A node with `call` runs an fp transform on its input and takes no `task`.\n\
+    read_only, on_error, call, effort. A node with `call` runs an fp transform on its input and takes no `task`.\n\
     Top-level keys: nodes (required), input, output, max_concurrency, default_functions, \
     idempotency_key, title.\n\
     Omit `model` to run a node on your own model. Omit `output` to return every node no other \
@@ -290,6 +298,7 @@ const NODE_KEYS: &[&str] = &[
     "read_only",
     "on_error",
     "call",
+    "effort",
 ];
 const MAX_LISTED_IDS: usize = 20;
 
@@ -330,7 +339,7 @@ fn key_type(key: &str) -> Option<(&'static [&'static str], &'static str)> {
     Some(match key {
         "task" | "model" | "provider" | "profile" | "system_prompt" | "filesystem_root"
         | "label" | "phase" | "idempotency_key" | "caller_session_id" | "caller_fs_root"
-        | "title" => (STRING, "a string"),
+        | "title" | "effort" => (STRING, "a string"),
         "reads" | "output" => (IDS, "a node id or an array of ids"),
         "fanout" => (IDS, "\"<id>.<path to an array>\" or an array of values"),
         "schema" => (OBJECT, "a JSON Schema object"),
@@ -716,6 +725,7 @@ const NOT_ON_CALL: &[&str] = &[
     "timeout_ms",
     "retries",
     "read_only",
+    "effort",
 ];
 
 /// The shape problems of a node with `call`; `typed` when `call` is an object.
@@ -902,6 +912,11 @@ fn lower(w: RequestWire) -> StartRequest {
                     functions: n.functions,
                     output,
                     filesystem_root: n.filesystem_root,
+                    // `default` means unset, as harness profiles read it.
+                    effort: n
+                        .effort
+                        .map(|e| e.trim().to_string())
+                        .filter(|e| !e.eq_ignore_ascii_case("default")),
                 },
                 input: InputSpec {
                     from,
@@ -964,8 +979,21 @@ pub struct StartResponse {
 /// that expires always finds its run still stored.
 const NEXT_EXPIRES_IN_MS: i64 = super::sweep::TERMINAL_RETENTION_MS - 3_600_000;
 
+/// What the `next` wake's delivery says to a person: the run's title when it
+/// has one, never its id (the `label` keeps the id for the agent). Pure.
+fn next_action(title: Option<&str>) -> String {
+    match title.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(title) => format!("Workflow finished: {title}"),
+        None => "Workflow finished".to_string(),
+    }
+}
+
 /// The start response; `next` only for a hook-stamped agent caller. Pure.
-fn start_response(run_id: String, caller_session_id: Option<&str>) -> StartResponse {
+fn start_response(
+    run_id: String,
+    caller_session_id: Option<&str>,
+    title: Option<&str>,
+) -> StartResponse {
     let next = caller_session_id.map(|_| {
         json!({
             "call": "harness::observe",
@@ -973,6 +1001,7 @@ fn start_response(run_id: String, caller_session_id: Option<&str>) -> StartRespo
                 "function_id": crate::events::ON_RUN_COMPLETED_FN,
                 "args": { "run_id": run_id },
                 "label": format!("workflow {run_id}"),
+                "action": next_action(title),
                 "lifecycle": { "expires_in_ms": NEXT_EXPIRES_IN_MS },
             },
             "then": format!(
@@ -1175,7 +1204,11 @@ pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
                 "node '{id}': retries must be at most {MAX_NODE_RETRIES}"
             )));
         }
-        for (key, text) in [("label", &node.label), ("phase", &node.phase)] {
+        for (key, text) in [
+            ("label", &node.label),
+            ("phase", &node.phase),
+            ("effort", &node.agent.effort),
+        ] {
             if text
                 .as_ref()
                 .is_some_and(|t| t.trim().is_empty() || t.chars().count() > MAX_LABEL_CHARS)
@@ -1968,7 +2001,27 @@ fn model_step(
         .map(|set| unknown_models(def, set))
         .unwrap_or_default();
     let missing = inherit_caller_model(def, caller);
-    model_problems(&unknown, &missing, caller, registered).map_or(Ok(()), Err)
+    model_problems(&unknown, &missing, caller, registered).map_or(Ok(()), Err)?;
+    // After inheritance: an inherited caller provider counts.
+    let unsent: Vec<String> = def
+        .nodes
+        .iter()
+        .filter(|(_, n)| {
+            n.agent.effort.is_some()
+                && n.agent.thinking_level().is_none()
+                && n.agent.provider.is_none()
+        })
+        .map(|(id, _)| format!("`{id}`"))
+        .collect();
+    if unsent.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "node(s) {}: `effort` is not one of off, minimal, low, medium, high, xhigh, so it is \
+         sent under the node's provider, which is not known here; set `provider`, and `model` \
+         on a node without `profile`",
+        unsent.join(", ")
+    ))
 }
 
 /// The caller session's dispatch policy, as its harness turn record holds it.
@@ -2321,13 +2374,19 @@ fn idem_hit_decision(run: Result<Option<WorkflowRunRecord>, WorkflowError>) -> I
     }
 }
 
-/// The run id an idempotency key already started, if that run still exists.
-async fn idem_hit(deps: &Deps, key: &str) -> Result<Option<String>, WorkflowError> {
+/// The run an idempotency key already started, if that run still exists: its id
+/// and title.
+async fn idem_hit(
+    deps: &Deps,
+    key: &str,
+) -> Result<Option<(String, Option<String>)>, WorkflowError> {
     let Some(run_id) = state::get_idem(&deps.iii, key).await? else {
         return Ok(None);
     };
-    match idem_hit_decision(state::get_run(&deps.iii, &run_id).await) {
-        IdemHit::Hit => Ok(Some(run_id)),
+    let run = state::get_run(&deps.iii, &run_id).await;
+    let title = run.as_ref().ok().and_then(|r| r.as_ref()?.title.clone());
+    match idem_hit_decision(run) {
+        IdemHit::Hit => Ok(Some((run_id, title))),
         IdemHit::Dangling => Ok(None),
         IdemHit::Err(e) => Err(e),
     }
@@ -2420,9 +2479,13 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
 
     // Idempotency short-circuit (unlocked fast path; re-checked under the lock).
     if let Some(key) = &idem_key
-        && let Some(run_id) = idem_hit(deps, key).await?
+        && let Some((run_id, title)) = idem_hit(deps, key).await?
     {
-        return Ok(start_response(run_id, caller_session_id.as_deref()));
+        return Ok(start_response(
+            run_id,
+            caller_session_id.as_deref(),
+            title.as_deref(),
+        ));
     }
 
     // Bound sub-workflow nesting: a node that opted into `workflow::start` could
@@ -2463,9 +2526,13 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         None => None,
     };
     if let Some(key) = &idem_key
-        && let Some(run_id) = idem_hit(deps, key).await?
+        && let Some((run_id, title)) = idem_hit(deps, key).await?
     {
-        return Ok(start_response(run_id, caller_session_id.as_deref()));
+        return Ok(start_response(
+            run_id,
+            caller_session_id.as_deref(),
+            title.as_deref(),
+        ));
     }
 
     let run_id = new_run_id();
@@ -2525,7 +2592,11 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         return Err(e);
     }
 
-    Ok(start_response(run_id, record.caller_session_id.as_deref()))
+    Ok(start_response(
+        run_id,
+        record.caller_session_id.as_deref(),
+        record.title.as_deref(),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -2918,12 +2989,28 @@ mod tests {
     }
 
     #[test]
+    fn next_action_names_the_run_by_title_never_by_id() {
+        let action = |title: Option<&str>| {
+            start_response("r_1".into(), Some("s1"), title)
+                .next
+                .unwrap()["arguments"]["action"]
+                .clone()
+        };
+        assert_eq!(
+            action(Some("Fix login redirect")),
+            "Workflow finished: Fix login redirect"
+        );
+        assert_eq!(action(Some("  ")), "Workflow finished");
+        assert_eq!(action(None), "Workflow finished");
+    }
+
+    #[test]
     fn next_is_the_observe_call_for_a_stamped_caller_only() {
-        assert!(start_response("r_1".into(), None).next.is_none());
-        let wire = serde_json::to_value(start_response("r_1".into(), None)).unwrap();
+        assert!(start_response("r_1".into(), None, None).next.is_none());
+        let wire = serde_json::to_value(start_response("r_1".into(), None, None)).unwrap();
         assert_eq!(wire, json!({ "run_id": "r_1" }), "no `next` key");
 
-        let next = start_response("r_1".into(), Some("s1"))
+        let next = start_response("r_1".into(), Some("s1"), None)
             .next
             .expect("next for an agent caller");
         assert_eq!(next["call"], "harness::observe");
@@ -2933,6 +3020,7 @@ mod tests {
                 "function_id": "workflow::on-run-completed",
                 "args": { "run_id": "r_1" },
                 "label": "workflow r_1",
+                "action": "Workflow finished",
                 "lifecycle": { "expires_in_ms": 82_800_000 },
             })
         );
@@ -4975,6 +5063,82 @@ mod tests {
     }
 
     #[test]
+    fn effort_parses_and_is_checked() {
+        let node = |effort: Value| json!({"nodes": {"n": {"task": "t", "effort": effort}}});
+        let agent = parse(node(json!(" High "))).definition.nodes["n"]
+            .agent
+            .clone();
+        assert_eq!(agent.effort.as_deref(), Some("High"));
+        assert_eq!(agent.thinking_level(), Some("high"));
+        let agent = parse(node(json!("max"))).definition.nodes["n"]
+            .agent
+            .clone();
+        assert_eq!(agent.thinking_level(), None, "a native effort is no level");
+        let agent = parse(node(json!(" Default "))).definition.nodes["n"]
+            .agent
+            .clone();
+        assert_eq!(agent.effort, None, "`default` means unset");
+
+        let err = refusal(node(json!(3)));
+        assert!(
+            err.contains("`effort` must be a string, not a number"),
+            "{err}"
+        );
+        for bad in [" ".to_string(), "x".repeat(81)] {
+            let err = validate_def(&parse(node(json!(bad))).definition)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("node 'n': effort must be non-empty and at most 80 characters"),
+                "{err}"
+            );
+        }
+        assert!(validate_def(&parse(node(json!("x".repeat(80)))).definition).is_ok());
+    }
+
+    #[test]
+    fn model_step_refuses_a_native_effort_without_a_provider() {
+        let known = |provider: Option<&str>| CallerModel::Known {
+            model: "caller-m".into(),
+            provider: provider.map(str::to_string),
+        };
+        let with_effort = |id: &str, effort: &str| {
+            let mut def = model_def();
+            def.nodes.get_mut(id).unwrap().agent.effort = Some(effort.into());
+            def
+        };
+        let run = |mut def: WorkflowDef, caller: &CallerModel| model_step(&mut def, None, caller);
+
+        // A profile node never inherits the provider, so a native effort has none.
+        let err = run(with_effort("prof", "max"), &known(Some("anthropic"))).unwrap_err();
+        assert!(err.contains("node(s) `prof`"), "{err}");
+        assert!(err.contains("set `provider`"), "{err}");
+        assert_eq!(
+            run(with_effort("prof_pin", "max"), &known(None)),
+            Ok(()),
+            "a written provider carries it"
+        );
+        let mut def = with_effort("plain", "max");
+        assert_eq!(
+            model_step(&mut def, None, &known(Some("anthropic"))),
+            Ok(())
+        );
+        assert_eq!(
+            def.nodes["plain"].agent.provider.as_deref(),
+            Some("anthropic")
+        );
+        let err = run(with_effort("plain", "max"), &known(None)).unwrap_err();
+        assert!(err.contains("node(s) `plain`"), "{err}");
+        // `provider` alone would hit "`provider` needs `model`" on a plain node.
+        assert!(
+            err.contains("set `provider`, and `model` on a node without `profile`"),
+            "{err}"
+        );
+        // A level needs no provider.
+        assert_eq!(run(with_effort("prof", "high"), &known(None)), Ok(()));
+    }
+
+    #[test]
     fn caller_model_reads_the_status_context() {
         assert_eq!(
             caller_model_from_status(&json!({"context": {"model": "gpt", "provider": "openai"}})),
@@ -5125,6 +5289,18 @@ mod tests {
             "{err}"
         );
         assert!(!err.contains("`provider` needs `model`"), "{err}");
+        // A call has no session to run at an effort; a native one must not ask for a provider.
+        for effort in ["high", "max"] {
+            let err = refusal(json!({"nodes": {"x": {
+                "call": {"function_id": "fp::compact"}, "effort": effort}}}));
+            assert!(
+                err.contains(
+                    "node `x`: a `call` node runs a function, not a model session: remove `effort`"
+                ),
+                "{err}"
+            );
+            assert!(!err.contains("set `provider`"), "{err}");
+        }
         assert!(refusal(json!({"nodes": {"x": {}}})).contains("node `x`: missing `task`"));
         // The result is the `{"value": …}` envelope, so only an object schema can match it.
         let err = refusal(

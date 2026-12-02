@@ -201,6 +201,32 @@ const observerFiredOnce: SystemMessage = {
   createdAt: 1_785_948_999_879,
 }
 
+/** A workflow run's wake, as `workflow::start`'s `next` armed it. */
+function workflowRunFired(action?: string): SystemMessage {
+  return {
+    id: `e_obsfired_obs_workflow_${action ? 'action' : 'bare'}`,
+    role: 'system',
+    kind: 'observer-fired',
+    tone: 'info',
+    content: 'workflow r_2746898a9abb4778b5fa59206a2a2bc6 · notified this chat',
+    observer: {
+      observer_id: 'obs_workflow',
+      function_id: 'workflow::on-run-completed',
+      args: { run_id: 'r_2746898a9abb4778b5fa59206a2a2bc6' },
+      target: 'harness::send',
+      label: 'workflow r_2746898a9abb4778b5fa59206a2a2bc6',
+      ...(action ? { action } : {}),
+      once: true,
+      retired: true,
+      fires: 1,
+      fired_at: 1_785_948_999_879,
+      outcome: 'delivered',
+      retirement_reason: 'once_consumed',
+    },
+    createdAt: 1_785_948_999_879,
+  }
+}
+
 const observerNotification: UserMessage = {
   id: 'e_fire_obs_story_1',
   role: 'user',
@@ -602,6 +628,18 @@ export const ObserverFiredOnceConsumed: Story = {
       },
     }),
   },
+}
+
+export const ObserverFiredWorkflowRun: Story = {
+  name: 'system, observer fired · workflow run (armed with its title)',
+  args: {
+    message: workflowRunFired('Workflow finished: Fix login redirect (KAN-27)'),
+  },
+}
+
+export const ObserverFiredWorkflowRunNoAction: Story = {
+  name: 'system, observer fired · workflow run (older wake, no action)',
+  args: { message: workflowRunFired() },
 }
 
 export const ObserverConditionWaiting: Story = {

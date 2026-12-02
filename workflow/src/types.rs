@@ -369,9 +369,28 @@ pub struct AgentSpec {
     /// and loop passes share it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filesystem_root: Option<String>,
+    /// Reasoning effort, trimmed: a harness thinking level (`off`, `minimal`, `low`,
+    /// `medium`, `high`, `xhigh`, any case), sent as `options.thinking_level`, or a
+    /// provider-native string (`max`, `ultra`), sent as
+    /// `options.provider_options.<provider>.reasoning_effort`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
+/// The harness `ThinkingLevel` names (harness/src/types/model.rs).
+const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh"];
+
 impl AgentSpec {
+    /// `effort` as a harness thinking level (lowercase); `None` when it is unset or
+    /// provider-native.
+    pub fn thinking_level(&self) -> Option<&'static str> {
+        let effort = self.effort.as_deref()?.trim();
+        THINKING_LEVELS
+            .iter()
+            .copied()
+            .find(|level| level.eq_ignore_ascii_case(effort))
+    }
+
     /// The output contract when it is JSON (`{"type":"json","schema"?}`).
     pub fn json_output(&self) -> Option<&Value> {
         self.output

@@ -45,6 +45,7 @@ the outcome; prefer push over polling `workflow::status` in a loop.
          "function_id": "workflow::on-run-completed",
          "args": { "run_id": "r_…" },
          "label": "workflow r_…",
+         "action": "Workflow finished: <title>",
          "lifecycle": { "expires_in_ms": 82800000 }
        },
        "then": "END YOUR TURN after this call; …"
@@ -148,6 +149,7 @@ for each moved key.
 | `retries` | `max_node_retries` (1) | Refires after a timeout, each in a new `@r<n>` session. At most 10. A failed turn is not refired; see `read_only`. |
 | `read_only` | `false` | `true` states that the node has no side effects, so a turn that fails on a transient provider failure is continued once in its own session; see [Transient provider failures](#transient-provider-failures). The worker does not check it. |
 | `on_error` | `"fail"` | `"continue"`: a failed or cancelled node counts as finished with a `null` result, so its readers run and the run can complete. The error stays in `node_errors`. |
+| `effort` | the profile's `reasoning_effort`, else the provider default | Reasoning effort of the node's session, 1 to 80 characters, trimmed. `default` (any case) means unset, as in a profile. `off`, `minimal`, `low`, `medium`, `high` and `xhigh` (any case) are sent as the harness `options.thinking_level`; the provider maps a level the model does not support (for example `off` only where the model can turn thinking off). Any other string (`max`, `ultra`, …) is provider-native and is sent as `options.provider_options.<provider>.reasoning_effort` under the node's provider: the written `provider`, or the caller's provider a node without `profile` inherits with the caller's model. When the node has none (a `profile` node, a written `model` without `provider`, or a caller whose provider is unknown), start refuses the run; set `provider`, and `model` on a node without `profile`. Fanout copies, loop passes and retries keep it. On a `profile` node it overrides the profile's `reasoning_effort` only on a harness with the MOT-6007 precedence change; on an older harness the profile's effort wins. A node without `profile`, or whose profile sets no `reasoning_effort`, gets it on any harness. |
 | `label` | none | Session title (fanout copies get ` #<i>`, loop passes ` #it<k>`) and `node_details.label`. 1 to 80 characters. |
 | `phase` | none | Group counted in `workflow::status` `phases`. 1 to 80 characters. |
 | `loop` | none | Repeat this node and its `body` while a condition on a field of its result holds; see [Loops](#loops). |
@@ -301,8 +303,8 @@ between agents: drop nulls, dedupe, flatten, count votes.
   that fails `schema`, or one over the 1 MiB result cap fails the node.
 - **Keys.** Beside `call`: `reads`, `fanout`, `schema`, `loop`, `on_error`,
   `label`, `phase`. `task`, `model`, `profile`, `provider`, `system_prompt`,
-  `functions`, `filesystem_root`, `timeout_ms`, `retries` and `read_only` are
-  refused.
+  `functions`, `filesystem_root`, `timeout_ms`, `retries`, `read_only` and
+  `effort` are refused.
 - **Which functions.** fp value transforms only, the ones that answer
   `{"value": …}` (`fp::compact`, `fp::flatten`, `fp::uniqBy`, `fp::countBy`,
   …), since the call skips the approval gate and every pre-call hook.
