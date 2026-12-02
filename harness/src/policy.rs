@@ -289,11 +289,14 @@ pub fn subset_policy(
 /// [`glob_covered`], so a pair where neither covers the other contributes
 /// nothing), and the deny lists union — deny wins at dispatch. Never grants:
 /// `None` (deny all) stays `None`, an empty allow stays empty, and `expose`
-/// stays the send's. Idempotent, so re-applying it on a later send is safe.
-/// Unlike [`subset_policy`], a wide send (`allow: ["*"]`) against a narrow
-/// ceiling yields the ceiling's globs instead of an empty allow.
+/// stays the send's, and a send policy whose globs do not compile is left as
+/// is, so it still denies every call. Idempotent, so re-applying it on a later
+/// send is safe. Unlike [`subset_policy`], a wide send (`allow: ["*"]`) against
+/// a narrow ceiling yields the ceiling's globs instead of an empty allow.
 pub fn clamp_to(functions: &mut Option<FunctionPolicy>, ceiling: &FunctionPolicy) {
-    let Some(p) = functions else { return };
+    let Some(p) = functions.as_mut().filter(|p| compiles(p)) else {
+        return;
+    };
     let mut allow: Vec<String> = p
         .allow
         .iter()
@@ -1447,6 +1450,15 @@ mod tests {
         };
         assert_eq!(again, functions, "clamp_to must be idempotent");
         functions
+    }
+
+    #[test]
+    fn clamp_to_keeps_a_send_policy_that_does_not_compile_deny_all() {
+        let send = policy(&["*", "["], &[]);
+        assert!(!CompiledPolicy::from(Some(&send)).allows("state::get"));
+        let out = clamped(Some(send.clone()), &policy(&["state::get"], &[]));
+        assert_eq!(out, Some(send));
+        assert!(!CompiledPolicy::from(out.as_ref()).allows("state::get"));
     }
 
     #[test]
