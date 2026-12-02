@@ -99,6 +99,13 @@ class ComposerArgsTests(unittest.TestCase):
         self.assertHasAll((KIT / "README.md").read_text(), [
             "**Run settings.**", "a typed arg wins", "a resume keeps the run ticket's args"])
 
+    def test_manifest_and_changelog_ship_0101(self):
+        manifest = [line.strip() for line in (KIT / "iii.kit.yaml").read_text().splitlines()]
+        self.assertIn("version: 0.10.1", manifest)
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.10.1\n\n- **Run settings in the composer.**"))
+        self.assertNotRegex(changelog.split("\n## 0.10.0", 1)[0], r"\b(MOT|KAN)-\d")
+
 
 if __name__ == "__main__":
     unittest.main()

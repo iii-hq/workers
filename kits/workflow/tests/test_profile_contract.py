@@ -134,7 +134,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.22", "harness: ^1.10.0", "kanban: ^0.2.7"])
+                          ["version: 0.1.23", "harness: ^1.10.0", "kanban: ^0.2.7"])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
         self.assertHasAll(self.readme, [f"`{function}`" for function in NEW_FUNCTIONS])
@@ -697,8 +697,13 @@ class ProfileContractTests(unittest.TestCase):
     def test_readme_and_changelog_describe_0122(self):
         self.assertIn("It ships rows for `claude-code`, `anthropic`, `openai-codex`, `openai`, `gemini`, `xai`, `deepseek`, `zai`, `kimi` and `openrouter`, and the `mixed` row.", self.readme)
         changelog = (KIT / "CHANGELOG.md").read_text()
-        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.1.22\n\n- **Six more providers get a model row.**"))
+        self.assertIn("\n## 0.1.22\n\n- **Six more providers get a model row.**", changelog)
         self.assertNotRegex(changelog.split("\n## 0.1.21", 1)[0], r"\b(MOT|KAN)-\d")
+
+    def test_changelog_describes_0123(self):
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.1.23\n\n- **Run settings in the composer.**"))
+        self.assertNotRegex(changelog.split("\n## 0.1.22", 1)[0], r"\b(MOT|KAN)-\d")
 
     def test_composer_args_sit_between_the_defaults_and_the_typed_line(self):
         paragraph = next((line for line in self.profile.splitlines()
