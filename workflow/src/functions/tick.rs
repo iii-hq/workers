@@ -152,6 +152,7 @@ async fn settle_calls(
             continue;
         };
         called = true;
+        let started_at = deps.now_ms();
         let response = deps
             .iii
             .call(iii_sdk::CallRequest {
@@ -166,22 +167,49 @@ async fn settle_calls(
         if let Ok(value) = &outcome {
             state::put_node_result(&deps.iii, &record.run_id, uid, value).await?;
         }
-        let result_ref = ids::node_result_key(&record.run_id, uid);
-        // A fanout copy or loop pass already holds a Pending checkpoint.
-        let cp = record.nodes.entry(uid.clone()).or_default();
         crate::telemetry::record_node_terminal(outcome.is_ok(), 0.0);
-        match outcome {
-            Ok(_) => {
-                cp.state = NodeState::Done;
-                cp.result_ref = Some(result_ref);
-            }
-            Err(e) => {
-                cp.state = NodeState::Failed;
-                cp.result_error = Some(e);
-            }
-        }
+        settle_call(record, uid, outcome.err(), started_at);
     }
     Ok(called)
+}
+
+/// Settle function node `uid`, whose call went out at `started_at`: Done with its
+/// stored result, or Failed with `error`. Pure.
+pub fn settle_call(
+    record: &mut WorkflowRunRecord,
+    uid: &str,
+    error: Option<String>,
+    started_at: i64,
+) {
+    let result_ref = ids::node_result_key(&record.run_id, uid);
+    // A fanout copy or loop pass already holds a Pending checkpoint.
+    let cp = record.nodes.entry(uid.to_string()).or_default();
+    // `workflow::status` reads a node's start time and elapsed time from it.
+    cp.pending_at = Some(started_at);
+    match error {
+        None => {
+            cp.state = NodeState::Done;
+            cp.result_ref = Some(result_ref);
+        }
+        Some(e) => {
+            cp.state = NodeState::Failed;
+            cp.result_error = Some(e);
+        }
+    }
+}
+
+/// The sessions of a Fire that still start once its function nodes settled: none
+/// when a call ended the run, since the next tick would only cancel them. Pure.
+fn sessions_after_calls(
+    def: &WorkflowDef,
+    record: &WorkflowRunRecord,
+    sessions: Vec<String>,
+) -> Vec<String> {
+    if dag::quiescence(def, record).is_terminal() {
+        Vec::new()
+    } else {
+        sessions
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -953,6 +981,7 @@ pub async fn handle(
             let (calls, sessions): (Vec<String>, Vec<String>) =
                 uids.into_iter().partition(|uid| is_call(&def, uid));
             let called = settle_calls(deps, &def, &mut record, &calls, &results).await?;
+            let sessions = sessions_after_calls(&def, &record, sessions);
             // Writes the run, also with no session to fire.
             fire_ready(deps, &def, &mut record, &sessions, &results, floor).await?;
             // A settled function node's readers fire on the next tick.
@@ -2759,6 +2788,42 @@ mod tests {
                 Err("fp::compact failed: invocation timed out".into())
             ),
             Err("fp::compact failed: invocation timed out".into())
+        );
+    }
+
+    #[test]
+    fn settle_call_marks_the_node_done_or_failed_with_its_start_time() {
+        let mut record = fresh_record();
+        settle_call(&mut record, "clean", None, 7);
+        let cp = &record.nodes["clean"];
+        assert_eq!(
+            (cp.state, cp.result_ref.as_deref(), cp.pending_at),
+            (NodeState::Done, Some("run_test/clean"), Some(7))
+        );
+        settle_call(&mut record, "each#1", Some("boom".into()), 9);
+        let cp = &record.nodes["each#1"];
+        assert_eq!(
+            (cp.state, cp.result_error.as_deref(), cp.pending_at),
+            (NodeState::Failed, Some("boom"), Some(9))
+        );
+    }
+
+    #[test]
+    fn no_session_starts_once_a_call_failed_the_run() {
+        let def = start_def(json!({"nodes": {
+            "count": {"call": {"function_id": "fp::size"}},
+            "write": {"task": "t", "model": "m"}
+        }}));
+        let mut record = fresh_record();
+        settle_call(&mut record, "count", None, 1);
+        assert_eq!(
+            sessions_after_calls(&def, &record, vec!["write".into()]),
+            vec!["write"]
+        );
+        settle_call(&mut record, "count", Some("boom".into()), 1);
+        assert_eq!(
+            sessions_after_calls(&def, &record, vec!["write".into()]),
+            Vec::<String>::new()
         );
     }
 }

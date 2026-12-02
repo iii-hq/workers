@@ -137,7 +137,7 @@ for each moved key.
 | `task` | required unless `call` | The node's opening message. Its input follows as JSON, fenced as untrusted data. |
 | `reads` | the run `input` | A node id delivers that result as is (a text node as a JSON string, a fanout node as the array of its copies' results); `"<id>.<path>"` delivers one field of that node's JSON result, see [Reading one field](#reading-one-field); an array delivers an object keyed by each entry as written. The node runs after them. |
 | `fanout` | none | One copy per element of an array; see [Fanout](#fanout). |
-| `schema` | text node | JSON Schema, with a top-level `type`, of the JSON value the node delivers. Required on a session node a `fanout` or `reads` path points at and on a loop node. |
+| `schema` | text node (a function node: unchecked JSON) | JSON Schema, with a top-level `type`, of the JSON value the node delivers. Required on a session node a `fanout` or `reads` path points at and on a loop node. On a function node it describes the `{"value": …}` object, so its `type` must be `"object"`. |
 | `model` | the caller's model | A model id from `router::models::list`; an unregistered id is refused at start. |
 | `provider` | the routed provider | Only with `model` or `profile`. |
 | `profile` | none | Agent profile id (lowercase letters, digits, `-` and `_`, at most 64 characters) sent as the harness `options.agent`. It excludes `system_prompt`, and a model it pins wins over `model`. |
@@ -294,19 +294,25 @@ between agents: drop nulls, dedupe, flatten, count votes.
   value>}` for a transform. Readers pick the field: `"reads": "dedupe.value"`,
   `"fanout": "flat.value"`, a loop `while` on `"field": "value…"`. The result
   counts as JSON without a `schema`; with one it is checked against it, with
-  the validator `workflow-result::submit` uses. A null response, one that
-  fails `schema`, or one over the 1 MiB result cap fails the node.
+  the validator `workflow-result::submit` uses. The schema describes the whole
+  response, so it is an object schema with the value under `properties.value`,
+  for example `{"type": "object", "properties": {"value": {"type": "array"}}}`;
+  start refuses a top-level `type` other than `"object"`. A null response, one
+  that fails `schema`, or one over the 1 MiB result cap fails the node.
 - **Keys.** Beside `call`: `reads`, `fanout`, `schema`, `loop`, `on_error`,
   `label`, `phase`. `task`, `model`, `profile`, `provider`, `system_prompt`,
   `functions`, `filesystem_root`, `timeout_ms`, `retries` and `read_only` are
   refused.
-- **Which functions.** fp value transforms only (`fp::compact`,
-  `fp::flatten`, `fp::uniqBy`, `fp::countBy`, …), since the call skips the
-  approval gate and every pre-call hook. `fp::pipe`, `fp::batch`,
-  `fp::condition` and other workers' functions are refused at start; chain
-  function nodes for several steps. From an agent turn the caller session must
-  be allowed to call the function (an allow entry matches and no deny does),
-  or the start is refused. A function no worker registered is refused at
+- **Which functions.** fp value transforms only, the ones that answer
+  `{"value": …}` (`fp::compact`, `fp::flatten`, `fp::uniqBy`, `fp::countBy`,
+  …), since the call skips the approval gate and every pre-call hook.
+  `fp::pipe`, `fp::batch`, `fp::when`, `fp::condition`, every other fp
+  function and other workers' functions are refused at start; chain function
+  nodes for several steps. From an agent turn the caller session must be
+  allowed to call the function (an allow entry matches and no deny does), or
+  the start is refused. A namespaced entry such as `laptop/fp::*` never
+  grants the call and, as a deny, always refuses it, since the run's
+  namespace is not known at start. A function no worker registered is refused at
   start, as an unknown model is, so the fp worker must be installed.
 - **Failure.** A call that errors, or runs longer than `dispatch_timeout_ms`,
   fails the node at once: there is no retry, and `on_error` applies as for any
@@ -314,7 +320,7 @@ between agents: drop nulls, dedupe, flatten, count votes.
   run's `usage`. It settles in the tick that finds it ready; its readers start
   on the next tick.
 
-A majority vote over three refuters:
+A vote tally over three refuters:
 
 ```jsonc
 {"nodes": {
@@ -324,7 +330,9 @@ A majority vote over three refuters:
    "vote":   {"reads": "refute", "call": {"function_id": "fp::countBy", "args": {"path": "/verdict"}}}}}
 ```
 
-`vote` delivers `{"value": {"refuted": 2, "holds": 1}}`.
+`vote` delivers `{"value": {"refuted": 2, "holds": 1}}`. It counts and does
+not decide: no fp transform picks the top key, so the node that reads the
+counts (or the caller) takes the majority from them.
 
 Findings deduped by key before one node fixes them:
 

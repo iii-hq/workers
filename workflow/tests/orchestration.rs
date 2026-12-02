@@ -1169,7 +1169,8 @@ fn start_def(request: Value) -> WorkflowDef {
 
 /// `drive_step`, then settle each fired function node as the tick does: the
 /// call through fp's own dispatcher (its response is `{"value": …}`, as fp
-/// registers the transform), checked by `tick::call_outcome`.
+/// registers the transform), checked by `tick::call_outcome` and settled by
+/// `tick::settle_call`.
 fn drive_calls(
     def: &WorkflowDef,
     record: &mut WorkflowRunRecord,
@@ -1185,14 +1186,11 @@ fn drive_calls(
                 .expect("an fp transform")
                 .map(|value| json!({ "value": value }))
                 .map_err(|e| format!("{function_id} failed: {e}"));
-            match tick::call_outcome(def, uid, response) {
-                Ok(value) => complete(record, results, uid, value),
-                Err(e) => {
-                    let cp = record.nodes.get_mut(uid).unwrap();
-                    cp.state = NodeState::Failed;
-                    cp.result_error = Some(e);
-                }
+            let outcome = tick::call_outcome(def, uid, response);
+            if let Ok(value) = &outcome {
+                results.insert(uid.clone(), value.clone());
             }
+            tick::settle_call(record, uid, outcome.err(), 1);
         }
     }
     decision
@@ -1254,7 +1252,7 @@ fn a_function_node_dedupes_findings_by_key() {
 }
 
 #[test]
-fn a_function_node_counts_a_majority_vote() {
+fn a_function_node_tallies_a_refuter_vote() {
     let def = start_def(json!({"nodes": {
         "refute": {"task": "Refute the claim.", "fanout": ["r1", "r2", "r3"],
                    "schema": {"type": "object", "properties": {"verdict": {"type": "string"}},

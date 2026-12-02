@@ -946,3 +946,27 @@ async fn a_start_from_a_session_stores_node_policies_narrowed_to_its_turn_record
     state.shutdown_async().await;
     host.shutdown_async().await;
 }
+
+/// The engine's own answer for an unknown function is what `workflow::start`
+/// matches to refuse a function node no worker registered (MOT-6012).
+#[tokio::test]
+async fn a_start_refuses_a_function_node_whose_function_no_worker_registered() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let (host, deps) = workflow_host(&engine.url);
+    wait_registered(&host, ON_RUN_COMPLETED_FN).await;
+    let req = serde_json::from_value::<functions::start::StartRequest>(json!({
+        "nodes": { "f": { "call": { "function_id": "fp::compact" } } }
+    }))
+    .expect("a start request");
+    let err = functions::start::handle(&deps, req)
+        .await
+        .expect_err("no fp worker runs here")
+        .to_string();
+    assert!(
+        err.contains("node 'f': \"fp::compact\" is not registered on this engine"),
+        "{err}"
+    );
+    host.shutdown_async().await;
+}

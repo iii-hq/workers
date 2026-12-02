@@ -64,8 +64,8 @@ pub struct StartRequest {
 /// `{"nodes":{"a":{"task":"<what a does>"},"b":{"task":"<what b does>","reads":"a"}},"input":<any JSON>}`.
 #[derive(Deserialize, JsonSchema)]
 struct RequestWire {
-    /// One sub-agent session per node, keyed by node id; an id must not contain
-    /// `#`, `.` or `/`.
+    /// One sub-agent session per node (a function node with `call`: one fp
+    /// transform), keyed by node id; an id must not contain `#`, `.` or `/`.
     nodes: BTreeMap<String, Node>,
     /// Any JSON value. Every node without `reads` or `fanout` receives it.
     #[serde(default)]
@@ -250,9 +250,9 @@ impl JsonSchema for StartRequest {
 /// Copy-pasteable shape appended to every shape and parse error.
 const SHAPE_HINT: &str = "Shape: {\"nodes\":{\"a\":{\"task\":\"<what a does>\"},\"b\":{\"task\":\"<what b \
     does>\",\"reads\":\"a\"}},\"input\":<any JSON>}.\n\
-    Node keys: task (required), reads, fanout, schema, model, profile, provider, system_prompt, \
-    functions, filesystem_root, loop, label, phase, timeout_ms, retries, read_only, on_error, \
-    call. A node with `call` runs an fp transform on its input and takes no `task`.\n\
+    Node keys: task (required unless call), reads, fanout, schema, model, profile, provider, \
+    system_prompt, functions, filesystem_root, loop, label, phase, timeout_ms, retries, \
+    read_only, on_error, call. A node with `call` runs an fp transform on its input and takes no `task`.\n\
     Top-level keys: nodes (required), input, output, max_concurrency, default_functions, \
     idempotency_key, title.\n\
     Omit `model` to run a node on your own model. Omit `output` to return every node no other \
@@ -729,6 +729,16 @@ fn call_problems(id: &str, n: &Map<String, Value>, typed: bool, p: &mut Vec<Stri
         p.push(format!(
             "node `{id}`: a `call` node runs a function, not a model session: remove {}",
             mixed.join(", ")
+        ));
+    }
+    if let Some(t) = n
+        .get("schema")
+        .and_then(|s| s.get("type"))
+        .filter(|t| t.as_str() != Some("object"))
+    {
+        p.push(format!(
+            "node `{id}`: a `call` node's result is {{\"value\": …}}, so its `schema` must \
+             describe an object, not type {t}: put the value's schema under `properties.value`"
         ));
     }
     let Some(call) = n.get("call").and_then(Value::as_object).filter(|_| typed) else {
@@ -1377,19 +1387,39 @@ pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
     Ok(())
 }
 
-// shortcut: a prefix and a hand list; a new fp function that is not a pure value
-// transform must be added here. Other workers need the harness observe-binding gates
-// (refusal list, approval::evaluate, fs_scope) before a function node may call them.
-const NOT_CALLABLE: &[&str] = &[
-    "fp::pipe",
-    "fp::batch",
-    "fp::condition",
-    "fp::on-config-change",
+// shortcut: a hand list of the transforms `fp::util::apply` runs (a test checks each), so a
+// new fp function is refused until added here. Other workers need the harness observe-binding
+// gates (refusal list, approval::evaluate, fs_scope) before a function node may call them.
+const CALLABLE: &[&str] = &[
+    "fp::get",
+    "fp::pick",
+    "fp::omit",
+    "fp::take",
+    "fp::drop",
+    "fp::map",
+    "fp::filter",
+    "fp::split",
+    "fp::join",
+    "fp::uniq",
+    "fp::uniqBy",
+    "fp::size",
+    "fp::compact",
+    "fp::nth",
+    "fp::getOr",
+    "fp::flatten",
+    "fp::sortBy",
+    "fp::reverse",
+    "fp::sum",
+    "fp::mean",
+    "fp::min",
+    "fp::max",
+    "fp::groupBy",
+    "fp::countBy",
 ];
 
 /// A function a function node may call: an fp value transform. Pure.
 fn callable(id: &str) -> bool {
-    id.starts_with("fp::") && !NOT_CALLABLE.contains(&id)
+    CALLABLE.contains(&id)
 }
 
 /// Rule 6: the `loop` rules (6a to 6o). Safe on a graph with cycles or unknown
@@ -2067,6 +2097,37 @@ fn call_blocked(def: &WorkflowDef, caller: &CallerPolicy) -> Option<String> {
     })
 }
 
+/// Narrow `def` to the dispatch policy in session `session_id`'s harness turn record
+/// (MOT-6005), and refuse the run if that policy blocks a function node's call or a
+/// JSON node's submit. Pure.
+fn narrow_to_caller(
+    def: &mut WorkflowDef,
+    turn: &Value,
+    session_id: &str,
+) -> Result<(), WorkflowError> {
+    let caller = caller_policy_from_turn(turn).ok_or_else(|| {
+        WorkflowError::InvalidDef(format!(
+            "the dispatch policy of session `{session_id}` could not be read, so the run was \
+             not started"
+        ))
+    })?;
+    clamp_to_caller(def, &caller);
+    // A function node's call skips the harness, so the caller's policy is checked here.
+    if let Some(why) = call_blocked(def, &caller) {
+        return Err(WorkflowError::InvalidDef(format!(
+            "{why} by the dispatch policy of session `{session_id}`: a function node can only \
+             call what its caller can"
+        )));
+    }
+    // validate_def checked the def's own denies; the caller's were just added.
+    if let Some(why) = submit_blocked(def) {
+        return Err(WorkflowError::InvalidDef(format!(
+            "{why}; the entry comes from the dispatch policy of session `{session_id}`"
+        )));
+    }
+    Ok(())
+}
+
 /// `engine::functions::info`'s answer for an id no worker registered. Pure.
 fn not_registered(function_id: &str, error: &iii_sdk::Error) -> bool {
     matches!(error, iii_sdk::Error::Remote { code, message, .. }
@@ -2394,26 +2455,7 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
     // and fanout copies keep it; a nested run's caller is a clamped node session.
     if let Some(session_id) = caller_session_id.as_deref() {
         let turn = state::get_harness_turn(&deps.iii, session_id).await?;
-        let caller = caller_policy_from_turn(&turn).ok_or_else(|| {
-            WorkflowError::InvalidDef(format!(
-                "the dispatch policy of session `{session_id}` could not be read, so the run \
-                 was not started"
-            ))
-        })?;
-        clamp_to_caller(&mut req.definition, &caller);
-        // A function node's call skips the harness, so the caller's policy is checked here.
-        if let Some(why) = call_blocked(&req.definition, &caller) {
-            return Err(WorkflowError::InvalidDef(format!(
-                "{why} by the dispatch policy of session `{session_id}`: a function node can \
-                 only call what its caller can"
-            )));
-        }
-        // validate_def checked the def's own denies; the caller's were just added.
-        if let Some(why) = submit_blocked(&req.definition) {
-            return Err(WorkflowError::InvalidDef(format!(
-                "{why}; the entry comes from the dispatch policy of session `{session_id}`"
-            )));
-        }
+        narrow_to_caller(&mut req.definition, &turn, session_id)?;
     }
 
     let _idem_guard = match &idem_key {
@@ -3288,7 +3330,10 @@ mod tests {
         assert!(err.contains("`depends_on` is not a node field"), "{err}");
         assert!(err.contains("not {\"from\":…}"), "{err}");
         assert!(err.starts_with("workflow::start: 4 problems:"), "{err}");
-        assert!(err.contains("Node keys: task (required)"), "{err}");
+        assert!(
+            err.contains("Node keys: task (required unless call)"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -5081,12 +5126,26 @@ mod tests {
         );
         assert!(!err.contains("`provider` needs `model`"), "{err}");
         assert!(refusal(json!({"nodes": {"x": {}}})).contains("node `x`: missing `task`"));
+        // The result is the `{"value": …}` envelope, so only an object schema can match it.
+        let err = refusal(
+            json!({"nodes": {"x": {"call": {"function_id": "fp::flatten"},
+            "schema": {"type": "array"}}}}),
+        );
+        assert!(
+            err.contains(
+                "node `x`: a `call` node's result is {\"value\": …}, so its `schema` must \
+                 describe an object, not type \"array\": put the value's schema under \
+                 `properties.value`"
+            ),
+            "{err}"
+        );
     }
 
     #[test]
     fn rule_7_lets_a_call_node_run_fp_transforms_only() {
-        for id in ["fp::compact", "fp::uniqBy", "fp::countBy", "fp::flatten"] {
-            assert!(callable(id), "{id}");
+        // Each listed id is a transform fp's own pipe runs, so it returns `{"value": …}`.
+        for id in CALLABLE {
+            assert!(::fp::util::apply(id, &json!({})).is_some(), "{id}");
         }
         for (id, tail) in [
             ("shell::exec", "would see another function"),
@@ -5095,6 +5154,9 @@ mod tests {
                 "fp::pipe returns receipts, not the value: chain function nodes instead",
             ),
             ("fp::batch", "would see another function"),
+            ("fp::inject-guidance", "would see another function"),
+            ("fp::when", "would see another function"),
+            ("fp::", "would see another function"),
             ("fpx::compact", "would see another function"),
         ] {
             let mut req = call_request();
@@ -5154,6 +5216,32 @@ mod tests {
         assert_eq!(
             call_blocked(&def, &caller(&["web::*"], &[])).as_deref(),
             Some("node 'dedupe': call.function_id \"fp::uniqBy\" is not permitted")
+        );
+    }
+
+    #[test]
+    fn narrow_to_caller_refuses_a_call_its_caller_could_not_make() {
+        let turn = |allow: Value| json!({"options": {"functions": {"allow": allow}}});
+        let mut def = parse(call_request()).definition;
+        narrow_to_caller(&mut def, &turn(json!(["*"])), "s_1").expect("fp is allowed");
+        let mut def = parse(call_request()).definition;
+        let err = narrow_to_caller(&mut def, &turn(json!(["web::*"])), "s_1")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(
+                "node 'dedupe': call.function_id \"fp::uniqBy\" is not permitted by the \
+                 dispatch policy of session `s_1`: a function node can only call what its \
+                 caller can"
+            ),
+            "{err}"
+        );
+        let err = narrow_to_caller(&mut def, &json!({}), "s_1")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("the dispatch policy of session `s_1` could not be read"),
+            "{err}"
         );
     }
 
