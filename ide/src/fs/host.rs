@@ -981,7 +981,7 @@ fn fs_entry_from_metadata(name: String, md: &std::fs::Metadata) -> FsEntry {
         name,
         is_dir: md.is_dir(),
         size: md.len(),
-        mode: reported_mode(&md),
+        mode: reported_mode(md),
         mtime: md
             .modified()
             .ok()
