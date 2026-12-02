@@ -546,6 +546,7 @@ mod tests {
         wire["code"].as_str().unwrap_or_default().to_string()
     }
 
+    #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
@@ -811,6 +812,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn keeps_the_executable_bit_of_template_scripts() {
         let env = Env::new(&[]);
@@ -916,6 +918,7 @@ mod tests {
         assert!(!env.root().join("workers").exists());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_template_file_linking_outside_the_template_is_c234() {
         let env = Env::new(&[]);
