@@ -81,7 +81,7 @@ export const homeRow = (name: string, env: string) =>
   [...(homeGroup(name)?.querySelectorAll('.iii-cloud-home-row') ?? [])].find(
     (r) => r.querySelector('.iii-cloud-home-env')?.textContent === env,
   )
-export const homeCell = (name: string, env: string, cell: 'now' | 'serving' | 'last') =>
+export const homeCell = (name: string, env: string, cell: 'now' | 'last') =>
   homeRow(name, env)?.querySelector(`.iii-cloud-home-${cell}`)?.textContent
 /** The button that opens an environment from its row (the whole row is it). */
 export const homeOpen = (name: string, env: string) =>

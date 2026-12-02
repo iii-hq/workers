@@ -303,8 +303,8 @@ describe('no deploy pill in the path bar (no board has one; Projects says which 
 describe('Start: the project in use with a deploy going on', () => {
   it('the row says Deploying, what runs and for how long; the row opens the environment', async () => {
     await board('start-deploying')
-    expect(homeCell('registry', 'production', 'now')).toBe('Deploying #6starting the workers')
-    expect(homeCell('registry', 'production', 'last')).toMatch(/^\d+ min so far$/)
+    expect(homeCell('registry', 'production', 'now')).toBe('Deploying #6')
+    expect(homeCell('registry', 'production', 'last')).toMatch(/^starting the workers · \d+ min so far$/)
     expect(btn('Follow deploy')).toBeNull()
     await click(homeOpen('registry', 'production'))
     expect(path()).toBe('Home / registry · production')
@@ -324,7 +324,8 @@ describe("every project's deploys going on (running_deploys)", () => {
     const [, billing] = b.status.running_deploys ?? []
     const held = { ...billing, deploy: { ...billing.deploy, status: 'needs_action' as const } }
     await mount({ ...b.status, running_deploys: [held] }, b.context ? ctx(b.context) : {}, cloudAnswers(b.cloud ?? {}))
-    expect(homeCell('billing', 'dev', 'now')).toBe('Needs youiii cloud holds #8 until you approve it.')
+    expect(homeCell('billing', 'dev', 'now')).toBe('Needs you')
+    expect(homeCell('billing', 'dev', 'last')).toBe('iii cloud holds #8 until you approve it.')
   })
 
   it('the project in use: a held deployment of another environment says Needs you on its row, naming both', async () => {
@@ -341,8 +342,9 @@ describe("every project's deploys going on (running_deploys)", () => {
       deploy: { ...here.deploy, environment_id: other.id, status: 'needs_action' as const },
     }
     await mount({ ...withOther, running_deploys: [held, billing] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
-    expect(homeCell('registry', other.name, 'now')).toBe(
-      `Needs youiii cloud holds #${here.deploy.number} until you approve it.`,
+    expect(homeCell('registry', other.name, 'now')).toBe('Needs you')
+    expect(homeCell('registry', other.name, 'last')).toBe(
+      `iii cloud holds #${here.deploy.number} until you approve it.`,
     )
   })
 
@@ -423,8 +425,8 @@ describe("every project's deploys going on (running_deploys)", () => {
       deploy: { ...here.deploy, id: 'd-h', number: 5, environment_id: other.id, status: 'needs_action' as const },
     }
     await mount({ ...withOther, running_deploys: [here, held] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
-    expect(homeCell('registry', 'staging', 'now')).toBe('Needs youiii cloud holds #5 until you approve it.')
-    expect(homeCell('registry', 'production', 'now')).toBe('Deploying #6starting the workers')
+    expect(homeCell('registry', 'staging', 'last')).toBe('iii cloud holds #5 until you approve it.')
+    expect(homeCell('registry', 'production', 'now')).toBe('Deploying #6')
     expect(
       [...(homeGroup('registry')?.querySelectorAll('.iii-cloud-home-env') ?? [])].map((x) => x.textContent),
     ).toEqual(['staging', 'production'])
@@ -432,8 +434,8 @@ describe("every project's deploys going on (running_deploys)", () => {
 
   it('Start: every row with a deploy going on says it; Open on another project takes it up first', async () => {
     const h = await board('start-moving')
-    expect(homeCell('registry', 'production', 'now')).toBe('Deploying #6starting the workers')
-    expect(homeCell('billing', 'dev', 'now')).toBe('Deploying #8starting the workers')
+    expect(homeCell('registry', 'production', 'last')).toMatch(/^starting the workers · /)
+    expect(homeCell('billing', 'dev', 'last')).toMatch(/^starting the workers · /)
     await click(homeOpen('billing', 'dev'))
     await confirmLeave()
     await flush()

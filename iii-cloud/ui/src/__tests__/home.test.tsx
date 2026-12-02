@@ -15,6 +15,7 @@ import {
   homeCell,
   homeGroup,
   homeNames,
+  homeOpen,
   homeRow,
   mount,
   text,
@@ -65,8 +66,9 @@ describe('Home: an agent hand-off', () => {
   })
 })
 
-describe('Home (board Home4)', () => {
-  it('the bar, the counts, a row per environment: what needs you first with its action, then what deploys', async () => {
+describe('Home (boards Ov12, Ov13)', () => {
+  const needsYou = () => el.querySelector('[role=region][aria-label="Needs you"]')
+  it('the bar, what needs you beside the cards, a row per environment: what needs you first, then what deploys', async () => {
     await board('home')
     await settle()
     expect(path()).toBe('Projects')
@@ -74,58 +76,52 @@ describe('Home (board Home4)', () => {
     expect(bar).toContain('4 projects · 7 environments on this machine')
     expect(bar).toContain('as of 14:40')
     expect(bar).not.toContain('ana@example.com')
-    expect(el.querySelector('[role=status][aria-label=Environments]')?.textContent).toBe(
-      '1needs you1deploying3live2not deployed yet',
+    // What needs the person, beside the cards: where, what waits, and the action.
+    expect(needsYou()?.textContent).toBe(
+      'Needs you1release-control · testThe check needs 3 values only you have. Your agent is fixing 4 problems.Open the check',
     )
     expect(homeNames()).toEqual(['release-control', 'billing', 'registry-2', 'docs-site'])
-    // release-control's test waits on 3 values: its row says so, with the one action; nothing above the table.
+    // release-control's test waits on 3 values: its row says so in one line.
     expect(homeRow('release-control', 'test')?.getAttribute('data-tone')).toBe('warn')
-    expect(homeCell('release-control', 'test', 'now')).toBe(
-      'Needs youThe check needs 3 values only you have. Your agent is fixing 4 problems.',
+    expect(homeCell('release-control', 'test', 'now')).toBe('Needs you')
+    expect(homeCell('release-control', 'test', 'last')).toBe(
+      'The check needs 3 values only you have. Your agent is fixing 4 problems.',
     )
-    expect(homeCell('release-control', 'test', 'last')).toBe('Open the check')
-    expect(el.querySelector('section[aria-labelledby=iii-cloud-home-needs]')).toBeNull()
     // In each project, the row that needs you or deploys comes first.
     expect(
       [...(homeGroup('release-control')?.querySelectorAll('.iii-cloud-home-env') ?? [])].map((x) => x.textContent),
     ).toEqual(['test', 'production'])
-    expect(homeCell('billing', 'dev', 'now')).toBe('Deploying #13starting the workers')
-    expect(homeCell('billing', 'dev', 'last')).toBe('3 min so far')
+    expect(homeCell('billing', 'dev', 'now')).toBe('Deploying #13')
+    expect(homeCell('billing', 'dev', 'last')).toBe('starting the workers · 3 min so far')
     expect(homeCell('registry-2', 'dev', 'now')).toBe('Live')
-    expect(homeCell('registry-2', 'dev', 'serving')).toBe('9c04e7f · #6')
-    expect(homeCell('registry-2', 'production', 'now')).toBe(
-      'Not deployed yetdeploys when a pull request into main is merged',
-    )
+    expect(homeCell('registry-2', 'dev', 'last')).toBe('#6 · 9c04e7f · 14:34')
+    expect(homeCell('registry-2', 'production', 'now')).toBe('Not deployed yet')
+    expect(homeCell('registry-2', 'production', 'last')).toBe('deploys when a pull request into main is merged')
+    // No bars and no footnote: a row says its state in words.
+    expect(el.querySelector('[role=table] .iii-cloud-sbar')).toBeNull()
     expect(text()).not.toContain("Opening a project doesn't stop the others.")
   })
 
-  it('the bars: one scale for every row, the running one filled, the foot says the scale and links iii cloud', async () => {
+  it('Recent deployments: the newest of the projects here, and the way to iii cloud', async () => {
     await board('home')
     await settle()
-    const foot = el.querySelector('.iii-cloud-home-foot')?.textContent
-    expect(foot).toContain("Bars: each deploy's stages, to one scale (the longest, 3 min 40 s).")
-    const bars = [...el.querySelectorAll('[role=table] .iii-cloud-sbar')]
-    expect(bars.map((b) => b.getAttribute('data-size'))).toEqual(['row', 'row', 'row', 'row'])
-    const going = homeRow('billing', 'dev')?.querySelector('.iii-cloud-sbar')
-    expect(going?.querySelectorAll('[data-state=run] .iii-cloud-sbar-fill')).toHaveLength(1)
-    // registry-2's dev serves #6: its bar is not the lighter one.
-    expect(homeRow('registry-2', 'dev')?.querySelector('.iii-cloud-sbar')?.hasAttribute('data-past')).toBe(false)
-    expect(homeCell('registry-2', 'dev', 'last')).toBe('3 min 14 s · you · 14:34')
-    expect(el.querySelector('a[href="https://cloud.iii.dev"]')?.textContent).toBe(
-      'All deployments in iii cloud (opens in a new tab)',
-    )
+    const recent = el.querySelector('[role=region][aria-label="Recent deployments"]')
+    const items = [...(recent?.querySelectorAll('.iii-cloud-start-item') ?? [])].map((x) => x.textContent)
+    expect(items.length).toBe(4)
+    expect(items[0]).toMatch(/^#13 · billing · dev/)
+    expect(recent?.querySelector('a[href="https://cloud.iii.dev"]')?.textContent).toBe('iii cloud (opens in a new tab)')
   })
 
-  it('nothing needs the person: the counts say so, and no row is tinted', async () => {
+  it('nothing needs the person: no Needs you, and no row is tinted', async () => {
     const b = boards.home
     const s: Status = { ...b.status, secrets: [], agent: null, running_deploys: [] }
     await mount(s, ctx({ at: 'start' }), cloudAnswers(b.cloud))
     await settle()
-    expect(text()).toContain('Nothing needs you.')
+    expect(needsYou()).toBeNull()
     expect(el.querySelector('.iii-cloud-home-row[data-tone]')).toBeNull()
   })
 
-  it("a deployment that failed is its row's own: Failed, what still serves, and Open takes the project up", async () => {
+  it("a deployment that failed is its row's own: Failed, what still serves, and the row takes the project up", async () => {
     const b = boards.home
     const dev = (b.cloud[`/teams/${TEAM.id}/environments/e-dev/deployments`] as { deployments: { number: number }[] })
       .deployments
@@ -138,17 +134,26 @@ describe('Home (board Home4)', () => {
     const h = await mount({ ...b.status, secrets: [], agent: null }, ctx({ at: 'start' }), answers)
     await settle()
     expect(homeRow('registry-2', 'dev')?.getAttribute('data-tone')).toBe('alert')
-    expect(homeCell('registry-2', 'dev', 'now')).toBe('Failed #7It still serves #6.')
-    await click(homeRow('registry-2', 'dev')?.querySelector('.iii-cloud-home-act'))
+    expect(homeCell('registry-2', 'dev', 'now')).toBe('Failed #7')
+    expect(homeCell('registry-2', 'dev', 'last')).toBe('It still serves #6.')
+    expect(needsYou()?.textContent).toContain('registry-2 · devFailed #7. It still serves #6.Open')
+    await click(homeOpen('registry-2', 'dev'))
     expect(uses(h)).toEqual([
       { path: '/home/you/workspaces/registry', cloud_project_id: 'p-reg2', environment_id: 'e-dev', mode: 'worktree' },
     ])
   })
 
-  it('Open the check goes to the check of the project in use', async () => {
+  it('the check that waits opens from its row and from Needs you', async () => {
     await board('home')
     await settle()
-    await click(btn('Open the check'))
+    await click(homeOpen('release-control', 'test'))
+    expect(path()).toBe('Home / release-control · test / Check')
+  })
+
+  it('Needs you opens what waits', async () => {
+    await board('home')
+    await settle()
+    await click(needsYou()?.querySelector('button') ?? null)
     expect(path()).toBe('Home / release-control · test / Check')
   })
 })

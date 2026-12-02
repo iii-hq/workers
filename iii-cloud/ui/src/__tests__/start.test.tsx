@@ -56,10 +56,13 @@ describe('Home (desktop)', () => {
     expect(el.querySelector('[aria-label=Account]')).toBeNull()
     // registry-eu failed (it needs the person), billing deploys, then the order of the machine's projects.
     expect(homeNames()).toEqual(['registry-eu', 'billing', 'registry', 'registry-3', 'old'])
-    // A project's card head (iii cloud's project cards): its mark, its name over the folder (mono) and team; one
-    // used before ends with Remove.
+    // A project's card (iii cloud's project cards): its mark, its name over the folder (mono); the foot says the
+    // repository and team, and one used before ends with Remove.
     expect(homeGroup('billing')?.querySelector('.iii-cloud-home-project')?.textContent).toBe(
-      'billing~/workspaces/billing · team acmeRemove',
+      'billing~/workspaces/billing',
+    )
+    expect(homeGroup('billing')?.querySelector('.iii-cloud-home-foot')?.textContent).toBe(
+      'iii-hq/billingteam acmeRemove',
     )
     expect(homeGroup('registry')?.querySelector('.iii-cloud-home-project .iii-cloud-mono')?.textContent).toBe(
       '~/workspaces/registry',
@@ -91,21 +94,16 @@ describe('Home (desktop)', () => {
   it('what each environment serves, runs and failed, from iii cloud; nothing invented', async () => {
     const h = await board('start')
     await settle()
+    // What serves it, and when: the clock or the date, as on the environment's page; never "2h ago".
     expect(homeCell('registry', 'production', 'now')).toBe('Live')
-    expect(homeCell('registry', 'production', 'serving')).toBe('1a2b3c4 · #40')
-    // The time is the clock or the date, as on the environment's page; never "2h ago".
-    expect(homeCell('registry', 'production', 'last')).toMatch(/(\d\d:\d\d|\d+ \w{3})$/)
-    expect(homeCell('registry', 'production', 'last')).not.toMatch(/ago/)
-    expect(homeCell('billing', 'dev', 'now')).toMatch(/^Deploying #8/)
-    expect(homeCell('billing', 'dev', 'serving')).toBe('a1b2c3d · #7')
-    expect(homeCell('billing', 'dev', 'last')).toMatch(/\d+ min so far$/)
-    expect(homeCell('registry-eu', 'eu', 'now')).toBe('Failed #3Nothing serves it yet.')
-    expect(homeCell('registry-eu', 'eu', 'last')).toBe('Open')
-    // registry-3's environment is gone: its project shows what iii cloud lists now, production.
+    expect(homeCell('registry', 'production', 'last')).toMatch(/^#40 · 1a2b3c4 · (\d\d:\d\d|\d+ \w{3})$/)
+    expect(homeCell('billing', 'dev', 'now')).toBe('Deploying #8')
+    expect(homeCell('billing', 'dev', 'last')).toMatch(/^\d+ min so far$/)
+    expect(homeCell('registry-eu', 'eu', 'now')).toBe('Failed #3')
+    expect(homeCell('registry-eu', 'eu', 'last')).toBe('Nothing serves it yet.')
+    // registry-3's environment is gone: its project shows what iii cloud lists now, production, and the row opens it.
     expect(homeCell('registry-3', 'production', 'now')).toBe('Not deployed yet')
-    expect(homeCell('registry-3', 'production', 'serving')).toBe('—')
-    // Nothing live there: the row has its action, as the rows that need the person do.
-    expect(homeCell('registry-3', 'production', 'last')).toBe('Open')
+    expect(homeOpen('registry-3', 'production')?.disabled).toBe(false)
     expect(reads(h)).toContain(`/teams/${ACME.id}/projects/p-billing/environments`)
     expect(reads(h)).toContain(`/teams/${ACME.id}/environments/e-billing-dev/deployments`)
     // The project in use reads only its environments' deployments: its environments are in the status.
@@ -114,10 +112,10 @@ describe('Home (desktop)', () => {
 
   it('something waits on the person in the project in use: its row says Needs you, what waits, and the action', async () => {
     await showStart({ ...startStatus, secrets: [request('SESSION_SECRET', 'ask', 'waiting', '')] })
-    expect(homeCell('registry', 'production', 'now')).toBe('Needs youThe check needs 1 value only you have.')
-    expect(homeCell('registry', 'production', 'last')).toBe('Open the check')
+    expect(homeCell('registry', 'production', 'now')).toBe('Needs you')
+    expect(homeCell('registry', 'production', 'last')).toBe('The check needs 1 value only you have.')
     expect(homeNames()[0]).toBe('registry')
-    await click(btn('Open the check'))
+    await click(homeOpen('registry', 'production'))
     expect(path()).toBe('Home / registry · production / Check')
   })
 
@@ -129,8 +127,8 @@ describe('Home (desktop)', () => {
       secrets: [request('SESSION_SECRET', 'ask', 'waiting', '')],
       deploys: [going, ...startStatus.deploys],
     })
-    expect(homeCell('registry', 'production', 'now')).toMatch(/^Needs you/)
-    expect(homeCell('registry', 'production', 'last')).toBe('Open the check')
+    expect(homeCell('registry', 'production', 'now')).toBe('Needs you')
+    expect(homeCell('registry', 'production', 'last')).toBe('The check needs 1 value only you have.')
   })
 
   it('a project used before is removed from this machine after the person sees what goes; the one in use can be too', async () => {

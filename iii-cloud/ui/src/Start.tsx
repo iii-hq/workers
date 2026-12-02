@@ -1,10 +1,10 @@
-// Home (canvas Home4, Home5): the projects on this machine as one table, a row per environment grouped by project.
-// What needs the person comes first, with its one action, then what deploys; each row says what is live, what it
-// serves and its last deploy, the bars to one scale. Every read is a GET through `iii-cloud::api`.
+// Home (canvas Ov12, Ov13): the projects on this machine as iii cloud's Projects page. A card per project with a
+// row per environment (what needs the person first), Add a project in the next cell; beside them what needs the
+// person, the recent deployments and the account. Every read is a GET through `iii-cloud::api`.
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog, EmptyState, PageMain, Panel, PanelHeader, Skeleton, Toolbar } from '@iii-dev/console-ui'
-import { ChevronRight, Cloud } from 'lucide-react'
+import { ChevronRight, Cloud, FolderGit2, Plus } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { useCloud } from './api'
 import { ConnectView } from './ConnectView'
@@ -12,14 +12,10 @@ import { useActions, useLocked } from './hub'
 import {
   barParts,
   barPartsOfCloud,
-  barTotal,
   chatDidntStart,
-  dealtIn,
   deletionsUrl,
-  deployOrigin,
   deployState,
   doingOfGroup,
-  lastWentLive,
   liveOf,
   minutesLabel,
   needsAction,
@@ -31,9 +27,6 @@ import {
   shortDate,
   type Tone,
   tilde,
-  took,
-  type Usual,
-  usualOf,
   when,
 } from './model'
 import {
@@ -51,7 +44,6 @@ import {
   useSwitch,
 } from './parts'
 import type { AreaProps, Route, RouteAt } from './route'
-import { type BarPart, barScale, StageBar } from './StageBar'
 import type { CloudDeployment, Deploy, DeploymentList, ProjectForgotten, Status } from './types'
 
 /** One project on this machine: a folder and a cloud project, and how the worker takes it up again. */
@@ -291,16 +283,6 @@ function envLine(s: Status, place: Place, e: Snapshot['envs'][number], needs: Ne
   return { ...base, tone: 'ghost', word: 'Not deployed yet', detail, rank: 2 }
 }
 
-/** The stages a row's bar draws: the deployment going on, else the newest. */
-function barOf(l: EnvLine, usual: Usual, now: number): BarPart[] {
-  if (l.going?.cloud) return barPartsOfCloud(l.going.cloud, usual, now)
-  if (l.going?.local) return barParts(l.going.local, usual, now)
-  return l.last ? barPartsOfCloud(l.last, usual, now) : []
-}
-
-/** What every row's bar is drawn against: the stages' usual times and the one scale. */
-type Bars = { usual: Usual; scaleMs: number; now: number }
-
 type RowProps = {
   host: Host
   status: Status
@@ -319,7 +301,8 @@ type RowProps = {
   feed: (key: string, snapshot: Snapshot | null) => void
   /** Its environments' rows, made by the list from what `feed` gave; null until then. */
   lines: EnvLine[] | null
-  bars: Bars
+  /** The time the rows are drawn as of (the last read). */
+  now: number
 }
 
 /** One project: its name, folder and team, then a row per environment (or one line saying why there are none). */
@@ -358,7 +341,7 @@ function PlaceRow({
   retry,
   feed,
   lines,
-  bars,
+  now,
 }: RowProps) {
   const key = status.connection.api_key
   const p = status.project
@@ -536,105 +519,44 @@ function PlaceRow({
   else if (!lines) body = message(<Skeleton className="iii-cloud-skeleton-row" />, null, openButton)
   else
     body = lines.map((l) => {
-      const parts = barOf(l, bars.usual, bars.now)
-      const total = barTotal(parts)
-      const doing = l.going ? doingOfGroup(parts.find((x) => x.state === 'run')?.key ?? '') : undefined
-      const detail = doing ? doing.toLowerCase() : l.detail
-      let last: ReactNode = null
-      if (l.need)
-        last = (
-          <Button
-            size="sm"
-            variant="secondary"
-            className="iii-cloud-home-act"
-            disabled={l.need.off}
-            onClick={l.need.onClick}
-          >
-            {l.need.label}
-          </Button>
-        )
+      // One line, as iii cloud's compact list: the name, the state in ink, then what to know in faint.
+      let meta: ReactNode = l.detail
+      if (l.need) meta = l.need.detail
       else if (l.going) {
         const since = Date.parse((l.going.cloud ?? l.going.local)?.created_at ?? '')
-        last = (
+        // What runs now (the stage going on), and for how long.
+        const parts = l.going.cloud ? barPartsOfCloud(l.going.cloud, {}, now) : barParts(l.going.local!, {}, now)
+        const doing = doingOfGroup(parts.find((x) => x.state === 'run')?.key ?? '')
+        meta = [doing?.toLowerCase(), `${minutesLabel(now - since)} so far`].filter(Boolean).join(' · ')
+      } else if (l.serving)
+        meta = (
           <>
-            <StageBar parts={parts} scaleMs={bars.scaleMs} size="row" label={`${name} · ${l.name}, deploying`} />
-            <span className="iii-cloud-desc">{`${minutesLabel(bars.now - since)} so far`}</span>
-          </>
-        )
-      } else if (l.last) {
-        const d = l.last
-        // `status.deploys` holds the selected environment's only: another one's origin is unknown, so only who started it.
-        const o = deployOrigin(status, { id: d.id, type: d.type }, d)
-        const origin = o.from === 'console' && !status.deploys.some((x) => x.id === d.id) ? o.by : o.origin
-        const what = d === l.serving ? null : `#${d.number} ${deployState(d).label.toLowerCase()}`
-        last = (
-          <>
-            {total ? (
-              <StageBar
-                parts={parts}
-                scaleMs={bars.scaleMs}
-                size="row"
-                past={!d.current}
-                label={`${name} · ${l.name} #${d.number}`}
-              />
-            ) : null}
-            <span className="iii-cloud-desc">
-              {[what, total ? dealtIn(d) : null, origin, when(d.created_at)].filter(Boolean).join(' · ')}
-            </span>
-          </>
-        )
-      }
-      // Nothing is live there: the row says how to start it, as a row that needs the person does.
-      if (!l.need && !l.going && l.word === 'Not deployed yet')
-        last = (
-          <>
-            {last}
-            <Button
-              size="sm"
-              variant="secondary"
-              className="iii-cloud-home-act"
-              aria-label={`Open ${name} · ${l.name} to start it`}
-              disabled={!!switching || (!place.current && locked)}
-              onClick={() => openAt(l.id, l.name)}
-            >
-              Open
-            </Button>
+            {`#${l.serving.number} · `}
+            <Mono>{sha7(l.serving.commit.sha)}</Mono>
+            {` · ${when(l.serving.created_at)}`}
           </>
         )
       // biome-ignore-start lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the home list is a CSS-grid table; native table elements would change its layout
       return (
         <div key={l.id} role="row" className="iii-cloud-home-row" data-tone={l.need?.tone}>
           <span role="cell" className="iii-cloud-home-env">
+            {l.word ? <Dot tone={l.tone} /> : null}
+            {/* The whole row is this button: it goes where the row's need is, else it opens the environment. */}
             <button
               type="button"
               className="iii-cloud-home-open"
               aria-label={`Open ${name} · ${l.name}`}
-              disabled={!!switching || (!place.current && locked)}
-              onClick={() => openAt(l.id, l.name)}
+              disabled={l.need ? l.need.off : !!switching || (!place.current && locked)}
+              onClick={l.need ? l.need.onClick : () => openAt(l.id, l.name)}
             >
               {l.name}
             </button>
           </span>
           <span role="cell" className="iii-cloud-home-now">
-            {l.word ? (
-              <span className="iii-cloud-home-word">
-                <Dot tone={l.tone} />
-                {l.word}
-              </span>
-            ) : (
-              <Skeleton className="iii-cloud-skeleton-row" />
-            )}
-            {detail ? <span className="iii-cloud-desc">{detail}</span> : null}
-          </span>
-          <span role="cell" className="iii-cloud-home-serving">
-            {l.serving ? (
-              <Mono>{`${sha7(l.serving.commit.sha)} · #${l.serving.number}`}</Mono>
-            ) : (
-              <span className="iii-cloud-faint">—</span>
-            )}
+            {l.word || <Skeleton className="iii-cloud-skeleton-row" />}
           </span>
           <span role="cell" className="iii-cloud-home-last">
-            {last}
+            {meta}
           </span>
           <ChevronRight className="iii-cloud-home-chev" aria-hidden />
         </div>
@@ -649,26 +571,36 @@ function PlaceRow({
   return (
     <div role="rowgroup" aria-label={name} className="iii-cloud-home-group">
       {readers}
-      {/* The card's head, as iii cloud's project cards: the mark, the name over its folder and team. */}
+      {/* The card's head, as iii cloud's project cards: the mark, the name over its folder. */}
       <div role="row" className="iii-cloud-home-project">
-        <span className="iii-cloud-home-mark" data-mark={name.slice(0, 1).toLowerCase()} aria-hidden />
+        <span
+          className="iii-cloud-home-mark"
+          data-mark={(name.split('/').pop() ?? name).slice(0, 1).toLowerCase()}
+          aria-hidden
+        />
         <span className="iii-cloud-home-id">
           <span role="rowheader" className="iii-cloud-home-name">
             {name}
           </span>
-          <span className="iii-cloud-desc">
-            <Mono>{tilde(place.path)}</Mono>
-            {place.teamName ? ` · team ${place.teamName}` : null}
-          </span>
+          <Mono>{tilde(place.path)}</Mono>
         </span>
         {removing.error ? (
           <span role="alert" className="iii-cloud-desc">
             {plainMessage(removing.error)}
           </span>
         ) : null}
+      </div>
+      {/* The rows share their columns (subgrid): the states and what follows line up. */}
+      <div className="iii-cloud-home-rows">{body}</div>
+      {/* The foot: where the code lives and whose it is, and Remove. */}
+      <div className="iii-cloud-home-foot">
+        <span className="iii-cloud-home-repo">
+          <FolderGit2 aria-hidden />
+          <span>{place.repository}</span>
+        </span>
+        {place.teamName ? <span>{`team ${place.teamName}`}</span> : null}
         {remove}
       </div>
-      {body}
     </div>
   )
   // biome-ignore-end lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the home list is a CSS-grid table; native table elements would change its layout
@@ -823,23 +755,6 @@ function needsYou(
   return out
 }
 
-/** The count line above the table: how many environments need the person, deploy, failed, are live, not deployed. */
-function countsOf(lines: EnvLine[]) {
-  const n = (f: (l: EnvLine) => boolean) => lines.filter(f).length
-  return [
-    { tone: 'warn' as const, n: n((l) => l.tone === 'warn'), word: 'needs you', words: 'need you' },
-    { tone: 'live' as const, n: n((l) => !!l.going && !l.need), word: 'deploying', words: 'deploying' },
-    { tone: 'alert' as const, n: n((l) => l.tone === 'alert'), word: 'failed', words: 'failed' },
-    { tone: 'ok' as const, n: n((l) => l.tone === 'ok'), word: 'live', words: 'live' },
-    {
-      tone: 'ghost' as const,
-      n: n((l) => l.word === 'Not deployed yet'),
-      word: 'not deployed yet',
-      words: 'not deployed yet',
-    },
-  ].filter((c) => c.n)
-}
-
 /** The projects on this machine: one table, a row per environment; on a phone the rows stack. */
 export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start'>>) {
   const locked = useLocked(host, status)
@@ -898,18 +813,24 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
       )
       .sort((a, b) => a.rank - b.rank)
   const all = Object.values(lines).flat()
-  const usual = usualOf(
-    lastWentLive(
-      Object.values(snaps).flatMap((sn) => sn.envs.flatMap((e) => e.list ?? [])),
-      null,
-    ),
-  )
-  const totals = all.map((l) => barTotal(barOf(l, usual, now)))
-  const bars: Bars = { usual, scaleMs: barScale(totals), now }
+  // A need's place in words: the project and the environment.
+  const whereOf = (n: Need) => {
+    const pl = places.find((x) => x.key === n.place)
+    const env = lines[n.place]?.find((l) => l.id === n.env)?.name ?? status.project?.environment?.name
+    return [pl ? nameOf(status, pl) : null, env].filter(Boolean).join(' · ')
+  }
+  // The newest deployments of every project here, as iii cloud's Recent deployments.
+  const recent = Object.values(snaps)
+    .flatMap((sn) =>
+      sn.envs.flatMap((e) =>
+        (e.list ?? []).slice(0, 3).map((d) => ({ d, at: `${nameOf(status, sn.place)} · ${e.name}` })),
+      ),
+    )
+    .sort((x, y) => Date.parse(y.d.created_at) - Date.parse(x.d.created_at))
+    .slice(0, 4)
   // What needs the person first, then what deploys; otherwise the order of `placesOf`.
   const rank = (pl: Place) => Math.min(2, ...(lines[pl.key] ?? []).map((l) => l.rank))
   const ordered = [...places].sort((a, b) => rank(a) - rank(b))
-  const counts = countsOf(all)
   const rows = ordered.map((pl) => (
     <PlaceRow
       key={pl.key}
@@ -925,15 +846,43 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
       retry={retry}
       feed={feed}
       lines={lines[pl.key] ?? null}
-      bars={bars}
+      now={now}
     />
   ))
   const add = (size: 'sm' | 'lg', variant: 'primary' | 'secondary') => (
-    <Button size={size} variant={variant} onClick={() => go(addRoute)}>
+    <Button size={size} variant={variant} className="iii-cloud-start-add" onClick={() => go(addRoute)}>
+      <Plus aria-hidden />
       Add a project
     </Button>
   )
   const where = `${plural(places.length, 'project')}${all.length ? ` · ${plural(all.length, 'environment')}` : ''} on this machine`
+  // What needs the person, each a button to it: beside the cards, first on a phone.
+  const needsPanel = needs.length ? (
+    <Panel className="iii-cloud-panel" role="region" aria-label="Needs you">
+      <PanelHeader className="iii-cloud-panel-head">
+        <span>Needs you</span>
+        <span className="iii-cloud-start-badge">{needs.length}</span>
+      </PanelHeader>
+      <div className="iii-cloud-start-list">
+        {needs.map((n) => (
+          <button
+            key={`${n.place}/${n.env}/${n.label}`}
+            type="button"
+            className="iii-cloud-start-item"
+            disabled={n.off}
+            onClick={n.onClick}
+          >
+            <Dot tone={n.tone} />
+            <span className="iii-cloud-start-text">
+              <span className="iii-cloud-start-what">{whereOf(n)}</span>
+              <span className="iii-cloud-desc">{`${n.word === 'Needs you' ? '' : `${n.word}. `}${n.detail}`}</span>
+            </span>
+            <span className="iii-cloud-start-act">{n.label}</span>
+          </button>
+        ))}
+      </div>
+    </Panel>
+  ) : null
   // Signed in, the account sits beside the projects, as iii cloud's team column; otherwise it leads the page.
   const accountAside = status.connection.status === 'connected' && places.length > 0
   // Laid out as iii cloud's Projects page: the title with its count and Add, the cards, a column beside them.
@@ -949,9 +898,13 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
           </>
         }
       >
-        <h2 className="iii-cloud-start-title">Projects</h2>
-        {places.length ? <span className="iii-cloud-start-count">{places.length}</span> : null}
-        {narrow || !places.length ? null : <span className="iii-cloud-desc">{where}</span>}
+        <div className="iii-cloud-start-titles">
+          <span className="iii-cloud-start-titlerow">
+            <h2 className="iii-cloud-start-title">Projects</h2>
+            {places.length ? <span className="iii-cloud-start-count">{places.length}</span> : null}
+          </span>
+          {narrow || !places.length ? null : <span className="iii-cloud-desc">{where}</span>}
+        </div>
       </Toolbar>
       <div className="iii-cloud-body iii-cloud-scroll iii-cloud-start">
         <StaleNotice host={host} status={status} />
@@ -978,44 +931,55 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
         {places.length ? (
           <div className="iii-cloud-start-cols">
             <div className="iii-cloud-home">
-              {narrow && canAdd ? <div className="iii-cloud-start-adds">{add('lg', 'secondary')}</div> : null}
-              {/* One card per project (iii cloud's project cards), its environments as rows inside. */}
+              {narrow && canAdd ? <div className="iii-cloud-start-adds">{add('lg', 'primary')}</div> : null}
+              {narrow ? needsPanel : null}
+              {/* One card per project (iii cloud's project cards), its environments as rows inside; the way to the
+                  next project takes the next cell. */}
               {/* biome-ignore lint/a11y/useSemanticElements: the cards keep the table's rows and cells; native table elements would change their layout */}
               <div role="table" aria-label="Projects on this machine" className="iii-cloud-home-cards">
                 {rows}
-              </div>
-              <div className="iii-cloud-home-foot">
-                <span className="iii-cloud-grow">
-                  {totals.some(Boolean)
-                    ? `Bars: each deploy's stages, to one scale (the longest, ${took(bars.scaleMs)}). A row opens its environment.`
-                    : 'A row opens its environment.'}
-                </span>
-                <a
-                  className="iii-cloud-linkbtn iii-cloud-small"
-                  href={status.connection.cloud_url}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  All deployments in iii cloud
-                  <NewTabHint />
-                </a>
+                {canAdd && !narrow ? (
+                  <button type="button" className="iii-cloud-home-addtile" onClick={() => go(addRoute)}>
+                    <span className="iii-cloud-home-addicon">
+                      <Plus aria-hidden />
+                    </span>
+                    <span className="iii-cloud-start-text">
+                      <span className="iii-cloud-start-what">Add a project</span>
+                      <span className="iii-cloud-desc">Put another folder of this machine on iii cloud.</span>
+                    </span>
+                  </button>
+                ) : null}
               </div>
             </div>
             <aside className="iii-cloud-start-aside" aria-label="This machine">
-              {counts.length ? (
-                <Panel className="iii-cloud-panel" role="region" aria-label="On this machine">
+              {narrow ? null : needsPanel}
+              {recent.length ? (
+                <Panel className="iii-cloud-panel" role="region" aria-label="Recent deployments">
                   <PanelHeader className="iii-cloud-panel-head">
-                    <span>On this machine</span>
+                    <span>Recent deployments</span>
+                    <a
+                      className="iii-cloud-start-headlink"
+                      href={status.connection.cloud_url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      iii cloud
+                      <NewTabHint />
+                    </a>
                   </PanelHeader>
-                  <div role="status" aria-label="Environments" className="iii-cloud-home-counts">
-                    {counts.map((c) => (
-                      <span key={c.word} className="iii-cloud-home-count">
-                        <Dot tone={c.tone} />
-                        <b>{c.n}</b>
-                        {c.n === 1 ? c.word : c.words}
-                      </span>
-                    ))}
-                    {needs.length ? null : <span className="iii-cloud-desc">Nothing needs you.</span>}
+                  <div className="iii-cloud-start-list">
+                    {recent.map(({ d, at }) => {
+                      const st = deployState(d)
+                      return (
+                        <div key={d.id} className="iii-cloud-start-item">
+                          <Dot tone={st.tone} />
+                          <span className="iii-cloud-start-text">
+                            <span className="iii-cloud-start-what">{`#${d.number} · ${at}`}</span>
+                            <span className="iii-cloud-desc">{`${st.label} · ${when(d.created_at)}`}</span>
+                          </span>
+                        </div>
+                      )
+                    })}
                   </div>
                 </Panel>
               ) : null}

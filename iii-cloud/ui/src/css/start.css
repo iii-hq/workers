@@ -13,6 +13,28 @@
   border: 0;
   background: color-mix(in oklch, var(--color-panel), var(--color-surface));
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-start-titles {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-titlerow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-titles > .iii-cloud-desc {
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-head .iii-cloud-start-add {
+  box-sizing: content-box;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-start-title {
   margin: 0;
   font-size: 24px;
@@ -57,7 +79,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-start-aside {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 24px;
   min-width: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-start :is(.iii-cloud-panel, .iii-cloud-home-group) {
@@ -108,54 +130,131 @@
   width: 100%;
   min-height: 44px;
 }
-/* The counts: one a line, a dot, the number (600) and the word. */
-[data-iii-ui='iii-cloud'] .iii-cloud-home-counts {
+/* The side's lists (Needs you, Recent deployments): a row each, 14 20 around, a dot, two lines. */
+[data-iii-ui='iii-cloud'] .iii-cloud-start-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 14px 20px 16px;
-  font-size: 13px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-home-count {
+[data-iii-ui='iii-cloud'] .iii-cloud-start-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px 20px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-item + .iii-cloud-start-item {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-item > .rounded-full {
+  margin-top: 6px;
+}
+[data-iii-ui='iii-cloud'] button.iii-cloud-start-item {
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] button.iii-cloud-start-item:hover {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'] button.iii-cloud-start-item:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: -2px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-what {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 17px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-text > .iii-cloud-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 13px;
+  line-height: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-act {
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 17px;
+  color: color-mix(in oklch, var(--color-ink) 25%, var(--color-ink-faint));
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-badge {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-home-count b {
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 20px;
+  height: 20px;
+  margin-left: 8px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-warn-muted);
+  font-size: 11px;
   font-weight: 600;
 }
-/* The cards: two or more a row, 16 apart, each as tall as it needs. */
+[data-iii-ui='iii-cloud'] .iii-cloud-start-headlink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 500;
+  color: color-mix(in oklch, var(--color-ink) 25%, var(--color-ink-faint));
+  text-decoration: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-start-headlink:hover {
+  color: var(--color-ink);
+}
+/* The cards: as many 400-wide as fit, every one of a row as tall as the tallest, 16 apart. */
 [data-iii-ui='iii-cloud'] .iii-cloud-home {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
   min-width: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
-  align-items: start;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
+  grid-auto-rows: 1fr;
   gap: 16px;
 }
-/* A card's head: the mark (34), the name 14/500 over the folder and team (13 faint), Remove at the end. */
+[data-iii-ui='iii-cloud'] .iii-cloud-start .iii-cloud-home-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+/* A card's head: the mark (40), the name 14/600 over the folder (mono, faint). */
 [data-iii-ui='iii-cloud'] .iii-cloud-home-project {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 4px 12px;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--color-edge);
+  padding: 18px 20px 14px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-mark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 40px;
+  height: 40px;
+  box-sizing: border-box;
   border: 1px solid var(--color-edge);
-  border-radius: var(--radius-field);
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
 }
 /* Drawn, not text: the row still reads as the project's name first. */
@@ -165,7 +264,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-home-id {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-id > span {
@@ -175,76 +274,84 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-name {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 17px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-home-id > .iii-cloud-desc {
-  font-size: 13px;
-  line-height: 16px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-home-project .iii-cloud-mono {
+[data-iii-ui='iii-cloud'] .iii-cloud-home-id > .iii-cloud-mono {
   font-size: 12px;
+  line-height: 16px;
+  color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-project > [role='alert'] {
   grid-column: 2 / -1;
 }
-/* An environment: its name and state, then what serves it and its last deploy; the name's button covers the row,
-   so the whole row opens it, and the action sits above. */
+/* An environment, one line of 44: the dot and name (the name's button covers the row, so the whole row opens it),
+   the state in ink, what to know in faint, the chevron. */
+/* The edge columns (8, and the 12 gap) are the rows' 20 inset: a subgrid row takes no padding of its own. */
+[data-iii-ui='iii-cloud'] .iii-cloud-home-rows {
+  display: grid;
+  grid-template-columns: 8px fit-content(160px) max-content minmax(0, 1fr) 14px 8px;
+  column-gap: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-row:not(.iii-cloud-home-msg) {
+  padding: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-row:not(.iii-cloud-home-msg) > .iii-cloud-home-env {
+  grid-column: 2;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-home-row {
   position: relative;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 16px;
-  grid-template-areas: 'env now chev' 'serving last last';
-  align-items: start;
-  gap: 6px 12px;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  gap: 12px;
   box-sizing: border-box;
-  padding: 12px 20px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-home-row + .iii-cloud-home-row {
+  min-height: 44px;
+  padding: 0 20px;
   border-top: 1px solid var(--color-edge);
+  font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-row:hover {
   background: var(--color-surface-hover);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-env {
-  grid-area: env;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-home-now {
-  grid-area: now;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 8px;
-  min-width: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-home-serving {
-  grid-area: serving;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-home-last {
-  grid-area: last;
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-home-now {
+  font-weight: 500;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-last {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-ink-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-last .iii-cloud-mono {
+  font-size: 12px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-home-chev {
-  grid-area: chev;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   color: var(--color-ink-faint);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-home-serving:has(.iii-cloud-faint) {
-  display: none;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-home-open {
+  min-width: 0;
+  overflow: hidden;
   padding: 0;
   border: 0;
   background: none;
   color: inherit;
   font: inherit;
-  font-size: 14px;
   font-weight: 500;
   text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-open::after {
@@ -262,54 +369,109 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-home-open:disabled {
   cursor: default;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-home-act,
-[data-iii-ui='iii-cloud'] .iii-cloud-home-last a {
-  position: relative;
-  z-index: 1;
+[data-iii-ui='iii-cloud'] .iii-cloud-home-now .iii-cloud-skeleton-row {
+  width: 64px;
+}
+/* A project with no rows to show (deleted, signed out, still read): one line, its action at the end. */
+[data-iii-ui='iii-cloud'] .iii-cloud-home-msg {
+  grid-template-columns: minmax(0, 120px) minmax(0, 1fr) auto;
+  padding-block: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-msg .iii-cloud-home-now {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-msg .iii-cloud-home-now > .iii-cloud-desc {
+  overflow: hidden;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-msg .iii-cloud-home-last {
+  overflow: visible;
+  color: inherit;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-word {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 13px;
-  font-weight: 500;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-home-now .iii-cloud-desc {
-  font-size: 13px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-home-now .iii-cloud-skeleton-row {
-  width: 40%;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-home-serving .iii-cloud-mono {
-  font-size: 12px;
-  color: var(--color-ink-faint);
-}
-/* The last deploy: its bar (up to 120 wide, one scale for every row) and what it was. */
-[data-iii-ui='iii-cloud'] .iii-cloud-home-last .iii-cloud-sbar {
-  flex: 0 1 120px;
-  min-width: 48px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-home-last .iii-cloud-desc {
-  min-width: 0;
-}
-/* A project with no rows to show (deleted, signed out, still read): one line, its action at the end. */
-[data-iii-ui='iii-cloud'] .iii-cloud-home-msg {
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-areas: 'env now last';
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-home-msg .iii-cloud-home-last {
-  justify-content: flex-end;
-}
-/* The foot: what the bars are, and the way to iii cloud. */
+/* The foot, at the card's bottom: the repository, the team, Remove. */
 [data-iii-ui='iii-cloud'] .iii-cloud-home-foot {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
-  font-size: 12px;
+  gap: 12px;
+  min-height: 44px;
+  margin-top: auto;
+  box-sizing: border-box;
+  padding: 4px 12px 4px 20px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 13px;
   color: var(--color-ink-faint);
 }
-/* Phone: 16 around, one column; the row's chevron goes (the row still opens whole). */
+[data-iii-ui='iii-cloud'] .iii-cloud-home-repo {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-repo > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-repo > svg {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-foot > span:not(.iii-cloud-home-repo) {
+  white-space: nowrap;
+}
+/* The way to the next project, in the next cell: dashed, the plus in a circle. */
+[data-iii-ui='iii-cloud'] .iii-cloud-home-addtile {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 120px;
+  box-sizing: border-box;
+  padding: 20px;
+  border: 1px dashed color-mix(in oklch, var(--color-edge), var(--color-ink-faint) 25%);
+  border-radius: var(--radius-lg);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-addtile:hover {
+  background: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-addtile:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-addicon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  box-sizing: border-box;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-full);
+  background: var(--color-panel-raised);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-home-addicon > svg {
+  width: 16px;
+  height: 16px;
+}
+/* Phone: 16 around, one column; Add under the title, 44 high; rows 48 and the chevron goes (the row opens whole). */
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-start-head {
   padding: 20px 16px 0;
 }
@@ -317,9 +479,27 @@
   gap: 16px;
   padding: 16px;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-start-title {
+  font-size: 22px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-chev {
   display: none;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] :is(.iii-cloud-home-project, .iii-cloud-home-row) {
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-rows {
+  grid-template-columns: 4px fit-content(110px) max-content minmax(0, 1fr) 4px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-row {
+  min-height: 48px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-msg {
+  grid-template-columns: minmax(0, 96px) minmax(0, 1fr) auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] :is(.iii-cloud-home-project, .iii-cloud-home-msg, .iii-cloud-start-item) {
   padding-inline: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-foot {
+  padding-left: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-cards {
+  grid-auto-rows: auto;
 }
