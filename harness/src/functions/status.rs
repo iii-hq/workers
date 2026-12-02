@@ -210,9 +210,9 @@ where
 
 fn lean_result(result: &Value) -> Result<Value, serde_json::Error> {
     // A string is cut on its own text so the preview reads as plain text, not escaped JSON.
-    let compact = match result {
-        Value::String(text) => text.clone(),
-        other => serde_json::to_string(other)?,
+    let compact: std::borrow::Cow<str> = match result {
+        Value::String(text) => text.into(),
+        other => serde_json::to_string(other)?.into(),
     };
     if compact.chars().count() <= LEAN_RESULT_CHAR_LIMIT {
         return Ok(result.clone());
