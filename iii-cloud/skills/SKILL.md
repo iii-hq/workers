@@ -47,7 +47,8 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - iii cloud's GitHub App is read-only. Pull requests use the person's own `gh` login.
 - Only the person deploys, approves a deployment, merges the pull request,
   rolls back, cancels, retries, or writes variables, secrets or environment settings. They do it
-  on the page. Your job ends when `check {run: true}` passes on the commit:
+  on the page. The one exception is an automatic hand-off whose brief says `auto.may_deploy`:
+  deploy it with `iii-cloud::auto::deploy`, never with `iii-cloud::deploy`. Otherwise your job ends when `check {run: true}` passes on the commit:
   tell the person to review and deploy on the page (the "Merge and deploy…"
   button for production, "Deploy <commit> to <env>" for any other environment,
   or "Confirm deploy" for a deployment that waits). Never call
@@ -79,6 +80,8 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - `iii-cloud::handoff::brief` — `{handoff_id}`: what you need for a hand-off (below).
 - `iii-cloud::handoff::progress` — `{handoff_id, working_on, note?}`: tell the page which problems you are working on.
 - `iii-cloud::handoff::worktree` — `{handoff_id}`: your own worktree `{path, branch, base, created, merged_from, conflict}`. `conflict` says what to merge first.
+- `iii-cloud::auto::deploy` — `{handoff_id}`: only in an automatic hand-off whose brief says `auto.may_deploy` (an environment that is not production), after `check {run: true}` passes: deploys the hand-off's newest ready check. Answers like a deploy; follow it with `iii-cloud::watch`. Refuses with `NOT_AUTOMATIC`, `PRODUCTION_IS_THE_PERSONS` or `NOT_READY`.
+- `iii-cloud::auto::fill` — `{handoff_id, items: [{name, how: "generate" | "placeholder"}]}`: only when the brief says `auto.may_fill` (test mode). The worker makes the value and writes it as a secret; you never supply or receive one, the answer is names only. Refuses the whole call for a name the compose file does not read, a database URL, a name iii cloud binds, or one already set.
 - The page's, denied to you: `iii-cloud::secret::provide`, `iii-cloud::handoff`, `iii-cloud::handoff::stop`, `iii-cloud::project::create`, `iii-cloud::project::create_environment`, `iii-cloud::on-change`, `iii-cloud::on-config-change`, `iii-cloud::ui-content`, `iii-cloud::deploy`, `iii-cloud::promote`, `iii-cloud::api::write`, `iii-cloud::values::save`, `iii-cloud::values::skip`, `iii-cloud::problem::skip`, `iii-cloud::config::import`, `iii-cloud::override::choose`, `iii-cloud::logs::follow`, `iii-cloud::logs::unfollow`, `iii-cloud::stream::follow`, `iii-cloud::stream::unfollow`, `iii-cloud::alerts::dismiss`, `iii-cloud::on-log`, `iii-cloud::on-stream`, `iii-cloud::disconnect`, `iii-cloud::check::cancel`, `iii-cloud::project::forget`. A call the policy denies (an id in this list) is not retried or worked around: say which button on the page does it, then go on with what is yours. `harness::observe` on `iii-cloud::on-change` is allowed; calling it is not.
 
 ## Reading what runs
@@ -217,7 +220,7 @@ The page posts a chat message with the marker line `iii-cloud hand-off <id8>`
 and `Details: iii-cloud::handoff::brief · skill iii://iii-cloud`. Your first
 call is `iii-cloud::handoff::brief {handoff_id}`, never `status`.
 
-The brief holds `kind` (`ready`, `deploy_fix`, `import` or `pull_request`),
+The brief holds `kind` (`ready`, `deploy_fix`, `import`, `pull_request` or `auto`), `auto {mode, may_deploy, may_fill}` (only for `auto`),
 `worktree {path, branch}`, `base {branch, sha}` (the environment's branch when
 the worktree was made; earlier tries are not your work), `manifest`,
 `other_compose_files`, `pushes_directly`, `checkout_path`, `agent_problems`
@@ -226,6 +229,8 @@ the worktree was made; earlier tries are not your work), `manifest`,
 `run_failure {stage, code, message, log_tail}` (null unless your latest run
 failed), `problem_ids` (see below), `deploy` (the failed deployment's stage, code, hint and log tail) and
 `next_step`.
+
+Kind `auto`: the whole way, with the same fix loop as `ready`. When the project is not in iii cloud yet the brief says so: the import stays the person's click, then follow the onboarding. Deploying and filling are only what `auto` allows (above); production is always the person's.
 
 Kind `import`: the person imports the project on the page. Wait for the project to show in `project::resolve`: observe `iii-cloud::on-change` with `input.kind` `project`, always with an expiry (`expires_in_ms`, 600000). When it fires or expires, call `project::resolve` again. Never import it yourself.
 

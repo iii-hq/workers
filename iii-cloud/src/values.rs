@@ -25,14 +25,18 @@ const MAX_VALUE: usize = 64 << 10;
 const INVALID_NAME: &str = "iii cloud takes names of A-Z, 0-9 and _ that don't start with a digit: rename it in the compose file.";
 
 /// What iii cloud stores for a name (`GET .../variables`).
-struct Stored {
+pub(crate) struct Stored {
     kind: String,
-    set: bool,
+    pub(crate) set: bool,
     value: Option<String>,
     updated_at: Option<String>,
 }
 
-async fn stored(ctx: &Ctx, team_id: &str, env_id: &str) -> Option<HashMap<String, Stored>> {
+pub(crate) async fn stored(
+    ctx: &Ctx,
+    team_id: &str,
+    env_id: &str,
+) -> Option<HashMap<String, Stored>> {
     let body = ctx
         .call(&Req::get(format!(
             "/teams/{team_id}/environments/{env_id}/variables"
@@ -327,6 +331,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
             here: Here::NotNeeded,
             here_file: None,
             skipped: false,
+            filled_by_agent: None,
         });
     }
     // An agent's open ask for a name the file does not read is a row too.
@@ -356,6 +361,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
                 here: Here::NotNeeded,
                 here_file: None,
                 skipped: false,
+                filled_by_agent: None,
             });
         }
     }
@@ -481,8 +487,10 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
         };
     }
     let skipped = skipped_of(ctx, &sel.env.id);
+    let filled = ctx.store.read(|s| s.auto_filled.get(&sel.env.id).cloned());
     for item in &mut items {
         item.skipped = skipped.contains(&item.name);
+        item.filled_by_agent = filled.as_ref().and_then(|f| f.get(&item.name)).copied();
     }
     let save = may_save(&ctx.conn().await, &sel);
     Ok(Values {
@@ -991,6 +999,14 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
     for r in &answered {
         crate::secret::emit(ctx, r);
     }
+    // The person's own value replaces what the agent had filled.
+    ctx.store.update(|s| {
+        if let Some(marks) = s.auto_filled.get_mut(&sel.env.id) {
+            for (name, _) in &set_names {
+                marks.remove(name);
+            }
+        }
+    });
     crate::status::refresh_variables(ctx, &sel).await;
     Ok(ValuesSaved {
         environment_id: sel.env.id.clone(),

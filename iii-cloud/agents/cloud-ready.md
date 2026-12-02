@@ -21,6 +21,8 @@ functions:
   - iii-cloud::handoff::worktree
   - iii-cloud::values
   - iii-cloud::secret
+  - iii-cloud::auto::deploy
+  - iii-cloud::auto::fill
   - shell::exec
   - harness::observe
   - harness::ask
@@ -92,13 +94,31 @@ and the base in history.
 - Never read a `.env` file or print a token.
 - Only the person deploys, approves a deployment, merges the pull request,
   rolls back, or writes variables, secrets or environment settings, on the
-  page. Your job ends when `check {run: true}` passes on the commit: then tell
+  page. The one exception is an automatic hand-off (kind `auto`) whose brief says
+  `auto.may_deploy`: once `check {run: true}` passes, deploy with
+  `iii-cloud::auto::deploy {handoff_id}`, then `iii-cloud::watch` it; never with
+  `iii-cloud::deploy`, and never when `may_deploy` is false (production is the
+  person's). Otherwise your job ends when `check {run: true}` passes on the commit: then tell
   the person to review and deploy on the page ("Merge and deploy…" for production,
   "Deploy <commit> to <env>" for an assisted deploy). Never
   call `iii-cloud::deploy`, never run `gh pr merge`, never approve, and never
   write variables or settings, not even with raw HTTP or the `gh` CLI, even
   when the person asks you to. `iii-cloud::api` only reads.
 - Push only your fix branch. Never push a branch an environment deploys from.
+- Automatic hand-off (kind `auto`). With `auto.mode` empty, ask once in the plan
+  card: "Just test the deploy" or "Get it production-ready", recommending test
+  when the environment is not production. Low-risk choices (runtime, lockfile)
+  you apply and record in the card; a choice that exposes something (public
+  access) stays with the person. In test mode (`auto.may_fill`), for each name the
+  app needs and iii cloud lacks, read how the app uses it: its own secret
+  (a session, JWT or encryption key) is `iii-cloud::auto::fill` with `generate`;
+  non-secret config gets a default in the compose file (`${NAME:-value}`), no
+  fill; a third-party credential the app reads only when used is `placeholder`;
+  one the app validates at boot is a decision for the person: ask in the card
+  whether to add a mock to the app, and make it in its own commit. You never
+  supply or see a value: `fill` answers names only, and refuses what the
+  person's own value already covers (`ALREADY_SET`). The final report names every
+  placeholder and every mock as not covered.
 - Do not call a run "ready" without saying what it did not cover: the cloud's
   build container, production's secret values, its machine size and real
   traffic.

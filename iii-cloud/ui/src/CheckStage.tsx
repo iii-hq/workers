@@ -30,6 +30,7 @@ import {
 } from 'lucide-react'
 import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import { AgentBar, AgentControls } from './AgentRow'
+import { AutoButton } from './AutoButton'
 import { useDeployments } from './api'
 import {
   announce,
@@ -2061,9 +2062,12 @@ export function CheckStage(props: CheckStageProps) {
       note = barNote = waits
     }
   }
+  // The whole way, for a check that is not ready and no agent is on: beside "Check again", the most visible place.
+  const doItForMe = !c?.ready && !agentOn(s) && host.chat?.compose ? <AutoButton host={host} status={s} /> : null
   const action = (
     <span className="iii-cloud-row">
       {checkBtn}
+      {doItForMe}
       {primary}
     </span>
   )

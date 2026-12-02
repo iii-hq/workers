@@ -4,6 +4,7 @@ import { isLaunching, markAsked, markFolderNote, setLaunch } from './asked'
 import { hubOf, isTransportError } from './hub'
 import {
   activeSameKind,
+  autoMessage,
   fixingThis,
   fixMessage,
   followUp,
@@ -15,7 +16,7 @@ import {
   scopedMessage,
   workerError,
 } from './model'
-import type { Deploy, HandoffKind, HandoffResult, Status } from './types'
+import type { AutoMode, Deploy, HandoffKind, HandoffResult, Status } from './types'
 
 /**
  * Hands the work to the agent. The message is one plain sentence the person might have typed:
@@ -38,6 +39,8 @@ export async function handOff(
     call?: boolean
     /** Only these items (`Problem.id`s, `local_run`): one fix of the person's choice, not all. Always calls the worker. */
     problems?: string[]
+    /** For `auto`: what the person chose. */
+    mode?: AutoMode
   } = {},
 ): Promise<boolean> {
   const compose = host.chat?.compose
@@ -59,13 +62,15 @@ export async function handOff(
     text ??
     (kind === 'deploy_fix' && deploy
       ? fixMessage(deploy, status)
-      : kind === 'import'
-        ? importMessage(status, choice)
-        : kind === 'pull_request'
-          ? pullRequestMessage(status)
-          : more.problems?.length
-            ? scopedMessage(status, more.problems)
-            : handoffMessage(status))
+      : kind === 'auto'
+        ? autoMessage(status, more.mode ?? 'test')
+        : kind === 'import'
+          ? importMessage(status, choice)
+          : kind === 'pull_request'
+            ? pullRequestMessage(status)
+            : more.problems?.length
+              ? scopedMessage(status, more.problems)
+              : handoffMessage(status))
   const plain = [sentence, HANDOFF_POINTER].join('\n')
   setLaunch({ kind: 'launching' })
   let made: HandoffResult | undefined
@@ -79,6 +84,7 @@ export async function handOff(
       ...(deploy ? { deployment_id: deploy.id } : {}),
       ...(more.candidate ? { candidate: true } : {}),
       ...(more.problems?.length ? { problem_ids: more.problems } : {}),
+      ...(kind === 'auto' && more.mode ? { mode: more.mode } : {}),
       // A click leaves the message in the chat for the person to send (they may change the model first).
       ...(more.auto ? {} : { draft: true }),
     })

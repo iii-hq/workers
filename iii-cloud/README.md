@@ -98,6 +98,20 @@ The worker finds the key's team and environment through the cloud. Older
 clouds cannot do that: pass `team_id` and `environment_id` too. A key can check
 and deploy one environment. It cannot import a project or change settings.
 
+## Automatic mode
+
+The page's "Do it for me" hands the agent the whole way: import (the person's
+click), readiness, the local run, and the deploy of an environment that is not
+production. `iii-cloud::handoff` takes `kind: "auto"` and an optional `mode`
+(`test` or `production`; only meaningful for `auto`). The agent's two powers are
+functions that check everything from the hand-off id; `iii-cloud::deploy` and
+`iii-cloud::values::save` stay the person's.
+
+| Function | Args | Does |
+|---|---|---|
+| `iii-cloud::auto::deploy` | `handoff_id` | Deploys the hand-off's newest check when it is `ready`, only on an environment known not to be production. Refuses with `NOT_AUTOMATIC`, `PRODUCTION_IS_THE_PERSONS` or `NOT_READY`. Answers like `iii-cloud::deploy`. |
+| `iii-cloud::auto::fill` | `handoff_id`, `items: [{name, how: "generate" \| "placeholder"}]` | Test mode only, non-production only. The worker makes the value (32 random bytes as hex, or `iii-placeholder-not-a-real-value`), writes it as a secret and answers names only. Refuses the whole call for a name the compose file does not read, `IIICLOUD_*` or `III_*`, a database URL, a name iii cloud binds, or one already set. The values card marks such a name until the person saves their own. |
+
 ## Configuration
 
 The entry is `iii-cloud`. `config.yaml` only seeds the first start: after that

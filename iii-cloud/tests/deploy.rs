@@ -2548,6 +2548,7 @@ async fn the_deploy_fix_brief_carries_the_failure_the_log_and_the_release_comman
             candidate: None,
             problem_ids: None,
             draft: None,
+            mode: None,
         },
     )
     .await
@@ -2688,6 +2689,7 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
             candidate: None,
             problem_ids: None,
             draft: None,
+            mode: None,
         },
     )
     .await
@@ -2734,6 +2736,7 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
             candidate: None,
             problem_ids: None,
             draft: None,
+            mode: None,
         },
     )
     .await
@@ -4890,4 +4893,347 @@ async fn a_push_made_with_the_old_file_is_not_adopted_and_the_switch_comes_right
         ]
     );
     assert_eq!(local_env_manifest(&s).as_deref(), Some(NEXT));
+}
+
+// ------------------------------------------------------------------ automatic mode
+
+/// A new hand-off of `kind` over the check `chk`, the open one set aside (one per environment).
+async fn handoff_of(s: &Setup, kind: HandoffKind, mode: Option<AutoMode>) -> String {
+    s.h.ctx.store.update(|st| {
+        st.handoffs
+            .iter_mut()
+            .for_each(|h| h.agent.state = AgentPhase::Done)
+    });
+    iii_cloud::handoff::create(
+        &s.h.ctx,
+        HandoffRequest {
+            check_id: Some("chk".into()),
+            kind,
+            deployment_id: None,
+            text: None,
+            candidate: None,
+            problem_ids: None,
+            draft: None,
+            mode,
+        },
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+fn auto_deploy(id: &str) -> AutoDeployRequest {
+    AutoDeployRequest {
+        handoff_id: id.into(),
+    }
+}
+
+fn fill_of(id: &str, items: &[(&str, AutoHow)]) -> AutoFillRequest {
+    AutoFillRequest {
+        handoff_id: id.into(),
+        items: items
+            .iter()
+            .map(|(name, how)| AutoFillItem {
+                name: name.to_string(),
+                how: *how,
+            })
+            .collect(),
+    }
+}
+
+#[tokio::test]
+async fn the_agents_deploy_is_only_for_a_ready_check_of_a_non_production_environment_of_an_auto_hand_off()
+ {
+    let s = setup(plan(false)).await;
+    let code = |e: Result<_, iii_cloud::error::CloudError>| -> String {
+        e.map(|_: Deploy| ()).unwrap_err().code
+    };
+    assert_eq!(
+        code(iii_cloud::auto::deploy(&s.h.ctx, auto_deploy("nope")).await),
+        "INVALID_REQUEST"
+    );
+    // The environment is production here (and its flag counts as production when unknown).
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    assert_eq!(
+        code(iii_cloud::auto::deploy(&s.h.ctx, auto_deploy(&auto)).await),
+        "PRODUCTION_IS_THE_PERSONS"
+    );
+    direct(&s).await;
+    // Another kind of hand-off has no such power.
+    let ready = handoff_of(&s, HandoffKind::Ready, None).await;
+    assert_eq!(
+        code(iii_cloud::auto::deploy(&s.h.ctx, auto_deploy(&ready)).await),
+        "NOT_AUTOMATIC"
+    );
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    // The newest check is not ready.
+    let mut check =
+        s.h.ctx
+            .store
+            .read(|st| st.find_check("chk").cloned())
+            .unwrap();
+    check.ready = false;
+    s.h.ctx.store.update(|st| st.put_check(check.clone()));
+    assert_eq!(
+        code(iii_cloud::auto::deploy(&s.h.ctx, auto_deploy(&auto)).await),
+        "NOT_READY"
+    );
+    // Ready: it reaches the deploy and pushes the checked commit to the environment's own branch.
+    check.ready = true;
+    s.h.ctx.store.update(|st| st.put_check(check));
+    push_list(&s, "queued").await;
+    let d = iii_cloud::auto::deploy(&s.h.ctx, auto_deploy(&auto))
+        .await
+        .unwrap();
+    assert_eq!(d.id, DEP_ID);
+    assert_eq!(git(&s.repo.origin, &["rev-parse", "main"]), s.check.commit);
+    assert!(!argv(&s).contains("pr merge"));
+}
+
+#[tokio::test]
+async fn the_brief_of_an_auto_hand_off_says_what_it_may_do() {
+    let s = setup(plan(false)).await;
+    let brief = |s: &Setup| {
+        s.h.ctx.store.read(|st| {
+            let h = st.handoffs.first().unwrap();
+            iii_cloud::handoff::brief(st, h, &[])
+        })
+    };
+    handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    // Production: nothing to deploy or fill.
+    let b = brief(&s);
+    assert_eq!(
+        b.auto,
+        Some(AutoBrief {
+            mode: Some(AutoMode::Test),
+            may_deploy: false,
+            may_fill: false
+        })
+    );
+    direct(&s).await;
+    handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    let b = brief(&s);
+    assert_eq!(
+        b.auto,
+        Some(AutoBrief {
+            mode: Some(AutoMode::Test),
+            may_deploy: true,
+            may_fill: true
+        })
+    );
+    assert!(
+        b.next_step.contains("iii-cloud::auto::deploy"),
+        "{}",
+        b.next_step
+    );
+    handoff_of(&s, HandoffKind::Auto, None).await;
+    assert_eq!(
+        brief(&s).auto,
+        Some(AutoBrief {
+            mode: None,
+            may_deploy: true,
+            may_fill: false
+        })
+    );
+    handoff_of(&s, HandoffKind::Ready, None).await;
+    assert_eq!(brief(&s).auto, None);
+}
+
+/// What iii cloud has for the environment's variables, and a PUT that takes any.
+async fn variables_in_cloud(s: &Setup, set: &[&str]) {
+    let rows: Vec<Value> = set
+        .iter()
+        .map(|n| json!({"name": n, "type": "secret", "status": "set"}))
+        .collect();
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/variables"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"variables": rows})))
+        .mount(&s.server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/variables/[A-Z_]+$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&s.server)
+        .await;
+}
+
+async fn puts(s: &Setup) -> Vec<(String, Value)> {
+    s.server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "PUT" && r.url.path().contains("/variables/"))
+        .map(|r| {
+            (
+                r.url.path().rsplit('/').next().unwrap().to_string(),
+                serde_json::from_slice(&r.body).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_worker_fills_names_only_in_test_mode_of_a_non_production_environment() {
+    let s = setup(plan(false)).await;
+    variables_in_cloud(&s, &["TOKEN"]).await;
+    let code = |e: Result<AutoFilled, iii_cloud::error::CloudError>| e.unwrap_err().code;
+    let one = |id: &str| fill_of(id, &[("SESSION_SECRET", AutoHow::Generate)]);
+    // Production: the person's.
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    assert_eq!(
+        code(iii_cloud::auto::fill(&s.h.ctx, one(&auto)).await),
+        "PRODUCTION_IS_THE_PERSONS"
+    );
+    direct(&s).await;
+    let ready = handoff_of(&s, HandoffKind::Ready, None).await;
+    assert_eq!(
+        code(iii_cloud::auto::fill(&s.h.ctx, one(&ready)).await),
+        "NOT_AUTOMATIC"
+    );
+    // No mode, or the production-ready one: no test fill.
+    for mode in [None, Some(AutoMode::Production)] {
+        let id = handoff_of(&s, HandoffKind::Auto, mode).await;
+        assert_eq!(
+            code(iii_cloud::auto::fill(&s.h.ctx, one(&id)).await),
+            "NOT_TEST_MODE"
+        );
+    }
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    // Each refusal takes the whole call: the good name beside it is not written.
+    for (bad, why) in [
+        ("NOT_IN_THE_FILE", "NOT_READ_BY_FILE"),
+        ("III_ENGINE", "RESERVED_NAME"),
+        ("IIICLOUD_X", "RESERVED_NAME"),
+        ("lower", "NOT_A_SECRET"),
+        ("DATABASE_URL", "DATABASE_FROM_CLOUD"),
+        ("TOKEN", "ALREADY_SET"),
+    ] {
+        let got = code(
+            iii_cloud::auto::fill(
+                &s.h.ctx,
+                fill_of(
+                    &auto,
+                    &[
+                        ("SESSION_SECRET", AutoHow::Generate),
+                        (bad, AutoHow::Placeholder),
+                    ],
+                ),
+            )
+            .await,
+        );
+        assert_eq!(got, why, "{bad}");
+    }
+    assert_eq!(
+        code(iii_cloud::auto::fill(&s.h.ctx, fill_of(&auto, &[])).await),
+        "INVALID_REQUEST"
+    );
+    assert!(puts(&s).await.is_empty());
+    assert!(s.h.ctx.store.read(|st| st.auto_filled.is_empty()));
+}
+
+#[tokio::test]
+async fn a_name_iii_cloud_binds_is_never_filled() {
+    let s = setup(plan(false)).await;
+    variables_in_cloud(&s, &[]).await;
+    direct(&s).await;
+    let ws = s.h.ctx.store.read(|st| {
+        st.project
+            .as_ref()
+            .unwrap()
+            .workspace
+            .as_ref()
+            .unwrap()
+            .path
+            .clone()
+    });
+    std::fs::write(
+        PathBuf::from(ws).join("worker-compose.yaml"),
+        "containers:\n  state:\n    worker: package://state\n  api:\n    worker: path://./workers/api\n    environment:\n      S: ${STATE_URL}\n      T: ${TOKEN}\n",
+    )
+    .unwrap();
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    let err = iii_cloud::auto::fill(
+        &s.h.ctx,
+        fill_of(&auto, &[("STATE_URL", AutoHow::Generate)]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "BOUND_BY_CLOUD");
+    assert!(puts(&s).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_fill_writes_secrets_the_worker_made_marks_them_and_answers_names_only() {
+    let s = setup(plan(false)).await;
+    variables_in_cloud(&s, &[]).await;
+    direct(&s).await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    let out = iii_cloud::auto::fill(
+        &s.h.ctx,
+        fill_of(
+            &auto,
+            &[
+                ("SESSION_SECRET", AutoHow::Generate),
+                ("TOKEN", AutoHow::Placeholder),
+            ],
+        ),
+    )
+    .await
+    .unwrap();
+    let sent = puts(&s).await;
+    assert_eq!(sent.len(), 2);
+    let value_of = |n: &str| {
+        let (_, body) = sent.iter().find(|(name, _)| name == n).unwrap();
+        assert_eq!(body["type"], "secret");
+        body["value"].as_str().unwrap().to_string()
+    };
+    let generated = value_of("SESSION_SECRET");
+    assert_eq!(generated.len(), 64);
+    assert!(generated.chars().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(value_of("TOKEN"), "iii-placeholder-not-a-real-value");
+    // Names and how, never a value.
+    let answer = serde_json::to_string(&out).unwrap();
+    assert!(!answer.contains(&generated) && !answer.contains("iii-placeholder"));
+    assert_eq!(out.filled.len(), 2);
+    // The values card marks them.
+    let marks = |v: &Values| -> Vec<(String, Option<AutoHow>)> {
+        v.items
+            .iter()
+            .filter(|i| i.name == "SESSION_SECRET" || i.name == "TOKEN")
+            .map(|i| (i.name.clone(), i.filled_by_agent))
+            .collect()
+    };
+    let read = || iii_cloud::values::values(&s.h.ctx, ValuesRequest::default());
+    assert_eq!(
+        marks(&read().await.unwrap()),
+        vec![
+            ("SESSION_SECRET".to_string(), Some(AutoHow::Generate)),
+            ("TOKEN".to_string(), Some(AutoHow::Placeholder))
+        ]
+    );
+    // The person's own save of a name drops its mark.
+    iii_cloud::values::save(
+        &s.h.ctx,
+        ValuesSave {
+            environment_id: ENV.into(),
+            manifest: None,
+            items: vec![SaveItem::Typed {
+                name: "TOKEN".into(),
+                kind: ValueKind::Secret,
+                value: "the-real-one".into(),
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        marks(&read().await.unwrap()),
+        vec![
+            ("SESSION_SECRET".to_string(), Some(AutoHow::Generate)),
+            ("TOKEN".to_string(), None)
+        ]
+    );
 }

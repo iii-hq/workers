@@ -138,6 +138,7 @@ fn ready_req() -> HandoffRequest {
         candidate: None,
         problem_ids: None,
         draft: None,
+        mode: None,
     }
 }
 
@@ -355,6 +356,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         candidate: None,
         problem_ids: None,
         draft: None,
+        mode: None,
     };
     let follow_up = create(&h.ctx, other_kind.clone()).await.unwrap();
     assert_eq!(
@@ -392,6 +394,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         candidate: None,
         problem_ids: None,
         draft: None,
+        mode: None,
     };
     assert_eq!(
         create(&h.ctx, bad).await.unwrap_err().code,
@@ -405,6 +408,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         candidate: None,
         problem_ids: None,
         draft: None,
+        mode: None,
     };
     assert_eq!(
         create(&h.ctx, fix).await.unwrap_err().code,
@@ -639,6 +643,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             candidate: None,
             problem_ids: None,
             draft: None,
+            mode: None,
         },
     )
     .await
@@ -659,6 +664,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
                 candidate: None,
                 problem_ids: None,
                 draft: None,
+                mode: None,
             }
         )
         .await
@@ -797,6 +803,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             candidate: None,
             problem_ids: None,
             draft: None,
+            mode: None,
         },
     )
     .await
@@ -849,6 +856,7 @@ async fn an_import_from_the_add_project_steps_briefs_the_folder_being_added_and_
         candidate,
         problem_ids: None,
         draft: None,
+        mode: None,
     };
     let brief_path = || async {
         iii_cloud::status::status(&h.ctx, StatusRequest::default())
@@ -1681,6 +1689,7 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         candidate: None,
         problem_ids: None,
         draft: None,
+        mode: None,
     };
     // The first one is over; the follow-up goes into its chat.
     h.ctx
@@ -1760,6 +1769,7 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         candidate: None,
         problem_ids: None,
         draft: None,
+        mode: None,
     };
     h.ctx
         .store
@@ -1793,6 +1803,7 @@ async fn a_hand_off_whose_chat_is_gone_ends_and_no_longer_takes_new_ones() {
         candidate: None,
         problem_ids: None,
         draft: None,
+        mode: None,
     };
     let b = create(&h.ctx, other).await.unwrap();
     assert!(!b.reused && b.id != first.id);
@@ -3777,6 +3788,7 @@ async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check
             candidate: None,
             problem_ids: None,
             draft: None,
+            mode: None,
         },
     )
     .await
@@ -3825,6 +3837,7 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
         candidate: None,
         problem_ids: None,
         draft: None,
+        mode: None,
     };
     let followed = create(&h.ctx, fix.clone()).await.unwrap();
     assert_eq!(
@@ -3870,6 +3883,7 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
                 candidate: None,
                 problem_ids: None,
                 draft: None,
+                mode: None,
             }
         }),
     )
@@ -3992,6 +4006,7 @@ fn fix_req() -> HandoffRequest {
         candidate: None,
         problem_ids: None,
         draft: None,
+        mode: None,
     }
 }
 

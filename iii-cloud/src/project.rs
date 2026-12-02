@@ -2088,6 +2088,7 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
         s.handoffs
             .retain(|h| !envs.contains(&h.environment_id) && !ours(&h.workspace_path));
         s.skipped_values.retain(|k, _| !envs.contains(k));
+        s.auto_filled.retain(|k, _| !envs.contains(k));
         s.skipped_problems.retain(|k, _| !envs.contains(k));
         s.override_choices.retain(|k, _| !envs.contains(k));
         s.env_switched.retain(|k, _| !envs.contains(k));

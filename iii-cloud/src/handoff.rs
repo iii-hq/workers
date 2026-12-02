@@ -459,7 +459,8 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     let sel = selected(ctx)?;
     // `import` is for a project iii cloud does not have yet: no check to point at.
     let check_id = match (&request.check_id, request.kind) {
-        (None, HandoffKind::Import) => None,
+        // `auto` may start before the project is in iii cloud, like `import`.
+        (None, HandoffKind::Import | HandoffKind::Auto) => None,
         (Some(id), _) => {
             let found = ctx
                 .store
@@ -517,6 +518,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             .find(|h| {
                 h.environment_id == sel.env.id
                     && h.kind == request.kind
+                    && h.mode == request.mode
                     && h.deployment_id == request.deployment_id
                     && h.check_id == check_id
                     && match h.agent.state {
@@ -563,6 +565,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 .find(|h| {
                     h.environment_id == sel.env.id
                         && h.kind == request.kind
+                        && h.mode == request.mode
                         && h.deployment_id == request.deployment_id
                         && h.agent.session_id.is_some()
                         // The same bound for every idle state: a hand-off quiet for 30 minutes
@@ -661,7 +664,10 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     // A hand-off never works in the person's checkout ("edits this folder"),
     // nor on a branch that is not a fix branch: it gets the worker's worktree.
     let mut worktree_note = None;
-    if request.kind != HandoffKind::Import
+    // An `auto` with no check is of a project not imported yet: no worktree before the import.
+    let importing = request.kind == HandoffKind::Import
+        || (request.kind == HandoffKind::Auto && check_id.is_none());
+    if !importing
         && !workspace_path.is_empty()
         && !own_worktree(&checkout, &workspace_path, &branch)
     {
@@ -679,6 +685,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         check_id,
         kind: request.kind,
         deployment_id: request.deployment_id,
+        mode: request.mode,
         asked_at_ms: asked,
         agent: AgentState {
             handoff_id: id.clone(),
@@ -1361,7 +1368,10 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     if phase == AgentPhase::Done
         && waiting_for.is_none()
         && !confirm_pending
-        && matches!(handoff.kind, HandoffKind::Ready | HandoffKind::DeployFix)
+        && matches!(
+            handoff.kind,
+            HandoffKind::Ready | HandoffKind::DeployFix | HandoffKind::Auto
+        )
         && let Some(check_id) = handoff
             .person_check
             .clone()
@@ -1462,7 +1472,10 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             // The agent proposed a worktree folder and waits for the person's confirmation.
             phase = AgentPhase::WaitingForYou;
             question = Some(CONFIRM_TEXT.to_string());
-        } else if matches!(handoff.kind, HandoffKind::Ready | HandoffKind::DeployFix) {
+        } else if matches!(
+            handoff.kind,
+            HandoffKind::Ready | HandoffKind::DeployFix | HandoffKind::Auto
+        ) {
             // One fast check per idle stretch: does the agent still have problems to fix?
             // The agent's own mistake (the worktree on another branch) is its to fix;
             // another failure is retried, and after three in a row the hand-off stalls.
@@ -1816,7 +1829,7 @@ pub fn awaits_confirmation(items: &[Value]) -> bool {
 /// The checks that are this hand-off's, newest first: the one it was made from
 /// and the ones its agent (or the worker, after a turn) asked for. A check the
 /// person started in their own folder is not.
-fn own_checks<'a>(
+pub(crate) fn own_checks<'a>(
     s: &'a crate::store::State,
     h: &'a Handoff,
 ) -> impl Iterator<Item = &'a Check> + 'a {
@@ -2512,6 +2525,10 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         HandoffKind::DeployFix => "Read the failure, fix it in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open a new pull request.",
         HandoffKind::Import => "You cannot import the project: the person imports it on the page (the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use`.",
         HandoffKind::PullRequest => "Push the worktree's branch and open the pull request with `gh pr create`, using the ready check's report as the body.",
+        // The whole way: the import stays the person's click, then it is Ready's work, and the
+        // deploy of a non-production environment is the agent's own (the pushes_directly text below).
+        HandoffKind::Auto if h.check_id.is_none() => "The project is not in iii cloud yet. You cannot import it: the person imports it on the page (the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use` and follow the onboarding: fix the problems that are yours in the worktree, commit, push the branch, run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready.",
+        HandoffKind::Auto => "Fix the problems that are yours in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready. Production is the person's: you never deploy it.",
     }
     .to_string();
     let next_step = if diagnosed && h.kind == HandoffKind::DeployFix {
@@ -2551,7 +2568,12 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         .unwrap_or_default();
     let pushes_directly = env.is_some_and(|e| !e.production);
     // Every kind but the import works in the worktree: on an assisted environment, none opens a pull request.
-    let next_step = if pushes_directly && h.kind != HandoffKind::Import {
+    let next_step = if pushes_directly && h.kind == HandoffKind::Auto {
+        let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
+        format!(
+            "{next_step} No pull request: {env} is not production. Push only your fix branch, never a branch an environment deploys from. Once `iii-cloud::check {{run: true}}` says ready, deploy it with `iii-cloud::auto::deploy {{handoff_id}}`, never with `iii-cloud::deploy`, then `iii-cloud::watch` it."
+        )
+    } else if pushes_directly && h.kind != HandoffKind::Import {
         let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
         format!(
             "Fix what is yours in the worktree, commit, push only your fix branch, run `iii-cloud::check {{}}`, then `iii-cloud::check {{run: true}}` until it is ready. No pull request: {env} gets an assisted deploy. The person confirms it on the page, and the page sends the checked commit to {env}'s own branch, where iii cloud deploys it. Never push a branch an environment deploys from. Your job ends there: tell the person to review and deploy on the page; you never deploy."
@@ -2656,6 +2678,14 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         },
         problem_ids: h.agent.problem_ids.clone(),
         deploy,
+        auto: (h.kind == HandoffKind::Auto).then(|| {
+            let may_deploy = crate::auto::may_deploy(h);
+            AutoBrief {
+                mode: h.mode,
+                may_deploy,
+                may_fill: may_deploy && h.mode == Some(AutoMode::Test),
+            }
+        }),
         next_step,
     }
 }

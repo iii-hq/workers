@@ -3,6 +3,7 @@ import { clock } from './asked'
 import type { BarPart } from './StageBar'
 import type {
   AgentState,
+  AutoMode,
   Check,
   CloudDeployment,
   Connection,
@@ -1154,6 +1155,17 @@ export function scopedMessage(s: Status, ids: string[]): string {
   const title = ids[0] === 'local_run' ? 'the failed local run' : s.check?.problems.find((p) => p.id === ids[0])?.title
   return `Fix ${title ?? 'this problem'} for iii cloud in ${what}.`
 }
+
+/** The whole way, as the person would say it. */
+export function autoMessage(s: Status, mode: AutoMode): string {
+  const what = envName(s) || s.project?.repository || 'this project'
+  return mode === 'test'
+    ? `Take ${what} to iii cloud the whole way, just to see the deploy work.`
+    : `Take ${what} to iii cloud the whole way, ready for production.`
+}
+
+/** The mode to recommend: a test while the environment is not production (or not imported yet). */
+export const recommendedMode = (s: Status): AutoMode => (s.project?.environment?.production ? 'production' : 'test')
 
 export type ImportChoice = { path: string; environment: string | null }
 

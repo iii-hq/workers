@@ -176,6 +176,52 @@
         ],
         "type": "object"
       },
+      "AutoBrief": {
+        "description": "The automatic hand-off's powers, decided by the worker from its environment and mode.",
+        "properties": {
+          "may_deploy": {
+            "description": "The environment is known not to be production: `iii-cloud::auto::deploy` works.",
+            "type": "boolean"
+          },
+          "may_fill": {
+            "description": "`may_deploy` and the mode is `test`: `iii-cloud::auto::fill` works.",
+            "type": "boolean"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AutoMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Empty: the person has not chosen yet; ask once in the plan card."
+          }
+        },
+        "required": [
+          "may_deploy",
+          "may_fill"
+        ],
+        "type": "object"
+      },
+      "AutoMode": {
+        "oneOf": [
+          {
+            "enum": [
+              "production"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person only wants to see it deployed: generated secrets and placeholders may fill the names the app needs, in a non-production environment.",
+            "enum": [
+              "test"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "BranchRef": {
         "description": "A branch `project::use {from: checkout, source: name}` can take.",
         "properties": {
@@ -1232,6 +1278,18 @@
             },
             "type": "array"
           },
+          "auto": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AutoBrief"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "What an automatic hand-off may do; absent for the other kinds."
+          },
           "base": {
             "anyOf": [
               {
@@ -1371,6 +1429,13 @@
             "description": "The project is not in iii cloud yet.",
             "enum": [
               "import"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The whole way: import (the person's click), readiness, the local run, and the deploy of a non-production environment.",
+            "enum": [
+              "auto"
             ],
             "type": "string"
           }
