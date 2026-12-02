@@ -88,7 +88,7 @@ async fn run() -> Result<()> {
     configuration::observe_config_changes(&iii, cell.clone());
     configuration::reconcile(&iii, &cell).await;
 
-    let ctx = Ctx::new(cell, store, Arc::new(IiiPlatform::new(iii.clone())));
+    let ctx = Ctx::new(cell, store, Arc::new(IiiPlatform { iii: iii.clone() }));
     // The runs left `running` are closed first; the clean-up of what they left
     // (docker, `iii kill`) goes on after the functions are registered, so a hung
     // docker daemon cannot keep them unregistered.

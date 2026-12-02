@@ -1737,6 +1737,9 @@ pub struct ChangeEvent {
     pub summary: String,
     /// Connection, Project, Check, Run, SecretRequest, Deploy or Alerts.
     pub record: Value,
+    /// Grows with every event, across restarts (µs since the epoch, one more when two share it).
+    /// Events can arrive out of order: a page keeps a record's newest.
+    pub rev: u64,
 }
 
 // ------------------------------------------------------------------ alerts

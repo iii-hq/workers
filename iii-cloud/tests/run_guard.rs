@@ -383,6 +383,8 @@ async fn a_long_commands_lines_reach_the_page_while_it_runs() {
                 .any(|s| s.name == StageName::Release && s.status == StageStatus::Running)
     });
     assert!(live, "no event while the command ran");
+    // Each event is newer than the one before it: a page that gets them out of order keeps the newest.
+    assert!(events.windows(2).all(|w| w[0].rev < w[1].rev));
 }
 
 // ------------------------------------------------ one run per workspace, the workers stage

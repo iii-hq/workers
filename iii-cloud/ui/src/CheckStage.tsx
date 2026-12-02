@@ -2374,8 +2374,11 @@ export function CheckStage(props: CheckStageProps) {
       const now1 = r.stages.find((x) => x.status === 'running')
       Object.assign(runLine, {
         mark: 'work',
+        // No stage going: before the first, or after the last while the run stops what it started (a few seconds).
         sub: !now1
-          ? 'Starting'
+          ? r.stages.some((x) => x.status === 'pending')
+            ? 'Starting'
+            : 'Stopping what it started here'
           : now1.name === 'workers'
             ? `Workers: ${r.workers.ready} of ${r.workers.total} connected`
             : stageText(r, now1).label,
