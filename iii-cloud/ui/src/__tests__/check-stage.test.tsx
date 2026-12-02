@@ -2319,23 +2319,30 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     expect(buttonsOf()).toEqual(['Fix with your agent', 'Run again'])
   })
 
-  it("person: a tool missing on this machine is the person's, with no offer and no count", async () => {
-    await stageRun(
+  it("person: a tool missing on this machine is the person's, no count; the agent can still be asked about it", async () => {
+    const h = await stageRun(
       owned('person', { code: 'TOOL_MISSING', stage: 'install', message: '`pnpm` is not installed or not on PATH' }),
+      { 'iii-cloud::handoff': { id: 'ho-d', marker: '[m]', reused: true, sent: true, session_id: 'sess-1' } },
+      { openScreen: vi.fn() },
     )
     expect(title() ?? '').not.toContain('problem before')
-    expect(stop()?.textContent).toContain("This one is yours to fix here, not your agent's.")
-    expect(buttonsOf()).toEqual(['Run again'])
+    expect(stop()?.textContent).toContain('This one is yours to fix here; your agent can explain it.')
+    expect(buttonsOf()).toEqual(['Run again', 'Ask the agent'])
+    // The hand-off carries the failed run, as "Fix with your agent" does.
+    await click([...(stop()?.querySelectorAll('button') ?? [])][1])
+    await flush()
+    expect(handoffs(h)[0].payload).toMatchObject({ problem_ids: ['local_run'] })
+    expect(stop()?.textContent).toContain("Sent to your agent's chat.")
   })
 
-  it('interrupted: a crash of the worker only offers Run again', async () => {
+  it('interrupted: a crash of the worker offers Run again, and the agent beside it', async () => {
     await stageRun(owned('interrupted', { code: 'RUN_PANIC', message: 'The run stopped unexpectedly.' }))
     expect(title() ?? '').not.toContain('problem before')
     expect(stop()?.textContent).toContain('interrupted')
-    expect(buttonsOf()).toEqual(['Run again'])
+    expect(buttonsOf()).toEqual(['Run again', 'Ask the agent'])
   })
 
-  it("withheld: the person's open thing comes first, no offer and no count", async () => {
+  it("withheld: the person's open thing comes first, no fix offered and no count", async () => {
     const need = {
       ...rcVariables[0],
       id: 'p-cred',
@@ -2350,7 +2357,7 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     }
     await stageRun(owned('agent', {}, true, [need]))
     expect(stop()?.textContent).toContain('Your part comes first: A literal credential is in the compose file.')
-    expect(buttonsOf()).toEqual(['Run again'])
+    expect(buttonsOf()).toEqual(['Run again', 'Ask the agent'])
     expect(problemsText()).not.toContain('The local run stopped at Release')
   })
 
