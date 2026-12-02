@@ -94,6 +94,20 @@ async function runPrompt(id, text) {
     }, 2_000);
     return;
   }
+  if (scenario === 'splitcall') {
+    // ACP lets an update leave out what did not change: the name comes first, the input after it.
+    update('tool_call', { toolCallId: 't1', name: 'mcp_iii_agent_call', title: 'Run mcp_iii_agent_call', status: 'pending' });
+    update('tool_call_update', { toolCallId: 't1', status: 'failed', rawInput: { function: 'engine::workers::list', payload: {} } });
+    // A client that missed the call never cancels: end the turn so its test fails instead of hanging.
+    setTimeout(() => prompt?.id === id && finish(id, 'end_turn'), 2_000);
+    return;
+  }
+  if (scenario === 'deafcall') {
+    // Never answers the prompt after session/cancel.
+    prompt.onCancel = () => {};
+    blockedCall('t1', 'mcp_iii_agent_call', { function: 'engine::workers::list', payload: {} });
+    return;
+  }
   if (scenario === 'callthenerror') {
     // The step after the calls fails fast (a 429), before the client's cancel goes out.
     blockedCall('t1', 'mcp_iii_agent_call', { function: 'engine::workers::list', payload: {} });

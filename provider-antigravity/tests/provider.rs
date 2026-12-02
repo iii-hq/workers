@@ -6,6 +6,7 @@ mod support;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use provider_antigravity::acp::TurnEvent;
 use provider_antigravity::antigravity::{INSTALL_COMMAND, TurnOptions, TurnResult};
 use provider_antigravity::host;
 use provider_antigravity::provider::Provider;
@@ -318,6 +319,78 @@ async fn blocked_calls_to_offered_functions_become_native_function_calls_and_end
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn functions_whose_ids_encode_alike_get_distinct_mcp_names_and_each_call_reaches_its_own() {
+    let clash = json!({ "name": "engine__workers__list", "description": "Not the bus id.", "parameters": null });
+    let tools = json!([agent_call(), workers_list(), clash]);
+    let declared = report(&*turn(json!({ "messages": user_turn("x"), "tools": tools })).await);
+    let names: Vec<&Value> = declared["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| &tool["name"])
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "agent_call",
+            "engine__workers__list",
+            "engine__workers__list_2"
+        ]
+    );
+    // The fake agy calls mcp_iii_engine__workers__list: the function that took that name first.
+    let sink = turn(json!({ "messages": user_turn("SCENARIO:call"), "tools": tools })).await;
+    let done = &sink.last()["message"];
+    assert_eq!(done["content"][2]["function_id"], "engine::workers::list");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_summary_the_function_declares_reaches_the_caller() {
+    let mut declares = agent_call();
+    declares["parameters"]["properties"]["toolSummary"] = json!({ "type": "string" });
+    let sink = turn(
+        json!({ "messages": user_turn("SCENARIO:call"), "tools": [declares, workers_list()] }),
+    )
+    .await;
+    let done = &sink.last()["message"];
+    assert_eq!(
+        done["content"][1]["arguments"]["toolSummary"],
+        "List workers"
+    );
+    assert_eq!(
+        done["content"][2]["arguments"],
+        json!({}),
+        "still stripped where undeclared"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_name_and_input_come_in_separate_updates_is_still_a_function_call() {
+    let sink =
+        turn(json!({ "messages": user_turn("SCENARIO:splitcall"), "tools": [agent_call()] })).await;
+    let done = &sink.last()["message"];
+    assert_eq!(done["stop_reason"], "function_call");
+    assert_eq!(done["content"][0]["function_id"], "agent_call");
+    assert_eq!(
+        done["content"][0]["arguments"],
+        json!({ "function": "engine::workers::list", "payload": {} })
+    );
+    assert_eq!(done["warnings"], Value::Null, "{done}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_are_delivered_even_when_agy_never_settles_after_the_cancel() {
+    let ended = tokio::time::timeout(
+        Duration::from_secs(10),
+        turn(json!({ "messages": user_turn("SCENARIO:deafcall"), "tools": [agent_call()] })),
+    )
+    .await;
+    let sink = ended.expect("the turn ends without agy's answer to session/cancel");
+    let done = &sink.last()["message"];
+    assert_eq!(done["stop_reason"], "function_call");
+    assert_eq!(done["content"][0]["function_id"], "agent_call");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn agy_built_in_tools_stay_blocked_permission_requests_are_refused_and_reported() {
     let sink =
         turn(json!({ "messages": user_turn("SCENARIO:builtin"), "tools": [agent_call()] })).await;
@@ -493,6 +566,73 @@ async fn an_abort_before_agy_starts_never_spawns_it() {
         abort.send_replace(true); // lands while the workspace is being written
     });
     assert_eq!(result, Ok(TurnResult::Aborted));
+}
+
+fn turn_options(model: &str, cancel: watch::Receiver<bool>) -> TurnOptions {
+    TurnOptions {
+        model: model.into(),
+        effort: None,
+        system_prompt: String::new(),
+        prompt: provider_antigravity::prompt::render_prompt(&[]),
+        tools: Vec::new(),
+        cancel,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abort_during_the_first_turns_model_listing_ends_the_turn_and_the_listing() {
+    let bin = stalled_models();
+    let agent = support::agent(&shared(&bin));
+    let (abort, cancel) = watch::channel(false);
+    let mut ignore = |_| {};
+    let started = Instant::now();
+    let (result, pid) = tokio::join!(agent.run(turn_options("x", cancel), &mut ignore), async {
+        let pid = stalled_pid(&bin).await;
+        abort.send_replace(true);
+        pid
+    });
+    assert_eq!(result, Ok(TurnResult::Aborted));
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(gone(pid).await, "agy models outlived the aborted turn");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_stops_an_agy_models_in_flight() {
+    let bin = stalled_models();
+    let provider = offline_provider(&bin);
+    provider.redeclare();
+    let pid = stalled_pid(&bin).await;
+    provider.close().await;
+    assert!(gone(pid).await, "agy models outlived the worker's shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_on_a_new_agy_path_maps_the_model_with_that_binarys_catalog() {
+    let bin = shared(&fake_agy());
+    let agent = support::agent(&bin);
+    agent.list_models().await.unwrap(); // fake-pro, in low and high
+    // The new binary lists fake-pro with no effort variants.
+    let other = script(&format!(
+        "if [ \"$1\" = models ]; then printf 'fake-pro\\tFake Pro\\n'; exit 0; fi\nexec node '{}' \"$@\"",
+        fake_agy()
+    ));
+    *bin.write().unwrap() = other;
+    let (_abort, cancel) = watch::channel(false);
+    let mut text = String::new();
+    let result = agent
+        .run(turn_options("fake-pro", cancel), &mut |event| {
+            if let TurnEvent::Text(delta) = event {
+                text.push_str(&delta);
+            }
+        })
+        .await;
+    assert!(matches!(result, Ok(TurnResult::Ok { .. })), "{result:?}");
+    let report: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["modelId"], "fake-pro");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -59,6 +59,39 @@ async fn watched(configuration: &Arc<Mutex<Configuration>>) -> (Engine, Applied)
     (engine, applied)
 }
 
+async fn applied_twice(applied: &Applied) {
+    for _ in 0..200 {
+        if applied.lock().unwrap().len() >= 2 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("not applied twice: {:?}", applied.lock().unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_whose_reload_fails_is_retried_until_it_applies() {
+    let configuration = Arc::new(Mutex::new(Configuration {
+        stored: json!({ "agy_bin": "/opt/agy" }),
+        ..Configuration::default()
+    }));
+    let (engine, applied) = watched(&configuration).await;
+    applied_twice(&applied).await;
+    {
+        let mut configuration = configuration.lock().unwrap();
+        configuration.stored = json!({ "agy_bin": "/new/agy" });
+        configuration.get_failures = 3; // one whole fetch, with iii-config-client's own retries
+    }
+    assert_eq!(
+        engine.invoke(CONFIG_FN_ID, json!({})).await,
+        Ok(json!({ "ok": true }))
+    );
+    assert_eq!(
+        applied.lock().unwrap().last().map(String::as_str),
+        Some("/new/agy")
+    );
+}
+
 fn is_reload_function(frame: &Value) -> bool {
     frame["type"] == "registerfunction" && frame["id"] == CONFIG_FN_ID
 }
@@ -90,7 +123,8 @@ async fn watch_config_creates_the_entry_applies_the_stored_value_and_reloads_on_
     assert_eq!(get["function_id"], "configuration::get");
     assert_eq!(get["namespace"], "default");
     assert_eq!(get["data"]["id"], config_id());
-    // The Rust port reads once more right after the observer binds (iii-config-client).
+    // The Rust port reads once more right after the observer binds (iii-config-client), off the boot path.
+    applied_twice(&applied).await;
     assert_eq!(*applied.lock().unwrap(), ["/opt/agy", "/opt/agy"]);
 
     let observed = engine

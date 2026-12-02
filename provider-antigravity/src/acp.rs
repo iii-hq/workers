@@ -123,18 +123,20 @@ pub async fn run_acp_turn(
     options: AcpTurnOptions<'_>,
     on_event: &mut (dyn FnMut(TurnEvent) + Send),
 ) -> io::Result<AcpTurn> {
-    let tools = options
-        .tools
+    let names = mcp_names(options.tools);
+    let tools = names
         .iter()
-        .map(|tool| {
-            let agent_name = (options.mcp_tool_name)(&encode_tool_name(&tool.name));
-            (agent_name, tool.name.clone())
+        .zip(options.tools)
+        .map(|(name, tool)| {
+            let declares_summary = tool.parameters.pointer("/properties/toolSummary").is_some();
+            let agent_name = (options.mcp_tool_name)(name);
+            (agent_name, (tool.name.clone(), declares_summary))
         })
         .collect();
     let mcp_servers = if options.tools.is_empty() {
         vec![]
     } else {
-        vec![stub_server(options.cwd, options.tools).await?]
+        vec![stub_server(options.cwd, options.tools, &names).await?]
     };
     let without_session = |result| AcpTurn {
         result,
@@ -158,9 +160,11 @@ pub async fn run_acp_turn(
         agent,
         cancel: options.cancel,
         tools,
+        seen: HashMap::new(),
         handled: HashSet::new(),
         calls: 0,
         quiet: None,
+        settle_by: None,
         cancelled: false,
         session_id: String::new(),
         on_event,
@@ -183,18 +187,39 @@ pub async fn run_acp_turn(
     })
 }
 
-async fn stub_server(cwd: &Path, tools: &[AgentFunction]) -> io::Result<Value> {
+/// Each tool's MCP name: its encoded bus id, with `_2`, `_3`... on a clash, so
+/// ids that encode alike (`a::b`, `a__b`) never share one.
+fn mcp_names(tools: &[AgentFunction]) -> Vec<String> {
+    let mut taken = HashSet::new();
+    tools
+        .iter()
+        .map(|tool| {
+            let base = encode_tool_name(&tool.name);
+            let mut name = base.clone();
+            let mut n = 1;
+            while !taken.insert(name.clone()) {
+                n += 1;
+                name = format!("{base}_{n}");
+            }
+            name
+        })
+        .collect()
+}
+
+/// `names` are the tools' MCP names, from [`mcp_names`].
+async fn stub_server(cwd: &Path, tools: &[AgentFunction], names: &[String]) -> io::Result<Value> {
     let file = cwd.join(TOOLS_FILE);
     let declared: Vec<Value> = tools
         .iter()
-        .map(|tool| {
+        .zip(names)
+        .map(|(tool, name)| {
             let schema = if tool.parameters.is_object() {
                 tool.parameters.clone()
             } else {
                 json!({ "type": "object", "properties": {} })
             };
             json!({
-                "name": encode_tool_name(&tool.name),
+                "name": name,
                 "description": tool.description,
                 "inputSchema": schema,
             })
@@ -214,12 +239,16 @@ async fn stub_server(cwd: &Path, tools: &[AgentFunction]) -> io::Result<Value> {
 struct Turn<'a> {
     agent: AcpProcess,
     cancel: watch::Receiver<bool>,
-    /// Agent tool name → the caller's function id.
-    tools: HashMap<String, String>,
+    /// Agent tool name → the caller's function id, and whether its schema declares `toolSummary`.
+    tools: HashMap<String, (String, bool)>,
+    /// What the events so far said about each tool call, by id.
+    seen: HashMap<String, SeenCall>,
     handled: HashSet<String>,
     calls: usize,
     /// When the current batch of calls is complete.
     quiet: Option<Instant>,
+    /// When agy must have answered the prompt after `session/cancel`.
+    settle_by: Option<Instant>,
     cancelled: bool,
     session_id: String,
     on_event: &'a mut (dyn FnMut(TurnEvent) + Send),
@@ -309,15 +338,21 @@ impl Turn<'_> {
         self.agent
             .write(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         loop {
-            let quiet = self.quiet;
+            let (quiet, settle_by) = (self.quiet, self.settle_by);
             let step = tokio::select! {
                 _ = fired(&mut self.cancel) => Step::Aborted,
                 _ = tokio::time::sleep_until(quiet.unwrap_or_else(Instant::now)), if quiet.is_some() => Step::Quiet,
+                _ = tokio::time::sleep_until(settle_by.unwrap_or_else(Instant::now)), if settle_by.is_some() => Step::Unsettled,
                 line = self.agent.next_line() => Step::Line(line),
             };
             match step {
                 Step::Aborted => return Err(Failure::Aborted),
                 Step::Quiet => self.cancel_session(),
+                Step::Unsettled => {
+                    return Err(Failure::Exited(
+                        "agy did not settle after session/cancel".into(),
+                    ));
+                }
                 Step::Line(Some(line)) => {
                     if let Some(reply) = self.handle(&line, id) {
                         return reply;
@@ -436,29 +471,42 @@ impl Turn<'_> {
     /// A tool call the agent announced, updated or asked permission for.
     fn tool_call(&mut self, call: &Map<String, Value>) {
         let id = js_string(call.get("toolCallId"));
+        if id.is_empty() {
+            return;
+        }
+        // An ACP update may leave out the fields that did not change: merge what each event says.
+        let seen = self.seen.entry(id.clone()).or_default();
+        for (field, key) in [(&mut seen.name, "name"), (&mut seen.title, "title")] {
+            let value = js_string(call.get(key));
+            if !value.is_empty() {
+                *field = value;
+            }
+        }
+        if let Some(args) = call.get("rawInput").and_then(Value::as_object) {
+            seen.args = Some(args.clone());
+        }
         // `name` is agy's extension; plain ACP only has the human `title`.
-        let name = js_string(
-            call.get("name")
-                .filter(|name| !name.is_null())
-                .or(call.get("title")),
-        );
-        let Some(target) = self.tools.get(&name).cloned() else {
-            if !id.is_empty() && self.handled.insert(id) {
-                let name = if name.is_empty() {
-                    "unknown".into()
-                } else {
-                    name
-                };
-                (self.on_event)(TurnEvent::ToolAttempt(name));
+        let name = if seen.name.is_empty() {
+            &seen.title
+        } else {
+            &seen.name
+        };
+        if name.is_empty() {
+            return; // the event that names the call decides what it is
+        }
+        let Some((target, declares_summary)) = self.tools.get(name).cloned() else {
+            if self.handled.insert(id) {
+                (self.on_event)(TurnEvent::ToolAttempt(name.clone()));
             }
             return;
         };
-        if let Some(args) = call.get("rawInput").and_then(Value::as_object)
-            && !id.is_empty()
+        if let Some(args) = &seen.args
             && self.handled.insert(id)
         {
             let mut args = args.clone();
-            args.remove("toolSummary"); // agy adds a UI summary to every call
+            if !declares_summary {
+                args.remove("toolSummary"); // agy adds a UI summary to every call
+            }
             self.calls += 1;
             (self.on_event)(TurnEvent::Call { name: target, args });
         }
@@ -473,6 +521,7 @@ impl Turn<'_> {
             return;
         }
         self.cancelled = true;
+        self.settle_by = Some(Instant::now() + KILL_GRACE);
         let notification = json!({
             "jsonrpc": "2.0",
             "method": "session/cancel",
@@ -485,7 +534,16 @@ impl Turn<'_> {
 enum Step {
     Aborted,
     Quiet,
+    /// agy did not answer the prompt in time after `session/cancel`.
+    Unsettled,
     Line(Option<String>),
+}
+
+#[derive(Default)]
+struct SeenCall {
+    name: String,
+    title: String,
+    args: Option<Map<String, Value>>,
 }
 
 /// The agent process and its stdio. It runs in its own session with no
@@ -770,7 +828,7 @@ mod tests {
             label: None,
             execution_mode: None,
         }];
-        let entry = stub_server(&cwd, &tools).await.unwrap();
+        let entry = stub_server(&cwd, &tools, &mcp_names(&tools)).await.unwrap();
         let file = cwd.join(TOOLS_FILE);
         assert_eq!(
             entry,

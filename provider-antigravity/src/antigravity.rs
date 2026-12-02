@@ -19,7 +19,7 @@ use tokio::process::Command;
 use tokio::sync::watch;
 
 use crate::acp::{
-    AcpTurn, AcpTurnOptions, AcpTurnResult, PromptBlock, TurnEvent, detach, keep_tail,
+    AcpTurn, AcpTurnOptions, AcpTurnResult, PromptBlock, TurnEvent, detach, fired, keep_tail,
     run_acp_turn, signal_group,
 };
 use crate::{host, lock};
@@ -171,10 +171,15 @@ pub enum TurnResult {
 }
 
 /// The agy binary and where it came from: the saved setting wins over
-/// AGY_BIN, then ~/.local/bin/agy, then `agy` on PATH.
+/// AGY_BIN, then ~/.local/bin/agy, then `agy` on PATH. A relative path is
+/// taken from the worker's cwd (a turn runs agy in its own workspace); a bare
+/// name stays a PATH lookup.
 pub fn resolve_agy_binary(configured: &str, env_bin: Option<&str>, home: &Path) -> AgyBinary {
     let found = |path: &str, source| AgyBinary {
-        path: path.to_string(),
+        path: match std::path::absolute(path) {
+            Ok(absolute) if path.contains('/') => absolute.to_string_lossy().into_owned(),
+            _ => path.to_string(),
+        },
         source,
     };
     if !configured.trim().is_empty() {
@@ -450,11 +455,12 @@ pub fn agy_turn_result(result: AcpTurnResult, bin: &str, host: &str) -> TurnResu
         };
     }
     match stop_reason.as_str() {
-        "end_turn" | "max_turn_requests" => TurnResult::Ok {
+        "end_turn" => TurnResult::Ok {
             usage,
             truncated: false,
         },
-        "max_tokens" => TurnResult::Ok {
+        // agy hit its own limit (output tokens, or model requests) before the answer was complete.
+        "max_tokens" | "max_turn_requests" => TurnResult::Ok {
             usage,
             truncated: true,
         },
@@ -520,8 +526,8 @@ pub struct Antigravity {
     bin: Arc<RwLock<String>>,
     home: PathBuf,
     data_dir: PathBuf,
-    /// The catalog of the last successful listing.
-    families: Mutex<Option<Vec<AgentModel>>>,
+    /// The catalog of the last successful listing, and the binary that listed it.
+    families: Mutex<Option<(String, Vec<AgentModel>)>>,
 }
 
 impl Antigravity {
@@ -553,8 +559,12 @@ impl Antigravity {
 
     /// Lists and groups agy's models with the current binary.
     pub async fn list_models(&self) -> Result<Vec<AgentModel>, AgyError> {
-        let families = group_models(&list_agy_models(&self.binary().path).await?);
-        *lock(&self.families) = Some(families.clone());
+        let bin = self.binary().path;
+        let families = group_models(&list_agy_models(&bin).await?);
+        // A listing of a binary replaced meanwhile must not become the new one's catalog.
+        if self.binary().path == bin {
+            *lock(&self.families) = Some((bin, families.clone()));
+        }
         Ok(families)
     }
 
@@ -596,10 +606,19 @@ impl Antigravity {
         }
         let bin = self.binary().path;
         // The catalog is normally loaded at registration; a turn that beats it loads it once.
-        let cached = lock(&self.families).clone();
+        let cached = lock(&self.families)
+            .clone()
+            .filter(|(listed_by, _)| *listed_by == bin);
         let known = match cached {
-            Some(families) => families,
-            None => self.list_models().await.unwrap_or_default(),
+            Some((_, families)) => families,
+            None => {
+                let mut cancel = turn.cancel.clone();
+                // Dropping the listing on an abort kills it.
+                tokio::select! {
+                    listed = self.list_models() => listed.unwrap_or_default(),
+                    () = fired(&mut cancel) => return Ok(TurnResult::Aborted),
+                }
+            }
         };
         let model = agy_model_id(&turn.model, turn.effort.as_deref(), &known);
         // Fresh empty workspace per turn: nothing for agy to read, and the deny hook lives here.
@@ -729,12 +748,17 @@ async fn list_agy_models(bin: &str) -> Result<Vec<(String, String)>, AgyError> {
         kind: ErrorKind::Permanent,
     })?;
     let pid = child.id();
-    let timer = tokio::spawn(async move {
-        tokio::time::sleep(MODELS_TIMEOUT).await;
-        signal_group(pid, libc::SIGKILL);
-    });
+    let mut listing = Listing {
+        pid,
+        timer: tokio::spawn(async move {
+            tokio::time::sleep(MODELS_TIMEOUT).await;
+            signal_group(pid, libc::SIGKILL);
+        }),
+        ended: false,
+    };
     let output = child.wait_with_output().await;
-    timer.abort();
+    listing.ended = true;
+    drop(listing);
     let output = output.map_err(|error| AgyError {
         message: format!("agy models failed: {error}"),
         kind: ErrorKind::Transient,
@@ -756,6 +780,23 @@ async fn list_agy_models(bin: &str) -> Result<Vec<(String, String)>, AgyError> {
         detail
     };
     Err(AgyError { message, kind })
+}
+
+/// An `agy models` run (its own process group). Dropped before it ended (a
+/// cancelled turn, the worker shutting down), the group is killed.
+struct Listing {
+    pid: Option<u32>,
+    timer: tokio::task::JoinHandle<()>,
+    ended: bool,
+}
+
+impl Drop for Listing {
+    fn drop(&mut self) {
+        self.timer.abort();
+        if !self.ended {
+            signal_group(self.pid, libc::SIGKILL);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -927,6 +968,20 @@ mod tests {
             resolve_agy_binary("", None, &home),
             found("agy", BinarySource::Path)
         );
+        // A turn runs agy from its own workspace: a relative path is resolved against the worker's cwd now.
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(
+            resolve_agy_binary("", Some("./bin/agy"), &home),
+            found(
+                &cwd.join("bin").join("agy").to_string_lossy(),
+                BinarySource::Env
+            )
+        );
+        assert_eq!(
+            resolve_agy_binary("", Some("agy"), &home),
+            found("agy", BinarySource::Env),
+            "a bare name stays a PATH lookup"
+        );
         let local = home.join(".local").join("bin");
         std::fs::create_dir_all(&local).unwrap();
         std::fs::write(local.join("agy"), "").unwrap();
@@ -967,6 +1022,14 @@ mod tests {
                 usage: usage.clone(),
                 truncated: true
             }
+        );
+        assert_eq!(
+            agy_turn_result(done("max_turn_requests", 0), "agy", "build-box"),
+            TurnResult::Ok {
+                usage: usage.clone(),
+                truncated: true
+            },
+            "agy's request limit cut the answer short"
         );
         assert!(matches!(
             agy_turn_result(done("refusal", 0), "agy", "build-box"),

@@ -79,12 +79,13 @@ again** button.
   of a stub MCP server named `iii`, so the model calls them with real
   structured arguments. agy launches the stub as this same binary,
   `provider-antigravity mcp-stub <tools.json>`, with the tool list written to
-  the turn's workspace. Bus ids are encoded as `engine__workers__list`.
+  the turn's workspace. Bus ids are encoded as `engine__workers__list`; ids
+  that encode alike get `_2`, `_3`.
   The stub never runs anything.
   - A `.agents/hooks.json` `PreToolUse` hook in the workspace denies every tool
     call before it runs.
   - Each blocked call to an `iii` tool becomes a router `function_call`, with
-    agy's `toolSummary` stripped.
+    agy's `toolSummary` stripped unless the function declares it.
   - 300 ms after the last call of a batch, the client sends `session/cancel`,
     so the model never spends a step reacting to the block.
 

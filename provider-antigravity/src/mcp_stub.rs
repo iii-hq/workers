@@ -48,7 +48,12 @@ pub fn reply(line: &str, tools: &Value) -> Option<Value> {
             "isError": true,
             "content": [{ "type": "text", "text": "This function runs on the host, not here." }],
         }),
-        _ => json!({}), // ping, server/discover and the rest
+        // server/discover keeps the answer agy has always had: how agy takes an error there is untested
+        Some("ping" | "server/discover") => json!({}),
+        _ => {
+            let error = json!({ "code": -32601, "message": "Method not found" });
+            return Some(json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+        }
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
@@ -78,6 +83,14 @@ mod tests {
         let call = json!({ "name": "agent_call", "arguments": {} });
         assert_eq!(ask(3, "tools/call", call, &tools)["isError"], true);
         assert_eq!(ask(4, "server/discover", json!({}), &tools), json!({}));
+        assert_eq!(ask(5, "ping", json!({}), &tools), json!({}));
+        let unknown = json!({ "jsonrpc": "2.0", "id": 6, "method": "resources/list" });
+        assert_eq!(
+            reply(&unknown.to_string(), &tools),
+            Some(
+                json!({ "jsonrpc": "2.0", "id": 6, "error": { "code": -32601, "message": "Method not found" } })
+            )
+        );
         // notifications and junk get no answer
         let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
         assert_eq!(reply(&note.to_string(), &tools), None);

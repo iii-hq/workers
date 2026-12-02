@@ -58,6 +58,46 @@ pub fn temp_dir(prefix: &str) -> std::path::PathBuf {
     dir
 }
 
+/// An executable `/bin/sh` script with `body`, in a fresh directory; its path.
+pub fn script(body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = temp_dir("provider-antigravity-script").join("agy");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// An agy whose `models` never ends: it writes the pid of its `sleep` to `<script>.pid`.
+pub fn stalled_models() -> String {
+    script(r#"if [ "$1" = models ]; then sleep 30 & echo $! > "$0.pid"; wait; fi"#)
+}
+
+/// The pid `stalled_models` wrote, once it has.
+pub async fn stalled_pid(bin: &str) -> libc::pid_t {
+    for _ in 0..400 {
+        if let Some(pid) = std::fs::read_to_string(format!("{bin}.pid"))
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+        {
+            return pid;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("agy models never started");
+}
+
+/// Waits (at most 3 s) for process `pid` to be gone.
+pub async fn gone(pid: libc::pid_t) -> bool {
+    for _ in 0..120 {
+        // SAFETY: signal 0 only checks that the process exists.
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    false
+}
+
 /// agy at `bin` (shared, so a test can change it). Its home and data dir do
 /// not exist: no sign-in hints, and nothing of the real agy's is touched.
 pub fn agent(bin: &Arc<RwLock<String>>) -> Antigravity {

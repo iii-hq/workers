@@ -56,7 +56,8 @@ function Command({ text }) {
   );
 }
 
-// Polls while the screen is open and visible, so a saved path or a finished sign-in shows up by itself.
+// Polls while the screen is open and visible, so a saved path, a finished sign-in or a catalog the
+// worker re-registered by itself shows up without Check again.
 function useStatus(host, withModels) {
   const [status, setStatus] = React.useState(null);
   const [error, setError] = React.useState(null);
@@ -88,7 +89,10 @@ function useStatus(host, withModels) {
     load();
     loadModels();
     const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') load();
+      if (document.visibilityState === 'visible') {
+        load();
+        loadModels();
+      }
     }, POLL_MS);
     return () => clearInterval(timer);
   }, [load, loadModels]);

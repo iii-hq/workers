@@ -134,12 +134,17 @@ where
         "Internal: reload provider-antigravity settings when they change.",
         move || {
             let (engine, apply) = (engine.clone(), apply.clone());
-            // the event never carries the value
+            // the event never carries the value; a save is not lost to a configuration outage
             async move {
-                reload(&engine, apply.as_ref()).await;
+                let mut delay = RETRY;
+                while !reload(&engine, apply.as_ref()).await {
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(MAX_RETRY);
+                }
             }
         },
     );
-    // An update between the first read and the observer reached no one.
-    reload_on_change.run().await;
+    // An update between the first read and the observer reached no one. Off
+    // the boot path: the value was already applied once, and this pass retries.
+    tokio::spawn(async move { reload_on_change.run().await });
 }

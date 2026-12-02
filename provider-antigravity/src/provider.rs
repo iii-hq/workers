@@ -26,6 +26,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
+use tokio::task::AbortHandle;
 
 use crate::acp::{TurnEvent, fired};
 use crate::antigravity::{
@@ -132,6 +133,8 @@ struct TokenCache {
 struct Rebind {
     requested: bool,
     running: Option<Shared<BoxFuture<'static, ()>>>,
+    /// The loop's task, stopped on shutdown so an `agy models` in flight goes with it.
+    task: Option<AbortHandle>,
 }
 
 pub struct Provider {
@@ -273,9 +276,12 @@ impl Provider {
         }
     }
 
-    /// Aborts every turn, then waits briefly for them to report.
+    /// Aborts every turn and the registration loop, then waits briefly for the turns to report.
     pub async fn close(&self) {
         self.shutdown.send_replace(true);
+        if let Some(task) = &lock(&self.rebind).task {
+            task.abort();
+        }
         let mut active = self.active.subscribe();
         let _ = tokio::time::timeout(SHUTDOWN_SETTLE, active.wait_for(|count| *count == 0)).await;
     }
@@ -288,7 +294,12 @@ impl Provider {
     async fn declare_once(&self) -> Result<(), String> {
         match self.agent.list_models().await {
             Ok(models) => {
-                *lock(&self.models) = models;
+                let mut known = lock(&self.models);
+                if *known != models {
+                    // The router holds the old catalog until the register below returns.
+                    self.registered.store(false, Ordering::SeqCst);
+                    *known = models;
+                }
                 *lock(&self.listing) = Some(Outcome::ok());
             }
             Err(error) => {
@@ -365,6 +376,7 @@ impl Provider {
         }
         let provider = self.clone();
         let task = tokio::spawn(async move { provider.rebind_loop().await });
+        rebind.task = Some(task.abort_handle());
         let running = async move {
             let _ = task.await;
         }
