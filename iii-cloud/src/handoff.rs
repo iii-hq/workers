@@ -2437,9 +2437,17 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
     let project = s.project.as_ref();
     // An import from the add-project steps is of the folder being added; a
     // candidate left from an add the person cancelled is not.
+    // Any other hand-off is of an environment: the page's project only when that environment is
+    // one of its own, else no repository, project or checkout (never the page's other project).
     let source = match (h.kind, h.candidate, s.candidate.as_ref()) {
         (HandoffKind::Import, true, Some(c)) => Some(c),
-        _ => project,
+        (HandoffKind::Import, ..) => project,
+        _ => project.filter(|p| {
+            p.environment
+                .as_ref()
+                .is_some_and(|e| e.id == h.environment_id)
+                || p.environments.iter().any(|e| e.id == h.environment_id)
+        }),
     };
     // The environment this hand-off was made for, not the page's current pick
     // (the add-project import is of the candidate's own).

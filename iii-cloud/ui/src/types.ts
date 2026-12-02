@@ -435,6 +435,8 @@ export type ChangeEvent = {
   terminal: boolean
   summary: string
   record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts
+  /** Grows with every event: events can arrive out of order, and an older one than a record's last is dropped. */
+  rev?: number
 }
 
 // The agent's live hand-off (`status.agent`), from `iii-cloud::handoff`.

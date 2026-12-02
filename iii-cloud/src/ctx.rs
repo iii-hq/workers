@@ -314,6 +314,7 @@ impl Ctx {
             terminal,
             summary,
             record: serde_json::to_value(record).unwrap_or(Value::Null),
+            rev: next_rev(),
         });
     }
 
@@ -323,6 +324,20 @@ impl Ctx {
             .map(|t| t * n as u32)
             .unwrap_or(Duration::from_secs(n))
     }
+}
+
+fn next_rev() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as u64);
+    let prev = LAST
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
+            Some(now.max(last + 1))
+        })
+        .unwrap_or(0);
+    now.max(prev + 1)
 }
 
 pub fn now() -> String {

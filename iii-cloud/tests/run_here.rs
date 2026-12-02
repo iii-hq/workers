@@ -165,7 +165,7 @@ async fn run_here_passes_all_seven_stages_on_the_fixture_app() {
 #[tokio::test]
 #[ignore = "needs docker and the network to pull the image"]
 async fn run_here_default_postgres_image_has_pgvector_and_the_clouds_roles() {
-    let image = Config::default().postgres_image;
+    let image = iii_cloud::run::POSTGRES_IMAGE;
     let name = format!("iii-cloud-run-pg-vectest-{}", std::process::id());
     let docker = |args: &[&str]| Command::new("docker").args(args).output().unwrap();
     let started = docker(&[
@@ -176,7 +176,7 @@ async fn run_here_default_postgres_image_has_pgvector_and_the_clouds_roles() {
         &name,
         "-e",
         "POSTGRES_PASSWORD=pw",
-        &image,
+        image,
     ]);
     assert!(
         started.status.success(),

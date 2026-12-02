@@ -109,7 +109,6 @@ cloud_url: https://cloud.iii.dev   # the console; calls go to its functions at <
 iii_bin: iii                       # the iii the run here uses; it must be the version iii cloud's engine runs
 gh_bin: gh                         # the GitHub CLI the check asks whether you are logged in (`gh auth status`)
 merge_method: squash               # merge, squash or rebase: the gh pr merge flag
-postgres_image: pgvector/pgvector:pg17        # the local Postgres for a database resource
 run_timeout_s: 900                 # the whole run here, from install to healthcheck
 data_dir: data/iii-cloud           # records and run logs, relative to the compose directory
 auto_fix: false                    # true: a check the person starts hands the agent every problem that is its to fix by itself. Off: the person picks one item or all on the page

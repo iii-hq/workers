@@ -45,6 +45,23 @@ impl Manifest {
             .unwrap_or_default()
     }
 
+    /// The containers that register with the engine: all but the one `cloud.web` serves `/` from
+    /// (`serve: container`, the default), a plain server iii cloud never waits on to register.
+    pub fn worker_names(&self) -> Vec<String> {
+        let web = self.cloud().and_then(|c| c.get("web")).filter(|w| {
+            w.get("serve")
+                .and_then(Value::as_str)
+                .unwrap_or("container")
+                == "container"
+        });
+        let web = web.and_then(|w| w.get("container")).and_then(Value::as_str);
+        self.containers()
+            .into_iter()
+            .map(|(n, _)| n)
+            .filter(|n| Some(n.as_str()) != web)
+            .collect()
+    }
+
     /// The directory of a `path://` container's worker.
     pub fn path_worker_dir(&self, container: &Value) -> Option<PathBuf> {
         let rest = container.get("worker")?.as_str()?.strip_prefix("path://")?;
@@ -138,7 +155,7 @@ impl Manifest {
         })
     }
 
-    /// `cloud.web.api.prefix` and `strip` (default false).
+    /// `cloud.web.api.prefix` and `strip` (default true, as iii cloud's plan has it).
     pub fn web_prefix(&self) -> (Option<String>, bool) {
         let api = self
             .cloud()
@@ -151,7 +168,7 @@ impl Manifest {
         let strip = api
             .and_then(|a| a.get("strip"))
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(true);
         (prefix, strip)
     }
 
@@ -1183,7 +1200,12 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
         let manifest = rel(i.workspace, &m.file);
         let mut seen: Vec<&str> = vec![];
         for u in &uses {
-            if seen.contains(&u.name.as_str()) || bindings.contains(&u.name) {
+            // iii cloud sets `IIICLOUD_*` on every deployment and iii sets `III_*`: never the person's.
+            if seen.contains(&u.name.as_str())
+                || bindings.contains(&u.name)
+                || u.name.starts_with("IIICLOUD_")
+                || u.name.starts_with("III_")
+            {
                 continue;
             }
             let name = u.name.as_str();
