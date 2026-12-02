@@ -387,11 +387,17 @@ describe('the next-action card: when two states apply, the first of the order wi
   })
 
   it('a failed deployment while the folder has moved on (newer commits): deploy again', () => {
-    const newer = [{ sha: 'f'.repeat(40), message: 'Fix the migration' }]
-    expect(next(dev({ deploys: [failed7, ...devDeploys] }, { ...clean, not_served: newer })).state).toBe('deploy')
-    // The only commit the folder has beyond the environment is the one that failed: it is still the failure.
-    const same = [{ sha: failed7.commit.sha, message: 'Add slow-query stats' }]
-    expect(next(dev({ deploys: [failed7, ...devDeploys] }, { ...clean, not_served: same })).state).toBe('failed')
+    const newer = { sha: 'f'.repeat(40), message: 'Fix the migration' }
+    const same = { sha: failed7.commit.sha, message: 'Add slow-query stats' }
+    const state = (not_served: { sha: string; message: string }[]) =>
+      next(dev({ deploys: [failed7, ...devDeploys] }, { ...clean, not_served })).state
+    // The failed commit is in the list under a newer one: the folder moved past it.
+    expect(state([newer, same])).toBe('deploy')
+    // It is the newest of the list: still the failure.
+    expect(state([same])).toBe('failed')
+    expect(state([same, newer])).toBe('failed')
+    // Not in the list at all (a fix branch, a teammate's push): the failure keeps its card.
+    expect(state([newer])).toBe('failed')
   })
 
   it('a pull request beats the folder when nothing is live, and never when something is', () => {
@@ -644,7 +650,9 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
     await settle()
     expect(reads(h).filter((p) => p.endsWith('/plan')).length).toBe(before + 1)
     await click(btn('Ask your agent to fix them'))
-    expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
+    // No automatic fix: nothing asks the agent but the check's own hand-off, never a bare check.
+    expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(false)
+    expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({ kind: 'ready' })
   })
 
   it('Check again says it reads until iii cloud answers, then when it read: the same answer still shows it ran', async () => {

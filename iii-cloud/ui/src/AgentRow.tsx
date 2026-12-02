@@ -2,9 +2,9 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog } from '@iii-dev/console-ui'
 import { type ReactNode, useState } from 'react'
 import { clearRefusal, useLaunch } from './asked'
-import { canOpenChat, chatOf, handOff, openChatFor } from './handoff'
+import { canOpenChat, chatOf, handOff, handoffTarget, openChatFor, reopenDraft } from './handoff'
 import { hubOf, useActions } from './hub'
-import { ACTIVE_AGENT, chatDidntStart, isFailedDeploy } from './model'
+import { ACTIVE_AGENT, chatDidntStart, unsent } from './model'
 import { Dot, ErrorPanel, Notice } from './parts'
 import type { AgentRun, Status } from './types'
 
@@ -100,7 +100,16 @@ export function AgentControls({
   chat?: string | false
 }) {
   const id = chat ? chatOf(agent) : null
-  const open = id && canOpenChat(host) ? () => openChatFor(host, id) : null
+  const launching = useLaunch()?.kind === 'launching'
+  // A draft this tab lost has no chat to open: the same button hands off again, into a new draft.
+  const lost = !!chat && !id && unsent(agent)
+  const status = lost ? hubOf(host).get().status : null
+  const open =
+    id && canOpenChat(host)
+      ? () => openChatFor(host, id)
+      : status && host.chat?.compose && !launching
+        ? () => void reopenDraft(host, status)
+        : null
   return (
     <span className="iii-cloud-agent-acts">
       {open ? (
@@ -189,18 +198,8 @@ export function LaunchNote({ check }: { check?: string | null }) {
 export function ChatDidntStart({ host, status }: { host: Host; status: Status }) {
   const launching = useLaunch()?.kind === 'launching'
   if (!chatDidntStart(status)) return null
-  const brief = status.handoff_brief
-  const kind = status.agent?.kind ?? brief?.kind ?? 'ready'
+  const { kind, deploy, more } = handoffTarget(status)
   if (kind === 'ready' && status.check?.ready) return null
-  const named = brief?.kind === 'deploy_fix' ? brief.deploy?.id : undefined
-  // The deployment the brief names, else the environment's newest failed one (an older worker's brief names none).
-  const envId = status.project?.environment?.id
-  const deploy =
-    kind === 'deploy_fix'
-      ? named
-        ? status.deploys.find((d) => d.id === named)
-        : status.deploys.find((d) => d.environment_id === envId && isFailedDeploy(d))
-      : undefined
   return (
     <div className="iii-cloud-body">
       <Notice
@@ -220,7 +219,7 @@ export function ChatDidntStart({ host, status }: { host: Host; status: Status })
                 undefined,
                 undefined,
                 // The whole way goes again as the person chose it.
-                kind === 'auto' && brief?.auto?.mode ? { mode: brief.auto.mode } : {},
+                more,
               )
             }
           >

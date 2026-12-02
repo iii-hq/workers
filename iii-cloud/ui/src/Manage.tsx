@@ -7,6 +7,7 @@ import { compareUrl } from './commits'
 import { DeploymentRecord, Deployments, useMembers } from './EnvDeploys'
 import {
   blockedNext,
+  crashLoopOf,
   deploysFrom,
   LiveNow,
   liveOf,
@@ -253,8 +254,11 @@ function EnvHome({
   const failed = next.state === 'failed' ? (status.deploys.find((d) => d.id === next.deployId) ?? null) : null
   const missing = useMissing(host, status, envId, failed, live)
   const target = rollbackTarget(cloud?.deployments)
-  const restarting = !!watch.open && !!watch.seen?.names.length
-  const names = restarting ? (watch.seen?.names ?? []) : []
+  // The warning card shows whenever iii cloud says a worker keeps restarting, in the window or after it; the quiet
+  // watch strip is the window's only.
+  const seen = watch.open ? watch.seen : live ? crashLoopOf(health, live.since) : null
+  const restarting = !!seen?.names.length
+  const names = restarting ? (seen?.names ?? []) : []
   useEffect(() => setRestarting(envId, names), [envId, names.join()])
   useEffect(() => () => setRestarting(envId, []), [envId])
   return (
@@ -266,7 +270,7 @@ function EnvHome({
             host={host}
             status={status}
             envId={envId}
-            watch={watch}
+            watch={{ ...watch, health, seen }}
             target={target}
             onRollback={setRollingBack}
             go={go}
@@ -417,7 +421,7 @@ function EnvHome({
           envId={envId}
           target={rollingBack}
           cloud={cloud}
-          restarting={watch.seen?.names ?? []}
+          restarting={seen?.names ?? []}
           onClose={() => setRollingBack(null)}
           onDone={() => {
             setRollingBack(null)

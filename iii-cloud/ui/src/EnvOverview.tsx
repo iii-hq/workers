@@ -24,6 +24,7 @@ import { retryPayload } from './CheckStage'
 import { sameCommit } from './commits'
 import { useMembers } from './EnvDeploys'
 import { type Again, LogsCell, MachinesCell } from './EnvSide'
+import { FixButton } from './FailureCard'
 import { needsYou } from './findings'
 import { useMachinesStream } from './follow'
 import { handOff } from './handoff'
@@ -48,7 +49,6 @@ import {
   needsAction,
   plural,
   roleOf,
-  sendLabel,
   servingDeploy,
   sha7,
   sourceLabel,
@@ -369,7 +369,13 @@ export function nextAction(
 
   const newest = mine[0]
   const failed = newest && isFailedDeploy(newest) ? newest : null
-  if (c?.ready && !(live && sameCommit(live.sha, c.commit)) && !(failed && sameCommit(failed.commit.sha, c.commit))) {
+  // A stale check is refused by Deploy: the next state applies instead.
+  if (
+    c?.ready &&
+    !s.check_stale &&
+    !(live && sameCommit(live.sha, c.commit)) &&
+    !(failed && sameCommit(failed.commit.sha, c.commit))
+  ) {
     const commits = c.commits?.length ?? 0
     const made = c.plan.confirmations.resources.length
     const facts = [commits ? plural(commits, 'commit') : null, made ? `${plural(made, 'new resource')}` : null]
@@ -377,7 +383,7 @@ export function nextAction(
       state: 'passed',
       wait: true,
       primary: true,
-      title: `${sha7(c.commit)} passed the check at ${clock(c.checked_at)}`,
+      title: `${sha7(c.commit)} passed the check at ${when(c.checked_at)}`,
       detail: `${facts.filter(Boolean).join(', ')}${facts.some(Boolean) ? '. ' : ''}It waits for you.`,
       action: { label: 'Review and deploy', kind: 'go', to: { at: 'deploy', env: envId } },
     }
@@ -387,7 +393,9 @@ export function nextAction(
   // Secret-like files stay on this machine: counted apart, by number only.
   const secrets = secretsNote(p?.checkout.changed_files ?? [])
   const notServed = p?.checkout.not_served ?? []
-  const folderMoved = notServed.length > 0 && !(failed && sameCommit(notServed[0].sha, failed.commit.sha))
+  // The folder moved past the failure only when the failed commit is in the list and is not its newest entry; a commit
+  // that isn't there (the agent's fix branch, a teammate's push) is still the newest failure.
+  const folderMoved = !!failed && notServed.findIndex((x) => sameCommit(x.sha, failed.commit.sha)) > 0
   if (failed && !folderMoved) {
     const past = wentLiveOf(mine, 5)
     const [lo, hi] = [Math.min(...past.map((p) => p.total)), Math.max(...past.map((p) => p.total))]
@@ -560,6 +568,11 @@ export function NextCard({
   const press = () => {
     if (act?.kind === 'go') return go(act.to)
     if (act?.kind !== 'check') return
+    // "Ask your agent to fix it": with no automatic fix, nothing asks it but this hand-off of the check's problems.
+    if (next.state === 'blocked' && !status.auto_fix) {
+      void handOff(host, status, 'ready').then((ok) => ok && go({ at: 'deploy', env: envId }))
+      return
+    }
     // The check runs on; the Deploy place shows it from the hub's `checking` count.
     // The compose file picked when the project was put on iii cloud, until a newer check answers it.
     void call('check', 'iii-cloud::check', retryPayload(host, status))
@@ -921,6 +934,17 @@ export function useWatch(host: Host, status: Status, envId: string, serving: Ser
 }
 export type Watch = ReturnType<typeof useWatch>
 
+/**
+ * A worker that keeps restarting outside the watch window: only iii cloud's own word for it (a crash loop in its
+ * health) counts, as the 10-minute window's "twice since it went live" does not apply any more.
+ */
+export function crashLoopOf(health: Health | null | undefined, since: string): Watch['seen'] {
+  if (!health) return null
+  const seen = watchOf(health, since)
+  const looping = (health.workers ?? []).filter((w) => w.crashloop).map((w) => w.worker)
+  return { ...seen, names: seen.names.filter((n) => looping.includes(n)) }
+}
+
 const listOf = (names: string[]) => (names.length > 2 ? `${names.length} workers` : names.join(' and '))
 
 /** The card at the top while a worker keeps restarting: what it is, and the two ways out. */
@@ -951,12 +975,7 @@ export function WatchWarn({
   const why = seen.why(first) ?? `${plural(seen.count(first), 'restart')} since #${serving.number} went live.`
   const title = `${listOf(names)} ${one ? 'keeps' : 'keep'} restarting since #${serving.number} went live`
   const detail = `${why} Calls to ${listOf(names)} fail while ${one ? 'it restarts' : 'they restart'}${others ? `; the other ${plural(others, 'worker')} ${others === 1 ? 'is' : 'are'} fine` : ''}.`
-  const fix = () => {
-    const sentence = `${title} on ${status.project?.environments.find((e) => e.id === envId)?.name ?? 'the environment'}. ${why} Find the cause and fix it.`
-    void handOff(host, status, 'deploy_fix', servingDeploy(status, envId) ?? undefined, undefined, sentence).then(
-      (ok) => ok && go({ at: 'deploy', env: envId }),
-    )
-  }
+  const sentence = `${title} on ${status.project?.environments.find((e) => e.id === envId)?.name ?? 'the environment'}. ${why} Find the cause and fix it.`
   return (
     <section className="iii-cloud-warncard" aria-label="Next">
       <span className="iii-cloud-warncard-icon" aria-hidden>
@@ -966,9 +985,17 @@ export function WatchWarn({
         <h3 className="iii-cloud-warncard-title">{title}</h3>
         <p className="iii-cloud-desc iii-cloud-warncard-detail">{detail}</p>
       </div>
-      <Button variant="secondary" disabled={locked || !host.chat?.compose} onClick={fix}>
-        {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
-      </Button>
+      <FixButton
+        host={host}
+        status={status}
+        deploy={servingDeploy(status, envId) ?? undefined}
+        text={sentence}
+        variant="secondary"
+        disabled={locked}
+        to={{ at: 'deploy', env: envId }}
+        go={go}
+        note={false}
+      />
       {locked ? (
         <p className="iii-cloud-desc iii-cloud-warncard-detail" role="status">
           {LOCKED_WHY}

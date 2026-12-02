@@ -371,7 +371,11 @@ describe('on a narrow pane (Phone-Failed)', () => {
     expect(el.querySelectorAll('.iii-cloud-cell')).toHaveLength(0)
     expect(text()).toContain('Where it stopped')
     const bar = el.querySelector('.iii-cloud-recbar')
-    expect(bar?.querySelector('button')?.textContent).toBe('Fix with your agent')
+    expect([...(bar?.querySelectorAll('button') ?? [])].map((b) => b.textContent)).toEqual([
+      "Read #2's logs",
+      'Fix with your agent',
+      'Retry #2',
+    ])
     expect(el.querySelector('.iii-cloud-rec-head button')).toBeNull()
     expect(bar?.textContent).toContain('Its fix goes through the check, and you confirm the deploy.')
   })

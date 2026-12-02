@@ -1,14 +1,16 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Chip, Skeleton } from '@iii-dev/console-ui'
-import { Braces, FileCode, Terminal } from 'lucide-react'
+import { Braces, FileCode, RotateCw, Terminal } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { AgentBar, AgentControls, type BarMark } from './AgentRow'
 import { useCloud } from './api'
 import { clock, useLaunch } from './asked'
 import { type CheckLine, fixedDeploy, LineList, TextLink } from './CheckStage'
-import { handOff, openAgentChat } from './handoff'
+import { handOff, lostDraft, openAgentChat, reopenDraft } from './handoff'
+import { useLocked } from './hub'
 import {
   ANSI,
+  activeSameKind,
   agentAsks,
   diagnosed,
   failedStage,
@@ -27,6 +29,7 @@ import {
   when,
 } from './model'
 import { ErrorPanel, Mono, SectionCard, StatePill, useNow } from './parts'
+import { RetryDialog } from './RetryDialog'
 import type { Route } from './route'
 import type { Deploy, DiagnosisEvidence, DiagnosisView, Status, VariableNames } from './types'
 
@@ -91,6 +94,13 @@ function fixBar(
     }
   switch (a.state) {
     case 'starting':
+      if (lostDraft(status))
+        return {
+          mark: 'dashed',
+          title: "Your agent's message waits in a chat this tab lost",
+          sub: 'Open it again to send the message.',
+          acts: acts('Open it again'),
+        }
       if (unsent(a))
         return { mark: 'dashed', title: 'Send the message in the chat', sub: UNSENT, acts: acts('Open chat') }
       return {
@@ -161,22 +171,40 @@ export function FixButton({
   status,
   deploy,
   go,
+  to,
+  text,
+  variant = 'primary',
+  disabled = false,
   label = 'Fix with your agent',
   note = true,
 }: {
   host: Host
   status: Status
-  deploy: Deploy
+  /** The deployment to fix; none (a card about what serves) when the serving one is not in the worker's records. */
+  deploy?: Deploy
   go?: (r: Route) => void
+  /** Where `go` goes after the hand-off; the failed deployment's page by default. */
+  to?: Route
+  /** The sentence the agent gets instead of the failure's own. */
+  text?: string
+  variant?: 'primary' | 'secondary'
+  disabled?: boolean
   label?: string
   /** Say why the button is off when this console has no agent chat (the card that gives its own reason passes false). */
   note?: boolean
 }) {
   const launching = useLaunch()?.kind === 'launching'
   // Its chat only for the deployment it is on: another failure is handed off too (into the same agent).
-  if (fixingThis(status, deploy)) {
+  if (deploy ? fixingThis(status, deploy) : activeSameKind(status, 'deploy_fix')) {
     return (
-      <Button variant="secondary" onClick={() => openAgentChat(host, status)}>
+      <Button
+        variant="secondary"
+        onClick={() => {
+          // A draft this tab lost has no chat to open: hand off again, into a new draft.
+          if (lostDraft(status)) void reopenDraft(host, status)
+          else openAgentChat(host, status)
+        }}
+      >
         Open your agent's chat
       </Button>
     )
@@ -184,17 +212,105 @@ export function FixButton({
   return (
     <>
       <Button
-        variant="primary"
-        disabled={launching || !host.chat?.compose}
+        variant={variant}
+        disabled={disabled || launching || !host.chat?.compose}
         onClick={() => {
-          void handOff(host, status, 'deploy_fix', deploy).then((ok) => {
-            if (ok) go?.({ at: 'deploy', env: deploy.environment_id, deploy: deploy.id })
+          void handOff(host, status, 'deploy_fix', deploy, undefined, text).then((ok) => {
+            if (ok && deploy) go?.(to ?? { at: 'deploy', env: deploy.environment_id, deploy: deploy.id })
+            else if (ok && to) go?.(to)
           })
         }}
       >
         {sendLabel(status, 'deploy_fix', label)}
       </Button>
       {note && !host.chat?.compose ? <span className="iii-cloud-desc">{NO_CHAT}</span> : null}
+    </>
+  )
+}
+
+/** iii cloud's diagnosis of a failed deployment, and the variable it says is missing (or was, and is now set). */
+export function useFailureCause(host: Host, status: Status, deploy: Deploy) {
+  const diagnosis = useCloud<DiagnosisView>(host, status, deploy.environment_id, `/deployments/${deploy.id}/diagnoses`)
+  const diag = diagnosed(diagnosis.data)
+  const names = useCloud<VariableNames>(host, status, deploy.environment_id, diag ? '/variables' : null)
+  const have = (names.data?.variables ?? []).map((v) => v.name)
+  const missing = diag ? missingVariable(diag, have) : null
+  // The diagnosis named a variable, and the environment has it now: only a retry of the same commit fixes this.
+  const isSet = !!diag && !missing && !!names.data && missingVariable(diag, []) !== null
+  return { diagnosis, names, diag, missing, isSet }
+}
+
+/**
+ * A failed deployment's ways on, one row for the Next card and the failure page. A missing variable is the person's:
+ * "Set X" leads, with the retry beside it. Once it is set, the retry leads and the agent follows. Otherwise the agent
+ * comes first (a retry doesn't fix a systemic failure), then the logs, the retry, and the check of its fix.
+ */
+export function FailedActions({
+  host,
+  status,
+  deploy,
+  go,
+  onRetry,
+  hideAgent = false,
+}: {
+  host: Host
+  status: Status
+  deploy: Deploy
+  go?: (r: Route) => void
+  onRetry: (d: Deploy) => void
+  /** The agent's bar is on this page: its button would repeat it. */
+  hideAgent?: boolean
+}) {
+  const locked = useLocked(host, status)
+  const { missing, isSet } = useFailureCause(host, status, deploy)
+  const fix = fixCheck(status, deploy)
+  const env = status.project?.environments.find((e) => e.id === deploy.environment_id)?.name ?? 'the environment'
+  const retry = (variant: 'primary' | 'secondary' | 'ghost') => (
+    <Button variant={variant} disabled={locked} onClick={() => onRetry(deploy)}>
+      <RotateCw size={16} aria-hidden />
+      {`Retry #${deploy.number}`}
+    </Button>
+  )
+  if (missing) {
+    return (
+      <>
+        <Button variant="primary" onClick={() => go?.({ at: 'secrets', env: deploy.environment_id })}>
+          {`Set ${missing} in ${env}`}
+        </Button>
+        {retry('secondary')}
+      </>
+    )
+  }
+  const agent = hideAgent ? null : (
+    <FixButton
+      host={host}
+      status={status}
+      deploy={deploy}
+      go={go}
+      note={false}
+      variant={isSet ? 'secondary' : 'primary'}
+    />
+  )
+  if (isSet) {
+    return (
+      <>
+        {retry('primary')}
+        {agent}
+      </>
+    )
+  }
+  return (
+    <>
+      {fix ? (
+        <Button variant="secondary" onClick={() => go?.({ at: 'deploy', env: deploy.environment_id })}>
+          Open the check
+        </Button>
+      ) : null}
+      <Button variant="secondary" onClick={() => go?.({ at: 'logs', env: deploy.environment_id, deploy: deploy.id })}>
+        {`Read #${deploy.number}'s logs`}
+      </Button>
+      {agent}
+      {retry('ghost')}
     </>
   )
 }
@@ -231,20 +347,8 @@ export function FailureCard({
   const lines = failureTail(deploy)
   const now = useNow(15_000)
   const [opened, setOpened] = useState<Record<string, boolean>>({})
-  const diagnosis = useCloud<DiagnosisView>(host, status, deploy.environment_id, `/deployments/${deploy.id}/diagnoses`)
-  const names = useCloud<VariableNames>(
-    host,
-    status,
-    deploy.environment_id,
-    diagnosed(diagnosis.data) ? '/variables' : null,
-  )
-  const diag = diagnosed(diagnosis.data)
-  const missing = diag
-    ? missingVariable(
-        diag,
-        (names.data?.variables ?? []).map((v) => v.name),
-      )
-    : null
+  const { diagnosis, names, diag, missing } = useFailureCause(host, status, deploy)
+  const [retrying, setRetrying] = useState(false)
   const worker = deploy.error?.worker ?? f?.worker
   // Where the agent's fix is offered, the step doesn't also say "fix it by hand and push".
   const hint = missing ? rawHint : agentHint(rawHint, lines)
@@ -252,20 +356,25 @@ export function FailureCard({
   // The agent's bar only on the deployment it fixes: the page stays (it never jumps to an older check); another
   // failure keeps its own button.
   const bar = fixedDeploy(status, deploy.environment_id)?.id === deploy.id ? fixBar(host, status, now) : null
-  // A missing variable is the person's alone: the action opens the variables, never the agent.
-  const act = missing ? (
-    <Button variant="primary" onClick={secrets}>
-      {`Set ${missing} in ${env}`}
-    </Button>
-  ) : bar ? null : (
-    <FixButton host={host} status={status} deploy={deploy} note={false} />
+  // One row of actions, the Next card's too: a missing variable is the person's alone, never the agent's.
+  const act = (
+    <span className="iii-cloud-fail-actions">
+      <FailedActions
+        host={host}
+        status={status}
+        deploy={deploy}
+        go={go}
+        onRetry={() => setRetrying(true)}
+        hideAgent={!!bar}
+      />
+    </span>
   )
   // Production deploys through a pull request: the person merges it here.
   const yours = envRow?.production ? 'you merge its pull request here' : 'you confirm the deploy'
   const why = `Your agent gets these log lines and works in a separate copy. Its fix goes through the check, and ${yours}.`
   const only = 'Only you set variables. Your agent never sets or reads their values.'
   const actNote = missing ? only : host.chat?.compose ? why : NO_CHAT
-  const noteLine = <p className="iii-cloud-desc">{actNote}</p>
+  const noteLine = bar ? null : <p className="iii-cloud-desc">{actNote}</p>
   // A check of another commit made after the failure is its fix's: the line leads to it, with or without the agent.
   const fix = fixCheck(status, deploy)
   const line = fix ? (
@@ -286,8 +395,9 @@ export function FailureCard({
   ) : null
   const next = line ? <p className="iii-cloud-desc">{line}</p> : null
   // From iii cloud's list (the worker keeps only its latest records): until it is read, no line says either way.
+  // When the one that serves is this very deployment (it ended with no route), nothing "still" serves.
   const servingLine =
-    servingNumber === undefined ? null : (
+    servingNumber === undefined || servingNumber === deploy.number ? null : (
       <p className="iii-cloud-desc">
         {servingNumber
           ? `${env} still serves #${servingNumber}. Nothing changed for your users.`
@@ -386,7 +496,7 @@ export function FailureCard({
             {` · started ${when(deploy.created_at)}${origin ? ` · ${origin.origin}` : ''}${origin ? (origin.checked ? ' · checked first' : ' · deployed without a check') : ''}`}
           </p>
           {servingLine}
-          {act && !narrow ? noteLine : null}
+          {narrow ? null : noteLine}
         </div>
         {narrow ? null : act}
       </div>
@@ -471,18 +581,30 @@ export function FailureCard({
               <p className="iii-cloud-diag-step-text">
                 {missing ? `Set ${missing} in ${env}, then deploy #${deploy.number} again.` : diag.nextStep}
               </p>
-              {missing || !act ? null : (
+              {missing || bar ? null : (
                 <p className="iii-cloud-desc">Your agent can do this: use Fix with your agent.</p>
               )}
             </div>
           </div>
         </SectionCard>
       ) : null}
-      {narrow && act ? (
+      {narrow ? (
         <div className="iii-cloud-recbar">
           {act}
           {noteLine}
         </div>
+      ) : null}
+      {retrying ? (
+        <RetryDialog
+          host={host}
+          status={status}
+          deploy={deploy}
+          onClose={() => setRetrying(false)}
+          onDone={(id) => {
+            setRetrying(false)
+            if (id) go?.({ at: 'deploy', env: deploy.environment_id, deploy: id })
+          }}
+        />
       ) : null}
     </div>
   )

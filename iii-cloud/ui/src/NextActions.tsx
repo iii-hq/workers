@@ -3,15 +3,13 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
-import { GitPullRequest, RotateCw } from 'lucide-react'
+import { GitPullRequest } from 'lucide-react'
 import { useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { between } from './commits'
 import { type Promote, servingOf } from './EnvOverview'
-import { FixButton, fixCheck } from './FailureCard'
 import { hubOf, useActions, useLocked } from './hub'
 import { ErrorPanel, Mono } from './parts'
-import type { Route } from './route'
 import type { CloudCommit, CommitFeed, Deploy, Health, LogHistogram, Promoted, Status } from './types'
 
 type Serving = { number: number; sha: string }
@@ -71,40 +69,7 @@ export function usePromote(host: Host, status: Status, envId: string, serving: S
   }
 }
 
-/** Read its logs, retry it (the person's write), or hand it to the agent, which comes first: a retry doesn't fix a systemic failure. */
-export function FailedActions({
-  host,
-  status,
-  deploy,
-  go,
-  onRetry,
-}: {
-  host: Host
-  status: Status
-  deploy: Deploy
-  go: (r: Route) => void
-  onRetry: (d: Deploy) => void
-}) {
-  const locked = useLocked(host, status)
-  const fix = fixCheck(status, deploy)
-  return (
-    <>
-      {fix ? (
-        <Button variant="secondary" onClick={() => go({ at: 'deploy', env: deploy.environment_id })}>
-          Open the check
-        </Button>
-      ) : null}
-      <Button variant="secondary" onClick={() => go({ at: 'logs', env: deploy.environment_id, deploy: deploy.id })}>
-        {`Read #${deploy.number}'s logs`}
-      </Button>
-      <FixButton host={host} status={status} deploy={deploy} go={go} />
-      <Button variant="ghost" disabled={locked} onClick={() => onRetry(deploy)}>
-        <RotateCw size={16} aria-hidden />
-        {`Retry #${deploy.number}`}
-      </Button>
-    </>
-  )
-}
+export { FailedActions } from './FailureCard'
 
 /**
  * "Open a pull request with dev's #21": the worker runs the person's `gh` (iii-cloud::promote, denied to agents).
