@@ -3094,14 +3094,60 @@ async fn a_description_alone_while_a_reply_is_kept_carries_the_go_on_note() {
     );
 }
 
-/// The same call with no reply text continues like any tool step.
+/// The same call with no reply text, and no reply kept, continues like any
+/// tool step: its result carries no go-on note.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_description_alone_in_its_step_asks_the_model_again() {
-    let (result, calls, _) = generate(describe_reply(false)).await;
+    let (result, calls, turn) = generate(describe_reply(false)).await;
     assert_eq!(result.unwrap().next_step, Some(2));
     assert!(
         calls
             .iter()
             .any(|(function, _)| function == "harness::turn")
     );
+    let result = calls
+        .iter()
+        .find(|(function, data)| {
+            function == "session::append" && data["message"]["role"] == "function_result"
+        })
+        .map(|(_, data)| data["message"].clone())
+        .expect("the call's result is written");
+    assert!(result["details"]["next"].is_null(), "{result}");
+    assert!(
+        !result.to_string().contains(crate::description::GO_ON_NOTE),
+        "{result}"
+    );
+    assert!(turn["kept_reply"].is_null(), "{turn}");
+}
+
+/// Step 1 of a turn holding a kept reply, on the last step the cap allows.
+async fn step_one_keeping_a_reply_at_the_step_cap(
+    deps: Deps,
+) -> Result<TurnStepResult, HarnessError> {
+    let cfg = deps.cfg().await;
+    let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    record.options.max_turns = 3;
+    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+        .await
+        .unwrap();
+    step_one_keeping_a_reply(deps).await
+}
+
+/// A description alone at the step cap, while an earlier reply is kept, ends
+/// the turn on that reply instead of the max_turns notice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_description_alone_at_the_step_cap_ends_on_the_kept_reply() {
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(false)),
+        json!({}),
+        step_one_keeping_a_reply_at_the_step_cap,
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Paris is the capital of France.", "{turn}");
 }

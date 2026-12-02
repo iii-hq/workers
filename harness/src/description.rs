@@ -227,7 +227,8 @@ pub fn write_failed(error: &HarnessError) -> ResultData {
 /// Whether a step's only calls are `harness::set-description`, in an
 /// assistant message that already has reply text: the turn loop then keeps
 /// that text as the turn's answer. While it stays kept (until other work
-/// runs), every description result carries [`GO_ON_NOTE`]. `call_ids` are the step's dispatched calls' function ids.
+/// runs), every description result carries [`GO_ON_NOTE`]. `call_ids` are
+/// the step's dispatched calls' function ids.
 pub fn describes_beside_reply<'a>(
     mut call_ids: impl Iterator<Item = &'a str>,
     has_reply_text: bool,
@@ -248,9 +249,10 @@ pub fn describes_beside_reply<'a>(
 /// such turns before their work, at the turn's start and after other work
 /// alike. So the turn goes on, and the model ends it itself once the work is
 /// done; the note never nudges it to stop, since that cut turns short. It
-/// leads with the answered case: a note opening on "the turn goes on" drew a
-/// confirmation that replaced the kept answer, or a repeat of it.
-pub const GO_ON_NOTE: &str = "Your text above is kept as your answer. If it already answers the user, reply with no text at all: no confirmation, no summary, no repeat, and no mention of the description. If work remains, make your next call, and end with your final reply once it is done.";
+/// leads with the answered case, as a condition: a note opening on "the turn
+/// goes on" drew a confirmation that replaced the kept answer, or a repeat of
+/// it, and one stating the text is the answer could end an announcement.
+pub const GO_ON_NOTE: &str = "If your text above already answers the user, it is kept as your answer: reply with no text at all (no confirmation, no summary, no repeat, and no mention of the description). If work remains, make your next call, and end with your final reply once it is done.";
 
 /// Whether any of these calls is not `harness::set-description`.
 pub fn did_other_work<'a>(mut function_ids: impl Iterator<Item = &'a str>) -> bool {
@@ -258,8 +260,8 @@ pub fn did_other_work<'a>(mut function_ids: impl Iterator<Item = &'a str>) -> bo
 }
 
 /// The description's result while a reply is kept, with [`GO_ON_NOTE`] as
-/// `next`, its content kept
-/// (a failed write's error included) and the note added after it.
+/// `next`, its content kept (a failed write's error included) and the note
+/// added after it.
 pub fn with_go_on(mut data: ResultData) -> ResultData {
     if let Value::Object(details) = &mut data.details {
         details.insert("next".into(), Value::String(GO_ON_NOTE.into()));
@@ -508,7 +510,9 @@ mod tests {
         assert!(texts[0].contains("\"ok\":true"), "{texts:?}");
         assert_eq!(texts[1], GO_ON_NOTE);
         assert!(!GO_ON_NOTE.contains("end your turn now"));
-        assert!(GO_ON_NOTE.starts_with("Your text above is kept as your answer"));
+        // A condition, never a plain statement that the text is the answer:
+        // the text can be an announcement of work still to do.
+        assert!(GO_ON_NOTE.starts_with("If your text above already answers the user"));
         assert!(GO_ON_NOTE.contains("reply with no text at all"));
         assert!(GO_ON_NOTE.contains("no confirmation"));
         assert!(GO_ON_NOTE.contains("no repeat"));
