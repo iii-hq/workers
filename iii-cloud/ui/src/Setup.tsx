@@ -508,17 +508,12 @@ function Confirm({
       setEnvPick(envId ?? null)
     }
     if (!envId) return
-    const used = await actions.call(
-      'use',
-      'iii-cloud::project::use',
-      {
-        path: project.path,
-        ...(cpId ? { cloud_project_id: cpId } : {}),
-        environment_id: envId,
-        mode,
-      },
-      { changesSource: true },
-    )
+    const used = await actions.call('use', 'iii-cloud::project::use', {
+      path: project.path,
+      ...(cpId ? { cloud_project_id: cpId } : {}),
+      environment_id: envId,
+      mode,
+    })
     if (used === null) return
     // The compose file the row shows is the one the later check uses, always: with none, the worker takes the
     // one the environment's newest check used, which can be another. An older pick (a refused Change) never

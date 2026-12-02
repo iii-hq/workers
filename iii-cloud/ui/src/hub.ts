@@ -384,13 +384,7 @@ export function useActions(host: Host) {
     }
   }, [])
   const call = useCallback(
-    async <T>(
-      key: string,
-      id: string,
-      payload: Record<string, unknown> = {},
-      /** Kept for callers that still say it; the worker's `check_stale` now tells the page. */
-      _opts: { changesSource?: boolean } = {},
-    ): Promise<T | null> => {
+    async <T>(key: string, id: string, payload: Record<string, unknown> = {}): Promise<T | null> => {
       setBusy(key)
       setError(null)
       const isCheck = id === 'iii-cloud::check'
