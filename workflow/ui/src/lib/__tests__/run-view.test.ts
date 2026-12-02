@@ -158,10 +158,7 @@ describe('buildRunView', () => {
     expect(view.phases[0]).toMatchObject({ done: 1, total: 2 })
     expect(view.phases.at(-1)).toMatchObject({ phase: '', done: 0, total: 1 })
     expect(view.title).toBe('Work +5')
-    expect(runFacts(view)).toBe(
-      // verify and work#it1 started, but their usage is missing.
-      '2/8 done · 1 running · 1 failed · ≥1.5k tokens · ≥$0.423',
-    )
+    expect(runFacts(view)).toBe('2/8 done · 1 running · 1 failed · ≥1.5k tokens · ≥$0.423')
     expect(runMark(view, T)).toEqual({
       tone: 'accent',
       pulse: true,
@@ -216,7 +213,7 @@ describe('buildRunView', () => {
     expect(runMark(view, T)).toEqual({ tone: 'alert', text: 'failed' })
   })
 
-  it('marks totals over part of the nodes, and opens only sessions that were sent', () => {
+  it('opens only sessions that were sent', () => {
     const view = buildRunView(
       { runId: 'r_x', at: 1 },
       parsed({
@@ -235,26 +232,29 @@ describe('buildRunView', () => {
     )
     const [a, b] = view.phases.flatMap((phase) => phase.nodes)
     expect([a.sessionId, b.sessionId]).toEqual(['wf_r_x_a@r0', undefined])
-    expect(runFacts(view)).toBe('2/3 done · ≥1.5k tokens')
   })
 
-  it('marks totals that miss a started node whose usage read failed', () => {
-    const view = buildRunView(
-      { runId: 'r_x', at: 1 },
-      parsed({
-        status: 'completed',
-        nodes: { a: 'done', b: 'done' },
-        node_details: {
-          a: {
-            state: 'done',
-            started_at: 1,
-            usage: { input_tokens: 1500, cost_usd: 0.5 },
-          },
-          b: { state: 'done', started_at: 2 },
-        },
-      }),
-    )
-    expect(runFacts(view)).toBe('2 nodes · ≥1.5k tokens · ≥$0.500')
+  it("shows the worker's total over every attempt, marked when it misses part", () => {
+    const run = (usage?: Record<string, unknown>) =>
+      runFacts(
+        buildRunView(
+          { runId: 'r_x', at: 1 },
+          parsed({
+            status: 'completed',
+            nodes: { a: 'done', b: 'done' },
+            usage,
+            // A node's usage covers its current attempt only: never summed here.
+            node_details: {
+              a: { state: 'done', started_at: 1, usage: { input_tokens: 90000, cost_usd: 9 } },
+              b: { state: 'done', started_at: 2 },
+            },
+          }),
+        ),
+      )
+    expect(run({ input_tokens: 1500, cost_usd: 0.5, complete: true })).toBe('2 nodes · 1.5k tokens · $0.500')
+    expect(run({ input_tokens: 1500, cost_usd: 0.5, complete: false })).toBe('2 nodes · ≥1.5k tokens · ≥$0.500')
+    expect(run({ input_tokens: null, cost_usd: null, complete: false })).toBe('2 nodes')
+    expect(run()).toBe('2 nodes')
   })
 
   describe('a node whose transient retry left generations without usage', () => {
@@ -281,11 +281,11 @@ describe('buildRunView', () => {
         }),
       )
       const [, explore] = view.phases.flatMap((phase) => phase.nodes)
-      return { view, explore }
+      return { explore }
     }
 
     it('reads no known counter as an unknown count, never 0 tokens', () => {
-      const { view, explore } = run({
+      const { explore } = run({
         input_tokens: null,
         output_tokens: null,
         cache_read_tokens: null,
@@ -294,31 +294,27 @@ describe('buildRunView', () => {
       })
       expect(explore.tokens).toBeNull()
       expect(nodeFacts(explore)).toBe('codex/gpt-6.1-terra')
-      expect(runFacts(view)).toBe('2 nodes · ≥17k tokens')
     })
 
     it('marks the tokens it did report as a lower bound', () => {
-      const { view, explore } = run({
+      const { explore } = run({
         input_tokens: 16464,
         output_tokens: 900,
         unreported_generations: 4,
         turns: 5,
       })
       expect(nodeFacts(explore)).toBe('codex/gpt-6.1-terra · ≥17k tokens')
-      expect(runFacts(view)).toBe('2 nodes · ≥35k tokens')
     })
 
     it('counts a node that generated nothing as a measured zero', () => {
-      const { view, explore } = run({ turns: 0, sessions: 1 })
+      const { explore } = run({ turns: 0, sessions: 1 })
       expect(explore.tokens).toBe(0)
-      expect(runFacts(view)).toBe('2 nodes · 17k tokens')
     })
 
     it('reads a node whose session the metrics could not find as unknown', () => {
-      const { view, explore } = run({ turns: 0, sessions: 0, complete: false })
+      const { explore } = run({ turns: 0, sessions: 0, complete: false })
       expect(explore.tokens).toBeNull()
       expect(nodeFacts(explore)).toBe('codex/gpt-6.1-terra')
-      expect(runFacts(view)).toBe('2 nodes · ≥17k tokens')
     })
 
     it('marks no bound on a running node, whose in-flight generation has no usage yet', () => {
@@ -350,7 +346,6 @@ describe('buildRunView', () => {
       const [, explore] = view.phases.flatMap((phase) => phase.nodes)
       expect(explore.atLeast).toBe(false)
       expect(nodeFacts(explore)).toBe('codex/gpt-6.1-terra · 36k tokens')
-      expect(runFacts(view)).not.toContain('≥')
     })
   })
 })

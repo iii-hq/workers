@@ -2249,6 +2249,11 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         caller_fs_root: req.caller_fs_root,
         title: req.title,
         idem_key,
+        // Every attempt is counted from the start.
+        usage: crate::types::Usage {
+            complete: true,
+            ..Default::default()
+        },
         created_at: now,
         updated_at: now,
     };

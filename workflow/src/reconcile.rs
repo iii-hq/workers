@@ -735,7 +735,7 @@ pub async fn reconcile_run(
     if !leftover.is_empty() {
         // Written first: the stopped session ends cancelled, which would cancel a
         // node still stored as Running if this pass's write were lost.
-        crate::functions::tick::stamp_finished(&mut record.nodes, now);
+        crate::functions::tick::settle_ended(deps, record, now).await;
         record.updated_at = record.updated_at.max(now);
         state::put_run(&deps.iii, record).await?;
         for sid in &leftover {
