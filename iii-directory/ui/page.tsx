@@ -56,6 +56,11 @@ export default function setup(host: Host) {
     render: DirectoryPassLine,
   })
 
-  // A profile's run settings (frontmatter options) in the composer's Options list; older consoles lack the slot.
-  host.chat?.registerComposerControl?.({ id: 'profile-options', render: createProfileOptionsControl(host) })
+  // A profile's run settings (frontmatter options): a gear beside the agent picker; consoles without that
+  // placement put it in the Options list, older ones lack the slot.
+  host.chat?.registerComposerControl?.({
+    id: 'profile-options',
+    placement: 'agent',
+    render: createProfileOptionsControl(host),
+  })
 }

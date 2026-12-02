@@ -76,12 +76,14 @@ describe('ProfileOptionsMenu', () => {
     expect(menu({}, { options: [] }).html).toBe('')
   })
 
-  it('shows the profile and the count set', () => {
+  it('is a gear with the count set, named for the profile', () => {
     const { html } = menu({ approve: 'on' })
-    expect(html).toContain('data-color="green"')
-    expect(html).toContain('>Workflow<')
-    expect(html).toContain('>1 set<')
-    expect(html).toContain('aria-label="Run settings for Workflow"')
+    expect(html).toContain('lucide-settings')
+    expect(html).toContain('<span class="dir-ui-po-count">1</span>')
+    expect(html).toContain('aria-label="Run settings for Workflow, 1 set"')
+    expect(html).not.toContain('>Workflow<')
+    expect(menu({}).html).toContain('aria-label="Run settings for Workflow"')
+    expect(menu({}).html).not.toContain('dir-ui-po-count')
   })
 
   it('lists Default and every choice with its help', () => {

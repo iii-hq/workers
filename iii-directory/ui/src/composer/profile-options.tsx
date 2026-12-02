@@ -15,9 +15,8 @@ import {
   DropdownMenuTrigger,
   type Host,
 } from '@iii-dev/console-ui'
-import { ChevronDown } from 'lucide-react'
+import { Settings } from 'lucide-react'
 import { type ComponentType, Fragment, type ReactElement, useEffect, useState } from 'react'
-import { TokenIcon } from '../page/agent-fields'
 import {
   type ActiveProfile,
   activeProfile,
@@ -41,13 +40,14 @@ export function ProfileOptionsMenu(p: {
   const n = Object.keys(p.picks).length
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className="dir-ui-po-trigger" disabled={p.disabled} aria-label={`Run settings for ${name}`}>
-        <span className="dir-ui-po-ico" data-color={p.profile.color || undefined}>
-          <TokenIcon token={p.profile.icon || 'agent'} />
-        </span>
-        <span className="dir-ui-po-name">{name}</span>
-        {n > 0 ? <span className="dir-ui-po-count">{`${n} set`}</span> : null}
-        <ChevronDown size={16} aria-hidden />
+      <DropdownMenuTrigger
+        className="dir-ui-po-trigger"
+        disabled={p.disabled}
+        aria-label={n > 0 ? `Run settings for ${name}, ${n} set` : `Run settings for ${name}`}
+        title="Run settings"
+      >
+        <Settings size={16} aria-hidden />
+        {n > 0 ? <span className="dir-ui-po-count">{n}</span> : null}
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start">
         {p.options.map((o, i) => {

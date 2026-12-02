@@ -10,8 +10,8 @@ vi.mock('../search/search-card', () => ({ createSearchCallRenderer: () => ({}) }
 vi.mock('./profile-options', () => ({ createProfileOptionsControl: (host: unknown) => ({ host }) }))
 
 describe('setup', () => {
-  // No label: the console hides an unlabeled control's row when it renders null.
-  it('registers the profile-options composer control, unlabeled', () => {
+  // Beside the agent picker; no label, so the console hides its row when it renders null.
+  it('registers the profile-options composer control beside the agent picker, unlabeled', () => {
     const registerComposerControl = vi.fn()
     const host = {
       pages: { register: vi.fn() },
@@ -21,6 +21,6 @@ describe('setup', () => {
     }
     setup(host as never)
     expect(registerComposerControl).toHaveBeenCalledOnce()
-    expect(registerComposerControl).toHaveBeenCalledWith({ id: 'profile-options', render: { host } })
+    expect(registerComposerControl).toHaveBeenCalledWith({ id: 'profile-options', placement: 'agent', render: { host } })
   })
 })

@@ -316,7 +316,7 @@ allowed (`value:`, `""`, `~` and `null` all mean empty). The optional
 `default_help` says what the agent does when the option is left at Default,
 and the menu shows it on the Default row. `help` and `default_help` are at
 most 200 characters. Quote values YAML could misread (`"on"`, `""`). The chat shows the
-options as one composer control and stores the picks in the session's
+options behind a gear beside the agent picker and stores the picks in the session's
 `profile_args` metadata, and the harness hands them to the agent as a
 `Composer args:` line. Like `composer_placeholder`, the options are
 profile-local: they are never inherited through `extends`. `get` serves them

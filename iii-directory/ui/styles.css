@@ -3656,7 +3656,7 @@
 }
 
 /* ── composer: profile run settings ── */
-/* The trigger wears the composer toolbar's picker look (judge's session trigger). */
+/* A gear beside the agent picker, in the composer toolbar's picker look (judge's session trigger). */
 [data-iii-ui="iii-directory"] .dir-ui-po-trigger {
   display: inline-flex;
   align-items: center;
@@ -3686,23 +3686,6 @@
 }
 [data-iii-ui="iii-directory"] .dir-ui-po-trigger > svg {
   flex: 0 0 auto;
-}
-/* A profile without a color has no tone: the fallback keeps the glyph faint. */
-[data-iii-ui="iii-directory"] .dir-ui-po-ico {
-  display: inline-flex;
-  flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 6px;
-  background: color-mix(in oklab, var(--agent-avatar-tone, var(--color-ink-faint)) 16%, var(--color-panel));
-  color: var(--agent-avatar-tone, var(--color-ink-faint));
-}
-[data-iii-ui="iii-directory"] .dir-ui-po-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 [data-iii-ui="iii-directory"] .dir-ui-po-count,
 [data-iii-ui="iii-directory"] .dir-ui-po-help,
