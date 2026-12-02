@@ -1215,6 +1215,11 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             "manifest must be a worker-compose*.yaml of the repository, from its root, such as api/worker-compose.yaml",
         ));
     }
+    // The person's check is of what they committed since: the copy takes it first. An agent's (a hand-off) or a
+    // named commit is checked as it is.
+    if request.from_page && request.handoff_id.is_none() && request.commit.is_none() {
+        crate::project::follow_checkout(ctx).await?;
+    }
     let mut sel = selected_for(ctx, request.handoff_id.as_deref()).await?;
     // What this check is made for, read before anything slow: a `use` that lands meanwhile is not its source.
     let made_for = ctx.store.read(|s| s.checked_for_now(&sel.env.id));

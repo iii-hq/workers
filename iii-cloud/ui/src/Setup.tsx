@@ -942,7 +942,11 @@ function Confirm({
           {cancel ? <StepLink onClick={() => go(cancel)}>Cancel</StepLink> : null}
         </div>
       ) : null}
-      {project ? <p className="iii-cloud-desc">{why ?? effect}</p> : null}
+      {project ? (
+        <p className="iii-cloud-desc" role={actions.busy === 'use' ? 'status' : undefined}>
+          {actions.busy === 'use' ? `Preparing the copy of ${repoName} your agent works in.` : (why ?? effect)}
+        </p>
+      ) : null}
       <ConfirmDialog
         open={askCheckout}
         onOpenChange={setAskCheckout}

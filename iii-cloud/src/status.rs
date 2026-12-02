@@ -457,6 +457,25 @@ pub fn merged_variables(
     rows
 }
 
+/// The folder's commits its environment does not serve yet: of the branch the worktree took (`use {source}`), else
+/// of the checkout's HEAD. Read with the checkout every time: a read that shows a moved HEAD without them says
+/// there is nothing to deploy.
+pub async fn folder_not_served(ctx: &Ctx, project: &Project) -> Option<Vec<CommitLine>> {
+    let env = project.environment.as_ref()?;
+    let served = ctx.store.read(|s| {
+        s.deploys
+            .iter()
+            .find(|d| d.environment_id == env.id && d.outcome == Outcome::Ready)
+            .map(|d| d.commit.sha.clone())
+    })?;
+    let tip = project
+        .workspace
+        .as_ref()
+        .and_then(|w| w.source.as_deref())
+        .unwrap_or("HEAD");
+    not_served(Path::new(&project.path), &served, tip).await
+}
+
 /// `served..<tip>` in the checkout; `None` when the served commit is not here
 /// and can't be fetched.
 async fn not_served(checkout: &Path, served: &str, tip: &str) -> Option<Vec<CommitLine>> {
@@ -508,6 +527,7 @@ async fn refresh(ctx: &Arc<Ctx>) {
         && let Ok(mut facts) = crate::project::checkout_facts(Path::new(&project.path)).await
     {
         facts.branches = crate::project::branches(Path::new(&project.path), &sel.env.branch).await;
+        facts.not_served = folder_not_served(ctx, &project).await;
         ctx.store.update(|s| {
             if let Some(p) = s.project.as_mut() {
                 p.checkout = facts;
@@ -639,25 +659,9 @@ async fn refresh(ctx: &Arc<Ctx>) {
     }
     // The deployments.
     crate::watch::resume(ctx);
-    // The checkout's commits the selected environment does not serve yet.
-    let served = ctx.store.read(|s| {
-        let env = s.environment_id()?;
-        s.deploys
-            .iter()
-            .find(|d| d.environment_id == env && d.outcome == Outcome::Ready)
-            .map(|d| d.commit.sha.clone())
-    });
+    // Again, with the deployments just read.
     if let Some(project) = ctx.store.read(|s| s.project.clone()) {
-        // The branch the worktree took (`use {source}`), else the checkout's HEAD.
-        let tip = project
-            .workspace
-            .as_ref()
-            .and_then(|w| w.source.as_deref())
-            .unwrap_or("HEAD");
-        let not_served = match served {
-            Some(sha) => not_served(Path::new(&project.path), &sha, tip).await,
-            None => None,
-        };
+        let not_served = folder_not_served(ctx, &project).await;
         ctx.store.update(|s| {
             if let Some(p) = s.project.as_mut().filter(|p| p.path == project.path) {
                 p.checkout.not_served = not_served;

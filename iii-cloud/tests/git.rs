@@ -722,6 +722,45 @@ async fn from_checkout_starts_at_the_persons_head_takes_new_commits_and_never_se
     assert_eq!(git(&r.checkout, &["rev-parse", "HEAD"]), four);
 }
 
+/// The registry's first-contact test: the folder was put on iii cloud (no `from`), then the person committed and
+/// pressed Deploy. The page's check must be of that commit, not of what the copy held.
+#[tokio::test]
+async fn a_check_from_the_page_takes_the_persons_new_commits_first_and_an_agents_does_not() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    staging(&server).await;
+    let w = use_project(
+        &h.ctx,
+        UseRequest {
+            environment_id: Some(ENV2.into()),
+            ..use_req(&r.checkout)
+        },
+    )
+    .await
+    .unwrap()
+    .workspace
+    .unwrap();
+    let ws = std::path::PathBuf::from(&w.path);
+    let page = || CheckRequest {
+        from_page: true,
+        ..CheckRequest::default()
+    };
+    let mine = old_commit(&r.checkout, "mine.txt", "mine");
+    let c = iii_cloud::check::check(&h.ctx, page()).await.unwrap();
+    assert_eq!(c.commit, mine);
+    assert_eq!(git(&ws, &["rev-parse", "HEAD"]), mine);
+    // An agent's check is of the copy as it is: the person's next commit waits for the person's check.
+    let next = old_commit(&r.checkout, "next.txt", "next");
+    let c = iii_cloud::check::check(&h.ctx, CheckRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(c.commit, mine);
+    let c = iii_cloud::check::check(&h.ctx, page()).await.unwrap();
+    assert_eq!(c.commit, next);
+    assert_eq!(git(&r.checkout, &["status", "--porcelain"]), "");
+}
+
 /// A commit on origin's `main` the checkout does not have.
 fn move_main(r: &Repo, file: &str, text: &str) -> String {
     let t = r.root.path().join("other");
@@ -890,6 +929,18 @@ async fn refresh_lists_the_checkouts_commits_the_environment_does_not_serve() {
     };
     assert_eq!(
         lines(refresh().await),
+        Some(vec![
+            (b.clone(), "local b".into()),
+            (a.clone(), "local a".into())
+        ])
+    );
+    // A `use` reads the checkout again: the list comes with it, never "nothing to deploy" until the next refresh.
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    let read = iii_cloud::status::status(&h.ctx, StatusRequest { refresh: None })
+        .await
+        .unwrap();
+    assert_eq!(
+        lines(read.project.unwrap().checkout.not_served),
         Some(vec![(b, "local b".into()), (a, "local a".into())])
     );
     // A served commit origin does not have: unknown, not "everything".

@@ -481,11 +481,20 @@ export function moving(s: Status): Moving[] {
 
 /** "as of 14:40" and Refresh: reads the status again, and with it every cloud route on the page. */
 export function Fresh({ host, status }: { host: Host; status: Status; narrow?: boolean }) {
+  // A refresh reads the folder, GitHub and iii cloud: a few seconds, so the button says it is on it.
+  const [reading, setReading] = useState(false)
+  const refresh = async () => {
+    setReading(true)
+    await hubOf(host).refresh(true)
+    setReading(false)
+  }
   return (
     <>
-      {status.refreshed_at ? <span className="iii-cloud-desc">as of {clock(status.refreshed_at)}</span> : null}
-      <IconButton label="Refresh" variant="ghost" onClick={() => void hubOf(host).refresh(true)}>
-        <RefreshCw />
+      {status.refreshed_at ? (
+        <span className="iii-cloud-desc">{reading ? 'refreshing' : `as of ${clock(status.refreshed_at)}`}</span>
+      ) : null}
+      <IconButton label="Refresh" variant="ghost" disabled={reading} aria-busy={reading || undefined} onClick={refresh}>
+        <RefreshCw className={reading ? 'iii-ui-spin' : undefined} />
       </IconButton>
     </>
   )

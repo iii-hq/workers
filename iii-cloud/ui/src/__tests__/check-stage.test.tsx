@@ -1116,6 +1116,44 @@ describe('the review: what a check that is not ready still offers', () => {
   })
 })
 
+describe('the first-contact test', () => {
+  it('a deploy of the commit that already serves says so in the confirmation', async () => {
+    const base = boards['deploy-review'].status
+    const same = { ...live6, commit: { ...live6.commit, sha: base.check!.commit } }
+    const s = { ...base, deploys: [same] }
+    const env = DEV.id
+    const list = {
+      [apiPath('/deployments', env)]: {
+        deployments: [
+          {
+            id: same.id,
+            number: same.number,
+            environment_id: env,
+            type: 'push',
+            status: 'ready',
+            current: true,
+            commit: { sha: same.commit.sha },
+            triggered_by: { user_id: null, api_key_id: null },
+            created_at: same.created_at,
+            finished_at: null,
+          },
+        ],
+      },
+    }
+    await stage(s, cloudAnswers(list))
+    expect((await confirmation())?.textContent).toContain(
+      `already serves ${base.check!.commit.slice(0, 7)} (#${same.number}): this deploys the same commit again.`,
+    )
+  })
+
+  it('a check the page just asked for says it is starting, never the time of the check before it', async () => {
+    const h = await stage(B('deploy-passed'))
+    await act(async () => hubOf(h.host).checking(1))
+    expect(text()).toContain('starting')
+    expect(text()).not.toMatch(/started \d/)
+  })
+})
+
 describe('the words', () => {
   it('no old word on any state of the check', async () => {
     for (const id of ['deploy-checking', 'deploy-problems', 'deploy-fixing', 'deploy-passed'] as const) {

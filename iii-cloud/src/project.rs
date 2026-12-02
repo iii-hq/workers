@@ -898,6 +898,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     };
     project.environment = Some(env.clone());
     project.workspace = Some(workspace);
+    project.checkout.not_served = crate::status::folder_not_served(ctx, &project).await;
     ctx.store.update(|s| {
         // An API-key session has no cloud project to switch back to: not kept.
         if let Some(cp) = &project.cloud_project {
@@ -950,6 +951,65 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     }
     project.fell_back_from = fell_back_from;
     Ok(project)
+}
+
+/// A check the person starts on the page is of what they committed: when the folder's HEAD (or the branch the copy
+/// took, `source`) is not what the copy took last, the copy takes it now (`use {from: checkout}`). Never for
+/// production (a pull request), the folder itself (`checkout` mode), or a copy an agent is in a turn in (one that
+/// waits gets the commits with the check that wakes it).
+pub async fn follow_checkout(ctx: &Arc<Ctx>) -> Res<()> {
+    let Some((path, env, ws, cp)) = ctx.store.read(|s| {
+        let p = s.project.as_ref()?;
+        let env = p.environment.clone().filter(|e| !e.production)?;
+        let busy = s.handoffs.iter().any(|h| {
+            h.environment_id == env.id
+                && h.agent.session_id.is_some()
+                && matches!(
+                    h.agent.state,
+                    AgentPhase::Starting | AgentPhase::Working | AgentPhase::Stalled
+                )
+        });
+        if busy {
+            return None;
+        }
+        let ws = p
+            .workspace
+            .clone()
+            .filter(|w| w.mode == WorkspaceMode::Worktree)?;
+        Some((
+            p.path.clone(),
+            env,
+            ws,
+            p.cloud_project.as_ref().map(|c| c.id.clone()),
+        ))
+    }) else {
+        return Ok(());
+    };
+    // A local run uses the copy's files: never changed under one (the check then waits for it or says it's busy).
+    if ctx.runs.lock().unwrap().contains_key(&ws.path) {
+        return Ok(());
+    }
+    let top = Path::new(&path);
+    let tip = match &ws.source {
+        Some(s) => source_commit(top, s).await?,
+        None => git(top, &["rev-parse", "HEAD"]).await?.trim().to_string(),
+    };
+    if ws.source_sha.as_deref() == Some(tip.as_str()) {
+        return Ok(());
+    }
+    use_project(
+        ctx,
+        UseRequest {
+            path,
+            environment_id: Some(env.id),
+            mode: WorkspaceMode::Worktree,
+            cloud_project_id: cp,
+            from: Some(UseFrom::Checkout),
+            source: ws.source,
+        },
+    )
+    .await
+    .map(|_| ())
 }
 
 /// The paths of the worktrees this worker made: the ones it recorded something about.

@@ -203,24 +203,24 @@ describe('the next-action card: one state for each combination of Env2', () => {
   it('secret-like files are not counted and never advised, but said by number; templates and certificates count', () => {
     const n = (files: string[]) => next(dev({}, { not_served: [], changed_files: files }), {})
     expect(n(['.env', 'api/id_rsa', 'a.ts']).detail).toBe(
-      'feat/search-rank at 2be71d0, 1 uncommitted change stays in your folder. 2 look like secrets and stay on this machine.',
+      'dev serves feat/search-rank at 2be71d0, its newest commit. 1 uncommitted change stays in your folder: commit to deploy it. 2 look like secrets and stay on this machine.',
     )
     expect(n(['.env', 'certs/app.key']).detail).toBe(
-      'feat/search-rank at 2be71d0. 2 look like secrets and stay on this machine.',
+      'dev serves feat/search-rank at 2be71d0, its newest commit. Commit a change to deploy it. 2 look like secrets and stay on this machine.',
     )
     expect(n(['.env.example', 'certs/rds-ca.pem', '.env.local', 'deploy.key', '.envrc']).detail).toBe(
-      'feat/search-rank at 2be71d0, 3 uncommitted changes stay in your folder. 2 look like secrets and stay on this machine.',
+      'dev serves feat/search-rank at 2be71d0, its newest commit. 3 uncommitted changes stay in your folder: commit to deploy them. 2 look like secrets and stay on this machine.',
     )
     expect(secretsNote(['a.ts'])).toBeNull()
     expect(secretsNote(['.env.production'])).toBe('1 looks like a secret and stays on this machine.')
   })
 
-  it('up to date: no action', () => {
+  it('up to date: no action, and it says a commit is what deploys', () => {
     const n = next(dev({}, clean))
     expect(n).toMatchObject({ state: 'current', wait: false })
     expect(n.action).toBeUndefined()
-    expect(n.title).toBe('dev serves every commit of feat/search-rank')
-    expect(n.detail).toBe('feat/search-rank at 2be71d0, nothing uncommitted.')
+    expect(n.title).toBe('Nothing new to deploy to dev')
+    expect(n.detail).toBe('dev serves feat/search-rank at 2be71d0, its newest commit. Commit a change to deploy it.')
   })
 
   it('not deployed yet where a pull request deploys: Open pull request #n, a link, with who merges it', () => {

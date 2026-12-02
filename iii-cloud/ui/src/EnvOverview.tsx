@@ -470,8 +470,8 @@ export function nextAction(
     state: 'current',
     wait: false,
     primary: false,
-    title: `${name} serves every commit of ${branch ?? 'your branch'}`,
-    detail: `${branch ?? 'Your branch'}${p ? ` at ${sha7(p.checkout.head)}` : ''}${files ? `, ${stays(files)}` : secrets ? '' : ', nothing uncommitted'}.${secrets ? ` ${secrets}` : ''}`,
+    title: `Nothing new to deploy to ${name}`,
+    detail: `${name} serves ${branch ?? 'your branch'}${p ? ` at ${sha7(p.checkout.head)}` : ''}, its newest commit.${files ? ` ${stays(files)}: commit to deploy ${files === 1 ? 'it' : 'them'}.` : ' Commit a change to deploy it.'}${secrets ? ` ${secrets}` : ''}`,
   }
 }
 

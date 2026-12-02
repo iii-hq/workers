@@ -43,6 +43,7 @@ import {
   useLaunch,
 } from './asked'
 import { ConfigImportDialog } from './ConfigImport'
+import { sameCommit } from './commits'
 import { servingOf } from './EnvOverview'
 import { configAction, findings, groupSame, type Item, location, needsYou } from './findings'
 import { canOpenChat, chatOf, handOff, openAgentChat } from './handoff'
@@ -221,7 +222,7 @@ export function deployLockReason(
   o: { stale: boolean; sending: boolean; exceptId?: string },
 ): string | null {
   if (o.stale) return 'The page is out of date or signed out. Sign in or refresh first.'
-  if (o.sending) return 'A deploy is being sent.'
+  if (o.sending) return 'Sending the deploy: the commit goes to GitHub, then iii cloud starts it. It can take a minute.'
   // A deploy-fix agent locks only a check of the failed deployment's own commit; its fix's check deploys as any other.
   const fixed = fixedDeploy(s, envId)
   if (fixed && s.check?.commit === fixed.commit.sha) {
@@ -1219,7 +1220,9 @@ function DeployFacts({
         <li className="iii-cloud-cs-does-foot">
           {[
             serving
-              ? `${env.name} serves #${serving.number} until the new deployment is live.`
+              ? sameCommit(serving.sha, c.commit)
+                ? `${env.name} already serves ${sha7(c.commit)} (#${serving.number}): this deploys the same commit again.`
+                : `${env.name} serves #${serving.number} until the new deployment is live.`
               : feed.data
                 ? listMayHideServing(feed.data)
                   ? `${env.name} serves a deployment iii cloud's list does not show; its console names it.`
@@ -1601,6 +1604,7 @@ export function CheckStage(props: CheckStageProps) {
         ? p?.checkout.head
         : p?.checkout.branches?.find((b) => b.name === ws.source)?.sha
     if (taken && tipHere && sha7(tipHere) !== sha7(taken)) {
+      // The worker's check would take the newer commits too; `use` here also tells the page the source moved.
       const useCheckout = async () => {
         const used = await call(
           'use',
@@ -2765,8 +2769,10 @@ export function CheckStage(props: CheckStageProps) {
       </>
     ) : (
       <>
-        {running ? 'started ' : ''}
-        {clock(running ? (run?.started_at ?? c.checked_at) : c.checked_at)}
+        {running && run?.status !== 'running'
+          ? // The page's check is on its way: the check on screen is the one before it.
+            'starting'
+          : `${running ? 'started ' : ''}${clock(running ? (run?.started_at ?? c.checked_at) : c.checked_at)}`}
         {running ? progress : c.duration_ms ? ` · took ${duration(c.duration_ms)}` : ''}
       </>
     )
