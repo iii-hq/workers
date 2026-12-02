@@ -424,6 +424,83 @@ mod tests {
         assert!(message.contains("reason=empty"), "{message}");
     }
 
+    const HEAD: &str =
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+    const ROLE_ONLY: &str =
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n";
+    const USAGE: &str = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":0}}\n\n";
+
+    fn finish(reason: &str) -> String {
+        format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{reason}\"}}]}}\n\n"
+        )
+    }
+
+    async fn events_of(body: String) -> Vec<AssistantMessageEvent> {
+        let url = stub(Box::leak(format!("{HEAD}{body}").into_boxed_str())).await;
+        drain(spawn_upstream(reqwest::Client::new(), args(url))).await
+    }
+
+    fn assert_empty_completion_error(events: &[AssistantMessageEvent]) {
+        let error = single_terminal_error(events);
+        assert_eq!(error.error_kind, Some(ErrorKind::Transient));
+        assert!(error.content.is_empty(), "{:?}", error.content);
+        let message = error.error_message.as_deref().unwrap_or_default();
+        assert!(message.contains("empty completion"), "{message}");
+        assert!(message.contains("reason=empty"), "{message}");
+    }
+
+    // Seen live (2026-11-27, google/gemini through OpenRouter): replies with no
+    // text, thinking or call arrived as a normal `done`, and the harness ended
+    // the turn on each of them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stop_with_no_content_ends_as_one_error_not_an_empty_done() {
+        let events = events_of(format!("{ROLE_ONLY}{}data: [DONE]\n\n", finish("stop"))).await;
+        assert_empty_completion_error(&events);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stop_with_no_content_and_no_done_sentinel_ends_as_one_error() {
+        let events = events_of(format!("{ROLE_ONLY}{}", finish("stop"))).await;
+        assert_empty_completion_error(&events);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_done_sentinel_alone_ends_as_one_error() {
+        let events = events_of("data: [DONE]\n\n".to_string()).await;
+        assert_empty_completion_error(&events);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_empty_completion_error_keeps_the_billed_usage() {
+        let events =
+            events_of(format!("{ROLE_ONLY}{}{USAGE}data: [DONE]\n\n", finish("stop"))).await;
+        assert_empty_completion_error(&events);
+        let usage = single_terminal_error(&events).usage.as_ref().unwrap();
+        assert_eq!(usage.input, Some(12));
+    }
+
+    // A filtered or length-cut answer with no content is a real outcome the
+    // caller acts on, so it stays a `done`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_filtered_or_length_cut_answer_with_no_content_stays_done() {
+        use llm_router::types::events::StopReason;
+        for (reason, stop) in [
+            ("content_filter", StopReason::End),
+            ("length", StopReason::Length),
+        ] {
+            let events =
+                events_of(format!("{ROLE_ONLY}{}data: [DONE]\n\n", finish(reason))).await;
+            match events.last() {
+                Some(AssistantMessageEvent::Done { message }) => {
+                    assert_eq!(message.stop_reason, stop, "{reason}");
+                    assert_eq!(message.native_stop_reason.as_deref(), Some(reason));
+                }
+                other => panic!("{reason}: want done, got {other:?}"),
+            }
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn final_block_without_blank_line_still_completes() {
         let url = stub(FINAL_BLOCK_WITHOUT_BLANK_LINE).await;
