@@ -885,6 +885,24 @@ mod tests {
         assert_eq!((usage.input_tokens, usage.complete), (Some(100), false));
     }
 
+    #[test]
+    fn an_ended_attempt_counts_its_read_as_it_is() {
+        let read = |usage: Value| LiveNode {
+            usage: Some(usage),
+            ..Default::default()
+        };
+        let done = read(json!({"input_tokens": 3, "cost_usd": 0.5, "complete": true}));
+        let usage = attempt_usage(Some(&done), false);
+        assert_eq!(
+            (usage.input_tokens, usage.cost_usd, usage.complete),
+            (Some(3), Some(0.5), true)
+        );
+        // A generation without usage is a bound once the attempt has ended.
+        let cut = read(json!({"input_tokens": 3, "complete": true, "unreported_generations": 1}));
+        assert!(!attempt_usage(Some(&cut), false).complete);
+        assert!(attempt_usage(Some(&cut), true).complete);
+    }
+
     /// A definition of `(id, depends_on)` nodes.
     fn deps_def(nodes: &[(&str, &[&str])]) -> WorkflowDef {
         WorkflowDef {

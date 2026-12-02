@@ -1840,6 +1840,33 @@ mod tests {
         assert!(!record.usage.complete);
         assert_eq!(record.nodes["failed"].finished_at, Some(20));
         assert_eq!(record.nodes["counted"].finished_at, Some(5));
+        // Stamped in the same write: the next settle reads it no more.
+        assert_eq!(newly_ended(&record), vec![]);
+        assert!(!settle_ended(&deps, &mut record, 30).await);
+    }
+
+    #[test]
+    fn a_refired_attempt_is_left_to_its_stop_and_the_next_one_reads_its_own_session() {
+        let mut record = fresh_record();
+        let mut cp = NodeCheckpoint {
+            state: NodeState::Running,
+            session_id: Some("wf_run_test_plan@r0".into()),
+            pending_at: Some(5),
+            ..Default::default()
+        };
+        crate::timeout::mark_refire(&mut cp, 1);
+        record.nodes.insert("plan".into(), cp);
+        // Pending until the tick stops it, which reads it (`Reserve::Replaces`).
+        assert_eq!(newly_ended(&record), vec![]);
+        assert!(matches!(reserve(&mut record, "plan"), Reserve::Replaces(_)));
+        assert_eq!(newly_ended(&record), vec![]);
+        let cp = record.nodes.get_mut("plan").unwrap();
+        mark_running(cp, None, 9);
+        cp.state = NodeState::Done;
+        assert_eq!(
+            newly_ended(&record),
+            vec![("plan".to_string(), "wf_run_test_plan@r1".to_string(), false)]
+        );
     }
 
     // -----------------------------------------------------------------------

@@ -356,16 +356,20 @@ field of its JSON result equals a string, as a do-while:
   "complete": true}`. A counter is `null` while no attempt reported it. The
   worker reads an attempt's `harness::metrics` (the node session's tree) once,
   when it writes the attempt's end: the node settles, fails, is cancelled, or
-  a refire stops it. Status adds the stored total of those to a live read of
-  each attempt still running, so it calls no harness function per ended node.
-  Only `details: true` makes the live reads; without it, and for a running
-  attempt whose read failed or fell outside the 100 described nodes, the
-  attempt is left out. `complete` is false when an attempt is left out, when
-  an ended attempt's read failed, was partial or had a generation without
-  usage, and for a run started before this field existed (attempts that ended
-  before the upgrade are not counted). A session tree that keeps generating
-  after its attempt ended (a sub-agent still running, a stop that has not
-  landed yet) is counted as it stood then.
+  a refire stops it. It makes those reads under the run lock, 16 at a time
+  with a 5 s timeout each, so a stalled harness makes a tick or sweep pass
+  that ends attempts up to 5 s longer per 16 of them. Status adds the stored
+  total of those to a live read of each attempt still running, so it calls no
+  harness function per ended node. Only `details: true` makes the live reads;
+  without it, and for a running attempt whose read failed or fell outside the
+  100 described nodes, the attempt is left out. `complete` is false when an
+  attempt is left out, when an ended attempt's read failed, was partial or had
+  a generation without usage, and for a run started before this field existed
+  (attempts that ended before the upgrade are not counted). A running
+  attempt's read counts as it stands, since its generation still streaming has
+  no usage yet. A session tree that keeps generating after its attempt ended
+  (a sub-agent still running, a stop that has not landed yet) is counted as it
+  stood then.
 
 With `details: true` it adds `node_details` for at most 100 uids (running
 first, then pending, failed, cancelled, done) and `details_truncated: true`
@@ -397,7 +401,8 @@ node waiting for its [transient retry](#transient-provider-failures) also has
 reads `failed`. A node whose
 send never reached the harness gets no live fields. These live
 reads run without the run lock, 16 at a time, with a 5 s timeout each. A failed
-read leaves its fields out, and nothing live is stored. `model` of a node with
+read leaves its fields out, and status stores nothing it reads (the run's
+`usage` total is read and stored when an attempt ends, as above). `model` of a node with
 a `profile` is shown only once observed, because the profile may pin another
 model. Callers compute idle time from `last_generate_at`.
 
