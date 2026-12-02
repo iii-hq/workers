@@ -347,7 +347,8 @@ condition on a field of its JSON result holds, as a do-while:
 - Pass numbers have as many digits as they need (`v#it10`), so a uid sorted
   as text puts `v#it10` before `v#it2`. The `workflow::status` maps are keyed
   by uid in text order; take the pass number from the uid. `node_details`
-  picks and the console lists each loop's passes in number order.
+  picks, `result_error` and `failed_nodes` list, and the console shows each
+  loop's passes in number order.
 - Say in the `task` of each node of the loop how to use `loop_previous` (for
   example: fix every finding in it). A body node whose result is the work
   itself (a text or a JSON document, nothing left on disk) starts every pass
@@ -377,8 +378,9 @@ condition on a field of its JSON result holds, as a do-while:
   once, so `total` grows with every repeat.
 
 With `details: true` it adds `node_details` for at most 100 uids (running
-first, then pending, failed, cancelled, done; within each, by node id and then
-loop pass number) and `details_truncated: true` when it cut the list:
+first, then pending, failed, cancelled, done; within each, by uid with a
+loop's passes in number order) and `details_truncated: true` when it cut the
+list:
 
 ```jsonc
 "node_details": {"kan-12": {

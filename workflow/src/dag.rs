@@ -78,21 +78,26 @@ fn condition_holds(cond: &LoopCondition, result: Option<&Value>) -> bool {
         return false;
     };
     let (s, x) = (leaf.as_str(), leaf.as_f64());
-    // The start admits exactly one operator; an unset one holds.
-    cond.equals.as_deref().is_none_or(|v| s == Some(v))
-        && cond
-            .not_equals
+    // One verdict per set operator. The start admits exactly one; with none set
+    // the condition does not hold, so an unchecked definition cannot loop on.
+    let mut verdicts = [
+        cond.equals.as_deref().map(|v| s == Some(v)),
+        cond.not_equals
             .as_deref()
-            .is_none_or(|v| s.is_some_and(|s| s != v))
-        && cond
-            .one_of
+            .map(|v| s.is_some_and(|s| s != v)),
+        cond.one_of
             .as_ref()
-            .is_none_or(|vs| s.is_some_and(|s| vs.iter().any(|v| v == s)))
-        && cond.lt.is_none_or(|v| x.is_some_and(|x| x < v))
-        && cond.lte.is_none_or(|v| x.is_some_and(|x| x <= v))
-        && cond.gt.is_none_or(|v| x.is_some_and(|x| x > v))
-        && cond.gte.is_none_or(|v| x.is_some_and(|x| x >= v))
-        && cond.is.is_none_or(|v| leaf.as_bool() == Some(v))
+            .map(|vs| s.is_some_and(|s| vs.iter().any(|v| v == s))),
+        cond.lt.map(|v| x.is_some_and(|x| x < v)),
+        cond.lte.map(|v| x.is_some_and(|x| x <= v)),
+        cond.gt.map(|v| x.is_some_and(|x| x > v)),
+        cond.gte.map(|v| x.is_some_and(|x| x >= v)),
+        cond.is.map(|v| leaf.as_bool() == Some(v)),
+    ]
+    .into_iter()
+    .flatten()
+    .peekable();
+    verdicts.peek().is_some() && verdicts.all(|held| held)
 }
 
 /// The stall stop of loop node `id` fires after its pass `k`: in each of the
@@ -1929,6 +1934,10 @@ mod tests {
             );
             assert!(!condition_holds(&cond(op.clone()), None), "{op}: no result");
         }
+        assert!(
+            !holds(json!({}), json!(1)),
+            "a condition without an operator does not hold"
+        );
     }
 
     #[test]

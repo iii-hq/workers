@@ -255,7 +255,8 @@ fn detail_uids(nodes: &BTreeMap<String, NodeState>) -> (Vec<&String>, bool) {
         NodeState::Done => 4,
     };
     let mut uids: Vec<&String> = nodes.keys().collect();
-    // Within a state: node id, then loop pass by number (`v#it2` before `v#it10`).
+    // Within a state: by uid, a loop's passes by number (`v#it2` before `v#it10`);
+    // fanout items keep text order (`map#10` before `map#2`).
     uids.sort_by_key(|uid| (rank(nodes[*uid]), split_iteration(uid)));
     let truncated = uids.len() > MAX_DETAIL_NODES;
     uids.truncate(MAX_DETAIL_NODES);
