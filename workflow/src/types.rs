@@ -194,21 +194,60 @@ pub struct LoopSpec {
     /// The loop repeats while this condition holds on the loop node's JSON result.
     #[serde(rename = "while")]
     pub cond: LoopCondition,
-    /// Passes after the first, 1 to 9: `2` means at most 3 passes. The loop also
+    /// Passes after the first, 1 to 100: `2` means at most 3 passes. The loop also
     /// ends quietly at the run's materialized-node cap.
     pub max_repeats: u32,
+    /// Ends the loop early when a number in the loop node's result stops going down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall: Option<StallSpec>,
 }
 
-/// `field` of the loop node's result equals `equals`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// `field` of the loop node's result compared by exactly one operator. A missing
+/// field, a value of another type or a null result does not hold.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LoopCondition {
     /// Dotted path into the loop node's JSON result, e.g. `"verdict"`. The loop
     /// node's `schema` must list each segment in `required`.
     pub field: String,
-    /// The loop repeats while the field is this string; a missing field, a
-    /// non-string value or a null result does not hold.
-    pub equals: String,
+    /// Holds while the field is this string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equals: Option<String>,
+    /// Holds while the field is a string other than this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_equals: Option<String>,
+    /// Holds while the field is one of these strings.
+    #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
+    pub one_of: Option<Vec<String>>,
+    /// Holds while the field is a number below this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lt: Option<f64>,
+    /// Holds while the field is a number at most this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lte: Option<f64>,
+    /// Holds while the field is a number above this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gt: Option<f64>,
+    /// Holds while the field is a number at least this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gte: Option<f64>,
+    /// Holds while the field is this boolean.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is: Option<bool>,
+}
+
+/// The loop ends when `field` did not go down from the previous pass in each of
+/// the last `passes` passes; a missing or non-number value counts as not down.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StallSpec {
+    /// Dotted path to a number in the loop node's JSON result, e.g.
+    /// `"open_findings"`. The loop node's `schema` must list each segment in
+    /// `required`.
+    pub field: String,
+    /// Passes in a row without a decrease that end the loop: at least 1 and below
+    /// `max_repeats`.
+    pub passes: u32,
 }
 
 /// The sub-agent that runs a node (one harness session).
@@ -600,10 +639,27 @@ mod tests {
         let spec = def.loop_spec.as_ref().expect("loop parsed");
         assert_eq!(spec.body, vec!["w".to_string()]);
         assert_eq!(spec.cond.field, "verdict");
-        assert_eq!(spec.cond.equals, "reject");
+        assert_eq!(spec.cond.equals.as_deref(), Some("reject"));
         assert_eq!(spec.max_repeats, 2);
+        assert_eq!(spec.stall, None);
         let out = serde_json::to_value(&def).unwrap();
-        assert_eq!(out["loop"], node["loop"]);
+        assert_eq!(
+            out["loop"], node["loop"],
+            "an existing loop stores as it was"
+        );
+
+        let operators = json!({"while": {"field": "errors", "gt": 0.5}, "max_repeats": 20,
+            "stall": {"field": "errors", "passes": 2}});
+        let spec: LoopSpec = serde_json::from_value(operators.clone()).unwrap();
+        assert_eq!(spec.cond.gt, Some(0.5));
+        assert_eq!(
+            serde_json::to_value(&spec).unwrap()["while"],
+            operators["while"]
+        );
+        assert_eq!(
+            serde_json::to_value(&spec).unwrap()["stall"],
+            operators["stall"]
+        );
 
         let body_default: LoopSpec = serde_json::from_value(
             json!({"while": {"field": "v", "equals": "x"}, "max_repeats": 1}),
@@ -614,6 +670,9 @@ mod tests {
         for bad in [
             json!({"while": {"field": "v", "equals": "x"}, "max_repeats": 1, "until": 1}),
             json!({"while": {"field": "v", "equals": "x", "not": true}, "max_repeats": 1}),
+            json!({"while": {"field": "v", "is": "yes"}, "max_repeats": 1}),
+            json!({"while": {"field": "v", "is": true}, "max_repeats": 1,
+                   "stall": {"field": "n", "passes": 1, "by": 1}}),
         ] {
             assert!(
                 serde_json::from_value::<LoopSpec>(bad.clone()).is_err(),

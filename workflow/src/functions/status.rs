@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::{
     error::WorkflowError,
+    ids::split_iteration,
     state,
     types::{NodeDef, NodeState, RunStatus, WorkflowDef, WorkflowRunRecord},
 };
@@ -254,8 +255,8 @@ fn detail_uids(nodes: &BTreeMap<String, NodeState>) -> (Vec<&String>, bool) {
         NodeState::Done => 4,
     };
     let mut uids: Vec<&String> = nodes.keys().collect();
-    // Stable: uid order within a state.
-    uids.sort_by_key(|uid| rank(nodes[*uid]));
+    // Within a state: node id, then loop pass by number (`v#it2` before `v#it10`).
+    uids.sort_by_key(|uid| (rank(nodes[*uid]), split_iteration(uid)));
     let truncated = uids.len() > MAX_DETAIL_NODES;
     uids.truncate(MAX_DETAIL_NODES);
     (uids, truncated)
@@ -939,6 +940,27 @@ mod tests {
         assert!(!resp.node_details.contains_key("d099"));
         assert!(!resp.node_details.contains_key("d098"));
         assert!(resp.node_details.contains_key("d097"));
+    }
+
+    #[test]
+    fn details_keep_loop_passes_in_number_order_when_truncated() {
+        let mut nodes = serde_json::Map::new();
+        for k in 0..=MAX_DETAIL_NODES {
+            nodes.insert(
+                crate::ids::iter_uid("v", k as u32),
+                json!({"state": "done"}),
+            );
+        }
+        let states = node_states(&record(Value::Object(nodes)), None);
+        let (uids, truncated) = detail_uids(&states);
+        assert!(truncated);
+        assert_eq!(uids[..3], ["v", "v#it1", "v#it2"]);
+        assert_eq!(uids[10], "v#it10");
+        assert_eq!(
+            uids.last().unwrap().as_str(),
+            "v#it99",
+            "the newest pass is cut"
+        );
     }
 
     #[test]
