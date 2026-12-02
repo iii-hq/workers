@@ -100,7 +100,7 @@ async fn the_token_stays_in_the_vault_and_the_events_reach_an_observer() {
     let ctx = Ctx::with_tick(
         Arc::new(RwLock::new(Arc::new(cfg))),
         store,
-        Arc::new(IiiPlatform { iii: iii.clone() }),
+        Arc::new(IiiPlatform::new(iii.clone())),
         Some(Duration::from_millis(10)),
     );
     register_all(&iii, &ctx);
@@ -379,7 +379,7 @@ async fn a_handoff_follows_a_session_through_a_real_engine() {
     let ctx = Ctx::with_tick(
         Arc::new(RwLock::new(Arc::new(cfg))),
         store,
-        Arc::new(IiiPlatform { iii: iii.clone() }),
+        Arc::new(IiiPlatform::new(iii.clone())),
         Some(Duration::from_millis(20)),
     );
     let _repo = seed_selected(&ctx);
@@ -451,7 +451,7 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
     let ctx = Ctx::new(
         Arc::new(RwLock::new(Arc::new(cfg))),
         store,
-        Arc::new(IiiPlatform { iii: iii.clone() }),
+        Arc::new(IiiPlatform::new(iii.clone())),
     );
     use iii_cloud::types::*;
     let agent = AgentState {
@@ -540,7 +540,7 @@ async fn a_follow_up_handoff_is_delivered_with_harness_send() {
     let ctx = Ctx::with_tick(
         Arc::new(RwLock::new(Arc::new(cfg))),
         store,
-        Arc::new(IiiPlatform { iii: iii.clone() }),
+        Arc::new(IiiPlatform::new(iii.clone())),
         Some(Duration::from_millis(20)),
     );
     let _repo = seed_selected(&ctx);

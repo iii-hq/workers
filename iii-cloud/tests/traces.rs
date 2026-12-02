@@ -112,7 +112,7 @@ async fn a_secret_value_is_not_recorded_in_traces() {
     let ctx = Ctx::with_tick(
         Arc::new(RwLock::new(Arc::new(cfg))),
         store,
-        Arc::new(IiiPlatform { iii: iii.clone() }),
+        Arc::new(IiiPlatform::new(iii.clone())),
         Some(Duration::from_millis(10)),
     );
     // A key connection and a selected environment, so `provide` has somewhere to write.

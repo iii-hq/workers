@@ -1056,11 +1056,22 @@ impl Exec {
         redact(text, &self.secrets)
     }
 
-    fn publish(&mut self) {
-        self.run.log_tail = tail_of(&self.dir.join("run.log"))
+    fn log_tail(&self) -> Vec<String> {
+        tail_of(&self.dir.join("run.log"))
             .iter()
             .map(|l| cut(&self.redact(l), 400))
-            .collect();
+            .collect()
+    }
+
+    /// What a long command wrote reaches the page while it runs, not only when its stage ends.
+    fn publish_if_log_moved(&mut self) {
+        if self.log_tail() != self.run.log_tail {
+            self.publish();
+        }
+    }
+
+    fn publish(&mut self) {
+        self.run.log_tail = self.log_tail();
         let mut run = self.run.clone();
         for stage in &mut run.stages {
             stage.detail = stage.detail.as_deref().map(|d| self.redact(d));
@@ -1429,7 +1440,15 @@ impl Exec {
         self.stage_start = child.id().and_then(proc_start);
         self.persist_run();
         let pumps = self.pump_output(&mut child, "run.log");
-        let result = match tokio::time::timeout(limit, child.wait()).await {
+        let deadline = tokio::time::Instant::now() + limit;
+        let waited = loop {
+            tokio::select! {
+                w = child.wait() => break Ok(w),
+                _ = tokio::time::sleep_until(deadline) => break Err(()),
+                _ = tokio::time::sleep(self.ctx.secs(2)) => self.publish_if_log_moved(),
+            }
+        };
+        let result = match waited {
             Ok(Ok(status)) => {
                 group.0 = None;
                 // Its output is in the log before its result counts; a process

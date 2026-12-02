@@ -50,6 +50,28 @@ pub trait Platform: Send + Sync {
 
 pub struct IiiPlatform {
     pub iii: Arc<IIIClient>,
+    /// Events leave one at a time, in the order they were made: two made a moment apart (a stage
+    /// that ends, the next that starts) never reach the page swapped.
+    events: tokio::sync::mpsc::UnboundedSender<(&'static str, Value)>,
+}
+
+impl IiiPlatform {
+    pub fn new(iii: Arc<IIIClient>) -> Self {
+        let (events, mut queue) = tokio::sync::mpsc::unbounded_channel::<(&'static str, Value)>();
+        let out = iii.clone();
+        tokio::spawn(async move {
+            while let Some((function, payload)) = queue.recv().await {
+                let request = CallRequest {
+                    action: Some(CallAction::Void),
+                    ..CallRequest::new(function, payload)
+                };
+                if let Err(e) = out.call(request).await {
+                    tracing::warn!(error = %e, function, "event call failed");
+                }
+            }
+        });
+        Self { iii, events }
+    }
 }
 
 fn vault_error(e: iii_sdk::errors::Error) -> CloudError {
@@ -129,19 +151,9 @@ impl Platform for IiiPlatform {
     }
 
     fn push(&self, function: &'static str, payload: Value) {
-        if !self.iii.is_observed(function) {
-            return;
+        if self.iii.is_observed(function) {
+            let _ = self.events.send((function, payload));
         }
-        let iii = self.iii.clone();
-        tokio::spawn(async move {
-            let request = CallRequest {
-                action: Some(CallAction::Void),
-                ..CallRequest::new(function, payload)
-            };
-            if let Err(e) = iii.call(request).await {
-                tracing::warn!(error = %e, function, "event call failed");
-            }
-        });
     }
 }
 

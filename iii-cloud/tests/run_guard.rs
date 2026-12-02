@@ -357,6 +357,34 @@ async fn a_skipped_name_runs_with_an_empty_value() {
     assert!(!ws.join(".env").exists());
 }
 
+/// A long command's output reaches the page while it runs: a run event with its first line comes
+/// before the command ends, with its stage still running.
+#[tokio::test]
+async fn a_long_commands_lines_reach_the_page_while_it_runs() {
+    let server = MockServer::start().await;
+    let compose = "containers:\n  api:\n    worker: package://http\ncloud:\n  release:\n    worker: api\n    command: echo early-line; sleep 1; echo late-line\n";
+    let (h, _ws) = with_check(&server, compose).await;
+    *h.ctx.cfg.write().await = std::sync::Arc::new(iii_cloud::config::Config {
+        cloud_url: server.uri(),
+        iii_bin: "iii-not-installed-here".into(),
+        data_dir: h.dir.path().join("data").to_string_lossy().into_owned(),
+        ..iii_cloud::config::Config::default()
+    });
+    start(&h.ctx, "chk".into()).await.unwrap();
+    finished(&h).await;
+    let events = h.fake.events.lock().unwrap().clone();
+    let live = events.iter().filter(|e| e.kind == EventKind::Run).any(|e| {
+        let run: Run = serde_json::from_value(e.record.clone()).unwrap();
+        run.log_tail.iter().any(|l| l == "early-line")
+            && !run.log_tail.iter().any(|l| l == "late-line")
+            && run
+                .stages
+                .iter()
+                .any(|s| s.name == StageName::Release && s.status == StageStatus::Running)
+    });
+    assert!(live, "no event while the command ran");
+}
+
 // ------------------------------------------------ one run per workspace, the workers stage
 
 const TWO_WORKERS: &str =
