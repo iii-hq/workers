@@ -324,7 +324,9 @@ A vote tally over three refuters:
 
 ```jsonc
 {"nodes": {
-   "refute": {"fanout": ["r1", "r2", "r3"], "task": "Try to refute the claim in the run input.",
+   "claim":  {"task": "State the claim in the run input as one sentence."},
+   "refute": {"fanout": ["r1", "r2", "r3"], "reads": "claim",
+              "task": "Try to refute the claim in `input`; `fanout_item` names your attempt.",
               "schema": {"type": "object", "properties": {"verdict": {"enum": ["refuted", "holds"]}},
                          "required": ["verdict"]}},
    "vote":   {"reads": "refute", "call": {"function_id": "fp::countBy", "args": {"path": "/verdict"}}}}}
