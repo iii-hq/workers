@@ -527,6 +527,10 @@ impl NodeCheckpoint {
     /// This attempt's send reached the harness, or went out and failed without a
     /// refusal (a timed-out send may still have been taken), so its session may
     /// hold usage. A node deferred before its send, or refused, made none.
+    // shortcut: a send the harness took right before a crash (or a failed put_run)
+    // leaves a bare reservation, read here as not sent; the next tick's probe
+    // adopts it, but a stop before that probe drops its usage. Save send evidence
+    // before dispatch if that window matters.
     pub fn was_sent(&self) -> bool {
         self.pending_at.is_some()
             || (self.sent_at.is_some()

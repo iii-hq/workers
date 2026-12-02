@@ -358,6 +358,10 @@ field of its JSON result equals a string, as a do-while:
   when it writes the attempt's end: the node settles, fails, is cancelled, or
   a refire stops it. An attempt whose send failed is read too, unless the
   harness refused it: a send that timed out may still have started a turn.
+  One window is not covered: when the worker crashes, or fails to save the
+  run, after the harness took a send but before the worker recorded it, and
+  the run is stopped before the next tick finds that session, the attempt's
+  usage is not counted and the total can still read complete.
   It makes those reads under the run lock, 16 at a time
   with a 5 s timeout each, so a stalled harness makes a tick or sweep pass
   that ends attempts up to 5 s longer per 16 of them. Status adds the stored
