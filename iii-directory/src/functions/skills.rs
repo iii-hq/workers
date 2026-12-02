@@ -3097,6 +3097,75 @@ First paragraph.
         assert_eq!(ids, vec!["acme/team/flow"]);
     }
 
+    /// A kit's Claude Code skills keep their iii copy under
+    /// `skills/<handle>/<kit>/claude-code/<name>/`. That nested folder, with
+    /// `SKILL.md` and files beside it, must stay ordinary kit skills: listed
+    /// and readable, never mistaken for a worker overview in the index.
+    #[test]
+    fn claude_code_copies_in_a_kit_stay_ordinary_kit_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let global = tmp.path().join("skills");
+        let local = global.join("iii");
+        let skill = local.join("app-skills/claude-code/iii-storage");
+        let write = |path: PathBuf, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        write(
+            skill.join("SKILL.md"),
+            "---\nname: iii-storage\ndescription: Uploads files to the engine's storage.\n---\n# Storage\n\nStep one.\n",
+        );
+        write(skill.join("reference.md"), "# Reference\n\nBuckets.\n");
+        write(skill.join("examples/upload.md"), "# Upload\n\ncurl -T\n");
+        write(
+            global.join("resend/index.md"),
+            "---\ntype: index\n---\n# Resend\n\nSends email.\n",
+        );
+
+        let kits = vec!["iii/app-skills".to_string()];
+        let (merged, skipped) = fs_source::scan_skills_merged_with_kits(&global, &local, &kits);
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let registered = HashSet::from(["resend".to_string()]);
+        let visible = filter_to_registered(merged, &registered, &[], &kits);
+        let ids: Vec<&str> = visible.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "iii/app-skills/claude-code/iii-storage/examples/upload",
+                "iii/app-skills/claude-code/iii-storage/index",
+                "iii/app-skills/claude-code/iii-storage/reference",
+                "resend/index",
+            ]
+        );
+
+        // `get` resolves the shorthand the list hands out.
+        let found = find_fs_skill_in(&visible, "iii/app-skills/claude-code/iii-storage").unwrap();
+        assert_eq!(found.id, "iii/app-skills/claude-code/iii-storage/index");
+        assert_eq!(found.abs_path, skill.join("SKILL.md"));
+
+        let rows = list_skills_filtered(visible, &ListSkillsInput::default());
+        let storage = rows
+            .iter()
+            .find(|r| r.on_disk_id == "iii/app-skills/claude-code/iii-storage/index")
+            .unwrap();
+        assert_eq!(storage.id, "iii/app-skills/claude-code/iii-storage");
+        assert!(
+            !is_index_overview(storage),
+            "a kit skill is not a worker overview"
+        );
+        // The harness's `<available_skills>` line is built from these fields.
+        assert_eq!(
+            storage.description,
+            "Uploads files to the engine's storage."
+        );
+        assert!(!storage.disable_model_invocation);
+
+        // The index lists the one worker and none of the kit's files.
+        let index = render_index_markdown(&rows);
+        assert!(index.contains("1 worker(s)."), "{index}");
+        assert!(!index.contains("claude-code"), "{index}");
+    }
+
     fn fs_skill(id: &str) -> FsSkill {
         FsSkill {
             id: id.into(),

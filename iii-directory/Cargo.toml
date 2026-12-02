@@ -69,6 +69,12 @@ diffy = "0.4"
 fastembed = { version = "=6.0.0", default-features = false }
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "api-24", "download-binaries", "tls-rustls"] }
 
+# Claude Code skill files are created only where nothing is there yet: when a
+# hard link is not possible, a rename that never replaces (renameat2 /
+# renameatx_np). Already in the tree through tempfile.
+[target.'cfg(any(target_os = "linux", target_vendor = "apple"))'.dependencies]
+rustix = { version = "1", features = ["fs", "std"] }
+
 [dev-dependencies]
 serde_json = "1"
 tempfile = "3"

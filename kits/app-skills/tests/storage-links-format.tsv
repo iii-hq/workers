@@ -1,0 +1,19 @@
+# bucket	key	the iii:// link the iii app's StorageLink.format gives (projects/storage-columns-links D16:
+# every byte but A-Z a-z 0-9 - . _ ~ as %XX of its UTF-8, a final . as %2E). The first rows are the format
+# column of the app's grammar table (android/app/src/test/resources/storage-links/grammar.tsv); \t in a key
+# is a tab.
+local-files		iii://storage/local-files
+local-files	links/	iii://storage/local-files/links/
+local-files	links/a.txt	iii://storage/local-files/links/a.txt
+local-files	a.txt	iii://storage/local-files/a.txt
+local-files	Photos d’été/plage 🌊.jpg	iii://storage/local-files/Photos%20d%E2%80%99%C3%A9t%C3%A9/plage%20%F0%9F%8C%8A.jpg
+local-files	a+b.txt	iii://storage/local-files/a%2Bb.txt
+local-files	a/b.txt	iii://storage/local-files/a/b.txt
+local-files	report.pdf	iii://storage/local-files/report.pdf
+local-files	notes.	iii://storage/local-files/notes%2E
+my bucket	x	iii://storage/my%20bucket/x
+local-files	odd/a!b*c'd(e)f~g [1].txt	iii://storage/local-files/odd/a%21b%2Ac%27d%28e%29f~g%20%5B1%5D.txt
+local-files	100% done/#1?.md	iii://storage/local-files/100%25%20done/%231%3F.md
+demo-files	demo-app/2026-11-26/Resume-draft-v2.txt	iii://storage/demo-files/demo-app/2026-11-26/Resume-draft-v2.txt
+demo-files	dir.with.dots/file.	iii://storage/demo-files/dir.with.dots/file%2E
+demo-files	tab\there/x;y=z&w,v:u@t$s.txt	iii://storage/demo-files/tab%09here/x%3By%3Dz%26w%2Cv%3Au%40t%24s.txt

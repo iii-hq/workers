@@ -38,6 +38,12 @@ pub struct ApplyProgress {
     /// interrupted attempt. Re-validation accepts these as expected.
     #[serde(default)]
     pub written: BTreeMap<String, String>,
+    /// Install path → the copy of what an earlier attempt's replacement of
+    /// that Claude Code file replaced, so a retry reports that one. Kept
+    /// with the plan, never sent.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(skip)]
+    pub backups: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -168,6 +174,7 @@ mod tests {
             warnings: vec![],
             blocking: vec![],
             counts: PlanCounts::default(),
+            claude_code: Default::default(),
             created_at: created.to_rfc3339(),
             expires_at: (created + chrono::Duration::hours(24)).to_rfc3339(),
             review: String::new(),

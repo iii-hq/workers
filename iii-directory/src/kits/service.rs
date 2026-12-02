@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::apply::{ApplyError, ApplyReport, ApplyTiming, DecisionInput, apply_plan};
+use super::claude::{self, ClaudeTarget};
 use super::compose::ComposeControl;
 use super::kitref::{KitRef, VersionRef};
 use super::lock::{FileState, KitsLock, LockedKit, file_state, local_sha};
@@ -139,9 +140,85 @@ fn supersede(env: &KitsEnv, kit: &str, kind: PlanKind, keep: &str) {
     }
 }
 
+/// A same-version update: it adds or restores the kit's Claude Code skills.
+fn is_repair(plan: &Plan) -> bool {
+    plan.kind == PlanKind::Update && plan.from.is_some() && plan.from == plan.to
+}
+
+/// Does the installed kit need a same-version plan for its Claude Code
+/// skills? Yes when the target is on, the version ships Claude Code skill
+/// folders, and the lock records none of them (installed without the
+/// target) or one of them is gone from disk.
+fn needs_claude_repair(env: &KitsEnv, locked: &LockedKit, detail: &KitDetail) -> bool {
+    let Some(root) = env.claude_skills_folder.as_deref() else {
+        return false;
+    };
+    if !detail
+        .skills
+        .iter()
+        .any(|s| s.path.starts_with(claude::SOURCE_PREFIX))
+    {
+        return false;
+    }
+    let mut recorded = locked
+        .files
+        .iter()
+        .filter(|(p, _)| claude::skill_of(p).is_some())
+        .peekable();
+    if recorded.peek().is_none() {
+        return true;
+    }
+    recorded.any(|(path, f)| {
+        !f.skipped
+            && env
+                .abs(path)
+                .is_some_and(|abs| matches!(claude::read_sha(root, &abs), Ok(None)))
+    })
+}
+
+/// The installed version is the one asked for: a repair plan when the
+/// Claude Code skills need one (`None` when there is nothing to do).
+async fn same_version_plan(
+    env: &KitsEnv,
+    registry: &dyn KitRegistry,
+    view: &LocalView<'_>,
+    locked: &LockedKit,
+    detail: &KitDetail,
+    requested: &str,
+) -> Result<Option<(Plan, PlanContents)>, String> {
+    if !needs_claude_repair(env, locked, detail) {
+        return Ok(None);
+    }
+    let (plan, contents) = build_update_plan(
+        view,
+        registry,
+        locked,
+        detail,
+        requested,
+        chrono::Utc::now(),
+    )
+    .await?;
+    Ok((!plan.files.is_empty()).then_some((plan, contents)))
+}
+
+fn up_to_date(kit: &str, version: &str) -> KitPlanResponse {
+    KitPlanResponse {
+        status: PlanStatus::UpToDate,
+        kit: kit.to_string(),
+        message: format!("{kit} {version} is already installed."),
+        plan: None,
+        report: None,
+    }
+}
+
 fn planned_message(plan: &Plan) -> String {
     let verb = match plan.kind {
         PlanKind::Install => format!("Install {} {}", plan.kit, plan.to.as_deref().unwrap_or("")),
+        PlanKind::Update if is_repair(plan) => format!(
+            "Repair {} {}: add its Claude Code skills",
+            plan.kit,
+            plan.to.as_deref().unwrap_or("?")
+        ),
         PlanKind::Update => format!(
             "Update {} {} → {}",
             plan.kit,
@@ -210,13 +287,10 @@ pub async fn download_kit(
     let now = chrono::Utc::now();
     let (plan, contents) = match &installed {
         Some(locked) if locked.version == detail.version => {
-            return Ok(KitPlanResponse {
-                status: PlanStatus::UpToDate,
-                kit: kit.clone(),
-                message: format!("{kit} {} is already installed.", locked.version),
-                plan: None,
-                report: None,
-            });
+            match same_version_plan(env, registry, &view, locked, &detail, &requested).await? {
+                Some(repair) => repair,
+                None => return Ok(up_to_date(&kit, &locked.version)),
+            }
         }
         Some(locked) => {
             build_update_plan(&view, registry, locked, &detail, &requested, now).await?
@@ -273,26 +347,32 @@ pub async fn plan_update(
         None => locked.requested.clone(),
     };
     let detail = resolve_version(registry, kit, &wanted).await?;
-    if detail.version == locked.version {
-        return Ok(KitPlanResponse {
-            status: PlanStatus::UpToDate,
-            kit: kit.to_string(),
-            message: format!("{kit} {} is up to date for {requested:?}.", locked.version),
-            plan: None,
-            report: None,
-        });
-    }
     let available = compose_ok(compose).await;
     let view = LocalView::load(env, &lock, available);
-    let (plan, contents) = build_update_plan(
-        &view,
-        registry,
-        &locked,
-        &detail,
-        &requested,
-        chrono::Utc::now(),
-    )
-    .await?;
+    let (plan, contents) = if detail.version == locked.version {
+        match same_version_plan(env, registry, &view, &locked, &detail, &requested).await? {
+            Some(repair) => repair,
+            None => {
+                return Ok(KitPlanResponse {
+                    status: PlanStatus::UpToDate,
+                    kit: kit.to_string(),
+                    message: format!("{kit} {} is up to date for {requested:?}.", locked.version),
+                    plan: None,
+                    report: None,
+                });
+            }
+        }
+    } else {
+        build_update_plan(
+            &view,
+            registry,
+            &locked,
+            &detail,
+            &requested,
+            chrono::Utc::now(),
+        )
+        .await?
+    };
     save_plan(env, &plan, contents)?;
     supersede(env, kit, plan.kind, &plan.plan_id);
     Ok(KitPlanResponse {
@@ -326,7 +406,7 @@ pub async fn plan_remove(
         .ok_or_else(|| not_installed(kit))?;
     let available = compose_ok(compose).await;
     let view = LocalView::load(env, &lock, available);
-    let (plan, contents) = build_remove_plan(&view, kit, &locked, chrono::Utc::now());
+    let (plan, contents) = build_remove_plan(&view, kit, &locked, chrono::Utc::now()).await?;
     save_plan(env, &plan, contents)?;
     supersede(env, kit, plan.kind, &plan.plan_id);
     Ok(KitPlanResponse {
@@ -356,13 +436,12 @@ async fn replan(
             let now = chrono::Utc::now();
             let (plan, contents) = match lock.kits.get(&old.kit) {
                 Some(locked) if locked.version == detail.version => {
-                    return Ok(KitPlanResponse {
-                        status: PlanStatus::UpToDate,
-                        kit: old.kit.clone(),
-                        message: format!("{} {} is already installed.", old.kit, locked.version),
-                        plan: None,
-                        report: None,
-                    });
+                    match same_version_plan(env, registry, &view, locked, &detail, &old.requested)
+                        .await?
+                    {
+                        Some(repair) => repair,
+                        None => return Ok(up_to_date(&old.kit, &locked.version)),
+                    }
                 }
                 Some(locked) => {
                     build_update_plan(&view, registry, locked, &detail, &old.requested, now).await?
@@ -436,6 +515,11 @@ pub async fn run_apply(
 
 fn applied_message(plan: &Plan, report: &ApplyReport) -> String {
     let what = match plan.kind {
+        PlanKind::Update if is_repair(plan) => format!(
+            "Repaired {} {} (Claude Code skills)",
+            plan.kit,
+            plan.to.as_deref().unwrap_or("?")
+        ),
         PlanKind::Install => format!(
             "Installed {} {}",
             plan.kit,
@@ -463,7 +547,12 @@ fn applied_message(plan: &Plan, report: &ApplyReport) -> String {
     if workers > 0 {
         parts.push(format!("{workers} worker(s) added or updated"));
     }
-    format!("{what}: {}.", parts.join(", "))
+    let mut message = format!("{what}: {}.", parts.join(", "));
+    for w in &report.warnings {
+        message.push(' ');
+        message.push_str(&w.message);
+    }
+    message
 }
 
 /// `directory::kits::discard`.
@@ -602,7 +691,18 @@ fn available_set(cache: &UpdatesCache) -> BTreeMap<String, String> {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FileCounts {
     pub agents: usize,
+    /// iii skill files (Claude Code copies are counted in `claude_files`).
     pub skills: usize,
+    /// Claude Code skill folders the lock records (kept ones included).
+    #[serde(default)]
+    pub claude_skills: usize,
+    /// Claude Code skill files the lock records (kept ones included).
+    #[serde(default)]
+    pub claude_files: usize,
+    /// Claude Code skill files the lock records as installed that are gone
+    /// from disk (also counted in `missing`).
+    #[serde(default)]
+    pub claude_missing: usize,
     pub intact: usize,
     pub edited: usize,
     pub missing: usize,
@@ -635,18 +735,67 @@ pub struct KitsListing {
     /// Pending plans plus available updates: what the Kits badge counts.
     pub attention: usize,
     pub lock_path: String,
+    /// Where kits install Claude Code skills on this host. Its presence
+    /// tells a client this iii-directory has the Claude Code target.
+    pub claude_code: ClaudeTarget,
 }
 
-fn counts_for(env: &KitsEnv, locked: &LockedKit) -> (FileCounts, Vec<InstalledFile>) {
+/// A file's sha on disk. A Claude Code file is read without following
+/// links below the Claude Code folder; one that cannot be read is `Err`.
+fn installed_sha(env: &KitsEnv, path: &str) -> Result<Option<String>, String> {
+    let Some(abs) = env.abs(path) else {
+        return Ok(None);
+    };
+    match (
+        claude::is_claude_path(path),
+        env.claude_skills_folder.as_deref(),
+    ) {
+        (true, Some(root)) => claude::read_sha(root, &abs),
+        _ => Ok(local_sha(&abs)),
+    }
+}
+
+fn counts_for(env: &KitsEnv, kit: &str, locked: &LockedKit) -> (FileCounts, Vec<InstalledFile>) {
     let mut counts = FileCounts::default();
     let mut files = Vec::new();
+    let mut claude_names = std::collections::BTreeSet::new();
+    let mut owners: BTreeMap<String, claude::FolderOwner> = BTreeMap::new();
     for (path, entry) in &locked.files {
-        let local = env.abs(path).as_deref().and_then(local_sha);
-        let state = file_state(entry, local.as_deref());
-        if path.starts_with("agents/") {
-            counts.agents += 1;
-        } else {
-            counts.skills += 1;
+        let claude_name = claude::skill_of(path);
+        if claude::is_claude_path(path) {
+            let Some(name) = claude_name else {
+                // Not a path this worker writes (a hand-edited lock): ignored.
+                continue;
+            };
+            if env.claude_skills_folder.is_none() {
+                // Target off: the folder is unknown, so the file's state is
+                // too. Counted as recorded, never as missing, and left out of
+                // the file list.
+                claude_names.insert(name.to_string());
+                counts.claude_files += 1;
+                continue;
+            }
+        }
+        let (local, state) = match installed_sha(env, path) {
+            Ok(local) => {
+                let state = file_state(entry, local.as_deref());
+                (local, state)
+            }
+            // A link or an unreadable file: not what the kit wrote, as far
+            // as anyone can tell.
+            Err(_) if entry.skipped => (None, FileState::Skipped),
+            Err(_) => (None, FileState::Edited),
+        };
+        match claude_name {
+            Some(name) => {
+                claude_names.insert(name.to_string());
+                counts.claude_files += 1;
+                if state == FileState::Missing {
+                    counts.claude_missing += 1;
+                }
+            }
+            None if path.starts_with("agents/") => counts.agents += 1,
+            None => counts.skills += 1,
         }
         match state {
             FileState::Intact => counts.intact += 1,
@@ -654,6 +803,24 @@ fn counts_for(env: &KitsEnv, locked: &LockedKit) -> (FileCounts, Vec<InstalledFi
             FileState::Missing => counts.missing += 1,
             FileState::Skipped => counts.skipped += 1,
         }
+        let written_by = match (claude_name, &local, env.claude_skills_folder.as_deref()) {
+            (Some(name), Some(local), Some(root)) if state == FileState::Edited => {
+                let owner = owners
+                    .entry(name.to_string())
+                    .or_insert_with(|| claude::folder_owner(root, name, kit, &env.lock_path));
+                match owner {
+                    claude::FolderOwner::ThisKit { others } => others
+                        .iter()
+                        .find(|o| o.files.get(path) == Some(local))
+                        .map(|o| WrittenBy {
+                            project: o.project.display().to_string(),
+                            version: o.version.clone(),
+                        }),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         files.push(InstalledFile {
             path: path.clone(),
             kind: if path.starts_with("agents/") {
@@ -661,16 +828,22 @@ fn counts_for(env: &KitsEnv, locked: &LockedKit) -> (FileCounts, Vec<InstalledFi
             } else {
                 "skill".into()
             },
-            id: super::paths::agent_id_for_path(path).unwrap_or_else(|| {
-                path.trim_start_matches("skills/")
-                    .trim_end_matches(".md")
-                    .to_string()
-            }),
+            id: super::paths::agent_id_for_path(path)
+                .or_else(|| claude::id_for_path(path))
+                .unwrap_or_else(|| {
+                    path.trim_start_matches("skills/")
+                        .trim_end_matches(".md")
+                        .to_string()
+                }),
+            target: claude_name.map(|_| super::plan::FileTarget::ClaudeCode),
+            claude_skill: claude_name.map(str::to_string),
             state,
             sha256: entry.sha256.clone(),
             local_sha256: local,
+            written_by,
         });
     }
+    counts.claude_skills = claude_names.len();
     (counts, files)
 }
 
@@ -684,7 +857,7 @@ pub fn list(env: &KitsEnv) -> Result<KitsListing, String> {
         .kits
         .iter()
         .map(|(kit, locked)| {
-            let (files, _) = counts_for(env, locked);
+            let (files, _) = counts_for(env, kit, locked);
             InstalledKit {
                 kit: kit.clone(),
                 version: locked.version.clone(),
@@ -723,6 +896,7 @@ pub fn list(env: &KitsEnv) -> Result<KitsListing, String> {
         updates_error: updates.error,
         attention,
         lock_path: env.lock_path.display().to_string(),
+        claude_code: ClaudeTarget::of(env),
     })
 }
 
@@ -730,13 +904,33 @@ pub fn list(env: &KitsEnv) -> Result<KitsListing, String> {
 pub struct InstalledFile {
     pub path: String,
     pub kind: String,
-    /// Agent id, or the skill id.
+    /// Agent id, or the skill id (a Claude Code file: `<name>` for its
+    /// `SKILL.md`, `<name>/<rest>` otherwise).
     pub id: String,
+    /// `claude_code` for a Claude Code skill's file; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<super::plan::FileTarget>,
+    /// The Claude Code skill (folder name) the file belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_skill: Option<String>,
     pub state: FileState,
     /// Base sha256 from the lock.
     pub sha256: String,
     /// sha256 on disk, `null` when missing.
     pub local_sha256: Option<String>,
+    /// An `edited` Claude Code file whose content another project's install
+    /// of the same kit wrote (that project updated the shared folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_by: Option<WrittenBy>,
+}
+
+/// Another project that wrote a shared Claude Code skill file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WrittenBy {
+    /// Its folder (absolute).
+    pub project: String,
+    /// Its installed version of the kit.
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -751,6 +945,8 @@ pub struct KitInfo {
     pub readme: Option<String>,
     /// Workers as Compose has them now.
     pub worker_status: Vec<serde_json::Value>,
+    /// Where kits install Claude Code skills on this host.
+    pub claude_code: ClaudeTarget,
 }
 
 /// `directory::kits::get`.
@@ -768,9 +964,10 @@ pub async fn get(
         .ok_or_else(|| not_installed(kit))?;
     let lock = env.read_lock()?;
     let locked = &lock.kits[kit];
-    let (_, mut file_list) = counts_for(env, locked);
+    let (_, mut file_list) = counts_for(env, kit, locked);
     for f in &mut file_list {
         if f.kind == "skill"
+            && f.target.is_none()
             && let Some(source) = super::paths::source_for_install_path(kit, &f.path)
             && let Some(id) = super::paths::skill_id_for_source(kit, &source)
         {
@@ -808,6 +1005,7 @@ pub async fn get(
         detail,
         readme,
         worker_status,
+        claude_code: ClaudeTarget::of(env),
     })
 }
 
@@ -837,15 +1035,47 @@ pub async fn file_sides(
         .files
         .get(path)
         .ok_or_else(|| format!("D510 not_found: {path} is not a file of {kit}."))?;
+    // A Claude Code file follows the planner's rules: a link, a folder in
+    // its place or a file that cannot be read is not what the kit wrote
+    // (`edited`, with no local side), never `missing`. The state comes from
+    // the bytes on disk, as the planner hashes them; only the text shown is
+    // decoded (lossily).
+    let (bytes, unreadable) = match (
+        claude::is_claude_path(path),
+        env.claude_skills_folder.as_deref(),
+        env.abs(path),
+    ) {
+        (true, None, _) => {
+            return Err(format!(
+                "D510 not_found: {path} is a Claude Code skill file, and the Claude Code target \
+                 is off on this engine (claude_skills_folder), so it has no file here."
+            ));
+        }
+        (true, Some(_), None) => {
+            return Err(format!(
+                "D510 not_found: {path} is not a Claude Code install path."
+            ));
+        }
+        (true, Some(root), Some(abs)) => match claude::read_text(root, &abs) {
+            Ok(bytes) => (bytes, false),
+            Err(_) => (None, true),
+        },
+        (false, _, abs) => (abs.and_then(|p| std::fs::read(p).ok()), false),
+    };
     let base = registry.blob(&entry.sha256).await?;
-    let local = env.abs(path).and_then(|p| std::fs::read_to_string(p).ok());
-    let state = file_state(
-        entry,
-        local
-            .as_deref()
-            .map(|t| super::lock::sha256_hex(t.as_bytes()))
-            .as_deref(),
-    );
+    let state = if unreadable {
+        if entry.skipped {
+            FileState::Skipped
+        } else {
+            FileState::Edited
+        }
+    } else {
+        file_state(
+            entry,
+            bytes.as_deref().map(super::lock::sha256_hex).as_deref(),
+        )
+    };
+    let local = bytes.map(|b| String::from_utf8_lossy(&b).into_owned());
     Ok(FileSides {
         kit: kit.to_string(),
         path: path.to_string(),

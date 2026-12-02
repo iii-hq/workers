@@ -1,0 +1,24 @@
+# Changelog
+
+## 0.1.0
+
+- **`iii-storage`**, the first app skill. A Claude Code agent on the engine's machine uploads a file to the engine's
+  storage and gives the user the key, a signed download link (24 hours) and an `iii://storage/<bucket>/<key>` link that
+  opens the file in the iii app's Storage. It finds the engine by itself (the one the user names, iii's default
+  address, else `iii ps --json`, asking when several qualify or one does not answer), uses the engine's own buckets
+  (asking when there are several, stopping when there are none), never overwrites a key (`-2`, `-3`…), checks the
+  stored size (a short copy is reported by key, never deleted on its own), and refuses obvious secret files and key-
+  or token-shaped text, also inside archives and in a folder before it is packed.
+- **`iii-database`**: the agent works with the engine's databases through the `database` worker, so the iii app's
+  Database shows it (an open table's "Table changed", the connection's Logs). It lists the connections and asks
+  which one when several qualify, reads the schema and runs read-only queries with a row limit (stopping when two
+  columns share a name), runs writes as one transaction, and saves a query as a formatted `.sql` file in the
+  connection's queries folder, which the app lists under Queries. A batch that removes or overwrites data or
+  structure runs only with the code the block printed for it, after the user's yes; a write with no answer in time
+  is reported as unknown, never retried blindly. It never manages connections or passwords.
+- **`iii-native-ui`**: the agent gives a worker its own native screen in the iii app. It copies the native UI SDK
+  at a pinned commit from the public workers repository into the worker (never replacing a changed copy without a
+  yes), writes the app from templates (TSX, tests in the SDK's test host), serves it with an internal
+  `<ns>::native-ui` function (descriptor and bundle, hot reload with `NATIVE_UI_WATCH=1`), asks before starting,
+  stopping or restarting any worker, and checks the descriptor, the icons and the bundle's sha256 the way the app
+  does.
