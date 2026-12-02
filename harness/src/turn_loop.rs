@@ -2166,6 +2166,14 @@ async fn finish_step(
         crate::description::has_reply_text(&outcome.message.content),
         submit_call.is_some(),
     );
+    // A description-only step with no text, while a reply is kept, ends the
+    // turn on that reply: asking the model again drew repeats and filler that
+    // replaced the answer. Only a text contract can end on plain text.
+    let ends_on_kept = !keeps_reply
+        && record.kept_reply.is_some()
+        && !dispatch_calls.is_empty()
+        && submit_call.is_none()
+        && matches!(strategy, crate::contract::OutputStrategy::Text);
     if keeps_reply {
         record.kept_reply = Some(ContentBlock::join_text(&outcome.message.content));
     } else if crate::description::did_other_work(
@@ -2173,10 +2181,8 @@ async fn finish_step(
     ) {
         record.kept_reply = None;
     }
-    // A reply is still kept only when this step did no other work, so a
-    // description-only step after it gets the go-on note too: without it the
-    // model read a bare ok and repeated or replaced its answer.
-    let go_on = record.kept_reply.is_some();
+    let ends_on_kept = ends_on_kept && record.kept_reply.is_some();
+    let go_on = keeps_reply;
 
     if !dispatch_calls.is_empty() {
         crate::session_status::write_phase(deps, &record, "running tools").await;
@@ -2905,7 +2911,11 @@ async fn finish_step(
             .await;
         }
         // At the step cap the next step would end on the max_turns notice: end on the kept reply.
-        if go_on && record.turn_count >= record.options.max_turns {
+        let at_cap = go_on && record.turn_count >= record.options.max_turns;
+        let steering = ends_on_kept
+            && (has_user_after_watermark(&session, &record).await?
+                || has_queued(deps, &record).await?);
+        if at_cap || (ends_on_kept && !steering) {
             return Box::pin(finalize_with_contract(
                 deps,
                 &session,
@@ -3279,10 +3289,14 @@ async fn finalize_with_contract(
     message: &AssistantMessage,
 ) -> Result<TurnStepResult, HarnessError> {
     let mut text = ContentBlock::join_text(&message.content);
-    if let Some(kept) = record.kept_reply.take()
-        && text.trim().is_empty()
-    {
-        text = kept;
+    if let Some(kept) = record.kept_reply.take() {
+        if text.trim().is_empty() || text.trim() == kept.trim() {
+            text = kept;
+        } else if matches!(strategy, crate::contract::OutputStrategy::Text) {
+            // Later text never erases the kept answer: it can be filler or an
+            // apology, and after an announcement it is the real answer.
+            text = format!("{kept}\n\n{text}");
+        }
     }
     match strategy {
         crate::contract::OutputStrategy::Text => {

@@ -2998,9 +2998,18 @@ async fn an_empty_end_after_a_description_after_other_work_keeps_the_reply() {
     assert_eq!(turn["result"], "Paris is the capital of France.", "{turn}");
 }
 
-/// A next step with its own text answers with it, not the kept reply.
+fn reply_saying(text: &str) -> Value {
+    json!({"role": "assistant", "stop_reason": "end",
+        "model": "fake", "provider": "fake", "timestamp": 3,
+        "usage": {"input": 10, "output": 2, "cost_usd": 0.1},
+        "content": [{"type": "text", "text": text}]})
+}
+
+/// A next step with its own text adds it after the kept reply, never in its
+/// place: a filler or an apology cannot erase the answer, and after an
+/// announcement the real answer still ends the result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_next_step_with_its_own_text_replaces_the_kept_reply() {
+async fn a_next_step_with_its_own_text_comes_after_the_kept_reply() {
     let (result, _, turn) = run_on_fake_engine(
         json!({"call_read": {"state": "done", "function_id": "shell::exec"}}),
         json!([]),
@@ -3010,7 +3019,25 @@ async fn a_next_step_with_its_own_text_replaces_the_kept_reply() {
     )
     .await;
     assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
-    assert_eq!(turn["result"], "done", "{turn}");
+    assert_eq!(
+        turn["result"], "Paris is the capital of France.\n\ndone",
+        "{turn}"
+    );
+}
+
+/// A next step that repeats the kept reply answers with it once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeat_of_the_kept_reply_is_the_result_once() {
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(reply_saying("  Paris is the capital of France.\n")),
+        json!({}),
+        step_one_keeping_a_reply,
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Paris is the capital of France.", "{turn}");
 }
 
 /// Another call after the description is more work: the kept reply is
@@ -3064,12 +3091,10 @@ async fn a_new_user_message_drops_the_kept_reply() {
 }
 
 /// A later description-only step, while the earlier reply is still kept,
-/// carries the go-on note too and keeps that reply: with a bare ok the model
-/// repeated its answer or replaced it with a confirmation. With the opening
-/// step and the empty end tested above, this covers text + description,
-/// description alone, then an empty end completing on the first text.
+/// writes the description and ends the turn on that reply: no next model
+/// step, which used to repeat the answer or replace it with filler.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_description_alone_while_a_reply_is_kept_carries_the_go_on_note() {
+async fn a_description_alone_while_a_reply_is_kept_ends_on_it() {
     let (result, calls, turn) = run_on_fake_engine(
         json!({}),
         json!([]),
@@ -3078,7 +3103,20 @@ async fn a_description_alone_while_a_reply_is_kept_carries_the_go_on_note() {
         step_one_keeping_a_reply,
     )
     .await;
-    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Paris is the capital of France.", "{turn}");
+    assert!(
+        !calls
+            .iter()
+            .any(|(function, _)| function == "harness::turn"),
+        "no next step is queued: {calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|(function, _)| function == "session::patch-meta"),
+        "the description is written: {calls:?}"
+    );
     let result = calls
         .iter()
         .find(|(function, data)| {
@@ -3086,12 +3124,37 @@ async fn a_description_alone_while_a_reply_is_kept_carries_the_go_on_note() {
         })
         .map(|(_, data)| data["message"].clone())
         .expect("the call's result is written");
-    assert_eq!(result["function_id"], "harness::set-description");
-    assert_eq!(result["details"]["next"], crate::description::GO_ON_NOTE);
-    assert_eq!(
-        turn["kept_reply"], "Paris is the capital of France.",
-        "{turn}"
-    );
+    assert!(result["details"]["next"].is_null(), "{result}");
+}
+
+/// Step 1 of a turn holding a kept reply under a JSON output contract.
+async fn step_one_keeping_a_reply_under_json(deps: Deps) -> Result<TurnStepResult, HarnessError> {
+    let cfg = deps.cfg().await;
+    let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    record.options.output = crate::types::OutputContract::Json { schema: None };
+    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+        .await
+        .unwrap();
+    step_one_keeping_a_reply(deps).await
+}
+
+/// A structured-output turn never ends on kept plain text: a
+/// description-only step goes on to the model as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_description_alone_under_a_json_contract_asks_the_model_again() {
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(describe_reply(false)),
+        json!({}),
+        step_one_keeping_a_reply_under_json,
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(turn["result"].is_null(), "{turn}");
 }
 
 /// The same call with no reply text, and no reply kept, continues like any
