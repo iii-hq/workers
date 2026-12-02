@@ -235,7 +235,7 @@ const SHAPE_HINT: &str = "Shape: {\"nodes\":{\"a\":{\"task\":\"<what a does>\"},
     Node keys: task (required), reads, fanout, schema, model, profile, provider, system_prompt, \
     functions, filesystem_root, loop, label, phase, timeout_ms, retries, read_only, on_error.\n\
     Top-level keys: nodes (required), input, output, max_concurrency, default_functions, \
-    idempotency_key, notify, title.\n\
+    idempotency_key, title.\n\
     Omit `model` to run a node on your own model. Omit `output` to return every node no other \
     node reads.";
 
@@ -922,6 +922,32 @@ fn is_profile_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
 }
 
+/// A JSON node delivers its result with workflow-result::submit; the harness
+/// lets a deny win over the allow tick::with_submit adds, so every submit fails.
+/// The first such deny, described; `None` when no JSON node has one. Pure.
+fn submit_blocked(def: &WorkflowDef) -> Option<String> {
+    let submit = crate::functions::submit::SUBMIT_ID;
+    def.nodes.iter().find_map(|(node_id, node)| {
+        node.agent.json_output()?;
+        let (policy, from) = match &node.agent.functions {
+            Some(own) => (own, "its functions"),
+            None => (def.default_functions.as_ref()?, "default_functions"),
+        };
+        // shortcut: exact and trailing-* globs only, not ?/[..]/inner *; use globset if defs start writing those
+        let glob = policy
+            .get("deny")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find(|g| *g == submit || g.strip_suffix('*').is_some_and(|p| submit.starts_with(p)))?;
+        Some(format!(
+            "node '{node_id}': deny entry \"{glob}\" in {from} blocks {submit}, which a JSON \
+             node delivers its result with"
+        ))
+    })
+}
+
 /// Validate a lowered `WorkflowDef` for structural correctness. Messages use the
 /// request's names (`schema`, `reads`, `fanout`, `output`), not the stored ones.
 ///
@@ -1072,34 +1098,10 @@ pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
         }
     }
 
-    // A JSON node delivers its result with workflow-result::submit; the harness
-    // lets a deny win over the allow tick::with_submit adds, so every submit fails.
-    let submit = crate::functions::submit::SUBMIT_ID;
-    for (node_id, node) in &def.nodes {
-        if node.agent.json_output().is_none() {
-            continue;
-        }
-        let (policy, from) = match &node.agent.functions {
-            Some(own) => (own, "its functions"),
-            None => match &def.default_functions {
-                Some(default) => (default, "default_functions"),
-                None => continue,
-            },
-        };
-        // shortcut: exact and trailing-* globs only, not ?/[..]/inner *; use globset if defs start writing those
-        let blocking = policy
-            .get("deny")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .find(|g| *g == submit || g.strip_suffix('*').is_some_and(|p| submit.starts_with(p)));
-        if let Some(glob) = blocking {
-            return Err(WorkflowError::InvalidDef(format!(
-                "node '{node_id}': deny entry \"{glob}\" in {from} blocks {submit}, which a JSON \
-                 node delivers its result with; remove it or narrow it"
-            )));
-        }
+    if let Some(why) = submit_blocked(def) {
+        return Err(WorkflowError::InvalidDef(format!(
+            "{why}; remove it or narrow it"
+        )));
     }
 
     // Rule 1c: a JSON output contract whose `schema` is an object must give that
@@ -2072,6 +2074,12 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
             ))
         })?;
         clamp_to_caller(&mut req.definition, &caller);
+        // validate_def checked the def's own denies; the caller's were just added.
+        if let Some(why) = submit_blocked(&req.definition) {
+            return Err(WorkflowError::InvalidDef(format!(
+                "{why}; the entry comes from the dispatch policy of session `{session_id}`"
+            )));
+        }
     }
 
     let _idem_guard = match &idem_key {
@@ -2727,6 +2735,20 @@ mod tests {
                 .contains(&json!("approval::*"))
         );
         assert!(def.nodes["summarize"].agent.functions.is_none());
+    }
+
+    #[test]
+    fn a_caller_deny_on_submit_is_caught_after_the_clamp() {
+        // `plan` and `read` are JSON nodes; the def itself passes validate_def.
+        let mut def = well_formed_def();
+        assert_eq!(submit_blocked(&def), None);
+        clamp_to_caller(&mut def, &caller(&["*"], &["workflow-result::*"]));
+        let why = submit_blocked(&def).expect("the caller's deny blocks submit");
+        assert!(why.contains("deny entry \"workflow-result::*\""), "{why}");
+
+        let mut def = well_formed_def();
+        clamp_to_caller(&mut def, &caller(&["*"], &["approval::*"]));
+        assert_eq!(submit_blocked(&def), None);
     }
 
     #[test]

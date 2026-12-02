@@ -170,7 +170,8 @@ node's policy to it: each allow entry is intersected with the caller's allow
 keeps `workflow::start` and `workflow::on-run-completed` only when the caller
 may call them, and a nested run is narrowed to its node's narrowed policy.
 Entries that overlap without one containing the other (`shell::ex*` and
-`shell::exec`) are dropped. A JSON node still gets `workflow-result::submit`.
+`shell::exec`) are dropped. A JSON node still gets `workflow-result::submit`;
+a start whose caller denies it, while the run has a JSON node, is refused.
 When that policy cannot be read the start is refused. A worker or CLI caller
 has no session policy, so its nodes are not narrowed.
 
