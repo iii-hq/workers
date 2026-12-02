@@ -75,6 +75,9 @@ func (s *databaseStorage) Open(ctx context.Context, dir, kind string) (*sql.DB, 
 	db := databasestore.Open(s.call, s.db, prefix, s.timeout, s.dialect)
 	if err = databasestore.CheckLegacy(ctx, db, filepath.Join(dir, kind+".db")); err != nil {
 		db.Close()
+		if s.dialect != databasestore.SQLite {
+			return nil, legacyServerError{err}
+		}
 		return nil, err
 	}
 	if s.dialect != databasestore.SQLite {
@@ -91,4 +94,29 @@ func (s *databaseStorage) Open(ctx context.Context, dir, kind string) (*sql.DB, 
 		return nil, errors.New("database worker requires SQLite 3.41 or later with unhex support")
 	}
 	return db, nil
+}
+
+// legacyServerError marks a store refused because a legacy SQLite file remains
+// beside a PostgreSQL or MySQL connection. Its message is the refusal itself.
+type legacyServerError struct{ err error }
+
+func (e legacyServerError) Error() string { return e.err.Error() }
+
+// clearRefusedArchive deletes the server archive rows of a session whose
+// legacy inbox.db keeps the archive itself refused. The legacy file is not
+// read or changed, and the handle is closed before returning.
+func (s *databaseStorage) clearRefusedArchive(ctx context.Context, dir string) error {
+	if s.dialect == databasestore.SQLite {
+		return errors.New("a refused archive can only be cleared on a server connection")
+	}
+	prefix, err := s.prefix(dir, "inbox")
+	if err != nil {
+		return err
+	}
+	// Every row is deleted next, so the widest retention limit trims nothing.
+	box, err := initializeInboxContext(ctx, databasestore.Open(s.call, s.db, prefix, s.timeout, s.dialect), 100000)
+	if err != nil {
+		return err
+	}
+	return errors.Join(box.ClearContext(ctx), box.Close())
 }

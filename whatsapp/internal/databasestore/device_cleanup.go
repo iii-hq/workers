@@ -3,6 +3,7 @@ package databasestore
 import (
 	"context"
 	"database/sql"
+	"strings"
 )
 
 // The pinned server stores have these tables. Keep children before parents,
@@ -33,14 +34,20 @@ func ClearDeviceRows(ctx context.Context, db *sql.DB) error {
 	if dialect == SQLite {
 		return Clear(ctx, db, prefix, "whatsmeow_")
 	}
-	catalog := "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE' AND table_name=?)"
+	// PostgreSQL resolves the unqualified DELETE below through search_path, so
+	// the probe resolves the quoted physical name the same way.
+	catalog := "SELECT to_regclass(CAST(? AS text)) IS NOT NULL"
 	if dialect == MySQL {
 		catalog = "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' AND table_name=?)"
 	}
 	var tables []string
 	for _, table := range deviceCleanupOrder {
 		var exists bool
-		if err := db.QueryRowContext(ctx, catalog, dialect.PhysicalName(prefix, table)).Scan(&exists); err != nil {
+		name := dialect.PhysicalName(prefix, table)
+		if dialect == Postgres {
+			name = `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+		}
+		if err := db.QueryRowContext(ctx, catalog, name).Scan(&exists); err != nil {
 			return err
 		}
 		if exists {

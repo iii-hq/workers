@@ -41,18 +41,15 @@ func (s *databaseStorage) ClearDevice(ctx context.Context, dir string) error {
 	}
 	db := databasestore.Open(s.call, s.db, prefix, s.timeout, s.dialect)
 	defer db.Close()
-	if err := databasestore.CheckLegacy(ctx, db, filepath.Join(dir, "device.db")); err != nil {
-		return err
-	}
-	if err := databasestore.ClearDeviceRows(ctx, db); err != nil {
-		return err
-	}
 	if s.dialect != databasestore.SQLite {
-		return nil
+		// A legacy file left by an earlier SQLite migration does not hold
+		// this connection's credentials and stays untouched; its rows here are
+		// cleared all the same.
+		return databasestore.ClearDeviceRows(ctx, db)
 	}
 
 	// Only SQLite can own a migrated local credential backup. Validate every
-	// path as a regular file before removal; never follow symlinks.
+	// path as a regular file before any row is deleted; never follow symlinks.
 	var backups []string
 	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
 		path := filepath.Join(dir, "device.db") + suffix
@@ -65,6 +62,12 @@ func (s *databaseStorage) ClearDevice(ctx context.Context, dir string) error {
 			return err
 		}
 		backups = append(backups, path)
+	}
+	if err := databasestore.CheckLegacy(ctx, db, filepath.Join(dir, "device.db")); err != nil {
+		return err
+	}
+	if err := databasestore.ClearDeviceRows(ctx, db); err != nil {
+		return err
 	}
 	for _, path := range backups {
 		if err := os.Remove(path); err != nil {
