@@ -209,7 +209,11 @@ where
 }
 
 fn lean_result(result: &Value) -> Result<Value, serde_json::Error> {
-    let compact = serde_json::to_string(result)?;
+    // A string is cut on its own text so the preview reads as plain text, not escaped JSON.
+    let compact = match result {
+        Value::String(text) => text.clone(),
+        other => serde_json::to_string(other)?,
+    };
     if compact.chars().count() <= LEAN_RESULT_CHAR_LIMIT {
         return Ok(result.clone());
     }
@@ -462,12 +466,27 @@ mod tests {
 
     #[test]
     fn lean_status_preserves_a_result_at_the_600_character_boundary() {
-        let result = Value::String("x".repeat(598));
-        assert_eq!(serde_json::to_string(&result).unwrap().chars().count(), 600);
+        let result = Value::String("x".repeat(600));
 
         let serialized = serde_json::to_value(lean_report(Some(result.clone()))).unwrap();
 
         assert_eq!(serialized["result"], result);
+    }
+
+    #[test]
+    fn lean_status_truncates_a_long_string_result_as_plain_text() {
+        let text = "a\n\"b\" ".repeat(200);
+        let expected = format!(
+            "{}{}",
+            text.chars().take(600).collect::<String>(),
+            TRUNCATION_SUFFIX
+        );
+
+        let serialized = serde_json::to_value(lean_report(Some(Value::String(text)))).unwrap();
+
+        let preview = serialized["result"].as_str().unwrap();
+        assert_eq!(preview, expected);
+        assert!(preview.starts_with("a\n\"b\""));
     }
 
     #[test]
