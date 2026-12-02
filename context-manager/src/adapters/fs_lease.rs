@@ -41,6 +41,29 @@ fn encode_key(key: &str) -> String {
     out
 }
 
+// Preserve common existing paths. Hash non-portable components into a separate
+// namespace ('~' is never emitted by encode_key), including DOS device stems.
+fn portable_component(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let stem = key.split('.').next().unwrap_or_default();
+    let device = matches!(stem, "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|p| {
+            stem.strip_prefix(p)
+                .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"))
+        });
+    let encoded = encode_key(key);
+    if device
+        || key.is_empty()
+        || key.ends_with('.')
+        || key.bytes().any(|b| b.is_ascii_uppercase())
+        || encoded.len() > 240
+    {
+        format!("~{:x}", Sha256::digest(key.as_bytes()))
+    } else {
+        encoded
+    }
+}
+
 /// Inverse of [`encode_key`]; `None` for malformed escapes. Only the
 /// encode direction is needed in production (keys never round-trip back
 /// from filenames), so this is the exact session-manager inverse kept for
@@ -132,12 +155,12 @@ impl FsLeaseStore {
     }
 
     fn scope_dir(&self, scope: &str) -> PathBuf {
-        self.dir.join(encode_key(scope))
+        self.dir.join(portable_component(scope))
     }
 
     fn file_path(&self, scope: &str, key: &str) -> PathBuf {
         self.scope_dir(scope)
-            .join(format!("{}.json", encode_key(key)))
+            .join(format!("{}.json", portable_component(key)))
     }
 
     /// Read the on-disk record for a key. Missing file -> `None` (free);
@@ -160,10 +183,13 @@ impl FsLeaseStore {
         let path = self.file_path(scope, key);
         let body =
             serde_json::to_string(record).map_err(|e| format!("serialize lease record: {e}"))?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, body).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, &path)
-            .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), path.display()))?;
+        use std::io::Write;
+        let mut tmp =
+            tempfile::NamedTempFile::new_in(&dir).map_err(|e| format!("create temp lease: {e}"))?;
+        tmp.write_all(body.as_bytes())
+            .map_err(|e| format!("write temp lease: {e}"))?;
+        tmp.persist(&path)
+            .map_err(|e| format!("replace {}: {e}", path.display()))?;
         Ok(())
     }
 
@@ -327,6 +353,23 @@ mod tests {
         assert_eq!(store.get(SCOPE, "dead").await.unwrap(), None);
         assert!(!store.file_path(SCOPE, "dead").exists());
         assert_eq!(store.get(SCOPE, "mine").await.unwrap(), Some(rec("n1", 1)));
+    }
+
+    #[tokio::test]
+    async fn portable_keys_remain_distinct_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = "..";
+        let keys = ["con", "NUL.txt", "abc", "Abc", "a."];
+        let store = FsLeaseStore::new(dir.path()).unwrap();
+        assert_eq!(store.scope_dir(scope).parent(), Some(dir.path()));
+        for key in keys {
+            store.set(scope, key, Some(rec(key, 1))).await.unwrap();
+        }
+        drop(store);
+        let store = FsLeaseStore::new(dir.path()).unwrap();
+        for key in keys {
+            assert_eq!(store.get(scope, key).await.unwrap(), Some(rec(key, 1)));
+        }
     }
 
     #[test]

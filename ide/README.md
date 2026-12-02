@@ -2,6 +2,10 @@
 
 Run Unix commands, background jobs, and structured filesystem operations from the iii engine, on the host or forwarded into a sandbox microVM.
 
+### Native Windows host runtime
+
+The interactive terminal uses ConPTY and the worker's `ComSpec` (normally `cmd.exe`). Pass an explicit executable and `args` to run another program. Per-call environment overrides cannot select `ComSpec` or change `Path`; Windows environment names are case-insensitive. Ctrl+C initiates worker shutdown. Host cancellation targets the owned child handle, not an arbitrary PID; it does not guarantee termination of descendants. Scoped host exec requiring Landlock returns `S222` before spawning on Windows. A working directory is not a confinement boundary.
+
 ## Notice: renamed from `shell`
 
 This worker used to be called `shell`. Only its identity changed, so nothing that talks to it needs to be rewritten:

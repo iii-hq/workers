@@ -8,6 +8,7 @@
 //! `start: true` (compose::add, returning its operation_id).
 
 use std::collections::HashSet;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -368,6 +369,9 @@ fn plan(
                     ),
                 )
             })?;
+        #[cfg(not(unix))]
+        let src_mode = 0;
+        #[cfg(unix)]
         let src_mode = std::fs::metadata(&src)
             .map_err(|e| CoderError::io_for_path(e, rel))?
             .permissions()

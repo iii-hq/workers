@@ -248,15 +248,24 @@ pub(crate) async fn spawn_host_job(
                         kill_reason = Some(format!(
                             "background job exceeded the host hard cap of {cap_ms}ms and was killed"
                         ));
+                        #[cfg(unix)]
                         crate::exec::host::kill_process_group(pid);
+                        #[cfg(not(unix))]
+                        ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
                     }
                     _ = kill_notify.notified(), if kill_reason.is_none() && !killed_by_request => {
                         killed_by_request = true;
+                        #[cfg(unix)]
                         crate::exec::host::kill_process_group(pid);
+                        #[cfg(not(unix))]
+                        ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
                     }
                     signal = &mut stopped, if kill_reason.is_none() && !killed_by_request => {
                         kill_reason = Some(stopped_note(signal));
+                        #[cfg(unix)]
                         crate::exec::host::kill_process_group(pid);
+                        #[cfg(not(unix))]
+                        ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
                     }
                 }
             }
@@ -661,6 +670,14 @@ mod host_path_tests {
             None,
             None,
             cfg,
+            #[cfg(windows)]
+            vec![
+                "ping.exe".into(),
+                "-n".into(),
+                "6".into(),
+                "127.0.0.1".into(),
+            ],
+            #[cfg(not(windows))]
             vec!["sleep".into(), "5".into()],
             ExecOverrides::default(),
         )
