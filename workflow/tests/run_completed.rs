@@ -835,3 +835,113 @@ async fn start_is_registered_and_gated_when_the_worker_boots_alone() {
         assert!(not_ready(reply), "{function_id}: {reply:?}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// A start from an agent turn reads the caller's policy (MOT-6005)
+// ---------------------------------------------------------------------------
+
+/// A worker standing in for the state worker: the harness turn record of
+/// session `s_caller` is `turn`, every other read is empty, and every write
+/// lands in the returned map as `scope/key`.
+async fn turn_state(url: &str, turn: Value) -> (IIIClient, Runs) {
+    let writes: Runs = Arc::default();
+    let state = register_worker(url, named("workflow-test-turn-state"));
+    state.register_function(
+        "state::get",
+        RegisterFunction::new(move |req: Value| {
+            let hit = req["scope"] == "harness_turn" && req["key"] == "s_caller";
+            Ok::<_, Error>(if hit { turn.clone() } else { Value::Null })
+        }),
+    );
+    let store = writes.clone();
+    state.register_function(
+        "state::set",
+        RegisterFunction::new(move |req: Value| {
+            let at = format!(
+                "{}/{}",
+                req["scope"].as_str().unwrap_or(""),
+                req["key"].as_str().unwrap_or("")
+            );
+            store.lock().unwrap().insert(at, req["value"].clone());
+            Ok::<_, Error>(json!({}))
+        }),
+    );
+    wait_registered(&state, "state::get").await;
+    wait_registered(&state, "state::set").await;
+    (state, writes)
+}
+
+/// The stored definition, if `workflow::start` wrote one.
+fn stored_def(writes: &Runs) -> Option<Value> {
+    let prefix = format!("{}/", workflow::state::SCOPE_DEF);
+    writes
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(at, _)| at.starts_with(&prefix))
+        .map(|(_, def)| def.clone())
+}
+
+#[tokio::test]
+async fn a_start_from_a_session_stores_node_policies_narrowed_to_its_turn_record() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let turn = json!({
+        "session_id": "s_caller",
+        "options": { "functions": { "allow": ["shell::*"], "deny": ["shell::rm"], "expose": "agent_call" } }
+    });
+    let (state, writes) = turn_state(&engine.url, turn).await;
+    let (host, deps) = workflow_host(&engine.url);
+    let start = |session: &str| {
+        serde_json::from_value::<functions::start::StartRequest>(json!({
+            "nodes": {
+                "a": { "task": "t", "model": "m", "functions": ["*"] },
+                "b": { "task": "t", "model": "m" }
+            },
+            "caller_session_id": session
+        }))
+        .expect("a start request")
+    };
+
+    // No turn record: refused before anything is stored.
+    let err = functions::start::handle(&deps, start("s_unknown"))
+        .await
+        .expect_err("no policy to narrow to")
+        .to_string();
+    assert!(
+        err.contains("dispatch policy of session `s_unknown` could not be read"),
+        "{err}"
+    );
+    assert!(
+        writes.lock().unwrap().is_empty(),
+        "{:?}",
+        writes.lock().unwrap()
+    );
+
+    // With one: the stored definition is narrowed. No queue worker runs here, so
+    // whether the first tick is enqueued does not matter; the definition is
+    // stored before it.
+    let _ = functions::start::handle(&deps, start("s_caller")).await;
+    let def = stored_def(&writes).expect("the definition is stored");
+    assert_eq!(
+        def["nodes"]["a"]["agent"]["functions"]["allow"],
+        json!(["shell::*"]),
+        "{def}"
+    );
+    assert!(
+        def["nodes"]["b"]["agent"].get("functions").is_none(),
+        "{def}"
+    );
+    let default = &def["default_functions"];
+    assert_eq!(default["allow"], json!(["shell::*"]), "{def}");
+    for denied in ["shell::rm", "workflow::*"] {
+        assert!(
+            default["deny"].as_array().unwrap().contains(&json!(denied)),
+            "{def}"
+        );
+    }
+
+    state.shutdown_async().await;
+    host.shutdown_async().await;
+}
