@@ -10,13 +10,16 @@
 //! ```text
 //! observe
 //! host-port 49134
+//! forward feed.mock 8080 49340
 //! ```
 //!
 //! `allow` (the default, and the behaviour with no file) lets everything
 //! through and records it. `observe` refuses every connection, records it, and
 //! answers every DNS query with an address that no real host has. A
 //! `host-port` line keeps one port of the host open in `observe` mode, such as
-//! the port of the engine.
+//! the port of the engine. A `forward` line sends the TCP connections to one
+//! name (or address) and port to a port of the host, where the tester answers
+//! in place of that destination.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -53,12 +56,16 @@ pub struct Policy {
     pub mode: Mode,
     /// Ports of the host that stay open in [`Mode::Observe`].
     pub host_ports: Vec<u16>,
+    /// (name or address, port, port of the host): in [`Mode::Observe`], a TCP
+    /// connection to the first two goes to that port of the host.
+    pub forwards: Vec<(String, u16, u16)>,
 }
 
 impl Policy {
     pub const ALLOW: Policy = Policy {
         mode: Mode::Allow,
         host_ports: Vec::new(),
+        forwards: Vec::new(),
     };
 
     pub fn parse(text: &str) -> Self {
@@ -71,6 +78,14 @@ impl Policy {
                 (Some("host-port"), Some(port)) => {
                     if let Ok(port) = port.parse() {
                         policy.host_ports.push(port);
+                    }
+                }
+                (Some("forward"), Some(name)) => {
+                    let port = words.next().and_then(|w| w.parse().ok());
+                    let host_port = words.next().and_then(|w| w.parse().ok());
+                    if let (Some(port), Some(host_port)) = (port, host_port) {
+                        let name = name.trim_end_matches('.').to_ascii_lowercase();
+                        policy.forwards.push((name, port, host_port));
                     }
                 }
                 _ => {}
@@ -175,16 +190,55 @@ impl Observer {
             last.is_none_or(|last| now.saturating_sub(last) >= UDP_EVENT_WINDOW_MS)
         };
         if first_in_window {
-            self.record_flow("udp", dst, gateway, admitted, policy.mode);
+            let action = if admitted { "allowed" } else { "refused" };
+            self.record_flow("udp", dst, gateway, action, policy.mode);
         }
         admitted
     }
 
     fn admit(&self, kind: &str, dst: SocketAddr, gateway: Ipv4Addr) -> bool {
         let policy = self.policy();
-        let admitted = policy.admits(dst, gateway);
-        self.record_flow(kind, dst, gateway, admitted, policy.mode);
+        let forwarded = kind == "tcp" && self.forward_in(&policy, dst).is_some();
+        let admitted = forwarded || policy.admits(dst, gateway);
+        let action = match (forwarded, admitted) {
+            (true, _) => "forwarded",
+            (false, true) => "allowed",
+            (false, false) => "refused",
+        };
+        self.record_flow(kind, dst, gateway, action, policy.mode);
         admitted
+    }
+
+    /// The port of the host that a TCP connection to `dst` goes to, when a
+    /// `forward` line of the policy names `dst`.
+    pub fn forward_of(&self, dst: SocketAddr) -> Option<u16> {
+        self.forward_in(&self.policy(), dst)
+    }
+
+    fn forward_in(&self, policy: &Policy, dst: SocketAddr) -> Option<u16> {
+        if policy.mode != Mode::Observe || policy.forwards.is_empty() {
+            return None;
+        }
+        let name = self.name_of(dst);
+        let addr = dst.ip().to_string();
+        policy
+            .forwards
+            .iter()
+            .find(|(target, port, _)| {
+                *port == dst.port() && (name.as_deref() == Some(target.as_str()) || *target == addr)
+            })
+            .map(|(_, _, host_port)| *host_port)
+    }
+
+    /// The name that the guest asked for, when `dst` is an address it got for it.
+    fn name_of(&self, dst: SocketAddr) -> Option<String> {
+        match dst.ip() {
+            IpAddr::V4(addr) => {
+                let names = self.names.lock().unwrap_or_else(|e| e.into_inner());
+                names.by_addr.get(&addr).cloned()
+            }
+            IpAddr::V6(_) => None,
+        }
     }
 
     fn record_flow(
@@ -192,23 +246,17 @@ impl Observer {
         kind: &str,
         dst: SocketAddr,
         gateway: Ipv4Addr,
-        admitted: bool,
+        action: &str,
         mode: Mode,
     ) {
-        let name = match dst.ip() {
-            IpAddr::V4(addr) => {
-                let names = self.names.lock().unwrap_or_else(|e| e.into_inner());
-                names.by_addr.get(&addr).cloned()
-            }
-            IpAddr::V6(_) => None,
-        };
+        let name = self.name_of(dst);
         self.write(&format!(
             "\"kind\":\"{kind}\",\"addr\":\"{}\",\"port\":{},\"name\":{},\"to\":\"{}\",\"action\":\"{}\",\"mode\":\"{}\"",
             dst.ip(),
             dst.port(),
             name.as_deref().map_or("null".to_string(), json_string),
             if is_host(dst, gateway) { "host" } else { "outside" },
-            if admitted { "allowed" } else { "refused" },
+            action,
             mode.as_str(),
         ));
     }
@@ -324,6 +372,56 @@ mod tests {
         assert!(lines[0].contains("\"to\":\"host\",\"action\":\"allowed\""));
         assert!(lines[1].contains("\"port\":5432") && lines[1].contains("\"action\":\"refused\""));
         assert!(lines[2].contains("\"to\":\"outside\",\"action\":\"refused\""));
+    }
+
+    #[test]
+    fn a_forward_line_sends_one_name_and_port_to_a_host_port() {
+        let policy =
+            "observe\nforward Feed.Mock. 8080 49340\nforward 10.1.2.3 5432 49341\nforward x\n";
+        assert_eq!(
+            Policy::parse(policy).forwards,
+            vec![
+                ("feed.mock".to_string(), 8080, 49340),
+                ("10.1.2.3".to_string(), 5432, 49341)
+            ]
+        );
+        let (observer, events, _dir) = observer(policy);
+        let feed = observer.synthetic_addr("feed.mock");
+        let other = observer.synthetic_addr("other.example");
+
+        // The name and the port of the line: admitted, and it goes to the host port.
+        assert!(observer.admit_tcp(SocketAddr::new(feed.into(), 8080), GATEWAY));
+        assert_eq!(
+            observer.forward_of(SocketAddr::new(feed.into(), 8080)),
+            Some(49340)
+        );
+        // An address with no name, as the line has it.
+        assert_eq!(
+            observer.forward_of("10.1.2.3:5432".parse().unwrap()),
+            Some(49341)
+        );
+        // Another port of the name, another name, and UDP: refused, as before.
+        assert!(!observer.admit_tcp(SocketAddr::new(feed.into(), 443), GATEWAY));
+        assert!(!observer.admit_tcp(SocketAddr::new(other.into(), 8080), GATEWAY));
+        assert!(!observer.admit_udp(SocketAddr::new(feed.into(), 8080), GATEWAY));
+
+        let text = std::fs::read_to_string(events).unwrap();
+        let first = text.lines().next().unwrap();
+        assert!(
+            first.contains("\"name\":\"feed.mock\"") && first.contains("\"action\":\"forwarded\""),
+            "{first}"
+        );
+        assert_eq!(text.matches("\"action\":\"refused\"").count(), 3, "{text}");
+    }
+
+    #[test]
+    fn a_forward_line_does_nothing_in_allow_mode() {
+        let (observer, _events, _dir) = observer("allow\nforward feed.mock 8080 49340\n");
+        let feed = observer.synthetic_addr("feed.mock");
+        assert_eq!(
+            observer.forward_of(SocketAddr::new(feed.into(), 8080)),
+            None
+        );
     }
 
     #[test]
