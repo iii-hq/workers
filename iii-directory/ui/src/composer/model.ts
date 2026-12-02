@@ -78,21 +78,25 @@ export function prunedArgs(
   return { ...all, [profileId]: picks }
 }
 
-/** One `directory::agents::get` per profile id; `[]` when it declares none, `null` on failure (not cached; never rejects). */
+/**
+ * A profile's options from `directory::agents::get`: `[]` when it declares none, `null` on failure
+ * (never rejects). Reads of one profile at the same time share a call; a later read asks again, so
+ * an edited profile shows.
+ */
 export function createOptionsLoader(host: Pick<Host, 'iii'>): (profileId: string) => Promise<ProfileOption[] | null> {
-  const cache = new Map<string, Promise<ProfileOption[] | null>>()
+  const inFlight = new Map<string, Promise<ProfileOption[] | null>>()
   return (profileId) => {
-    let p = cache.get(profileId)
+    let p = inFlight.get(profileId)
     if (!p) {
-      p = host.iii.call<{ options?: unknown }>('directory::agents::get', { id: profileId }).then(
-        // shortcut: trusts the server's hard validation of options; parse here if another server serves get
-        (out) => (Array.isArray(out?.options) ? (out.options as ProfileOption[]) : []),
-        () => {
-          cache.delete(profileId)
-          return null
-        },
-      )
-      cache.set(profileId, p)
+      p = host.iii
+        .call<{ options?: unknown }>('directory::agents::get', { id: profileId })
+        .then(
+          // shortcut: trusts the server's hard validation of options; parse here if another server serves get
+          (out) => (Array.isArray(out?.options) ? (out.options as ProfileOption[]) : []),
+          () => null,
+        )
+        .finally(() => inFlight.delete(profileId))
+      inFlight.set(profileId, p)
     }
     return p
   }

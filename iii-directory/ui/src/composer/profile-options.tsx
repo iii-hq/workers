@@ -16,7 +16,7 @@ import {
   type Host,
 } from '@iii-dev/console-ui'
 import { Settings } from 'lucide-react'
-import { type ComponentType, Fragment, type ReactElement, useEffect, useState } from 'react'
+import { type ComponentType, Fragment, type ReactElement, useEffect, useRef, useState } from 'react'
 import {
   type ActiveProfile,
   activeProfile,
@@ -89,18 +89,26 @@ export function createProfileOptionsControl(host: Pick<Host, 'iii'>): ComponentT
     const profile = activeProfile(props)
     const profileId = profile?.id // effects key on the id string: the metadata fallback builds a new object each render
     const [state, setState] = useState<{ id: string; options: ProfileOption[] | null } | null>(null)
+    const disabled = props.locked ?? props.isStreaming
+    const { sessionId } = props
+    // The profile and chat of the last read that worked. A chat switch reads again, so an edited
+    // profile shows; a turn starting or ending repeats only a failed read (null; [] is no options).
+    const readFor = useRef<string | null>(null)
     useEffect(() => {
       if (!profileId) return
+      const key = `${profileId}\n${sessionId}`
+      if (readFor.current === key) return
       let live = true
       void load(profileId).then((options) => {
-        if (live) setState({ id: profileId, options }) // null on failure: no retry until the id changes
+        if (!live) return
+        setState({ id: profileId, options })
+        readFor.current = options ? key : null
       })
       return () => {
         live = false
       }
-    }, [profileId])
+    }, [profileId, sessionId, disabled])
     const options = state && state.id === profileId ? state.options : null // never the previous profile's menu
-    const disabled = props.locked ?? props.isStreaming
     const { metadata, setMetadata } = props
     useEffect(() => {
       if (!profileId || !options || disabled) return // no write mid-run

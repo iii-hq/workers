@@ -107,12 +107,20 @@ describe('prunedArgs', () => {
 describe('createOptionsLoader', () => {
   const hostWith = (call: (...a: unknown[]) => Promise<unknown>) => ({ iii: { call } }) as unknown as Pick<Host, 'iii'>
 
-  it('reads each profile once', async () => {
+  it('one read at a time per profile', async () => {
     const call = vi.fn(async () => ({ options: WORKFLOW }))
     const load = createOptionsLoader(hostWith(call))
     await expect(Promise.all([load('workflow'), load('workflow')])).resolves.toEqual([WORKFLOW, WORKFLOW])
     expect(call).toHaveBeenCalledTimes(1)
     expect(call).toHaveBeenCalledWith('directory::agents::get', { id: 'workflow' })
+  })
+
+  it('a later read asks again, so an edited profile shows', async () => {
+    const call = vi.fn().mockResolvedValueOnce({ options: WORKFLOW }).mockResolvedValueOnce({ options: [] })
+    const load = createOptionsLoader(hostWith(call))
+    await expect(load('workflow')).resolves.toEqual(WORKFLOW)
+    await expect(load('workflow')).resolves.toEqual([])
+    expect(call).toHaveBeenCalledTimes(2)
   })
 
   it('a profile without options loads as []', async () => {
