@@ -74,6 +74,8 @@ pub struct WorkflowDef {
     /// Dispatch policy inherited by every node that omits `agent.functions` (same
     /// shape); when unset those nodes get everything except `workflow::*`,
     /// `configuration::*`, `approval::*`, `harness::hook::*` and `harness::send`.
+    /// A run started from an agent turn stores it, and every node's own policy,
+    /// already narrowed to the caller session's policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_functions: Option<Value>,
     /// At most this many node sessions live at once (running, or reserved for a
