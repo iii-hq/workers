@@ -2,7 +2,7 @@
 // Test double for `agy`: `--version` prints one, `models` lists three models, `acp` is an ACP
 // agent over stdio. A prompt picks its behaviour from a `SCENARIO:<name>` marker; the default
 // echoes how it was launched (args, hook, env, session params), so tests can assert them.
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const args = process.argv.slice(2);
@@ -73,6 +73,13 @@ async function runPrompt(id, text) {
     process.exit(1);
   }
   if (scenario === 'hang') return chunk('agent_message_chunk', 'thinking...');
+  if (scenario === 'stubborn') {
+    // Outlives the client's kill for its whole grace period: ignores SIGTERM and the end of stdin.
+    process.on('SIGTERM', () => {});
+    process.stdin.removeAllListeners('end');
+    setInterval(() => {}, 1_000);
+    return chunk('agent_message_chunk', 'thinking...');
+  }
   if (scenario === 'thought') {
     chunk('agent_thought_chunk', 'Weighing it.');
     chunk('agent_message_chunk', 'Done.');
@@ -92,6 +99,32 @@ async function runPrompt(id, text) {
       chunk('agent_message_chunk', 'Both calls were blocked.');
       finish(id, 'end_turn');
     }, 2_000);
+    return;
+  }
+  if (scenario === 'clashcall') {
+    // One call to each of two functions whose ids encode alike.
+    blockedCall('t1', 'mcp_iii_engine__workers__list', {});
+    blockedCall('t2', 'mcp_iii_engine__workers__list_2', {});
+    return;
+  }
+  if (scenario === 'chattycall') {
+    // agy keeps reporting on a call it already made: that must not hold the batch open.
+    blockedCall('t1', 'mcp_iii_agent_call', { function: 'engine::workers::list', payload: {} });
+    const ticker = setInterval(() => update('tool_call_update', { toolCallId: 't1', status: 'failed' }), 100);
+    prompt.onCancel = () => {
+      clearInterval(ticker);
+      finish(id, 'cancelled');
+    };
+    setTimeout(() => {
+      clearInterval(ticker);
+      if (prompt?.id === id) finish(id, 'end_turn');
+    }, 3_000);
+    return;
+  }
+  if (scenario === 'mutecall') {
+    // On session/cancel agy closes its stdout and keeps running.
+    prompt.onCancel = () => closeSync(1);
+    blockedCall('t1', 'mcp_iii_agent_call', { function: 'engine::workers::list', payload: {} });
     return;
   }
   if (scenario === 'splitcall') {

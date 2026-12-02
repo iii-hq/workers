@@ -89,6 +89,13 @@ async fn run(url: String) -> Result<(), Box<dyn std::error::Error>> {
     let agy_bin = Arc::new(RwLock::new(String::new()));
     let provider = Provider::new((*iii).clone(), Antigravity::new(agy_bin.clone()));
     let registered = Arc::new(AtomicBool::new(false));
+    let saved_bin = agy_bin.clone();
+    let read_bin = move || {
+        saved_bin
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    };
     // Before register(), so the first model listing already uses the saved agy path.
     configuration::watch_config(iii.clone(), {
         let (provider, registered) = (provider.clone(), registered.clone());
@@ -109,8 +116,13 @@ async fn run(url: String) -> Result<(), Box<dyn std::error::Error>> {
     })
     .await;
     ui::register(&iii);
+    let bin_at_register = read_bin();
     provider.register();
     registered.store(true, Ordering::SeqCst);
+    // A save that landed before `registered` was set skipped its redeclare: replay it.
+    if read_bin() != bin_at_register {
+        provider.redeclare();
+    }
     tracing::info!("provider-antigravity connected to {url}");
 
     tokio::select! {

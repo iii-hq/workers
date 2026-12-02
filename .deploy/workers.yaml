@@ -1593,7 +1593,6 @@ workers:
       - x86_64-unknown-linux-gnu
       - x86_64-unknown-linux-musl
       - aarch64-unknown-linux-gnu
-      - armv7-unknown-linux-gnueabihf
       windows_exception: agy (the Antigravity CLI) ships for macOS and Linux only; the worker drives it over a Unix process group
     publish: true
   provider-claude-code:

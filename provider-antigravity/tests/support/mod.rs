@@ -51,6 +51,11 @@ pub fn fake_agy_signed_out() -> String {
     fixture("fake-agy-signed-out.mjs")
 }
 
+/// The `/bin/sh` line that hands the rest of a [`script`] to the fake agy.
+pub fn exec_fake_agy() -> String {
+    format!("exec node '{}' \"$@\"", fake_agy().replace('\'', r"'\''"))
+}
+
 /// A fresh directory under the temp dir.
 pub fn temp_dir(prefix: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
@@ -86,11 +91,21 @@ pub async fn stalled_pid(bin: &str) -> libc::pid_t {
     panic!("agy models never started");
 }
 
-/// Waits (at most 3 s) for process `pid` to be gone.
+/// Waits (at most 3 s) for process `pid` to be gone: exited, or a zombie
+/// (killed, waiting on a reaper that is not the worker).
 pub async fn gone(pid: libc::pid_t) -> bool {
+    let zombie = || {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| {
+                let (_, rest) = stat.rsplit_once(')')?;
+                Some(rest.trim_start().starts_with('Z'))
+            })
+            .unwrap_or(false)
+    };
     for _ in 0..120 {
         // SAFETY: signal 0 only checks that the process exists.
-        if unsafe { libc::kill(pid, 0) } != 0 {
+        if unsafe { libc::kill(pid, 0) } != 0 || zombie() {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -281,7 +296,9 @@ impl Engine {
                     Some(Ok(_)) => continue,
                     _ => return,
                 };
-                if message["type"] == "invokefunction" && message["invocation_id"].is_string() {
+                let reply = (message["type"] == "invokefunction"
+                    && message["invocation_id"].is_string())
+                .then(|| {
                     let function_id = message["function_id"].as_str().unwrap_or_default();
                     let mut reply = json!({
                         "type": "invocationresult",
@@ -296,12 +313,16 @@ impl Engine {
                                 json!({ "code": "function_not_found", "message": function_id })
                         }
                     }
-                    if socket.send(text(reply)).await.is_err() {
-                        return;
-                    }
-                }
+                    reply
+                });
+                // Recorded before it is answered: a worker that has the answer finds its call recorded.
                 seen.lock().unwrap().push(message);
                 notify.notify_waiters();
+                if let Some(reply) = reply
+                    && socket.send(text(reply)).await.is_err()
+                {
+                    return;
+                }
             }
         });
         Self {

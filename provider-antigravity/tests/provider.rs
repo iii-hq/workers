@@ -6,6 +6,7 @@ mod support;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use llm_router::types::events::ErrorKind;
 use provider_antigravity::acp::TurnEvent;
 use provider_antigravity::antigravity::{INSTALL_COMMAND, TurnOptions, TurnResult};
 use provider_antigravity::host;
@@ -337,10 +338,11 @@ async fn functions_whose_ids_encode_alike_get_distinct_mcp_names_and_each_call_r
             "engine__workers__list_2"
         ]
     );
-    // The fake agy calls mcp_iii_engine__workers__list: the function that took that name first.
-    let sink = turn(json!({ "messages": user_turn("SCENARIO:call"), "tools": tools })).await;
+    // The fake agy calls both names: each maps back to the function that took it.
+    let sink = turn(json!({ "messages": user_turn("SCENARIO:clashcall"), "tools": tools })).await;
     let done = &sink.last()["message"];
-    assert_eq!(done["content"][2]["function_id"], "engine::workers::list");
+    assert_eq!(done["content"][0]["function_id"], "engine::workers::list");
+    assert_eq!(done["content"][1]["function_id"], "engine__workers__list");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -388,6 +390,34 @@ async fn calls_are_delivered_even_when_agy_never_settles_after_the_cancel() {
     let done = &sink.last()["message"];
     assert_eq!(done["stop_reason"], "function_call");
     assert_eq!(done["content"][0]["function_id"], "agent_call");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_are_delivered_when_agy_closes_its_stdout_on_the_cancel_and_lives_on() {
+    let ended = tokio::time::timeout(
+        Duration::from_secs(10),
+        turn(json!({ "messages": user_turn("SCENARIO:mutecall"), "tools": [agent_call()] })),
+    )
+    .await;
+    let sink = ended.expect("the cancel's deadline still holds once agy's stdout is closed");
+    let done = &sink.last()["message"];
+    assert_eq!(done["stop_reason"], "function_call");
+    assert_eq!(done["content"][0]["function_id"], "agent_call");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn updates_about_a_call_already_made_do_not_hold_the_batch_open() {
+    let started = Instant::now();
+    let sink =
+        turn(json!({ "messages": user_turn("SCENARIO:chattycall"), "tools": [agent_call()] }))
+            .await;
+    // Held open, the batch would last agy's 3 s of updates; 2.5 s leaves room for the spawn under load.
+    assert!(
+        started.elapsed() < Duration::from_millis(2_500),
+        "the batch ends 300 ms after the call: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(sink.last()["message"]["stop_reason"], "function_call");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -562,7 +592,7 @@ async fn an_abort_before_agy_starts_never_spawns_it() {
         cancel,
     };
     let mut ignore = |_| {};
-    let (result, ()) = tokio::join!(agent.run(options, &mut ignore), async {
+    let (result, ()) = tokio::join!(agent.run("/nonexistent/agy", options, &mut ignore), async {
         abort.send_replace(true); // lands while the workspace is being written
     });
     assert_eq!(result, Ok(TurnResult::Aborted));
@@ -586,11 +616,14 @@ async fn an_abort_during_the_first_turns_model_listing_ends_the_turn_and_the_lis
     let (abort, cancel) = watch::channel(false);
     let mut ignore = |_| {};
     let started = Instant::now();
-    let (result, pid) = tokio::join!(agent.run(turn_options("x", cancel), &mut ignore), async {
-        let pid = stalled_pid(&bin).await;
-        abort.send_replace(true);
-        pid
-    });
+    let (result, pid) = tokio::join!(
+        agent.run(&bin, turn_options("x", cancel), &mut ignore),
+        async {
+            let pid = stalled_pid(&bin).await;
+            abort.send_replace(true);
+            pid
+        }
+    );
     assert_eq!(result, Ok(TurnResult::Aborted));
     assert!(
         started.elapsed() < Duration::from_secs(10),
@@ -614,17 +647,17 @@ async fn shutdown_stops_an_agy_models_in_flight() {
 async fn a_turn_on_a_new_agy_path_maps_the_model_with_that_binarys_catalog() {
     let bin = shared(&fake_agy());
     let agent = support::agent(&bin);
-    agent.list_models().await.unwrap(); // fake-pro, in low and high
+    agent.list_models(&fake_agy()).await.unwrap(); // fake-pro, in low and high
     // The new binary lists fake-pro with no effort variants.
     let other = script(&format!(
-        "if [ \"$1\" = models ]; then printf 'fake-pro\\tFake Pro\\n'; exit 0; fi\nexec node '{}' \"$@\"",
-        fake_agy()
+        "if [ \"$1\" = models ]; then printf 'fake-pro\\tFake Pro\\n'; exit 0; fi\n{}",
+        exec_fake_agy()
     ));
-    *bin.write().unwrap() = other;
+    *bin.write().unwrap() = other.clone();
     let (_abort, cancel) = watch::channel(false);
     let mut text = String::new();
     let result = agent
-        .run(turn_options("fake-pro", cancel), &mut |event| {
+        .run(&other, turn_options("fake-pro", cancel), &mut |event| {
             if let TurnEvent::Text(delta) = event {
                 text.push_str(&delta);
             }
@@ -633,6 +666,36 @@ async fn a_turn_on_a_new_agy_path_maps_the_model_with_that_binarys_catalog() {
     assert!(matches!(result, Ok(TurnResult::Ok { .. })), "{result:?}");
     let report: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(report["modelId"], "fake-pro");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_first_listing_fails_a_turn_on_a_family_instead_of_sending_agy_an_unmapped_id() {
+    // agy runs turns but cannot list its models (here: signed out).
+    let bin = script(&format!(
+        "if [ \"$1\" = models ]; then echo 'Please sign in to view available models.' >&2; exit 1; fi\n{}",
+        exec_fake_agy()
+    ));
+    let agent = support::agent(&shared(&bin));
+    let run = |model: &str| {
+        let (_abort, cancel) = watch::channel(false);
+        let options = turn_options(model, cancel);
+        let agent = &agent;
+        let bin = bin.clone();
+        async move { agent.run(&bin, options, &mut |_| {}).await }
+    };
+    let failed = run("fake-pro").await;
+    assert!(
+        matches!(&failed, Ok(TurnResult::Failed { kind: ErrorKind::AuthExpired, message }) if message.contains("Please sign in")),
+        "{failed:?}"
+    );
+    // Neither the default model nor an exact agy id needs the catalog.
+    for model in ["default", "fake-pro-low"] {
+        let result = run(model).await;
+        assert!(
+            matches!(result, Ok(TurnResult::Ok { .. })),
+            "{model}: {result:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -658,6 +721,34 @@ async fn router_abort_by_resolution_key_stops_agy_and_ends_the_turn_aborted() {
     assert_eq!(sink.last()["type"], "done");
     assert_eq!(sink.last()["message"]["stop_reason"], "aborted");
     assert_eq!(abort("r-hang").await, Ok(json!({ "aborted": false })));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_router_abort_stays_a_user_cancel_when_the_worker_shuts_down_while_agy_settles() {
+    let bus = Bus::start(&fake_agy()).await;
+    let sink = Recorder::new();
+    let fields =
+        json!({ "messages": user_turn("SCENARIO:stubborn"), "resolution_key": "r-stubborn" });
+    let running = tokio::spawn({
+        let (provider, sink) = (bus.provider.clone(), sink.clone());
+        async move { provider.stream_to(input(fields), sink).await }
+    });
+    sink.wait_for_text().await;
+    let aborted = bus
+        .engine
+        .invoke(
+            "provider::antigravity::abort",
+            json!({ "request_id": "r-stubborn" }),
+        )
+        .await;
+    assert_eq!(aborted, Ok(json!({ "aborted": true })));
+    // agy ignores SIGTERM: the turn is still in the kill's grace period when the shutdown lands.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(!running.is_finished());
+    bus.provider.close().await;
+    running.await.unwrap();
+    assert_eq!(sink.last()["type"], "done");
+    assert_eq!(sink.last()["message"]["stop_reason"], "aborted");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -798,6 +889,29 @@ async fn status_with_a_missing_binary_reports_it_and_leaves_sign_in_unknown() {
     assert_eq!(status["signed_in"], Value::Null);
     assert_eq!(status["models"]["error_kind"], "permanent");
     assert!(matches("not installed on", &status["models"]["error"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_in_is_judged_only_by_what_the_binary_now_set_did() {
+    let bin = fake_agy();
+    let bus = Bus::start(&bin).await;
+    bus.provider.refresh().await; // listed: signed in
+    // A turn on another, signed-out binary ends after that listing.
+    *bus.bin.write().unwrap() = fake_agy_signed_out();
+    bus.provider
+        .stream_to(
+            input(json!({ "messages": user_turn("x") })),
+            Recorder::new(),
+        )
+        .await;
+    assert_eq!(bus.status().await["signed_in"], false);
+    *bus.bin.write().unwrap() = bin;
+    let status = bus.status().await;
+    assert_eq!(status["signed_in"], true, "{status:#}");
+    assert_eq!(
+        status["last_turn_error"]["kind"], "auth_expired",
+        "the last turn error is still shown"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

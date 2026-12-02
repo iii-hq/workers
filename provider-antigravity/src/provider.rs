@@ -55,6 +55,8 @@ const TOKEN_KEY: &str = "registration_token";
 /// The result of a model listing or a turn, as the settings screen reports it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
+    /// The agy binary it came from: only the current one's says anything about sign-in.
+    pub bin: String,
     pub ok: bool,
     pub at: i64,
     pub message: Option<String>,
@@ -62,8 +64,9 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    fn ok() -> Self {
+    fn ok(bin: String) -> Self {
         Self {
+            bin,
             ok: true,
             at: now_ms(),
             message: None,
@@ -71,8 +74,9 @@ impl Outcome {
         }
     }
 
-    fn failed(message: String, kind: ErrorKind) -> Self {
+    fn failed(bin: String, message: String, kind: ErrorKind) -> Self {
         Self {
+            bin,
             ok: false,
             at: now_ms(),
             message: Some(message),
@@ -90,7 +94,7 @@ pub struct Status {
     /// The machine agy must be installed and signed in on; the ADE may be open elsewhere.
     pub host: String,
     pub binary: BinaryProbe,
-    /// From the last model listing or a newer turn's auth failure: `null` when unknown.
+    /// From the current binary's last model listing or a newer turn's auth failure: `null` when unknown.
     pub signed_in: Option<bool>,
     pub credentials: Credentials,
     pub models: ModelsStatus,
@@ -252,11 +256,15 @@ impl Provider {
         let listing = lock(&self.listing).clone();
         let last_turn_error = lock(&self.last_turn_error).clone();
         let failed = listing.as_ref().filter(|listing| !listing.ok);
+        let current = |outcome: &&Outcome| outcome.bin == probe.binary.path;
         Status {
             host: host(),
             signed_in: match probe.binary.error {
                 Some(_) => None,
-                None => signed_in(listing.as_ref(), last_turn_error.as_ref()),
+                None => signed_in(
+                    listing.as_ref().filter(current),
+                    last_turn_error.as_ref().filter(current),
+                ),
             },
             binary: probe.binary,
             credentials: probe.credentials,
@@ -292,7 +300,8 @@ impl Provider {
 
     /// One registration attempt: list the models, declare them, keep the token.
     async fn declare_once(&self) -> Result<(), String> {
-        match self.agent.list_models().await {
+        let bin = self.agent.binary().path;
+        match self.agent.list_models(&bin).await {
             Ok(models) => {
                 let mut known = lock(&self.models);
                 if *known != models {
@@ -300,7 +309,7 @@ impl Provider {
                     self.registered.store(false, Ordering::SeqCst);
                     *known = models;
                 }
-                *lock(&self.listing) = Some(Outcome::ok());
+                *lock(&self.listing) = Some(Outcome::ok(bin));
             }
             Err(error) => {
                 let known = lock(&self.models).len();
@@ -308,7 +317,7 @@ impl Provider {
                     "{PROVIDER_ID}: model listing failed, keeping {known} known models: {}",
                     error.message
                 );
-                *lock(&self.listing) = Some(Outcome::failed(error.message, error.kind));
+                *lock(&self.listing) = Some(Outcome::failed(bin, error.message, error.kind));
             }
         }
         let declared = declaration(&lock(&self.models));
@@ -444,6 +453,8 @@ impl Provider {
         let _active = ActiveStream::start(&self.active);
         let mut aborted = abort.as_ref().map(|hold| hold.aborted.clone());
         let mut shutdown = self.shutdown.subscribe();
+        // What cancelled the turn decides how it ends, whatever happens after.
+        let by_shutdown = AtomicBool::new(false);
         let background = async {
             let cancel_on = async {
                 tokio::select! {
@@ -453,7 +464,7 @@ impl Provider {
                             None => std::future::pending().await,
                         }
                     } => {}
-                    _ = fired(&mut shutdown) => {}
+                    _ = fired(&mut shutdown) => by_shutdown.store(true, Ordering::SeqCst),
                     // shortcut: iii-sdk's OutputStream has no close event, so a gone
                     // router shows here only once a write failed (at worst the next
                     // ping); watch the stream's close if the SDK ever exposes it.
@@ -477,7 +488,7 @@ impl Provider {
             tokio::join!(cancel_on, ping);
         };
         tokio::select! {
-            _ = self.turn(input, &frames, cancel) => {}
+            _ = self.turn(input, &frames, cancel, &by_shutdown) => {}
             _ = background => {}
         }
         sink.close();
@@ -499,6 +510,7 @@ impl Provider {
         input: ProviderStreamInput,
         frames: &Mutex<Frames>,
         cancel: watch::Receiver<bool>,
+        by_shutdown: &AtomicBool,
     ) {
         if self.closed() {
             lock(frames).error(&shutting_down(), ErrorKind::Transient);
@@ -529,9 +541,10 @@ impl Provider {
         };
         let mut calls = 0usize;
         let mut attempts: Vec<String> = Vec::new();
+        let bin = self.agent.binary().path;
         let result = self
             .agent
-            .run(options, &mut |event| {
+            .run(&bin, options, &mut |event| {
                 let mut frames = lock(frames);
                 match event {
                     TurnEvent::Text(delta) => frames.text(&delta),
@@ -571,17 +584,17 @@ impl Provider {
                 frames.finish(stop_reason, usage);
             }
             // A shutdown is not the user's cancel: report it as retryable, not as an aborted turn.
-            Ok(TurnResult::Aborted) if self.closed() => {
+            Ok(TurnResult::Aborted) if by_shutdown.load(Ordering::SeqCst) => {
                 frames.error(&shutting_down(), ErrorKind::Transient);
             }
             Ok(TurnResult::Aborted) => frames.finish(StopReason::Aborted, None),
             Ok(TurnResult::Failed { message, kind }) => {
-                *lock(&self.last_turn_error) = Some(Outcome::failed(message.clone(), kind));
+                *lock(&self.last_turn_error) = Some(Outcome::failed(bin, message.clone(), kind));
                 frames.error(&message, kind);
             }
             Err(message) => {
                 let kind = ErrorKind::Transient;
-                *lock(&self.last_turn_error) = Some(Outcome::failed(message.clone(), kind));
+                *lock(&self.last_turn_error) = Some(Outcome::failed(bin, message.clone(), kind));
                 frames.error(&message, kind);
             }
         }
@@ -756,6 +769,7 @@ mod tests {
 
     fn outcome(ok: bool, at: i64, kind: Option<ErrorKind>) -> Outcome {
         Outcome {
+            bin: "agy".into(),
             ok,
             at,
             message: None,

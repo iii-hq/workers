@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::Duration;
 
@@ -557,13 +558,12 @@ impl Antigravity {
         resolve_agy_binary(&configured, env_bin.as_deref(), &self.home)
     }
 
-    /// Lists and groups agy's models with the current binary.
-    pub async fn list_models(&self) -> Result<Vec<AgentModel>, AgyError> {
-        let bin = self.binary().path;
-        let families = group_models(&list_agy_models(&bin).await?);
+    /// Lists and groups the models of agy at `bin` (from [`Self::binary`]).
+    pub async fn list_models(&self, bin: &str) -> Result<Vec<AgentModel>, AgyError> {
+        let families = group_models(&list_agy_models(bin, MODELS_TIMEOUT).await?);
         // A listing of a binary replaced meanwhile must not become the new one's catalog.
         if self.binary().path == bin {
-            *lock(&self.families) = Some((bin, families.clone()));
+            *lock(&self.families) = Some((bin.to_string(), families.clone()));
         }
         Ok(families)
     }
@@ -595,35 +595,49 @@ impl Antigravity {
         }
     }
 
-    /// One turn. `Err` is a local failure (the workspace could not be prepared).
+    /// One turn with agy at `bin` (from [`Self::binary`]). `Err` is a local
+    /// failure (the workspace could not be prepared).
     pub async fn run(
         &self,
+        bin: &str,
         turn: TurnOptions,
         on_event: &mut (dyn FnMut(TurnEvent) + Send),
     ) -> Result<TurnResult, String> {
         if *turn.cancel.borrow() {
             return Ok(TurnResult::Aborted);
         }
-        let bin = self.binary().path;
         // The catalog is normally loaded at registration; a turn that beats it loads it once.
         let cached = lock(&self.families)
             .clone()
-            .filter(|(listed_by, _)| *listed_by == bin);
+            .filter(|(listed_by, _)| listed_by == bin);
         let known = match cached {
             Some((_, families)) => families,
             None => {
                 let mut cancel = turn.cancel.clone();
                 // Dropping the listing on an abort kills it.
-                tokio::select! {
-                    listed = self.list_models() => listed.unwrap_or_default(),
+                let listed = tokio::select! {
+                    listed = self.list_models(bin) => listed,
                     () = fired(&mut cancel) => return Ok(TurnResult::Aborted),
+                };
+                match listed {
+                    Ok(families) => families,
+                    // Without a listing a family id cannot be mapped; an id with an effort is agy's own.
+                    Err(error)
+                        if turn.model != DEFAULT_MODEL && !EFFORT_ID.is_match(&turn.model) =>
+                    {
+                        return Ok(TurnResult::Failed {
+                            message: error.message,
+                            kind: error.kind,
+                        });
+                    }
+                    Err(_) => Vec::new(),
                 }
             }
         };
         let model = agy_model_id(&turn.model, turn.effort.as_deref(), &known);
         // Fresh empty workspace per turn: nothing for agy to read, and the deny hook lives here.
         let cwd = make_workspace().await.map_err(|error| error.to_string())?;
-        let acp = turn_in(&cwd, &bin, model, turn, on_event).await;
+        let acp = turn_in(&cwd, bin, model, turn, on_event).await;
         // run_acp_turn has waited for agy to exit, so nothing writes these files any more.
         remove_path(&cwd).await;
         if let Ok(AcpTurn {
@@ -634,7 +648,7 @@ impl Antigravity {
             forget_session(&self.data_dir, session_id).await;
         }
         let acp = acp.map_err(|error| error.to_string())?;
-        Ok(agy_turn_result(acp.result, &bin, &host()))
+        Ok(agy_turn_result(acp.result, bin, &host()))
     }
 }
 
@@ -731,9 +745,9 @@ async fn agy_version(bin: &str) -> (Option<String>, Option<String>) {
     }
 }
 
-/// `agy models` rows; the error carries the kind the settings screen needs to
-/// tell a signed-out agy from any other failure.
-async fn list_agy_models(bin: &str) -> Result<Vec<(String, String)>, AgyError> {
+/// `agy models` rows, killed after `timeout`; the error carries the kind the
+/// settings screen needs to tell a signed-out agy from any other failure.
+async fn list_agy_models(bin: &str, timeout: Duration) -> Result<Vec<(String, String)>, AgyError> {
     let mut command = Command::new(bin);
     command
         .arg("models")
@@ -748,11 +762,16 @@ async fn list_agy_models(bin: &str) -> Result<Vec<(String, String)>, AgyError> {
         kind: ErrorKind::Permanent,
     })?;
     let pid = child.id();
+    let timed_out = Arc::new(AtomicBool::new(false));
     let mut listing = Listing {
         pid,
-        timer: tokio::spawn(async move {
-            tokio::time::sleep(MODELS_TIMEOUT).await;
-            signal_group(pid, libc::SIGKILL);
+        timer: tokio::spawn({
+            let timed_out = timed_out.clone();
+            async move {
+                tokio::time::sleep(timeout).await;
+                timed_out.store(true, Ordering::SeqCst);
+                signal_group(pid, libc::SIGKILL);
+            }
         }),
         ended: false,
     };
@@ -765,6 +784,13 @@ async fn list_agy_models(bin: &str) -> Result<Vec<(String, String)>, AgyError> {
     })?;
     if output.status.success() {
         return Ok(parse_model_list(&String::from_utf8_lossy(&output.stdout)));
+    }
+    // Killed by the timer: a stall, not a verdict on the request.
+    if timed_out.load(Ordering::SeqCst) {
+        return Err(AgyError {
+            message: format!("agy models timed out after {timeout:?}"),
+            kind: ErrorKind::Transient,
+        });
     }
     let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     keep_tail(&mut stderr, STDERR_TAIL_BYTES);
@@ -1059,6 +1085,28 @@ mod tests {
                 kind: ErrorKind::Permanent,
                 message: "agy binary not usable: EACCES (/x/agy) on build-box; set the agy path in Settings > Antigravity or AGY_BIN".into(),
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stalled_agy_models_is_killed_at_the_timeout_and_reads_as_transient() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "provider-antigravity-stalled-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let bin = dir.join("agy");
+        std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let listed = list_agy_models(&bin.to_string_lossy(), Duration::from_millis(200)).await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            listed,
+            Err(AgyError {
+                message: "agy models timed out after 200ms".into(),
+                kind: ErrorKind::Transient,
+            })
         );
     }
 

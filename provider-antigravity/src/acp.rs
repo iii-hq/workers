@@ -361,6 +361,10 @@ impl Turn<'_> {
                 Step::Line(None) => {
                     let detail = tokio::select! {
                         _ = fired(&mut self.cancel) => return Err(Failure::Aborted),
+                        // agy may close stdout and live on: the cancel's deadline still holds.
+                        _ = tokio::time::sleep_until(settle_by.unwrap_or_else(Instant::now)), if settle_by.is_some() => {
+                            return Err(Failure::Exited("agy did not settle after session/cancel".into()));
+                        }
                         detail = self.agent.exit_detail() => detail,
                     };
                     return Err(Failure::Exited(detail));
@@ -500,6 +504,7 @@ impl Turn<'_> {
             }
             return;
         };
+        let mut emitted = false;
         if let Some(args) = &seen.args
             && self.handled.insert(id)
         {
@@ -508,9 +513,11 @@ impl Turn<'_> {
                 args.remove("toolSummary"); // agy adds a UI summary to every call
             }
             self.calls += 1;
+            emitted = true;
             (self.on_event)(TurnEvent::Call { name: target, args });
         }
-        if self.calls > 0 {
+        // A new call, or one still waiting for its input, keeps the batch open; news of a sent call does not.
+        if self.calls > 0 && (emitted || seen.args.is_none()) {
             self.quiet = Some(Instant::now() + CALL_BATCH_QUIET);
         }
     }
@@ -561,7 +568,6 @@ struct AcpProcess {
     stderr: Arc<Mutex<String>>,
     stderr_task: Option<JoinHandle<()>>,
     next_id: u64,
-    exited: bool,
 }
 
 impl AcpProcess {
@@ -617,7 +623,6 @@ impl AcpProcess {
             stderr: tail,
             stderr_task: Some(stderr_task),
             next_id: 1,
-            exited: false,
         })
     }
 
@@ -646,10 +651,11 @@ impl AcpProcess {
     /// Waits for the agent to exit and says how it did.
     async fn exit_detail(&mut self) -> String {
         let status = self.child.wait().await;
-        if let Some(task) = self.stderr_task.take() {
+        // Taken only once finished: a cancelled wait leaves the task for kill() to stop.
+        if let Some(task) = self.stderr_task.as_mut() {
             let _ = task.await;
         }
-        self.exited = true;
+        self.stderr_task = None;
         let reason = match status {
             Ok(status) => format!("agent exited with {}", exit_label(status)),
             Err(error) => error.to_string(),
@@ -663,13 +669,12 @@ impl AcpProcess {
 
     /// Closes stdin, then SIGTERM to the group, SIGKILL after the grace period.
     /// Like Node's `close`, done once agy and every holder of its stderr (a
-    /// child of agy that outlives it) are gone, so nothing writes to the
-    /// session's files after the turn cleans them up.
+    /// child of agy that outlives it) are gone; a member of the group still
+    /// left then (one that closed its stdio and ignores SIGTERM) gets SIGKILL,
+    /// so nothing writes to the session's files after the turn cleans them up.
     async fn kill(&mut self) {
         self.stdin = None;
-        if self.exited {
-            return;
-        }
+        // Even once agy has exited: a child of agy in its group may live on.
         signal_group(self.pid, libc::SIGTERM);
         let (child, stderr_task) = (&mut self.child, &mut self.stderr_task);
         let closed = async {
@@ -686,7 +691,10 @@ impl AcpProcess {
         if let Some(task) = self.stderr_task.take() {
             task.abort();
         }
-        self.exited = true;
+        // The group id is not reused while it has a member, so this reaches only agy's group.
+        if group_exists(self.pid) {
+            signal_group(self.pid, libc::SIGKILL);
+        }
     }
 }
 
@@ -712,6 +720,13 @@ pub(crate) fn signal_group(pid: Option<u32>, signal: libc::c_int) {
             libc::kill(-pid, signal);
         }
     }
+}
+
+/// Whether the process group led by `pid` still has a member.
+fn group_exists(pid: Option<u32>) -> bool {
+    pid.and_then(|pid| libc::pid_t::try_from(pid).ok())
+        // SAFETY: signal 0 sends nothing; it only checks that the group has a member.
+        .is_some_and(|pid| unsafe { libc::kill(-pid, 0) } == 0)
 }
 
 /// How a process ended, as Node's `close` event reports it: the signal name, else the code.
@@ -860,27 +875,74 @@ mod tests {
         assert_eq!(label(3 << 8), "3");
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn kill_also_stops_a_child_of_agy_that_ignores_sigterm_and_holds_its_stderr() {
+    /// Whether group `pgid` has a member that is not a zombie: a zombie of
+    /// agy's group waits on its reaper (init, a subreaper), not on kill().
+    fn group_has_live_member(pgid: libc::pid_t) -> bool {
+        // SAFETY: signal 0 sends nothing; it only checks that the group has a member.
+        if unsafe { libc::kill(-pgid, 0) } != 0 {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return true; // no procfs: a zombie counts as alive
+        };
+        entries.flatten().any(|entry| {
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                return false;
+            };
+            // after the `(comm)` field: state, ppid, pgrp
+            let fields: Vec<&str> = stat
+                .rsplit_once(')')
+                .map_or("", |(_, rest)| rest)
+                .split_whitespace()
+                .take(3)
+                .collect();
+            fields.len() == 3 && fields[0] != "Z" && fields[2] == pgid.to_string()
+        })
+    }
+
+    /// Runs `script` as agy, reads its first line, kills it and says whether its group outlived that.
+    async fn group_outlives_kill(script: &str, read_to_eof: bool) -> bool {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        // The leader dies on SIGTERM; its child ignores it and keeps stdout and stderr open.
-        let script = "(trap '' TERM; echo ready; exec sleep 30) & wait".to_string();
         let mut agent = AcpProcess::spawn(
             "/bin/sh",
-            &["-c".into(), script],
+            &["-c".into(), script.into()],
             &std::env::temp_dir(),
             &[("PATH", path)],
         )
         .unwrap();
         assert_eq!(agent.next_line().await.as_deref(), Some("ready\n"));
+        if read_to_eof {
+            assert_eq!(agent.next_line().await, None);
+            agent.exit_detail().await;
+        }
         let pid = libc::pid_t::try_from(agent.pid.unwrap()).unwrap();
         agent.kill().await;
-        // SAFETY: signal 0 only checks that the group still has a member.
-        let group_alive = || unsafe { libc::kill(-pid, 0) } == 0;
         let deadline = Instant::now() + Duration::from_secs(2);
-        while group_alive() && Instant::now() < deadline {
+        while group_has_live_member(pid) && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(!group_alive(), "a member of agy's group outlived kill");
+        group_has_live_member(pid)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn kill_also_stops_a_child_of_agy_that_ignores_sigterm_and_holds_its_stderr() {
+        // The leader dies on SIGTERM; its child ignores it and keeps stdout and stderr open.
+        let script = "(trap '' TERM; echo ready; exec sleep 30) & wait";
+        assert!(
+            !group_outlives_kill(script, false).await,
+            "a member of agy's group outlived kill"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn kill_also_stops_a_child_of_agy_that_ignores_sigterm_and_closed_its_stdio() {
+        let child = "(trap '' TERM; echo ready; exec sleep 30 </dev/null >/dev/null 2>&1) &";
+        // agy still running when the turn ends, then agy already gone (its exit seen on stdout).
+        for (script, exited) in [(format!("{child} wait"), false), (child.to_string(), true)] {
+            assert!(
+                !group_outlives_kill(&script, exited).await,
+                "a member of agy's group outlived kill ({script})"
+            );
+        }
     }
 }

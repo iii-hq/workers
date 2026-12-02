@@ -63,7 +63,9 @@ again** button.
   - no level, or a level the family lacks, falls back to `high`.
 
   `antigravity/default` keeps agy's own configured model. Exact agy ids
-  (`antigravity/gemini-4-neon-low`) still work.
+  (`antigravity/gemini-4-neon-low`) still work. A turn that finds no catalog
+  for the current binary lists the models first; if that listing fails, a
+  family id fails the turn with the listing error.
 - **Turns.** Each router call starts `agy acp` in a fresh, empty temp directory
   and runs one ACP session:
   1. `initialize`;
@@ -71,7 +73,9 @@ again** button.
      `_meta.antigravity.systemPrompt.append`;
   3. `session/set_model`;
   4. one `session/prompt` carrying the conversation, flattened into one user
-     message.
+     message. A line of the caller's text that could pass for a role, call,
+     result, image or file marker gets a `\` ahead of it; other lines stay as
+     written. Names and ids inside a marker lose their line breaks.
 
   `agent_message_chunk` updates stream as router text, `agent_thought_chunk`
   updates as thinking, and the prompt's `usage` becomes the turn's usage.
@@ -230,7 +234,7 @@ Two bus functions back the screen:
 
 | Function | Returns |
 |---|---|
-| `provider::antigravity::status` | `host` (the worker's hostname), the binary (path, source, `agy --version`, error), `signed_in`, sign-in hints, model count, listing error, registration, last turn error, and the sign-in command. It runs only `agy --version` and never returns a token or key value. `signed_in` comes from the last model listing or a newer turn's auth failure: `null` when unknown. |
+| `provider::antigravity::status` | `host` (the worker's hostname), the binary (path, source, `agy --version`, error), `signed_in`, sign-in hints, model count, listing error, registration, last turn error, and the sign-in command. It runs only `agy --version` and never returns a token or key value. `signed_in` comes from the current binary's last model listing or a newer turn's auth failure: `null` when unknown. |
 | `provider::antigravity::refresh_models` | `{count}`, after re-listing the models and re-registering with llm-router. A failed listing keeps the previous models and shows in `status`. Denied to agents. |
 
 The sign-in hints in `status.credentials` follow the Antigravity docs. They only

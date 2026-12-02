@@ -22,19 +22,26 @@ pub fn serve(tools_file: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The answer to one JSON-RPC line; `None` for notifications and junk.
+/// The answer to one JSON-RPC line; `None` for notifications and blank lines.
 pub fn reply(line: &str, tools: &Value) -> Option<Value> {
-    let Ok(Value::Object(message)) = serde_json::from_str::<Value>(line) else {
-        return None;
+    let message = match serde_json::from_str::<Value>(line) {
+        Ok(Value::Object(message)) => message,
+        Err(_) if line.trim().is_empty() => return None,
+        Err(_) => return Some(error(&Value::Null, -32700, "Parse error")),
+        Ok(_) => return Some(error(&Value::Null, -32600, "Invalid Request")),
     };
     // notifications need no answer
     let id = message.get("id")?;
-    let result = match message.get("method").and_then(Value::as_str) {
-        Some("initialize") => {
+    let Some(method) = message.get("method").and_then(Value::as_str) else {
+        return Some(error(id, -32600, "Invalid Request"));
+    };
+    let result = match method {
+        "initialize" => {
+            // An unknown revision is echoed on purpose, so a newer agy keeps working; a non-string is not one.
             let version = message
                 .get("params")
                 .and_then(|params| params.get("protocolVersion"))
-                .filter(|version| !version.is_null())
+                .filter(|version| version.is_string())
                 .cloned()
                 .unwrap_or_else(|| json!("2025-06-18"));
             json!({
@@ -43,19 +50,20 @@ pub fn reply(line: &str, tools: &Value) -> Option<Value> {
                 "serverInfo": { "name": "iii", "version": "0.1.0" },
             })
         }
-        Some("tools/list") => json!({ "tools": tools }),
-        Some("tools/call") => json!({
+        "tools/list" => json!({ "tools": tools }),
+        "tools/call" => json!({
             "isError": true,
             "content": [{ "type": "text", "text": "This function runs on the host, not here." }],
         }),
         // server/discover keeps the answer agy has always had: how agy takes an error there is untested
-        Some("ping" | "server/discover") => json!({}),
-        _ => {
-            let error = json!({ "code": -32601, "message": "Method not found" });
-            return Some(json!({ "jsonrpc": "2.0", "id": id, "error": error }));
-        }
+        "ping" | "server/discover" => json!({}),
+        _ => return Some(error(id, -32601, "Method not found")),
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+fn error(id: &Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
 #[cfg(test)]
@@ -79,6 +87,8 @@ mod tests {
             &tools,
         );
         assert_eq!(init["protocolVersion"], "2025-11-25");
+        let init = ask(1, "initialize", json!({ "protocolVersion": 42 }), &tools);
+        assert_eq!(init["protocolVersion"], "2025-06-18", "not a revision");
         assert_eq!(ask(2, "tools/list", json!({}), &tools)["tools"], tools);
         let call = json!({ "name": "agent_call", "arguments": {} });
         assert_eq!(ask(3, "tools/call", call, &tools)["isError"], true);
@@ -91,9 +101,18 @@ mod tests {
                 json!({ "jsonrpc": "2.0", "id": 6, "error": { "code": -32601, "message": "Method not found" } })
             )
         );
-        // notifications and junk get no answer
+        // notifications and blank lines get no answer; anything else that is not a request, an error
         let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
         assert_eq!(reply(&note.to_string(), &tools), None);
-        assert_eq!(reply("not json", &tools), None);
+        assert_eq!(reply("  ", &tools), None);
+        let code = |line: &str| {
+            reply(line, &tools).map(|reply| (reply["id"].clone(), reply["error"]["code"].clone()))
+        };
+        assert_eq!(code("not json"), Some((Value::Null, json!(-32700))));
+        assert_eq!(code("[1]"), Some((Value::Null, json!(-32600))));
+        assert_eq!(
+            code(r#"{"jsonrpc":"2.0","id":7}"#),
+            Some((json!(7), json!(-32600)))
+        );
     }
 }
