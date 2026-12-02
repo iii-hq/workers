@@ -177,7 +177,12 @@ export function hubOf(host: Host): Hub {
   const newest = (key: string) => revs.get(key) ?? 0
   const onEvent = (arrived: ChangeEvent) => {
     let ev = arrived
-    if (!ev || typeof ev !== 'object' || !ev.kind || !ev.record) return
+    if (!ev || typeof ev !== 'object' || !ev.kind) return
+    // No project in use any more (it was removed): the whole status changes, so it is read again.
+    if (!ev.record) {
+      if (ev.kind === 'project') void hub.refresh(false)
+      return
+    }
     // Events can arrive out of order: an older one would put back a stage or a log already past. A check's event
     // carries its run too: a run older than the last check's is dropped, and a check older than the last run keeps
     // its own fields (ready, problems) with the newer run. ponytail: a status read still replaces what events brought

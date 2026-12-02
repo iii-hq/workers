@@ -131,7 +131,7 @@ describe('Home (desktop)', () => {
     expect(homeCell('registry', 'production', 'last')).toBe('Open the check')
   })
 
-  it('a project used before is removed from this machine after the person sees what goes; the one in use cannot', async () => {
+  it('a project used before is removed from this machine after the person sees what goes; the one in use can be too', async () => {
     const wt = `${billing.path}-iii-cloud`
     const h = await showStart(startStatus, {
       'iii-cloud::project::forget': {
@@ -164,7 +164,8 @@ describe('Home (desktop)', () => {
     expect(dialog()).toBeNull()
     const inUse = startStatus.project?.cloud_project?.name as string
     expect(homeGroup(inUse)).toBeTruthy()
-    expect(homeGroup(inUse)?.querySelector('button[aria-label^="Remove"]')).toBeNull()
+    // The project in use has Remove too: it may be the only one on this machine.
+    expect(homeGroup(inUse)?.querySelector('button[aria-label^="Remove"]')?.textContent).toBe('Remove')
   })
 
   it('at most nine projects', async () => {

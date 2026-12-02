@@ -988,16 +988,14 @@ async fn forget_says_what_only_this_machine_has_then_deletes_it_and_keeps_the_ch
         let ctx = h.ctx.clone();
         async move { iii_cloud::project::forget(&ctx, request).await }
     };
-    // The project in use is never removed.
-    assert_eq!(forget(Some(true)).await.unwrap_err().code, "IN_USE");
     // The agent's work no remote has: a commit, and a file not committed.
     std::fs::write(wt.join("fix.txt"), "x").unwrap();
     git(&wt, &["add", "fix.txt"]);
     git(&wt, &["commit", "-qm", "fix"]);
     std::fs::write(wt.join("more.txt"), "y").unwrap();
-    // Another project is in use; this one's records sit beside another environment's.
+    // It is the project in use (the only one here); its records sit beside another environment's.
     h.ctx.store.update(|s| {
-        s.project = None;
+        s.check = Some(a_check(ENV, "a"));
         s.checks = vec![a_check(ENV, "a"), a_check("other-env", "b")];
         s.skipped_values
             .insert(ENV.into(), ["A".to_string()].into());
@@ -1017,7 +1015,31 @@ async fn forget_says_what_only_this_machine_has_then_deletes_it_and_keeps_the_ch
     assert!(wt.join("more.txt").exists());
     assert_eq!(h.ctx.store.read(|s| s.recent_projects.len()), 1);
 
+    // A local run going in its worktree (here of another environment): its folder names it, and it is stopped
+    // before the worktree goes.
+    let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
+    let (ended, done) = tokio::sync::watch::channel(false);
+    h.ctx.runs.lock().unwrap().insert(
+        ws.path.clone(),
+        iii_cloud::ctx::ActiveRun {
+            id: "run".into(),
+            env_id: "other-env".into(),
+            key: None,
+            followers: Default::default(),
+            cancel,
+            done,
+        },
+    );
+    let run = tokio::spawn(async move {
+        let _ = cancelled.wait_for(|c| *c).await;
+        let _ = ended.send(true);
+    });
+
     assert!(forget(Some(true)).await.unwrap().removed);
+    tokio::time::timeout(std::time::Duration::from_secs(1), run)
+        .await
+        .expect("the run was stopped")
+        .unwrap();
     assert!(!wt.exists());
     assert_eq!(git(&r.checkout, &["branch", "--list", "iii-cloud/*"]), "");
     // The checkout stays; only the patterns iii-cloud alone uses leave its exclude.
@@ -1034,6 +1056,8 @@ async fn forget_says_what_only_this_machine_has_then_deletes_it_and_keeps_the_ch
             vec!["other-env"]
         );
         assert!(s.worktree_started.is_empty() && s.worktree_base.is_empty());
+        // Nothing is selected any more: Home starts over.
+        assert!(s.project.is_none() && s.check.is_none());
     });
 }
 
