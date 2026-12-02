@@ -218,7 +218,9 @@ pub enum AgentMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
         /// The reply is still streaming: `stop_reason` is a placeholder until
-        /// the final write sets the real one and clears this flag.
+        /// the final write sets the real one and clears this flag. A
+        /// streaming message whose turn is no longer running was abandoned
+        /// mid-stream (the writer failed or crashed before its final write).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         streaming: bool,
         model: String,
@@ -333,6 +335,16 @@ impl AgentMessage {
         };
         *stop_reason = reason;
         *streaming = false;
+        true
+    }
+
+    /// Mark an assistant message as streaming again (a regeneration over a
+    /// finished reply). Returns false for roles that never stream.
+    pub fn mark_streaming(&mut self) -> bool {
+        let AgentMessage::Assistant { streaming, .. } = self else {
+            return false;
+        };
+        *streaming = true;
         true
     }
 

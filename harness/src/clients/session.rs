@@ -671,11 +671,14 @@ impl SessionClient {
     /// Replace a message entry's content (streaming + final write). Returns
     /// the new revision. `stop_reason` belongs on the final write of a
     /// streamed reply only: it records the real one and ends the stream.
+    /// `streaming` marks every other write of a reply, so a regeneration
+    /// over a finished reply reads as streaming again.
     ///
     /// Fires once per stream batch — dozens of calls per turn — so the call
     /// site is tagged `iii.tag.hidden`: its spans (and the session-manager
     /// handler span behind them) stack into the trace UI's internal section,
     /// hidden by default.
+    #[allow(clippy::too_many_arguments)]
     pub async fn update_message(
         &self,
         session_id: &str,
@@ -683,6 +686,7 @@ impl SessionClient {
         content: &[ContentBlock],
         usage: Option<&crate::types::event::Usage>,
         stop_reason: Option<crate::types::event::StopReason>,
+        streaming: bool,
         origin: Option<&Value>,
     ) -> Result<u64, HarnessError> {
         let mut payload = json!({
@@ -692,6 +696,9 @@ impl SessionClient {
         });
         if let Some(reason) = stop_reason {
             payload["stop_reason"] = json!(reason);
+        }
+        if streaming {
+            payload["streaming"] = json!(true);
         }
         if let Some(u) = usage {
             payload["usage"] = serde_json::to_value(u).map_err(|error| {

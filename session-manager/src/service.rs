@@ -1021,6 +1021,13 @@ impl SessionService {
                 message.role()
             )));
         }
+        if req.streaming && !message.mark_streaming() {
+            return Err(SessionError::InvalidEntryKind(format!(
+                "entry {} has role {:?}; `streaming` applies only to assistant messages",
+                req.entry_id,
+                message.role()
+            )));
+        }
         if let Some(reason) = req.stop_reason
             && !message.set_stop_reason(reason)
         {
@@ -2122,6 +2129,7 @@ mod tests {
                     details: None,
                     usage: None,
                     stop_reason: None,
+                    streaming: false,
                     expected_revision: None,
                     origin: None,
                 },
@@ -2131,6 +2139,102 @@ mod tests {
             .expect("update");
         assert_eq!(search_ids(&service, "narwhal").await, [id]);
         assert!(search_ids(&service, "walrus").await.is_empty());
+    }
+
+    /// The final write records the real stop reason and ends the stream,
+    /// in the store and on the event; `streaming: true` reopens it; both
+    /// fields refuse a non-assistant entry.
+    #[tokio::test]
+    async fn update_message_ends_and_reopens_a_stream() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let service = SessionService::new(store, &WorkerConfig::default());
+        let (created, _) = service
+            .create(CreateRequest {
+                title: None,
+                description: None,
+                kind: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let id = created.session_id;
+        let assistant: AgentMessage = serde_json::from_value(serde_json::json!({
+            "role": "assistant", "content": [], "stop_reason": "end",
+            "streaming": true, "model": "m", "provider": "p", "timestamp": 1
+        }))
+        .unwrap();
+        let mut entry_ids = vec![];
+        for message in [assistant, user_text("hi")] {
+            let (appended, _) = service
+                .append(
+                    AppendRequest {
+                        session_id: id.clone(),
+                        message: Some(message),
+                        custom: None,
+                        parent_id: None,
+                        entry_id: None,
+                        origin: None,
+                    },
+                    false,
+                )
+                .await
+                .expect("append");
+            entry_ids.push(appended.entry_id);
+        }
+        let update = |entry_id: &str, stop_reason, streaming| UpdateMessageRequest {
+            session_id: id.clone(),
+            entry_id: entry_id.into(),
+            content: vec![],
+            details: None,
+            usage: None,
+            stop_reason,
+            streaming,
+            expected_revision: None,
+            origin: None,
+        };
+        let stored = |entry: SessionEntry| match entry {
+            SessionEntry::Message { message, .. } => serde_json::to_value(*message).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let get = || GetMessageRequest {
+            session_id: id.clone(),
+            entry_id: entry_ids[0].clone(),
+            include_image_data: None,
+        };
+
+        let (_, events) = service
+            .update_message(
+                update(&entry_ids[0], Some(crate::types::StopReason::Length), false),
+                true,
+            )
+            .await
+            .expect("final write");
+        let SessionEvent::MessageUpdated(event) = &events[0].event else {
+            panic!("{:?}", events[0].event);
+        };
+        let on_event = serde_json::to_value(&event.message).unwrap();
+        assert_eq!(on_event["stop_reason"], "length");
+        assert!(on_event.get("streaming").is_none());
+        let message = stored(service.get_message(get()).await.unwrap().unwrap().entry);
+        assert_eq!(message["stop_reason"], "length");
+        assert!(message.get("streaming").is_none());
+
+        service
+            .update_message(update(&entry_ids[0], None, true), false)
+            .await
+            .expect("reopen");
+        let message = stored(service.get_message(get()).await.unwrap().unwrap().entry);
+        assert_eq!(message["streaming"], true);
+
+        for (stop_reason, streaming) in [(Some(crate::types::StopReason::End), false), (None, true)]
+        {
+            let err = service
+                .update_message(update(&entry_ids[1], stop_reason, streaming), false)
+                .await
+                .expect_err("a user entry has no stream");
+            assert!(matches!(err, SessionError::InvalidEntryKind(_)), "{err}");
+        }
     }
 
     #[tokio::test]

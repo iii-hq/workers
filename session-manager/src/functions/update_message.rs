@@ -25,6 +25,11 @@ pub struct UpdateMessageRequest {
     /// final write of a streamed reply; it also clears the message's
     /// `streaming` flag. Omit on streaming content updates.
     pub stop_reason: Option<StopReason>,
+    /// `true` marks an `assistant` message as streaming again: sent by the
+    /// writes of a stream that may regenerate over a finished reply. A
+    /// `stop_reason` in the same call still ends the stream.
+    #[serde(default)]
+    pub streaming: bool,
     /// Optimistic concurrency: when supplied and it does not match the
     /// entry's current revision, nothing is written and
     /// `{ updated: false, revision }` returns the current revision.

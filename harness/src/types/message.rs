@@ -58,7 +58,8 @@ pub struct AssistantMessage {
     pub usage: Option<Usage>,
     /// The reply is still streaming into the transcript: `stop_reason` is a
     /// placeholder until the final write records the real one and the
-    /// session store clears this flag.
+    /// session store clears this flag. A streaming reply whose turn is no
+    /// longer running (`harness::status`) was abandoned mid-stream.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub streaming: bool,
     pub model: String,

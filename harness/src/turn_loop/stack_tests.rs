@@ -472,6 +472,21 @@ async fn a_generation_billing_what_the_one_before_did_is_still_kept() {
     assert!(kept < cleared, "cleared before it was kept");
 }
 
+/// A step redelivered after its reply's final write regenerates into the
+/// same entry (the append is idempotent): the clear marks it streaming
+/// again, so the old stop reason never passes for the new generation's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_regeneration_over_a_finished_reply_marks_it_streaming_again() {
+    let (_, calls, _) = redeliver(json!({}), json!([text_reply(0.25)])).await;
+    let clear = calls
+        .iter()
+        .find(|(f, data)| f == "session::update-message" && data["entry_id"] == "e_t1_1_assistant")
+        .map(|(_, data)| data)
+        .expect("the finished reply is cleared");
+    assert_eq!(clear["content"], json!([]), "{clear:?}");
+    assert_eq!(clear["streaming"], true, "{clear:?}");
+}
+
 fn hold_reply() -> Value {
     json!({"entry_id": "e_t1_1_assistant", "message": {
         "role": "assistant", "stop_reason": "function_call",
