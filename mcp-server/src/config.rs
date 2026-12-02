@@ -109,9 +109,15 @@ pub fn engine_url(
         .unwrap_or_else(|| DEFAULT_ENGINE_URL.to_string())
 }
 
+/// The config at `path`: the defaults when there is no file, an error when the
+/// file does not parse. A file that names `middleware_function_ids` wrongly must
+/// stop the worker, never serve the endpoint unchecked on the defaults.
 pub fn load_config(path: &str) -> Result<McpConfig> {
-    let contents = std::fs::read_to_string(path)?;
-    Ok(serde_yaml_ng::from_str(&contents)?)
+    match std::fs::read_to_string(path) {
+        Ok(contents) => Ok(serde_yaml_ng::from_str(&contents)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(McpConfig::default()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 #[cfg(test)]
@@ -132,6 +138,21 @@ mod tests {
         let c: McpConfig =
             serde_yaml_ng::from_str("middleware_function_ids: [app::mcp-auth, app::log]").unwrap();
         assert_eq!(c.middleware_function_ids, ["app::mcp-auth", "app::log"]);
+    }
+
+    #[test]
+    fn a_missing_file_is_the_defaults_and_a_malformed_one_an_error() {
+        let dir = std::env::temp_dir().join(format!("mcp-server-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("none.yaml");
+        assert_eq!(
+            load_config(missing.to_str().unwrap()).unwrap().api_path,
+            "/mcp"
+        );
+        let scalar = dir.join("scalar.yaml");
+        std::fs::write(&scalar, "middleware_function_ids: app::mcp-auth\n").unwrap();
+        assert!(load_config(scalar.to_str().unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -393,7 +393,12 @@ pub async fn recheck_bind(ctx: &Ctx, routes: &Routes) -> bool {
         .map_err(|e| e.to_string());
     let flag = http_guard::parse_flag(std::env::var(http_guard::PUBLIC_HTTP_ENV).ok().as_deref());
     let known = !http_guard::status_unknown(&status);
-    let bind = http_guard::decide(status, flag, &ctx.cfg.api_path);
+    let bind = http_guard::decide(
+        status,
+        flag,
+        &ctx.cfg.api_path,
+        &ctx.cfg.middleware_function_ids,
+    );
     let watched = routes.watching.load(std::sync::atomic::Ordering::SeqCst) || unwatched_override();
     match http_guard::transition(routes.serving().await, &bind, watched) {
         RouteAction::Keep => {}

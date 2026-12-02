@@ -195,25 +195,26 @@ Several MCP servers can share one http worker. Each needs:
 The http worker of a hosted app listens on every address, and `mcp-server`
 refuses that unless `III_MCP_DANGEROUSLY_ALLOW_PUBLIC_HTTP=true`. Before you
 set it, decide who may call the endpoint: name your auth function in
-`middleware_function_ids`, and the http worker runs it before every request
-to `api_path`, and to no other route:
+`middleware_function_ids` of mcp-server's `config.yaml` (in its working
+directory), and the http worker runs it before every request to `api_path`,
+and to no other route:
 
 ```yaml
-  mcp-server:
-    worker: package://api.workers.iii.dev/mcp-server
-    environment:
-      III_MCP_ENGINE_URL: ws://127.0.0.1:49135
-      III_TOKEN: <token>
-      III_MCP_DANGEROUSLY_ALLOW_PUBLIC_HTTP: "true"
-    config_override:
-      middleware_function_ids: [app::mcp-auth]
+api_path: "/mcp"
+middleware_function_ids: [app::mcp-auth]
 ```
 
-`app::mcp-auth` is a function of your app. It gets the request's `headers`
-and answers `{"action": "continue"}` for a key it issued, or
-`{"action": "respond", "response": {"status_code": 401}}`. Your app issues
-and revokes those keys; rbac-proxy still decides what every client let in
-may call.
+`app::mcp-auth` is a function of your app. It gets the request's
+`request.headers` and answers `{"action": "continue"}` for a key it issued,
+or `{"action": "respond", "response": {"status_code": 401}}`. Any other
+answer lets the request in, so return one of the two. A call that fails or
+times out is refused (500, 504). Your app issues and revokes those keys;
+rbac-proxy still decides what every client let in may call. A revoked key
+does not close a session stream (`GET`) that is already open.
+
+`mcp-server` stops at boot when `config.yaml` does not parse (a missing file
+is the defaults), and its warning at boot names the functions that check
+callers, or says that none does.
 
 ### Local development without RBAC
 
@@ -418,8 +419,8 @@ prompts.
 
 ## Configuration
 
-`config.yaml` (optional; a missing or malformed file falls back to the
-defaults with a warning):
+`config.yaml` (optional: a missing file is the defaults; a file that does not
+parse stops the worker):
 
 ```yaml
 api_path: "/mcp"
