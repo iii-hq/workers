@@ -3150,7 +3150,12 @@ export function ChatView({
       try {
         if ((await dismissAsk(sessionId, question.questionId)) === 'no-entry') {
           if (!settleAsk) throw new Error('no settlement store')
-          await settleAsk(sessionId, question.questionId, 'dismissed')
+          await settleAsk(
+            sessionId,
+            question.questionId,
+            'dismissed',
+            question.turnId,
+          )
         }
       } catch {
         mark(false)

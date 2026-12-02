@@ -49,11 +49,12 @@ describe('dismissing a question card', () => {
     expect(call).toHaveBeenCalledTimes(1)
 
     call.mockReset().mockResolvedValue({ settlements: [] })
-    await realBackend.settleAsk?.('s', 'q1', 'dismissed')
+    await realBackend.settleAsk?.('s', 'q1', 'dismissed', 't1')
     expect(call).toHaveBeenCalledExactlyOnceWith('harness::ask::settle', {
       session_id: 's',
       question_id: 'q1',
       outcome: 'dismissed',
+      turn_id: 't1',
     })
   })
 

@@ -778,12 +778,14 @@ async function realSettleAsk(
   sessionId: string,
   questionId: string,
   outcome: 'answered' | 'dismissed',
+  turnId?: string,
 ): Promise<void> {
   const client = await getIiiClient()
   await client.call('harness::ask::settle', {
     session_id: sessionId,
     question_id: questionId,
     outcome,
+    ...(turnId ? { turn_id: turnId } : {}),
   })
 }
 

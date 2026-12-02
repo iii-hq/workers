@@ -510,7 +510,7 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     deps.events
         .emit_ask(crate::events::ON_ASK_SETTLED_FN, &next)
         .await;
-    if let Err(error) = release_awaiting(deps, &req.session_id).await {
+    if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
         tracing::warn!(session_id = %req.session_id, %error, "ask dismissed; awaiting-answer status not cleared");
     }
     Ok(next)
@@ -518,8 +518,14 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
 
 /// Clear the "ended on a question" marker of a terminal turn once no
 /// question in the session is open any more, and re-project its status.
-/// Under the session lock: a turn starting meanwhile owns the status.
-async fn release_awaiting(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+/// `turn_id`, when given, limits it to that turn (a card with no ask entry,
+/// whose dismissal only a settlement records). Under the session lock: a
+/// turn starting meanwhile owns the status.
+pub(crate) async fn release_awaiting(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: Option<&str>,
+) -> Result<(), HarnessError> {
     let _guard = deps.locks.guard(session_id).await;
     let timeout = deps.cfg().await.session_timeout_ms;
     let Some(mut record) =
@@ -528,6 +534,7 @@ async fn release_awaiting(deps: &Deps, session_id: &str) -> Result<(), HarnessEr
         return Ok(());
     };
     if !record.status.is_terminal()
+        || turn_id.is_some_and(|turn| turn != record.turn_id)
         || record.ask_step != Some(record.step)
         || open_count(deps, session_id).await? > 0
     {

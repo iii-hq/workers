@@ -534,6 +534,77 @@ async fn dismissal_tells_the_agent_nothing_and_releases_the_wait_after_the_last_
 }
 
 #[tokio::test]
+async fn a_dismissed_settlement_for_the_ending_turn_releases_the_wait() {
+    // A card with no ask entry (asked before entries existed): only a
+    // settlement records its dismissal, with the turn that asked.
+    let (deps, db, server) = fixture().await;
+    let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    record.ask_step = Some(record.step);
+    crate::state::put_turn(&deps.iii, &record, 1000)
+        .await
+        .unwrap();
+    let settle = |turn_id: Option<&str>, outcome: &str| {
+        serde_json::from_value::<crate::functions::ask_settle::SettleRequest>(json!({
+            "session_id": "s", "question_id": "legacy", "outcome": outcome, "turn_id": turn_id,
+        }))
+        .unwrap()
+    };
+    let ask_step = |deps: &Deps| {
+        let deps = deps.clone();
+        async move {
+            crate::state::get_turn_unhydrated(&deps.iii, "s", 1000)
+                .await
+                .unwrap()
+                .unwrap()
+                .ask_step
+        }
+    };
+    // Another turn's card, the card's own buttons (no turn id) and an
+    // answer leave the wait alone.
+    for req in [
+        settle(Some("an-earlier-turn"), "dismissed"),
+        settle(None, "dismissed"),
+        settle(Some(&record.turn_id), "answered"),
+    ] {
+        crate::functions::ask_settle::settle(&deps, req)
+            .await
+            .unwrap();
+        assert_eq!(ask_step(&deps).await, Some(record.step));
+    }
+    assert!(db.lock().unwrap().statuses.is_empty());
+    // A new-style question still open keeps it waiting too.
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    crate::functions::ask_settle::settle(&deps, settle(Some(&record.turn_id), "dismissed"))
+        .await
+        .unwrap();
+    assert_eq!(ask_step(&deps).await, Some(record.step));
+    // Once nothing is open, dismissing the ending turn's card releases it.
+    withdraw(
+        &deps,
+        WithdrawRequest {
+            session_id: "s".into(),
+            question_id: "q".into(),
+        },
+    )
+    .await
+    .unwrap();
+    crate::functions::ask_settle::settle(&deps, settle(Some(&record.turn_id), "dismissed"))
+        .await
+        .unwrap();
+    assert_eq!(ask_step(&deps).await, None);
+    let statuses = db.lock().unwrap().statuses.clone();
+    assert_eq!(statuses.len(), 1, "{statuses:?}");
+    assert_eq!(statuses[0]["status"], "done");
+    assert!(db.lock().unwrap().sends.is_empty());
+    server.abort();
+}
+
+#[tokio::test]
 async fn missing_session_does_not_get_recreated_by_an_answer() {
     let (deps, db, server) = fixture().await;
     accept(&deps, "s", "t", "q", &request(json!({})))

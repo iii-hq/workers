@@ -6,7 +6,7 @@ import type { Message } from '@/types/chat'
 /** A question card still waiting on the person, as the notice lists it. */
 export type AwaitingQuestion = Pick<
   QuestionCardRef,
-  'messageId' | 'questionId' | 'header' | 'title' | 'questionCount'
+  'messageId' | 'questionId' | 'header' | 'title' | 'questionCount' | 'turnId'
 >
 
 export interface AwaitingQuestionsOptions {
@@ -99,12 +99,13 @@ export function useAwaitingQuestions({
   return useMemo(
     () =>
       waiting.map(
-        ({ messageId, questionId, header, title, questionCount }) => ({
+        ({ messageId, questionId, header, title, questionCount, turnId }) => ({
           messageId,
           questionId,
           header,
           title,
           questionCount,
+          turnId,
         }),
       ),
     [key],

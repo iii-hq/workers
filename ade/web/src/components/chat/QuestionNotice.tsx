@@ -70,7 +70,18 @@ export function QuestionNotice({
         {text}
       </p>
       {notice && count > 0 ? (
-        <Tray className="mb-1" data-question-notice="">
+        <Tray
+          className="mb-1"
+          data-question-notice=""
+          // Keep focus where it is: in a phone layout the composer folds its
+          // toolbar when it blurs, the tray shifts down under the pointer
+          // mid-press and the click lands on the transcript instead. The
+          // composer's own buttons do the same.
+          onPointerDown={(event) => {
+            if ((event.target as Element).closest('button'))
+              event.preventDefault()
+          }}
+        >
           <div className="flex min-w-0 items-center pr-1">
             <TrayButton
               data-question-jump=""
@@ -88,6 +99,7 @@ export function QuestionNotice({
             </TrayButton>
             {several ? (
               <IconButton
+                className={TOUCH_TARGET}
                 label={showList ? 'Hide the questions' : 'List the questions'}
                 aria-expanded={showList}
                 aria-controls={showList ? listId : undefined}
@@ -171,10 +183,14 @@ export function QuestionNotice({
   )
 }
 
+/** The tray's icon controls match its rows: 44px in a narrow pane. */
+const TOUCH_TARGET = 'size-11 @2xl:size-[30px]'
+
 /** One question's X: dismiss it without telling the agent. */
 function DismissButton({ id, onClick }: { id: string; onClick: () => void }) {
   return (
     <IconButton
+      className={TOUCH_TARGET}
       data-question-dismiss={id}
       label="Dismiss question"
       tooltip="Dismiss without telling the agent"

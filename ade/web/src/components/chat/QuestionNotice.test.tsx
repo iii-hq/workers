@@ -188,4 +188,30 @@ describe('QuestionNotice', () => {
       'Could not dismiss.',
     )
   })
+
+  it('pressing a control keeps focus where it is (the phone composer must not fold mid-press)', async () => {
+    await act(() =>
+      root.render(
+        <QuestionNotice
+          questions={[question(1)]}
+          notice={{
+            next: 'fc_1',
+            direction: 'up',
+            jumps: { next: () => {}, jumpTo: () => {} },
+          }}
+          onDismiss={() => {}}
+        />,
+      ),
+    )
+    const press = (el: Element | null) => {
+      const event = new Event('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+      })
+      el?.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    expect(press(container.querySelector('[data-question-dismiss]'))).toBe(true)
+    expect(press(container.querySelector('[data-question-jump]'))).toBe(true)
+  })
 })

@@ -436,11 +436,15 @@ export interface ChatBackend {
     questionId: string,
   ): Promise<'dismissed' | 'no-entry'>
   /** Record what became of a card with no ask entry
-   *  (`harness::ask::settle`), so every client shows it settled. */
+   *  (`harness::ask::settle`), so every client shows it settled. With
+   *  `turnId` (the turn that asked), a `dismissed` outcome also lets the
+   *  harness clear the session's "awaiting answer" when that turn ended on
+   *  the card and nothing else is open. */
   settleAsk?(
     sessionId: string,
     questionId: string,
     outcome: 'answered' | 'dismissed',
+    turnId?: string,
   ): Promise<void>
   /**
    * The observers the session created — the harness's durable rows
