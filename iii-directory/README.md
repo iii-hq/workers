@@ -410,8 +410,9 @@ A few rules:
   file's body — a blank body contributes nothing, so a profile with no
   prompt of its own serves its parent chain unchanged; `model` and
   `reasoning_effort` fall back to the nearest ancestor that sets them when
-  omitted, `functions_policy` too, as a whole (a child that declares it
-  replaces the parent's, it is not merged), while `skills` and `functions` inherit ADDITIVELY (the union of
+  omitted, and so does `functions_policy.allow`, while `functions_policy.deny`
+  adds up along the chain (a deny-only child keeps its parent's allow-list,
+  and no child drops a parent's deny); `skills` and `functions` inherit ADDITIVELY (the union of
   the chain's lists, root first, no duplicates — a child adds to what its
   parents allow / preload, it cannot remove); `name`, `description`, `logo`,
   `icon` and `color` are always the profile's own. A chain that does not resolve

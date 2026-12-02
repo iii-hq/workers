@@ -500,7 +500,9 @@ functions_policy:
   also in the session-metadata snapshot). Every later send that keeps the
   identity is clamped again, so an explicit `options.functions` cannot widen
   it; a send that names a prompt field sheds the identity and the policy with
-  it.
+  it. So a profile that needs the ceiling must not allow `harness::send`: a
+  session that can call it can shed its own identity, or start a session with
+  no profile at all.
 - It limits which functions the session dispatches, not what they do. An
   allow-list that includes a carrier, such as `shell::*`, `fp::pipe`,
   `fp::batch`, `harness::send`, `harness::spawn` or `workflow::start`, is not

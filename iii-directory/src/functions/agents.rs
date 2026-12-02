@@ -189,8 +189,8 @@ pub struct AgentGetOutput {
     /// not be asked.
     pub unknown_functions: Vec<String>,
     /// ENFORCED function policy (`functions_policy:`), resolved through
-    /// `extends` nearest-wins as a whole (a child that declares it replaces
-    /// the parent's): the harness narrows every session running as this
+    /// `extends` per field (`allow` nearest-wins, `deny` the chain's union):
+    /// the harness narrows every session running as this
     /// profile to it — allow intersected with the send's, deny added (deny
     /// wins). A missing `allow` keeps the send's allow-list. Omitted when no
     /// profile in the chain sets it.
@@ -640,9 +640,11 @@ fn resolve_chain<'a>(
 }
 
 /// What a profile inherits through its `extends` chain. `model`,
-/// `reasoning_effort`, `skills_index` and `functions_policy` are single values:
-/// the nearest chain member that sets one wins (`functions_policy` as a whole,
-/// never merged: `extends` composes prompts, it is not a trust boundary). `skills` and `functions` are lists and inherit ADDITIVELY: the
+/// `reasoning_effort` and `skills_index` are single values: the nearest chain
+/// member that sets one wins. `functions_policy` resolves per field: `allow`
+/// from the nearest member that sets it, `deny` the chain's union (root first),
+/// so a deny-only child keeps its parent's allow-list and cannot drop a parent's
+/// deny. `skills` and `functions` are lists and inherit ADDITIVELY: the
 /// resolved list is the union of every list along the chain, root first and
 /// first occurrence kept, so a child extends what its parents allow / preload
 /// instead of replacing it — an empty list means "adds nothing here", never
@@ -658,13 +660,20 @@ struct Inherited {
 }
 
 fn inherit(chain: &[&FsAgent]) -> Inherited {
+    let policies: Vec<_> = chain
+        .iter()
+        .filter_map(|a| a.functions_policy.as_ref())
+        .collect();
     Inherited {
         skills: union_root_first(chain.iter().rev().map(|a| a.skills.as_slice())),
         functions: union_root_first(chain.iter().rev().map(|a| a.functions.as_slice())),
         model: chain.iter().find_map(|a| a.model.clone()),
         reasoning_effort: chain.iter().find_map(|a| a.reasoning_effort.clone()),
         skills_index: chain.iter().find_map(|a| a.skills_index),
-        functions_policy: chain.iter().find_map(|a| a.functions_policy.clone()),
+        functions_policy: (!policies.is_empty()).then(|| fs_source::AgentFunctionsPolicy {
+            allow: policies.iter().find_map(|p| p.allow.clone()),
+            deny: union_root_first(policies.iter().rev().map(|p| p.deny.as_slice())),
+        }),
     }
 }
 
@@ -1413,12 +1422,13 @@ mod tests {
         assert!(err.contains("skills_index"), "got: {err}");
     }
 
-    /// `functions_policy` is one value: `get` serves it, a child without the
-    /// key inherits the nearest one, a child with the key replaces it whole
-    /// (no merge), and the field is omitted when no profile in the chain sets
-    /// it.
+    /// `functions_policy` resolves per field: `get` serves it, a child without
+    /// the key inherits the parent's, a deny-only child keeps the parent's
+    /// allow-list and adds its deny, a child's own `allow` replaces the
+    /// parent's but never drops a parent deny, and the field is omitted when
+    /// no profile in the chain sets it.
     #[test]
-    fn functions_policy_inherits_nearest_whole_and_is_omitted_when_unset() {
+    fn functions_policy_inherits_allow_nearest_and_deny_unioned() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = cfg_for(tmp.path());
         write_fixture(
@@ -1433,8 +1443,13 @@ mod tests {
         );
         write_fixture(
             tmp.path(),
-            "agents/wide.md",
-            "---\nname: Wide\nextends: base\nfunctions_policy:\n  deny: [fp::*]\n---\nWide.\n",
+            "agents/narrower.md",
+            "---\nname: Narrower\nextends: child\nfunctions_policy:\n  deny: [fp::*, shell::*]\n---\nNarrower.\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/open.md",
+            "---\nname: Open\nextends: base\nfunctions_policy:\n  allow: [\"*\"]\n---\nOpen.\n",
         );
         write_fixture(
             tmp.path(),
@@ -1452,24 +1467,30 @@ mod tests {
             )
             .unwrap()
         };
-        let base = fs_source::AgentFunctionsPolicy {
-            allow: Some(vec!["state::get".into()]),
-            deny: vec!["shell::*".into()],
-        };
-        assert_eq!(get("base").functions_policy.as_ref(), Some(&base));
-        assert_eq!(get("child").functions_policy, Some(base));
-        assert_eq!(
-            get("wide").functions_policy,
+        let policy = |allow: &[&str], deny: &[&str]| {
             Some(fs_source::AgentFunctionsPolicy {
-                allow: None,
-                deny: vec!["fp::*".into()],
+                allow: Some(allow.iter().map(|s| s.to_string()).collect()),
+                deny: deny.iter().map(|s| s.to_string()).collect(),
             })
+        };
+        assert_eq!(
+            get("base").functions_policy,
+            policy(&["state::get"], &["shell::*"])
         );
+        assert_eq!(
+            get("child").functions_policy,
+            policy(&["state::get"], &["shell::*"])
+        );
+        assert_eq!(
+            get("narrower").functions_policy,
+            policy(&["state::get"], &["shell::*", "fp::*"])
+        );
+        assert_eq!(get("open").functions_policy, policy(&["*"], &["shell::*"]));
         let plain = serde_json::to_value(get("plain")).unwrap();
         assert!(plain.get("functions_policy").is_none());
         assert_eq!(
-            serde_json::to_value(get("wide")).unwrap()["functions_policy"],
-            json!({ "deny": ["fp::*"] })
+            serde_json::to_value(get("narrower")).unwrap()["functions_policy"],
+            json!({ "allow": ["state::get"], "deny": ["shell::*", "fp::*"] })
         );
     }
 
