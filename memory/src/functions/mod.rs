@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::deps::Deps;
 use crate::error::MemoryError;
+use crate::extract::past;
 
 pub const BANK_CREATE_ID: &str = "memory::bank::create";
 pub const BANK_CREATE_DESC: &str = "Create a named memory bank: an isolated scope of rules and memories, e.g. one per \
@@ -98,6 +99,16 @@ pub const RECALL_DESC: &str = "Search a bank's memories relevant to a query (BM2
      unpinned work-item or transient line stated over 7 days ago, and memory::preview shows \
      exactly what it injects. mode lexical/semantic returns one raw \
      arm (plain BM25, or cosine).";
+
+pub const CONVERSATIONS_ID: &str = "memory::conversations";
+pub const CONVERSATIONS_DESC: &str = "Search a bank's past conversations for what was said (session-manager's word search; \
+     no LLM): the user's and the agent's messages of the top-level user sessions whose turns \
+     ran in that bank, never the calling session, a sub-agent, an automation or test session, \
+     or tool output. Every query word must match; one line per session, redacted, past 1,000 \
+     characters cut around the query's longest word. Lines are quotes, not memories: verify \
+     them, and memory::save what should be kept. From a turn: only the turn's own bank, and \
+     never from an automation or test session. retrieval session-search-unavailable (no \
+     lines, NOT \"no match\") means session-manager did not answer or cannot filter by bank.";
 
 pub const RULE_LIST_ID: &str = "memory::rule::list";
 pub const RULE_LIST_DESC: &str = "List a bank's rules (markdown, injected whole into the system prompt on every turn). \
@@ -235,6 +246,14 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register(
         iii,
         deps,
+        CONVERSATIONS_ID,
+        CONVERSATIONS_DESC,
+        false,
+        |d, r| async move { past::conversations(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
         RULE_LIST_ID,
         RULE_LIST_DESC,
         false,
@@ -308,6 +327,7 @@ pub async fn call_json(
         TAGS_ID => json_call(input, |r| items::tags(deps, r)).await,
         PREVIEW_ID => json_call(input, |r| preview::preview(deps, r)).await,
         RECALL_ID => json_call(input, |r| recall::recall(deps, r)).await,
+        CONVERSATIONS_ID => json_call(input, |r| past::conversations(deps, r)).await,
         RULE_LIST_ID => json_call(input, |r| rules::list(deps, r)).await,
         RULE_SET_ID => json_call(input, |r| rules::set(deps, r)).await,
         DOCTOR_ID => json_call(input, |r| ops::doctor(deps, r)).await,
@@ -385,6 +405,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<items::TagsRequest, items::TagsResponse>(TAGS_ID, TAGS_DESC),
         spec::<preview::PreviewRequest, preview::PreviewResponse>(PREVIEW_ID, PREVIEW_DESC),
         spec::<recall::RecallRequest, recall::RecallResponse>(RECALL_ID, RECALL_DESC),
+        spec::<past::ConversationsRequest, past::ConversationsResponse>(
+            CONVERSATIONS_ID,
+            CONVERSATIONS_DESC,
+        ),
         spec::<rules::RuleListRequest, rules::RuleListResponse>(RULE_LIST_ID, RULE_LIST_DESC),
         spec::<rules::RuleSetRequest, rules::RuleSetResponse>(RULE_SET_ID, RULE_SET_DESC),
         spec::<ops::DoctorRequest, ops::DoctorResponse>(DOCTOR_ID, DOCTOR_DESC),

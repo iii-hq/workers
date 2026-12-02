@@ -66,6 +66,12 @@ rule; point-in-time information belongs in memories.
   A turn recalls on the user's message (or the earlier one it continues);
   a notification turn recalls nothing (only the pinned memories go in), so
   call `memory::recall` when one needs it.
+- Recall found nothing and the user says they told you before —
+  `memory::conversations { "query": "..." }` searches this bank's past
+  conversations, one line per session. Use 2 to 5 distinctive words: every
+  word must match. Lines are quotes, not memories: verify them, and
+  `memory::save` what should be kept. From a turn it reads only your
+  session's bank.
 - The user asks to forget something — find it via recall/list, then
   `memory::delete` it (a recoverable tombstone), with the `bank` recall
   returned for it. A pinned memory is the user's to delete on the memory page.
@@ -96,9 +102,10 @@ rule; point-in-time information belongs in memories.
 
 ## Boundaries
 
-- Not a transcript store: session history lives in session-manager; memory
+- Not a transcript store: conversations live in session-manager; memory
   keeps distilled records that point back at their source session and the
-  entries they came from.
+  entries they came from, and `memory::conversations` searches them there,
+  redacted, without keeping a copy.
 - Not per-turn context compression: that is context-manager's job. This worker
   is the durable cross-session sibling.
 - Deletes are tombstones and bank deletion moves to `.trash/` — nothing is
@@ -153,6 +160,10 @@ rule; point-in-time information belongs in memories.
   lexical | semantic` arms do not). When the query was embedded,
   `vector_coverage {covered, live}` counts the bank's live memories the semantic signal can
   reach; `covered < live` means some vectors have not landed yet.
+- `memory::conversations` — quote a bank's past conversations: up to
+  `limit` (default 5, at most 10) redacted user and assistant lines holding
+  every query word, never from your own session, a sub-agent or tool output.
+  `retrieval: session-search-unavailable` means no answer, not no match.
 - `memory::preview` — the FULL injection dry-run for a hypothetical chat
   message: the system-prompt rules section, the memories a turn would be
   handed (its pinned ones first, then those past the relevance cut and token
