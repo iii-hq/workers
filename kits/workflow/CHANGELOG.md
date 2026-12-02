@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.25
+
+- **A run's wake reads its title, not its id.** In the chat, the observer row a finished workflow run fired read `workflow r_2746898a9abb4778b5fa59206a2a2bc6`: the wake's `label`, which the agent matches notifications by. The workflow worker's `next` observe now carries an `action` built from the run's title (`Workflow finished: <title>`, or `Workflow finished` for an untitled run), and so does the wake a resume arms for a run it adopts. Every start the orchestrator makes now passes a `title` in the board's words (the card's title, `Validation of` its cards, `Branch review`), so the row reads `Workflow finished: <title>`. Before, its starts had no `title`: the worker filled one from the call's description only when the provider sent one, so most runs were untitled. The label is unchanged.
+
 ## 0.1.24
 
 - **The planner is read-only in fact.** Its profile said it never changes files, but explore, design and plan nodes ran with every function a node gets, `shell::exec` and file writes included. `workflow-planner` now declares a `functions_policy` that allows only reads: `kanban::ticket::get`, `workflow-result::submit`, `directory::skills::get`, the contract lookups, `coder::read-file`, `coder::search`, `coder::tree`, `coder::list-folder`, `coder::info`, `shell::fs::grep`, `shell::fs::ls`, `shell::fs::stat` and `browser::dynamic-fetch`. The harness clamps every planner session to that list, so a write or a shell call is refused whatever the run's node policy allows. An explore node now searches with `coder::search` where it ran `git grep`, lists with `coder::tree`, and no longer reads git history: its summary says what its reads could not show, and a refused call never makes it answer `blocked`. The kit now needs harness 1.11.4 and iii-directory 1.3.14: an older iii-directory drops the policy, and the planner runs as before.
