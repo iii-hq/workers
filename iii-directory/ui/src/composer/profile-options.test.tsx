@@ -35,6 +35,7 @@ const WORKFLOW: ProfileOption[] = [
   {
     key: 'approve',
     label: 'Approvals',
+    default_help: 'Asks only what matters',
     choices: [{ value: 'on', label: 'Ask at each step', help: 'Design, Plan and Finish cards' }],
   },
   {
@@ -91,6 +92,14 @@ describe('ProfileOptionsMenu', () => {
     expect(html).toContain('>Design, Plan and Finish cards<')
     expect(html).toContain('data-item=""')
     expect(html).toContain('Applies when your next message starts a goal. A run already going keeps its settings.')
+  })
+
+  it('Default shows what the profile does by default, when it says', () => {
+    const { html } = menu({})
+    expect(html).toContain(
+      '<div data-item="#default">Default<span class="dir-ui-po-help">Asks only what matters</span></div>',
+    )
+    expect(html.match(/data-item="#default">Default<\/div>/g)).toHaveLength(2)
   })
 
   it('marks the current pick, Default when unset', () => {

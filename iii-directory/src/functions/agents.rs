@@ -1863,7 +1863,7 @@ mod tests {
         )
     }
 
-    const WITH_OPTIONS: &str = "---\nname: Flow\noptions:\n  - key: finish\n    label: Finish\n    choices:\n      - { value: pr, label: Open a PR, help: \"Push and open a pull request\" }\n      - { value: keep, label: Keep the branch }\n---\nFlow.\n";
+    const WITH_OPTIONS: &str = "---\nname: Flow\noptions:\n  - key: finish\n    label: Finish\n    default_help: Asks at the end\n    choices:\n      - { value: pr, label: Open a PR, help: \"Push and open a pull request\" }\n      - { value: keep, label: Keep the branch }\n---\nFlow.\n";
 
     #[test]
     fn options_round_trip_through_create_and_get() {
@@ -1887,6 +1887,7 @@ mod tests {
             .collect();
         assert_eq!(values, ["pr", "keep"]);
         let json = serde_json::to_value(&got).unwrap();
+        assert_eq!(json["options"][0]["default_help"], "Asks at the end");
         assert_eq!(
             json["options"][0]["choices"][0]["help"],
             "Push and open a pull request"

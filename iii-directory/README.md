@@ -308,12 +308,14 @@ spaces, blank means absent, and more than 200 characters is rejected like any
 other invalid frontmatter.
 
 An optional `options:` frontmatter list declares the profile's composer run
-settings: up to 8 `{ key, label, choices: [{ value, label, help }] }` entries.
-Each key matches `[a-z][a-z0-9_]{0,31}` and is unique. Option and choice
-labels are 1-40 characters. Each option has 1-8 choices, and their values are
-unique and match `[A-Za-z0-9_.,:/@+-]{0,64}`; an empty value is allowed
-(`value:`, `""`, `~` and `null` all mean empty). `help` is at most 200
-characters. Quote values YAML could misread (`"on"`, `""`). The chat shows the
+settings: up to 8 `{ key, label, default_help, choices: [{ value, label, help }] }`
+entries. Each key matches `[a-z][a-z0-9_]{0,31}` and is unique. Option and
+choice labels are 1-40 characters. Each option has 1-8 choices, and their
+values are unique and match `[A-Za-z0-9_.,:/@+-]{0,64}`; an empty value is
+allowed (`value:`, `""`, `~` and `null` all mean empty). The optional
+`default_help` says what the agent does when the option is left at Default,
+and the menu shows it on the Default row. `help` and `default_help` are at
+most 200 characters. Quote values YAML could misread (`"on"`, `""`). The chat shows the
 options as one composer control and stores the picks in the session's
 `profile_args` metadata, and the harness hands them to the agent as a
 `Composer args:` line. Like `composer_placeholder`, the options are

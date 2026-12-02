@@ -63,7 +63,10 @@ export function ProfileOptionsMenu(p: {
                 }}
               >
                 <DropdownMenuLabel>{o.label}</DropdownMenuLabel>
-                <DropdownMenuRadioItem value={DEFAULT_PICK}>Default</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value={DEFAULT_PICK}>
+                  Default
+                  {o.default_help ? <span className="dir-ui-po-help">{o.default_help}</span> : null}
+                </DropdownMenuRadioItem>
                 {o.choices.map((c) => (
                   <DropdownMenuRadioItem key={c.value} value={c.value}>
                     {c.label}

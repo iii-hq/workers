@@ -572,6 +572,9 @@ pub const AGENT_COMPOSER_PLACEHOLDER_MAX_CHARS: usize = 200;
 pub struct AgentOption {
     pub key: String,
     pub label: String,
+    /// What the agent does when the person leaves this option at Default; shown on the Default row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_help: Option<String>,
     pub choices: Vec<AgentOptionChoice>,
 }
 
@@ -596,7 +599,7 @@ pub const AGENT_OPTION_HELP_MAX_CHARS: usize = 200;
 
 /// The `options:` shape contract: keys `[a-z][a-z0-9_]{0,31}` and unique,
 /// labels 1-40 chars, 1-8 choices, values `[A-Za-z0-9_.,:/@+-]{0,64}` and
-/// unique per option (`""` allowed), help at most 200 chars. Values are
+/// unique per option (`""` allowed), help and default_help at most 200 chars. Values are
 /// checked verbatim, never trimmed.
 fn validate_agent_options(options: &[AgentOption]) -> Result<(), String> {
     if options.len() > AGENT_OPTIONS_MAX {
@@ -609,6 +612,7 @@ fn validate_agent_options(options: &[AgentOption]) -> Result<(), String> {
     for AgentOption {
         key,
         label,
+        default_help,
         choices,
     } in options
     {
@@ -627,6 +631,12 @@ fn validate_agent_options(options: &[AgentOption]) -> Result<(), String> {
         }
         if !label_ok(label) {
             return Err(format!("`options` {key}: label must be 1-40 characters"));
+        }
+        if default_help
+            .as_deref()
+            .is_some_and(|h| h.chars().count() > AGENT_OPTION_HELP_MAX_CHARS)
+        {
+            return Err(format!("`options` {key}: default_help over 200 characters"));
         }
         if choices.is_empty() || choices.len() > AGENT_OPTIONS_MAX {
             return Err(format!(
@@ -2428,7 +2438,7 @@ mod tests {
         assert_eq!(names, vec!["b"]);
     }
 
-    const OPTIONS_BLOCK: &str = "options:\n  - key: approve\n    label: Approvals\n    choices:\n      - { value: \"on\", label: Ask at each step, help: \"Design, Plan and Finish cards\" }\n  - key: design\n    label: Design\n    choices:\n      - { value: on, label: Always }\n      - { value: off, label: Skip }\n      - { value: ~, label: Unset }\n  - key: budget_tokens\n    label: Budget\n    choices:\n      - { value: \"\", label: No limit }\n";
+    const OPTIONS_BLOCK: &str = "options:\n  - key: approve\n    label: Approvals\n    default_help: Asks only what matters\n    choices:\n      - { value: \"on\", label: Ask at each step, help: \"Design, Plan and Finish cards\" }\n  - key: design\n    label: Design\n    choices:\n      - { value: on, label: Always }\n      - { value: off, label: Skip }\n      - { value: ~, label: Unset }\n  - key: budget_tokens\n    label: Budget\n    choices:\n      - { value: \"\", label: No limit }\n";
 
     fn choice(value: &str, label: &str, help: Option<&str>) -> AgentOptionChoice {
         AgentOptionChoice {
@@ -2456,6 +2466,7 @@ mod tests {
                 AgentOption {
                     key: "approve".into(),
                     label: "Approvals".into(),
+                    default_help: Some("Asks only what matters".into()),
                     choices: vec![choice(
                         "on",
                         "Ask at each step",
@@ -2466,6 +2477,7 @@ mod tests {
                 AgentOption {
                     key: "design".into(),
                     label: "Design".into(),
+                    default_help: None,
                     choices: vec![
                         choice("on", "Always", None),
                         choice("off", "Skip", None),
@@ -2475,9 +2487,17 @@ mod tests {
                 AgentOption {
                     key: "budget_tokens".into(),
                     label: "Budget".into(),
+                    default_help: None,
                     choices: vec![choice("", "No limit", None)]
                 },
             ]
+        );
+        // an option without it serializes no `default_help` key
+        assert!(
+            serde_json::to_value(&flow.options[1])
+                .unwrap()
+                .get("default_help")
+                .is_none()
         );
         assert!(
             agents
@@ -2494,9 +2514,10 @@ mod tests {
         let mut block = String::from("options:\n");
         // option 0 sits on every limit: a 32-char key, a 40-char label counted in chars, 8 choices
         block += &format!(
-            "  - key: {}\n    label: \"{}\"\n    choices:\n",
+            "  - key: {}\n    label: \"{}\"\n    default_help: {}\n    choices:\n",
             "a".repeat(32),
-            "é".repeat(40)
+            "é".repeat(40),
+            "d".repeat(200)
         );
         block += "      - { value: \"\", label: None }\n";
         block += &format!("      - {{ value: {}, label: Long }}\n", "x".repeat(64));
@@ -2552,6 +2573,7 @@ mod tests {
             (one("a", "A", &format!("{}      - {{ value: null, label: N }}\n", c("\"\""))), "duplicate value"),
             (one("a", "A", "      - { value: x, label: \"\" }\n"), "label must be 1-40"),
             (one("a", "A", &format!("      - {{ value: x, label: L, help: {} }}\n", "h".repeat(201))), "help over 200"),
+            (format!("options:\n  - key: a\n    label: A\n    default_help: {}\n    choices:\n{}", "d".repeat(201), c("x")), "default_help over 200"),
             ("options:\n  - key: a\n    label: A\n".into(), "options[0]"),                         // missing choices
             (one("a", "A", "      - { value: [x], label: L }\n"), "options[0].choices[0].value"), // not a string
         ];

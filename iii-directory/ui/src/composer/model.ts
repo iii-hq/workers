@@ -14,6 +14,8 @@ export interface ProfileChoice {
 export interface ProfileOption {
   key: string
   label: string
+  /** What the agent does at Default, shown on the Default row. */
+  default_help?: string
   choices: ProfileChoice[]
 }
 export interface ActiveProfile {
