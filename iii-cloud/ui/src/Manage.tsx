@@ -17,7 +17,7 @@ import {
   useDeployments,
   useEnvReads,
   useWatch,
-  WatchPanel,
+  WatchStrip,
   WatchWarn,
 } from './EnvOverview'
 import { EnvSettings } from './EnvSettings'
@@ -344,9 +344,7 @@ function EnvHome({
         </NextCard>
       ) : null}
       <Guard what="Live now">
-        {watch.open && !narrow ? (
-          <WatchPanel watch={watch} />
-        ) : live && env ? (
+        {live && env ? (
           <DeploymentCard
             host={host}
             status={status}
@@ -358,6 +356,7 @@ function EnvHome({
             rollback={target}
             onRollback={setRollingBack}
             histogram={reads.histogram}
+            strip={watch.open ? <WatchStrip watch={watch} /> : null}
           />
         ) : (
           <LiveNow host={host} status={status} envId={envId} feed={feed} narrow={narrow} reads={reads} go={go} />

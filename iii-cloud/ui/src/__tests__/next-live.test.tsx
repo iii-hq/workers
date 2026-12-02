@@ -38,21 +38,21 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
     expect(btn('Fix with your agent')).toBeTruthy()
     expect(btn('Roll back to #5')).toBeTruthy()
 
-    const panel = el.querySelector('section[aria-label="Watching #6 for its first 10 minutes"]')?.textContent ?? ''
-    expect(panel).toContain('Watching #6 for its first 10 minutes')
-    expect(panel).toContain('3 restarts so far · 4 min left')
-    expect(el.querySelectorAll('.iii-cloud-watch-mark')).toHaveLength(3)
-    expect(panel).toMatch(/14:36.*14:37.*14:39/)
-    expect(panel).toContain('14:34 live')
-    expect(panel).toContain('now 14:40')
-    expect(panel).toContain('14:44')
-    // The workers by group: the machines say which group runs what, the health how often each restarted.
-    expect(panel).toContain('api · 2 machines')
-    expect(panel).toContain('search · 1 machine, 500 MiB')
-    expect(panel).toContain('jobs · 1 machine')
-    expect(panel).toContain('search3 restarts')
-    expect(el.querySelectorAll('.iii-cloud-watch-tile')).toHaveLength(11)
-    // Live now gives way to the panel while it is watched.
+    // The watch is one strip in the deployment card: the window, a mark at each restart, and only who restarted.
+    const strip = el.querySelector(
+      '[aria-label="dev deployment"] section[aria-label="Watching #6 for its first 10 minutes"]',
+    )
+    expect(strip?.textContent).toContain('Watching #6 for its first 10 minutes · 3 restarts so far · 4 min left')
+    expect([...el.querySelectorAll('.iii-cloud-watch-mark')].map((m) => m.getAttribute('title'))).toEqual([
+      'search restarted at 14:36',
+      'search restarted at 14:37',
+      'search restarted at 14:39',
+    ])
+    expect(el.querySelector('.iii-cloud-watch-bar')?.getAttribute('title')).toBe('14:34 live, 14:44 the end')
+    // The healthy workers stay in the Workers panel.
+    expect([...(strip?.querySelectorAll('.iii-cloud-wchip') ?? [])].map((c) => c.textContent)).toEqual([
+      'search · 3 restarts',
+    ])
     expect(el.querySelector('section[aria-label="Live now"]')).toBeNull()
     // While the window is open the machines and the health are read once; the machines stream and its snapshots follow (follow.test.tsx).
     expect(reads(h).filter((p) => /\/(machines|health)$/.test(p)).length).toBe(2)

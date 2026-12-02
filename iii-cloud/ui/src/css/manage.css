@@ -390,117 +390,47 @@
   }
 }
 
-/* The first 10 minutes: a timeline with a mark at each restart, then the workers by group. */
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-line {
-  padding: 18px 22px 6px;
+/* The first 10 minutes, a strip in the deployment card: the words, a thin bar with a mark at each restart, and under
+   them only the workers that restarted. */
+[data-iii-ui='iii-cloud'] .iii-cloud-depgoing.iii-cloud-watch {
+  flex-wrap: wrap;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-track {
+[data-iii-ui='iii-cloud'] .iii-cloud-depgoing.iii-cloud-watch > .iii-cloud-desc {
+  flex: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-watch-bar {
   position: relative;
-  height: 58px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-track > span {
-  position: absolute;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-time {
-  top: 0;
-  transform: translateX(-50%);
-  font: 400 11px var(--font-mono);
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-track > .iii-cloud-watch-low {
-  top: 42px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-track > .iii-cloud-watch-low[data-now] {
-  top: 0;
-  font-weight: 500;
-  color: var(--color-ink);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-rail,
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-done {
-  top: 24px;
-  left: 0;
-  height: 6px;
+  flex: 1;
+  min-width: 120px;
+  height: 4px;
   border-radius: var(--radius-full);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-rail {
-  right: 0;
-  background: var(--color-surface);
+  background: var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-watch-done {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
   background: var(--color-ink);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-live {
-  top: 20px;
-  left: -7px;
-  width: 14px;
-  height: 14px;
-  box-sizing: border-box;
-  border: 2px solid var(--color-panel-raised);
-  border-radius: var(--radius-full);
-  background: var(--color-ok);
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-watch-mark {
-  top: 19px;
-  width: 16px;
-  height: 16px;
-  margin-left: -8px;
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
   box-sizing: border-box;
-  border: 3px solid var(--color-panel-raised);
+  border: 2px solid var(--color-surface);
   border-radius: var(--radius-full);
   background: var(--color-warn);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-now {
-  top: 15px;
-  width: 2px;
-  height: 24px;
-  margin-left: -1px;
-  background: var(--color-ink);
+[data-iii-ui='iii-cloud'] .iii-cloud-depgoing.iii-cloud-watch > .iii-cloud-wchips {
+  flex: 0 0 100%;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-groups {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px;
-  padding: 10px 22px 18px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-gname {
-  font-weight: 500;
-  color: var(--color-ink);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-tiles {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-tile {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 28px;
-  padding: 0 10px;
-  box-sizing: border-box;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-lg);
-  font-size: 12px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-tile[data-bad] {
-  background: var(--color-warn-muted);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-tile .iii-cloud-mono {
-  font-weight: 500;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-watch-n {
-  font-size: 12px;
-  color: var(--color-ink);
-}
+/* A phone: the words, the bar, the workers, each the strip's width, in that order. */
 @container iii-cloud-mng (max-width: 639px) {
-  [data-iii-ui='iii-cloud'] .iii-cloud-watch-groups {
-    grid-template-columns: minmax(0, 1fr);
+  [data-iii-ui='iii-cloud'] .iii-cloud-depgoing.iii-cloud-watch > * {
+    flex: 0 0 100%;
+    order: 0;
   }
 }
 

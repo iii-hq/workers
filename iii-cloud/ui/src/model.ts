@@ -1581,15 +1581,6 @@ export function watchOf(h: Health | null | undefined, since: string) {
   return { marks, count, names, why, last: marks.at(-1)?.at ?? null }
 }
 
-/** The memory of a group size (cloud-v1.yaml, Size). */
-export const SIZE_MEMORY: Record<string, string> = {
-  '0.25x': '500 MiB',
-  '0.5x': '1 GiB',
-  '1x': '2 GiB',
-  '2x': '4 GiB',
-  '4x': '8 GiB',
-}
-
 /**
  * The deployment a rollback from the page goes back to: the newest one that went live before the one serving.
  * None while a deployment is going or waits (the list then has no way back drawn), or when nothing served.

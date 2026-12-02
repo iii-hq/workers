@@ -48,7 +48,6 @@ import {
   needsAction,
   plural,
   roleOf,
-  SIZE_MEMORY,
   sendLabel,
   servingDeploy,
   sha7,
@@ -985,108 +984,47 @@ export function WatchWarn({
   )
 }
 
-/** "Watching #6 for its first 10 minutes": the timeline with a mark at each restart, and the workers by group. */
-export function WatchPanel({ watch }: { watch: Watch }) {
-  const { serving, seen, now, until, machines, health } = watch
+/**
+ * "Watching #6 for its first 10 minutes" as one strip in the deployment card: the window as a thin bar with a mark at
+ * each restart, and only the workers that restarted (the Workers panel lists the rest).
+ */
+export function WatchStrip({ watch }: { watch: Watch }) {
+  const { serving, seen, now, until } = watch
   if (!serving || !seen) return null
   const since = Date.parse(serving.since)
   const at = (t: number) => `${Math.max(0, Math.min(100, ((t - since) / WATCH_MS) * 100)).toFixed(1)}%`
-  const marks = seen.marks.map((m) => ({ ...m, left: at(Date.parse(m.at)) }))
-  const nowAt = at(now)
+  const title = `Watching #${serving.number} for its first 10 minutes`
   const left = Math.max(1, Math.ceil((until - now) / 60_000))
-  const tile = (w: string) => {
-    const state = health?.workers?.find((x) => x.worker === w)
-    const n = seen.count(w)
-    return { name: w, restarts: n, bad: seen.names.includes(w) || state?.ready === false }
-  }
-  // The machines say what runs where; before they answer, the health's own groups stand in.
-  const groups = machines
-    ? machines.groups
-        .filter((g) => g.current_workers?.length)
-        .map((g) => ({
-          name: g.name,
-          machines: g.replicas.current,
-          size: g.effective_size ?? g.size,
-          workers: g.current_workers ?? [],
-        }))
-    : [...new Set((health?.workers ?? []).map((w) => w.group ?? ''))].map((g) => ({
-        name: g,
-        machines: null as number | null,
-        size: null as string | null,
-        workers: (health?.workers ?? []).filter((w) => (w.group ?? '') === g).map((w) => w.worker),
-      }))
   return (
-    <Section
-      title={`Watching #${serving.number} for its first 10 minutes`}
-      flush
-      note={`${seen.marks.length ? plural(seen.marks.length, 'restart') : 'No restarts'} so far · ${left} min left`}
-    >
-      <div className="iii-cloud-watch-line">
-        <div className="iii-cloud-watch-track">
-          {marks.map((m) => (
-            <span key={m.at} className="iii-cloud-watch-time" style={{ left: m.left }}>
-              {clock(m.at)}
-            </span>
-          ))}
-          <span className="iii-cloud-watch-rail" />
-          <span className="iii-cloud-watch-done" style={{ width: nowAt }} />
-          <span className="iii-cloud-watch-live" />
-          {marks.map((m) => (
-            <span
-              key={m.at}
-              className="iii-cloud-watch-mark"
-              style={{ left: m.left }}
-              title={`${m.worker} restarted`}
-            />
-          ))}
-          <span className="iii-cloud-watch-now" style={{ left: nowAt }} />
-          <span className="iii-cloud-watch-time iii-cloud-watch-low" style={{ left: 0, transform: 'none' }}>
-            {clock(serving.since)} live
-          </span>
-          {/* "now" sits on the row above the rail, so it never meets "live" or the end time; at an edge it stays inside. */}
+    <section className="iii-cloud-depgoing iii-cloud-watch" aria-label={title}>
+      <span className="iii-cloud-desc">
+        <span className="iii-cloud-strong">{title}</span>
+        {` · ${seen.marks.length ? plural(seen.marks.length, 'restart') : 'No restarts'} so far · ${left} min left`}
+      </span>
+      <span
+        className="iii-cloud-watch-bar"
+        title={`${clock(serving.since)} live, ${clock(new Date(until).toISOString())} the end`}
+      >
+        <span className="iii-cloud-watch-done" style={{ width: at(now) }} />
+        {seen.marks.map((m) => (
           <span
-            className="iii-cloud-watch-time iii-cloud-watch-low"
-            data-now=""
-            style={{
-              left: nowAt,
-              ...(parseFloat(nowAt) < 8
-                ? { transform: 'none' }
-                : parseFloat(nowAt) > 92
-                  ? { transform: 'translateX(-100%)' }
-                  : {}),
-            }}
-          >
-            now {clock(new Date(now).toISOString())}
-          </span>
-          <span
-            className="iii-cloud-watch-time iii-cloud-watch-low"
-            style={{ right: 0, left: 'auto', transform: 'none' }}
-          >
-            {clock(new Date(until).toISOString())}
-          </span>
-        </div>
-      </div>
-      <div className="iii-cloud-watch-groups">
-        {groups.map((g) => (
-          <div key={g.name} className="iii-cloud-watch-group">
-            <span className="iii-cloud-desc">
-              <span className="iii-cloud-watch-gname">{g.name}</span>
-              {g.machines != null
-                ? ` · ${plural(g.machines, 'machine')}${g.size && g.workers.some((w) => seen.names.includes(w)) ? `, ${SIZE_MEMORY[g.size] ?? g.size}` : ''}`
-                : ''}
-            </span>
-            <div className="iii-cloud-watch-tiles">
-              {g.workers.map(tile).map((t) => (
-                <span key={t.name} className="iii-cloud-watch-tile" data-bad={t.bad || undefined}>
-                  <Dot tone={t.bad ? 'warn' : 'ok'} />
-                  <span className="iii-cloud-mono">{t.name}</span>
-                  {t.restarts ? <span className="iii-cloud-watch-n">{plural(t.restarts, 'restart')}</span> : null}
-                </span>
-              ))}
-            </div>
-          </div>
+            key={m.at}
+            className="iii-cloud-watch-mark"
+            style={{ left: at(Date.parse(m.at)) }}
+            title={`${m.worker} restarted at ${clock(m.at)}`}
+          />
         ))}
-      </div>
-    </Section>
+      </span>
+      {seen.names.length ? (
+        <ul className="iii-cloud-wchips">
+          {seen.names.map((n) => (
+            <li key={n} className="iii-cloud-wchip">
+              <Dot tone="warn" />
+              {`${n} · ${plural(seen.count(n), 'restart')}`}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
   )
 }

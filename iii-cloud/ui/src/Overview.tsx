@@ -4,6 +4,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Panel, PanelHeader } from '@iii-dev/console-ui'
 import { ArrowRight, BookMarked, ExternalLink, GitBranch, GitCommitHorizontal, Logs, Plus, Undo2 } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
 import { servingLine, servingOf, useBars } from './EnvOverview'
@@ -89,6 +90,7 @@ export function DeploymentCard({
   rollback,
   onRollback,
   histogram,
+  strip,
 }: {
   host: Host
   status: Status
@@ -102,6 +104,8 @@ export function DeploymentCard({
   onRollback: (d: CloudDeployment) => void
   /** Warnings and errors per few hours: the counts beside Logs. */
   histogram: LogHistogram | null
+  /** Under the header, after a deployment going on: the first 10 minutes of the one that serves. */
+  strip?: ReactNode
 }) {
   const domains = useCloud<Domains>(host, status, envId, '/domains').data?.domains ?? []
   const bars = useBars(status, envId)
@@ -171,6 +175,7 @@ export function DeploymentCard({
           </button>
         </div>
       ) : null}
+      {strip}
       <div className="iii-cloud-depcard-body">
         <Tile className="iii-cloud-deptile" {...(url ? { href: url, target: '_blank', rel: 'noreferrer' } : {})}>
           <span className="iii-cloud-row iii-cloud-strong">

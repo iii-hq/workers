@@ -111,7 +111,9 @@ describe('the watch window', () => {
     expect(h.calls.filter((c) => c.id === 'iii-cloud::stream::follow').map((c) => c.payload)).toMatchObject([
       { kind: 'machines', environment_id: DEV.id },
     ])
-    expect(text()).toContain('api · 2 machines')
+    // The machines show in the Workers panel's group card, which the stream keeps current.
+    const api = () => el.querySelector('[aria-label="Workers"] [aria-label="Group api"]')?.textContent ?? ''
+    expect(api()).toContain('2 machines · ')
     const before = healthReads(h, DEV.id)
     const group = (name: string, current: number) => ({
       name,
@@ -130,7 +132,7 @@ describe('the watch window', () => {
         machines: { groups: [group('api', 5)] },
       },
     )
-    expect(text()).toContain('api · 5 machines')
+    expect(api()).toContain('5 machines · 1x')
     await wait(400)
     expect(healthReads(h, DEV.id)).toBe(before + 1)
     // A scale step is no snapshot: nothing new to read.
