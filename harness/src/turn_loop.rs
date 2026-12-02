@@ -7826,6 +7826,22 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_reply_that_outlasts_its_retries_says_so_in_the_failure() {
+        use crate::contract::OutputStrategy;
+        let blank = reply(vec![], StopReason::End);
+        let error = empty_reply_error(&blank, &OutputStrategy::Text, false).unwrap();
+        let failure = super::llm_failure_info(Some(&error), None, None, None);
+        assert_eq!(failure.code, "harness.empty_reply");
+        assert!(failure.retryable);
+        assert_eq!(super::failure_class(failure), "llm.transient");
+        // The user reads what happened, not the generic provider line.
+        assert_eq!(
+            super::failure_presentation(&error.message, failure).summary,
+            "The model returned an empty reply."
+        );
+    }
+
+    #[test]
     fn a_reply_with_content_or_an_expected_blank_is_not_a_failure() {
         use crate::contract::OutputStrategy;
         let blank = reply(vec![], StopReason::End);
