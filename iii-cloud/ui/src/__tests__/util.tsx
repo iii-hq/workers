@@ -117,7 +117,7 @@ export function cloudAnswers(map: Record<string, unknown>) {
 }
 
 export async function mount(
-  status: Status,
+  status: Status | (() => Status),
   extra: Partial<PageRenderProps> = {},
   answers: Parameters<typeof fakeHost>[1] = {},
 ) {

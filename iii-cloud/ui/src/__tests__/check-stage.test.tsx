@@ -61,6 +61,19 @@ async function stage(
   return { ...h, go }
 }
 
+/** A stage whose status can change under it: `show` reads the new one, as the worker's next status would be. */
+async function stageLive(status: Status, answers: Parameters<typeof fakeHost>[1] = {}) {
+  let cur = status
+  const h = await stage(() => cur, answers)
+  return {
+    ...h,
+    show: (next: Status) => {
+      cur = next
+      return act(async () => hubOf(h.host).refresh(true))
+    },
+  }
+}
+
 const B = (id: keyof typeof boards) => boards[id].status
 const title = () => el.querySelector('h2')?.textContent
 /** A link's words without the hidden new-tab hint. */
@@ -132,7 +145,7 @@ describe('opening the screen', () => {
     await click(btn('Check'))
     expect(lastCall(h.calls)).toEqual({
       id: 'iii-cloud::check',
-      payload: { run: true, from_page: true, push: true, manifest: 'api/worker-compose-prod.yaml' },
+      payload: { run: true, from_page: true, manifest: 'api/worker-compose-prod.yaml' },
     })
   })
 })
@@ -687,7 +700,12 @@ describe('the review: what a check that is not ready still offers', () => {
   const deployButtons = () => [...el.querySelectorAll('button')].filter((b) => /^Deploy\b/.test(b.textContent ?? ''))
 
   it('a run that waits for a value is not a failure: no error is shown', async () => {
-    const blocked = { ...passed, ready: false, plan: { ...passed.plan, status: 'blocked' as const } }
+    const blocked = {
+      ...passed,
+      ready: false,
+      deployable: false,
+      plan: { ...passed.plan, status: 'blocked' as const },
+    }
     for (const code of ['RUN_WAITS_FOR_VALUES']) {
       const waits = Object.assign(new Error('The local run waits.'), { code })
       const h = await stage(noAgent({ ...B('deploy-passed'), check: blocked }), { 'iii-cloud::check': waits })
@@ -700,7 +718,12 @@ describe('the review: what a check that is not ready still offers', () => {
   })
 
   it('Check again is always beside Deploy; Deploy is open when iii cloud accepts the commit and the local run did not pass', async () => {
-    const blocked = { ...passed, ready: false, plan: { ...passed.plan, status: 'blocked' as const } }
+    const blocked = {
+      ...passed,
+      ready: false,
+      deployable: false,
+      plan: { ...passed.plan, status: 'blocked' as const },
+    }
     const quiet = await stage(noAgent({ ...B('deploy-passed'), check: blocked }))
     expect(btn('Check again')?.getAttribute('data-variant')).toBe('secondary')
     expect(deployButtons().every((b) => b.hasAttribute('disabled'))).toBe(true)
@@ -805,26 +828,22 @@ describe('the review: what a check that is not ready still offers', () => {
       run: { ...found.run!, status: 'running' as const },
       handoff_id: null,
     }
-    const h = await stage({ ...B('deploy-checking'), check: running }, marker)
-    const env = running.environment_id
-    // Change → use (the source is replaced while the check runs) → the new check is refused → the old one ends.
-    await act(async () => hubOf(h.host).used(env, true))
-    expect(hubOf(h.host).movedFrom(env)).toBe('chk-run')
+    const h = await stageLive({ ...B('deploy-checking'), check: running }, marker)
+    // Change → use (the source is replaced while the check runs) → the new check is refused → the old one ends, and
+    // the worker says it is stale.
     const ended = { ...found, id: 'chk-run', checked_at: new Date(Date.now() + 60_000).toISOString(), handoff_id: null }
-    await fire(h, { kind: 'check', id: 'chk-run', terminal: true, summary: '', record: ended } as ChangeEvent)
+    await h.show({ ...B('deploy-checking'), check: ended, check_stale: true })
     await flush()
     expect(handoffs(h)).toHaveLength(0)
   })
 
   it("on a replaced source none of the old check's notices offer work, and Check again checks the picked file", async () => {
     const stopped = B('state-stopped')
-    const h = await stage(stopped, { 'iii-cloud::check': {} })
+    const h = await stageLive(stopped, { 'iii-cloud::check': {} })
     expect(btn('Fix with your agent')).toBeTruthy()
     const env = stopped.check!.environment_id
-    await act(async () => {
-      hubOf(h.host).used(env, true)
-      hubOf(h.host).setPickedManifest(env, 'api/worker-compose.staging.yaml')
-    })
+    hubOf(h.host).setPickedManifest(env, 'api/worker-compose.staging.yaml')
+    await h.show({ ...stopped, check_stale: true })
     expect(btn('Fix with your agent')).toBeNull()
     expect(btn('Bring it into the check')).toBeNull()
     expect(btn('Read what it tried')).toBeNull()
@@ -909,13 +928,13 @@ describe('the review: what a check that is not ready still offers', () => {
     const prod = { ...s.project!, environment: { ...s.project!.environment!, production: true } }
     // Production deploys by pull request: the check's own, open and not behind.
     const open = { ...pr, state: 'OPEN' as const, head_sha: s.check!.commit, main_moved: false }
-    const h = await stage({ ...s, project: prod, pr: open }, { 'iii-cloud::deploy': {} })
+    const h = await stageLive({ ...s, project: prod, pr: open }, { 'iii-cloud::deploy': {} })
     await click(btn('Merge and deploy to dev…'))
     const dialog = () => el.querySelector('[role=dialog]')
     await type(dialog()?.querySelector('input') ?? null, 'dev')
     const go = () => [...(dialog()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === 'Merge and deploy')
     expect(go()?.hasAttribute('disabled')).toBe(false)
-    await act(async () => hubOf(h.host).used(s.check!.environment_id, true))
+    await h.show({ ...s, project: prod, pr: open, check_stale: true })
     expect(go()?.hasAttribute('disabled')).toBe(true)
     expect(dialog()?.textContent).toContain('no longer the check that could deploy')
   })
@@ -944,7 +963,7 @@ describe('the review: what a check that is not ready still offers', () => {
 
   it('on a replaced source the warnings offer no action of the old check', async () => {
     const s = B('setup-fixing-live')
-    const h = await stage(s)
+    const h = await stageLive(s)
     const actions = () =>
       [...(pane()?.querySelectorAll('button') ?? [])].filter((b) =>
         /Skip for now|Undo|^Copy /.test(b.textContent ?? ''),
@@ -956,35 +975,33 @@ describe('the review: what a check that is not ready still offers', () => {
       seen += actions().length
     }
     expect(seen).toBeGreaterThan(0)
-    await act(async () => hubOf(h.host).used(s.check!.environment_id, true))
+    await h.show({ ...s, check_stale: true })
     expect(foundRows()).toHaveLength(0)
     expect(pane()).toBeNull()
   })
 
   it('the header of a replaced check names the new source and the picked file, with no old commit count', async () => {
     const s = B('deploy-passed')
-    const h = await stage(s)
+    const h = await stageLive(s)
     expect(text()).toContain('9c04e7f passed')
-    await act(async () => {
-      hubOf(h.host).used(s.check!.environment_id, true)
-      hubOf(h.host).setPickedManifest(s.check!.environment_id, 'api/worker-compose.staging.yaml')
-    })
+    hubOf(h.host).setPickedManifest(s.check!.environment_id, 'api/worker-compose.staging.yaml')
+    await h.show({ ...s, check_stale: true })
     const sub = el.querySelector('.iii-cloud-stephead-sub, .iii-cloud-cs-sub')?.textContent ?? ''
     expect(sub).toContain('api/worker-compose.staging.yaml')
     expect(sub).not.toMatch(/\d+ commits?/)
   })
 
-  it('a pick made before any check of the environment does not outlive its first check', async () => {
+  it('a pick is used while there is no check or the shown one is stale, never for a current check', async () => {
     const s = B('deploy-passed')
     const h = await stage(s)
     const env = s.check!.environment_id
-    // First-time Confirm on a new environment: there was no check to move from, and the pick is its own file.
     await act(async () => hubOf(h.host).setPickedManifest(env, 'api/worker-compose-prod.yaml'))
-    expect(hubOf(h.host).movedFrom(env)).toBeNull()
     // The agent took the work to another file since: a later "check again" stays on the work's file.
     expect(retryPayload(h.host, { ...s, work_file: 'api/worker-compose-cloud.yaml' }).manifest).toBe(
       'api/worker-compose-cloud.yaml',
     )
+    // The shown check is of the replaced source (the worker says so): the pick is what gets checked.
+    expect(retryPayload(h.host, { ...s, check_stale: true }).manifest).toBe('api/worker-compose-prod.yaml')
     // While no check of the environment exists yet, the pick is what gets checked.
     expect(retryPayload(h.host, { ...s, check: null, work_file: null }).manifest).toBe('api/worker-compose-prod.yaml')
   })
@@ -1057,8 +1074,13 @@ describe('the review: what a check that is not ready still offers', () => {
 
   it('a source replaced by "Check <tip>" holds Deploy until another check exists, and folds the old check', async () => {
     const outdated = B('state-outdated')
-    const h = await stage(outdated, {
-      'iii-cloud::project::use': {},
+    let cur: Status = outdated
+    const h = await stage(() => cur, {
+      // The worker marks the old check stale once it has moved the copy.
+      'iii-cloud::project::use': () => {
+        cur = { ...outdated, check_stale: true }
+        return {}
+      },
       'iii-cloud::check': () => Promise.reject(Object.assign(new Error('x'), { code: 'NO_COMMITS' })),
     })
     await click([...el.querySelectorAll('button')].find((b) => /^Check [0-9a-f]{7}$/.test(b.textContent ?? '')))
@@ -1073,14 +1095,9 @@ describe('the review: what a check that is not ready still offers', () => {
     expect(region('What the check found')).toBeNull()
     expect(el.querySelector('ol.iii-cloud-cs-pipe')).toBeNull()
     expect(text()).toContain('This check is of the source you replaced')
-    // Any other check id is newer, whatever its clock says.
-    await fire(h, {
-      kind: 'check',
-      id: 'chk-new',
-      terminal: true,
-      summary: '',
-      record: { ...outdated.check!, id: 'chk-new', checked_at: new Date(Date.now() + 60_000).toISOString() },
-    } as ChangeEvent)
+    // A check of the new source arrives: the worker no longer says stale.
+    cur = { ...outdated, check: { ...outdated.check!, id: 'chk-new' }, check_stale: false }
+    await act(async () => hubOf(h.host).refresh(true))
     expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
   })
 
@@ -2310,7 +2327,10 @@ describe("a local run that failed at the release stage is the agent's to fix", (
   it("with Deploy open, the agent's failed run and its question are not problems before the environment", async () => {
     // iii cloud's plan is clean; only the local run failed (the agent's), and the agent asks the person something.
     const st = release({ ...note, question: 'Keep MCP private?', question_source: 'agent' as const })
-    const clean = { ...st, check: { ...st.check!, plan: { ...st.check!.plan, status: 'clean' as const } } }
+    const clean = {
+      ...st,
+      check: { ...st.check!, deployable: true, plan: { ...st.check!.plan, status: 'clean' as const } },
+    }
     await stageRun(clean)
     expect(title()).not.toContain('problem')
     expect(title()).toContain("iii cloud's plan accepts")
@@ -2463,7 +2483,7 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     const envOf = (st: Status) => st.check!.environment_id
     const callEnded = async (h: { host: never }, env: string) =>
       act(async () => {
-        hubOf(h.host).checking(1)
+        hubOf(h.host).checking(1, env)
         hubOf(h.host).checking(-1, env)
       })
     // a waiting agent on this environment, a check of the page just ended
@@ -2706,7 +2726,7 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     const st = release(old as never)
     const h = await stageRun(st, {}, { openScreen: vi.fn() })
     await act(async () => {
-      hubOf(h.host).checking(1)
+      hubOf(h.host).checking(1, st.check!.environment_id)
       hubOf(h.host).checking(-1, st.check!.environment_id)
     })
     expect(first().disabled).toBe(false)
@@ -3099,7 +3119,10 @@ describe('the review fixes', () => {
       message: 'pnpm db:migrate exited 1',
       owner: 'person',
     })
-    await stage({ ...st, check: { ...st.check!, plan: { ...st.check!.plan, status: 'blocked' } } } as Status)
+    await stage({
+      ...st,
+      check: { ...st.check!, deployable: false, plan: { ...st.check!.plan, status: 'blocked' } },
+    } as Status)
     const head = el.querySelector('.iii-cloud-stephead-fwd')
     const primary = head?.querySelector('button[data-variant=primary]')
     expect(primary?.hasAttribute('disabled')).toBe(false)
@@ -3527,5 +3550,69 @@ describe('the facts strip', () => {
     const s = B('deploy-checking')
     await stage({ ...s, agent: null, check: { ...s.check!, problems: [] } } as Status)
     expect(region('What the check found')?.textContent).toContain('Nothing found so far; the local run may add some.')
+  })
+})
+
+describe('the check page: counts per environment, and the run an earlier check carries', () => {
+  it("a check of one environment does not make another's screen say Checking or turn its Deploy off", async () => {
+    const s = B('deploy-passed')
+    const h = await stage(s)
+    await act(async () => hubOf(h.host).checking(1, 'e-other'))
+    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
+    expect(deployButton()?.hasAttribute('disabled')).toBe(false)
+    await act(async () => hubOf(h.host).checking(1, s.check!.environment_id))
+    expect(title()).toMatch(/^Checking /)
+    await act(async () => {
+      hubOf(h.host).checking(-1, 'e-other')
+      hubOf(h.host).checking(-1, s.check!.environment_id)
+    })
+  })
+
+  // A check made without a run carries the newest run of its commit: here a failed run of an earlier check.
+  const carried = (status: 'failed' | 'running') => {
+    const s = { ...B('deploy-passed'), agent: null, handoff_brief: null } as Status
+    return {
+      ...s,
+      check: {
+        ...passed,
+        id: 'chk-quick',
+        ready: false,
+        run: {
+          ...passed.run!,
+          check_id: 'chk-earlier',
+          status,
+          finished_at: status === 'running' ? null : passed.run!.finished_at,
+          error:
+            status === 'failed'
+              ? {
+                  stage: 'release' as const,
+                  code: 'RELEASE_FAILED',
+                  message: 'pnpm db:migrate exited 1',
+                  owner: 'person' as const,
+                }
+              : null,
+        },
+      },
+    } as Status
+  }
+
+  it("a failed run of an earlier check shows its failure and Run again, and the deploy dialog does not say it hasn't run", async () => {
+    const h = await stage(carried('failed'))
+    expect(lineOf('Local run').textContent).toContain('Stopped at')
+    await openStage('Local run')
+    await click(btn('Run again'))
+    expect(lastCall(h.calls)).toMatchObject({ id: 'iii-cloud::check', payload: { run: true, from_page: true } })
+    await stage(carried('failed'))
+    const dialog = await confirmation()
+    expect(dialog?.textContent).toContain('the local run failed at')
+    expect(dialog?.textContent).not.toContain("hasn't run")
+  })
+
+  it('a running run of an earlier check shows Stop, which cancels that run by its id', async () => {
+    const s = carried('running')
+    const h = await stage(s, { 'iii-cloud::check::cancel': {} })
+    await openStage('Local run')
+    await click(btn('Stop the local run'))
+    expect(h.calls.find((c) => c.id === 'iii-cloud::check::cancel')?.payload).toEqual({ run_id: s.check!.run!.id })
   })
 })

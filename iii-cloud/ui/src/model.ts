@@ -166,7 +166,7 @@ export function cloudStageLabel(name: string): string {
 const PLAIN: Record<string, string> = {
   WORKTREE_FAILED: 'A separate copy of your code could not be prepared. Nothing was changed in your own files.',
   RUN_WAITS_FOR_VALUES: 'The local run starts once the value is saved.',
-  RUN_BUSY: 'A local run is already going. Wait for it to end, or stop it.',
+  RUN_BUSY: 'A local run is going. Stop it, or wait for it to end.',
   RUN_CANCELLED: 'You stopped the local run.',
   NO_RUN: 'No local run is going.',
   DOCKER_MISSING: "Docker isn't installed on this machine. Install it, then run again.",
@@ -1088,24 +1088,8 @@ export const VALUE_CODES = new Set(['EMPTY_DEFAULT_VARIABLE', 'SECRET_MISSING', 
 export const isPersonValue = (p: { code: string; owner: Problem['owner'] }) =>
   VALUE_CODES.has(p.code) && p.owner === 'person'
 
-/** Codes of the checks here about the local run only: none changes what a deployment does. Mirrors `RUN_ONLY` in the
- * worker's `check.rs`. */
-const RUN_ONLY = new Set(['LOCAL_ENGINE_VERSION', 'LOCAL_VARIABLE_UNSET', 'UNCOMMITTED_CHANGES'])
-
-/** Deploy can go: iii cloud's plan accepts the commit and no check here blocks it, the run-only ones aside; the local
- * run informs. Mirrors the worker's `check::is_deployable`, which `iii-cloud::deploy` applies. */
-/** A problem that keeps Deploy off: any blocker of iii cloud's plan, or one found here that changes what a deployment
-    does (the same rule as `deployableCheck`). */
-export const locksDeploy = (p: Problem) =>
-  p.severity === 'block' && (p.source === 'cloud_plan' || !RUN_ONLY.has(p.code))
-
-export function deployableCheck(c: Check): boolean {
-  return (
-    c.ready ||
-    (c.plan.status === 'clean' &&
-      !c.problems.some((p) => p.source === 'check_here' && p.severity === 'block' && !RUN_ONLY.has(p.code)))
-  )
-}
+/** Deploy can go: the worker's own answer (`Check.deployable`, its `is_deployable`); a ready check always can. */
+export const deployableCheck = (c: Check): boolean => c.deployable ?? c.ready
 
 /**
  * The one list every count comes from: the current check's problems that still need someone, without the person's

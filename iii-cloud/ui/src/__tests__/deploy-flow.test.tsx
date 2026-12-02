@@ -8,7 +8,7 @@ import { failureTitle } from '../FailureCard'
 import { boards } from '../fixtures'
 import { apiPath, NOW } from '../fixtures/base'
 import { DEV, devDeployments, live6, running6, serving5 } from '../fixtures/deploy'
-import { forgetHubMemory, hubOf } from '../hub'
+import { hubOf } from '../hub'
 import type { BranchRef, Deploy, Status } from '../types'
 import { type Call, fakeHost, push } from './host'
 import {
@@ -79,7 +79,7 @@ describe('one screen, no step rail', () => {
     await click(btn('Check'))
     expect(lastCall(h.calls)).toEqual({
       id: 'iii-cloud::check',
-      payload: { run: true, from_page: true, push: true, manifest: 'api/worker-compose-prod.yaml' },
+      payload: { run: true, from_page: true, manifest: 'api/worker-compose-prod.yaml' },
     })
   })
 
@@ -210,7 +210,6 @@ describe('Change', () => {
     expect(calls[1].payload).toEqual({
       run: true,
       from_page: true,
-      push: true,
       manifest: 'api/worker-compose.staging.yaml',
     })
     expect(region('What goes to dev')).toBeNull()
@@ -956,20 +955,11 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
 })
 
 describe('a picked compose file', () => {
-  it('is cleared by the next check of an environment that never had a move (a new environment)', async () => {
+  it('is dropped once a check call is answered: the pick was for that first check', async () => {
     const s = boards['deploy-review'].status
-    const h = await mount(s, ctx({ ...route }))
+    const h = await mount(s, ctx({ ...route }), { 'iii-cloud::check': {} })
     hubOf(h.host).setPickedManifest(DEV.id, 'api/prod.yaml')
-    expect(hubOf(h.host).movedFrom(DEV.id)).toBeNull()
-    await act(async () =>
-      h.handlers.get('iii::iii-cloud-ui::events::console-test')?.({
-        kind: 'check',
-        id: 'chk-new',
-        terminal: true,
-        summary: '',
-        record: { ...s.check!, id: 'chk-new', environment_id: DEV.id },
-      }),
-    )
+    await click(btn('Check again'))
     expect(hubOf(h.host).pickedManifest(DEV.id)).toBeNull()
   })
 })
@@ -992,24 +982,46 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     expect(text()).toContain('Commit something first')
   })
 
+  const refusedChange = {
+    'iii-cloud::project::use': {},
+    'iii-cloud::check': () => Promise.reject(Object.assign(new Error('x'), { code: 'NO_COMMITS' })),
+  }
+  const deployButtons = () => [...el.querySelectorAll('button')].filter((b) => /^Deploy\b/.test(b.textContent ?? ''))
+
+  /** The worker's side of a Change: once the copy is moved (`use`), its status calls the shown check stale. */
+  const movesOnUse = (ready: Status) => {
+    let cur = ready
+    return {
+      status: () => cur,
+      answers: {
+        ...refusedChange,
+        'iii-cloud::project::use': () => {
+          cur = { ...ready, check_stale: true }
+          return {}
+        },
+      },
+      newCheck: (id: string) => {
+        cur = { ...ready, check: { ...ready.check!, id }, check_stale: false }
+      },
+    }
+  }
+
   it('after a Change the old check cannot be deployed: locked until a newer check exists', async () => {
     const base = boards['deploy-review'].status
     const ready = { ...base, check: { ...base.check!, environment_id: DEV.id } }
+    const w = movesOnUse(ready)
     // The check after the `use` is refused: the old ready check is all the screen has, and it is of the old source.
-    const h = await mount(ready, ctx(route), {
-      'iii-cloud::project::use': {},
-      'iii-cloud::check': () => Promise.reject(Object.assign(new Error('x'), { code: 'NO_COMMITS' })),
-    })
+    const h = await mount(w.status, ctx(route), w.answers)
     expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
     await click(btn('Change'))
     await click(btn('Check this instead'))
     await flush()
     expect(title()).not.toBe('9c04e7f passed · ready to deploy to dev')
     expect(text()).toContain('Commit something first')
-    const deploys = [...el.querySelectorAll('button')].filter((b) => /^Deploy\b/.test(b.textContent ?? ''))
-    expect(deploys.every((b) => b.hasAttribute('disabled'))).toBe(true)
+    expect(deployButtons().every((b) => b.hasAttribute('disabled'))).toBe(true)
     expect(region('Problems')).toBeNull()
-    // A check with any other id is newer, whatever its clock says: Deploy is back.
+    // A check of the new source arrives and the worker no longer says stale: Deploy is back.
+    w.newCheck('chk-after')
     await act(async () =>
       h.handlers.get('iii::iii-cloud-ui::events::console-test')?.({
         kind: 'check',
@@ -1019,54 +1031,18 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
         record: { ...ready.check!, id: 'chk-after', checked_at: new Date(Date.now() + 60_000).toISOString() },
       }),
     )
+    await act(async () => hubOf(h.host).refresh(true))
     expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
     // ...and the check that arrived replaced the kept refusal.
     expect(text()).not.toContain('Commit something first')
   })
 
-  const refusedChange = {
-    'iii-cloud::project::use': {},
-    'iii-cloud::check': () => Promise.reject(Object.assign(new Error('x'), { code: 'NO_COMMITS' })),
-  }
-  const stubStorage = () => {
-    const store = new Map<string, string>()
-    vi.stubGlobal('localStorage', {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => void store.set(k, v),
-      removeItem: (k: string) => void store.delete(k),
-    })
-  }
-  const deployButtons = () => [...el.querySelectorAll('button')].filter((b) => /^Deploy\b/.test(b.textContent ?? ''))
-
-  it('a reload after a refused Change keeps the replaced source from being deployed: the worker makes the old check current again', async () => {
-    stubStorage()
+  it('a status the worker calls stale cannot be deployed, with nothing remembered by the page (a reload, another tab)', async () => {
     const base = boards['deploy-review'].status
     const ready = { ...base, check: { ...base.check!, environment_id: DEV.id } }
-    await mount(ready, ctx(route), refusedChange)
-    await click(btn('Change'))
-    await click(btn('Check this instead'))
-    await flush()
-    // The page goes away and comes back (a new hub, the same worker status: the old check is dev's check again).
-    await act(async () => root.render(null))
-    forgetHubMemory()
-    await mount(ready, ctx(route, 2), refusedChange)
+    await mount({ ...ready, check_stale: true }, ctx(route))
     expect(title()).not.toBe('9c04e7f passed · ready to deploy to dev')
     expect(deployButtons().every((b) => b.hasAttribute('disabled'))).toBe(true)
-    vi.unstubAllGlobals()
-  })
-
-  it("another tab's mark is shown here: a storage event re-reads it, and Deploy goes off", async () => {
-    stubStorage()
-    const base = boards['deploy-review'].status
-    const ready = { ...base, check: { ...base.check!, environment_id: DEV.id } }
-    await mount(ready, ctx(route))
-    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
-    // The other tab changed the source: it wrote the mark; this tab is told by the browser.
-    localStorage.setItem(`iii-cloud:moved:${DEV.id}`, ready.check.id)
-    await act(async () => void window.dispatchEvent(new StorageEvent('storage', { key: `iii-cloud:moved:${DEV.id}` })))
-    expect(title()).not.toBe('9c04e7f passed · ready to deploy to dev')
-    expect(deployButtons().every((b) => b.hasAttribute('disabled'))).toBe(true)
-    vi.unstubAllGlobals()
   })
 
   it('opening another environment for a route (a plain use) does not lock a ready check', async () => {
@@ -1081,12 +1057,13 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     await flush()
     await page(route, 3)
     await flush()
-    expect(hubOf(h.host).movedFrom(DEV.id)).toBeNull()
     expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
   })
 
   it("after a refused Change, Check again checks the compose file that was picked, not the old check's", async () => {
-    const h = await board('deploy-review', {}, refusedChange)
+    const base = boards['deploy-review'].status
+    const w = movesOnUse({ ...base, check: { ...base.check!, environment_id: DEV.id } })
+    const h = await mount(w.status, ctx(route), w.answers)
     await click(btn('Change'))
     await click(radio('api/worker-compose.staging.yaml'))
     await click(btn('Check this instead'))
@@ -1325,5 +1302,54 @@ describe('what the deploy screen says when things go wrong', () => {
     await board('deploy-follow-live')
     const live = el.querySelector('.iii-cloud-sr[aria-live=polite]')
     expect(live?.textContent).toBe('Deployment #6 is live')
+  })
+})
+
+describe('RUN_BUSY and a Change under a running local run', () => {
+  const busy = {
+    code: 'RUN_BUSY',
+    message: 'A local run of dev is going since 10:42: stop it, or wait for it to end.',
+    fix: 'Commit your fix, then wait on `iii-cloud::on-change` kind `run` with id 7b1c.',
+  }
+  const busyCheck = () => Promise.reject(Object.assign(new Error(busy.message), busy))
+
+  it("RUN_BUSY says the worker's sentence (never its `fix`) and has a Stop that cancels with no id, then Check again", async () => {
+    const h = await board('deploy-what', {}, { 'iii-cloud::check': busyCheck, 'iii-cloud::check::cancel': {} })
+    await click(btn('Check'))
+    await flush()
+    expect(text()).toContain('A local run of dev is going since 10:42: stop it, or wait for it to end.')
+    expect(text()).not.toContain('on-change')
+    await click(btn('Stop the local run'))
+    expect(h.calls.find((c) => c.id === 'iii-cloud::check::cancel')?.payload).toEqual({})
+    expect(btn('Stop the local run')?.hasAttribute('disabled')).toBe(true)
+    await click(btn('Check again'))
+    expect(h.calls.filter((c) => c.id === 'iii-cloud::check')).toHaveLength(2)
+  })
+
+  it('Check this instead cancels the local run going for this environment first, then moves the copy and checks', async () => {
+    const h = await board('deploy-checking', {}, { 'iii-cloud::check::cancel': {}, 'iii-cloud::project::use': {} })
+    await click(btn('Change'))
+    await click(btn('Check this instead'))
+    const calls = worker(h.calls)
+    expect(calls.map((c) => c.id)).toEqual(['iii-cloud::check::cancel', 'iii-cloud::project::use', 'iii-cloud::check'])
+    expect(calls[0].payload).toEqual({})
+  })
+
+  it('a cancel that fails ends the Change there: the copy is not moved', async () => {
+    const h = await board(
+      'deploy-checking',
+      {},
+      { 'iii-cloud::check::cancel': () => Promise.reject(Object.assign(new Error('x'), { code: 'NO_RUN' })) },
+    )
+    await click(btn('Change'))
+    await click(btn('Check this instead'))
+    expect(worker(h.calls).map((c) => c.id)).toEqual(['iii-cloud::check::cancel'])
+  })
+
+  it('with no local run going the Change goes on as before, with no cancel', async () => {
+    const h = await board('deploy-what', {}, { 'iii-cloud::project::use': {} })
+    await click(btn('Change'))
+    await click(btn('Check this instead'))
+    expect(worker(h.calls).map((c) => c.id)).toEqual(['iii-cloud::project::use', 'iii-cloud::check'])
   })
 })

@@ -371,27 +371,29 @@ function ChangePanel({
   const serving = servingNamed(status, envId, feed.data?.deployments)
 
   const start = async () => {
+    // A local run going for this environment would refuse the copy's move (`RUN_BUSY`): it stops first. The worker finds
+    // the run itself.
+    const going = status.check?.environment_id === envId && status.check.run?.status === 'running'
+    if (going) {
+      const cancelled = await act.call('cancel', 'iii-cloud::check::cancel', {})
+      if (cancelled === null) return
+    }
     // The agent works in the copy this replaces: it stops first, and its commits stay where they are. A step that
     // fails ends it there, with its error on screen: nothing replaces a copy the agent still works in.
     if (status.agent && ['starting', 'working', 'waiting_for_you', 'waiting', 'stalled'].includes(status.agent.state)) {
       const stopped = await act.call('stop', 'iii-cloud::handoff::stop', { id: status.agent.handoff_id })
       if (stopped === null) return
     }
-    const used = await act.call(
-      'use',
-      'iii-cloud::project::use',
-      {
-        path: p.path,
-        environment_id: envId,
-        mode: p.workspace?.mode ?? 'worktree',
-        // Production goes through a pull request: its check starts from the environment, never the checkout.
-        from: env.production ? 'environment' : 'checkout',
-        ...(chosen?.ref ? { source: chosen.ref.name } : {}),
-      },
-      { changesSource: true },
-    )
+    const used = await act.call('use', 'iii-cloud::project::use', {
+      path: p.path,
+      environment_id: envId,
+      mode: p.workspace?.mode ?? 'worktree',
+      // Production goes through a pull request: its check starts from the environment, never the checkout.
+      from: env.production ? 'environment' : 'checkout',
+      ...(chosen?.ref ? { source: chosen.ref.name } : {}),
+    })
     if (used === null) return
-    // The old check stays stale until another one exists, and a retry after a refusal checks the file picked here.
+    // The worker marks the old check stale (`check_stale`); a retry after a refusal checks the file picked here.
     hubOf(host).setPickedManifest(envId, pick)
     onClose()
     void act.call('check', 'iii-cloud::check', checkPayload(status, pick))

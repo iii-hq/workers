@@ -15,13 +15,21 @@ import type {
   WorkerError,
 } from './types'
 
-export type HubState = { status: Status | null; error: string | null; loaded: boolean; checking: number }
+export type HubState = {
+  status: Status | null
+  error: string | null
+  loaded: boolean
+  checking: Record<string, number>
+}
 
 export type Hub = {
   get(): HubState
   subscribe(listener: () => void): () => void
   refresh(fresh?: boolean): Promise<void>
-  /** A check is running: the page shows it everywhere, not only on the button that asked. */
+  /**
+   * A check of an environment is running: the page shows it for that environment everywhere, not only on the button
+   * that asked. No `envId`: the environment is unknown, and it counts for every one.
+   */
   checking(delta: 1 | -1, envId?: string): void
   /** When the page's last check of an environment ended (ms); 0: none yet. The worker's own continue to the agent follows within seconds. */
   checkEndedAt(envId: string): number
@@ -31,24 +39,15 @@ export type Hub = {
   checkError(envId: string): WorkerError | null
   setCheckError(envId: string, error: WorkerError | null): void
   /**
-   * The check that was current when the person replaced the source of an environment's check (the Change panel,
-   * "Check <tip>", first-time Confirm): exactly that check is stale, any other is newer. null: not replaced. Kept in
-   * storage per environment, so a reload or another environment's round trip does not forget it.
+   * The compose file picked with a change of source (the Change panel, first-time Confirm): the first check after it
+   * sends it, and a retry after a refusal too; the page drops it once a check call is answered.
    */
-  movedFrom(envId: string): string | null
-  /** The compose file picked with that change: the retry after a refused check checks it, not the old check's. */
   pickedManifest(envId: string): string | null
   setPickedManifest(envId: string, manifest: string | null): void
   /** The environment the latest `project::use` selected, until the next status. */
   selectedEnv(): string
-  /**
-   * `project::use` succeeded; `envId` is the environment it returned. `changed`: the caller changed what is checked
-   * (branch, compose file, source), so the environment's latest check is of the old source. A plain re-selection of an
-   * environment for a route changes nothing and marks nothing.
-   */
-  used(envId: string, changed: boolean): void
-  /** The worker answered that it refused the `use`: the move marked before sending it goes back to what it was. */
-  restoreMove(envId: string, before: string | null): void
+  /** `project::use` succeeded; `envId` is the environment it returned. The worker says by `check_stale` that the latest check is of another source. */
+  used(envId: string): void
   /** The person stopped the agent of this environment: nothing starts one by itself until they check or ask again. */
   stopped(envId: string): boolean
   markStopped(envId: string, on: boolean): void
@@ -77,13 +76,12 @@ const writeKey = (key: string, value: string | null) => {
   }
 }
 const STOPPED = (envId: string) => `iii-cloud:stopped:${envId}`
-const MOVED = (envId: string) => `iii-cloud:moved:${envId}`
 const PICKED = (envId: string) => `iii-cloud:picked:${envId}`
 const readStopped = (envId: string) => readKey(STOPPED(envId)) === '1'
 const writeStopped = (envId: string, on: boolean) => writeKey(STOPPED(envId), on ? '1' : null)
-/** Forget every remembered stop, move and pick: storage and memory (tests). */
+/** Forget every remembered stop and pick: storage and memory (tests). */
 export function clearHubStore() {
-  const ours = (k: string) => /^iii-cloud:(stopped|moved|picked):/.test(k)
+  const ours = (k: string) => /^iii-cloud:(stopped|picked):/.test(k)
   try {
     for (const k of Object.keys(localStorage).filter(ours)) localStorage.removeItem(k)
   } catch {
@@ -114,7 +112,13 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
     }
     case 'run': {
       const r = ev.record as Run
-      return s.check && s.check.id === r.check_id ? { ...s, check: { ...s.check, run: r } } : s
+      // By the run's id: a check made without a run carries an earlier check's run, whose events name that check. A
+      // new run of the shown check (same check, started no earlier) takes the place of the one shown.
+      const shown = s.check?.run
+      const ours = !!s.check && (shown ? shown.id === r.id : s.check.id === r.check_id)
+      const newerRun =
+        !!s.check && !!shown && s.check.id === r.check_id && Date.parse(r.started_at) >= Date.parse(shown.started_at)
+      return s.check && (ours || newerRun) ? { ...s, check: { ...s.check, run: r } } : s
     }
     case 'secret': {
       const r = ev.record as SecretRequest
@@ -141,7 +145,7 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
 export function hubOf(host: Host): Hub {
   const known = hubs.get(host)
   if (known) return known
-  let state: HubState = { status: null, error: null, loaded: false, checking: 0 }
+  let state: HubState = { status: null, error: null, loaded: false, checking: {} }
   let version = 0
   let seq = 0
   const records = new Map<string, unknown>()
@@ -149,17 +153,6 @@ export function hubOf(host: Host): Hub {
   let pendingEnv = ''
   const endedAt = new Map<string, number>()
   let pendingSeq = 0
-  /** A check that arrived for an environment: a recorded move is over once it is another one than the replaced. */
-  const newer = (envId: string, checkId: string) => {
-    const m = readKey(MOVED(envId))
-    if (m && m !== checkId) {
-      writeKey(MOVED(envId), null)
-      writeKey(PICKED(envId), null)
-    } else if (!m) {
-      // A new environment has no move to end: the check that arrived is the one the pick was for.
-      writeKey(PICKED(envId), null)
-    }
-  }
   const listeners = new Set<() => void>()
   let dispose: (() => void) | null = null
   const emit = () => {
@@ -189,15 +182,17 @@ export function hubOf(host: Host): Hub {
     // since it was read.
     if (typeof ev.rev === 'number') {
       if (ev.kind === 'run') {
-        const of = (ev.record as Run).check_id
-        if (ev.rev <= Math.max(newest(`run:${of}`), newest(`check:${of}`))) return
-        revs.set(`run:${of}`, ev.rev)
+        // By the run's own id: the check that carries it may be an earlier one's (a quick check carries the newest run).
+        const r = ev.record as Run
+        if (ev.rev <= Math.max(newest(`run:${r.id}`), newest(`check:${r.check_id}`))) return
+        revs.set(`run:${r.id}`, ev.rev)
       } else {
         if (ev.rev <= newest(`${ev.kind}:${ev.id}`)) return
         revs.set(`${ev.kind}:${ev.id}`, ev.rev)
-        if (ev.kind === 'check' && ev.rev < newest(`run:${ev.id}`)) {
+        const carried = ev.kind === 'check' ? (ev.record as Check).run : null
+        if (carried && ev.rev < newest(`run:${carried.id}`)) {
           const now = state.status?.check?.id === ev.id ? state.status.check : (records.get(`check:${ev.id}`) as Check)
-          if (now) ev = { ...ev, record: { ...(ev.record as Check), run: now.run } }
+          if (now?.run?.id === carried.id) ev = { ...ev, record: { ...(ev.record as Check), run: now.run } }
         }
       }
     }
@@ -206,7 +201,6 @@ export function hubOf(host: Host): Hub {
     if (ev.kind === 'check') {
       const c = ev.record as Check
       checkErrors.delete(c.environment_id)
-      newer(c.environment_id, c.id)
     }
     if (ev.kind === 'run') {
       const r = ev.record as Run
@@ -227,35 +221,23 @@ export function hubOf(host: Host): Hub {
     },
     stopped: readStopped,
     markStopped: writeStopped,
-    movedFrom: (envId) => readKey(MOVED(envId)),
     pickedManifest: (envId) => readKey(PICKED(envId)),
     setPickedManifest(envId, manifest) {
+      if (readKey(PICKED(envId)) === manifest) return
       writeKey(PICKED(envId), manifest)
       emit()
     },
     selectedEnv: () => pendingEnv || (state.status?.project?.environment?.id ?? ''),
-    used(envId, changed) {
+    used(envId) {
       pendingEnv = envId
       pendingSeq = seq
-      if (changed) {
-        // That environment's latest check, not the selected one's (`status.check`) when another is selected now.
-        const s = state.status
-        const latest =
-          s?.check && s.check.environment_id === envId
-            ? s.check.id
-            : s?.checks?.find((x) => x.environment_id === envId)?.id
-        // Never overwrite a recorded move with nothing: no check known means there is no stale one to hold back.
-        if (latest) writeKey(MOVED(envId), latest)
-      }
       emit()
     },
-    restoreMove(envId, before) {
-      writeKey(MOVED(envId), before)
-      emit()
-    },
-    checking(delta, envId) {
-      if (delta < 0) endedAt.set(envId ?? '', Date.now())
-      set({ checking: Math.max(0, state.checking + delta) })
+    checking(delta, envId = '') {
+      if (delta < 0) endedAt.set(envId, Date.now())
+      const n = Math.max(0, (state.checking[envId] ?? 0) + delta)
+      const { [envId]: _, ...rest } = state.checking
+      set({ checking: n ? { ...rest, [envId]: n } : rest })
     },
     checkEndedAt: (envId) => endedAt.get(envId) ?? 0,
     async refresh(fresh = false) {
@@ -269,13 +251,6 @@ export function hubOf(host: Host): Hub {
         for (const r of next.secrets) remember('secret', r.id, r)
         // The next status read after a `use` says what is selected, whatever it reports.
         if (mine > pendingSeq) pendingEnv = ''
-        // The newest check of each environment ends a move recorded for it, when it is another one.
-        const seen = new Set<string>()
-        for (const c of [...(next.check ? [next.check] : []), ...(next.checks ?? [])]) {
-          if (seen.has(c.environment_id)) continue
-          seen.add(c.environment_id)
-          newer(c.environment_id, c.id)
-        }
         set({ status: next, error: null, loaded: true })
       } catch (err) {
         if (mine === seq) set({ error: errorMessage(err), loaded: true })
@@ -286,7 +261,7 @@ export function hubOf(host: Host): Hub {
       if (listeners.size === 1) {
         // A card in the chat can mount before any page: it still needs the env names.
         if (!state.loaded) void hub.refresh(false)
-        // Another tab marked a move or stopped the agent (`localStorage`): what this tab shows from it is read again.
+        // Another tab stopped the agent or picked a file (`localStorage`): what this tab shows from it is read again.
         const onStorage = (e: StorageEvent) => {
           if (!e.key || e.key.startsWith('iii-cloud:')) emit()
         }
@@ -343,20 +318,19 @@ export function useRecord<T>(host: Host, kind: string, id: string, initial: T): 
   return (hub.record(kind, id) as T | undefined) ?? initial
 }
 
-/** A check is running somewhere on this page. */
-export function useChecking(host: Host): boolean {
+/** A check of this environment is running (an unknown environment's counts for all); no `envId`: any environment's. */
+export function useChecking(host: Host, envId?: string): boolean {
   const hub = hubOf(host)
-  return useSyncExternalStore(hub.subscribe, () => hub.get().checking > 0)
+  return useSyncExternalStore(hub.subscribe, () => {
+    const n = hub.get().checking
+    return envId === undefined ? Object.keys(n).length > 0 : !!(n[envId] || n[''])
+  })
 }
 
-/** The last refused `check` of an environment (kept after the card that asked is gone), and when its source moved. */
+/** The last refused `check` of an environment (kept after the card that asked is gone),  */
 export function useCheckError(host: Host, envId: string): WorkerError | null {
   const hub = hubOf(host)
   return useSyncExternalStore(hub.subscribe, () => hub.checkError(envId))
-}
-export function useMovedFrom(host: Host, envId: string): string | null {
-  const hub = hubOf(host)
-  return useSyncExternalStore(hub.subscribe, () => hub.movedFrom(envId))
 }
 
 export function useStatusSnapshot(host: Host): Status | null {
@@ -377,6 +351,8 @@ export const LOCKED_WHY = 'The page is out of date or signed out. Sign in or ref
 export const useLocked = (host: Host, status: Status) => useStale(host) || signInRequired(status)
 
 const LONG = 20 * 60_000
+/** `check` is answered within the worker's 240 s; just over 300 s is the page's wait. */
+const CHECK_WAIT = 305_000
 
 /** Runs one worker call at a time per key, keeping the busy key and the worker's error. */
 /** A timeout or a lost connection: the worker may have done it already, so it is not a refusal. */
@@ -412,8 +388,8 @@ export function useActions(host: Host) {
       key: string,
       id: string,
       payload: Record<string, unknown> = {},
-      /** `changesSource`: this `project::use` changes what is checked (not a plain re-selection for a route). */
-      opts: { changesSource?: boolean } = {},
+      /** Kept for callers that still say it; the worker's `check_stale` now tells the page. */
+      _opts: { changesSource?: boolean } = {},
     ): Promise<T | null> => {
       setBusy(key)
       setError(null)
@@ -421,30 +397,23 @@ export function useActions(host: Host) {
       // The environment the call is for, taken now: the person may open another one before it ends.
       const checkEnv = isCheck ? hubOf(host).selectedEnv() : ''
       if (isCheck) {
-        hubOf(host).checking(1)
+        hubOf(host).checking(1, checkEnv)
         hubOf(host).setCheckError(checkEnv, null)
         // A new check is the person asking again: the agent may start on what it finds.
         hubOf(host).markStopped(checkEnv, false)
       }
-      // A `use` that changes the source is marked BEFORE it is sent: the page may give up on it (60 s) while the worker
-      // goes on and finishes it. Only the worker's answer that it refused takes the mark back.
-      const marksMove = id === 'iii-cloud::project::use' && !!opts.changesSource
-      const useEnv = typeof payload.environment_id === 'string' ? payload.environment_id : hubOf(host).selectedEnv()
-      const before = marksMove ? hubOf(host).movedFrom(useEnv) : null
-      if (marksMove) hubOf(host).used(useEnv, true)
       try {
         const out = await host.iii.call<T>(id, payload, {
-          timeoutMs: id === 'iii-cloud::check' || id === 'iii-cloud::deploy' ? LONG : 60_000,
+          timeoutMs: id === 'iii-cloud::check' ? CHECK_WAIT : id === 'iii-cloud::deploy' ? LONG : 60_000,
         })
+        // The pick was for this first check; a refused one (below) keeps it for the retry.
+        if (isCheck) hubOf(host).setPickedManifest(checkEnv, null)
         // Every `project::use` goes through here. Its environment is the one the Project it returns says (the payload may
         // name none, or the worker may fall back to another); the callers that change the source say so.
         if (id === 'iii-cloud::project::use') {
           const named = (out as { environment?: { id?: string } | null } | null)?.environment?.id
-          // The worker fell back to another environment than the one marked up front: that one was not replaced.
-          if (marksMove && named && named !== useEnv) hubOf(host).restoreMove(useEnv, before)
           hubOf(host).used(
             named ?? (typeof payload.environment_id === 'string' ? payload.environment_id : hubOf(host).selectedEnv()),
-            !!opts.changesSource,
           )
         }
         // The event also arrives over the hub; this keeps the page right if it does not.
@@ -454,12 +423,11 @@ export function useActions(host: Host) {
         const refused = workerError(err, errorCode(err), errorMessage(err))
         // Not a failure: the check is stored and the page already asks for the value; the run starts when it is saved.
         if (/^RUN_WAITS_FOR_/.test(refused.code)) {
+          if (isCheck) hubOf(host).setPickedManifest(checkEnv, null)
           void hubOf(host).refresh(false)
           return null
         }
         if (alive.current) setError(refused)
-        // The worker answered (it is not a timeout or a lost connection): it refused the `use`, nothing was replaced.
-        if (marksMove && !isTransportError(refused)) hubOf(host).restoreMove(useEnv, before)
         // The card that asked may be gone (the page went to the Deploy screen): the hub keeps the refusal.
         if (isCheck) hubOf(host).setCheckError(checkEnv, refused)
         return null

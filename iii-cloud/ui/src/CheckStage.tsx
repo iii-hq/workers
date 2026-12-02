@@ -47,7 +47,7 @@ import { sameCommit } from './commits'
 import { servingOf } from './EnvOverview'
 import { configAction, findings, groupSame, type Item, location, needsYou } from './findings'
 import { canOpenChat, chatOf, handOff, openAgentChat } from './handoff'
-import { hubOf, useActions, useCheckError, useChecking, useLocked, useMovedFrom } from './hub'
+import { hubOf, useActions, useCheckError, useChecking, useLocked } from './hub'
 import {
   ACTIVE_AGENT,
   activeSameKind,
@@ -65,13 +65,11 @@ import {
   duration,
   envHead,
   envPageUrl,
-  fixBranch,
   inAgentScope,
   isFailedDeploy,
   isPersonValue,
   lastWentLive,
   listMayHideServing,
-  locksDeploy,
   looksLikeTest,
   mergedAndLive,
   minutesLabel,
@@ -253,25 +251,22 @@ export function deployLockReason(
 export const heldElsewhere = (d: Deploy) =>
   needsAction(d) && !(d.check_id || d.approved_by_worker || d.from_console === false)
 
-/** `check` for this screen: it runs the local run, pushes the fix branch, keeps to a picked compose file. */
+/** `check` for this screen: it runs the local run and keeps to a picked compose file (the worker decides on `push`). */
 export function checkPayload(s: Status, manifest = appFile(s).path): CheckRequest {
   // Always named: a check with none stays on the newest check's file, so going back to the environment's own is an ask too.
   // `from_page`: the person asked for it here (the worker wakes a waiting agent only for such a check).
-  return { run: true, from_page: true, ...(fixBranch(s) ? { push: true } : {}), manifest }
+  return { run: true, from_page: true, manifest }
 }
 
 /**
- * `check` again: the compose file the person picked with a change that has no newer check yet, else the shown
- * check's own. (After a refused check the shown one is of the replaced source, so its file is not what to retry.)
+ * `check` again: the compose file the person picked with a change while its check is not there yet (none, or the
+ * shown one is of the replaced source: the worker says so by `check_stale`), else the shown check's own. The hub drops
+ * the pick once a check call is answered, so a retry after a refusal still has it and later checks do not.
  */
 export function retryPayload(host: Host, s: Status): CheckRequest {
   const envId = s.project?.environment?.id ?? ''
-  const hub = hubOf(host)
-  // The pick is the person's ask for the check that replaces the one they moved from. Once any newer check of the
-  // environment exists it has been answered, and the work's own file rules: the agent may have taken the work to
-  // another file since, and a pick that outlived that would send every later check back to the old one.
   const c = s.check?.environment_id === envId ? s.check : null
-  const picked = !c || hub.movedFrom(envId) === c.id ? hub.pickedManifest(envId) : null
+  const picked = !c || s.check_stale ? hubOf(host).pickedManifest(envId) : null
   return checkPayload(s, picked ?? undefined)
 }
 
@@ -549,6 +544,45 @@ export function MergeConflict({ host, status, error }: { host: Host; status: Sta
   )
 }
 
+/** `RUN_BUSY`: a local run is going in this copy. Stop it (the worker finds it), then check again. */
+function RunBusy({
+  host,
+  error,
+  checkAgain,
+  checking,
+}: {
+  host: Host
+  error: WorkerError
+  checkAgain: () => void
+  checking: boolean
+}) {
+  const stop = useActions(host)
+  const [stopped, setStopped] = useState(false)
+  return (
+    <ErrorPanel
+      error={error}
+      variant="warn"
+      action={
+        <span className="iii-cloud-row">
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={stopped || stop.busy === 'cancel'}
+            onClick={() =>
+              void stop.call('cancel', 'iii-cloud::check::cancel', {}).then((out) => out !== null && setStopped(true))
+            }
+          >
+            Stop the local run
+          </Button>
+          <Button size="sm" variant="secondary" disabled={checking} onClick={checkAgain}>
+            Check again
+          </Button>
+        </span>
+      }
+    />
+  )
+}
+
 /** What a call refused, and the way on. */
 export function ActionError({
   host,
@@ -563,8 +597,10 @@ export function ActionError({
   checkAgain: () => void
   go: (r: Route) => void
 }) {
-  const checking = useChecking(host)
+  const checking = useChecking(host, status.project?.environment?.id)
   if (MERGE_CODES.has(error.code)) return <MergeConflict host={host} status={status} error={error} />
+  if (error.code === 'RUN_BUSY')
+    return <RunBusy host={host} error={error} checkAgain={checkAgain} checking={checking} />
   if (CHECK_AGAIN.has(error.code)) {
     return (
       <ErrorPanel
@@ -1245,7 +1281,6 @@ function DeployFacts({
 
 export function CheckStage(props: CheckStageProps) {
   const { host, status: s, go, narrow, panel, onChange } = props
-  const hubChecking = useChecking(host)
   const now = useNow(1000)
   const { error, busy, call, setError } = useActions(host)
   const folder = useFolderNote(s.check?.id) ? FOLDER_NOTE : undefined
@@ -1267,12 +1302,13 @@ export function CheckStage(props: CheckStageProps) {
 
   const c = s.check
   const run = c?.run ?? null
+  const envId = c?.environment_id ?? s.project?.environment?.id ?? ''
+  const hubChecking = useChecking(host, envId)
   const running = hubChecking || run?.status === 'running'
   // While a check is in flight and nothing of it has arrived, the shown check is the previous one.
   const fresh = !hubChecking || run?.status === 'running'
   const auto = s.auto_fix ?? false
   const p = s.project
-  const envId = c?.environment_id ?? p?.environment?.id ?? ''
   const envRow = p?.environments.find((e) => e.id === envId)
   const env = envRow?.name ?? p?.environment?.name ?? 'the environment'
   const source = sourceLabel(s, env)
@@ -1280,8 +1316,6 @@ export function CheckStage(props: CheckStageProps) {
   // The agent starts by itself when the check this page saw running ends with agent-owned problems, if auto_fix is
   // on, and unless the person stopped it since (until they check again or ask).
   // ponytail: only while the page is open.
-  // A `project::use` that changed the source holds Deploy (and the agent) back until another check exists.
-  const movedFrom = useMovedFrom(host, envId)
   useEffect(() => {
     if (running) {
       watch.current ??= { base: fresh ? null : (c?.id ?? null) }
@@ -1291,7 +1325,7 @@ export function CheckStage(props: CheckStageProps) {
     if (!w || !c || c.id === w.base) return
     watch.current = null
     // Not for the check of the source the person replaced: its problems are of what they left.
-    if (movedFrom === c.id) return
+    if (s.check_stale) return
     // A check whose plan could not be read is partial: the agent starts on the next one that has a plan.
     if (c.plan.status === 'unavailable') return
     if (!auto || c.ready || c.handoff_id || agentOn(s) || askedAt(c.id) || hubOf(host).stopped(envId)) return
@@ -1460,9 +1494,9 @@ export function CheckStage(props: CheckStageProps) {
       id: null,
     })
   }
-  // The source was replaced (`project::use`) after this check ran: it says nothing about the new source.
-  // (By id, not by time: the worker's clock is its own.)
-  const staleSource = !!c && movedFrom === c.id
+  // The source was replaced (`project::use`) after this check ran: it says nothing about the new source. The worker
+  // says so (`check_stale`).
+  const staleSource = !!c && !!s.check_stale
   // The check is of a source the person replaced: none of its lists, parts or numbers is the current state, so they
   // are folded under Details (closed) and the screen asks for a new check.
   const replaced = staleSource && !running
@@ -1606,18 +1640,13 @@ export function CheckStage(props: CheckStageProps) {
     if (taken && tipHere && sha7(tipHere) !== sha7(taken)) {
       // The worker's check would take the newer commits too; `use` here also tells the page the source moved.
       const useCheckout = async () => {
-        const used = await call(
-          'use',
-          'iii-cloud::project::use',
-          {
-            path: p?.path,
-            environment_id: envId,
-            mode: ws?.mode,
-            from: 'checkout',
-            ...(ws?.source ? { source: ws.source } : {}),
-          },
-          { changesSource: true },
-        )
+        const used = await call('use', 'iii-cloud::project::use', {
+          path: p?.path,
+          environment_id: envId,
+          mode: ws?.mode,
+          from: 'checkout',
+          ...(ws?.source ? { source: ws.source } : {}),
+        })
         if (used !== null) checkAgain()
       }
       stops.push({
@@ -1868,9 +1897,12 @@ export function CheckStage(props: CheckStageProps) {
 
   const youN = needItems.length + decide.length + (takenRow ? 1 : 0)
   const problemsN = youN + lines.length
-  // What keeps Deploy off, by the rule `deployableCheck` follows: the failed local run never does; a line without a
-  // problem of its own (a console setting to match, a failed deployment) does.
-  const lineLocks = (l: Line) => l.id !== 'local_run' && (!l.item?.problem || locksDeploy(l.item.problem))
+  // What keeps Deploy off: the failed local run never does; a line without a problem of its own (a console setting to
+  // match, a failed deployment) does; of the check's own problems, the worker says (`deployable`): a blocker of iii
+  // cloud's plan always locks, one found here only while the check is not deployable.
+  // ponytail: a run-only blocker beside a real one counts as locking; the worker names no problem as the lock.
+  const lineLocks = (l: Line) =>
+    l.id !== 'local_run' && (!l.item?.problem || l.item.problem.source === 'cloud_plan' || !(c && deployableCheck(c)))
   const locksN = youN + lines.filter(lineLocks).length
   const sha = c ? sha7(c.commit) : ''
   // The local run never ran on a commit iii cloud's plan accepts (a failed run has its own line).
@@ -1898,11 +1930,11 @@ export function CheckStage(props: CheckStageProps) {
               line: 'a newer run replaced the local run',
               dialog: 'a newer run replaced the local run',
             }
-          : err
+          : run?.status === 'failed'
             ? {
                 title: "the local run didn't finish",
-                line: `the local run failed at ${stageLabel(err.stage)}`,
-                dialog: `the local run failed at ${stageLabel(err.stage)}`,
+                line: `the local run failed${err ? ` at ${stageLabel(err.stage)}` : ''}`,
+                dialog: `the local run failed${err ? ` at ${stageLabel(err.stage)}` : ''}`,
               }
             : run
               ? {
