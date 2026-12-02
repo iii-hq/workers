@@ -339,7 +339,7 @@ field of its JSON result equals a string, as a do-while:
 
 `workflow::status { run_id, details? }` returns `run_id`, `status`, `title`
 (when the run has one), `nodes` (uid → state), `node_errors`, `node_results`, `result`, `result_error`,
-`created_at`, `updated_at` and `phases`.
+`created_at`, `updated_at`, `phases` and `usage`.
 
 - `nodes` also lists the nodes that have not started as `pending`. An
   unexpanded fanout appears once under its node id; a fanout over an empty
@@ -350,6 +350,22 @@ field of its JSON result equals a string, as a do-while:
   `cancelled` ones. Nodes without a
   phase are left out, and the map is omitted when empty. Each loop pass counts
   once, so `total` grows with every repeat.
+- `usage` is the run's total over every node and every attempt:
+  `{"input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 1,
+  "cache_write_tokens": 1, "reasoning_tokens": null, "cost_usd": 0.42,
+  "complete": true}`. A counter is `null` while no attempt reported it. The
+  worker reads an attempt's `harness::metrics` (the node session's tree) once,
+  when it writes the attempt's end: the node settles, fails, is cancelled, or
+  a refire stops it. Status adds the stored total of those to a live read of
+  each attempt still running, so it calls no harness function per ended node.
+  Only `details: true` makes the live reads; without it, and for a running
+  attempt whose read failed or fell outside the 100 described nodes, the
+  attempt is left out. `complete` is false when an attempt is left out, when
+  an ended attempt's read failed, was partial or had a generation without
+  usage, and for a run started before this field existed (attempts that ended
+  before the upgrade are not counted). A session tree that keeps generating
+  after its attempt ended (a sub-agent still running, a stop that has not
+  landed yet) is counted as it stood then.
 
 With `details: true` it adds `node_details` for at most 100 uids (running
 first, then pending, failed, cancelled, done) and `details_truncated: true`
@@ -467,8 +483,9 @@ only its own runs. The console's Workflow section calls it.
   larger fails the run, and `result_error` says so. The node results stay
   readable with `workflow::node-result`, so name fewer nodes in `output` when
   their results are large.
-- **Usage covers the current attempt.** A refired node reports the usage of
-  its newest `@r<n>` session tree only.
+- **Node usage covers the current attempt.** A refired node's `usage` in
+  `node_details` covers its newest `@r<n>` session tree only; the run's
+  `usage` counts every attempt.
 - **Stopping an idle caller.** Stopping an idle caller cancels the running
   nodes, but consumers of `on_error: continue` nodes still fire. Use
   `workflow::stop` to end the run.

@@ -593,19 +593,41 @@ async fn finalize(
 /// Stamp `finished_at = now` on every Done/Failed/Cancelled checkpoint that has none.
 /// Runs before each run write, so one pass covers every transition site. Whether it
 /// stamped any. Pure.
-pub(crate) fn stamp_finished(nodes: &mut BTreeMap<String, NodeCheckpoint>, now: i64) -> bool {
+fn stamp_finished(nodes: &mut BTreeMap<String, NodeCheckpoint>, now: i64) -> bool {
     let mut stamped = false;
     for cp in nodes.values_mut() {
-        let ended = matches!(
-            cp.state,
-            NodeState::Done | NodeState::Failed | NodeState::Cancelled
-        );
-        if ended && cp.finished_at.is_none() {
+        if cp.state.has_ended() && cp.finished_at.is_none() {
             cp.finished_at = Some(now);
             stamped = true;
         }
     }
     stamped
+}
+
+/// The sessions of attempts that ended since the last run write (ended, no
+/// `finished_at` yet) and whose send reached the harness. Pure.
+fn newly_ended(record: &WorkflowRunRecord) -> Vec<super::status::LiveTarget> {
+    record
+        .nodes
+        .iter()
+        .filter(|(_, cp)| cp.state.has_ended() && cp.finished_at.is_none())
+        .filter_map(|(uid, cp)| {
+            Some((
+                uid.clone(),
+                cp.pending_at.and(cp.session_id.clone())?,
+                false,
+            ))
+        })
+        .collect()
+}
+
+/// Before a run write: adds the usage of each attempt that ended since the last
+/// write to the run's total, then stamps its `finished_at`, so the same write
+/// counts it once. Whether it stamped any.
+pub(crate) async fn settle_ended(deps: &Deps, record: &mut WorkflowRunRecord, now: i64) -> bool {
+    let ended = newly_ended(record);
+    super::status::record_usage(deps, record, ended).await;
+    stamp_finished(&mut record.nodes, now)
 }
 
 /// The completed run's result from `output.from`, or the error that fails the run
@@ -698,6 +720,7 @@ async fn fire_ready(
 
     let mut probes = BTreeSet::new();
     let mut reserved = false;
+    let mut replaced = Vec::new();
     for uid in uids {
         match reserve(record, uid) {
             Reserve::Probe => {
@@ -706,12 +729,16 @@ async fn fire_ready(
             Reserve::Fresh => reserved = true,
             Reserve::Replaces(old) => {
                 super::harness_stop_session(deps, &old, cfg.dispatch_timeout_ms).await;
+                // The refired attempt ended with its stop.
+                replaced.push((uid.clone(), old, false));
                 reserved = true;
             }
         }
     }
     if reserved {
-        stamp_finished(&mut record.nodes, record.updated_at);
+        super::status::record_usage(deps, record, replaced).await;
+        let now = record.updated_at;
+        settle_ended(deps, record, now).await;
         state::put_run(&deps.iii, record).await?;
     }
     record.step = floor;
@@ -755,7 +782,8 @@ async fn fire_ready(
     }
 
     record.updated_at = deps.now_ms();
-    stamp_finished(&mut record.nodes, record.updated_at);
+    let now = record.updated_at;
+    settle_ended(deps, record, now).await;
     state::put_run(&deps.iii, record).await?;
     if needs_follow_up(record, uids, &probes)
         && let Err(e) = super::start::enqueue_tick(&deps.iii, &record.run_id, record.step + 1).await
@@ -808,7 +836,8 @@ pub async fn handle(
         TickDecision::Finalize(status) => {
             finalize(deps, &def, &mut record, status, &results).await?;
             record.step = floor;
-            stamp_finished(&mut record.nodes, record.updated_at);
+            let now = record.updated_at;
+            settle_ended(deps, &mut record, now).await;
             state::put_run(&deps.iii, &record).await?;
             Ok(super::TickResponse { skipped: false })
         }
@@ -820,7 +849,8 @@ pub async fn handle(
             record.step = floor;
             record.status = RunStatus::AwaitingNodes;
             record.updated_at = deps.now_ms();
-            stamp_finished(&mut record.nodes, record.updated_at);
+            let now = record.updated_at;
+            settle_ended(deps, &mut record, now).await;
             state::put_run(&deps.iii, &record).await?;
             Ok(super::TickResponse { skipped: false })
         }
@@ -928,6 +958,7 @@ mod tests {
             caller_fs_root: None,
             title: None,
             idem_key: None,
+            usage: Default::default(),
             created_at: 0,
             updated_at: 0,
         }
@@ -1773,6 +1804,42 @@ mod tests {
         assert_eq!(nodes["done"].finished_at, Some(10));
         assert_eq!(nodes["failed"].finished_at, Some(10));
         assert_eq!(nodes["live"].finished_at, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settle_ended_reads_only_attempts_that_just_ended_after_a_send() {
+        let ended = |state, sent: bool, finished_at| NodeCheckpoint {
+            state,
+            session_id: Some("s".into()),
+            pending_at: sent.then_some(1),
+            finished_at,
+            ..Default::default()
+        };
+        let mut record = fresh_record();
+        record.usage.complete = true;
+        record.nodes = BTreeMap::from([
+            ("unsent".into(), ended(NodeState::Cancelled, false, None)),
+            ("counted".into(), ended(NodeState::Done, true, Some(5))),
+            ("live".into(), ended(NodeState::Running, true, None)),
+        ]);
+        assert_eq!(newly_ended(&record), vec![]);
+        let (deps, _) = recording_deps(false);
+        assert!(settle_ended(&deps, &mut record, 10).await);
+        assert!(record.usage.complete, "no session was read");
+        assert_eq!(record.nodes["unsent"].finished_at, Some(10));
+
+        record
+            .nodes
+            .insert("failed".into(), ended(NodeState::Failed, true, None));
+        assert_eq!(
+            newly_ended(&record),
+            vec![("failed".to_string(), "s".to_string(), false)]
+        );
+        // The client never connects: the failed read leaves the total incomplete.
+        assert!(settle_ended(&deps, &mut record, 20).await);
+        assert!(!record.usage.complete);
+        assert_eq!(record.nodes["failed"].finished_at, Some(20));
+        assert_eq!(record.nodes["counted"].finished_at, Some(5));
     }
 
     // -----------------------------------------------------------------------

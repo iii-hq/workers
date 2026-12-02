@@ -15,6 +15,23 @@ import {
 
 const count = z.number().nullish()
 
+/** A node's `harness::metrics` totals, or the run's total over every attempt. */
+const usageSchema = z
+  .object({
+    complete: z.boolean().nullish(),
+    input_tokens: count,
+    output_tokens: count,
+    cache_read_tokens: count,
+    cache_write_tokens: count,
+    reasoning_tokens: count,
+    cost_usd: count,
+    sessions: count,
+    turns: count,
+    unreported_generations: count,
+  })
+  .passthrough()
+  .nullish()
+
 const nodeDetailSchema = z
   .object({
     state: nodeStateSchema,
@@ -31,20 +48,7 @@ const nodeDetailSchema = z
     expects_wake: z.boolean().nullish(),
     /** The longest `depends_on` path from a source: orders waiting nodes. */
     depth: count,
-    usage: z
-      .object({
-        complete: z.boolean().nullish(),
-        input_tokens: count,
-        output_tokens: count,
-        cache_read_tokens: count,
-        cache_write_tokens: count,
-        cost_usd: count,
-        sessions: count,
-        turns: count,
-        unreported_generations: count,
-      })
-      .passthrough()
-      .nullish(),
+    usage: usageSchema,
   })
   .passthrough()
 
@@ -62,10 +66,11 @@ export const runDetailsSchema = statusResponseSchema.extend({
   created_at: count,
   updated_at: count,
   phases: z.record(z.string(), phaseCountsSchema).nullish(),
+  /** Summed by the worker over every node and attempt. */
+  usage: usageSchema,
   node_details: z.record(z.string(), nodeDetailSchema).nullish(),
 })
 export type RunDetails = z.infer<typeof runDetailsSchema>
-type NodeDetail = z.infer<typeof nodeDetailSchema>
 
 /** A snapshot the panel can show: `null` for an unknown (collected) run. */
 export function parseRunDetails(value: unknown): (RunDetails & { status: RunStatus }) | null {
@@ -178,6 +183,8 @@ export interface WorkflowRunView {
   counts: DagCounts
   tokens: number | null
   costUsd: number | null
+  /** The run's total misses an attempt or counts one only in part: tokens and cost are lower bounds. */
+  atLeast: boolean
   error?: string
   /** Phases with no listed node first, then in order of first appearance; empty until a read with details. */
   phases: WorkflowPhaseView[]
@@ -191,7 +198,7 @@ const sum = (values: (number | null)[]): number | null => {
   return known.length ? known.reduce((a, b) => a + b, 0) : null
 }
 
-function usageTokens(usage: NodeDetail['usage']): number | null {
+function usageTokens(usage: z.infer<typeof usageSchema>): number | null {
   if (!usage) return null
   // Nothing generated in a session that was read: a measured zero. A session
   // the metrics could not find (`sessions: 0`) is an unknown count.
@@ -315,8 +322,9 @@ export function buildRunView(ref: WorkflowRunRef, status: RunDetails & { status:
     createdAt: status.created_at ?? undefined,
     updatedAt: status.updated_at ?? undefined,
     counts: tallyNodes(status.nodes),
-    tokens: sum(nodes.map((node) => node.tokens)),
-    costUsd: sum(nodes.map((node) => node.costUsd)),
+    tokens: usageTokens(status.usage),
+    costUsd: status.usage?.cost_usd ?? null,
+    atLeast: status.usage?.complete === false,
     error: status.result_error ?? undefined,
     phases,
     nodeCount,
@@ -497,17 +505,7 @@ export function nodeLine(run: WorkflowRunView, node: WorkflowNodeView): string {
 export function runFacts(run: WorkflowRunView): string {
   const { counts } = run
   const failed = counts.failed + counts.cancelled
-  // Totals cover only the described nodes (at most 100) whose usage is
-  // known: a started node without a token count had its live read fail or
-  // reported none, and one with a generation that reported no usage is
-  // itself a lower bound.
-  const atLeast =
-    run.unlisted > 0 ||
-    run.phases.some((phase) =>
-      phase.nodes.some((node) => node.atLeast || (node.startedAt !== undefined && node.tokens === null)),
-    )
-      ? '≥'
-      : ''
+  const atLeast = run.atLeast ? '≥' : ''
   const settled = counts.done === counts.total && failed === 0
   const named = run.phases.map((phase) => phase.phase).filter(Boolean)
   const shape = !settled

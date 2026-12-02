@@ -53,6 +53,62 @@ pub enum NodeState {
     Cancelled,
 }
 
+impl NodeState {
+    /// Done, Failed or Cancelled.
+    pub fn has_ended(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+    }
+}
+
+/// Token and cost totals over node attempts' session trees, as `harness::metrics`
+/// counts them. A counter is `null` while no summed read reported it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Usage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    pub cost_usd: Option<f64>,
+    /// No attempt is missing from the totals, and no ended attempt's read was
+    /// partial or had a generation without usage.
+    #[serde(default)]
+    pub complete: bool,
+}
+
+impl Usage {
+    /// A node `usage` (`harness::metrics` totals plus `complete`), complete when
+    /// the read was and every generation reported usage. Pure.
+    pub fn from_metrics(usage: &Value) -> Self {
+        let n = |key: &str| usage[key].as_u64();
+        Self {
+            input_tokens: n("input_tokens"),
+            output_tokens: n("output_tokens"),
+            cache_read_tokens: n("cache_read_tokens"),
+            cache_write_tokens: n("cache_write_tokens"),
+            reasoning_tokens: n("reasoning_tokens"),
+            cost_usd: usage["cost_usd"].as_f64(),
+            complete: usage["complete"] == true && n("unreported_generations").unwrap_or(0) == 0,
+        }
+    }
+
+    /// Adds `other`'s counters; incomplete once either is. Pure.
+    pub fn add(&mut self, other: &Self) {
+        fn sum<T: Copy + std::ops::Add<Output = T>>(total: &mut Option<T>, more: Option<T>) {
+            if let Some(more) = more {
+                *total = Some(total.map_or(more, |total| total + more));
+            }
+        }
+        sum(&mut self.input_tokens, other.input_tokens);
+        sum(&mut self.output_tokens, other.output_tokens);
+        sum(&mut self.cache_read_tokens, other.cache_read_tokens);
+        sum(&mut self.cache_write_tokens, other.cache_write_tokens);
+        sum(&mut self.reasoning_tokens, other.reasoning_tokens);
+        sum(&mut self.cost_usd, other.cost_usd);
+        self.complete &= other.complete;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Workflow definition types
 // ---------------------------------------------------------------------------
@@ -401,6 +457,11 @@ pub struct WorkflowRunRecord {
     /// Scoped idempotency key that points at this run; the GC deletes it with the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idem_key: Option<String>,
+    /// Usage of every node attempt that ended, added when the worker writes the
+    /// attempt's end (settle or refire). A run started before this field existed
+    /// reads incomplete.
+    #[serde(default)]
+    pub usage: Usage,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -502,6 +563,46 @@ mod tests {
     }
 
     #[test]
+    fn usage_sums_reported_counters_and_stays_complete_only_while_every_part_is() {
+        let read = |v: Value| Usage::from_metrics(&v);
+        let first = read(
+            json!({"complete": true, "input_tokens": 10, "output_tokens": null,
+                                "reasoning_tokens": 3, "cost_usd": 0.25, "turns": 2}),
+        );
+        assert!(first.complete);
+        assert_eq!(first.output_tokens, None);
+        let mut total = Usage {
+            complete: true,
+            ..Default::default()
+        };
+        total.add(&first);
+        total.add(&read(json!({"complete": true, "input_tokens": 5,
+                                "output_tokens": 7, "cost_usd": 0.5})));
+        assert_eq!(
+            total,
+            Usage {
+                input_tokens: Some(15),
+                output_tokens: Some(7),
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+                reasoning_tokens: Some(3),
+                cost_usd: Some(0.75),
+                complete: true,
+            }
+        );
+        // A partial read, a generation without usage, or no read at all.
+        for part in [
+            read(json!({"complete": false, "input_tokens": 1})),
+            read(json!({"complete": true, "unreported_generations": 1})),
+            Usage::default(),
+        ] {
+            let mut t = total.clone();
+            t.add(&part);
+            assert!(!t.complete, "{part:?}");
+        }
+    }
+
+    #[test]
     fn record_round_trips_through_json() {
         let record = WorkflowRunRecord {
             run_id: "run_abc123".to_string(),
@@ -532,6 +633,7 @@ mod tests {
             caller_fs_root: Some("/home/u/proj".to_string()),
             title: None,
             idem_key: None,
+            usage: Default::default(),
             created_at: 1_700_000_000,
             updated_at: 1_700_000_001,
         };
