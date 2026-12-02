@@ -171,7 +171,11 @@ func canonicalInboxChat(raw string) (string, error) {
 	}
 	return user + "@" + server, nil
 }
+
+// clipInboxText removes NUL characters, which PostgreSQL text rejects, before
+// clipping, so every backend stores the same value.
 func clipInboxText(text string, limit int) string {
+	text = strings.ReplaceAll(text, "\x00", "")
 	if len(text) <= limit {
 		return text
 	}

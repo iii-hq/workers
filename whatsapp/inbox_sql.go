@@ -98,14 +98,14 @@ const receiptInsert = "INSERT INTO inbox_external_receipts(message_id,chat_id,st
 // run left to right, so text must be updated before kind, and both before edited.
 const messageUpsert = messageInsert + `ON CONFLICT(chat_id,sender_key,message_id) DO UPDATE SET
 sender_name=COALESCE(excluded.sender_name,inbox_messages.sender_name),
-kind=CASE WHEN inbox_messages.kind IN ('view_once','expired','deleted') THEN inbox_messages.kind WHEN inbox_messages.edited=1 AND excluded.edited=0 AND excluded.kind!='deleted' THEN inbox_messages.kind ELSE excluded.kind END,
+kind=CASE WHEN inbox_messages.kind IN ('view_once','expired','deleted') THEN inbox_messages.kind WHEN excluded.kind IN ('view_once','expired','deleted') THEN excluded.kind WHEN inbox_messages.edited=1 AND excluded.edited=0 THEN inbox_messages.kind ELSE excluded.kind END,
 text=CASE WHEN inbox_messages.kind IN ('view_once','expired','deleted') OR excluded.kind IN ('view_once','deleted','expired') THEN '' WHEN inbox_messages.edited=1 AND excluded.edited=0 THEN inbox_messages.text ELSE excluded.text END,
 expires_at_ms=COALESCE(inbox_messages.expires_at_ms,excluded.expires_at_ms),edited=CASE WHEN inbox_messages.edited>excluded.edited THEN inbox_messages.edited ELSE excluded.edited END`
 
 const mysqlMessageUpsert = messageInsert + `ON DUPLICATE KEY UPDATE
 sender_name=COALESCE(VALUES(sender_name),sender_name),
 text=CASE WHEN kind IN ('view_once','expired','deleted') OR VALUES(kind) IN ('view_once','deleted','expired') THEN '' WHEN edited=1 AND VALUES(edited)=0 THEN text ELSE VALUES(text) END,
-kind=CASE WHEN kind IN ('view_once','expired','deleted') THEN kind WHEN edited=1 AND VALUES(edited)=0 AND VALUES(kind)!='deleted' THEN kind ELSE VALUES(kind) END,
+kind=CASE WHEN kind IN ('view_once','expired','deleted') THEN kind WHEN VALUES(kind) IN ('view_once','expired','deleted') THEN VALUES(kind) WHEN edited=1 AND VALUES(edited)=0 THEN kind ELSE VALUES(kind) END,
 expires_at_ms=COALESCE(expires_at_ms,VALUES(expires_at_ms)),edited=GREATEST(edited,VALUES(edited))`
 
 const receiptUpsert = receiptInsert + `rank,received_at_ms,sent_at_ms) VALUES(?,?,?,?,?,?)
@@ -128,8 +128,10 @@ const chatSearchTail = `
 GROUP BY c.chat_id,c.title,c.is_group HAVING COALESCE(MAX(m.timestamp_ms),0)<? OR (COALESCE(MAX(m.timestamp_ms),0)=? AND c.chat_id<?) ORDER BY COALESCE(MAX(m.timestamp_ms),0) DESC,c.chat_id DESC LIMIT ?`
 
 // Use substring functions instead of LIKE: percent and underscore are data.
+// PostgreSQL titles use the "C" collation, so the term is lowered under it too:
+// lowering both sides under one collation keeps an accented capital matching.
 const sqliteChatSearch = chatSearchHead + `instr(lower(c.title),lower(?))>0 OR instr(c.chat_id,?)>0 OR EXISTS(SELECT 1 FROM inbox_messages search WHERE search.chat_id=c.chat_id AND instr(lower(search.text),lower(?))>0))` + chatSearchTail
-const postgresChatSearch = chatSearchHead + `strpos(lower(c.title),lower(?))>0 OR strpos(c.chat_id,?)>0 OR EXISTS(SELECT 1 FROM inbox_messages search WHERE search.chat_id=c.chat_id AND strpos(lower(search.text),lower(?))>0))` + chatSearchTail
+const postgresChatSearch = chatSearchHead + `strpos(lower(c.title),lower(CAST(? AS TEXT) COLLATE "C"))>0 OR strpos(c.chat_id,?)>0 OR EXISTS(SELECT 1 FROM inbox_messages search WHERE search.chat_id=c.chat_id AND strpos(lower(search.text),lower(?))>0))` + chatSearchTail
 const mysqlChatSearch = chatSearchHead + `LOCATE(CAST(LOWER(CAST(? AS CHAR CHARACTER SET utf8mb4)) AS BINARY),CAST(LOWER(c.title) AS BINARY))>0 OR LOCATE(?,c.chat_id)>0 OR EXISTS(SELECT 1 FROM inbox_messages search WHERE search.chat_id=c.chat_id AND LOCATE(CAST(LOWER(CAST(? AS CHAR CHARACTER SET utf8mb4)) AS BINARY),CAST(LOWER(search.text) AS BINARY))>0))` + chatSearchTail
 
 type archiveSQL struct {
