@@ -200,6 +200,13 @@ struct Node {
     /// result, so readers still run and the run can complete; the error stays in
     /// `node_errors`. Retries run first; a run abort still cancels everything.
     on_error: Option<OnError>,
+    /// Reasoning effort of the node's session: `off`, `minimal`, `low`, `medium`,
+    /// `high` or `xhigh` (any provider), or a provider-native string such as `max`,
+    /// sent under the node's `provider` (so a node whose provider is not known here
+    /// must set `provider`). At most 80 characters. Omit it to use the profile's
+    /// `reasoning_effort`, else the provider default. Fanout copies, loop passes and
+    /// retries keep it.
+    effort: Option<String>,
 }
 
 /// A node id, or an array of node ids.
@@ -241,7 +248,8 @@ impl JsonSchema for StartRequest {
 const SHAPE_HINT: &str = "Shape: {\"nodes\":{\"a\":{\"task\":\"<what a does>\"},\"b\":{\"task\":\"<what b \
     does>\",\"reads\":\"a\"}},\"input\":<any JSON>}.\n\
     Node keys: task (required), reads, fanout, schema, model, profile, provider, system_prompt, \
-    functions, filesystem_root, loop, label, phase, timeout_ms, retries, read_only, on_error.\n\
+    functions, filesystem_root, loop, label, phase, timeout_ms, retries, read_only, on_error, \
+    effort.\n\
     Top-level keys: nodes (required), input, output, max_concurrency, default_functions, \
     idempotency_key, title.\n\
     Omit `model` to run a node on your own model. Omit `output` to return every node no other \
@@ -278,6 +286,7 @@ const NODE_KEYS: &[&str] = &[
     "retries",
     "read_only",
     "on_error",
+    "effort",
 ];
 const MAX_LISTED_IDS: usize = 20;
 
@@ -318,7 +327,7 @@ fn key_type(key: &str) -> Option<(&'static [&'static str], &'static str)> {
     Some(match key {
         "task" | "model" | "provider" | "profile" | "system_prompt" | "filesystem_root"
         | "label" | "phase" | "idempotency_key" | "caller_session_id" | "caller_fs_root"
-        | "title" => (STRING, "a string"),
+        | "title" | "effort" => (STRING, "a string"),
         "reads" | "output" => (IDS, "a node id or an array of ids"),
         "fanout" => (IDS, "\"<id>.<path to an array>\" or an array of values"),
         "schema" => (OBJECT, "a JSON Schema object"),
@@ -806,6 +815,7 @@ fn lower(w: RequestWire) -> StartRequest {
                     functions: n.functions,
                     output: n.schema.map(|s| json!({ "type": "json", "schema": s })),
                     filesystem_root: n.filesystem_root,
+                    effort: n.effort.map(|e| e.trim().to_string()),
                 },
                 input: InputSpec {
                     from,
@@ -1075,7 +1085,11 @@ pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
                 "node '{id}': retries must be at most {MAX_NODE_RETRIES}"
             )));
         }
-        for (key, text) in [("label", &node.label), ("phase", &node.phase)] {
+        for (key, text) in [
+            ("label", &node.label),
+            ("phase", &node.phase),
+            ("effort", &node.agent.effort),
+        ] {
             if text
                 .as_ref()
                 .is_some_and(|t| t.trim().is_empty() || t.chars().count() > MAX_LABEL_CHARS)
@@ -1813,7 +1827,26 @@ fn model_step(
         .map(|set| unknown_models(def, set))
         .unwrap_or_default();
     let missing = inherit_caller_model(def, caller);
-    model_problems(&unknown, &missing, caller, registered).map_or(Ok(()), Err)
+    model_problems(&unknown, &missing, caller, registered).map_or(Ok(()), Err)?;
+    // After inheritance: an inherited caller provider counts.
+    let unsent: Vec<String> = def
+        .nodes
+        .iter()
+        .filter(|(_, n)| {
+            n.agent.effort.is_some()
+                && n.agent.thinking_level().is_none()
+                && n.agent.provider.is_none()
+        })
+        .map(|(id, _)| format!("`{id}`"))
+        .collect();
+    if unsent.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "node(s) {}: `effort` is not one of off, minimal, low, medium, high, xhigh, so it is \
+         sent under the node's provider, which is not known here; set `provider`",
+        unsent.join(", ")
+    ))
 }
 
 /// The caller session's dispatch policy, as its harness turn record holds it.
@@ -4723,6 +4756,73 @@ mod tests {
         let err = model_step(&mut def, Some(&registered), &caller).unwrap_err();
         assert!(err.contains("unknown model(s) [\"nope\"]"), "{err}");
         assert!(!err.contains("caller-only"), "{err}");
+    }
+
+    #[test]
+    fn effort_parses_and_is_checked() {
+        let node = |effort: Value| json!({"nodes": {"n": {"task": "t", "effort": effort}}});
+        let agent = parse(node(json!(" High "))).definition.nodes["n"]
+            .agent
+            .clone();
+        assert_eq!(agent.effort.as_deref(), Some("High"));
+        assert_eq!(agent.thinking_level(), Some("high"));
+        let agent = parse(node(json!("max"))).definition.nodes["n"]
+            .agent
+            .clone();
+        assert_eq!(agent.thinking_level(), None, "a native effort is no level");
+
+        let err = refusal(node(json!(3)));
+        assert!(
+            err.contains("`effort` must be a string, not a number"),
+            "{err}"
+        );
+        for bad in [" ".to_string(), "x".repeat(81)] {
+            let err = validate_def(&parse(node(json!(bad))).definition)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("node 'n': effort must be non-empty and at most 80 characters"),
+                "{err}"
+            );
+        }
+        assert!(validate_def(&parse(node(json!("x".repeat(80)))).definition).is_ok());
+    }
+
+    #[test]
+    fn model_step_refuses_a_native_effort_without_a_provider() {
+        let known = |provider: Option<&str>| CallerModel::Known {
+            model: "caller-m".into(),
+            provider: provider.map(str::to_string),
+        };
+        let with_effort = |id: &str, effort: &str| {
+            let mut def = model_def();
+            def.nodes.get_mut(id).unwrap().agent.effort = Some(effort.into());
+            def
+        };
+        let run = |mut def: WorkflowDef, caller: &CallerModel| model_step(&mut def, None, caller);
+
+        // A profile node never inherits the provider, so a native effort has none.
+        let err = run(with_effort("prof", "max"), &known(Some("anthropic"))).unwrap_err();
+        assert!(err.contains("node(s) `prof`"), "{err}");
+        assert!(err.contains("set `provider`"), "{err}");
+        assert_eq!(
+            run(with_effort("prof_pin", "max"), &known(None)),
+            Ok(()),
+            "a written provider carries it"
+        );
+        let mut def = with_effort("plain", "max");
+        assert_eq!(
+            model_step(&mut def, None, &known(Some("anthropic"))),
+            Ok(())
+        );
+        assert_eq!(
+            def.nodes["plain"].agent.provider.as_deref(),
+            Some("anthropic")
+        );
+        let err = run(with_effort("plain", "max"), &known(None)).unwrap_err();
+        assert!(err.contains("node(s) `plain`"), "{err}");
+        // A level needs no provider.
+        assert_eq!(run(with_effort("prof", "high"), &known(None)), Ok(()));
     }
 
     #[test]
