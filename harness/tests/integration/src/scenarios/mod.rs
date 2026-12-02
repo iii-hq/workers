@@ -2,6 +2,7 @@
 
 mod account_usage_limit_retry;
 mod adversarial_content_rendering;
+mod agent_functions_policy;
 mod agent_identity;
 mod agent_preloaded_functions;
 mod agent_preloaded_skills;
@@ -71,6 +72,7 @@ pub fn all() -> Vec<ScenarioFixture> {
     let mut fixtures = vec![
         account_usage_limit_retry::scenario(),
         adversarial_content_rendering::scenario(),
+        agent_functions_policy::scenario(),
         agent_identity::scenario(),
         agent_preloaded_functions::scenario(),
         agent_preloaded_skills::scenario(),
@@ -133,7 +135,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 55);
+        assert_eq!(fixtures.len(), 56);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

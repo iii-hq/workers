@@ -1,4 +1,4 @@
-//! INT-050: a reply that stops normally with nothing in it is retried.
+//! INT-051: a reply that stops normally with nothing in it is retried.
 //!
 //! Seen live from more than one provider: the model's generation ends as a
 //! normal stop with no text, thinking or function call. Completing on it ends
@@ -28,7 +28,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     };
 
     Scenario::new(
-        "INT-050",
+        "INT-051",
         "empty-reply-retry",
         "A reply that stops normally with no text, thinking or call is retried with the same \
          model input, and the turn completes on the next answer.",

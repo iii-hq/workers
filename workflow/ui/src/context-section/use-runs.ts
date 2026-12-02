@@ -95,6 +95,8 @@ function store(runId: string, snapshot: Snapshot | null, details: boolean) {
     snapshot: nodeDetails
       ? {
           ...snapshot,
+          // Only a read with details counts the attempts still running; an ended run has none.
+          usage: live ? known?.usage : snapshot.usage,
           node_details: Object.fromEntries(
             Object.entries(nodeDetails).map(([uid, node]) => [
               uid,

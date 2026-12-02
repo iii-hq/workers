@@ -115,7 +115,7 @@ function liftDefinition(
 ): WorkflowDef {
   const lifted = Object.fromEntries(
     Object.entries(nodes).map(([id, { task, reads, fanout, model, ...rest }]): [string, WorkflowNodeDef] => {
-      const read = reads == null ? [] : [reads].flat()
+      const read = reads == null ? [] : [reads].flat().map((r) => r.split('.')[0])
       const source = typeof fanout === 'string' ? [fanout.split('.')[0]] : []
       return [
         id,

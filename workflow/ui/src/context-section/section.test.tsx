@@ -251,6 +251,34 @@ describe('the Workflow section', () => {
     )
   })
 
+  it('keeps the total a read with details gave while a live run is read without them', async () => {
+    LIST = ['r_live']
+    RUNS.r_live = LIVE
+    await render()
+    expect(container?.textContent).toContain('≥1.5k tokens · ≥$0.423')
+    // Within the details interval, folding and back reads the status alone:
+    // its total leaves out the attempts still running.
+    RUNS.r_live = { ...LIVE, usage: { input_tokens: 10, complete: false } }
+    await render({ open: false })
+    await render({ open: true })
+    expect(statusCalls().at(-1)?.[1]).toMatchObject({ details: false })
+    expect(container?.textContent).toContain('≥1.5k tokens · ≥$0.423')
+  })
+
+  it('shows the final total of a run that ended while the section was folded', async () => {
+    LIST = ['r_live']
+    RUNS.r_live = LIVE
+    await render()
+    RUNS.r_live = {
+      ...LIVE,
+      status: 'completed',
+      usage: { input_tokens: 2000, output_tokens: 500, cost_usd: 0.5, complete: true },
+    }
+    await render({ open: false })
+    expect(statusCalls().at(-1)?.[1]).toMatchObject({ details: false })
+    expect(container?.textContent).toContain('2.5k tokens · $0.500')
+  })
+
   it("lists a run's nodes under its phases, the current one open", async () => {
     LIST = ['r_kit']
     RUNS.r_kit = KIT
