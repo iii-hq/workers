@@ -336,9 +336,10 @@ pub fn expand_ready_fanouts(
         })
         .collect();
 
+    let groups = loop_groups(def);
     for (node_id, node_def) in candidates {
         // All direct depends_on (the `over` source and the reads) must be settled first.
-        if !deps_done(def, record, node_id) {
+        if !deps_settled(def, record, node_id, &groups) {
             continue;
         }
         // Gated here, against the record being expanded: a whole fanout skips at
@@ -475,11 +476,12 @@ pub fn skip_unmet(
     results: &BTreeMap<String, Value>,
 ) -> Vec<String> {
     let mut skipped = Vec::new();
+    let groups = loop_groups(def);
     for (id, node) in &def.nodes {
         if (node.when.is_none() && !node.skip_if_read_skipped)
             || node.fanout.is_some()
             || record.nodes.contains_key(id)
-            || !deps_done(def, record, id)
+            || !deps_settled(def, record, id, &groups)
             || !skips(def, record, id, results)
         {
             continue;
