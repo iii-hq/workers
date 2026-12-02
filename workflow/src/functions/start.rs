@@ -1871,8 +1871,9 @@ async fn caller_workflow_depth(
 /// A run that omits `max_concurrency` gets the worker's default, written into the
 /// stored definition: every tick reads one value, a config change never re-caps a
 /// live run, and a run stored before the default existed keeps no cap. Pure.
-pub(crate) fn default_concurrency(def: &mut WorkflowDef, default: std::num::NonZeroU32) {
-    def.max_concurrency.get_or_insert(default.get());
+pub(crate) fn default_concurrency(def: &mut WorkflowDef, cfg: &crate::config::WorkerConfig) {
+    def.max_concurrency
+        .get_or_insert_with(|| cfg.default_max_concurrency().get());
 }
 
 /// Start a run: validate, resolve the caller session, dedupe on the idempotency
@@ -1958,10 +1959,7 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
     if let Some(key) = &idem_key {
         state::put_idem(&deps.iii, key, &run_id).await?;
     }
-    default_concurrency(
-        &mut req.definition,
-        deps.cfg().await.default_max_concurrency,
-    );
+    default_concurrency(&mut req.definition, &*deps.cfg().await);
     state::put_def(&deps.iii, &run_id, &req.definition).await?;
 
     let now = deps.now_ms();
