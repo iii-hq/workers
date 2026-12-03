@@ -501,6 +501,8 @@ async fn call_turn(deps: &Deps, function_id: &str, payload: Value) -> Result<(),
 }
 
 pub const REPORT_ID: &str = "harness::turn::report";
+/// The owning worker opens a question card for a foreign turn.
+pub const ASK_OPEN_ID: &str = "harness::ask::open";
 pub const REPORT_DESC: &str = "Internal: the owning harness worker reports a foreign turn's progress or \
 end. `progress` keeps the context window; `completed` ends the turn once and starts the session's next \
 queued message. A turn that is not the session's running one answers { ok: false, stale: true }: stop \

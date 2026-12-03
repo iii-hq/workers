@@ -322,6 +322,11 @@ pub async fn invoke(
              {function_id} was called in namespace {ns}"
         ));
     }
+    if function_id == crate::functions::SEND_ID
+        && let Some(refusal) = agent_send_refusal(deps, arguments, session_id).await
+    {
+        return call::invocation_error_result(Some("agent_send_unsupported".into()), refusal);
+    }
     if function_id == OBSERVE_ID {
         return intercept_observe(deps, arguments, session_id, caller, policy).await;
     }
@@ -462,15 +467,70 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // The target of every binding's observer: a direct call names its
         // binding in the payload, so it could deliver into another session.
         || function_id == crate::functions::observer_deliver::DELIVER_ID
+        // Another harness's turn controls, and the calls its worker makes
+        // back: an agent must not drive an agent that runs with its own
+        // permissions.
+        || is_foreign_harness_control(function_id)
+        || function_id == crate::functions::ext_turn::REPORT_ID
+        || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || [
             "harness::state::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
             "mcp-client::",
+            // `acp-client::agents::probe` starts processes.
+            "acp-client::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
+}
+
+/// `<ns>::harness::turn|cancel|answer`: what this harness calls in the worker
+/// that runs a foreign conversation. This harness's own `harness::turn` has no
+/// namespace before it, so it never matches.
+fn is_foreign_harness_control(function_id: &str) -> bool {
+    use crate::functions::harnesses::{ANSWER_SUFFIX, CANCEL_SUFFIX, TURN_SUFFIX};
+    [TURN_SUFFIX, CANCEL_SUFFIX, ANSWER_SUFFIX]
+        .iter()
+        .any(|suffix| function_id.ends_with(suffix))
+}
+
+/// An agent's send to a conversation another harness runs, refused: that
+/// harness's agent works with its own permissions. `requested` is the send's
+/// `harness`, `stored` the target session's stored one.
+pub(crate) fn agent_send_refusal_for(
+    requested: Option<&str>,
+    stored: Option<&str>,
+) -> Option<String> {
+    let foreign = |h: &&str| !h.is_empty() && *h != crate::functions::harnesses::III;
+    requested
+        .filter(foreign)
+        .or(stored.filter(foreign))
+        .map(|h| {
+            format!("An agent cannot send to a conversation that runs in another harness ({h}).")
+        })
+}
+
+/// [`agent_send_refusal_for`] for an agent's `harness::send` made in
+/// `caller`'s turn. The caller's own session runs in iii, so a send to it
+/// needs no read; a failed read refuses.
+async fn agent_send_refusal(deps: &Deps, arguments: &Value, caller: &str) -> Option<String> {
+    let requested = arguments.get("harness").and_then(Value::as_str);
+    if let Some(refusal) = agent_send_refusal_for(requested, None) {
+        return Some(refusal);
+    }
+    let target = arguments
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && *id != caller)?;
+    match deps.session().await.stored(target).await {
+        Ok(stored) => agent_send_refusal_for(None, stored.as_ref()?.harness.as_deref()),
+        Err(error) => Some(format!(
+            "An agent's send to {target} was refused: the harness it runs in could not be \
+             read ({error})."
+        )),
+    }
 }
 
 /// `workflow::start` trusts the `caller_fs_root` its pre-call hook stamps from
@@ -2920,6 +2980,15 @@ pub(crate) mod tests {
         // Console controls that take any session's id.
         crate::functions::UNQUEUE_ID,
         crate::functions::TEARDOWN_ID,
+        // Another harness's turn controls, and the calls its worker makes
+        // back: an agent must not drive an agent that runs with its own
+        // permissions. The probe starts processes.
+        "acp-x::harness::turn",
+        "claude::harness::cancel",
+        "a::harness::answer",
+        crate::functions::ext_turn::REPORT_ID,
+        crate::functions::ext_turn::ASK_OPEN_ID,
+        "acp-client::agents::probe",
     ];
 
     pub(crate) fn disconnected_deps() -> Deps {
@@ -3124,6 +3193,62 @@ pub(crate) mod tests {
                 "{id} was refused"
             );
         }
+    }
+
+    #[test]
+    fn agents_cannot_call_foreign_harness_controls() {
+        for id in [
+            "acp-x::harness::turn",
+            "claude::harness::cancel",
+            "a::harness::answer",
+            "harness::turn::report",
+            "harness::ask::open",
+            "acp-client::agents::probe",
+        ] {
+            assert!(agent_call_forbidden(id), "{id} must be forbidden");
+        }
+        // This harness's own turn step is not another harness's control.
+        assert!(!is_foreign_harness_control("harness::turn"));
+        assert!(!agent_call_forbidden("harness::turn"));
+    }
+
+    #[test]
+    fn an_agent_send_to_a_foreign_harness_is_refused() {
+        for (requested, stored) in [(Some("acp-x"), None), (None, Some("acp-x"))] {
+            let refusal = agent_send_refusal_for(requested, stored)
+                .unwrap_or_else(|| panic!("{requested:?}/{stored:?} must be refused"));
+            assert!(refusal.contains("acp-x"), "{refusal}");
+        }
+        for (requested, stored) in [(Some("iii"), Some("iii")), (None, None)] {
+            assert_eq!(agent_send_refusal_for(requested, stored), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn invoke_refuses_an_agent_send_naming_a_foreign_harness() {
+        let deps = disconnected_deps();
+        let engine = deps.engine().await;
+        let policy = policy_allowing(&["*"]);
+        let args = json!({ "session_id": "s2", "message": "hi", "harness": "acp-x" });
+        // No engine is connected: a refusal must not wait on a read or a dispatch.
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            invoke(
+                &deps,
+                &engine,
+                &policy,
+                crate::functions::SEND_ID,
+                None,
+                &args,
+                "owner",
+                false,
+                None,
+            ),
+        )
+        .await
+        .expect("the send was dispatched");
+        assert!(result.is_error);
+        assert_eq!(result.details["error"]["code"], "agent_send_unsupported");
     }
 
     #[test]

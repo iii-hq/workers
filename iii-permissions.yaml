@@ -81,6 +81,11 @@ rules:
   - mcp::linear::whoami
   - mcp::linear::extract_images
   - mcp::linear::instructions
+  # acp-client. Its probe starts agent processes, and an agent must not drive
+  # another agent's turns: that agent runs with its own permissions. The
+  # harness, fp and code-runner refuse these whatever a policy says.
+  - '!acp-client::*'
+  - '!acp-*::harness::*'
   # queue's engine event handler (functions/workers available): wakes waits
   # for a target function and the engine-restart check; engine dispatch only.
   - '!queue::on-engine-change'
