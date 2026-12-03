@@ -904,6 +904,13 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
     expect(region('Your agent')).toBeTruthy()
   })
 
+  it('the plan-held page says the next action once the agent is done, not "Fix with your agent"', async () => {
+    await mount({ ...status(blocked), agent: { ...agent('done'), kind: 'deploy_fix' } } as Status, at, cloudList())
+    const labels = [...el.querySelectorAll('.iii-cloud-cs-acts button')].map((b) => b.textContent)
+    expect(labels).toContain('Open the Check')
+    expect(labels).not.toContain('Fix with your agent')
+  })
+
   it('D: the plan-held page is a place: one card, one row of actions, no "started" row, the crumb says the deployment', async () => {
     await mount(status(blocked), at, cloudList())
     expect(el.querySelector('.iii-cloud-body.iii-cloud-place')).toBeTruthy()

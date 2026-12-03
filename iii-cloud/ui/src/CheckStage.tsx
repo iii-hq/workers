@@ -42,6 +42,7 @@ import { blockingCount, configAction, findings, groupSame, type Item, location, 
 import { canOpenChat, chatOf, handOff, openAgentChat } from './handoff'
 import { hubOf, useActions, useCheckError, useChecking, useLocked } from './hub'
 import { type Mark, MarkIcon } from './marks'
+import { useNext } from './miniState'
 import {
   activeSameKind,
   agentAsks,
@@ -1258,6 +1259,7 @@ export function CheckStage(props: CheckStageProps) {
   // When this page saw the run end (a run that outlives the check call has no call end to count from).
   const seenRun = useRef<{ id: string; running: boolean; endedAt: number } | null>(null)
   const launching = launch?.kind === 'launching'
+  const doneNext = useNext()
   const [confirming, setConfirming] = useState(false)
   // The check the production name dialog was opened for: it deploys that one, only while it is still the ready one.
   const [confirmFor, setConfirmFor] = useState<string | null>(null)
@@ -1680,18 +1682,20 @@ export function CheckStage(props: CheckStageProps) {
         ? [{ label: 'Open chat', onClick: () => void openAgentChat(host, s) }]
         : agentWorking(s)
           ? []
-          : [
-              {
-                label: sendLabel(s, 'ready', agentRun ? 'Fix with your agent' : 'Ask the agent'),
-                onClick: () =>
-                  void handOff(host, s, 'ready', undefined, undefined, undefined, {
-                    call: true,
-                    problems: ['local_run'],
-                  }),
-                // The worker continues the agent by itself within seconds of a page check's end: wait for that.
-                disabled: !canAsk || settling,
-              },
-            ]
+          : doneNext
+            ? [{ label: doneNext.label, onClick: doneNext.run }]
+            : [
+                {
+                  label: sendLabel(s, 'ready', agentRun ? 'Fix with your agent' : 'Ask the agent'),
+                  onClick: () =>
+                    void handOff(host, s, 'ready', undefined, undefined, undefined, {
+                      call: true,
+                      problems: ['local_run'],
+                    }),
+                  // The worker continues the agent by itself within seconds of a page check's end: wait for that.
+                  disabled: !canAsk || settling,
+                },
+              ]
       const runAgain: Act = { label: 'Run again', onClick: checkAgain, disabled: running }
       stops.push({
         key: 'run',

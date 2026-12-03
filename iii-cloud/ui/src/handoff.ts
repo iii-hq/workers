@@ -1,6 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { isLaunching, markAsked, markFolderNote, setLaunch } from './asked'
+import { isLaunching, markAsked, markChatBeside, markFolderNote, setLaunch } from './asked'
 import { hubOf, isTransportError } from './hub'
 import {
   activeSameKind,
@@ -198,7 +198,10 @@ async function launchChat(
     if (typeof id === 'string' && id) {
       if (!auto && handoffId) drafts.set(handoffId, id)
       // Automatic: the chat goes beside this page, which keeps the person's place.
-      if (auto) host.panels?.openScreen?.({ screen: `chat:${id}`, relativeTo: 'ext:iii-cloud' })
+      if (auto) {
+        host.panels?.openScreen?.({ screen: `chat:${id}`, relativeTo: 'ext:iii-cloud' })
+        markChatBeside()
+      }
       // The new chat mounts a moment after the draft opens: until it does, the console refuses the folder move
       // (false) and the message ('unavailable'). Each is asked again every 100 ms, for up to 5 s; the move first, so
       // the message starts the agent in its copy, not in the console's folder.
@@ -230,6 +233,7 @@ async function launchChat(
   // (b) the chat in front of the person, wherever it is
   const sent = await compose({ text, submit: auto, beside: 'ext:iii-cloud' })
   restore()
+  if (auto && !refused(sent)) markChatBeside()
   return !refused(sent)
 }
 

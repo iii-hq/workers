@@ -5,7 +5,7 @@
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { CloudPage } from '../CloudPage'
-import { agent, base, pr, ready } from '../fixtures/base'
+import { agent, agentStatus, base, DEPLOY_BASE, pr, ready, T } from '../fixtures/base'
 import type { AgentFeed, Status } from '../types'
 import { ui } from './hooks-mock'
 import { fakeHost } from './host'
@@ -240,6 +240,147 @@ describe('the agent is done', () => {
   })
 })
 
+describe('the page buttons follow the agent: on it, asks you, then the next action', () => {
+  const open = { ...pr, head_sha: ready.commit }
+  const labels = () => [...el.querySelectorAll('button')].map((b) => b.textContent)
+
+  it('done with an open pull request: "Merge and deploy on the Check", never "Do it for me"', async () => {
+    await mount(withAgent('done', { pr: open }), place, answers(feedOf()))
+    await settle()
+    expect(labels()).toContain('Merge and deploy on the Check')
+    expect(labels()).not.toContain('Do it for me')
+  })
+
+  it('done with no pull request: "Open the Check"; closing the window gives the buttons back', async () => {
+    await mount(withAgent('done'), place, answers(feedOf()))
+    await settle()
+    expect(labels()).toContain('Open the Check')
+    expect(labels()).not.toContain('Do it for me')
+    await click(pill())
+    await click(el.querySelector('.iii-cloud-mini-head button[aria-label=Close]'))
+    expect(labels()).toContain('Do it for me')
+    expect(labels()).not.toContain('Open the Check')
+  })
+})
+
+describe('the pull request that closes Done is the one this hand-off made', () => {
+  const open = { ...pr, head_sha: ready.commit }
+  const brief = (commit: string): Status['handoff_brief'] => ({
+    ...agentStatus.handoff_brief!,
+    commit,
+    worktree: { path: '/w', branch: pr.head },
+  })
+
+  it('a merged pull request from another branch does not close it', async () => {
+    await mount(withAgent('done', { pr: { ...open, state: 'MERGED', head: 'someone/else' } }), place, answers(feedOf()))
+    await settle()
+    expect(pill()?.textContent).toBe('Done')
+  })
+
+  it("one merged from the same branch before the agent began (its head is the hand-off's starting commit) does not either", async () => {
+    await mount(
+      withAgent('done', { pr: { ...open, state: 'MERGED' }, handoff_brief: brief(open.head_sha) }),
+      place,
+      answers(feedOf()),
+    )
+    await settle()
+    expect(pill()?.textContent).toBe('Done')
+    await mount(
+      withAgent('done', { pr: { ...open, state: 'MERGED' }, handoff_brief: brief('0'.repeat(40)) }),
+      place,
+      answers(feedOf()),
+    )
+    await settle()
+    expect(pill()?.textContent).toBe('Ask your agent…')
+  })
+})
+
+describe('the deployment the agent made', () => {
+  const test = { ...base.project!, environment: { ...base.project!.environment!, production: false } }
+  const made = { ...DEPLOY_BASE, check_id: 'c1', created_at: T(5), outcome: 'ready' as const, status: 'ready' as const }
+
+  it('is a card in Done, like the pull request: its number, commit and state', async () => {
+    await mount(withAgent('done', { project: test, deploys: [made] }), place, answers(feedOf()))
+    await settle()
+    await click(pill())
+    const card = el.querySelector('.iii-cloud-mini-card')
+    expect(card?.textContent).toContain('Deployment #41')
+    expect(card?.textContent).toContain('7a1f3b2 · Live')
+  })
+
+  it('is not there for a deployment from before the hand-off, from the console, or in production', async () => {
+    for (const status of [
+      withAgent('done', { project: test, deploys: [{ ...made, created_at: T(40) }] }),
+      withAgent('done', { project: test, deploys: [{ ...made, check_id: null }] }),
+      withAgent('done', { deploys: [made] }),
+    ]) {
+      await mount(status, place, answers(feedOf()))
+      await settle()
+      await click(pill())
+      expect(el.querySelector('.iii-cloud-mini-card')).toBeNull()
+    }
+  })
+})
+
+describe('on a phone', () => {
+  const vv = (height: number, offsetTop = 0) => {
+    const l: Record<string, (() => void)[]> = {}
+    const v = {
+      height,
+      offsetTop,
+      addEventListener: (t: string, f: () => void) => (l[t] ??= []).push(f),
+      removeEventListener: () => undefined,
+    }
+    Object.defineProperty(window, 'visualViewport', { value: v, configurable: true })
+    return {
+      v,
+      fire: () => {
+        for (const f of l.resize ?? []) f()
+      },
+    }
+  }
+  const slot = () => el.querySelector('.iii-cloud-mini-slot') as HTMLElement
+
+  it('the sheet stays above the on-screen keyboard and shrinks to what is left', async () => {
+    Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true })
+    const k = vv(800)
+    await mount(withAgent('working'), place, answers(feedOf()))
+    await settle()
+    expect(slot().style.getPropertyValue('--iii-cloud-mini-kb')).toBe('0px')
+    k.v.height = 500
+    await act(async () => k.fire())
+    expect(slot().style.getPropertyValue('--iii-cloud-mini-kb')).toBe('300px')
+    expect(slot().style.getPropertyValue('--iii-cloud-mini-vh')).toBe('500px')
+    Object.defineProperty(window, 'visualViewport', { value: undefined, configurable: true })
+  })
+
+  it("the pill sits above the page's own bottom bar, as measured; at the edge with none", async () => {
+    await mount(withAgent('working'), place, answers(feedOf()))
+    await settle()
+    const shell = el.querySelector('.iii-cloud-shell') as HTMLElement
+    const rect = (top: number, bottom: number) => () => ({ top, bottom }) as DOMRect
+    shell.getBoundingClientRect = rect(0, 800)
+    const fire = () => act(async () => void shell.dispatchEvent(new Event('scroll')))
+    await fire()
+    expect(slot().style.getPropertyValue('--iii-cloud-mini-lift')).toBe('0px')
+    const bar = document.createElement('div')
+    bar.className = 'iii-cloud-cs-bar'
+    bar.getBoundingClientRect = rect(700, 800)
+    await act(async () => void shell.appendChild(bar))
+    await fire()
+    expect(slot().style.getPropertyValue('--iii-cloud-mini-lift')).toBe('100px')
+  })
+})
+
+describe('the status dot', () => {
+  it('is a solid dot, not the live ring', async () => {
+    await mount(withAgent('working'), place, answers(feedOf()))
+    await settle()
+    expect(el.querySelector('.iii-cloud-mini-head .iii-cloud-mini-dot')).toBeTruthy()
+    expect(el.querySelector('.iii-cloud-mini-head [data-ring], .iii-cloud-mini-head .iii-cloud-mark')).toBeNull()
+  })
+})
+
 describe('the full chat', () => {
   it('opens beside the page, and the mini chat hides until the person is back on the page', async () => {
     const openScreen = vi.fn()
@@ -255,6 +396,37 @@ describe('the full chat', () => {
       async () => void el.querySelector('.iii-cloud-shell')?.dispatchEvent(new Event('pointerdown', { bubbles: true })),
     )
     expect(region()).toBeTruthy()
+  })
+})
+
+describe('the full chat placed beside the page by a start', () => {
+  it('hides the mini chat the same way once Start the agent put its chat there', async () => {
+    await mount(idle, place, answers(feedOf()))
+    await settle()
+    await click(pill())
+    await write('Fix the compose file')
+    await click(btn('Start the agent'))
+    await settle()
+    expect(region()).toBeNull()
+    expect(pill()).toBeNull()
+  })
+})
+
+describe('the full chat placed beside the page by a draft chat', () => {
+  it('hides the mini chat when the start moved a new chat beside the page', async () => {
+    const openScreen = vi.fn()
+    const h = fakeHost(idle, answers(feedOf()))
+    Object.assign(h.host.chat as object, { openDraft: () => 'draft-1', requestWorkingDirectoryChange: () => true })
+    ;(h.host.panels as unknown as Record<string, unknown>).openScreen = openScreen
+    await act(async () => root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...place} />))
+    await settle()
+    await click(pill())
+    await write('Fix the compose file')
+    await click(btn('Start the agent'))
+    await settle()
+    expect(openScreen).toHaveBeenCalledWith({ screen: 'chat:draft-1', relativeTo: 'ext:iii-cloud' })
+    expect(region()).toBeNull()
+    expect(pill()).toBeNull()
   })
 })
 

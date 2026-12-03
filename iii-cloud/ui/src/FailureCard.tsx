@@ -10,7 +10,7 @@ import { clock, useLaunch } from './asked'
 import { type CheckLine, fixedDeploy, LineList, TextLink } from './CheckStage'
 import { handOff } from './handoff'
 import { useLocked } from './hub'
-import { OnItButton } from './miniState'
+import { NextButton, OnItButton, useNext } from './miniState'
 import {
   ANSI,
   activeSameKind,
@@ -134,10 +134,13 @@ export function FixButton({
   note?: boolean
 }) {
   const launching = useLaunch()?.kind === 'launching'
+  const next = useNext()
   // Its chat only for the deployment it is on: another failure is handed off too (into the same agent).
   if (deploy ? fixingThis(status, deploy) : activeSameKind(status, 'deploy_fix')) {
     return <OnItButton />
   }
+  // Done: the page's action is the next one, until its work is merged or the person closes the window.
+  if (next) return <NextButton next={next} />
   return (
     <>
       <Button

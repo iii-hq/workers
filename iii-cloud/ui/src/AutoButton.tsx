@@ -8,7 +8,7 @@ import { isLaunching, setLaunch, useLaunch } from './asked'
 import { retryPayload } from './CheckStage'
 import { handOff } from './handoff'
 import { hubOf, useActions } from './hub'
-import { OnItButton } from './miniState'
+import { NextButton, OnItButton, useNext } from './miniState'
 import { agentOn, recommendedMode } from './model'
 import type { AutoMode, Check, Status } from './types'
 
@@ -45,7 +45,8 @@ export async function withCheck(
 }
 
 export function AutoButton({ host, status }: { host: Host; status: Status }) {
-  return agentOn(status) ? <OnItButton /> : <AskAuto host={host} status={status} />
+  const next = useNext()
+  return agentOn(status) ? <OnItButton /> : next ? <NextButton next={next} /> : <AskAuto host={host} status={status} />
 }
 
 function AskAuto({ host, status }: { host: Host; status: Status }) {

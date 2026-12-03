@@ -15,32 +15,36 @@ import {
   GitPullRequest,
   Maximize2,
   Minus,
+  Rocket,
   Sparkles,
   X,
 } from 'lucide-react'
 import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AgentControls, StateMark } from './AgentRow'
+import { AgentControls } from './AgentRow'
 import { withCheck } from './AutoButton'
 import { agentNudge, agentSteps, checkBar, failureBar, isFloating } from './agentView'
-import { FOLDER_NOTE, useFolderNote, useLaunch } from './asked'
+import { FOLDER_NOTE, useChatBeside, useFolderNote, useLaunch } from './asked'
 import { findings, location, needsYou } from './findings'
 import { canOpenChat, chatOf, handOff, openChatFor } from './handoff'
 import { useActions, useChecking } from './hub'
 import { MarkIcon } from './marks'
-import { MiniState } from './miniState'
+import { MiniState, type Next, NextButton } from './miniState'
 import {
   agentAsks,
   agentOn,
   agentScope,
+  deployWord,
+  handoffDeploy,
+  handoffPr,
   isFailedDeploy,
   minutesLabel,
   plainMessage,
-  usablePr,
+  servingDeploy,
   workingOnIds,
 } from './model'
 import { StepList, useNow } from './parts'
 import type { Route } from './route'
-import type { AgentFeed, AgentRun, FeedAsk, FeedLine, Status } from './types'
+import type { AgentFeed, AgentRun, Deploy, FeedAsk, FeedLine, Status } from './types'
 
 /** The status word of a phase the window shows while the agent is not asking or done. */
 const PHASE_WORD: Record<string, string> = {
@@ -66,6 +70,12 @@ type Shared = {
   focus: number
   /** The full chat was opened beside the page: the mini chat hides until the person is back on the page. */
   onAway: () => void
+  /** The agent is done and its work is still open (not merged, not closed): the window shows it. */
+  done: boolean
+  /** The person closes a done window. */
+  close: () => void
+  /** The action the finished work leaves, which the page's buttons also say. */
+  next: Next
 }
 
 /** The page's children, and the mini chat over them. */
@@ -93,11 +103,33 @@ export function WithMiniChat({
     setFocus((n) => n + 1)
   }, [])
   const asks = agentAsks(status)
-  const value = useMemo(() => ({ open, asks, show }), [open, asks, show])
+  // Done stays until the pull request this hand-off made merges or the person closes it.
+  const [closed, setClosed] = usePaneState<boolean>(`iii-cloud:mini:closed:${a?.handoff_id}`, false)
+  const pr = handoffPr(status)
+  const done = a?.state === 'done' && !closed && pr?.state !== 'MERGED'
+  const envId = status.check?.environment_id ?? status.project?.environment?.id ?? ''
+  const next = useMemo<Next>(
+    () => ({
+      label: pr?.state === 'OPEN' ? 'Merge and deploy on the Check' : 'Open the Check',
+      run: () => go({ at: 'deploy', env: envId }),
+    }),
+    [pr?.state, go, envId],
+  )
+  const value = useMemo(() => ({ open, asks, next: done ? next : null, show }), [open, asks, done, next, show])
   return (
     <MiniState.Provider value={value}>
       {children}
-      <MiniChat host={host} status={status} go={go} open={open} setOpen={setOpen} focus={focus} />
+      <MiniChat
+        host={host}
+        status={status}
+        go={go}
+        open={open}
+        setOpen={setOpen}
+        focus={focus}
+        done={done}
+        close={() => setClosed(true)}
+        next={next}
+      />
     </MiniState.Provider>
   )
 }
@@ -109,6 +141,15 @@ export function WithMiniChat({
 function MiniChat(p: Omit<Shared, 'onAway'>) {
   const [away, setAway] = useState(false)
   const slot = useRef<HTMLDivElement>(null)
+  useFit(slot)
+  // A hand-off that places its chat beside the page hides the window the same way.
+  const beside = useChatBeside()
+  const seen = useRef(beside)
+  useEffect(() => {
+    if (beside === seen.current) return
+    seen.current = beside
+    setAway(true)
+  }, [beside])
   useEffect(() => {
     if (!away) return
     const page: EventTarget = slot.current?.closest('.iii-cloud-shell') ?? document
@@ -128,6 +169,50 @@ function MiniChat(p: Omit<Shared, 'onAway'>) {
     </div>
   )
 }
+
+/**
+ * What the window must clear, measured: the page's own bottom bar (the pill sits above it) and the on-screen keyboard
+ * (the sheet shrinks to what is left above it). Both are written as CSS variables on the slot; the sheet and the
+ * pill read them on a phone.
+ */
+function useFit(slot: RefObject<HTMLDivElement | null>) {
+  useEffect(() => {
+    const el = slot.current
+    const shell = el?.closest<HTMLElement>('.iii-cloud-shell')
+    if (!el || !shell) return
+    const vv = window.visualViewport
+    const fit = () => {
+      const bar = shell.querySelector('.iii-cloud-cs-bar, .iii-cloud-recbar')
+      const foot = shell.getBoundingClientRect().bottom
+      const lift = bar ? Math.max(0, foot - bar.getBoundingClientRect().top) : 0
+      el.style.setProperty('--iii-cloud-mini-lift', `${Math.round(lift)}px`)
+      // The keyboard covers the layout viewport's foot; the visual viewport is what stays above it.
+      const kb = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0
+      el.style.setProperty('--iii-cloud-mini-kb', `${Math.round(kb)}px`)
+      el.style.setProperty('--iii-cloud-mini-vh', vv ? `${Math.round(vv.height)}px` : '100dvh')
+    }
+    fit()
+    const seen = new MutationObserver(fit)
+    seen.observe(shell, { childList: true, subtree: true })
+    const size = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit)
+    size?.observe(shell)
+    shell.addEventListener('scroll', fit, { capture: true, passive: true })
+    vv?.addEventListener('resize', fit)
+    vv?.addEventListener('scroll', fit)
+    return () => {
+      seen.disconnect()
+      size?.disconnect()
+      shell.removeEventListener('scroll', fit, { capture: true })
+      vv?.removeEventListener('resize', fit)
+      vv?.removeEventListener('scroll', fit)
+    }
+  }, [slot])
+}
+
+/** The status dot of the window: solid (the shared one pulses a halo while live), as the boards draw it. */
+const MiniDot = ({ mark }: { mark: 'live' | 'ok' | 'warn' }) => (
+  <span className="iii-cloud-mini-dot" data-mark={mark} aria-hidden />
+)
 
 const PillIcon = ({ children }: { children: ReactNode }) => <span className="iii-cloud-mini-bot">{children}</span>
 
@@ -164,7 +249,7 @@ function Frame({
   children,
 }: {
   label: string
-  mark: Parameters<typeof StateMark>[0]['mark'] | null
+  mark: 'live' | 'ok' | 'warn' | null
   word?: string
   since?: string
   onMin: () => void
@@ -176,7 +261,7 @@ function Frame({
       <header className="iii-cloud-mini-head">
         <Bot aria-hidden />
         <b>Your agent</b>
-        {mark ? <StateMark mark={mark} /> : null}
+        {mark ? <MiniDot mark={mark} /> : null}
         {word ? <span className="iii-cloud-mini-word">{word}</span> : null}
         <span className="iii-cloud-mini-since">{since}</span>
         {onClose ? (
@@ -395,6 +480,23 @@ function useFeed(host: Host, session: string | null, live: boolean, fast: boolea
   return { feed, reload: useCallback(() => setTick((n) => n + 1), []) }
 }
 
+/** What the agent's work deployed: the deployment and where it stands, one row like the pull request's. */
+function DeployCard({ d, serving }: { d: Deploy; serving: string | null }) {
+  return (
+    <a className="iii-cloud-mini-card" href={d.console_url} target="_blank" rel="noreferrer">
+      <Rocket aria-hidden />
+      <span>
+        <b>Deployment #{d.number}</b>
+        <span className="iii-cloud-mono">
+          {d.commit.sha.slice(0, 7)} · {deployWord(d, serving)}
+        </span>
+      </span>
+      <ExternalLink aria-hidden />
+      <span className="iii-cloud-sr"> (opens in a new tab)</span>
+    </a>
+  )
+}
+
 function Lines({ lines }: { lines: FeedLine[] }) {
   if (!lines.length) return null
   return (
@@ -452,7 +554,19 @@ function AskCard({
 }
 
 /** An agent: working, asking or done. */
-function Active({ host, status: s, go, open, setOpen, focus, onAway, agent: a }: Shared & { agent: AgentRun }) {
+function Active({
+  host,
+  status: s,
+  go,
+  open,
+  setOpen,
+  focus,
+  onAway,
+  done: shown,
+  close,
+  next,
+  agent: a,
+}: Shared & { agent: AgentRun }) {
   const now = useNow(1000)
   const c = s.check
   const envId = c?.environment_id ?? s.project?.environment?.id ?? ''
@@ -492,14 +606,13 @@ function Active({ host, status: s, go, open, setOpen, focus, onAway, agent: a }:
           ask: () => undefined,
           float: true,
         })
-  const pr = usablePr(s)
-  // Done stays until its pull request merges or the person closes it.
-  const [closed, setClosed] = usePaneState<boolean>(`iii-cloud:mini:closed:${a.handoff_id}`, false)
-  const done = a.state === 'done' || bar?.phase === 'done'
+  const pr = handoffPr(s)
+  const made = handoffDeploy(s)
+  const done = a.state === 'done'
   const mode = done
-    ? closed || pr?.state === 'MERGED'
-      ? null
-      : 'done'
+    ? shown
+      ? 'done'
+      : null
     : bar?.phase === 'asks'
       ? 'asks'
       : bar && isFloating(bar.phase)
@@ -533,7 +646,18 @@ function Active({ host, status: s, go, open, setOpen, focus, onAway, agent: a }:
   // word (a message to send, a chat that is lost) has its bar on the page.
   if (!mode)
     return done ? (
-      <Idle host={host} status={s} go={go} open={open} setOpen={setOpen} focus={focus} onAway={onAway} />
+      <Idle
+        host={host}
+        status={s}
+        go={go}
+        open={open}
+        setOpen={setOpen}
+        focus={focus}
+        onAway={onAway}
+        done={false}
+        close={close}
+        next={next}
+      />
     ) : null
 
   const doing = mode === 'working' && kind === 'auto'
@@ -564,7 +688,7 @@ function Active({ host, status: s, go, open, setOpen, focus, onAway, agent: a }:
         ? `Done${pr ? ` · PR #${pr.number}` : ''}`
         : word
   if (!open) {
-    return <Pill words={pillWords} unread={unread} lead={<StateMark mark={mark} />} onOpen={() => setOpen(true)} />
+    return <Pill words={pillWords} unread={unread} lead={<MiniDot mark={mark} />} onOpen={() => setOpen(true)} />
   }
 
   const sent = async (id: string, payload: Record<string, unknown>) => {
@@ -590,12 +714,12 @@ function Active({ host, status: s, go, open, setOpen, focus, onAway, agent: a }:
       label={doing ? 'Your agent, doing it for you' : 'Your agent'}
       mark={mark}
       word={word}
-      since={`· ${since}`}
+      since={mode === 'asks' && at >= 0 ? `· step ${at + 1} of ${steps.length}` : `· ${since}`}
       onMin={() => setOpen(false)}
       onClose={
         mode === 'done'
           ? () => {
-              setClosed(true)
+              close()
               setOpen(false)
             }
           : undefined
@@ -685,10 +809,11 @@ function Active({ host, status: s, go, open, setOpen, focus, onAway, agent: a }:
               <span className="iii-cloud-sr"> (opens in a new tab)</span>
             </a>
           ) : null}
-          <span className="iii-cloud-mini-next">Next: {pr ? 'merge it, then deploy' : 'check it again'}</span>
-          <Button variant="primary" onClick={() => go({ at: 'deploy', env: envId })}>
-            {pr ? 'Merge and deploy on the Check' : 'Open the Check'}
-          </Button>
+          {made ? <DeployCard d={made} serving={servingDeploy(s)?.id ?? null} /> : null}
+          <span className="iii-cloud-mini-next">
+            Next: {pr?.state === 'OPEN' ? 'merge it, then deploy' : made ? 'see how it went' : 'check it again'}
+          </span>
+          <NextButton next={next} />
         </div>
       ) : null}
       <Composer

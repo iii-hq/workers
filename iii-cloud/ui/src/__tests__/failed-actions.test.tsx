@@ -125,6 +125,24 @@ describe('the restart card has no window', () => {
   })
 })
 
+describe('its Fix once the agent is done', () => {
+  it('is the next action, not "Fix with your agent" again', async () => {
+    const watching = boards['next-watching']
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(WATCHING_AT)
+    const six = watching.status.deploys.find((d) => d.number === 6)
+    const st: Status = {
+      ...watching.status,
+      agent: { ...base.agent!, handoff_id: 'ho-r', session_id: 's-r', state: 'done', kind: 'deploy_fix' },
+      handoff_brief: { handoff_id: 'ho-r', kind: 'deploy_fix', deploy: { id: six?.id } } as Status['handoff_brief'],
+    }
+    await mount(st, ctx({ at: 'env', env: DEV.id }, 5), cloudAnswers(watching.cloud ?? {}))
+    await settle()
+    expect(btn('Fix with your agent')).toBeNull()
+    expect(btn('Open the Check')).not.toBeNull()
+  })
+})
+
 describe('a hand-off draft this tab lost', () => {
   const lost: Status = {
     ...diag.status,

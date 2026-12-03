@@ -40,7 +40,7 @@ import { handOff } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
 import { logsQuery, plain } from './loglines'
 import { Deleted } from './Manage'
-import { OnItButton } from './miniState'
+import { NextButton, OnItButton, useNext } from './miniState'
 import {
   agentOn,
   ago,
@@ -1051,6 +1051,7 @@ function Follow({
   askCancel?: boolean
 }) {
   const launching = useLaunch()?.kind === 'launching'
+  const next = useNext()
   const [confirming, setConfirming] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(!!askCancel)
   // Closing the dialog an agent's card opened drops the proposal from the route.
@@ -1248,6 +1249,8 @@ function Follow({
               <span className="iii-cloud-cs-acts">
                 {bar ? null : agentOn(status) ? (
                   <OnItButton />
+                ) : next ? (
+                  <NextButton next={next} />
                 ) : (
                   <Button
                     size="sm"

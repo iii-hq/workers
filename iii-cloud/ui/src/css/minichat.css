@@ -52,6 +52,19 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-head > b {
   font-weight: 600;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: var(--radius-full);
+  background: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-dot[data-mark='ok'] {
+  background: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-dot[data-mark='warn'] {
+  background: var(--color-warn);
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-mini-word {
   font-size: 12px;
   white-space: nowrap;
@@ -382,18 +395,17 @@
    above the bar with the page's action where there is one. */
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-slot {
   right: 8px;
-  bottom: 16px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow]:has(.iii-cloud-cs-bar, .iii-cloud-recbar) .iii-cloud-mini-slot {
-  bottom: 164px;
+  /* Above the page's own bottom bar, as measured (useFit); at the edge when there is none. */
+  bottom: calc(var(--iii-cloud-mini-lift, 0px) + 16px);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini {
   position: fixed;
   right: 0;
-  bottom: 0;
+  /* Above the on-screen keyboard (useFit), and no taller than what is left of the screen. */
+  bottom: var(--iii-cloud-mini-kb, 0px);
   left: 0;
   width: auto;
-  max-height: 78dvh;
+  max-height: min(78dvh, calc(var(--iii-cloud-mini-vh, 100dvh) - 16px));
   overflow-y: auto;
   border-width: 1px 0 0;
   border-radius: var(--radius-xl) var(--radius-xl) 0 0;
