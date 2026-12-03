@@ -1,7 +1,9 @@
 import {
+  dynamicMap,
   model,
   number,
   object,
+  objectMap,
   password,
   permissionRules,
   select,
@@ -22,6 +24,80 @@ const thinkingChoices = [
 ]
 
 export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
+  {
+    id: 'acp-client',
+    title: 'ACP agents',
+    description:
+      'Agent CLIs that speak the Agent Client Protocol. Each enabled agent is a harness in the Chat (acp-<id>).',
+    sections: [
+      {
+        title: 'Agents',
+        fields: [
+          objectMap(
+            'agents',
+            'Agents',
+            'Agent',
+            { name: '', command: '', args: [] },
+            [
+              text('name', 'Name', 'Shown in the Chat. At most 48 characters.'),
+              text('command', 'Command', 'A program on the worker’s PATH, or an absolute path.', {
+                placeholder: 'opencode',
+              }),
+              stringList('args', 'Arguments', undefined, { itemLabel: 'Argument', placeholder: 'acp' }),
+              dynamicMap('env', 'Environment', 'Plain text, not for secrets: the agent uses its own sign-in.', {
+                keyLabel: 'Name',
+                valueLabel: 'Value',
+                addLabel: 'Add variable',
+              }),
+              text(
+                'mode',
+                'Mode',
+                'One of the agent’s own modes. Empty: its default. In a mode that does not ask, such as auto, the agent runs commands on this computer as the worker’s user with no iii approval.',
+                { optional: true },
+              ),
+              text('cwd', 'Working folder', 'Absolute path, used when a conversation has no folder.', {
+                optional: true,
+              }),
+              toggle('disabled', 'Disabled', 'Keep the entry and register nothing.', { defaultValue: false }),
+            ],
+            'The key is the agent id: lowercase letters, digits and dashes.',
+            { keyLabel: 'Agent id', summaryPaths: [['name'], ['command']] },
+          ),
+        ],
+      },
+      {
+        title: 'Timeouts',
+        fields: [
+          number('idle_timeout_s', 'Idle stop (s)', 'An idle agent process stops after this long.', {
+            min: 1,
+            optional: true,
+            placeholder: '600',
+          }),
+          number(
+            'turn_idle_timeout_s',
+            'Turn stall limit (s)',
+            'A turn fails when the agent says nothing for this long.',
+            {
+              min: 1,
+              optional: true,
+              placeholder: '900',
+            },
+          ),
+        ],
+      },
+    ],
+    expectedFields: [
+      'agents.*.name',
+      'agents.*.command',
+      'agents.*.args[]',
+      'agents.*.env.*',
+      'agents.*.mode',
+      'agents.*.cwd',
+      'agents.*.disabled',
+      'idle_timeout_s',
+      'turn_idle_timeout_s',
+    ],
+  },
   {
     id: 'approval-gate',
     title: 'Approval gate',

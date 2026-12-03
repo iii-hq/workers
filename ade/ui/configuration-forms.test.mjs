@@ -5,6 +5,7 @@ import esbuild from 'esbuild'
 
 const EXPECTED_IDS = [
   'a2ui',
+  'acp-client',
   'approval-gate',
   'bridge',
   'canvas',
@@ -135,11 +136,11 @@ async function loadModelCatalog() {
   return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
 }
 
-test('manifest covers the 38 worker-owned configuration entries', async () => {
+test('manifest covers the 39 worker-owned configuration entries', async () => {
   const manifest = await loadManifest()
   assert.doesNotThrow(() => manifest.validateWorkerConfigurationManifest())
-  assert.equal(manifest.workerConfigurationManifest.length, 38)
-  assert.equal(new Set(manifest.workerConfigurationIds).size, 38)
+  assert.equal(manifest.workerConfigurationManifest.length, 39)
+  assert.equal(new Set(manifest.workerConfigurationIds).size, 39)
   assert.deepEqual([...manifest.workerConfigurationIds].sort(), EXPECTED_IDS)
   assert.equal(manifest.workerConfigurationIds.includes('shell-ui'), false)
 })
@@ -156,6 +157,24 @@ test('entry registers every manifest id explicitly', async () => {
       `missing explicit registration for ${id}`,
     )
   }
+})
+
+test('acp-client edits a map of agents, each with a string map for env', async () => {
+  const manifest = await loadManifest()
+  const spec = manifest.workerConfigurationSpecs.get('acp-client')
+  const agents = spec.sections[0].fields[0]
+  assert.equal(agents.kind, 'object-map')
+  assert.deepEqual(agents.path, ['agents'])
+  assert.equal(agents.fields.find((f) => f.path.join('.') === 'env').kind, 'dynamic-map')
+  assert.deepEqual(agents.createValue, { name: '', command: '', args: [] })
+  assert.deepEqual(manifest.declaredFields(spec), [...spec.expectedFields].sort())
+})
+
+test('acp-client says next to mode that the agent runs commands with no iii approval', async () => {
+  const manifest = await loadManifest()
+  const agents = manifest.workerConfigurationSpecs.get('acp-client').sections[0].fields[0]
+  const mode = agents.fields.find((f) => f.path.join('.') === 'mode')
+  assert.match(mode.description, /no iii approval/)
 })
 
 test('the ide configuration entry (ui_form "ide") renders the shell spec', async () => {
