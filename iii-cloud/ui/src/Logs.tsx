@@ -7,7 +7,7 @@ import { servingOf, useDeployments } from './EnvOverview'
 import { FilterSelect, FilterToggle, FindField } from './Find'
 import { ENDED, follow, type LogEvent, type LogLine } from './follow'
 import { useStale } from './hub'
-import { LogsChart } from './LogsChart'
+import { kindsOf, LogsChart } from './LogsChart'
 import {
   dayOf,
   keeps,
@@ -16,6 +16,8 @@ import {
   lineKey,
   logsQuery,
   offsetOf,
+  PERIOD_MS,
+  PERIOD_WORDS,
   periodWords,
   plain,
   rangeWords,
@@ -202,11 +204,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
   const custom = !!(f.since || f.until)
   const url = env ? envPageUrl(status, 'logs', env.name) : null
   const buckets = hist.data?.buckets
-  const total = buckets
-    ? (['error', 'warn', 'info', 'debug'] as const)
-        .filter((k) => LOG_LEVELS.indexOf(k) >= LOG_LEVELS.indexOf(f.level ?? 'debug'))
-        .reduce((n, k) => n + sum(buckets, k), 0)
-    : null
+  const total = buckets ? kindsOf(f.level).reduce((n, k) => n + sum(buckets, k), 0) : null
   const filtered = !!(f.q || f.level || f.source || f.worker || f.deploy)
   const on = [f.deploy, f.source, f.worker, f.level].filter(Boolean).length
   const [filtersOpen, setFiltersOpen] = useState(on > 0)
@@ -234,10 +232,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
 
   const periods = [
     ...(serving ? [{ value: 'live', label: `Since #${serving.number} went live` }] : []),
-    { value: '1h', label: 'Last hour' },
-    { value: '24h', label: 'Last 24 hours' },
-    { value: '3d', label: 'Last 3 days' },
-    { value: '7d', label: 'Last 7 days' },
+    ...(Object.keys(PERIOD_MS) as (keyof typeof PERIOD_MS)[]).map((p) => ({ value: p, label: PERIOD_WORDS[p] })),
   ]
   const filters = (
     <div className="iii-cloud-logs-filters">

@@ -831,7 +831,7 @@ describe('step 1: a project in iii cloud (Ov15)', () => {
   it('a team whose projects could not be read is said, never counted as empty', async () => {
     await mount(status, add, { 'iii-cloud::folders': folders, ...cloudAnswers({}) })
     await tab()
-    expect(text()).toContain("iii's projects could not be read")
+    expect(text()).toContain("iii cloud's projects could not be read")
     expect(el.querySelector('[role=status][data-variant=warn]')).not.toBeNull()
   })
 

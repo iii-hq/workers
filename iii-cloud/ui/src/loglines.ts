@@ -8,6 +8,13 @@ import type { LogHistogram } from './types'
 
 const HOUR = 3_600_000
 export const PERIOD_MS = { '1h': HOUR, '24h': 24 * HOUR, '3d': 72 * HOUR, '7d': 168 * HOUR } as const
+/** What each period is called, in the same order. */
+export const PERIOD_WORDS: Record<keyof typeof PERIOD_MS, string> = {
+  '1h': 'Last hour',
+  '24h': 'Last 24 hours',
+  '3d': 'Last 3 days',
+  '7d': 'Last 7 days',
+}
 
 /** iii cloud's lines are kept 7 days: a period that has no `since` of its own asks for them all. */
 export type Window = { since?: string; until?: string }
@@ -203,9 +210,7 @@ export const rangeWords = (since?: string, until?: string) =>
 export function periodWords(f: LogsFilter, period: string, serving: number | null): string {
   if (f.since || f.until) return rangeWords(f.since, f.until)
   if (period === 'live') return serving ? `Since #${serving} went live` : 'Since it went live'
-  return (
-    { '1h': 'Last hour', '24h': 'Last 24 hours', '3d': 'Last 3 days', '7d': 'Last 7 days' }[period] ?? 'Last 3 days'
-  )
+  return PERIOD_WORDS[period as keyof typeof PERIOD_WORDS] ?? PERIOD_WORDS['3d']
 }
 
 const MINUTE = 60_000

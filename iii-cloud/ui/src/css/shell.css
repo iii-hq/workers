@@ -124,9 +124,6 @@
   flex-direction: column;
   padding-top: 14px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-ned-form .iii-cloud-ne-choices {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-ned-note {
   display: flex;
   align-items: flex-start;

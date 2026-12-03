@@ -217,7 +217,6 @@ export function AddFlow({
       document.removeEventListener('visibilitychange', back)
     }
   }, [noAccess, picking])
-  const _envName = creatingProject ? np.env.trim() : creatingEnv ? ne.name.trim() : (env?.name ?? '')
   const base = project?.default_branch ?? 'main'
   const newEnv: NewEnv = { ...ne, branch: ne.branch || base }
   const changed = uncommittedCount(project?.checkout.changed_files ?? [])

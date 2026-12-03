@@ -6,7 +6,7 @@ import { Button, IconButton, SearchField, Select, Skeleton, TerminalCommandLine 
 import { RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { AddRow, PathField, Where } from './AddParts'
-import { type Listed, type useAccountProjects, useFolders } from './AddProject'
+import { type Listed, ReadFailure, type useAccountProjects, useFolders } from './AddProject'
 import { plainMessage, plural, tilde } from './model'
 import { Mono, Notice, SectionCard, Spinner } from './parts'
 import type { Place } from './Start'
@@ -200,17 +200,7 @@ export function CloudStep({
           <SearchField id="iii-cloud-add-search" value={q} onChange={setQ} placeholder="Project or repository" />
         </div>
       </div>
-      {account.failed.length ? (
-        <Notice
-          variant="warn"
-          headline={`${account.failed.map((t) => `${t.name}'s`).join(' and ')} projects could not be read`}
-          action={
-            <Button size="sm" variant="secondary" onClick={account.retry}>
-              Try again
-            </Button>
-          }
-        />
-      ) : null}
+      <ReadFailure failed={account.failed} teams={teams.length} error={account.error} retry={account.retry} />
       <SectionCard
         title={account.loaded ? `${plural(shown.length, 'project')} in your teams` : 'Projects in your teams'}
         flush

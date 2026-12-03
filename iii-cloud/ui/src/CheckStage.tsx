@@ -2150,10 +2150,11 @@ export function CheckStage(props: CheckStageProps) {
     canAsk,
     ask,
   }
-  const bar = checkBar(barIn)
+  // `float` only words the working phase's chat button, and a working agent is always in the window.
+  const bar = checkBar({ ...barIn, float: true })
   // Working, starting, waiting or asking: the window. What only needs a word (send it, done, stopped) stays a bar.
   const floating = !!bar && ['working', 'starting', 'asks', 'waiting', 'stalled'].includes(bar.phase)
-  const floatBar = floating ? checkBar({ ...barIn, float: true }) : null
+  const floatBar = floating ? bar : null
 
   // The whole way, for a check that is not ready and no agent is on: beside "Check again", the most visible place.
   const doItForMe = floating ? (
@@ -2501,11 +2502,6 @@ export function CheckStage(props: CheckStageProps) {
       })
     }
   }
-  const _groups = [
-    { id: 'lock', label: 'Locks Deploy' },
-    { id: 'nolock', label: "Doesn't lock Deploy" },
-    { id: 'note', label: 'Notes' },
-  ] as const
   // The default: the first thing that locks Deploy, else the first that does not, else the stage in trouble.
   // (What the filter and the find box leave of them is what the list shows, and what can be in evidence.)
   const listed = filterFound(found, kind, word)
@@ -2531,8 +2527,8 @@ export function CheckStage(props: CheckStageProps) {
   // Why, said once in Deploy's own pane: the header's reason.
   const deployWhy = !canDeployNow && typeof note === 'string' ? note : null
   const cards = [
-    { id: 'plan', ...planLine, what: 'What iii cloud would build and run' },
-    { id: 'run', ...runLine, what: 'Install, database, workers, routes, health' },
+    { id: 'plan', ...planLine },
+    { id: 'run', ...runLine },
   ]
 
   /** The fix by the agent, for one row: its state when it has it, else the button that hands it over. */
@@ -2739,19 +2735,9 @@ export function CheckStage(props: CheckStageProps) {
   const on = s.agent
   // "Do it for me" says it the way the design does; a plain hand-off says what it is fixing.
   const doing = floatBar?.phase === 'working' && (on?.kind ?? s.handoff_brief?.kind) === 'auto'
-  const float =
-    on && floatBar ? (
-      <AgentFloat
-        small={small}
-        onSmall={setSmall}
-        label={doing ? 'Your agent, doing it for you' : 'Your agent'}
-        title={doing ? 'Doing it for you' : floatBar.title}
-        sub={
-          doing
-            ? `Your agent · ${minutesLabel(now - Date.parse(on.started_at))} so far · ${whereWords(s) === 'in your folder' ? 'in your folder' : 'in its own copy'}`
-            : floatBar.sub
-        }
-        steps={agentSteps({
+  const steps =
+    on && floatBar
+      ? agentSteps({
           agent: on,
           found: found.length,
           toFix: scoped.length || lines.length,
@@ -2763,26 +2749,25 @@ export function CheckStage(props: CheckStageProps) {
           checked: !!c?.ready && !running,
           env,
           may: s.handoff_brief?.auto ?? null,
-        })}
+        })
+      : []
+  const float =
+    on && floatBar ? (
+      <AgentFloat
+        small={small}
+        onSmall={setSmall}
+        label={doing ? 'Your agent, doing it for you' : 'Your agent'}
+        title={doing ? 'Doing it for you' : floatBar.title}
+        sub={
+          doing
+            ? `Your agent · ${minutesLabel(now - Date.parse(on.started_at))} so far · ${whereWords(s, 'in its own copy')}`
+            : floatBar.sub
+        }
+        steps={steps}
         last={floatBar.phase === 'working' ? on.current : null}
         askFirst={s.handoff_brief?.auto ? !s.handoff_brief.auto.may_deploy : null}
         acts={floatBar.acts}
-        pill={pillWords(
-          agentSteps({
-            agent: on,
-            found: found.length,
-            toFix: scoped.length || lines.length,
-            left: lines.length,
-            at: leaderAt,
-            fixed: 0,
-            valuesLeft: missing.length,
-            checked: !!c?.ready && !running,
-            env,
-            may: s.handoff_brief?.auto ?? null,
-          }),
-          floatBar.phase,
-          minutesLabel(now - Date.parse(on.started_at)),
-        )}
+        pill={pillWords(steps, floatBar.phase, minutesLabel(now - Date.parse(on.started_at)))}
         onChat={canOpenChat(host) && chatOf(on) ? () => void openAgentChat(host, s) : undefined}
       />
     ) : null

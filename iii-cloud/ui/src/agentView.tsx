@@ -29,9 +29,45 @@ export type AgentBarView = {
   acts: ReactNode
 }
 
-/** The agent works in the person's folder or in a copy of it. */
-export const whereWords = (s: Status) =>
-  s.project?.workspace?.mode === 'checkout' ? 'in your folder' : 'in a separate copy'
+/** The agent works in the person's folder or in a copy of it (`copy`: how a copy is called). */
+export const whereWords = (s: Status, copy = 'in a separate copy') =>
+  s.project?.workspace?.mode === 'checkout' ? 'in your folder' : copy
+
+/** What the phases both bars know say: the mark, the title and the chat button. A bar adds its own line under it. */
+const PHASE = {
+  asks: { mark: 'warn', title: () => 'Your agent is waiting for your answer', chat: 'Answer in the chat' },
+  done: { mark: 'ok', title: () => "Your agent's part is done", chat: 'Open chat' },
+  stalled: { mark: 'warn', title: () => 'Your agent stopped making progress', chat: 'Open chat' },
+  waiting: { mark: 'live', title: (a: AgentRun) => `Your agent waits${waitsFor(a)}`, chat: 'Open chat' },
+  unsent: { mark: 'dashed', title: () => 'Send the message in the chat', chat: 'Open chat' },
+  starting: { mark: 'ring', title: () => 'Your agent is starting', chat: 'Open chat' },
+  working: { mark: 'live', title: () => 'Your agent is working', chat: 'Open chat' },
+} as const satisfies Record<string, { mark: BarMark; title: (a: AgentRun) => string; chat: string }>
+
+/** One bar of a phase both of them know: the table's words, with the bar's own `title`, `sub` and chat button. */
+function phaseBar(
+  host: Host,
+  status: Status,
+  a: AgentRun,
+  phase: keyof typeof PHASE,
+  own: { title?: string; sub?: ReactNode; chat?: string | false } = {},
+): AgentBarView {
+  const p = PHASE[phase]
+  return {
+    phase,
+    mark: p.mark,
+    title: own.title ?? p.title(a),
+    sub: own.sub || undefined,
+    acts: (
+      <AgentControls
+        host={host}
+        agent={a}
+        branch={status.project?.workspace?.branch}
+        chat={own.chat === undefined ? p.chat : own.chat}
+      />
+    ),
+  }
+}
 
 /** The check's bar: what the agent on the check says and asks, with its chat and Stop; null when nothing is to be said. */
 export function checkBar(x: {
@@ -58,32 +94,13 @@ export function checkBar(x: {
   const a = s.agent
   if (replaced || !a) return null
   const idle = a.last_activity_at ? now - Date.parse(a.last_activity_at) : 0
-  const chatEnd = (label: string | false) => (
-    <AgentControls host={host} agent={a} branch={s.project?.workspace?.branch} chat={label} />
-  )
+  const bar = (phase: keyof typeof PHASE, own?: Parameters<typeof phaseBar>[4]) => phaseBar(host, s, a, phase, own)
   if (engaged || asks) {
     const note = [folder, nudge?.line].filter(Boolean).join(' ')
-    if (asks)
-      return {
-        phase: 'asks',
-        mark: 'warn',
-        title: 'Your agent is waiting for your answer',
-        sub: a.question ?? 'Your agent has a question in its chat.',
-        acts: chatEnd('Answer in the chat'),
-      }
-    if (a.state === 'waiting_for_you')
-      return {
-        phase: 'done',
-        mark: 'ok',
-        title: "Your agent's part is done",
-        sub: a.question ?? note,
-        acts: chatEnd('Open chat'),
-      }
+    if (asks) return bar('asks', { sub: a.question ?? 'Your agent has a question in its chat.' })
+    if (a.state === 'waiting_for_you') return bar('done', { sub: a.question ?? note })
     if (a.state === 'stalled')
-      return {
-        phase: 'stalled',
-        mark: 'warn',
-        title: 'Your agent stopped making progress',
+      return bar('stalled', {
         sub: [
           a.question ??
             `${a.last_activity_at ? `No progress for ${minutesLabel(idle)}.` : 'No progress.'} It may be stuck: ${a.session_id && canOpenChat(host) ? 'open its chat, or stop it' : 'stop it, or check again'}.`,
@@ -91,38 +108,21 @@ export function checkBar(x: {
         ]
           .filter(Boolean)
           .join(' '),
-        acts: chatEnd(nudge?.chat || (a.session_id && canOpenChat(host)) ? 'Open chat' : false),
-      }
+        chat: nudge?.chat || (a.session_id && canOpenChat(host)) ? 'Open chat' : false,
+      })
     if (a.state === 'waiting')
-      return {
-        phase: 'waiting',
-        mark: 'live',
-        title: `Your agent waits${waitsFor(a)}`,
+      return bar('waiting', {
         sub: [a.last_activity_at ? `waiting ${minutesLabel(idle)}.` : null, note].filter(Boolean).join(' '),
-        acts: chatEnd('Open chat'),
-      }
-    if (unsent(a))
-      return {
-        phase: 'unsent',
-        mark: 'dashed',
-        title: 'Send the message in the chat',
-        sub: [UNSENT, folder].filter(Boolean).join(' '),
-        acts: chatEnd('Open chat'),
-      }
+      })
+    if (unsent(a)) return bar('unsent', { sub: [UNSENT, folder].filter(Boolean).join(' ') })
     if (a.state === 'starting')
-      return {
-        phase: 'starting',
-        mark: 'ring',
-        title: 'Your agent is starting',
+      return bar('starting', {
         sub: [problems ? `Opening its chat with the ${plural(problems, 'problem')}.` : 'Opening its chat.', folder]
           .filter(Boolean)
           .join(' '),
-        acts: chatEnd('Open chat'),
-      }
+      })
     const scoped = agentScope(s) ?? []
-    return {
-      phase: 'working',
-      mark: 'live',
+    return bar('working', {
       title: problems
         ? `Your agent is fixing ${plural(scoped.length || problems, 'problem')}`
         : 'Your agent is checking its fix',
@@ -132,8 +132,8 @@ export function checkBar(x: {
       ]
         .filter(Boolean)
         .join('. '),
-      acts: chatEnd(float ? 'Talk to it in the chat' : 'Open chat'),
-    }
+      chat: float ? 'Talk to it in the chat' : 'Open chat',
+    })
   }
   if (a.state === 'stopped' && !x.ready && !x.running && problems)
     return {
@@ -173,68 +173,32 @@ export function checkBar(x: {
 export function failureBar(host: Host, status: Status, now: number): AgentBarView | null {
   const a = status.agent
   if (!a || (a.kind ?? status.handoff_brief?.kind) !== 'deploy_fix') return null
-  const acts = (chat: string) => (
-    <AgentControls host={host} agent={a} branch={status.project?.workspace?.branch} chat={chat} />
-  )
-  if (agentAsks(status))
-    return {
-      phase: 'asks',
-      mark: 'warn',
-      title: 'Your agent is waiting for your answer',
-      sub: a.question ?? 'It has a question in its chat.',
-      acts: acts('Answer in the chat'),
-    }
+  const bar = (phase: keyof typeof PHASE, own?: Parameters<typeof phaseBar>[4]) => phaseBar(host, status, a, phase, own)
+  if (agentAsks(status)) return bar('asks', { sub: a.question ?? 'It has a question in its chat.' })
   switch (a.state) {
     case 'starting':
       if (lostDraft(status))
         return {
+          ...bar('unsent', {
+            title: "Your agent's message waits in a chat this tab lost",
+            sub: 'Open it again to send the message.',
+            chat: 'Open it again',
+          }),
           phase: 'lost',
-          mark: 'dashed',
-          title: "Your agent's message waits in a chat this tab lost",
-          sub: 'Open it again to send the message.',
-          acts: acts('Open it again'),
         }
-      if (unsent(a))
-        return {
-          phase: 'unsent',
-          mark: 'dashed',
-          title: 'Send the message in the chat',
-          sub: UNSENT,
-          acts: acts('Open chat'),
-        }
-      return {
-        phase: 'starting',
-        mark: 'ring',
-        title: 'Your agent is starting',
-        sub: 'Opening its chat with this failure.',
-        acts: acts('Open chat'),
-      }
+      if (unsent(a)) return bar('unsent', { sub: UNSENT })
+      return bar('starting', { sub: 'Opening its chat with this failure.' })
     case 'working':
-      return {
-        phase: 'working',
-        mark: 'live',
+      return bar('working', {
         title: 'Your agent is fixing this failure',
-        sub: `working ${minutesLabel(now - Date.parse(a.started_at))}, in a separate copy${a.current ? ` · ${a.current}` : ''}`,
-        acts: acts('Open chat'),
-      }
+        sub: `working ${minutesLabel(now - Date.parse(a.started_at))}, ${whereWords(status)}${a.current ? ` · ${a.current}` : ''}`,
+      })
     case 'waiting':
-      return { phase: 'waiting', mark: 'live', title: `Your agent waits${waitsFor(a)}`, acts: acts('Open chat') }
+      return bar('waiting')
     case 'waiting_for_you':
-      return {
-        phase: 'done',
-        mark: 'ok',
-        title: "Your agent's part is done",
-        sub: a.question ?? undefined,
-        acts: acts('Open chat'),
-      }
+      return bar('done', { sub: a.question })
     case 'stalled':
-      return {
-        phase: 'stalled',
-        mark: 'warn',
-        title: 'Your agent stopped making progress',
-        sub: a.question ?? 'It may be stuck: open its chat, or stop it.',
-        acts: acts('Open chat'),
-      }
+      return bar('stalled', { sub: a.question ?? 'It may be stuck: open its chat, or stop it.' })
     default:
       return null
   }
