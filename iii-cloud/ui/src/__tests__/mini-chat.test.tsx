@@ -112,6 +112,26 @@ describe('the agent at work', () => {
     expect(box().value).toBe('')
   })
 
+  it("a tool line that names a file opens it in the IDE, in the agent's folder", async () => {
+    const st = withAgent('working')
+    const h = await mount(
+      st,
+      place,
+      answers(
+        feedOf({
+          lines: [{ id: 'a1.0', role: 'tool', text: 'edited the compose file', path: 'api/worker-compose-prod.yaml' }],
+        }),
+      ),
+    )
+    await settle()
+    await click(el.querySelector('.iii-cloud-mini-file'))
+    const dir = st.project?.workspace?.path ?? st.project?.path
+    expect(h.open.mock.calls.map((c) => c[0])).toContainEqual({
+      pageId: 'ide',
+      context: { type: 'file', path: `${dir}/api/worker-compose-prod.yaml` },
+    })
+  })
+
   it("is off while it sends, and says the worker's refusal in plain words", async () => {
     let finish: (v: unknown) => void = () => undefined
     const h = await mount(
@@ -249,6 +269,18 @@ describe('the page buttons follow the agent: on it, asks you, then the next acti
     await settle()
     expect(labels()).toContain('Merge and deploy on the Check')
     expect(labels()).not.toContain('Do it for me')
+  })
+
+  it('on the Check itself, done leaves no "Open the Check" or "Merge and deploy on the Check": its head is the next action', async () => {
+    await mount(
+      withAgent('done', { pr: open }),
+      ctx({ at: 'deploy', env: base.project!.environment!.id }),
+      answers(feedOf()),
+    )
+    await settle()
+    const page = [...el.querySelectorAll('.iii-cloud-place button')].map((b) => b.textContent)
+    expect(page).not.toContain('Open the Check')
+    expect(page).not.toContain('Merge and deploy on the Check')
   })
 
   it('done with no pull request: "Open the Check"; closing the window gives the buttons back', async () => {

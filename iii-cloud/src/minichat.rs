@@ -54,6 +54,7 @@ fn lines_of(items: &[Value], secrets: &[String]) -> Vec<FeedLine> {
             id,
             role,
             text: cut(redact(&text, secrets).trim(), LINE_MAX),
+            path: None,
         };
         match message.get("role").and_then(Value::as_str) {
             Some("user") => {
@@ -69,7 +70,16 @@ fn lines_of(items: &[Value], secrets: &[String]) -> Vec<FeedLine> {
                 }
                 for (n, call) in blocks(message).iter().filter(|b| is_call(b)).enumerate() {
                     if let Some(label) = call_label(call) {
-                        out.push(line(format!("{id}.{n}"), FeedRole::Tool, label));
+                        let path = ["/arguments/path", "/arguments/file_path"]
+                            .iter()
+                            .find_map(|p| call.pointer(p).and_then(Value::as_str))
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty())
+                            .map(str::to_owned);
+                        out.push(FeedLine {
+                            path,
+                            ..line(format!("{id}.{n}"), FeedRole::Tool, label)
+                        });
                     }
                 }
             }

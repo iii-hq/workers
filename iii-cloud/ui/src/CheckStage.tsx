@@ -1392,7 +1392,7 @@ export function CheckStage(props: CheckStageProps) {
     // Nothing checked yet: the same row as the checked screen's, "Do it for me" beside the (locked) Deploy.
     const idle = (
       <span className="iii-cloud-row">
-        <AutoButton host={host} status={s} />
+        <AutoButton host={host} status={s} onCheck />
         <PageAction onClick={() => undefined} disabled>{`Deploy to ${env}`}</PageAction>
       </span>
     )
@@ -1708,7 +1708,7 @@ export function CheckStage(props: CheckStageProps) {
         : agentWorking(s)
           ? []
           : doneNext
-            ? [{ label: doneNext.label, onClick: doneNext.run }]
+            ? []
             : [
                 {
                   label: sendLabel(s, 'ready', agentRun ? 'Fix with your agent' : 'Ask the agent'),
@@ -2173,7 +2173,7 @@ export function CheckStage(props: CheckStageProps) {
   const floating = !!bar && isFloating(bar.phase)
 
   // The whole way, while no agent is on (with or without a check: it asks how far to go before anything is sent): beside "Check again", the most visible place.
-  const doItForMe = floating || !agentOn(s) ? <AutoButton host={host} status={s} /> : null
+  const doItForMe = floating || !agentOn(s) ? <AutoButton host={host} status={s} onCheck /> : null
   const action = (
     <span className="iii-cloud-row">
       {checkBtn}

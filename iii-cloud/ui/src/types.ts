@@ -817,7 +817,7 @@ export type Proposal = {
 }
 
 /** One compact line of the agent's chat (`iii-cloud::agent::feed`), secrets redacted. */
-export type FeedLine = { id: string; role: 'agent' | 'person' | 'tool'; text: string }
+export type FeedLine = { id: string; role: 'agent' | 'person' | 'tool'; text: string; path?: string }
 
 /** A question of the agent's that is open, with its choices; `recommended` is the agent's own preference. */
 export type FeedAsk = {

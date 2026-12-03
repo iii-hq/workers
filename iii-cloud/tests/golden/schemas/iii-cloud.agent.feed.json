@@ -68,6 +68,13 @@
             "description": "The chat entry's id (a tool line: its call's id); the page keeps the newest it has seen.",
             "type": "string"
           },
+          "path": {
+            "description": "A tool line's file (the call's `path`), as the agent named it: the page opens it in the IDE.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "role": {
             "$ref": "#/definitions/FeedRole"
           },

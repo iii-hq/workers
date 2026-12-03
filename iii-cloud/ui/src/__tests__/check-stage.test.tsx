@@ -481,9 +481,9 @@ describe('the confirmation says what the deploy does', () => {
     const h = await stage(dev, { 'iii-cloud::deploy': { id: 'dep-9', number: 9 } })
     expect(title()).toMatch(PASSED)
     expect(stageCard("iii cloud's plan")?.textContent).toContain('No problems')
-    // The fixture's agent is done: the page's button is its next action (a passed check with none offers "Do it for
-    // me", which asks how far to go; nothing is sent until the person picks), and Deploy has no ellipsis.
-    expect(btn('Open the Check')).toBeTruthy()
+    // The fixture's agent is done: on the Check its next action is this head (Deploy), so neither "Open the Check" nor
+    // "Do it for me" (a passed check with no agent offers it). Deploy has no ellipsis.
+    expect(btn('Open the Check')).toBeNull()
     expect(btn('Do it for me')).toBeNull()
     expect(btn('Deploy to dev')).toBeTruthy()
     expect(el.querySelector('.iii-cloud-cs-verdict .iii-cloud-mono')?.textContent).toBe('9c04e7f')
@@ -2775,10 +2775,10 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     expect([...(stop()?.querySelectorAll('button') ?? [])].map((b) => b.textContent)).toEqual(['Run again'])
   })
 
-  it('an agent that is done: the stop says the next action, not "Fix with your agent"', async () => {
+  it('an agent that is done: the stop offers no agent button (not "Fix with your agent", not "Open the Check": this is the Check)', async () => {
     await stageRun(release({ ...rcFixing.agent!, state: 'done' as const }))
     const labels = [...(stop()?.querySelectorAll('button') ?? [])].map((b) => b.textContent)
-    expect(labels).toContain('Open the Check')
+    expect(labels).not.toContain('Open the Check')
     expect(labels).not.toContain('Fix with your agent')
   })
 

@@ -27,6 +27,7 @@ import { FOLDER_NOTE, useChatBeside, useFolderNote, useLaunch } from './asked'
 import { findings, location, needsYou } from './findings'
 import { canOpenChat, chatOf, handOff, openChatFor } from './handoff'
 import { useActions, useChecking } from './hub'
+import { canOpenIde, inWorkspace, openInIde } from './ide'
 import { MarkIcon } from './marks'
 import { MiniState, type Next, NextButton } from './miniState'
 import {
@@ -497,7 +498,8 @@ function DeployCard({ d, serving }: { d: Deploy; serving: string | null }) {
   )
 }
 
-function Lines({ lines }: { lines: FeedLine[] }) {
+/** `onFile`: a tool line that names a file opens it (in the IDE); absent, it stays text. */
+function Lines({ lines, onFile }: { lines: FeedLine[]; onFile?: (path: string) => void }) {
   if (!lines.length) return null
   return (
     <div className="iii-cloud-mini-lines" role="log" aria-label="Its chat">
@@ -505,7 +507,18 @@ function Lines({ lines }: { lines: FeedLine[] }) {
         l.role === 'tool' ? (
           <div key={l.id} className="iii-cloud-mini-tool">
             <FileText aria-hidden />
-            <span className="iii-cloud-mono">{l.text}</span>
+            {l.path && onFile ? (
+              <button
+                type="button"
+                className="iii-cloud-mono iii-cloud-mini-file"
+                aria-label={`${l.text}: open ${l.path} in the IDE`}
+                onClick={() => onFile(l.path as string)}
+              >
+                {l.text}
+              </button>
+            ) : (
+              <span className="iii-cloud-mono">{l.text}</span>
+            )}
           </div>
         ) : (
           <div key={l.id} className="iii-cloud-mini-say" data-from={l.role}>
@@ -785,7 +798,10 @@ function Active({
           <p className="iii-cloud-mini-note">{noted}</p>
         </div>
       ) : null}
-      <Lines lines={lines} />
+      <Lines
+        lines={lines}
+        onFile={canOpenIde(host) ? (p) => openInIde(host, { type: 'file', path: inWorkspace(s, p) }) : undefined}
+      />
       {mode === 'asks' ? (
         <div className="iii-cloud-mini-body">
           <AskCard

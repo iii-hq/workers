@@ -44,9 +44,12 @@ export async function withCheck(
   return check ? { ...status, check } : null
 }
 
-export function AutoButton({ host, status }: { host: Host; status: Status }) {
+/** `onCheck`: on the Check its own head is the next action, so a done agent leaves no button here. */
+export function AutoButton({ host, status, onCheck }: { host: Host; status: Status; onCheck?: boolean }) {
   const next = useNext()
-  return agentOn(status) ? <OnItButton /> : next ? <NextButton next={next} /> : <AskAuto host={host} status={status} />
+  if (agentOn(status)) return <OnItButton />
+  if (next) return onCheck ? null : <NextButton next={next} />
+  return <AskAuto host={host} status={status} />
 }
 
 function AskAuto({ host, status }: { host: Host; status: Status }) {

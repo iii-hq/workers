@@ -434,3 +434,20 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-field > textarea {
   font-size: 16px;
 }
+
+/* A tool line's file: opens it in the IDE. Text until hovered, like the console's file mentions. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-file {
+  all: unset;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-file:hover {
+  text-decoration: underline;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-file:focus-visible {
+  outline: 2px solid var(--ring, currentColor);
+  outline-offset: 2px;
+}

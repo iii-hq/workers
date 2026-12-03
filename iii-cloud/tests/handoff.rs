@@ -4366,7 +4366,7 @@ async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_ch
         json!({"entry_id": "u1", "message": {"role": "user", "content": [{"type": "text", "text": format!("{}\nFix it.\nDetails: iii-cloud::handoff::brief · skill iii://iii-cloud", created.marker)}], "timestamp": now}}),
         json!({"entry_id": "a1", "message": {"role": "assistant", "content": [
             {"type": "text", "text": "Will do, with the key hunter2hunter2."},
-            {"type": "function_call", "id": "c1", "function_id": "shell::exec", "arguments": {"description": "edited api/worker-compose-prod.yaml +3 -3"}}
+            {"type": "function_call", "id": "c1", "function_id": "shell::fs::write", "arguments": {"description": "edited api/worker-compose-prod.yaml +3 -3", "path": "api/worker-compose-prod.yaml"}}
         ], "timestamp": now}}),
         json!({"entry_id": "r1", "message": {"role": "function_result", "content": [{"type": "text", "text": "BODYTEXT"}], "timestamp": now}}),
     ]);
@@ -4397,6 +4397,17 @@ async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_ch
         ]
     );
     // Only a one-question ask is listed; the pick the agent prefers is flagged.
+    // A tool line carries the file its call names, for the page to open in the IDE; the others carry none.
+    assert_eq!(
+        out.lines
+            .iter()
+            .map(|l| l.path.as_deref())
+            .collect::<Vec<_>>()
+            .iter()
+            .filter(|p| p.is_some())
+            .collect::<Vec<_>>(),
+        vec![&Some("api/worker-compose-prod.yaml")]
+    );
     assert_eq!(out.asks.len(), 1);
     assert_eq!(out.asks[0].question_id, "q1");
     assert!(out.asks[0].answerable);

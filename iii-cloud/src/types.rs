@@ -596,6 +596,9 @@ pub struct FeedLine {
     pub id: String,
     pub role: FeedRole,
     pub text: String,
+    /// A tool line's file (the call's `path`), as the agent named it: the page opens it in the IDE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
