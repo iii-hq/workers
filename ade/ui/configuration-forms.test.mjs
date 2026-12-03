@@ -165,7 +165,10 @@ test('acp-client edits a map of agents, each with a string map for env', async (
   const agents = spec.sections[0].fields[0]
   assert.equal(agents.kind, 'object-map')
   assert.deepEqual(agents.path, ['agents'])
-  assert.equal(agents.fields.find((f) => f.path.join('.') === 'env').kind, 'dynamic-map')
+  const env = agents.fields.find((f) => f.path.join('.') === 'env')
+  assert.equal(env.kind, 'dynamic-map')
+  // Not 'Name': the agent's own Name field sits in the same panel.
+  assert.equal(env.keyLabel, 'Variable name')
   assert.deepEqual(agents.createValue, { name: '', command: '', args: [] })
   assert.deepEqual(manifest.declaredFields(spec), [...spec.expectedFields].sort())
 })

@@ -45,7 +45,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
               }),
               stringList('args', 'Arguments', undefined, { itemLabel: 'Argument', placeholder: 'acp' }),
               dynamicMap('env', 'Environment', 'Plain text, not for secrets: the agent uses its own sign-in.', {
-                keyLabel: 'Name',
+                keyLabel: 'Variable name',
                 valueLabel: 'Value',
                 addLabel: 'Add variable',
               }),
