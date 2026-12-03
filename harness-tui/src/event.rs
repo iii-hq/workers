@@ -36,6 +36,16 @@ pub struct ModeWrite {
     pub result: Outcome<String>,
 }
 
+/// What became of the mode write a new conversation's first send makes.
+#[derive(Debug)]
+pub enum Preflight {
+    /// Never issued: a `/skill` token did not load first. `previous` is the
+    /// session's latest write number before this one was numbered.
+    NotIssued { seq: u64, previous: Option<u64> },
+    /// Issued, and answered.
+    Written(ModeWrite),
+}
+
 /// The answer to a call the app started in the background.
 #[derive(Debug)]
 pub enum Reply {
@@ -63,7 +73,7 @@ pub enum Reply {
         text: String,
         /// The mode write made before the send, for a new conversation that
         /// had a mode chosen; it stands whatever the send did.
-        mode_write: Option<ModeWrite>,
+        mode_write: Option<Preflight>,
         result: Outcome<()>,
     },
     /// An explicit `approval::set-mode` write answered.

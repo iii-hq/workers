@@ -2,6 +2,7 @@
 //! events and the answers to background calls. Drawing lives in `ui`.
 
 mod keys;
+mod modes;
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -13,9 +14,10 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
+use self::modes::ModeWrites;
 use crate::composer::Composer;
 use crate::engine::{Engine, SLOW_CALL_TIMEOUT_MS, Subscription, session_filter};
-use crate::event::{AppEvent, ModeWrite, Reply, Topic};
+use crate::event::{AppEvent, ModeWrite, Preflight, Reply, Topic};
 use crate::model::{
     AgentInfo, Approval, AskLookup, AskQuestion, ContextReport, Entry, Item, ModelInfo,
     ProviderInfo, QueuedMessage, SessionList, SessionMeta, SkillInfo, StatusReport, TailPage, Tone,
@@ -326,10 +328,8 @@ pub struct App {
     /// with `approval::set-mode` before that conversation's first message,
     /// kept until a set-mode confirms it, and never applied to another.
     mode_for: Option<(String, String)>,
-    /// Numbers every mode write; `latest_mode_write` keeps each session's
-    /// latest number, so an older confirmation never overrides a newer one.
-    mode_write_seq: u64,
-    latest_mode_write: HashMap<String, u64>,
+    /// Permission-mode writes, numbered and serialized per session.
+    mode_writes: ModeWrites,
     /// Bumped by every session status event; `status_epochs` keeps each
     /// session's last one, so a list read older than it keeps the status.
     status_epoch: u64,
@@ -536,8 +536,7 @@ impl App {
             permission_mode: None,
             pending_mode: None,
             mode_for: None,
-            mode_write_seq: 0,
-            latest_mode_write: HashMap::new(),
+            mode_writes: ModeWrites::default(),
             status_epoch: 0,
             status_epochs: HashMap::new(),
             status_gen: 0,
@@ -1033,22 +1032,20 @@ impl App {
 
     /// Switch the approval-gate mode. With a session, the status line keeps
     /// the last mode the engine confirmed until `approval::set-mode`
-    /// answers; without one, the mode waits for the first message.
+    /// answers, and a choice made while a write is on the wire waits for
+    /// it; without a session, the mode waits for the first message.
     pub(crate) fn set_permission(&mut self, mode: &str) {
         match self.current.clone() {
-            Some(session_id) => {
-                self.notify(format!("Permissions: switching to {mode}…"), Tone::Info);
-                let seq = self.next_mode_write(&session_id);
-                let engine = self.engine.clone();
-                let mode = mode.to_string();
-                self.spawn(async move {
-                    let result = set_mode(&engine, &session_id, &mode).await;
-                    Reply::ModeSet {
-                        session_id,
-                        write: ModeWrite { seq, result },
-                    }
-                });
-            }
+            Some(session_id) => match self.mode_writes.choose(&session_id, mode) {
+                Some(seq) => {
+                    self.notify(format!("Permissions: switching to {mode}…"), Tone::Info);
+                    self.issue_mode_write(session_id, mode.to_string(), seq);
+                }
+                None => self.notify(
+                    format!("Permissions: {mode} pending, after the change in progress"),
+                    Tone::Info,
+                ),
+            },
             None => {
                 self.permission_mode = Some(mode.to_string());
                 self.pending_mode = Some(mode.to_string());
@@ -1060,13 +1057,25 @@ impl App {
         }
     }
 
-    /// Number the next mode write of `session_id`. Every write, explicit or
-    /// made before a first send, takes its number from the same counter.
-    fn next_mode_write(&mut self, session_id: &str) -> u64 {
-        self.mode_write_seq += 1;
-        self.latest_mode_write
-            .insert(session_id.to_string(), self.mode_write_seq);
-        self.mode_write_seq
+    /// Put mode write `seq`, already numbered and marked in flight, on the
+    /// wire.
+    fn issue_mode_write(&self, session_id: String, mode: String, seq: u64) {
+        let engine = self.engine.clone();
+        self.spawn(async move {
+            let result = set_mode(&engine, &session_id, &mode).await;
+            Reply::ModeSet {
+                session_id,
+                write: ModeWrite { seq, result },
+            }
+        });
+    }
+
+    /// The session's write in flight settled: the choice that waited for it,
+    /// if any, goes out now.
+    fn mode_write_settled(&mut self, session_id: &str) {
+        if let Some((mode, seq)) = self.mode_writes.settle(session_id) {
+            self.issue_mode_write(session_id.to_string(), mode, seq);
+        }
     }
 
     /// Ctrl-S: every conversation, filtered as you type.
@@ -1451,12 +1460,24 @@ impl App {
             }
         }
         // A mode chosen for this new conversation is set before its first
-        // message, so no call of that turn runs under the default mode.
+        // message, so no call of that turn runs under the default mode. A
+        // write already on the wire is a newer, explicit choice: the first
+        // send's mode must not land after it, so it is not sent then.
         let mode = match &self.mode_for {
-            Some((id, mode)) if *id == session_id && self.approval_gate => Some(mode.clone()),
+            Some((id, mode))
+                if *id == session_id
+                    && self.approval_gate
+                    && !self.mode_writes.busy(&session_id) =>
+            {
+                Some(mode.clone())
+            }
             _ => None,
         };
-        let mode_write = mode.map(|mode| (self.next_mode_write(&session_id), mode));
+        // In flight from now on: a choice made meanwhile waits behind it.
+        let preflight = mode.map(|mode| {
+            let (seq, previous) = self.mode_writes.issue(&session_id);
+            (seq, previous, mode)
+        });
 
         let engine = self.engine.clone();
         self.spawn(async move {
@@ -1472,7 +1493,9 @@ impl App {
                             session_id,
                             message_id,
                             text,
-                            mode_write: None,
+                            mode_write: preflight.map(|(seq, previous, _)| {
+                                Preflight::NotIssued { seq, previous }
+                            }),
                             result: Err(format!(
                                 "/skill:{id} did not load, so nothing was sent: {}",
                                 err(e)
@@ -1488,8 +1511,8 @@ impl App {
                     ),
                 }));
             }
-            let mode_write = match mode_write {
-                Some((seq, mode)) => {
+            let mode_write = match preflight {
+                Some((seq, _, mode)) => {
                     let result = set_mode(&engine, &session_id, &mode).await;
                     if let Err(e) = &result {
                         let error = format!("could not set permissions: {e}; message not sent");
@@ -1497,11 +1520,11 @@ impl App {
                             session_id,
                             message_id,
                             text,
-                            mode_write: Some(ModeWrite { seq, result }),
+                            mode_write: Some(Preflight::Written(ModeWrite { seq, result })),
                             result: Err(error),
                         };
                     }
-                    Some(ModeWrite { seq, result })
+                    Some(Preflight::Written(ModeWrite { seq, result }))
                 }
                 None => None,
             };
@@ -2346,7 +2369,7 @@ impl App {
         // A settings read of this session issued before the write is stale.
         self.settings_gen += 1;
         // Writes can answer out of order: an older one never overrides.
-        let latest = self.latest_mode_write.get(session_id) == Some(&seq);
+        let latest = self.mode_writes.is_latest(session_id, seq);
         if latest {
             self.permission_mode = Some(mode.to_string());
         }
@@ -2509,30 +2532,41 @@ impl App {
                 result,
             } => {
                 // The write ran before the send: it stands whatever the send
-                // did. A failed one is what the send's error reports, and the
-                // chosen mode stays pending for the retry.
-                if let Some(ModeWrite {
-                    seq,
-                    result: Ok(mode),
-                }) = mode_write
-                {
-                    self.mode_confirmed(&session_id, seq, &mode);
+                // did. A failed or unissued one keeps the chosen mode pending
+                // for the retry; the send's error says why.
+                if let Some(preflight) = mode_write {
+                    match preflight {
+                        Preflight::NotIssued { seq, previous } => {
+                            self.mode_writes.not_issued(&session_id, seq, previous);
+                        }
+                        Preflight::Written(ModeWrite {
+                            seq,
+                            result: Ok(mode),
+                        }) => {
+                            self.mode_confirmed(&session_id, seq, &mode);
+                        }
+                        Preflight::Written(_) => {}
+                    }
+                    self.mode_write_settled(&session_id);
                 }
                 self.on_sent(session_id, &message_id, text, result);
             }
-            Reply::ModeSet { session_id, write } => match write.result {
-                Ok(mode) => {
-                    if self.mode_confirmed(&session_id, write.seq, &mode) {
-                        self.notify(format!("Permissions: {mode}"), Tone::Info);
+            Reply::ModeSet { session_id, write } => {
+                match write.result {
+                    Ok(mode) => {
+                        if self.mode_confirmed(&session_id, write.seq, &mode) {
+                            self.notify(format!("Permissions: {mode}"), Tone::Info);
+                        }
+                    }
+                    Err(e) => {
+                        self.notify(format!("Permissions unchanged: {e}"), Tone::Error);
+                        if self.current.as_deref() == Some(session_id.as_str()) {
+                            self.load_settings();
+                        }
                     }
                 }
-                Err(e) => {
-                    self.notify(format!("Permissions unchanged: {e}"), Tone::Error);
-                    if self.current.as_deref() == Some(session_id.as_str()) {
-                        self.load_settings();
-                    }
-                }
-            },
+                self.mode_write_settled(&session_id);
+            }
             Reply::QueueEdited {
                 session_id,
                 entry_id,
