@@ -552,8 +552,8 @@ describe('step 1: a folder on this machine (Ov14)', () => {
       add,
       answers({
         'iii-cloud::folders': (p: { path?: string }) => {
-          if (p.path === '/etc')
-            throw Object.assign(new Error('That folder is outside your home folder.'), { code: 'INVALID_REQUEST' })
+          if (p.path === '/root')
+            throw Object.assign(new Error("can't read /root: Permission denied"), { code: 'INVALID_REQUEST' })
           return folders
         },
       }),
@@ -564,10 +564,10 @@ describe('step 1: a folder on this machine (Ov14)', () => {
     await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
     await flush()
     expect(of(h, 'iii-cloud::folders').at(-1)).toEqual({ path: '~/other' })
-    await type(field, '/etc')
+    await type(field, '/root')
     await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
     await flush()
-    expect(text()).toContain('That folder is outside your home folder.')
+    expect(text()).toContain("can't read /root: Permission denied")
   })
 
   it('Browse walks the folders: into one, up, and Choose this folder puts it in the field and lists it', async () => {
