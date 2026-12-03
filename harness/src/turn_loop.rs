@@ -483,6 +483,7 @@ impl SkillCorrectionStore for SessionClient {
             None,
             None,
             false,
+            None,
             Some(&json!({ "skill_update": true })),
         )
         .await
@@ -1551,6 +1552,7 @@ async fn generate_step(
                     // The idempotent append below keeps this entry, so the
                     // clear reopens its stream.
                     true,
+                    None,
                     Some(&assistant_origin),
                 )
                 .await?;
@@ -1879,6 +1881,7 @@ async fn generate_step(
             outcome.message.usage.as_ref(),
             Some(outcome.message.stop_reason),
             false,
+            Some(AgentMessage::now_ms()),
             Some(&assistant_origin),
         )
         .await?;
@@ -5946,6 +5949,7 @@ impl StreamSink for SessionStreamSink {
                 message.usage.as_ref(),
                 None,
                 true,
+                None,
                 Some(&origin),
             )
             .await

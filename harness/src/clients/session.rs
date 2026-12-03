@@ -673,6 +673,9 @@ impl SessionClient {
     /// streamed reply only: it records the real one and ends the stream.
     /// `streaming` marks every other write of a reply, so a regeneration
     /// over a finished reply reads as streaming again.
+    /// `timestamp` sets the message's own time; only the final write of a
+    /// reply passes it, so the reply ends when it finished, not when its
+    /// placeholder was appended.
     ///
     /// Fires once per stream batch — dozens of calls per turn — so the call
     /// site is tagged `iii.tag.hidden`: its spans (and the session-manager
@@ -687,6 +690,7 @@ impl SessionClient {
         usage: Option<&crate::types::event::Usage>,
         stop_reason: Option<crate::types::event::StopReason>,
         streaming: bool,
+        timestamp: Option<i64>,
         origin: Option<&Value>,
     ) -> Result<u64, HarnessError> {
         let mut payload = json!({
@@ -694,6 +698,9 @@ impl SessionClient {
             "entry_id": entry_id,
             "content": content,
         });
+        if let Some(t) = timestamp {
+            payload["timestamp"] = json!(t);
+        }
         if let Some(reason) = stop_reason {
             payload["stop_reason"] = json!(reason);
         }

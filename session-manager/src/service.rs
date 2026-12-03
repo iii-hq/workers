@@ -1017,6 +1017,9 @@ impl SessionService {
         }
 
         message.set_content(req.content);
+        if let Some(new_timestamp) = req.timestamp {
+            message.set_timestamp(new_timestamp);
+        }
         if let Some(new_usage) = req.usage
             && !message.set_usage(new_usage)
         {
@@ -2137,6 +2140,7 @@ mod tests {
                     usage: None,
                     stop_reason: None,
                     streaming: false,
+                    timestamp: None,
                     expected_revision: None,
                     origin: None,
                 },
@@ -2197,6 +2201,7 @@ mod tests {
             usage: None,
             stop_reason,
             streaming,
+            timestamp: None,
             expected_revision: None,
             origin: None,
         };
@@ -2322,6 +2327,7 @@ mod tests {
                 model: "m".into(),
                 provider: "p".into(),
                 timestamp: 1_000,
+                streaming: false,
             };
             for (message, origin) in [(user_text(person), None), (answer, Some(origin))] {
                 service

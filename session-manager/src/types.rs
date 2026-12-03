@@ -322,6 +322,16 @@ impl AgentMessage {
         }
     }
 
+    /// Set the message's own time; the entry's append time is separate.
+    pub fn set_timestamp(&mut self, new_timestamp: i64) {
+        match self {
+            AgentMessage::User { timestamp, .. }
+            | AgentMessage::Assistant { timestamp, .. }
+            | AgentMessage::FunctionResult { timestamp, .. }
+            | AgentMessage::Custom { timestamp, .. } => *timestamp = new_timestamp,
+        }
+    }
+
     /// Record an assistant message's terminal stop reason, ending its
     /// stream. Returns false for roles that have no stop reason.
     pub fn set_stop_reason(&mut self, reason: StopReason) -> bool {
