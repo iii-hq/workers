@@ -54,7 +54,7 @@ export const LOG_PERIODS = ['live', '1h', '24h', '3d', '7d'] as const
 /**
  * What the Logs page asks iii cloud for. `level` is "this level and above"; `deploy` a deployment id; `period` a
  * shortcut ending now (`live`: since the serving deployment went live), `since` / `until` a window of their own
- * (a bar of the histogram, "Lines around it"). No period: 3 days, or 7 with a deploy or a trace.
+ * (a bar of the histogram, "Lines around it"). No period: 7 days, all that iii cloud keeps.
  */
 export type LogsFilter = {
   q?: string
