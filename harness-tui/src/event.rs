@@ -117,7 +117,11 @@ pub enum Reply {
         result: Outcome<Vec<Approval>>,
     },
     /// An approval decision answered; `Ok` carries the notice to show.
-    Decided(Outcome<String>),
+    Decided {
+        session_id: String,
+        function_call_id: String,
+        result: Outcome<String>,
+    },
     Traces {
         generation: u64,
         result: Outcome<Vec<TraceSummary>>,

@@ -426,6 +426,9 @@ pub struct App {
     approvals_gen: u64,
     /// Live approval events seen while that read is in flight.
     approval_log: Option<Vec<ApprovalEvent>>,
+    /// Approvals decided here whose `approval::resolve` has not answered:
+    /// hidden from every pending-list snapshot until it settles.
+    deciding: HashSet<(String, String)>,
     pub tree: Vec<TreeNode>,
     pub traces: TracesState,
 
@@ -505,6 +508,21 @@ fn remove_held(
         outbox.end_edit();
     }
     session_id
+}
+
+/// A pending-list snapshot as shown: the events logged while it was read
+/// are replayed over it, and approvals whose decision is still in flight
+/// stay hidden whenever the read started.
+fn settle_snapshot(
+    mut list: Vec<Approval>,
+    log: &[ApprovalEvent],
+    deciding: &HashSet<(String, String)>,
+) -> Vec<Approval> {
+    for event in log {
+        event.apply(&mut list);
+    }
+    list.retain(|a| !deciding.iter().any(|(s, c)| is_approval(a, s, c)));
+    list
 }
 
 /// Apply an approval event to the live list and, while a pending-list read
@@ -678,6 +696,7 @@ impl App {
             approvals: Vec::new(),
             approvals_gen: 0,
             approval_log: None,
+            deciding: HashSet::new(),
             tree: Vec::new(),
             traces: TracesState::default(),
             notice: None,
@@ -1081,11 +1100,16 @@ impl App {
     /// if the engine still holds it.
     pub(crate) fn decide(&mut self, approval: Approval, decision: Decision) {
         // Logged like an event, so a pending-list read already in flight
-        // cannot bring it back when it answers.
+        // cannot bring it back when it answers; and held as in flight, so a
+        // read started before the engine settles it cannot either.
         self.record_approval_event(ApprovalEvent::Resolved {
             session_id: approval.session_id.clone(),
             function_call_id: approval.function_call_id.clone(),
         });
+        self.deciding.insert((
+            approval.session_id.clone(),
+            approval.function_call_id.clone(),
+        ));
         let resolve = json!({
             "session_id": approval.session_id,
             "function_call_id": approval.function_call_id,
@@ -1095,12 +1119,17 @@ impl App {
             || json!({ "session_id": approval.session_id, "function_id": approval.function_id }),
         );
         let function_id = approval.function_id;
+        let (session_id, function_call_id) = (approval.session_id, approval.function_call_id);
         let engine = self.engine.clone();
         self.spawn(async move {
             if let Some(payload) = always
                 && let Err(e) = engine.call("approval::approve-always", payload).await
             {
-                return Reply::Decided(Err(err(e)));
+                return Reply::Decided {
+                    session_id,
+                    function_call_id,
+                    result: Err(err(e)),
+                };
             }
             let result = match engine.call("approval::resolve", resolve).await {
                 Ok(_) => Ok(match decision {
@@ -1116,7 +1145,11 @@ impl App {
                 }
                 Err(e) => Err(err(e)),
             };
-            Reply::Decided(result)
+            Reply::Decided {
+                session_id,
+                function_call_id,
+                result,
+            }
         });
     }
 
@@ -3233,20 +3266,35 @@ impl App {
                 }
                 let log = self.approval_log.take().unwrap_or_default();
                 match result {
-                    Ok(mut list) => {
-                        for event in &log {
-                            event.apply(&mut list);
-                        }
-                        self.approvals = list;
-                    }
+                    Ok(list) => self.approvals = settle_snapshot(list, &log, &self.deciding),
                     // The live list already holds the logged events.
                     Err(e) => self.notify(e, Tone::Error),
                 }
             }
-            Reply::Decided(Ok(message)) => self.notify(message, Tone::Info),
-            Reply::Decided(Err(e)) => {
-                self.notify(e, Tone::Error);
-                self.load_approvals();
+            Reply::Decided {
+                session_id,
+                function_call_id,
+                result,
+            } => {
+                let key = (session_id, function_call_id);
+                self.deciding.remove(&key);
+                let (session_id, function_call_id) = key;
+                match result {
+                    Ok(message) => {
+                        // Settled: a read still in flight may predate the
+                        // engine's answer, so its reply replays the removal.
+                        self.record_approval_event(ApprovalEvent::Resolved {
+                            session_id,
+                            function_call_id,
+                        });
+                        self.notify(message, Tone::Info);
+                    }
+                    // The card comes back if the engine still holds it.
+                    Err(e) => {
+                        self.notify(e, Tone::Error);
+                        self.load_approvals();
+                    }
+                }
             }
             Reply::Tree { root, result } => {
                 if self.current.as_deref() != Some(root.as_str()) {
@@ -3385,6 +3433,27 @@ mod tests {
             function_id: "shell::exec".to_string(),
             arguments: Value::Null,
         }
+    }
+
+    #[test]
+    fn a_decision_in_flight_stays_hidden_from_reads_started_after_it() {
+        let deciding = HashSet::from([("s".to_string(), "c1".to_string())]);
+        // The read started after the decision, so its log is empty, and the
+        // engine had not settled c1 yet: the snapshot still lists it.
+        let shown = settle_snapshot(
+            vec![approval("s", "c1"), approval("s", "c2")],
+            &[],
+            &deciding,
+        );
+        let ids: Vec<&str> = shown.iter().map(|a| a.function_call_id.as_str()).collect();
+        assert_eq!(ids, ["c2"]);
+    }
+
+    #[test]
+    fn a_failed_decision_lets_its_card_come_back() {
+        // The decision failed, so nothing is in flight: the reload shows it.
+        let shown = settle_snapshot(vec![approval("s", "c1")], &[], &HashSet::new());
+        assert_eq!(shown.len(), 1);
     }
 
     #[test]
