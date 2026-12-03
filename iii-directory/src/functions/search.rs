@@ -1872,7 +1872,8 @@ fn observer_docs(listed: &Value) -> Vec<(ToolSchema, ObserverCandidate)> {
 }
 
 /// One `observers[]` row as a candidate; `None` for malformed rows, for
-/// ephemeral console observers, and for sources agents may not observe.
+/// ephemeral console observers, for sources agents may not observe, and for
+/// session-private wakes (harness or MCP session) that no other agent can reuse.
 fn observer_candidate(row: &Value) -> Option<ObserverCandidate> {
     let id = row.get("id")?.as_str()?.to_string();
     let function_id = row.get("function_id")?.as_str()?.to_string();
@@ -1884,6 +1885,10 @@ fn observer_candidate(row: &Value) -> Option<ObserverCandidate> {
             "harness::on-timer" | "harness::hook::on-post-turn"
         );
     if agent_forbidden
+        || matches!(
+            target.as_str(),
+            "harness::observer::deliver" | "mcp-server::observed"
+        )
         || function_id.starts_with(EPHEMERAL_OBSERVED_FUNCTION_PREFIX)
         || target.starts_with(EPHEMERAL_OBSERVER_TARGET_PREFIX)
     {
@@ -2773,6 +2778,17 @@ mod tests {
         assert!(observer_candidate(&observer_on("harness::notify_agent")).is_none());
         assert!(observer_candidate(&observer_on("harness::on-timer")).is_some());
         assert!(observer_candidate(&observer_on("harness::hook::on-post-turn")).is_some());
+        let session_wake = json!({
+            "id": "o", "function_id": "state::on-changed",
+            "filters": { "input.scope": { "$eq": "story-s9e13a" } },
+            "target": { "function_id": "harness::observer::deliver" }
+        });
+        assert!(observer_candidate(&session_wake).is_none());
+        let mcp_session_wake = json!({
+            "id": "o", "function_id": "state::on-changed",
+            "target": { "function_id": "mcp-server::observed" }
+        });
+        assert!(observer_candidate(&mcp_session_wake).is_none());
         let docs = observer_docs(&json!({ "observers": [
             cron,
             { "id": "o", "function_id": "ade::ui::asset",
