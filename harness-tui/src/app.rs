@@ -2069,13 +2069,18 @@ impl App {
                     }
                 }
             }
-            Reply::TraceTree { trace_id, result } => match result {
-                Ok(roots) => self.traces.set_tree(trace_id, roots),
-                Err(e) => {
-                    self.traces.tree_loading = false;
-                    self.traces.tree_error = Some(e);
+            Reply::TraceTree { trace_id, result } => {
+                if self.traces.tree_request.as_deref() != Some(trace_id.as_str()) {
+                    return;
                 }
-            },
+                match result {
+                    Ok(roots) => self.traces.set_tree(trace_id, roots),
+                    Err(e) => {
+                        self.traces.tree_loading = false;
+                        self.traces.tree_error = Some(e);
+                    }
+                }
+            }
             Reply::Observers { session_id, result } => {
                 if let (true, Ok(count)) =
                     (self.current.as_deref() == Some(session_id.as_str()), result)

@@ -10,7 +10,7 @@ use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wra
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::text::{self, ago, duration_ms, truncate};
+use crate::text::{self, ago, duration_ms, truncate, wrap, wrap_hard};
 use crate::theme;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -87,12 +87,13 @@ pub struct SpanRow {
     pub span: SpanNode,
 }
 
-fn flatten(nodes: &[SpanNode], depth: usize, out: &mut Vec<SpanRow>) {
-    for node in nodes {
-        let mut span = node.clone();
-        span.children = Vec::new();
-        out.push(SpanRow { depth, span });
-        flatten(&node.children, depth + 1, out);
+/// Rows in depth-first order. Each row keeps its span's own fields; the
+/// children move into rows of their own instead of being copied.
+fn flatten(nodes: Vec<SpanNode>, depth: usize, out: &mut Vec<SpanRow>) {
+    for mut node in nodes {
+        let children = std::mem::take(&mut node.children);
+        out.push(SpanRow { depth, span: node });
+        flatten(children, depth + 1, out);
     }
 }
 
@@ -118,11 +119,15 @@ pub struct TracesState {
     pub session: Option<String>,
     pub rows: Vec<SpanRow>,
     pub tree_for: Option<String>,
+    /// The trace whose tree was asked for last; other answers are stale.
+    pub tree_request: Option<String>,
     pub tree_loading: bool,
     pub tree_error: Option<String>,
     pub tree_state: ListState,
     pub focus_tree: bool,
     pub detail: bool,
+    /// Lines the span details are scrolled down.
+    pub detail_scroll: u16,
 }
 
 impl TracesState {
@@ -160,11 +165,12 @@ impl TracesState {
 
     pub fn set_tree(&mut self, trace_id: String, roots: Vec<SpanNode>) {
         let mut rows = Vec::new();
-        flatten(&roots, 0, &mut rows);
+        flatten(roots, 0, &mut rows);
         self.rows = rows;
         self.tree_for = Some(trace_id);
         self.tree_loading = false;
         self.tree_error = None;
+        self.detail_scroll = 0;
         self.tree_state
             .select(if self.rows.is_empty() { None } else { Some(0) });
     }
@@ -181,6 +187,22 @@ impl TracesState {
         let current = state.selected().unwrap_or(0) as isize;
         let next = (current + delta).clamp(0, len as isize - 1);
         state.select(Some(next as usize));
+    }
+
+    /// Whether the span details are open on the focused tree, where the
+    /// movement keys and the wheel scroll them.
+    fn detail_open(&self) -> bool {
+        self.detail && self.focus_tree
+    }
+
+    fn scroll_detail(&mut self, delta: isize) {
+        let magnitude = u16::try_from(delta.unsigned_abs()).unwrap_or(u16::MAX);
+        self.detail_scroll = if delta < 0 {
+            self.detail_scroll.saturating_sub(magnitude)
+        } else {
+            // The drawing clamps it to the last screenful.
+            self.detail_scroll.saturating_add(magnitude)
+        };
     }
 
     pub fn on_key(&mut self, key: KeyEvent) -> Action {
@@ -202,6 +224,19 @@ impl TracesState {
             return Action::None;
         }
         let page = 10;
+        if self.detail_open() {
+            let delta = match key.code {
+                KeyCode::Up | KeyCode::Char('k') => Some(-1),
+                KeyCode::Down | KeyCode::Char('j') => Some(1),
+                KeyCode::PageUp => Some(-page),
+                KeyCode::PageDown => Some(page),
+                _ => None,
+            };
+            if let Some(delta) = delta {
+                self.scroll_detail(delta);
+                return Action::None;
+            }
+        }
         match key.code {
             KeyCode::Esc if self.detail => self.detail = false,
             KeyCode::Esc if self.focus_tree => self.focus_tree = false,
@@ -240,11 +275,18 @@ impl TracesState {
             }
             KeyCode::PageUp => self.step(-page),
             KeyCode::PageDown => self.step(page),
-            KeyCode::Enter if self.focus_tree => self.detail = !self.detail,
+            KeyCode::Enter if self.focus_tree => {
+                self.detail = !self.detail;
+                self.detail_scroll = 0;
+            }
             KeyCode::Enter => {
                 if let Some(trace) = self.selected() {
                     let id = trace.trace_id.clone();
+                    // Only the answer to this request is applied: a slower
+                    // one for a trace opened before it is dropped.
+                    self.tree_request = Some(id.clone());
                     self.tree_loading = true;
+                    self.tree_error = None;
                     self.focus_tree = true;
                     return Action::LoadTree(id);
                 }
@@ -264,16 +306,24 @@ impl TracesState {
         if len > 0 {
             state.select(Some(if top { 0 } else { len - 1 }));
         }
+        if self.focus_tree {
+            self.detail_scroll = 0;
+        }
     }
 
-    /// Move the focused list's selection (the mouse wheel).
+    /// The mouse wheel: scroll the open details, or move the focused list.
     pub fn scroll(&mut self, delta: isize) {
-        self.step(delta);
+        if self.detail_open() {
+            self.scroll_detail(delta);
+        } else {
+            self.step(delta);
+        }
     }
 
     fn step(&mut self, delta: isize) {
         if self.focus_tree {
             Self::move_selection(&mut self.tree_state, self.rows.len(), delta);
+            self.detail_scroll = 0;
         } else {
             Self::move_selection(&mut self.list_state, self.list.len(), delta);
         }
@@ -498,7 +548,7 @@ fn draw_tree(frame: &mut Frame<'_>, area: Rect, state: &mut TracesState) {
     }
 }
 
-fn draw_detail(frame: &mut Frame<'_>, area: Rect, state: &TracesState) {
+fn draw_detail(frame: &mut Frame<'_>, area: Rect, state: &mut TracesState) {
     let Some(row) = state.tree_state.selected().and_then(|i| state.rows.get(i)) else {
         return;
     };
@@ -548,24 +598,69 @@ fn draw_detail(frame: &mut Frame<'_>, area: Rect, state: &TracesState) {
                     .and_then(|v| serde_json::to_string_pretty(&v).ok())
                     .unwrap_or(value);
                 for line in pretty.lines().take(60) {
-                    lines.push(Line::from(Span::raw(line.to_string())));
+                    lines.extend(wrap_hard(line, width, Style::new(), &[]));
                 }
             } else if !key.starts_with("iii.payload.") {
-                lines.push(Line::from(vec![
-                    Span::styled(format!("{key} "), theme::muted()),
-                    Span::raw(value),
-                ]));
+                lines.extend(wrap(
+                    &[(format!("{key} "), theme::muted()), (value, Style::new())],
+                    width,
+                    &[],
+                    &[],
+                ));
             }
         }
     }
+    // The lines are wrapped here, so their count is what the box shows and
+    // the scroll can stop at the last screenful.
+    let height = area.height.saturating_sub(2) as usize;
+    let max_scroll = u16::try_from(lines.len().saturating_sub(height)).unwrap_or(u16::MAX);
+    state.detail_scroll = state.detail_scroll.min(max_scroll);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme::border(true))
-        .title(" details (Enter closes) ");
+        .title(" details · j/k scroll · Enter closes ");
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)
-            .wrap(Wrap { trim: false }),
+            .scroll((state.detail_scroll, 0)),
         area,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(name: &str, children: Vec<SpanNode>) -> SpanNode {
+        SpanNode {
+            name: name.to_string(),
+            children,
+            ..SpanNode::default()
+        }
+    }
+
+    #[test]
+    fn flatten_lists_spans_depth_first_without_their_subtrees() {
+        let roots = vec![node("a", vec![node("b", vec![node("c", vec![])])])];
+        let mut rows = Vec::new();
+        flatten(roots, 0, &mut rows);
+        let shape: Vec<(usize, &str, usize)> = rows
+            .iter()
+            .map(|r| (r.depth, r.span.name.as_str(), r.span.children.len()))
+            .collect();
+        assert_eq!(shape, vec![(0, "a", 0), (1, "b", 0), (2, "c", 0)]);
+    }
+
+    #[test]
+    fn movement_keys_scroll_open_details_instead_of_the_tree() {
+        let mut state = TracesState::default();
+        state.set_tree("t".to_string(), vec![node("a", vec![]), node("b", vec![])]);
+        state.focus_tree = true;
+        state.detail = true;
+        state.on_key(KeyEvent::from(KeyCode::Char('j')));
+        assert_eq!(
+            (state.tree_state.selected(), state.detail_scroll),
+            (Some(0), 1)
+        );
+    }
 }
