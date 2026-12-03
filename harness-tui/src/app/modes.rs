@@ -107,6 +107,9 @@ pub(crate) struct ModeWrites {
     confirmed: HashSet<String>,
     /// Deleted sessions: a late answer for one changes nothing.
     forgotten: HashSet<String>,
+    /// Sessions whose choice was cleared with `:perm off`, and no new one
+    /// made since: their messages go out without a write.
+    cleared: HashSet<String>,
 }
 
 impl ModeWrites {
@@ -189,6 +192,8 @@ impl ModeWrites {
     /// choice confirmed. `Some(number)`: issue it now. `None`: a write is
     /// pending, so it waits behind that one; a later choice replaces it.
     pub(crate) fn choose(&mut self, session_id: &str, mode: &str, unsent: bool) -> Option<u64> {
+        // A new choice after `:perm off` needs its own confirmation.
+        self.cleared.remove(session_id);
         if unsent || self.needs_mode(session_id) {
             self.pick(session_id, mode);
         }
@@ -233,6 +238,11 @@ impl ModeWrites {
         if self.forgotten.contains(session_id) {
             return Some(false);
         }
+        // `:perm off`: no write to wait for, and none of the cleared
+        // choice's failures counts, until a new choice is made.
+        if self.cleared.contains(session_id) {
+            return Some(true);
+        }
         if self.busy(session_id) || self.has_queued(session_id) {
             return None;
         }
@@ -260,6 +270,10 @@ impl ModeWrites {
         self.chosen.remove(session_id);
         self.needed.remove(session_id);
         self.queued.remove(session_id);
+        // The release decision knows it: what was prepared or held goes out
+        // without a write, and a failure of the cleared choice is not one.
+        self.last_ok.remove(session_id);
+        self.cleared.insert(session_id.to_string());
     }
 
     /// The session is gone.
@@ -272,6 +286,7 @@ impl ModeWrites {
         self.chosen.remove(session_id);
         self.needed.remove(session_id);
         self.confirmed.remove(session_id);
+        self.cleared.remove(session_id);
         self.forgotten.insert(session_id.to_string());
     }
 }
@@ -279,6 +294,31 @@ impl ModeWrites {
 #[cfg(test)]
 mod tests {
     use super::{Gate, GateDiscovery, ModeGate, ModeWrites, mode_gate};
+
+    #[test]
+    fn perm_off_releases_even_after_its_choice_failed_until_a_new_choice() {
+        let mut writes = ModeWrites::default();
+        // The first message's write for `full` failed: nothing went out.
+        writes.pick("s", "full");
+        writes.need("s", true);
+        writes.begin("s");
+        writes.settle("s", false);
+        let failed = writes.ready("s");
+        // The message is retried, and `:perm off` comes while its skills
+        // resolve: no write, and it goes out.
+        writes.need("s", true);
+        writes.clear_choice("s");
+        let write = writes.begin("s");
+        let cleared = writes.ready("s");
+        // A new choice before the release needs its own confirmation.
+        let issued = writes.choose("s", "auto", true).is_some();
+        let pending = writes.ready("s");
+        writes.settle("s", false);
+        assert_eq!(
+            (failed, write, cleared, issued, pending, writes.ready("s")),
+            (Some(false), None, Some(true), true, None, Some(false))
+        );
+    }
 
     #[test]
     fn only_the_latest_discovery_answer_applies_and_a_failure_keeps_holding() {
