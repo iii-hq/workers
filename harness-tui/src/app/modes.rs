@@ -37,6 +37,8 @@ pub(crate) struct ModeWrites {
     needed: HashSet<String>,
     /// Sessions whose latest issued write was confirmed.
     confirmed: HashSet<String>,
+    /// Deleted sessions: a late answer for one changes nothing.
+    forgotten: HashSet<String>,
 }
 
 impl ModeWrites {
@@ -133,6 +135,9 @@ impl ModeWrites {
     /// session's latest choice and it succeeded, that choice is confirmed.
     /// Returns the queued choice now issued, with its number.
     pub(crate) fn settle(&mut self, session_id: &str, ok: bool) -> Option<(String, u64)> {
+        if self.forgotten.contains(session_id) {
+            return None;
+        }
         self.in_flight.remove(session_id);
         self.last_ok.insert(session_id.to_string(), ok);
         if self.reserved.contains(session_id) {
@@ -156,6 +161,10 @@ impl ModeWrites {
     /// chosen mode, only a confirmed latest write is success; "no write
     /// happened" is not. Other sessions send unless the last write failed.
     pub(crate) fn ready(&self, session_id: &str) -> Option<bool> {
+        // A deleted conversation takes nothing any more.
+        if self.forgotten.contains(session_id) {
+            return Some(false);
+        }
         if self.busy(session_id) || self.has_queued(session_id) {
             return None;
         }
@@ -187,6 +196,7 @@ impl ModeWrites {
         self.chosen.remove(session_id);
         self.needed.remove(session_id);
         self.confirmed.remove(session_id);
+        self.forgotten.insert(session_id.to_string());
     }
 }
 
@@ -262,6 +272,17 @@ mod tests {
             (after_failure, writes.needs_mode("s")),
             ((true, Some("auto".to_string())), false)
         );
+    }
+
+    #[test]
+    fn a_deleted_session_is_never_ready_even_when_its_write_lands() {
+        let mut writes = ModeWrites::default();
+        first_message(&mut writes, "s", "full");
+        writes.begin("s");
+        // The conversation is deleted while its write is on the wire.
+        writes.forget("s");
+        let issued = writes.settle("s", true);
+        assert_eq!((issued, writes.ready("s")), (None, Some(false)));
     }
 
     #[test]

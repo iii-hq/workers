@@ -1690,6 +1690,13 @@ impl App {
         needs_mode: bool,
         result: Result<(), String>,
     ) {
+        // The conversation was deleted meanwhile: no mode write and no send,
+        // whichever branch this would take. Another conversation being
+        // shown is no reason to drop it.
+        if self.sessions.is_deleted(&session_id) {
+            self.dropped_for_deleted(text);
+            return;
+        }
         if let Err(e) = result {
             // No write for this message; a choice made meanwhile still goes.
             if needs_mode
@@ -1728,6 +1735,15 @@ impl App {
             },
         );
         self.release_parked(&session_id, error);
+    }
+
+    /// A message whose conversation was deleted before it could go out.
+    fn dropped_for_deleted(&mut self, text: String) {
+        self.remember(text);
+        self.notify(
+            "Message not sent: its conversation was deleted (the text is in history)",
+            Tone::Warn,
+        );
     }
 
     /// The parked first message of the session goes out once no mode write
@@ -2785,6 +2801,18 @@ impl App {
                 needs_mode,
                 result,
             } => self.on_prepared(session_id, message_id, text, request, needs_mode, result),
+            // Its conversation was deleted meanwhile: nothing more to do,
+            // only a failed message's text is kept.
+            Reply::Sent {
+                session_id,
+                text,
+                result,
+                ..
+            } if self.sessions.is_deleted(&session_id) => {
+                if result.is_err() {
+                    self.dropped_for_deleted(text);
+                }
+            }
             Reply::Sent {
                 session_id,
                 message_id,
@@ -2802,6 +2830,7 @@ impl App {
                     Err(e) => self.send_failed(&session_id, &message_id, text, false, e),
                 }
             }
+            Reply::ModeSet { session_id, .. } if self.sessions.is_deleted(&session_id) => {}
             Reply::ModeSet { session_id, write } => {
                 let ok = write.result.is_ok();
                 let failed = match write.result {

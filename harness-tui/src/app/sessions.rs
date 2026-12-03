@@ -102,6 +102,11 @@ impl SessionBook {
         true
     }
 
+    /// Deleted while this TUI ran: late answers for it are dropped.
+    pub(crate) fn is_deleted(&self, session_id: &str) -> bool {
+        self.deleted.contains(session_id)
+    }
+
     pub(crate) fn remove(&mut self, session_id: &str) {
         self.rows.retain(|s| s.session_id != session_id);
         self.deleted.insert(session_id.to_string());
@@ -214,6 +219,19 @@ mod tests {
         assert_eq!(
             (book.status("a"), book.status("b")),
             (Some("working"), Some("idle"))
+        );
+    }
+
+    #[test]
+    fn only_a_deleted_session_drops_its_late_replies() {
+        let mut book = SessionBook::default();
+        book.created("left");
+        book.created("gone");
+        // The person switched away from `left` and deleted `gone`.
+        book.remove("gone");
+        assert_eq!(
+            (book.is_deleted("left"), book.is_deleted("gone")),
+            (false, true)
         );
     }
 
