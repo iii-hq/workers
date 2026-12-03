@@ -257,6 +257,18 @@ describe('final core fields', () => {
     })
     expect(gone).toBe('This needs the harness worker. Add it to this project and reload.')
     expect(gone).not.toContain('::')
+    // A git failure shows its first line, whatever language git speaks; the identity refusal shows as it is.
+    const merge = {
+      code: 'GIT_FAILED',
+      message:
+        "GIT_FAILED: git merge: Identidade do committer desconhecida\n\n*** Por favor, me diga quem você é.\nfatal: não foi possível autodetectar o endereço de e-mail (obtido 'x@Mac.(none)')",
+    }
+    expect(plainMessage(merge)).toBe('git merge: Identidade do committer desconhecida')
+    expect(runWords(merge)).toBe('git merge: Identidade do committer desconhecida')
+    expect(plainMessage({ code: 'GH_FAILED', message: 'gh: HTTP 502\nmore' })).toBe('gh: HTTP 502')
+    expect(plainMessage({ code: 'GIT_FAILED', message: 'x\nstderr' })).toBe('x')
+    const who = plainMessage({ code: 'GIT_IDENTITY_MISSING', message: 'GIT_IDENTITY_MISSING: Git here has no name.' })
+    expect(who).toContain('git config --global user.email')
     expect(plainMessage({ code: 'NOT_SAVED', message: 'x' })).toContain("this API key can't write variables")
     expect(plainMessage({ code: 'RUN_PANIC', message: 'x' })).toBe('The run stopped unexpectedly. Run it again.')
     expect(plainMessage({ code: 'PR_HEAD_CHANGED', message: 'x' })).toBe(

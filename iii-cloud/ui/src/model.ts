@@ -195,6 +195,8 @@ const PLAIN: Record<string, string> = {
   MERGE_CONFLICT: "Your commits conflict with the environment's branch, so they can't come in without resolving them.",
   MERGE_IN_PROGRESS:
     "A merge is still open in your agent's copy of the code: nothing new comes in until it is finished.",
+  GIT_IDENTITY_MISSING:
+    'Git here has no name and email, and the worktree needs a merge commit. Set them with git config --global user.name "Your Name" and git config --global user.email you@example.com, then retry.',
   WORKTREE_PATH_TAKEN: 'The folder for the separate copy of your code is already used by something else.',
   NO_ACCESS: "You don't have access to that in iii cloud.",
   PUSH_REFUSED: 'GitHub refused the push.',
@@ -287,21 +289,24 @@ export const plainMessage = (e: { code: string; message: string }) => {
   const m = e.message.replace(new RegExp(`^(?:${e.code}|[A-Z][A-Z0-9_]{3,}):\\s*`), '')
   const raw = /\n|stderr|\bgh:|\bfatal:|\bexit (?:status|code)\b|^\s*at\s/i.test(m) || m.length > 200 || !m.trim()
   if (PLAIN[e.code] && (raw || !OWN_WORDS.has(e.code))) return PLAIN[e.code]
-  return raw ? GENERIC : m
+  if (!raw) return m
+  // A raw git or gh failure: its first useful line, never git's whole stderr.
+  return /^(?:GIT|GH)_FAILED$/.test(e.code) ? (firstLine(m) ?? GENERIC) : GENERIC
+}
+/** A message's first line (cut at 200), unless it is empty or tool plumbing. */
+const firstLine = (m: string) => {
+  const first = m.split('\n')[0].trim()
+  return !first || /stderr|\bexit (?:status|code)\b/i.test(first)
+    ? null
+    : first.length > 200
+      ? `${first.slice(0, 199)}…`
+      : first
 }
 /** A run error in words: the page's own for its code, else the message's first line (cut), never "Something went wrong" for a long one. */
 export const runWords = (e: { code: string; message: string }) => {
   const w = plainMessage(e)
   if (w !== GENERIC) return w
-  const first = e.message
-    .replace(new RegExp(`^(?:${e.code}|[A-Z][A-Z0-9_]{3,}):\\s*`), '')
-    .split('\n')[0]
-    .trim()
-  return !first || /stderr|\bexit (?:status|code)\b/i.test(first)
-    ? w
-    : first.length > 200
-      ? `${first.slice(0, 199)}…`
-      : first
+  return firstLine(e.message.replace(new RegExp(`^(?:${e.code}|[A-Z][A-Z0-9_]{3,}):\\s*`), '')) ?? w
 }
 /** The files a `MERGE_CONFLICT` lists at the end of its message. */
 export const conflictFiles = (message: string) => message.match(/Conflicting files: (.+?)\.?$/)?.[1].split(', ') ?? []

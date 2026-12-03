@@ -1536,8 +1536,13 @@ async fn prepare_worktree(
                 ])
                 .await?;
             }
-            catch_up(&path, &branch, &origin, &env.branch).await?;
-            (path, Start::Resumed)
+            // Work a merged pull request already carried (a squash leaves its head off the base): start again, never merge it in.
+            if refresh_merged_worktree(gh_bin, top, &path, &branch, &origin).await {
+                (path, Start::Fresh)
+            } else {
+                catch_up(&path, &branch, &origin, &env.branch).await?;
+                (path, Start::Resumed)
+            }
         }
         (Found::New, None) => {
             let path = new_path()?;
@@ -1631,6 +1636,22 @@ async fn catch_up(wt: &Path, branch: &str, origin: &str, env_branch: &str) -> Re
 /// A merge commit of `what` in `wt`. A conflict aborts it and answers the
 /// conflicting files; a merge git refused to begin is git's error.
 async fn merge_commit(wt: &Path, what: &str, message: &str) -> Res<Result<(), Vec<String>>> {
+    // The exit status, never git's words (any language): no identity, no merge commit.
+    if !tool::run(
+        "git",
+        &["var", "GIT_COMMITTER_IDENT"],
+        Some(wt),
+        None,
+        "TOOL_MISSING",
+    )
+    .await?
+    .ok()
+    {
+        return Err(CloudError::new(
+            "GIT_IDENTITY_MISSING",
+            "Git here has no name and email, and the worktree needs a merge commit. Set them with git config --global user.name \"Your Name\" and git config --global user.email you@example.com, then retry.",
+        ));
+    }
     let Err(e) = git(
         wt,
         &["merge", "--no-ff", "--no-edit", "-q", "-m", message, what],
