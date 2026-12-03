@@ -14,6 +14,8 @@ struct Data {
     gone: bool,
     delete_on_append: bool,
     metadata: Value,
+    /// `router::models::get`'s model; unset, the lookup fails as before.
+    model: Value,
 }
 impl Data {
     fn get(&self, scope: &str, key: &str) -> Value {
@@ -89,6 +91,7 @@ impl Data {
                 }
                 Ok(json!({"entry_id":id}))
             }
+            "router::models::get" if !self.model.is_null() => Ok(json!({"model":self.model})),
             "engine::workers::register" => Ok(json!({"success":true})),
             "engine::functions::list" => Ok(json!({"functions":[]})),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
@@ -1188,12 +1191,22 @@ async fn only_the_workflow_worker_may_join_a_budget_ledger() {
     // An agent's send is dispatched by the harness itself.
     let error = iii_sdk::scope(
         invocation_from("harness"),
-        handle(&stack.deps, ledger_send("node-a", ledger)),
+        handle(&stack.deps, ledger_send("node-a", ledger.clone())),
     )
     .await
     .unwrap_err()
     .to_string();
     assert!(error.contains("(caller: harness)"), "{error}");
+    // Only a direct send counts: one an agent dispatches through the harness
+    // is refused even inside the workflow worker's invocation.
+    let error = iii_sdk::scope(
+        invocation_from("workflow"),
+        handle_from_invoke(&stack.deps, ledger_send("node-a", ledger), "agent", false),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("(caller: workflow)"), "{error}");
     let data = stack.data.lock().unwrap();
     assert!(data.get(LEDGER_SCOPE, "wf:r1").is_null());
     assert!(!data.messages.contains_key("node-a"));
@@ -1370,12 +1383,39 @@ async fn sessions_on_one_ledger_share_its_cap_and_both_budgets_must_hold() {
     );
     assert_eq!(report().await.reserved, 0);
 
-    // A collected run's ledger refuses every later generation.
+    // The run ends while generations are in flight: settling them skips the
+    // deleted run ledger and still settles the session's own.
+    let ReserveOutcome::Reserved(in_flight) = reserve(&stack.deps, &roomy, 10, 5).await.unwrap()
+    else {
+        panic!("the run ledger has room");
+    };
+    let ReserveOutcome::Reserved(cancelled) = reserve(&stack.deps, &a, 10, 5).await.unwrap() else {
+        panic!("the run ledger has room");
+    };
     assert!(
         crate::budget::delete_ledger(&stack.deps, "wf:r1")
             .await
             .unwrap()
     );
+    reconcile(&stack.deps, &in_flight, Some(&usage))
+        .await
+        .unwrap();
+    release(&stack.deps, &cancelled).await.unwrap();
+    let own = stack.data.lock().unwrap().get("harness_budget", "roomy");
+    assert_eq!(
+        (own["reserved_tokens"].as_u64(), own["used_tokens"].as_u64()),
+        (Some(0), Some(25))
+    );
+    assert!(
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .get(LEDGER_SCOPE, "wf:r1")
+            .is_null()
+    );
+
+    // A collected run's ledger refuses every later generation.
     let ReserveOutcome::Rejected(BudgetRejection::Unavailable(reason)) =
         reserve(&stack.deps, &a, 1, 1).await.unwrap()
     else {
@@ -1446,5 +1486,75 @@ async fn a_spawned_child_charges_its_parents_run_ledger() {
     assert_eq!(
         seeded.options.budget_ledger,
         Some(tokens_ledger("wf:r1", 100))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cost_only_ledger_needs_pricing_and_caps_spend_by_itself() {
+    use crate::budget::{BudgetRejection, ReserveOutcome, reconcile, reserve};
+    let stack = Stack::new().await;
+    let ledger = crate::types::turn::BudgetLedger {
+        id: "wf:usd".into(),
+        max_total_tokens: None,
+        max_cost_usd: Some(0.25),
+    };
+    // A model without catalog pricing cannot be metered in USD.
+    let mut options = crate::types::turn::tests::record().options;
+    let error = crate::budget::prepare_root(&stack.deps, "a", &mut options, None, Some(&ledger))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("cannot enforce max_cost_usd"), "{error}");
+    assert!(
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .get(LEDGER_SCOPE, "wf:usd")
+            .is_null()
+    );
+
+    // USD per million tokens: 1000 in + 100 out costs at most $0.2.
+    stack.data.lock().unwrap().model = json!({
+        "id": "m", "provider": "p", "context_window": 1_000_000, "max_output_tokens": 1_000,
+        "pricing": {"input": 100.0, "output": 1_000.0},
+    });
+    // No budget of its own: only the run ledger prices the generation.
+    let a = ledger_turn(&stack, "a", None, &ledger).await;
+    assert!(a.options.budget_root_session_id.is_none());
+    let ReserveOutcome::Reserved(first) = reserve(&stack.deps, &a, 1_000, 100).await.unwrap()
+    else {
+        panic!("$0.2 fits in $0.25");
+    };
+    assert!(matches!(
+        reserve(&stack.deps, &a, 1_000, 100).await.unwrap(),
+        ReserveOutcome::Rejected(BudgetRejection::Exceeded(_))
+    ));
+    let usage = crate::types::event::Usage {
+        input: Some(500),
+        output: Some(50),
+        cost_usd: Some(0.125),
+        ..Default::default()
+    };
+    reconcile(&stack.deps, &first, Some(&usage)).await.unwrap();
+    let ReserveOutcome::Reserved(_) = reserve(&stack.deps, &a, 500, 50).await.unwrap() else {
+        panic!("$0.1 fits in the $0.125 left");
+    };
+    let read = super::super::budget::get(
+        &stack.deps,
+        super::super::budget::BudgetLedgerRequest {
+            id: "wf:usd".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let read = serde_json::to_value(read).unwrap();
+    assert_eq!(
+        read["cost_usd"],
+        json!({"total": 0.25, "used": 0.125, "reserved": 0.1, "remaining": 0.025})
+    );
+    assert_eq!(
+        read["tokens"],
+        json!({"total": null, "used": 550, "reserved": 550, "remaining": null})
     );
 }

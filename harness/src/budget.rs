@@ -629,9 +629,14 @@ async fn update(
     change: impl FnOnce(&mut BudgetState),
 ) -> Result<(), HarnessError> {
     let _guard = deps.locks.guard(&lock_key(scope, key)).await;
-    let mut state = load_state(deps, scope, key)
-        .await?
-        .ok_or_else(|| missing(key))?;
+    let Some(mut state) = load_state(deps, scope, key).await? else {
+        // The workflow worker deletes a run's ledger when the run ends, even
+        // with generations in flight: nothing is left to settle there.
+        if scope == LEDGER_SCOPE {
+            return Ok(());
+        }
+        return Err(missing(key));
+    };
     change(&mut state);
     save_state(deps, scope, &state).await
 }

@@ -636,13 +636,16 @@ sessions, so the workflow worker joins every node session to one shared
   any) and on the run ledger; both must have room. A refused generation fails
   the turn as any budget does: `harness::status` reports `status: "failed"`,
   `failure.code: "harness.budget_exceeded"` and a `result_error` naming the
-  limit. A deleted ledger fails it with `harness.budget_unavailable`.
+  limit. A deleted ledger fails the next generation with
+  `harness.budget_unavailable`; a generation already in flight still settles
+  on the session's own budget.
 
 `harness::budget::get { id }` returns `{ id, tokens: { total, used, reserved,
 remaining }, cost_usd: { … } }` (USD; `total` and `remaining` are null for a
-dimension without a cap), or `null` when the ledger does not exist. Any caller
+dimension without a cap), or `null` when the ledger does not exist. Any worker
 may read it. `harness::budget::delete { id }` returns `{ deleted }`; only the
 workflow worker may call it, since deleting a ledger resets its meter.
+`iii-permissions.yaml` denies both to agents.
 
 Risks: every generation reserves its context plus the model's maximum output,
 so parallel sessions can fill a ledger with reservations while `used` is
