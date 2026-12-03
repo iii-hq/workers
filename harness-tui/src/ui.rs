@@ -373,7 +373,7 @@ fn draw_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     } else {
         u16::try_from(approval_lines.len() + 2).unwrap_or(u16::MAX)
     };
-    let queue_height = app.queued.len().min(3) as u16;
+    let queue_height = (app.queued.len() + app.held_messages().len()).min(3) as u16;
     let [transcript, approval, queue, bottom] = Layout::vertical([
         Constraint::Min(3),
         Constraint::Length(approval_height),
@@ -1146,28 +1146,36 @@ fn approval_lines(app: &App, approval: &Approval, width: usize) -> Vec<Line<'sta
 
 fn draw_queue(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let width = area.width as usize;
+    let row = |label: &'static str, id: &str, text: &str, editable: bool| {
+        let editing = app.editing_queued.as_deref() == Some(id);
+        let hint = if editing {
+            Span::styled("editing", theme::accent())
+        } else if editable {
+            Span::styled("↑ edits it", theme::faint())
+        } else {
+            Span::raw("")
+        };
+        headline(
+            vec![
+                Span::styled(label, Style::new().fg(theme::INFO)),
+                Span::styled(one_line(text), theme::muted()),
+            ],
+            vec![hint, Span::raw(" ")],
+            width,
+        )
+    };
+    // The engine's queue first, then what this TUI holds back until the
+    // chosen permission mode is set: the order they will be sent in.
     let lines: Vec<Line<'_>> = app
         .queued
         .iter()
+        .map(|q| row("  ↳ queued  ", &q.entry_id, &q.text(), q.is_direct()))
+        .chain(
+            app.held_messages()
+                .iter()
+                .map(|h| row("  ↳ held  ", &h.id, &h.text, true)),
+        )
         .take(3)
-        .map(|queued| {
-            let editing = app.editing_queued.as_deref() == Some(queued.entry_id.as_str());
-            let hint = if editing {
-                Span::styled("editing", theme::accent())
-            } else if queued.is_direct() {
-                Span::styled("↑ edits it", theme::faint())
-            } else {
-                Span::raw("")
-            };
-            headline(
-                vec![
-                    Span::styled("  ↳ queued  ", Style::new().fg(theme::INFO)),
-                    Span::styled(one_line(&queued.text()), theme::muted()),
-                ],
-                vec![hint, Span::raw(" ")],
-                width,
-            )
-        })
         .collect();
     frame.render_widget(Paragraph::new(lines), area);
 }

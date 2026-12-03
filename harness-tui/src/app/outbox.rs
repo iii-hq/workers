@@ -1,0 +1,234 @@
+//! Messages held back from a new conversation until the permission mode
+//! the person chose for it is set.
+//!
+//! The first message of a conversation this TUI created sets the chosen mode
+//! before it is sent; any message submitted meanwhile, or while a mode write
+//! of a conversation that has not had its first message yet is pending,
+//! waits here, in order, instead of reaching `harness::send`. Held messages
+//! go out one by one once the mode is set and the first message went out;
+//! when the mode could not be set they stay, editable, until the person
+//! acts.
+
+use std::collections::{HashMap, HashSet};
+
+/// Ids of held messages start with it, so they never mix with the engine's
+/// queued entries.
+pub(crate) const HELD_PREFIX: &str = "held-";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Outbox {
+    held: HashMap<String, Vec<Held>>,
+    /// Per session, the send on the wire that later messages wait for (a
+    /// first message setting the chosen mode, or a held message going out),
+    /// by message id: another send's answer never releases it.
+    gating: HashMap<String, String>,
+    /// Sessions this TUI created whose first message has not gone out.
+    unsent: HashSet<String>,
+    /// Sessions whose held messages wait for the person: the mode could not
+    /// be set, or a held message failed to go out.
+    stalled: HashSet<String>,
+    next_id: u64,
+}
+
+impl Outbox {
+    /// This TUI created the session; its first message has not gone out.
+    pub(crate) fn created(&mut self, session_id: &str) {
+        self.unsent.insert(session_id.to_string());
+    }
+
+    pub(crate) fn is_unsent(&self, session_id: &str) -> bool {
+        self.unsent.contains(session_id)
+    }
+
+    /// Whether a message submitted to the session must wait. `mode_busy`:
+    /// a permission-mode write of the session is on the wire.
+    pub(crate) fn must_hold(&self, session_id: &str, mode_busy: bool) -> bool {
+        self.gating.contains_key(session_id)
+            || !self.held(session_id).is_empty()
+            || (self.unsent.contains(session_id) && mode_busy)
+    }
+
+    /// Hold a message at the end of the session's queue; returns how many
+    /// wait.
+    pub(crate) fn hold(&mut self, session_id: &str, text: String) -> usize {
+        self.next_id += 1;
+        let id = format!("{HELD_PREFIX}{}", self.next_id);
+        let queue = self.held.entry(session_id.to_string()).or_default();
+        queue.push(Held { id, text });
+        queue.len()
+    }
+
+    /// Message `message_id` went out to the session; later ones wait for it.
+    pub(crate) fn sending(&mut self, session_id: &str, message_id: &str) {
+        self.gating
+            .insert(session_id.to_string(), message_id.to_string());
+    }
+
+    /// The send of `message_id` to the session answered.
+    pub(crate) fn sent(&mut self, session_id: &str, message_id: &str, ok: bool) {
+        if self.gating.get(session_id).map(String::as_str) == Some(message_id) {
+            self.gating.remove(session_id);
+        }
+        if ok {
+            self.unsent.remove(session_id);
+        }
+    }
+
+    /// Put a message that did not go out back at the head of the queue, so
+    /// the order holds.
+    pub(crate) fn requeue_front(&mut self, session_id: &str, text: String) {
+        self.next_id += 1;
+        let id = format!("{HELD_PREFIX}{}", self.next_id);
+        self.held
+            .entry(session_id.to_string())
+            .or_default()
+            .insert(0, Held { id, text });
+    }
+
+    /// Nothing goes out on its own until the person acts.
+    pub(crate) fn stall(&mut self, session_id: &str) {
+        self.stalled.insert(session_id.to_string());
+    }
+
+    pub(crate) fn resume(&mut self, session_id: &str) {
+        self.stalled.remove(session_id);
+    }
+
+    /// The next held message to send now: none while a send of the session
+    /// is on the wire, while it is stalled, or while a mode write of a
+    /// session still waiting for its first message is pending. The message
+    /// leaves the queue; the caller sends it with `sending`, so the ones
+    /// after it wait.
+    pub(crate) fn next(&mut self, session_id: &str, mode_busy: bool) -> Option<Held> {
+        if self.gating.contains_key(session_id)
+            || self.stalled.contains(session_id)
+            || (self.unsent.contains(session_id) && mode_busy)
+        {
+            return None;
+        }
+        let queue = self.held.get_mut(session_id)?;
+        if queue.is_empty() {
+            return None;
+        }
+        Some(queue.remove(0))
+    }
+
+    pub(crate) fn held(&self, session_id: &str) -> &[Held] {
+        self.held.get(session_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The session a held message waits in.
+    pub(crate) fn session_of(&self, id: &str) -> Option<&str> {
+        self.held
+            .iter()
+            .find(|(_, queue)| queue.iter().any(|h| h.id == id))
+            .map(|(session_id, _)| session_id.as_str())
+    }
+
+    pub(crate) fn edit(&mut self, id: &str, text: String) -> bool {
+        let held = self
+            .held
+            .values_mut()
+            .flat_map(|queue| queue.iter_mut())
+            .find(|h| h.id == id);
+        match held {
+            Some(held) => {
+                held.text = text;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: &str) -> bool {
+        for queue in self.held.values_mut() {
+            if let Some(i) = queue.iter().position(|h| h.id == id) {
+                queue.remove(i);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The session is gone: nothing of it can be sent any more.
+    pub(crate) fn forget(&mut self, session_id: &str) {
+        self.held.remove(session_id);
+        self.gating.remove(session_id);
+        self.unsent.remove(session_id);
+        self.stalled.remove(session_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Outbox;
+
+    fn texts(outbox: &Outbox) -> Vec<&str> {
+        outbox.held("s").iter().map(|h| h.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_second_message_sent_while_the_first_resolves_a_skill_waits_for_it() {
+        let mut outbox = Outbox::default();
+        outbox.created("s");
+        // The first message goes out: its task resolves a skill, then sets
+        // the chosen mode (a write on the wire), then sends.
+        assert!(!outbox.must_hold("s", false));
+        outbox.sending("s", "one");
+        assert!(outbox.must_hold("s", true));
+        outbox.hold("s", "two".to_string());
+        assert_eq!(outbox.next("s", true), None);
+        // The mode is set and the first message went out.
+        outbox.sent("s", "one", true);
+        let next = outbox.next("s", false).map(|h| h.text);
+        assert_eq!((next.as_deref(), outbox.held("s").len()), (Some("two"), 0));
+    }
+
+    #[test]
+    fn a_failed_mode_write_leaves_both_messages_unsent_and_editable() {
+        let mut outbox = Outbox::default();
+        outbox.created("s");
+        outbox.sending("s", "one");
+        outbox.hold("s", "two".to_string());
+        // The mode could not be set and no newer choice waits: the first
+        // message goes back to the head and nothing goes out on its own.
+        outbox.sent("s", "one", false);
+        outbox.requeue_front("s", "one".to_string());
+        outbox.stall("s");
+        assert_eq!(outbox.next("s", false), None);
+        let first = outbox.held("s")[0].id.clone();
+        assert!(outbox.edit(&first, "one, edited".to_string()));
+        assert_eq!(
+            (texts(&outbox), outbox.is_unsent("s")),
+            (vec!["one, edited", "two"], true)
+        );
+    }
+
+    #[test]
+    fn held_messages_go_out_one_at_a_time_in_order() {
+        let mut outbox = Outbox::default();
+        outbox.created("s");
+        outbox.sending("s", "one");
+        outbox.hold("s", "two".to_string());
+        outbox.hold("s", "three".to_string());
+        outbox.sent("s", "one", true);
+        let second = outbox.next("s", false).map(|h| h.text);
+        outbox.sending("s", "two");
+        let blocked = outbox.next("s", false);
+        // Another send's answer does not release the queue.
+        outbox.sent("s", "other", true);
+        let still_blocked = outbox.next("s", false);
+        outbox.sent("s", "two", true);
+        let third = outbox.next("s", false).map(|h| h.text);
+        assert_eq!(
+            (second.as_deref(), blocked, still_blocked, third.as_deref()),
+            (Some("two"), None, None, Some("three"))
+        );
+    }
+}

@@ -3,6 +3,7 @@
 
 mod keys;
 mod modes;
+mod outbox;
 mod sessions;
 
 use std::collections::HashSet;
@@ -16,6 +17,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
 use self::modes::ModeWrites;
+use self::outbox::{HELD_PREFIX, Held, Outbox};
 use self::sessions::SessionBook;
 use crate::composer::Composer;
 use crate::engine::{Engine, SLOW_CALL_TIMEOUT_MS, Subscription, session_filter};
@@ -332,6 +334,9 @@ pub struct App {
     mode_for: Option<(String, String)>,
     /// Permission-mode writes, numbered and serialized per session.
     mode_writes: ModeWrites,
+    /// Messages held back from new conversations until their chosen mode
+    /// is set.
+    outbox: Outbox,
     /// Bumped by every `harness::status` read; older answers drop.
     status_gen: u64,
     /// Bumped by every settings read and every confirmed mode write: a
@@ -501,6 +506,7 @@ impl App {
             pending_mode: None,
             mode_for: None,
             mode_writes: ModeWrites::default(),
+            outbox: Outbox::default(),
             status_gen: 0,
             settings_gen: 0,
             observer_count: 0,
@@ -1312,6 +1318,36 @@ impl App {
     fn submit(&mut self) {
         let text = self.composer.text();
         if text.trim().is_empty() {
+            // Enter on an empty field retries held messages that wait for
+            // the person (the mode could not be set, or a send failed).
+            if let Some(session_id) = self.current.clone()
+                && !self.outbox.held(&session_id).is_empty()
+            {
+                self.outbox.resume(&session_id);
+                self.drain(&session_id);
+            }
+            return;
+        }
+        if let Some(entry_id) = self
+            .editing_queued
+            .take_if(|id| id.starts_with(HELD_PREFIX))
+        {
+            // A held message is edited here: it never reached the engine.
+            self.composer = Composer::default();
+            let session_id = self.outbox.session_of(&entry_id).map(str::to_string);
+            if self.outbox.edit(&entry_id, text.clone()) {
+                self.notify("Held message updated", Tone::Info);
+                if let Some(session_id) = session_id {
+                    self.outbox.resume(&session_id);
+                    self.drain(&session_id);
+                }
+            } else {
+                self.remember(text);
+                self.notify(
+                    "That held message already went out; your text is in history (Up)",
+                    Tone::Warn,
+                );
+            }
             return;
         }
         if let (Some(entry_id), Some(session_id)) =
@@ -1374,15 +1410,65 @@ impl App {
                 // A user root conversation of this TUI: its status events may
                 // show it before a list read does.
                 self.sessions.created(&id);
+                self.outbox.created(&id);
                 self.mode_for = self.pending_mode.take().map(|mode| (id.clone(), mode));
                 id
             }
         };
+        // No message reaches a new conversation before its chosen mode: while
+        // that is pending it waits here, in order, behind the first one.
+        if self
+            .outbox
+            .must_hold(&session_id, self.mode_writes.busy(&session_id))
+        {
+            self.outbox.hold(&session_id, text);
+            // Submitting is the person acting on a stalled queue: try again.
+            self.outbox.resume(&session_id);
+            self.drain(&session_id);
+            let waiting = self.outbox.held(&session_id).len();
+            if waiting > 0 {
+                self.notify(
+                    format!("Held until the permission mode is set ({waiting} waiting · ↑ edits)"),
+                    Tone::Info,
+                );
+            }
+            return;
+        }
+        self.dispatch(session_id, text, false);
+    }
+
+    /// Messages held for the current conversation, oldest first.
+    pub fn held_messages(&self) -> &[Held] {
+        self.current
+            .as_deref()
+            .map_or(&[], |id| self.outbox.held(id))
+    }
+
+    /// Send the session's next held message when nothing holds it back.
+    fn drain(&mut self, session_id: &str) {
+        if let Some(held) = self
+            .outbox
+            .next(session_id, self.mode_writes.busy(session_id))
+        {
+            self.dispatch(session_id.to_string(), held.text, true);
+        }
+    }
+
+    /// Hand one message to `harness::send`; the first message of a new
+    /// conversation sets its chosen mode first. With `gate`, or when it sets
+    /// that mode, later messages of the session wait for its answer.
+    fn dispatch(&mut self, session_id: String, text: String, gate: bool) {
+        let is_current = self.current.as_deref() == Some(session_id.as_str());
+        // The agent profile and default model still apply to a conversation
+        // whose first message has not gone out.
+        let fresh = self.outbox.is_unsent(&session_id) || (is_current && self.fresh);
         let message_id = format!("msg-{}", Uuid::new_v4());
-        self.pending_user = Some((format!("e_idem_{message_id}"), text.clone()));
-        self.scroll = 0;
-        self.sel_item = None;
-        self.view_version += 1;
+        if is_current {
+            self.pending_user = Some((format!("e_idem_{message_id}"), text.clone()));
+            self.scroll = 0;
+            self.sel_item = None;
+            self.view_version += 1;
+        }
 
         let mut options = json!({
             "functions": { "allow": ["*"], "deny": FUNCTION_DENY, "expose": "agent_call" },
@@ -1407,14 +1493,15 @@ impl App {
         let agent_has_model = self.agent_info().is_some_and(|a| a.model.is_some());
         let model = match explicit {
             Some(pair) => Some(pair),
-            None if self.fresh && !agent_has_model => self.default_model(),
+            None if fresh && !agent_has_model => self.default_model(),
             None => None,
         };
-        if self.fresh {
+        if fresh {
             options["agent"] = json!(self.agent);
         }
         let provider = model.as_ref().map(|(p, _)| p.clone()).or_else(|| {
-            self.current_meta()
+            self.sessions
+                .row(&session_id)
                 .and_then(SessionMeta::model_key)
                 .and_then(|k| k.split_once("::"))
                 .map(|(p, _)| p.to_string())
@@ -1462,11 +1549,15 @@ impl App {
             }
             _ => None,
         };
-        // In flight from now on: a choice made meanwhile waits behind it.
+        // In flight from now on: a choice made meanwhile waits behind it,
+        // and so does any message submitted meanwhile.
         let preflight = mode.map(|mode| {
             let (seq, previous) = self.mode_writes.issue(&session_id);
             (seq, previous, mode)
         });
+        if gate || preflight.is_some() {
+            self.outbox.sending(&session_id, &message_id);
+        }
 
         let engine = self.engine.clone();
         self.spawn(async move {
@@ -1732,7 +1823,7 @@ impl App {
     }
 
     fn open_queue(&mut self) {
-        let items: Vec<PickItem> = self
+        let mut items: Vec<PickItem> = self
             .queued
             .iter()
             .filter(|q| q.is_direct())
@@ -1742,6 +1833,11 @@ impl App {
                 value: q.entry_id.clone(),
             })
             .collect();
+        items.extend(self.held_messages().iter().map(|h| PickItem {
+            label: text::truncate(&text::one_line(&h.text), 70),
+            detail: "held".to_string(),
+            value: h.id.clone(),
+        }));
         if items.is_empty() {
             self.notify("The queue is empty", Tone::Info);
             return;
@@ -1864,6 +1960,11 @@ impl App {
                 }
             }
             Purpose::Tree | Purpose::Session => self.open_session(value),
+            Purpose::Queue if value.starts_with(HELD_PREFIX) => {
+                if self.outbox.remove(&value) {
+                    self.notify("Held message removed", Tone::Info);
+                }
+            }
             Purpose::Queue => {
                 if let Some(session_id) = self.current.clone() {
                     // The queue is reloaded from the engine once it answers,
@@ -2256,6 +2357,7 @@ impl App {
             }
             Topic::SessionDeleted => {
                 self.sessions.remove(&session_id);
+                self.outbox.forget(&session_id);
                 if is_current {
                     self.new_chat();
                     self.notify("The conversation was deleted", Tone::Warn);
@@ -2339,6 +2441,60 @@ impl App {
         latest
     }
 
+    /// Only this send's "sending…" echo goes; a later send keeps its own.
+    fn drop_echo(&mut self, message_id: &str) {
+        let entry_id = format!("e_idem_{message_id}");
+        if self
+            .pending_user
+            .as_ref()
+            .is_some_and(|(id, _)| *id == entry_id)
+        {
+            self.pending_user = None;
+        }
+    }
+
+    /// A send to the session failed. With messages held behind it, or a
+    /// newer mode choice now on the wire, it goes back to the head of the
+    /// held ones so the order holds; nothing more goes out on its own
+    /// unless that newer mode gets set. Otherwise the text comes back as a
+    /// draft.
+    fn send_failed(
+        &mut self,
+        session_id: &str,
+        message_id: &str,
+        text: String,
+        mode_failed: bool,
+        error: String,
+    ) {
+        let newer_mode = mode_failed && self.mode_writes.busy(session_id);
+        if self.outbox.held(session_id).is_empty() && !newer_mode {
+            self.on_sent(session_id.to_string(), message_id, text, Err(error));
+            return;
+        }
+        self.drop_echo(message_id);
+        self.outbox.requeue_front(session_id, text);
+        let held = self.outbox.held(session_id).len();
+        if newer_mode {
+            self.notify(
+                format!("Held until the newer permission mode is set: {error}"),
+                Tone::Warn,
+            );
+            return;
+        }
+        self.outbox.stall(session_id);
+        let what = if mode_failed {
+            "The permission mode could not be set"
+        } else {
+            "Send failed"
+        };
+        self.notify(
+            format!(
+                "{what}; nothing was sent, {held} message(s) held (↑ edits, Enter on an empty field sends them): {error}"
+            ),
+            Tone::Error,
+        );
+    }
+
     /// `harness::send` answered for `text`.
     fn on_sent(
         &mut self,
@@ -2367,15 +2523,7 @@ impl App {
                 self.refresh_sessions_soon();
             }
             Err(e) => {
-                // Only this send's echo goes; a later send keeps its own.
-                let entry_id = format!("e_idem_{message_id}");
-                if self
-                    .pending_user
-                    .as_ref()
-                    .is_some_and(|(id, _)| *id == entry_id)
-                {
-                    self.pending_user = None;
-                }
+                self.drop_echo(message_id);
                 // The text comes back to the field it was typed in when that
                 // is an empty, ordinary draft: never over a new draft, into
                 // another conversation's field, or into a field that holds a
@@ -2493,6 +2641,7 @@ impl App {
                 // The write ran before the send: it stands whatever the send
                 // did. A failed or unissued one keeps the chosen mode pending
                 // for the retry; the send's error says why.
+                let mut mode_failed = false;
                 if let Some(preflight) = mode_write {
                     match preflight {
                         Preflight::NotIssued { seq, previous } => {
@@ -2504,27 +2653,61 @@ impl App {
                         }) => {
                             self.mode_confirmed(&session_id, seq, &mode);
                         }
-                        Preflight::Written(_) => {}
+                        Preflight::Written(_) => mode_failed = true,
                     }
+                    // A newer choice that waited for this write goes out now.
                     self.mode_write_settled(&session_id);
                 }
-                self.on_sent(session_id, &message_id, text, result);
+                self.outbox.sent(&session_id, &message_id, result.is_ok());
+                match result {
+                    Ok(()) => {
+                        self.on_sent(session_id.clone(), &message_id, text, Ok(()));
+                        // The first message went out under the chosen mode:
+                        // the held ones follow, one at a time, in order.
+                        self.drain(&session_id);
+                    }
+                    Err(e) => self.send_failed(&session_id, &message_id, text, mode_failed, e),
+                }
             }
             Reply::ModeSet { session_id, write } => {
-                match write.result {
+                let failed = match write.result {
                     Ok(mode) => {
                         if self.mode_confirmed(&session_id, write.seq, &mode) {
                             self.notify(format!("Permissions: {mode}"), Tone::Info);
                         }
+                        None
                     }
                     Err(e) => {
-                        self.notify(format!("Permissions unchanged: {e}"), Tone::Error);
                         if self.current.as_deref() == Some(session_id.as_str()) {
                             self.load_settings();
                         }
+                        Some(e)
+                    }
+                };
+                self.mode_write_settled(&session_id);
+                match failed {
+                    // The chosen mode is set: held messages may go out.
+                    None => {
+                        self.outbox.resume(&session_id);
+                        self.drain(&session_id);
+                    }
+                    Some(e) => {
+                        let held = self.outbox.held(&session_id).len();
+                        if held > 0 && !self.mode_writes.busy(&session_id) {
+                            // No newer choice waits: send nothing under the
+                            // default mode; the messages stay, editable.
+                            self.outbox.stall(&session_id);
+                            self.notify(
+                                format!(
+                                    "The permission mode could not be set; {held} held message(s) not sent (↑ edits, Enter on an empty field sends them): {e}"
+                                ),
+                                Tone::Error,
+                            );
+                        } else {
+                            self.notify(format!("Permissions unchanged: {e}"), Tone::Error);
+                        }
                     }
                 }
-                self.mode_write_settled(&session_id);
             }
             Reply::QueueEdited {
                 session_id,

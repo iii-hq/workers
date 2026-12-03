@@ -546,12 +546,21 @@ impl App {
         };
     }
 
-    /// ↑ on an empty field rewrites the last message waiting in the queue.
+    /// ↑ on an empty field rewrites the last message waiting: the last one
+    /// held back for the chosen mode, else the last in the engine's queue.
     fn edit_last_queued(&mut self) -> bool {
-        let Some(queued) = self.queued.iter().rev().find(|q| q.is_direct()) else {
+        let last = match self.held_messages().last() {
+            Some(held) => Some((held.id.clone(), held.text.clone())),
+            None => self
+                .queued
+                .iter()
+                .rev()
+                .find(|q| q.is_direct())
+                .map(|q| (q.entry_id.clone(), q.text())),
+        };
+        let Some((entry_id, text)) = last else {
             return false;
         };
-        let (entry_id, text) = (queued.entry_id.clone(), queued.text());
         self.editing_queued = Some(entry_id);
         self.composer.set(&text);
         self.notify(
