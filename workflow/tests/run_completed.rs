@@ -149,6 +149,7 @@ fn record(run_id: &str, status: RunStatus) -> WorkflowRunRecord {
         caller_session_id: None,
         caller_fs_root: None,
         title: None,
+        from_run: None,
         idem_key: None,
         usage: Default::default(),
         created_at: 0,

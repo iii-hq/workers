@@ -292,7 +292,7 @@ fn with_submit(policy: Option<Value>, json_node: bool) -> Option<Value> {
 /// needs one of these opts back in with an explicit `functions` (e.g.
 /// `["workflow::start", ...]`, or an explicit `["*"]`); the deny is only injected
 /// on the implicit fallback, so explicit allows win.
-fn node_functions(node: &NodeDef, def: &WorkflowDef) -> Value {
+pub(crate) fn node_functions(node: &NodeDef, def: &WorkflowDef) -> Value {
     node.agent
         .functions
         .clone()
@@ -1118,6 +1118,7 @@ mod tests {
             caller_session_id: None,
             caller_fs_root: None,
             title: None,
+            from_run: None,
             idem_key: None,
             usage: Default::default(),
             created_at: 0,
@@ -2102,6 +2103,17 @@ mod tests {
             ("unsent".into(), ended(NodeState::Cancelled, false, None)),
             ("counted".into(), ended(NodeState::Done, true, Some(5))),
             ("live".into(), ended(NodeState::Running, true, None)),
+            // Settled at start from `from_run`: it never ran here.
+            (
+                "reused".into(),
+                NodeCheckpoint {
+                    state: NodeState::Done,
+                    result_ref: Some("r/reused".into()),
+                    finished_at: Some(1),
+                    reused: true,
+                    ..Default::default()
+                },
+            ),
         ]);
         assert_eq!(newly_ended(&record), vec![]);
         let (deps, _) = recording_deps(false);

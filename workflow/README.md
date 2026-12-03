@@ -132,6 +132,7 @@ for each moved key.
 | `default_functions` | everything except `workflow::*`, `configuration::*`, `approval::*`, `harness::hook::*` and `harness::send` | Dispatch policy of every node without `functions`. From an agent turn it is narrowed to what the caller session may call; see **The node policy** below. |
 | `idempotency_key`, `notify` | none | See [Getting the result back](#getting-the-result-back-dont-poll). |
 | `title` | the call's description | Display title of the run, returned by `workflow::list` and `workflow::status`. Trimmed and cut to 80 characters; blank counts as omitted. When an agent omits it, the pre-call hook fills it from the description the agent gave its `workflow::start` call. A repeated `idempotency_key` returns the original run with its original title. |
+| `from_run` | none | Id of an ended run (completed, failed or cancelled) whose finished nodes this run reuses instead of running them again; see [Reusing an earlier run](#reusing-an-earlier-run). Blank counts as omitted. |
 
 | Node key | Default | Meaning |
 |---|---|---|
@@ -539,11 +540,55 @@ condition on a field of its JSON result holds, as a do-while:
 - Under `max_concurrency`, free slots go to ready uids in node-id order, so an
   earlier node's pass can take a slot before a later node's first pass.
 
+## Reusing an earlier run
+
+`"from_run": "<run id>"` resumes an earlier run after an edit, a failure or a
+stop: each node that run finished is settled `done` at start with its stored
+result, and only the rest run. Send the whole request again with the edits;
+the worker decides per node. A node is reused when all of these hold:
+
+- the earlier run has a `done` node with the same id;
+- the node is unchanged, as the worker stores it: `task`, `reads`, `schema`,
+  `model`, `provider`, `profile`, `system_prompt`, `functions` (with
+  `default_functions` for a node without its own), the folder
+  (`filesystem_root`, else the caller's), `effort`, `fanout`, `when`,
+  `skip_if_read_skipped` and `call`. `label`, `phase`, `timeout_ms`,
+  `retries`, `read_only` and `on_error` may change;
+- every node it reads (or gates on) was reused, so a change reruns the node
+  and every node downstream of it, and nothing else;
+- a node that receives the run `input` gets the same `input`.
+
+A fanout node that passes these keeps the earlier run's array: each copy that
+was `done` is reused and the others run; its readers are reused only when every
+copy was. A changed `fanout` array reruns every copy.
+
+Never reused: the nodes of a loop and every node that reads one (the loop runs
+again from its first pass), a `skipped` node (decided again), and a failed or
+cancelled node, `on_error: "continue"` or not, with its readers. A model or
+folder a node inherits from its caller is part of the node, so a start from
+another model or folder reruns those nodes. A profile edited since the earlier
+run is not detected: the node stores only the profile id.
+
+- A reused node adds no `usage` to the new run: its tokens stay counted in the
+  earlier run. It has no session or start time; `workflow::node-result` on the
+  new run returns its result.
+- The results are copied into the new run, which can itself be a later run's
+  `from_run`. A run is deleted 24 h after it ends; after that `from_run` is
+  refused and the request must run in full.
+- `workflow::start` refuses a `from_run` that names no run (or one already
+  collected), a run still running (stop it with `workflow::stop` or wait), or
+  a run it cannot read. A repeated `idempotency_key` returns the original run
+  before `from_run` is read.
+- `from_run` reads the earlier run's results under the rule `workflow::status`
+  and `workflow::node-result` use: the run id.
+
 ## `workflow::status`
 
 `workflow::status { run_id, details? }` returns `run_id`, `status`, `title`
 (when the run has one), `nodes` (uid → state), `node_errors`, `node_results`, `result`, `result_error`,
-`created_at`, `updated_at`, `phases` and `usage`.
+`created_at`, `updated_at`, `phases` and `usage`. A run started with
+`from_run` also returns `from_run` and `reused_nodes`, the uids settled from it
+(each `done`, and `"reused": true` in `node_details`).
 
 - `nodes` also lists the nodes that have not started as `pending`. An
   unexpanded fanout appears once under its node id; a fanout over an empty

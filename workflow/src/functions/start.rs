@@ -55,6 +55,8 @@ pub struct StartRequest {
     pub caller_fs_root: Option<String>,
     /// Trimmed, at most [`MAX_TITLE_CHARS`] characters, never empty.
     pub title: Option<String>,
+    /// Run id to reuse finished nodes from; trimmed, never empty.
+    pub from_run: Option<String>,
 }
 
 // No `deny_unknown_fields` on the wire structs: a closed published schema lets the
@@ -106,6 +108,14 @@ struct RequestWire {
     /// call from an agent turn, the `workflow::stamp-reply` hook fills it from
     /// the call's description.
     title: Option<String>,
+    /// An ended run (completed, failed or cancelled, kept 24 hours after it ends)
+    /// to resume: a node it finished (`done`) settles with that result instead of
+    /// running again when its id, task, reads, schema, model, provider, profile,
+    /// system_prompt, functions, folder, effort, fanout, when and call are
+    /// unchanged, every node it reads was reused, and `input` is unchanged if it
+    /// receives it. `label`, `phase`, `timeout_ms`, `retries`, `read_only` and
+    /// `on_error` may differ. Nodes of a loop always run again.
+    from_run: Option<String>,
 }
 
 /// One sub-agent session. Its opening message is `task`, followed by its input
@@ -281,7 +291,7 @@ const SHAPE_HINT: &str = "Shape: {\"nodes\":{\"a\":{\"task\":\"<what a does>\"},
     read_only, on_error, when, skip_if_read_skipped, call, effort. A node with `call` runs an \
     fp transform on its input and takes no `task`.\n\
     Top-level keys: nodes (required), input, output, max_concurrency, default_functions, \
-    idempotency_key, title.\n\
+    idempotency_key, title, from_run.\n\
     Omit `model` to run a node on your own model. Omit `output` to return every node no other \
     node reads.";
 
@@ -297,6 +307,7 @@ const TOP_KEYS: &[&str] = &[
     "caller_session_id",
     "caller_fs_root",
     "title",
+    "from_run",
 ];
 const NODE_KEYS: &[&str] = &[
     "task",
@@ -361,6 +372,7 @@ fn key_type(key: &str) -> Option<(&'static [&'static str], &'static str)> {
         "task" | "model" | "provider" | "profile" | "system_prompt" | "filesystem_root"
         | "label" | "phase" | "idempotency_key" | "caller_session_id" | "caller_fs_root"
         | "title" | "effort" => (STRING, "a string"),
+        "from_run" => (STRING, "a run id string"),
         "reads" | "output" => (IDS, "a node id or an array of ids"),
         "fanout" => (IDS, "\"<id>.<path to an array>\" or an array of values"),
         "schema" => (OBJECT, "a JSON Schema object"),
@@ -992,6 +1004,10 @@ fn lower(w: RequestWire) -> StartRequest {
                     .to_string()
             })
             .filter(|t| !t.is_empty()),
+        from_run: w
+            .from_run
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty()),
     }
 }
 
@@ -2515,6 +2531,37 @@ async fn idem_hit(
     }
 }
 
+/// The `from_run` source from its `get_run` and `get_def`: a run that ended, with
+/// its definition. Pure.
+fn reuse_source(
+    id: &str,
+    run: Result<Option<WorkflowRunRecord>, WorkflowError>,
+    def: Result<Option<WorkflowDef>, WorkflowError>,
+) -> Result<(WorkflowRunRecord, WorkflowDef), WorkflowError> {
+    let refuse = |why: String| Err(WorkflowError::InvalidDef(format!("from_run `{id}`{why}")));
+    let gone = ": no such run. A run is deleted 24 hours after it ends; start without \
+                `from_run` to run every node";
+    let run = match run {
+        Ok(Some(run)) => run,
+        Ok(None) => return refuse(gone.into()),
+        Err(WorkflowError::Serde(e)) => return refuse(format!(" cannot be read: {e}")),
+        Err(e) => return Err(e),
+    };
+    if !run.status.is_terminal() {
+        return refuse(format!(
+            " is still running (status `{}`): wait for it to end or stop it with workflow::stop",
+            crate::telemetry::status_label(run.status)
+        ));
+    }
+    match def {
+        Ok(Some(def)) => Ok((run, def)),
+        // The GC deletes the definition before the run record.
+        Ok(None) => refuse(gone.into()),
+        Err(WorkflowError::Serde(e)) => refuse(format!(" cannot be read: {e}")),
+        Err(e) => Err(e),
+    }
+}
+
 /// Count the workflow runs in a caller's ancestry, to bound sub-workflow nesting.
 /// Every workflow node session is reverse-indexed to its run (state::put_session_index
 /// in fire_node), and every run records the session that started it
@@ -2644,6 +2691,21 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         narrow_to_caller(&mut req.definition, &turn, session_id)?;
     }
 
+    // `workflow::status` and `workflow::node-result` read any run by its id, so
+    // reading the source's results here needs no other check. An ended run no
+    // longer changes, so it is read without its lock.
+    let source = match req.from_run.as_deref() {
+        Some(id) => {
+            let run = state::get_run(&deps.iii, id).await;
+            let def = state::get_def(&deps.iii, id).await;
+            let (mut src, src_def) = reuse_source(id, run, def)?;
+            // A Done node whose result is gone reads as Failed, so it runs again.
+            let results = state::load_done_results(&deps.iii, &mut src).await?;
+            Some((src, src_def, results))
+        }
+        None => None,
+    };
+
     let _idem_guard = match &idem_key {
         Some(_) => Some(deps.locks.guard(IDEM_LOCK).await),
         None => None,
@@ -2683,8 +2745,9 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         caller_session_id,
         caller_fs_root: req.caller_fs_root,
         title: req.title,
+        from_run: req.from_run,
         idem_key,
-        // Every attempt is counted from the start.
+        // Every attempt is counted from the start; a reused node adds none.
         usage: crate::types::Usage {
             complete: true,
             ..Default::default()
@@ -2692,6 +2755,23 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         created_at: now,
         updated_at: now,
     };
+
+    if let Some((src, src_def, src_results)) = &source {
+        let reused = crate::reuse::reuse_finished(
+            &req.definition,
+            &mut record,
+            src_def,
+            src,
+            src_results,
+            now,
+        );
+        // Before the record, so a Done checkpoint always has its result stored.
+        // shortcut: one state write per reused node, under the idempotency lock when
+        // a key is set; batch them if large reuses make starts slow.
+        for (uid, result) in &reused {
+            state::put_node_result(&deps.iii, &run_id, uid, result).await?;
+        }
+    }
 
     state::put_run(&deps.iii, &record).await?;
 
@@ -5230,6 +5310,60 @@ mod tests {
         assert_eq!(title(json!(long)), Some("é".repeat(79)));
         assert_eq!(title(json!("   ")), None);
         assert_eq!(title(Value::Null), None);
+    }
+
+    #[test]
+    fn from_run_is_a_top_level_key() {
+        let from = |v: Value| flat(|r| r["from_run"] = v).map(|req| req.from_run);
+        assert_eq!(from(json!(" r_1 ")).unwrap().as_deref(), Some("r_1"));
+        assert_eq!(from(json!("  ")).unwrap(), None);
+        assert_eq!(from(Value::Null).unwrap(), None);
+        let err = from(json!(7)).unwrap_err();
+        assert!(
+            err.contains("`from_run` must be a run id string, not a number"),
+            "{err}"
+        );
+        assert!(SHAPE_HINT.contains("from_run"));
+    }
+
+    #[test]
+    fn reuse_source_refuses_a_missing_a_running_and_an_unreadable_run() {
+        let run = |status: &str| -> WorkflowRunRecord {
+            serde_json::from_value(json!({
+                "run_id": "r_1", "step": 0, "status": status, "def_ref": "r_1",
+                "input": {}, "created_at": 0, "updated_at": 0
+            }))
+            .unwrap()
+        };
+        let def = || Ok(Some(well_formed_def()));
+        let refusal = |r: Result<(WorkflowRunRecord, WorkflowDef), WorkflowError>| match r {
+            Err(WorkflowError::InvalidDef(m)) => m,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        for status in ["completed", "failed", "cancelled"] {
+            let (src, _) = reuse_source("r_1", Ok(Some(run(status))), def()).unwrap();
+            assert_eq!(src.run_id, "r_1");
+        }
+        for status in ["running", "awaiting_nodes"] {
+            let msg = refusal(reuse_source("r_1", Ok(Some(run(status))), def()));
+            assert!(
+                msg.contains(&format!("`r_1` is still running (status `{status}`)")),
+                "{msg}"
+            );
+        }
+        let missing = refusal(reuse_source("r_1", Ok(None), def()));
+        assert!(missing.contains("`r_1`: no such run"), "{missing}");
+        // Collected halfway: the definition goes first.
+        let half = refusal(reuse_source("r_1", Ok(Some(run("failed"))), Ok(None)));
+        assert!(half.contains("no such run"), "{half}");
+        let bad = serde_json::from_value::<WorkflowRunRecord>(json!({"run_id": 1})).unwrap_err();
+        let msg = refusal(reuse_source("r_1", Err(WorkflowError::Serde(bad)), def()));
+        assert!(msg.contains("`r_1` cannot be read"), "{msg}");
+        // A failed state read is not a refusal: the caller may retry.
+        assert!(matches!(
+            reuse_source("r_1", Err(WorkflowError::State("timed out".into())), def()),
+            Err(WorkflowError::State(_))
+        ));
     }
 
     #[test]

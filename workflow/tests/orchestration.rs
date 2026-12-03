@@ -13,6 +13,7 @@ use workflow::{
     functions::start::{StartRequest, validate_def},
     functions::tick::{self, TickDecision, decide},
     reconcile::{NodeOutcome, classify_terminal},
+    reuse,
     types::{
         AgentSpec, FanoutSpec, InputSpec, NodeCheckpoint, NodeDef, NodeState, OutputRef, RunStatus,
         WorkflowDef, WorkflowRunRecord,
@@ -112,6 +113,7 @@ fn new_record(def_input: Value) -> WorkflowRunRecord {
         caller_session_id: None,
         caller_fs_root: None,
         title: None,
+        from_run: None,
         idem_key: None,
         usage: Default::default(),
         created_at: 0,
@@ -1876,4 +1878,304 @@ fn a_function_node_gated_on_a_session_node() {
     ));
     assert_eq!(record.nodes["dedupe"].state, NodeState::Skipped);
     assert_eq!(record.nodes["report"].state, NodeState::Skipped);
+}
+
+// ---------------------------------------------------------------------------
+// from_run: a new run settles the nodes an earlier run finished, unchanged
+// ---------------------------------------------------------------------------
+
+/// `a` (JSON) → `b`; `c` on its own; `d` reads `b` and `c`.
+fn reuse_request() -> Value {
+    json!({"nodes": {
+        "a": {"task": "Plan.", "schema": {"type": "object"}},
+        "b": {"task": "Build.", "reads": "a"},
+        "c": {"task": "Check."},
+        "d": {"task": "Report.", "reads": ["b", "c"]}
+    }})
+}
+
+fn reuse_def(edit: impl FnOnce(&mut Value)) -> WorkflowDef {
+    let mut request = reuse_request();
+    edit(&mut request);
+    flat_def(request)
+}
+
+/// Drives a run of `def` until it ends, each fired uid answering `answer(uid)`
+/// (`None` fails it). The ended record, status set, and its results.
+fn run_to_end(
+    def: &WorkflowDef,
+    input: Value,
+    answer: impl Fn(&str) -> Option<Value>,
+) -> (WorkflowRunRecord, BTreeMap<String, Value>) {
+    let mut record = new_record(input);
+    let mut results = BTreeMap::new();
+    loop {
+        match drive_step(def, &mut record, &results) {
+            TickDecision::Fire(uids) => {
+                for uid in uids {
+                    match answer(&uid) {
+                        Some(v) => complete(&mut record, &mut results, &uid, v),
+                        None => complete_with_error(&mut record, &uid, "boom"),
+                    }
+                }
+            }
+            TickDecision::Finalize(status) => {
+                record.status = status;
+                return (record, results);
+            }
+            TickDecision::Park => panic!("parked"),
+        }
+    }
+}
+
+fn answer(uid: &str) -> Option<Value> {
+    Some(if uid == "a" {
+        json!({"plan": 1})
+    } else {
+        json!(format!("{uid} out"))
+    })
+}
+
+/// A new run of `def` started with `from_run` naming `src`.
+fn resume(
+    def: &WorkflowDef,
+    input: Value,
+    src_def: &WorkflowDef,
+    (src, src_results): &(WorkflowRunRecord, BTreeMap<String, Value>),
+) -> (WorkflowRunRecord, BTreeMap<String, Value>) {
+    let mut record = new_record(input);
+    record.run_id = "r_new".into();
+    let results = reuse::reuse_finished(def, &mut record, src_def, src, src_results, 5);
+    (record, results)
+}
+
+fn reused(record: &WorkflowRunRecord) -> Vec<&str> {
+    record
+        .nodes
+        .iter()
+        .filter(|(_, cp)| cp.reused)
+        .map(|(uid, _)| uid.as_str())
+        .collect()
+}
+
+#[test]
+fn an_unchanged_request_reuses_every_node_and_completes_at_once() {
+    let def = reuse_def(|_| {});
+    let src = run_to_end(&def, json!({"q": 1}), answer);
+    assert_eq!(src.0.status, RunStatus::Completed);
+    let (mut record, results) = resume(&def, json!({"q": 1}), &def, &src);
+    assert_eq!(reused(&record), ["a", "b", "c", "d"]);
+    let a = &record.nodes["a"];
+    assert_eq!(
+        (a.state, a.result_ref.as_deref(), a.finished_at),
+        (NodeState::Done, Some("r_new/a"), Some(5))
+    );
+    assert_eq!((a.session_id.as_ref(), a.pending_at), (None, None));
+    assert_eq!(results, src.1);
+    assert!(matches!(
+        drive_step(&def, &mut record, &results),
+        TickDecision::Finalize(RunStatus::Completed)
+    ));
+    assert_eq!(dag::gather_output(&def, &record, &results), json!("d out"));
+}
+
+#[test]
+fn an_edited_task_reruns_that_node_and_its_readers() {
+    let def = reuse_def(|_| {});
+    let src = run_to_end(&def, json!({}), answer);
+    let edited = reuse_def(|r| r["nodes"]["b"]["task"] = json!("Build it again."));
+    let (mut record, mut results) = resume(&edited, json!({}), &def, &src);
+    assert_eq!(reused(&record), ["a", "c"]);
+    assert_eq!(fired(drive_step(&edited, &mut record, &results)), ["b"]);
+    complete(&mut record, &mut results, "b", json!("b v2"));
+    assert_eq!(fired(drive_step(&edited, &mut record, &results)), ["d"]);
+    complete(&mut record, &mut results, "d", json!("d v2"));
+    assert!(matches!(
+        drive_step(&edited, &mut record, &results),
+        TickDecision::Finalize(RunStatus::Completed)
+    ));
+
+    // A run that reused nodes is itself a source: its results are its own.
+    record.status = RunStatus::Completed;
+    let (again, again_results) = resume(&edited, json!({}), &edited, &(record, results));
+    assert_eq!(reused(&again), ["a", "b", "c", "d"]);
+    assert_eq!(again_results["b"], json!("b v2"));
+}
+
+#[test]
+fn an_added_node_runs_alone() {
+    let def = reuse_def(|_| {});
+    let src = run_to_end(&def, json!({}), answer);
+    let added = reuse_def(|r| r["nodes"]["e"] = json!({"task": "Extend.", "reads": "a"}));
+    let (mut record, results) = resume(&added, json!({}), &def, &src);
+    assert_eq!(reused(&record), ["a", "b", "c", "d"]);
+    assert_eq!(fired(drive_step(&added, &mut record, &results)), ["e"]);
+}
+
+#[test]
+fn a_changed_schema_reruns_its_node_and_its_readers_only() {
+    let def = reuse_def(|_| {});
+    let src = run_to_end(&def, json!({}), answer);
+    let changed = reuse_def(|r| {
+        r["nodes"]["a"]["schema"] =
+            json!({"type": "object", "properties": {"plan": {"type": "integer"}}})
+    });
+    let (mut record, mut results) = resume(&changed, json!({}), &def, &src);
+    assert_eq!(reused(&record), ["c"]);
+    assert_eq!(fired(drive_step(&changed, &mut record, &results)), ["a"]);
+    complete(&mut record, &mut results, "a", json!({"plan": 2}));
+    assert_eq!(fired(drive_step(&changed, &mut record, &results)), ["b"]);
+    complete(&mut record, &mut results, "b", json!("b v2"));
+    assert_eq!(fired(drive_step(&changed, &mut record, &results)), ["d"]);
+}
+
+#[test]
+fn a_failed_run_resumes_from_its_finished_nodes() {
+    let def = reuse_def(|_| {});
+    let src = run_to_end(&def, json!({}), |uid| answer(uid).filter(|_| uid != "b"));
+    assert_eq!(src.0.status, RunStatus::Failed);
+    let (mut record, results) = resume(&def, json!({}), &def, &src);
+    assert_eq!(reused(&record), ["a", "c"]);
+    assert_eq!(fired(drive_step(&def, &mut record, &results)), ["b"]);
+}
+
+#[test]
+fn a_cancelled_run_resumes_from_its_finished_nodes() {
+    let def = reuse_def(|_| {});
+    let mut src = new_record(json!({}));
+    let mut src_results = BTreeMap::new();
+    assert_eq!(fired(drive_step(&def, &mut src, &src_results)), ["a", "c"]);
+    complete(&mut src, &mut src_results, "a", json!({"plan": 1}));
+    // workflow::stop: the tick finalizes Cancelled and cancels the live node.
+    src.abort = true;
+    assert!(matches!(
+        drive_step(&def, &mut src, &src_results),
+        TickDecision::Finalize(RunStatus::Cancelled)
+    ));
+    src.status = RunStatus::Cancelled;
+    src.nodes.get_mut("c").unwrap().state = NodeState::Cancelled;
+
+    let (mut record, results) = resume(&def, json!({}), &def, &(src, src_results));
+    assert_eq!(reused(&record), ["a"]);
+    assert_eq!(fired(drive_step(&def, &mut record, &results)), ["b", "c"]);
+}
+
+#[test]
+fn a_fanout_reruns_only_its_unfinished_copies() {
+    let def = flat_def(json!({"nodes": {
+        "read": {"task": "Read.", "fanout": ["x", "y", "z"]},
+        "sum": {"task": "Sum.", "reads": "read"}
+    }}));
+    let src = run_to_end(&def, json!({}), |uid| {
+        (uid != "read#2").then(|| json!(format!("{uid} out")))
+    });
+    assert_eq!(src.0.status, RunStatus::Failed);
+    let (mut record, mut results) = resume(&def, json!({}), &def, &src);
+    assert_eq!(reused(&record), ["read#0", "read#1"]);
+    assert_eq!(
+        record.fanout_src["read"],
+        [json!("x"), json!("y"), json!("z")]
+    );
+    assert_eq!(fired(drive_step(&def, &mut record, &results)), ["read#2"]);
+    complete(&mut record, &mut results, "read#2", json!("read#2 out"));
+    assert_eq!(fired(drive_step(&def, &mut record, &results)), ["sum"]);
+    assert_eq!(
+        dag::gather_input(&def, &record, "sum", &results),
+        json!(["read#0 out", "read#1 out", "read#2 out"])
+    );
+
+    // A changed list reruns every copy.
+    let changed = flat_def(json!({"nodes": {
+        "read": {"task": "Read.", "fanout": ["x", "y", "w"]},
+        "sum": {"task": "Sum.", "reads": "read"}
+    }}));
+    let (record, _) = resume(&changed, json!({}), &def, &src);
+    assert!(reused(&record).is_empty());
+    assert!(record.fanout_src.is_empty(), "the tick expands it afresh");
+
+    // A source whose expansion failed or was skipped has no copies to give.
+    let mut failed = src.clone();
+    failed.0.nodes.insert(
+        "read".into(),
+        NodeCheckpoint {
+            state: NodeState::Failed,
+            ..Default::default()
+        },
+    );
+    let (record, _) = resume(&def, json!({}), &def, &failed);
+    assert!(record.nodes.is_empty() && record.fanout_src.is_empty());
+}
+
+#[test]
+fn a_changed_input_reruns_the_nodes_that_receive_it() {
+    let def = flat_def(json!({"nodes": {
+        "a": {"task": "Plan."},
+        "k": {"task": "Keep.", "fanout": ["x"]},
+        "d": {"task": "Report.", "reads": ["a", "k"]}
+    }}));
+    let src = run_to_end(&def, json!({"q": 1}), answer);
+    let (mut record, results) = resume(&def, json!({"q": 2}), &def, &src);
+    assert_eq!(reused(&record), ["k#0"]);
+    assert_eq!(fired(drive_step(&def, &mut record, &results)), ["a"]);
+}
+
+#[test]
+fn nodes_of_a_loop_and_their_readers_run_again() {
+    let mut def = wave_def(1);
+    def.nodes.insert(
+        "solo".into(),
+        serde_json::from_value(json!({"agent": {"model": "m"}, "input": {"from": "run_input"}}))
+            .unwrap(),
+    );
+    let src = run_to_end(&def, json!({}), |uid| {
+        Some(match uid.contains("verify") {
+            true => json!({"verdict": "pass"}),
+            false => json!("ok"),
+        })
+    });
+    assert_eq!(src.0.status, RunStatus::Completed);
+    let (mut record, results) = resume(&def, json!({}), &def, &src);
+    assert_eq!(reused(&record), ["solo"]);
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        ["kan-12-work", "kan-13-work"]
+    );
+}
+
+#[test]
+fn display_and_retry_fields_may_change() {
+    let def = reuse_def(|_| {});
+    let src = run_to_end(&def, json!({}), answer);
+    let relabelled = reuse_def(|r| {
+        r["nodes"]["b"].as_object_mut().unwrap().extend(
+            json!({"label": "Build", "phase": "p", "timeout_ms": 60_000, "retries": 0,
+                   "read_only": true, "on_error": "continue"})
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+    });
+    let (record, _) = resume(&relabelled, json!({}), &def, &src);
+    assert_eq!(reused(&record), ["a", "b", "c", "d"]);
+
+    // Another caller folder changes where every node runs: nothing is reused.
+    let mut record = new_record(json!({}));
+    record.caller_fs_root = Some("/elsewhere".into());
+    assert!(reuse::reuse_finished(&def, &mut record, &def, &src.0, &src.1, 5).is_empty());
+}
+
+#[test]
+fn a_skipped_node_is_decided_again_and_its_reader_runs() {
+    let def = risk_gated_def();
+    let src = run_to_end(&def, json!({}), |uid| {
+        Some(match uid {
+            "triage" => json!({"risk": "low"}),
+            _ => json!("report"),
+        })
+    });
+    assert_eq!(src.0.nodes["review"].state, NodeState::Skipped);
+    let (mut record, results) = resume(&def, json!({}), &def, &src);
+    assert_eq!(reused(&record), ["triage"]);
+    assert_eq!(fired(drive_step(&def, &mut record, &results)), ["report"]);
+    assert_eq!(state_of(&record, "review"), NodeState::Skipped);
 }
