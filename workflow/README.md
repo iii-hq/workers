@@ -154,7 +154,7 @@ for each moved key.
 | `phase` | none | Group counted in `workflow::status` `phases`. 1 to 80 characters. |
 | `loop` | none | Repeat this node and its `body` while a condition on a field of its result holds; see [Loops](#loops). |
 | `when` | none | Run the node only when a condition on another node's result holds, in `loop.while`'s shape with the node id first: `{"field": "triage.risk", "equals": "high"}`. Otherwise the node is `skipped`; see [Conditional nodes](#conditional-nodes). |
-| `skip_if_read_skipped` | `false` (implied on a `call` node outside a loop) | `true`: the node is skipped too when a node it reads or gates on was skipped, so a skip passes down a chain. |
+| `skip_if_read_skipped` | `false` (implied on a `call` node outside a loop, where `false` does not turn it off) | `true`: the node is skipped too when a node it reads or gates on was skipped, so a skip passes down a chain. |
 | `call` | none | `{"function_id": "fp::…", "args": {…}}` in place of `task`: the node runs an fp transform on its input instead of a session, and is skipped when a node it reads was skipped; see [Function nodes](#function-nodes). |
 
 **The model.** A node that omits `model` and `provider` runs on the caller's
@@ -227,8 +227,9 @@ the entry as written: `"reads": ["plan.summary", "brief"]` delivers
 `{"plan.summary": …, "brief": …}`.
 
 - **At start**: the node needs a `schema`, as for a fanout path (a text node
-  has no fields; a function node's result is JSON without one), must not be a fanout node (its result is an array), and its
-  schema must declare every segment under `properties`. A level without
+  has no fields; a function node without one is read unchecked), must not be
+  a fanout node (its result is an array), and a `schema` it has must declare
+  every segment under `properties`. A level without
   `properties`, or with `additionalProperties`, `anyOf`, `$ref` and the like,
   is not checked.
 - **At run time** a field the result lacks, or a value on the way that is not
@@ -309,8 +310,10 @@ between agents: drop nulls, dedupe, flatten, count votes.
   `timeout_ms`, `retries`, `read_only` and `effort` are refused.
 - **Skips.** A function node is skipped when a node it reads or gates on was
   skipped, as if it set `skip_if_read_skipped: true`, since a transform cannot
-  take the `null` that node delivers. In a loop it is not: it receives `null`
-  and its transform fails, as a node of a loop cannot be skipped.
+  take the `null` that node delivers; `skip_if_read_skipped: false` does not
+  turn this off. In a loop it is not: it receives `null` and its transform
+  fails, as a node of a loop cannot be skipped, so the run fails unless the
+  node has `on_error: "continue"`.
 - **Which functions.** fp value transforms only, the ones that answer
   `{"value": …}` (`fp::compact`, `fp::flatten`, `fp::uniqBy`, `fp::countBy`,
   …), since the call skips the approval gate and every pre-call hook.

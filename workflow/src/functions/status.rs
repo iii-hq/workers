@@ -46,7 +46,8 @@ pub struct StatusResponse {
     /// Per-node state keyed by node uid. Definition nodes that have not started
     /// are `pending`; an unexpanded fanout is listed once under its node id, and so
     /// is a skipped one. `skipped`: the node's `when` did not hold (or it passed on
-    /// a skip); it never ran, and it is neither failed nor cancelled.
+    /// a skip, as a function node does when a node it reads was skipped); it never
+    /// ran, and it is neither failed nor cancelled.
     pub nodes: BTreeMap<String, NodeState>,
     /// Errors for nodes that failed, keyed by node uid — e.g. "no provider
     /// registered for model …". Present so a caller can diagnose a `failed` run

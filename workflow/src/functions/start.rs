@@ -225,7 +225,8 @@ struct Node {
     /// `provider`, `system_prompt`, `functions`, `filesystem_root`,
     /// `timeout_ms`, `retries`, `read_only` or `effort`. From an agent turn the function
     /// must be one your session may call. Outside a loop it is skipped when a node
-    /// it reads was skipped, since a transform cannot take `null`.
+    /// it reads was skipped, since a transform cannot take `null`, even with
+    /// `skip_if_read_skipped: false`. In a loop it receives `null` and fails.
     call: Option<CallSpec>,
     /// Reasoning effort of the node's session: `off`, `minimal`, `low`, `medium`,
     /// `high` or `xhigh` (the provider maps a level the model lacks), or a
