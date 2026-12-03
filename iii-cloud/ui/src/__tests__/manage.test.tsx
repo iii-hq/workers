@@ -156,8 +156,10 @@ describe('the environment page on a phone (Phone-Env)', () => {
     expect(card?.querySelector('.iii-cloud-deptile')?.textContent).toContain('Live')
     expect(card?.textContent).toMatch(/Deployment#\d+ · \w{7}/)
     expect(el.querySelector('[aria-label="Workers"]')).not.toBeNull()
-    // Activity follows (the deployments are their own place).
-    expect(el.querySelector('[aria-label="Activity"]')).not.toBeNull()
+    // Activity follows (the deployments are their own place); the secrets are under it.
+    expect(el.querySelector('[aria-label="Activity"] .iii-cloud-depfoot')?.textContent).toContain(
+      'Secrets and variables',
+    )
     // How the environment gets a deploy is beside Next, under its text on a phone.
     expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-aside')?.textContent).toMatch(/^Deploys from /)
   })
