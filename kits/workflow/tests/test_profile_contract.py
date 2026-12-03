@@ -140,7 +140,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.25", "harness: ^1.11.4", 'iii-directory: ">=1.3.14"', "kanban: ^0.2.7"])
+                          ["version: 0.1.28", 'workflow: ">=0.3.12"', "harness: ^1.11.4", 'iii-directory: ">=1.3.14"', "kanban: ^0.2.7"])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
         self.assertHasAll(self.readme, [f"`{function}`" for function in NEW_FUNCTIONS])
@@ -339,7 +339,7 @@ class ProfileContractTests(unittest.TestCase):
             "explore-<angle>": "read", "design-<stance>": "plan", "refute-<stance>": "check",
             "plan": "plan", "cards": "check", "<k>-work": "work", "<k>-check": "check",
             "<k>-code": "code", "batch-work": "code", "batch-check": "check", "batch-vote": "check",
-            "critic": "check", "refute": "check"})
+            "critic": "check", "refute": "check", "judge": "check"})
         self.assertIn('one node `baseline` = `{"profile":"workflow-verifier","model":"<work model>"',
                       self.profile)
         # The work model's one round goes up to the code model; only a stalled repair reaches plan.
@@ -778,6 +778,64 @@ class ProfileContractTests(unittest.TestCase):
         changelog = (KIT / "CHANGELOG.md").read_text()
         self.assertIn("\n## 0.1.24\n\n- **The planner is read-only in fact.**", changelog)
         self.assertNotRegex(changelog.split("\n## 0.1.23", 1)[0], r"\b(MOT|KAN)-\d")
+
+    def test_review_votes_are_opt_in_and_counted_by_function_nodes(self):
+        defaults = self.profile.split("Defaults:\n`", 1)[1].split("`", 1)[0].split()
+        self.assertHasAll(defaults, ["votes=1", "judges=off"])
+        self.assertHasAll(self.profile, [
+            '"fanout":[<Lenses>],"reads":"critic","when":{"field":"critic.verdict","not_equals":"pass"}',
+            '"schema":VOTES', '`"output":["critic","refute","tally"]`',
+            'or `"any"` once per vote when `votes` is a number',
+            "`votes` is neither a number from 1 to 5 nor 2 to 5 comma-separated words, `judges` is not `on` or `off`",
+            "a finding that more than half of the lenses vote `pass` survives",
+            "one that more than half vote `fail` is refuted",
+            "a null `tally` included, goes to the Follow-ups ticket",
+            # A fanout copy never receives a rerun's input, so a lens copy rerun alone would lose the review.
+            "With `votes` other than `1` there is no rerun: a lost refuter's votes are left out of `tally`."])
+        self.assertHasAll(self.verifier, ["**Every finding** (the task says `The input holds the review`)",
+                                          "`<n>:pass`, `<n>:fail` or `<n>:unsure`"])
+
+    def test_the_vote_pattern_takes_only_numbered_verdicts(self):
+        votes = json.loads(self.profile.split("- VOTES = `", 1)[1].split("`", 1)[0])
+        self.assertEqual(votes["required"], ["verdict", "reasons", "checks", "votes"])
+        pattern = re.compile(votes["properties"]["votes"]["items"]["pattern"])
+        self.assertEqual([v for v in ("1:pass", "2:fail", "12:unsure") if not pattern.search(v)], [])
+        self.assertEqual([v for v in ("0:pass", "1: pass", "1:holds", "a:fail", " 1:pass", "1:pass ")
+                          if pattern.search(v)], [])
+
+    def test_function_nodes_call_only_transforms_the_workflow_worker_allows(self):
+        start = (KIT.parents[1] / "workflow/src/functions/start.rs").read_text()
+        allowed = set(re.findall(r'"(fp::\w+)",', start.split("const CALLABLE", 1)[1].split("];", 1)[0]))
+        decoder, nodes = json.JSONDecoder(), {}
+        for match in re.finditer(r'"([a-z0-9-]+)":(?=\{"reads":"[^"]+","call")', self.profile):
+            nodes[match.group(1)] = decoder.raw_decode(self.profile, match.end())[0]
+        self.assertEqual(sorted(nodes), ["pick", "rank", "tally", "votes-1", "votes-2", "votes-3"])
+        for node_id, node in nodes.items():
+            self.assertEqual(set(node), {"reads", "call", "on_error"}, node_id)  # the worker refuses timeout_ms, retries, read_only
+            self.assertEqual(node["on_error"], "continue", node_id)  # a failed transform must not fail the run
+            self.assertIn(node["call"]["function_id"], allowed, node_id)
+        self.assertEqual(nodes["pick"]["call"], {"function_id": "fp::nth", "args": {"n": -1}})
+        self.assertIn("every node but `rank` and `pick` with", self.profile)
+
+    def test_judges_score_the_panel_and_a_function_node_picks_the_top(self):
+        self.assertHasAll(self.profile, [
+            '"judge":{"profile":"workflow-verifier","model":"<check model>","schema":SCORE,"fanout":["fit","robust","minimal"]',
+            '<judges=on: ,"pick">', "a tie goes to the stance last in `fanout`",
+            "(with judges=on, 3 × deadline_min + 2 × verify_deadline_min + 10)",
+            "`design`, `refute`, `judge`, `plan`"])
+        score = json.loads(self.profile.split("- SCORE = `", 1)[1].split("`", 1)[0])
+        self.assertEqual(score["properties"]["stance"]["enum"], ["minimal", "robust", "fit"])
+        self.assertEqual(score["required"], ["stance", "score", "reasons"])
+        self.assertIn("**A score** (the task says `Mode: judge`)", self.verifier)
+        self.assertIn("An input `pick` names the judges' top-scored proposal", self.planner)
+
+    def test_readme_and_changelog_describe_0128(self):
+        self.assertNotIn("Not in the workflow kit 0.1: judges,", self.readme)
+        self.assertHasAll(self.readme, ["| `votes` | 1 |", "| `judges` | `off` |", "`fp::countBy`",
+                                        "`refute`, `judge`, `plan`"])
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertIn("\n## 0.1.28\n\n- **A review finding can get several votes.**", changelog)
+        self.assertNotRegex(changelog.split("\n## 0.1.25", 1)[0], r"\b(MOT|KAN)-\d")
 
 
 if __name__ == "__main__":

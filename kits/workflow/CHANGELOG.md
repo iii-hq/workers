@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.28
+
+- **A review finding can get several votes.** `votes=3` runs three refuters over every finding of the branch review, where the default runs one refuter per finding. Function nodes of the review run count the votes with fp transforms, with no model turn, and the orchestrator reads the count: a finding more than half of the refuters hold becomes a ticket, one more than half refute is reported as refuted, and any other goes to the Follow-ups ticket. A lost refuter's votes are left out of the count, never counted as a hold, and a lost refuter is not run again.
+- **Refuters can look through different lenses.** `votes=correctness,security,reproduction` runs one refuter per lens, each over every finding: correctness checks whether the code really goes wrong as the finding says, security whether it touches a permission check, a secret or outside input, and reproduction whether a call or a test run by its name shows it. A finding a lens does not reach is judged every way. The same count decides.
+- **Judges can score the design panel.** With `judges=on`, the panel adds one judge per proposal, on the check model, scoring it from 0 to 10 beside the other two and its refutation. Two function nodes sort the scores and pick the top, a tie going to the minimal proposal, and the plan builds on the pick and fixes the flaws its refutation proved. A lost judge leaves the pick to the plan node, as without judges. The design run's deadline grows by one check deadline.
+- **None of these is a default yet.** Each changes the cost of a review or a design run, and a live measurement of cost against quality comes first. `votes=1` and `judges=off` run as before. The kit now needs workflow 0.3.12 (function nodes and `when`).
+
 ## 0.1.25
 
 - **A run's wake reads its title, not its id.** In the chat, the observer row a finished workflow run fired read `workflow r_2746898a9abb4778b5fa59206a2a2bc6`: the wake's `label`, which the agent matches notifications by. The workflow worker's `next` observe now carries an `action` built from the run's title (`Workflow finished: <title>`, or `Workflow finished` for an untitled run), and so does the wake a resume arms for a run it adopts. Every start the orchestrator makes now passes a `title` in the board's words (the card's title, `Validation of` its cards, `Branch review`), so the row reads `Workflow finished: <title>`. Before, its starts had no `title`: the worker filled one from the call's description only when the provider sent one, so most runs were untitled. The label is unchanged.

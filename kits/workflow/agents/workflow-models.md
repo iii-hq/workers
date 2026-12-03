@@ -12,7 +12,7 @@ One row per provider, named as the `provider` field of `router::models::list` na
 Each stage gets the smallest model that does its job well:
 - `plan`: the design and plan nodes and the one repair of a batch whose check stalled: decomposing the goal, design choices that are costly to undo, a root cause the code model missed twice. The most expensive model, on these nodes only.
 - `code`: every node that changes files (the code and solo nodes, the batch's tests and repairs), a hard ticket's work, and the nodes the work model gets one round on: a retry, every ticket of the last round and the synthesis. Under `models=mixed` a light card's code or solo node runs on the `work` model at `low` effort instead, until a retry or the last round. A row with no `code` cell uses its `check` cell.
-- `check`: every ticket, batch and card check, the critic, every refuter and the second vote on a Hard pass, the design's and the review's: adversarial review.
+- `check`: every ticket, batch and card check, the critic, every refuter and the second vote on a Hard pass, the design's and the review's, and every judge of the design panel: adversarial review.
 - `work`: the baseline and the plain flow's work nodes: running commands, reading and reporting.
 - `read`: the explore nodes: reading and summarizing the repository. A row with no `read` cell uses its `work` cell.
 
