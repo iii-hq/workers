@@ -5,7 +5,17 @@ import { Button } from '@iii-dev/console-ui'
 import type { ReactNode } from 'react'
 import { AgentControls, type BarMark } from './AgentRow'
 import { canOpenChat, lostDraft, openAgentChat } from './handoff'
-import { agentAsks, agentScope, minutesLabel, plural, sendLabel, UNSENT, unsent, waitsFor } from './model'
+import {
+  agentAsks,
+  agentScope,
+  chatDidntStart,
+  minutesLabel,
+  plural,
+  sendLabel,
+  UNSENT,
+  unsent,
+  waitsFor,
+} from './model'
 import type { AgentRun, Status } from './types'
 
 /** Where the agent is: what the bar and the window say, and which of them show it. */
@@ -83,6 +93,10 @@ export function checkBar(x: {
   running: boolean
   /** The problems the agent has to fix. */
   problems: number
+  /** How many problems lock Deploy (`blockingCount`): the number the stopped and given-up notices say. */
+  locks: number
+  /** The page knows the person pressed Stop (`hub.stopped`); a stop by anything else is "Your agent stopped". */
+  byYou: boolean
   folder?: string
   nudge: { line: string; chat: boolean } | null
   canAsk: boolean
@@ -131,23 +145,22 @@ export function checkBar(x: {
       chat: float ? 'Talk to it in the chat' : 'Open chat',
     })
   }
-  if (a.state === 'stopped' && !x.ready && !x.running && problems)
+  const locks = x.locks
+  // A chat that never started is said by the page's own notice ("The chat didn't start"): not twice.
+  if (a.state === 'stopped' && !x.ready && !x.running && locks && !chatDidntStart(s))
     return {
       phase: 'stopped',
       mark: 'dashed',
-      title: 'You stopped your agent',
-      sub: `${plural(problems, 'problem')} ${problems === 1 ? 'is' : 'are'} still its to fix.`,
-      acts: (
-        <Button variant="secondary" disabled={!x.canAsk} onClick={x.ask}>
-          {sendLabel(s, 'ready', 'Fix with your agent')}
-        </Button>
-      ),
+      title: x.byYou ? 'You stopped your agent' : 'Your agent stopped',
+      // The worker's own reason, when it gives one, alone.
+      sub: a.note || `${plural(locks, 'problem')} ${locks === 1 ? 'is' : 'are'} still its to fix.`,
+      acts: null,
     }
-  if (a.state === 'done' && !x.ready && !x.running && problems)
+  if (a.state === 'done' && !x.ready && !x.running && locks)
     return {
       phase: 'gaveup',
       mark: 'warn',
-      title: `Your agent couldn't fix ${plural(problems, 'problem')}`,
+      title: `Your agent couldn't fix ${plural(locks, 'problem')}`,
       sub: 'It stopped before everything was fixed. Read what it tried in its chat, ask it to finish, or check again.',
       acts: (
         <span className="iii-cloud-agent-acts">

@@ -4,8 +4,11 @@
   flex: 0 1 320px;
   min-width: 160px;
 }
+/* The check's Find: 200 px wide as the board draws it (not a basis the row can squeeze), 28 px high like the pills. */
 [data-iii-ui='iii-cloud'] .iii-cloud-find-small {
-  flex-basis: 200px;
+  flex: 0 0 200px;
+  min-width: 0;
+  height: 28px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-find-small input {
   height: 28px;

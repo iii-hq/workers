@@ -93,17 +93,18 @@ describe('What the check found', () => {
     expect(pills).toEqual(['All 6', 'Locks Deploy 0', 'Warnings 2', 'Notes 4'])
     expect(el.querySelector('[role=tab][aria-selected=true]')?.textContent).toBe('All 6')
     expect(el.querySelector('input[aria-label="Find in the findings"]')?.getAttribute('placeholder')).toBe('Find in 6')
-    // An empty group is named too, folded.
+    // Nothing locks Deploy: a quiet row says so, not a fold that opens nothing.
+    expect(el.querySelector('.iii-cloud-cs-clear')?.textContent).toBe('Nothing locks Deploy')
     const heads = [...el.querySelectorAll('.iii-cloud-cs-fhead')]
-    expect(heads.map((h) => h.textContent)).toEqual(['Locks Deploy· 0', 'Warnings· 2', 'Notes· 4'])
-    expect(heads.map((h) => h.getAttribute('aria-expanded'))).toEqual(['false', 'true', 'true'])
+    expect(heads.map((h) => h.textContent)).toEqual(['Warnings· 2', 'Notes· 4'])
+    expect(heads.map((h) => h.getAttribute('aria-expanded'))).toEqual(['true', 'true'])
   })
 
-  it('shows five of a group, then "Show N more" opens the rest; what locks Deploy is never behind it', async () => {
+  it('shows five of a group, then "Show N more" opens the rest, what locks Deploy too', async () => {
     await mount(<Card rows={many(7, 6, 16)} />)
     const [lock, warn, note] = groups()
-    expect(titles(lock)).toHaveLength(7)
-    expect(lock.querySelector('.iii-cloud-cs-fmore')).toBeNull()
+    expect(titles(lock)).toHaveLength(5)
+    expect(lock.querySelector('.iii-cloud-cs-fmore')?.textContent).toBe('Show 2 more problems')
     expect(titles(warn)).toHaveLength(5)
     expect(warn.querySelector('.iii-cloud-cs-fmore')?.textContent).toBe('Show 1 more warning')
     expect(note.querySelector('.iii-cloud-cs-fmore')?.textContent).toBe('Show 11 more notes')
@@ -120,7 +121,7 @@ describe('What the check found', () => {
 
   it('folds a group by its head and opens it again', async () => {
     await mount(<Card rows={many(0, 6, 2)} />)
-    const head = () => el.querySelectorAll('.iii-cloud-cs-fhead')[1] as HTMLElement
+    const head = () => el.querySelectorAll('.iii-cloud-cs-fhead')[0] as HTMLElement
     await click(head())
     expect(head().getAttribute('aria-expanded')).toBe('false')
     expect(groups()[1].querySelectorAll('.iii-cloud-cs-found')).toHaveLength(0)

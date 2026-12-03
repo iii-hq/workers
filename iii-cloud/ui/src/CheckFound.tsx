@@ -1,5 +1,5 @@
 // What the check found, as a card that is built to grow: a header with its counts (filters and a find box once there
-// are more than a few), one fold per group (what locks Deploy first), five of a group then "Show more", the list
+// are more than a few), one fold per group (what locks Deploy first, or a quiet row saying nothing does), five of a group then "Show more", the list
 // scrolling with its group heads pinned, and the one in evidence beside it.
 import { SearchField, SegmentedControl } from '@iii-dev/console-ui'
 import { ChevronDown } from 'lucide-react'
@@ -16,6 +16,10 @@ export type FoundRow = {
   mark: Mark
   title: string
   where: string
+  /** `where` is a location: mono. */
+  mono?: boolean
+  /** Who fixes it, for a problem (a warning or a note has no owner). */
+  owner?: 'you' | 'agent'
   explain?: string | null
 }
 export type FoundFilter = 'all' | FoundGroup
@@ -47,7 +51,6 @@ export function CheckFound({
   onQuery,
   picked,
   onPick,
-  fixAll,
   empty,
   detail,
 }: {
@@ -62,7 +65,6 @@ export function CheckFound({
   /** The finding in evidence (its `id`), if one is. */
   picked: string | null
   onPick: (id: string) => void
-  fixAll?: ReactNode
   /** What the list says with nothing to list. */
   empty: string
   detail: ReactNode
@@ -125,19 +127,27 @@ export function CheckFound({
     <SectionCard title="What the check found" count={rows.length} end={tools} flush>
       <div className="iii-cloud-cs-split">
         <div className="iii-cloud-cs-flist">
-          {fixAll ? <div className="iii-cloud-cs-fixall">{fixAll}</div> : null}
           <div className="iii-cloud-cs-fscroll">
             {shown.length ? (
               groups.map((g) => {
                 const own = shown.filter((r) => r.group === g.id)
                 const open = !long || (own.length > 0 && !folded[g.id])
                 const at = own.findIndex((r) => r.id === picked)
-                // What locks Deploy is never behind "Show more": the person has all of it in front of them.
-                const rest = g.id === 'lock' ? 0 : own.length - FIVE
+                const rest = own.length - FIVE
                 const all = !!more[g.id] || at >= FIVE
                 const seen = open ? (all || rest <= 0 ? own : own.slice(0, FIVE)) : []
                 // A long list names every group (an empty one folded away); a short one only the groups it has.
                 if (!own.length && !(long && filter === 'all' && !query.trim())) return null
+                // Nothing locks Deploy: a quiet row, not a fold that opens nothing.
+                if (!own.length && g.id === 'lock')
+                  return (
+                    <div key={g.id} className="iii-cloud-cs-fgroup">
+                      <p className="iii-cloud-cs-clear">
+                        <MarkIcon mark="ok" ring decorative />
+                        Nothing locks Deploy
+                      </p>
+                    </div>
+                  )
                 return (
                   <div key={g.id} className="iii-cloud-cs-fgroup">
                     {long ? (
@@ -162,12 +172,15 @@ export function CheckFound({
                               type="button"
                               className="iii-cloud-cs-found"
                               aria-current={picked === r.id ? 'true' : undefined}
+                              data-owner={r.owner}
                               onClick={() => onPick(r.id)}
                             >
                               <MarkIcon mark={r.mark} />
                               <span className="iii-cloud-cs-fname">
                                 <span>{r.title}</span>
-                                <span className="iii-cloud-cs-fwhere">{r.where}</span>
+                                <span className="iii-cloud-cs-fwhere" data-mono={r.mono ? '' : undefined}>
+                                  {r.where}
+                                </span>
                               </span>
                             </button>
                           </li>

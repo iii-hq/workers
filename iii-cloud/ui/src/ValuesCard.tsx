@@ -121,8 +121,6 @@ export function ValuesCard({
   const [busy, setBusy] = useState(false)
   const v = read.data
   const plan = valuesPlan(v)
-  // Nothing was read and nothing is being read (an older worker): the card has nothing to say.
-  if (!read.loading && !read.error && (!v || !plan.items.length)) return null
   const file = v?.manifest ?? 'the compose file'
   const toSet = [...plan.required, ...plan.asked, ...plan.local, ...plan.optional]
   // What "Skip for now" may skip: never a required name; a name the run here lacks runs with an empty value.
@@ -134,6 +132,8 @@ export function ValuesCard({
     setBusy(false)
   }
   const unreadable = v?.cloud === 'unreadable'
+  // No answer and no error (the read came back for another environment, or in a shape this page doesn't know): said.
+  const noAnswer = !read.loading && !read.error && !v
   return (
     <SectionCard
       title="Secrets and variables"
@@ -149,12 +149,14 @@ export function ValuesCard({
       <div className="iii-cloud-cs-vals">
         {read.loading && !v ? (
           <Skeleton className="iii-cloud-cs-skel" />
-        ) : read.error || unreadable ? (
+        ) : read.error || unreadable || noAnswer ? (
           <p className="iii-cloud-cs-vline">
             <span>
               {read.error
                 ? `The names could not be read: ${plainMessage(read.error)}`
-                : "iii cloud's variables could not be read, so what is set is not known."}
+                : noAnswer
+                  ? "The names could not be read: iii cloud's answer was not this environment's names."
+                  : "iii cloud's variables could not be read, so what is set is not known."}
             </span>
             <button type="button" className="iii-cloud-linkbtn iii-cloud-small" onClick={read.refetch}>
               Try again

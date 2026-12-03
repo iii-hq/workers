@@ -202,25 +202,6 @@
   white-space: nowrap;
   pointer-events: none;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-hist-mark {
-  position: absolute;
-  top: -16px;
-  bottom: 0;
-  border-left: 1px dashed var(--color-ink-faint);
-  pointer-events: none;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-hist-mark > span {
-  position: absolute;
-  top: -2px;
-  left: 5px;
-  font-size: 11px;
-  white-space: nowrap;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-hist-mark[data-flip] > span {
-  right: 5px;
-  left: auto;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-hist-tip {
   position: absolute;
   top: 4px;

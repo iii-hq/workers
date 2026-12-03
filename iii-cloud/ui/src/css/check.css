@@ -779,6 +779,13 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe > li {
   display: inline-flex;
 }
+/* On a phone the steps wrap and a rule would be left alone at a line's end: they are told apart by the gap. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-pipe {
+  column-gap: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-pipe-rule {
+  display: none;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-rule {
   width: 24px;
   height: 1px;
@@ -826,10 +833,17 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-ftools {
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   font-weight: 400;
+}
+/* On a phone the filters take the row and Find the one under it, full width. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-ftools {
+  flex-wrap: wrap;
+  width: 100%;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-ftools .iii-cloud-find-small {
+  flex: 1 1 100%;
 }
 
 /* What it checked: four cells that wrap. */
@@ -894,13 +908,6 @@
   max-height: 452px;
   padding: 6px 12px 12px;
   overflow-y: auto;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fixall {
-  display: flex;
-  padding: 12px 12px 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fixall > button {
-  flex: 1 1 auto;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fgroup {
   display: flex;
@@ -1012,6 +1019,21 @@
   font-weight: 400;
   color: var(--color-ink-faint);
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fwhere[data-mono] {
+  font-family: var(--font-mono);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-clear {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 10px;
+  border-radius: var(--radius-lg);
+  background: var(--color-ok-muted);
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 500;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-none {
   padding: 12px 14px;
 }
@@ -1069,43 +1091,16 @@
   flex-direction: column;
   gap: 10px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fixhead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fixhead h4 {
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fix h4 {
   margin: 0;
   font-size: 13px;
   font-weight: 600;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-tabs {
-  display: inline-flex;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--radius-lg);
-  background: var(--color-panel);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-tabs [role='tab'] {
-  min-height: 28px;
-  padding: 0 12px;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--color-ink-faint);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-tabs [role='tab'][aria-selected='true'] {
-  background: var(--color-surface-selected);
-  color: var(--color-ink);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-tabs [role='tab']:focus-visible {
-  outline: 2px solid var(--color-rule-focus);
-  outline-offset: 1px;
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fixask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fixbody {
   display: flex;
@@ -1154,10 +1149,11 @@
    the pane and not the page; made small it is a pill. Its slot is as tall as nothing and pinned to the pane's foot. */
 [data-iii-ui='iii-cloud'] .iii-cloud-float-slot {
   position: sticky;
-  bottom: 0;
+  /* The pane's own padding is 40 px at the foot: 24 from the bottom, as the board draws it. */
+  bottom: -16px;
   z-index: 2;
   height: 0;
-  margin-top: auto;
+  margin: auto 0 -16px;
   overflow: visible;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-float,
@@ -1181,7 +1177,7 @@
   align-items: center;
   gap: 10px;
   min-height: 52px;
-  padding: 8px 8px 8px 16px;
+  padding: 6px 8px 6px 16px;
   border-bottom: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-float-bot {
@@ -1291,14 +1287,18 @@
 }
 
 /* On a phone the window spans the pane, above the bar with the page's action. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-float-slot {
+  bottom: 0;
+  margin-bottom: 0;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-float {
   right: -4px;
-  bottom: 92px;
+  bottom: 164px;
   width: calc(100% + 8px);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-float-pill {
   right: 0;
-  bottom: 92px;
+  bottom: 164px;
   height: 44px;
 }
 

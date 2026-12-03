@@ -39,7 +39,7 @@ import { CheckHead, PipeLine } from './CheckHead'
 import { ConfigImportDialog } from './ConfigImport'
 import { sameCommit } from './commits'
 import { servingOf } from './EnvOverview'
-import { configAction, findings, groupSame, type Item, location, needsYou } from './findings'
+import { blockingCount, configAction, findings, groupSame, type Item, location, needsYou } from './findings'
 import { canOpenChat, chatOf, handOff, openAgentChat } from './handoff'
 import { hubOf, useActions, useCheckError, useChecking, useLocked } from './hub'
 import { type Mark, MarkIcon } from './marks'
@@ -177,6 +177,12 @@ const sentence = (t: string) => (/[.!?]$/.test(t.trim()) ? t.trim() : `${t.trim(
 const elapsed = (ms: number) => {
   const t = Math.max(0, Math.round(ms / 1000))
   return t < 60 ? `${t} s` : `${Math.floor(t / 60)} min ${t % 60} s`
+}
+/** The plan's own time: the check's, less the local run it waited for (the worker sends no plan time of its own). */
+const planMs = (c: Check) => {
+  const r = c.run
+  const ran = r && !r.reused && r.finished_at ? Date.parse(r.finished_at) - Date.parse(r.started_at) : 0
+  return ran > 0 && ran < c.duration_ms ? c.duration_ms - ran : c.duration_ms
 }
 const agentOn = (s: Status) => !!s.agent && ACTIVE_AGENT.includes(s.agent.state)
 
@@ -876,63 +882,6 @@ function CopyRow({ command }: { command: string }) {
 /** The check's `fix` is written for an agent: "In the worktree, ..." makes no sense to the person. */
 const forPerson = (fix: string) => fix.replace(/^in the worktree,\s*(\S)/i, (_, ch: string) => ch.toUpperCase())
 
-/** "How to fix it": a tablist, With your agent or Yourself (one choice for every row). */
-function FixTabs({
-  tab,
-  setTab,
-  agent,
-  self,
-}: {
-  tab: 'agent' | 'self'
-  setTab: (t: 'agent' | 'self') => void
-  agent: ReactNode
-  /** Null: only the agent can fix it, no tabs. */
-  self: ReactNode | null
-}) {
-  const tabs = [
-    ['agent', 'With your agent'],
-    ['self', 'Yourself'],
-  ] as const
-  return (
-    <div className="iii-cloud-cs-fix">
-      <div className="iii-cloud-cs-fixhead">
-        <h4 id="iii-cloud-cs-fix-h">How to fix it</h4>
-        {self == null ? null : (
-          <div role="tablist" aria-labelledby="iii-cloud-cs-fix-h" className="iii-cloud-cs-tabs">
-            {tabs.map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                id={`iii-cloud-cs-tab-${id}`}
-                aria-selected={tab === id}
-                aria-controls="iii-cloud-cs-tabpanel"
-                tabIndex={tab === id ? 0 : -1}
-                onClick={() => setTab(id)}
-                onKeyDown={(e) => {
-                  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
-                  const next = id === 'agent' ? 'self' : 'agent'
-                  setTab(next)
-                  document.getElementById(`iii-cloud-cs-tab-${next}`)?.focus()
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-      {self == null ? (
-        agent
-      ) : (
-        <div role="tabpanel" id="iii-cloud-cs-tabpanel" aria-labelledby={`iii-cloud-cs-tab-${tab}`}>
-          {tab === 'agent' ? agent : self}
-        </div>
-      )}
-    </div>
-  )
-}
-
 function Rows({ rows }: { rows: Row[] }) {
   return (
     <ul className="iii-cloud-cs-rows">
@@ -1104,8 +1053,10 @@ type Found = {
   stage: 'plan' | 'run' | null
   mark: Mark
   title: string
-  /** Where and who: "iii cloud's plan · your agent". */
+  /** The subline: where it is (`file:line`, `mono`), else the stage or who. */
   where: string
+  mono?: boolean
+  owner?: 'you' | 'agent'
   /** The tag of the detail: "Locks Deploy · iii cloud's plan". */
   tag: string
   kind: 'need' | 'decide' | 'taken' | 'line' | 'run' | 'warn'
@@ -1318,8 +1269,6 @@ export function CheckStage(props: CheckStageProps) {
   const [kind, setKind] = useState<FoundFilter>('all')
   const [word, setWord] = useState('')
   const [small, setSmall] = useState(false)
-  // How to fix it: with the agent or yourself, remembered across rows.
-  const [fixTab, setFixTab] = useState<'agent' | 'self'>('agent')
   // The check this page saw running: when it ends not ready, the agent may start (once).
   const watch = useRef<{ base: string | null } | null>(null)
 
@@ -1918,8 +1867,11 @@ export function CheckStage(props: CheckStageProps) {
   // cloud's plan always locks, one found here only while the check is not deployable.
   // ponytail: a run-only blocker beside a real one counts as locking; the worker names no problem as the lock.
   const lineLocks = (l: Line) =>
-    l.id !== 'local_run' && (!l.item?.problem || l.item.problem.source === 'cloud_plan' || !(c && deployableCheck(c)))
-  const locksN = youN + lines.filter(lineLocks).length
+    !deployable &&
+    l.id !== 'local_run' &&
+    (!l.item?.problem || l.item.problem.source === 'cloud_plan' || !(c && deployableCheck(c)))
+  // The one number the title, the sidebar, the agent's notice and the list's Locks Deploy all say (`blockingCount`).
+  const locksN = blockingCount(s, envId)
   const sha = c ? sha7(c.commit) : ''
   // The local run never ran on a commit iii cloud's plan accepts (a failed run has its own line).
   const runPending = !!c && !running && c.plan.status === 'clean' && !run && !problemsN && !missing.length && !c.ready
@@ -1963,7 +1915,7 @@ export function CheckStage(props: CheckStageProps) {
     : null
   // What the title counts "before <env>": with Deploy open, only what is the person's (the agent's failed run blocks
   // nothing: the line under the title says what was not checked).
-  const blocking = deployable ? youN : locksN
+  const blocking = locksN
   const title = replaced ? (
     `Check ${source} for ${env}`
   ) : running && !working ? (
@@ -2181,6 +2133,8 @@ export function CheckStage(props: CheckStageProps) {
     ready: !!c?.ready,
     running,
     problems: lines.length,
+    locks: locksN,
+    byYou: hubOf(host).stopped(envId),
     folder,
     nudge,
     canAsk,
@@ -2265,7 +2219,7 @@ export function CheckStage(props: CheckStageProps) {
               ? `Blocked: ${plural(planValues, 'value')} iii cloud needs · in Secrets and variables`
               : 'No problems'
       }${shown.plan.at_least ? ', at least' : ''}${planWarn ? ` · ${plural(planWarn, 'warning')}` : ''}${planNote ? ` · ${plural(planNote, 'note')}` : ''}`,
-      state: `done · ${duration(shown.duration_ms)}`,
+      state: `done · ${duration(planMs(shown))}`,
       // A plan that blocks the deploy is where the cause is: it opens, beside a failed run.
       opens: planBlock > 0,
       body: (
@@ -2463,6 +2417,10 @@ export function CheckStage(props: CheckStageProps) {
     i?.problem ? (i.problem.source === 'check_here' ? 'run' : 'plan') : null
   // The agent has this one: it was handed to it (an item without an id of its own goes with any hand-off).
   const covered = (l: Line) => engaged && (l.id == null || inAgentScope(s, l.id))
+  const whereOf = (i: Item | undefined, fallback: string) => {
+    const at = i ? location(i.file, i.line, i.target) : null
+    return at ? { where: at, mono: true } : { where: fallback }
+  }
   const found: Found[] = []
   if (!replaced) {
     for (const g of groupSame(needItems))
@@ -2472,7 +2430,8 @@ export function CheckStage(props: CheckStageProps) {
         stage: stageOf(g[0]),
         mark: 'bad',
         title: g.length > 1 ? `${g[0].title} (${g.length})` : g[0].title,
-        where: 'You',
+        ...whereOf(g[0], 'You'),
+        owner: 'you',
         tag: 'Locks Deploy · yours to fix',
         kind: 'need',
         explain: g[0].detail,
@@ -2487,6 +2446,7 @@ export function CheckStage(props: CheckStageProps) {
         mark: 'bad',
         title: `${env}'s ${o.setting} was changed in iii cloud's console`,
         where: 'You',
+        owner: 'you',
         tag: 'Locks Deploy · yours to decide',
         kind: 'decide',
         explain: null,
@@ -2500,6 +2460,7 @@ export function CheckStage(props: CheckStageProps) {
         mark: 'bad',
         title: takenRow.title,
         where: 'You',
+        owner: 'you',
         tag: 'Locks Deploy · yours to fix',
         kind: 'taken',
         explain: takenRow.detail,
@@ -2516,7 +2477,8 @@ export function CheckStage(props: CheckStageProps) {
         stage,
         mark: mine && l === leader ? 'work' : 'bad',
         title: typeof l.title === 'string' ? l.title : '',
-        where: `${stageName(stage) || 'Deployment'} · your agent${mine ? (l === leader ? ' · fixing' : ' · next') : ''}`,
+        ...whereOf(it, stageName(stage) || 'Deployment'),
+        owner: 'agent',
         tag: `${blocks ? 'Locks Deploy' : "Doesn't lock Deploy"} · ${stage === 'run' ? 'local run' : stage === 'plan' ? "iii cloud's plan" : 'deployment'}`,
         kind: run1 ? 'run' : 'line',
         explain: l.detail,
@@ -2532,7 +2494,7 @@ export function CheckStage(props: CheckStageProps) {
         stage: stageOf(i),
         mark: note ? 'note' : 'warn',
         title: i.title,
-        where: note ? 'Note' : 'Warning',
+        ...whereOf(i, note ? 'Note' : 'Warning'),
         tag: note ? 'Note' : "Doesn't lock Deploy · warning",
         kind: 'warn',
         explain: i.detail,
@@ -2567,73 +2529,73 @@ export function CheckStage(props: CheckStageProps) {
     { id: 'run', ...runLine },
   ]
 
-  /** The fix by the agent, for one row: its state when it has it, else the button that hands it over. */
-  const agentFix = (r: Found) => {
+  /**
+   * How to fix it, for one row: the check's own words (with the commands to copy), then the one way to the agent, a
+   * secondary button with its note, or the agent's state when it has the row. A warning has it too; a note does not.
+   */
+  const fixOf = (r: Found) => {
     const l = r.line
-    if (!l) return null
-    const mine = covered(l)
-    return mine ? (
-      <div className="iii-cloud-cs-fixbody">
-        <p>
-          {agentAsks(s)
-            ? 'Your agent is waiting for your answer in its chat.'
-            : unsent(s.agent)
-              ? 'The message is in the chat. Send it to start your agent.'
-              : l === leader
-                ? 'Your agent is fixing this'
-                : 'Your agent fixes this next'}
-        </p>
-        {canOpenChat(host) && chatOf(s.agent) ? (
-          <Button variant="secondary" onClick={() => void openAgentChat(host, s)}>
-            Open chat
-          </Button>
-        ) : null}
-      </div>
-    ) : (
-      <div className="iii-cloud-cs-fixbody">
-        <p>
-          {`Your agent fixes it ${p?.workspace?.mode === 'checkout' ? 'in your folder' : `in a separate copy of ${source}`} and checks again. Nothing reaches ${env} until you press Deploy.`}
-        </p>
-        <Button
-          variant="primary"
-          disabled={!canAsk || (r.kind === 'run' && settling)}
-          onClick={() =>
-            l.id
-              ? void handOff(host, s, 'ready', undefined, undefined, undefined, { problems: [l.id], call: true })
-              : ask()
-          }
-        >
-          {sendLabel(s, 'ready', 'Fix this with your agent')}
-        </Button>
-      </div>
-    )
-  }
-  /** The fix by the person: the check's words with the commands to copy; the run's: read, fix, run again. */
-  const selfFix = (r: Found) => {
-    if (r.kind === 'run')
-      return (
-        <div className="iii-cloud-cs-fixbody">
-          <p>Read what your computer printed below, fix it in your files, then commit and push.</p>
-          <Button variant="secondary" disabled={running} onClick={checkAgain}>
-            Run again
-          </Button>
-        </div>
-      )
-    const fix = r.item?.fix ? forPerson(r.item.fix) : null
-    if (!fix) return null
-    const commands = [...new Set([...fix.matchAll(/`([^`]+)`/g)].map((m) => m[1]).filter((x) => x.includes(' ')))]
+    const it = r.item
+    const fix = r.kind !== 'run' && it?.fix ? forPerson(it.fix) : null
+    const commands = fix
+      ? [...new Set([...fix.matchAll(/`([^`]+)`/g)].map((m) => m[1]).filter((x) => x.includes(' ')))]
+      : []
+    const asked =
+      l ?? (r.kind === 'warn' && r.group === 'nolock' && !it?.skipped && !configAction(it as Item) ? it : null)
+    if (!l && !asked) return null
+    const mine = !!l && covered(l)
+    const id = l ? l.id : (it?.problem?.id ?? null)
     return (
-      <div className="iii-cloud-cs-fixbody">
-        <p>
-          <Ticks text={fix} />
-        </p>
-        {commands.map((cmd) => (
-          <CopyRow key={cmd} command={cmd} />
-        ))}
-        <p>Commit and push, then check again.</p>
-        <Button variant="secondary" disabled={running} onClick={checkAgain}>
-          Check again
-        </Button>
+      <div className="iii-cloud-cs-fix">
+        <h4>How to fix it</h4>
+        <div className="iii-cloud-cs-fixbody">
+          {r.kind === 'run' ? (
+            <p>Read what your computer printed below, fix it in your files, then commit and push.</p>
+          ) : null}
+          {fix ? (
+            <p>
+              <Ticks text={fix} />
+            </p>
+          ) : null}
+          {commands.map((cmd) => (
+            <CopyRow key={cmd} command={cmd} />
+          ))}
+          {mine ? (
+            <>
+              <p>
+                {agentAsks(s)
+                  ? 'Your agent is waiting for your answer in its chat.'
+                  : unsent(s.agent)
+                    ? 'The message is in the chat. Send it to start your agent.'
+                    : l === leader
+                      ? 'Your agent is fixing this'
+                      : 'Your agent fixes this next'}
+              </p>
+              {canOpenChat(host) && chatOf(s.agent) ? (
+                <Button variant="secondary" onClick={() => void openAgentChat(host, s)}>
+                  Open chat
+                </Button>
+              ) : null}
+            </>
+          ) : asked ? (
+            <div className="iii-cloud-cs-fixask">
+              <Button
+                variant="secondary"
+                disabled={!canAsk || (r.kind === 'run' && settling)}
+                onClick={() =>
+                  id
+                    ? void handOff(host, s, 'ready', undefined, undefined, undefined, { problems: [id], call: true })
+                    : ask()
+                }
+              >
+                {sendLabel(s, 'ready', 'Ask your agent to fix it')}
+              </Button>
+              <span className="iii-cloud-desc">
+                {`fix in ${p?.workspace?.mode === 'checkout' ? 'your folder' : 'the repo'} · deploying doesn't wait for it`}
+              </span>
+            </div>
+          ) : null}
+        </div>
       </div>
     )
   }
@@ -2646,7 +2608,6 @@ export function CheckStage(props: CheckStageProps) {
       it?.file && c && p?.repository && !r.places
         ? github(s, `blob/${c.commit}/${it.file}${it.line != null ? `#L${it.line}` : ''}`)
         : null
-    const self = r.line ? selfFix(r) : null
     return (
       <>
         <header className="iii-cloud-cs-dhead">
@@ -2673,7 +2634,7 @@ export function CheckStage(props: CheckStageProps) {
           ) : null}
         </header>
         {r.extra}
-        {r.line ? <FixTabs tab={fixTab} setTab={setFixTab} agent={agentFix(r)} self={self} /> : null}
+        {fixOf(r)}
         {prob && prob.source === 'cloud_plan' && r.line ? (
           <details className="iii-cloud-cs-raw">
             <Summary>What iii cloud said</Summary>
@@ -2720,12 +2681,6 @@ export function CheckStage(props: CheckStageProps) {
       </>
     )
   }
-  const fixAll =
-    lines.length && lines.some((l) => !covered(l)) ? (
-      <Button size="sm" variant="secondary" disabled={!canAsk} onClick={ask}>
-        {sendLabel(s, 'ready', 'Fix all with your agent')}
-      </Button>
-    ) : undefined
   const checked = c ? (
     outdated ? (
       <>
@@ -2850,7 +2805,6 @@ export function CheckStage(props: CheckStageProps) {
           onQuery={setWord}
           picked={selRow ? selRow.id : null}
           onPick={(id) => setPicked(`row:${id}`)}
-          fixAll={fixAll}
           empty={running ? 'Nothing found so far; the local run may add some.' : 'Nothing found.'}
           detail={selRow ? detailOfRow(selRow) : detailOfStage(selStage ?? 'plan')}
         />

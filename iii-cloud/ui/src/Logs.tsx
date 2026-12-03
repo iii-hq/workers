@@ -225,6 +225,8 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
   const buckets = hist.data?.buckets
   const total = buckets ? kindsOf(f.level).reduce((n, k) => n + sum(buckets, k), 0) : null
   const filtered = !!(f.q || f.level || f.source || f.worker || f.deploy)
+  // Nothing set and nothing came: the environment has no logs, not a filter that hides them.
+  const none = !filtered && !custom && !trace && !f.period
   const on = [f.deploy, f.source, f.worker, f.level].filter(Boolean).length
   const [filtersOpen, setFiltersOpen] = useState(on > 0)
   // A filter that comes on (a link into this page, a bar of the chart) is never hidden behind a closed row.
@@ -330,14 +332,25 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
   )
 
   // ---- the page's cards ----
+  // A failed read says so once, with a way to read again.
+  const retry = (
+    <Button
+      variant="secondary"
+      onClick={() => {
+        first.refetch()
+        hist.refetch()
+      }}
+    >
+      Try again
+    </Button>
+  )
   const chart = (
     <LogsChart
       data={hist.data}
       loading={hist.loading}
-      failed={hist.error ? <ErrorPanel error={hist.error} /> : null}
+      failed={hist.error ? <ErrorPanel error={hist.error} action={retry} /> : null}
       title={periodWords(f, period, serving?.number ?? null)}
       level={f.level}
-      serving={serving ? { number: serving.number, since: serving.since } : null}
       narrow={narrow}
       onLevel={(level) => set({ level })}
       onRange={(since, until) => set({ since, until, period: undefined })}
@@ -475,7 +488,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
     >
       {first.error ? (
         <div className="iii-cloud-logs-note">
-          <ErrorPanel error={first.error} />
+          <ErrorPanel error={first.error} action={retry} />
         </div>
       ) : loading ? (
         <div className="iii-cloud-logs-note">
@@ -496,9 +509,13 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
       ) : (
         <EmptyState
           compact
-          title="No lines match"
+          title={none ? 'No logs yet' : 'No lines match'}
           description={
-            following ? 'New lines that match come in here.' : 'Nothing in this window passes these filters.'
+            following
+              ? 'New lines that match come in here.'
+              : none
+                ? 'This environment has no logs yet.'
+                : 'Nothing in this window passes these filters.'
           }
           action={
             filtered || custom || trace
@@ -583,7 +600,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
             {stale ? <StaleNotice host={host} status={status} /> : null}
             {filters}
             {endedNote}
-            {trace ? lanes : chart}
+            {trace ? lanes : first.error && hist.error ? null : chart}
             {linesCard}
           </>
         )}

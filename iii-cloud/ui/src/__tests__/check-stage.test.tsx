@@ -102,9 +102,9 @@ const confirmation = async () => {
 const foundRows = () => [...el.querySelectorAll('button.iii-cloud-cs-found')]
 const whereOf = (r: Element) => r.querySelector('.iii-cloud-cs-fwhere')?.textContent ?? ''
 /** The rows that are problems (not the warnings and notes). */
-const problemRows = () => foundRows().filter((r) => !/^(Warning|Note)$/.test(whereOf(r)))
-const youItems = () => foundRows().filter((r) => whereOf(r) === 'You')
-const agentLines = () => foundRows().filter((r) => /your agent/.test(whereOf(r)))
+const problemRows = () => foundRows().filter((r) => r.hasAttribute('data-owner'))
+const youItems = () => foundRows().filter((r) => r.getAttribute('data-owner') === 'you')
+const agentLines = () => foundRows().filter((r) => r.getAttribute('data-owner') === 'agent')
 const pane = () => el.querySelector('#iii-cloud-cs-detail')
 const stageCard = (name: string) =>
   [...el.querySelectorAll('button.iii-cloud-pipe-step')].find((b) => b.textContent?.includes(name))
@@ -170,12 +170,12 @@ describe('the title counts the problems, and the list holds them', () => {
     const n = Number(/^(\d+) problems? before/.exec(t)?.[1] ?? 0)
     expect(n).toBe(rows.length)
     expect(countOf('What the check found') ?? '0').toBe(String(foundRows().length))
-    expect(rows.filter((r) => whereOf(r) === 'You')).toHaveLength(youItems().length)
-    expect(rows.filter((r) => /your agent/.test(whereOf(r)))).toHaveLength(agentLines().length)
-    // Yours come first, and every row says who fixes it.
-    const owners = rows.map((r) => (whereOf(r) === 'You' ? 'you' : 'agent'))
+    expect(rows.filter((r) => r.getAttribute('data-owner') === 'you')).toHaveLength(youItems().length)
+    expect(rows.filter((r) => r.getAttribute('data-owner') === 'agent')).toHaveLength(agentLines().length)
+    // Yours come first, and every row says where it is (its file and line, else its stage).
+    const owners = rows.map((r) => r.getAttribute('data-owner'))
     expect(owners).toEqual([...owners].sort((x, y) => (x === y ? 0 : x === 'you' ? -1 : 1)))
-    for (const r of rows) expect(whereOf(r)).toMatch(/^(You|.* · your agent)/)
+    for (const r of rows) expect(whereOf(r)).not.toBe('')
   })
 
   it('says the part that is yours and the part that is its, and what the agent asks', async () => {
@@ -278,7 +278,10 @@ describe('You', () => {
 
   it('each row says who fixes it and where it is, and yours come first', async () => {
     await stage(B('deploy-open-problem'))
-    expect(problemRows().map(whereOf)).toEqual(['You', 'Local run · your agent'])
+    expect(problemRows().map((r) => r.getAttribute('data-owner'))).toEqual(['you', 'agent'])
+    // Each row's subline is where it is, as a file and line in mono, else the stage.
+    expect(problemRows().map(whereOf)).toEqual(['api/worker-compose-prod.yaml:41', 'Local run'])
+    expect(problemRows()[0].querySelector('.iii-cloud-cs-fwhere')?.hasAttribute('data-mono')).toBe(true)
     // Both lock Deploy by the rule Deploy itself follows: the person's plan blocker, and the agent's blocker found
     // here (MIGRATION_NEEDS_SUPERUSER changes what a deployment does). The failed local run never locks it.
     expect([...el.querySelectorAll('.iii-cloud-cs-fgroup h3')].map((h) => h.textContent)).toEqual([
@@ -322,7 +325,7 @@ describe('Your agent', () => {
     const click1 = await stage({ ...B('deploy-checking'), auto_fix: false }, marker)
     const clickDraft = draft(click1)
     await fire(click1, ended(found))
-    await click(btn('Fix all with your agent'))
+    await click(btn('Ask your agent to fix it'))
     expect(clickDraft).toHaveBeenCalledWith(expect.anything(), { show: true })
   })
 
@@ -375,10 +378,9 @@ describe('Your agent', () => {
     await fire(off, ended(found))
     await flush()
     expect(handoffs(off)).toHaveLength(0)
-    // It does not go quiet: the list's header offers it for all, and every row offers it for itself.
-    await click(btn('Fix all with your agent'))
+    // It does not go quiet: the row in evidence offers it.
+    await click(btn('Ask your agent to fix it'))
     expect(handoffs(off)).toHaveLength(1)
-    expect(handoffs(off)[0].payload).not.toHaveProperty('problem_ids')
   })
 
   it('never with an agent active, nor for a check the agent asked for; there is no checkbox', async () => {
@@ -429,10 +431,9 @@ describe('Your agent', () => {
     const lines = agentLines()
     expect(lines).toHaveLength(1)
     expect(lines[0].querySelector('[data-mark=work]')).toBeTruthy()
-    expect(whereOf(lines[0])).toMatch(/ · your agent · fixing$/)
     // Its row in the detail says the same, with the chat one press away: no button to hand it over again.
     expect(pane()?.textContent).toContain('Your agent is fixing this')
-    expect(btn('Fix this with your agent')).toBeNull()
+    expect(btn('Ask your agent to fix it')).toBeNull()
     await click(btn('Open chat'))
     expect(openScreen).toHaveBeenCalledWith({ screen: 'chat:sess-1' })
     await click(btn('Stop'))
@@ -670,11 +671,23 @@ describe('when the check cannot finish', () => {
   it('a stopped agent: what it could not fix, ask it to finish or check again', async () => {
     const stopped = B('state-stopped')
     await stage(stopped)
-    // The person stopped it: the bar says so, and offers the way back.
-    expect(region('Your agent')?.textContent).toContain('You stopped your agent')
-    expect(region('Your agent')?.textContent).toContain('1 problem is still its to fix.')
-    expect(btn('Fix with your agent')).toBeTruthy()
+    // The worker ended it and says why: the notice says that alone, and never that the person stopped it.
+    expect(region('Your agent')?.textContent).toContain('Your agent stopped')
+    expect(region('Your agent')?.textContent).not.toContain('You stopped')
+    expect(region('Your agent')?.textContent).toContain(stopped.agent!.note)
+    expect(region('Your agent')?.textContent).not.toContain('still its to fix')
+    // No second way to the agent in the notice: the head and the detail have theirs.
+    expect(btn('Fix with your agent')).toBeNull()
     expect(btn('Check again')).toBeTruthy()
+    // No reason given: the problems left; "You stopped" only when the page knows Stop was pressed.
+    const quiet = { ...stopped, agent: { ...stopped.agent!, note: null } }
+    await stage(quiet)
+    expect(region('Your agent')?.textContent).toContain('Your agent stopped')
+    expect(region('Your agent')?.textContent).toContain('1 problem is still its to fix.')
+    const h = await stageLive(quiet)
+    hubOf(h.host).markStopped(quiet.check!.environment_id, true)
+    await h.show({ ...quiet })
+    expect(region('Your agent')?.textContent).toContain('You stopped your agent')
     // It ended without fixing everything: read what it tried, or ask it to finish.
     await stage({ ...stopped, agent: { ...stopped.agent!, state: 'done' } })
     expect(region('Your agent')?.textContent).toContain("Your agent couldn't fix 1 problem")
@@ -780,8 +793,9 @@ describe('the review: what a check that is not ready still offers', () => {
     await fire(h, { kind: 'check', id: 'chk-end', terminal: true, summary: '', record: ended } as ChangeEvent)
     await flush()
     expect(handoffs(h)).toHaveLength(0)
-    // The way back is on screen: the stopped agent's bar offers it.
-    await click(btn('Fix with your agent'))
+    // The way back is on screen: the stopped agent's bar says it, the head's Do it for me and the detail's button ask.
+    expect(region('Your agent')?.textContent).toContain('You stopped your agent')
+    await click(btn('Ask your agent to fix it'))
     expect(handoffs(h)).toHaveLength(1)
   })
 
@@ -846,11 +860,11 @@ describe('the review: what a check that is not ready still offers', () => {
   it("on a replaced source none of the old check's notices offer work, and Check again checks the picked file", async () => {
     const stopped = B('state-stopped')
     const h = await stageLive(stopped, { 'iii-cloud::check': {} })
-    expect(btn('Fix with your agent')).toBeTruthy()
+    expect(btn('Ask your agent to fix it')).toBeTruthy()
     const env = stopped.check!.environment_id
     hubOf(h.host).setPickedManifest(env, 'api/worker-compose.staging.yaml')
     await h.show({ ...stopped, check_stale: true })
-    expect(btn('Fix with your agent')).toBeNull()
+    expect(btn('Ask your agent to fix it')).toBeNull()
     expect(btn('Bring it into the check')).toBeNull()
     expect(btn('Read what it tried')).toBeNull()
     // The retry checks what was picked with the change, not the old check's file.
@@ -976,7 +990,7 @@ describe('the review: what a check that is not ready still offers', () => {
       )
     // The warnings' own actions are in the detail of their row.
     let seen = 0
-    for (const r of foundRows().filter((x) => /^(Warning|Note)$/.test(whereOf(x)))) {
+    for (const r of foundRows().filter((x) => !x.hasAttribute('data-owner'))) {
       await click(r)
       seen += actions().length
     }
@@ -1663,7 +1677,7 @@ describe('the check follows the canvas', () => {
     for (const panel of el.querySelectorAll('[role=status]')) {
       expect(panel.querySelector('button[data-variant=primary]')).toBeNull()
     }
-    // The one primary on the screen is the detail's own "Fix this with your agent".
+    // The one primary on the screen is the detail's own "Ask your agent to fix it".
     for (const b of primaries()) expect(pane()?.contains(b)).toBe(true)
   })
 
@@ -1840,7 +1854,8 @@ describe('small things the review found', () => {
     expect(row).toContain('release-control runs with bun, but its runtime is node')
     expect(row).toContain('The image has no bun binary.')
     await stage({ ...w, check: { ...w.check!, problems: [mk('p-bun2', { detail: null })] } })
-    expect(problemsText()).not.toContain('Run it with node, or use a runtime image that has bun.')
+    // The check's own words for the fix are in the detail, plainly, above the one button to the agent.
+    expect(problemsText()).toContain('Run it with node, or use a runtime image that has bun.')
   })
 
   it('the title is never empty, and a quiet note without a detail is a plain line', async () => {
@@ -2793,11 +2808,11 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
       'Answer in the chat',
       'Stop',
     ])
-    // Not started: there is no bar. Fixing starts in the list's header (all of it) and in each row (one item).
+    // Not started: there is no bar. Fixing starts in the detail of a row, a secondary button (one primary per view).
     await stage(B('deploy-problems'))
     expect(region('Your agent')).toBeNull()
-    expect(btn('Fix all with your agent')).toBeTruthy()
-    expect(btn('Fix this with your agent')?.getAttribute('data-variant')).toBe('primary')
+    expect(btn('Ask your agent to fix it')?.getAttribute('data-variant')).toBe('secondary')
+    expect(btn('Fix all with your agent')).toBeNull()
   })
 
   it('a value of the person that the page hides (a database name) still holds the run: it waits for a value', async () => {
@@ -3222,7 +3237,7 @@ describe('the review fixes', () => {
       code: 'WORKTREE_FAILED',
     })
     const h = await stage(st, { 'iii-cloud::handoff': refused })
-    await click(btn('Fix all with your agent'))
+    await click(btn('Ask your agent to fix it'))
     await flush()
     expect(text()).toContain('A separate copy of your code could not be prepared')
     expect(h.compose).not.toHaveBeenCalled()
@@ -3231,12 +3246,12 @@ describe('the review fixes', () => {
     // A timeout is not a refusal: the worker may have registered the hand-off, so the chat still opens.
     const slow = Object.assign(new Error('request timed out'), { code: 'timeout' })
     const t = await stage(st, { 'iii-cloud::handoff': slow })
-    await click(btn('Fix all with your agent'))
+    await click(btn('Ask your agent to fix it'))
     await flush()
     expect(t.compose).toHaveBeenCalled()
     const missing = Object.assign(new Error('function not found: iii-cloud::handoff'), { code: 'function_not_found' })
     const g = await stage(st, { 'iii-cloud::handoff': missing })
-    await click(btn('Fix all with your agent'))
+    await click(btn('Ask your agent to fix it'))
     await flush()
     expect(g.compose).toHaveBeenCalled()
   })
@@ -3330,7 +3345,7 @@ describe('the review fixes', () => {
     expect(dialog?.textContent).toContain('Type production to confirm')
   })
 
-  it('every row of the person is listed, however many: no cap and no "Show more"', async () => {
+  it('what locks Deploy is cut at five like every group, and "Show more" opens the rest', async () => {
     const st = B('deploy-open-problem')
     const p = st.check!.problems.find((x) => x.owner === 'person' && x.severity === 'block')!
     const many = Array.from({ length: 8 }, (_, i) => ({
@@ -3341,9 +3356,10 @@ describe('the review fixes', () => {
       line: 10 + i,
     }))
     await stage({ ...st, check: { ...st.check!, problems: many }, handoff_brief: null } as Status)
+    expect(title()).toBe('8 problems before dev · 8 are yours')
+    expect(youItems()).toHaveLength(5)
+    await click(btn('Show 3 more problems'))
     expect(youItems()).toHaveLength(8)
-    // (Warnings and notes fold after five; what locks Deploy never does.)
-    expect(el.textContent).not.toMatch(/Show \d+ more problems?|Show fewer/)
   })
 
   it('the copy: one decision, "the local run hasn\'t started", tracked by, the checked commit', async () => {
@@ -3373,8 +3389,6 @@ describe('the row in evidence: its explanation, how to fix it, and what the mach
       check: { ...r, problems: [], run: { ...r.run!, status: 'failed' as const } },
     } as Status
   }
-  const tab = (name: string) => [...el.querySelectorAll('[role=tab]')].find((x) => x.textContent === name)
-
   it('by default a blocking plan problem is selected: its explanation, where it locks, and How to fix it', async () => {
     await stage(lockRow())
     expect(foundRows()[0].getAttribute('aria-current')).toBe('true')
@@ -3382,46 +3396,30 @@ describe('the row in evidence: its explanation, how to fix it, and what the mach
     expect(pane()?.querySelector('h3')?.textContent).toBe('Lock missing')
     expect(pane()?.textContent).toContain('The compose file has no lock beside it')
     expect(pane()?.textContent).toContain('How to fix it')
-    const tabs = [...el.querySelectorAll('[role=tablist] [role=tab]')]
-    expect(tabs.map((x) => x.textContent)).toEqual(['With your agent', 'Yourself'])
-    expect(tabs[0].getAttribute('aria-selected')).toBe('true')
-    expect(el.querySelector('[role=tabpanel]')?.textContent).toContain(
-      'Your agent fixes it in a separate copy of billing and checks again. Nothing reaches dev until you press Deploy.',
-    )
+    // One way: the words, then one secondary button with its faint note. No tabs.
+    expect(el.querySelector('[role=tablist]')).toBeNull()
+    const ask = btn('Ask your agent to fix it')
+    expect(ask?.getAttribute('data-variant')).toBe('secondary')
+    expect(ask?.parentElement?.textContent).toContain("fix in the repo · deploying doesn't wait for it")
   })
 
-  it('the Yourself tab: the fix in words with every command in Mono and as its own copyable row, then Check again', async () => {
-    const h = await stage(lockRow())
-    await click(tab('Yourself'))
-    expect(tab('Yourself')?.getAttribute('aria-selected')).toBe('true')
-    const panel = el.querySelector('[role=tabpanel]')
+  it('the fix in words, plainly: every command in Mono and as its own copyable row, above the button', async () => {
+    await stage(lockRow())
+    const box = pane()?.querySelector('.iii-cloud-cs-fixbody')
     // "In the worktree," is written for the agent: the person reads the sentence from its verb.
-    expect(panel?.textContent).toContain(
+    expect(box?.textContent).toContain(
       'Run iii compose build -f api/worker-compose-prod.yaml and commit api/worker-compose-prod.lock.',
     )
     // Both spans are Mono; only the one with a space is a command to copy.
-    expect([...(panel?.querySelectorAll('p:first-child *') ?? [])].map((x) => x.textContent)).toEqual(
+    expect([...(box?.querySelectorAll('p:first-child *') ?? [])].map((x) => x.textContent)).toEqual(
       expect.arrayContaining(['iii compose build -f api/worker-compose-prod.yaml', 'api/worker-compose-prod.lock']),
     )
-    const cmds = [...(panel?.querySelectorAll('.iii-cloud-cs-cmd') ?? [])]
+    const cmds = [...(box?.querySelectorAll('.iii-cloud-cs-cmd') ?? [])]
     expect(cmds.map((x) => x.querySelector('button')?.getAttribute('aria-label'))).toEqual([
       'Copy iii compose build -f api/worker-compose-prod.yaml',
     ])
-    expect(panel?.textContent).toContain('Commit and push, then check again.')
-    await click([...(panel?.querySelectorAll('button') ?? [])].find((b) => b.textContent === 'Check again'))
-    expect(lastCall(h.calls)).toMatchObject({ id: 'iii-cloud::check', payload: { from_page: true } })
-  })
-
-  it('the chosen tab is remembered from one row to the next', async () => {
-    const s = lockRow()
-    const lock = s.check!.problems[0]
-    await stage({
-      ...s,
-      check: { ...s.check!, problems: [lock, { ...lock, id: 'p-two', title: 'Another lock', code: 'LOCK_STALE' }] },
-    })
-    await click(tab('Yourself'))
-    await click(foundRows().find((r) => r !== foundRows().find((x) => x.getAttribute('aria-current') === 'true')))
-    expect(tab('Yourself')?.getAttribute('aria-selected')).toBe('true')
+    const kids = [...(box?.children ?? [])]
+    expect(kids.indexOf(cmds[0])).toBeLessThan(kids.indexOf(btn('Ask your agent to fix it')?.parentElement as Element))
   })
 
   it('what iii cloud said is folded, with its code in Mono', async () => {
@@ -3432,37 +3430,30 @@ describe('the row in evidence: its explanation, how to fix it, and what the mach
     expect(raw?.textContent).toContain('LOCK_NOT_FOUND')
   })
 
-  it('the run failure row: what the computer printed is folded, and Yourself says to read it and Run again', async () => {
-    const h = await stage(failedRun(), marker)
-    await click(foundRows().find((r) => /Local run · your agent/.test(whereOf(r))))
+  it('the run failure row: what the computer printed is folded, and the fix says to read it', async () => {
+    await stage(failedRun(), marker)
+    await click(agentLines()[0])
     expect(pane()?.querySelector('.iii-cloud-cs-dtag')?.textContent).toBe("Doesn't lock Deploy · local run")
     const raw = [...(pane()?.querySelectorAll('details') ?? [])].find((d) =>
       d.querySelector('summary')?.textContent?.includes('What your computer printed'),
     )
     expect(raw).toBeTruthy()
     expect(raw?.hasAttribute('open')).toBe(false)
-    await click(tab('Yourself'))
     expect(pane()?.textContent).toContain('Read what your computer printed below')
-    await click(btn('Run again'))
-    expect(lastCall(h.calls)).toMatchObject({ id: 'iii-cloud::check' })
   })
 })
 
 describe('the agent fixes item by item', () => {
   const idle = () => ({ ...B('deploy-problems'), agent: null, handoff_brief: null }) as Status
 
-  it('"Fix this with your agent" hands over only this item; "Fix all" hands over everything', async () => {
+  it('"Ask your agent to fix it" hands over only this item', async () => {
     const h = await stage(idle(), marker)
     const first = foundRows()[0]
-    await click(btn('Fix this with your agent'))
+    await click(btn('Ask your agent to fix it'))
     await flush()
     expect(handoffs(h)).toHaveLength(1)
     expect(handoffs(h)[0].payload).toMatchObject({ kind: 'ready', problem_ids: [expect.any(String)] })
     expect(first.getAttribute('aria-current')).toBe('true')
-    const all = await stage(idle(), marker)
-    await click(btn('Fix all with your agent'))
-    await flush()
-    expect(handoffs(all)[0].payload).not.toHaveProperty('problem_ids')
   })
 
   it('the run failure goes by its own name, local_run', async () => {
@@ -3474,8 +3465,8 @@ describe('the agent fixes item by item', () => {
       check: { ...r, problems: [], run: { ...r.run!, status: 'failed' as const } },
     } as Status
     const h = await stage(failed, marker)
-    await click(foundRows().find((x) => /Local run · your agent/.test(whereOf(x))))
-    await click(btn('Fix this with your agent'))
+    await click(agentLines()[0])
+    await click(btn('Ask your agent to fix it'))
     await flush()
     expect(handoffs(h)[0].payload).toMatchObject({ problem_ids: ['local_run'] })
   })
@@ -3484,12 +3475,11 @@ describe('the agent fixes item by item', () => {
     const s = B('deploy-fixing')
     await stage(s, {}, { openScreen: vi.fn() })
     expect(pane()?.textContent).toContain('Your agent is fixing this')
-    expect(btn('Fix this with your agent')).toBeNull()
+    expect(btn('Ask your agent to fix it')).toBeNull()
     expect(btn('Open chat')).toBeTruthy()
     // The agent was handed one other item: this row is not in its scope.
     await stage({ ...s, agent: { ...s.agent!, problem_ids: ['some-other-item'] } })
-    expect(whereOf(agentLines()[0])).not.toMatch(/fixing|next/)
-    expect(btn('Fix this with your agent')).toBeTruthy()
+    expect(btn('Ask your agent to fix it')).toBeTruthy()
   })
 })
 
@@ -3661,16 +3651,16 @@ describe('the check as a place of its own', () => {
     const pills = () => [...el.querySelectorAll('.iii-cloud-cs-ftools [role=tab]')]
     expect(pills().map((p) => p.textContent)).toEqual(['All 22', 'Locks Deploy 0', 'Warnings 6', 'Notes 16'])
     // Five of a group, then Show more; and the first warning is the one in evidence.
-    expect(foundRows().filter((r) => whereOf(r) === 'Warning')).toHaveLength(5)
+    expect(foundRows().filter((r) => r.querySelector('[data-mark=warn]'))).toHaveLength(5)
     expect(btn('Show 1 more warning')).toBeTruthy()
     expect(btn('Show 11 more notes')).toBeTruthy()
     expect(pane()?.textContent).toContain('Warning number 1')
     expect(pane()?.textContent).toContain('1 of 6')
     await click(pills()[3])
-    expect(foundRows().every((r) => whereOf(r) === 'Note')).toBe(true)
+    expect(foundRows().every((r) => r.querySelector('[data-mark=note]'))).toBe(true)
     // The word narrows it more, and what is picked then is a note.
     await type(el.querySelector('input[aria-label="Find in the findings"]'), 'number 107')
-    expect(foundRows().map((r) => r.textContent)).toEqual(['Note number 107Note'])
+    expect(foundRows().map((r) => r.textContent)).toEqual(['Note number 107worker-compose.yaml:117'])
     expect(pane()?.textContent).toContain('Note number 107')
     // The header still counts them all; nothing narrowed hides what is not shown from the count.
     expect(countOf('What the check found')).toBe('22')

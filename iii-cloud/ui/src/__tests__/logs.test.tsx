@@ -178,7 +178,8 @@ describe('the page', () => {
     expect(text()).not.toContain('your time')
     expect(text()).toContain('6 errors')
     expect(text()).toContain('198 warnings')
-    expect(text()).toContain('#17 live · 07:55')
+    // The chart draws no serving marker (the v6 board has none).
+    expect(text()).not.toContain('#17 live')
     expect(text()).toContain('Showing 10 of 204')
     expect(byText('a', 'Open in iii cloud')?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev/logs')
     // Nothing reads on a timer: the page answers once for the lines and once for the histogram.
@@ -609,6 +610,38 @@ describe('the chart', () => {
     expect(el.querySelector('.iii-cloud-hist-bars')).toBeNull()
     // The lines under it are still read.
     expect(rows().length).toBeGreaterThan(5)
+  })
+
+  it('a failed read is one panel with Try again, which reads both again', async () => {
+    at('2026-11-29T03:20:00Z')
+    const b = boards['env-logs']
+    const {
+      [apiPath('/logs/histogram', DEV.id)]: _h,
+      [apiPath('/logs', DEV.id)]: _l,
+      ...rest
+    } = b.cloud as Record<string, unknown>
+    const h = await mount(b.status, ctx(b.context), cloudAnswers(rest))
+    expect(el.querySelectorAll('.iii-cloud-hist')).toHaveLength(0)
+    expect(text().match(/can't find that/g)).toHaveLength(1)
+    const before = h.calls.length
+    await click(btn('Try again'))
+    expect(h.calls.length).toBeGreaterThan(before)
+  })
+
+  it('an environment with no logs and no filter says it has no logs yet, not that filters hide them', async () => {
+    at('2026-11-29T03:20:00Z')
+    const b = boards['env-logs']
+    await mount(
+      b.status,
+      ctx({ at: 'logs', env: DEV.id }),
+      cloudAnswers({
+        ...(b.cloud as object),
+        [apiPath('/logs', DEV.id)]: { lines: [], next_cursor: null },
+        [apiPath('/logs/histogram', DEV.id)]: { step_seconds: 3600, buckets: [] },
+      }),
+    )
+    expect(text()).toContain('This environment has no logs yet.')
+    expect(text()).not.toContain('passes these filters')
   })
 
   it('says a window has no lines when it has none', async () => {

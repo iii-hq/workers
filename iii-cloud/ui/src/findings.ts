@@ -2,14 +2,18 @@
 // split by owner. Rows that say the same thing (`groupSame`: same title and words) are one row with a count.
 
 import {
+  ACTIVE_AGENT,
   agentAsks,
   checklist,
+  deployableCheck,
   hiddenPerson,
   isDatabaseVar,
+  isFailedDeploy,
   problemDetail,
   problemTitle,
   VALUE_CODES,
   variableName,
+  wayOf,
 } from './model'
 import type { Problem, SecretRequest, Status, Suggestion, ValueItem, Values } from './types'
 
@@ -354,4 +358,44 @@ export function needsYou(s: Status, read: Values | null = null) {
     asks,
     count: items.length + decide.length + (names.size ? 1 : 0) + (asks ? 1 : 0),
   }
+}
+
+/**
+ * How many problems lock Deploy on the environment's check: the one number the check's title, the sidebar's Check row,
+ * the agent's notice and the list's "Locks Deploy" all say. What only the person can do (blocking problems, console
+ * settings to decide, a branch another environment follows) when Deploy is open; those plus what the agent still has to
+ * fix when it is not. A warning, a note and the agent's failed local run lock nothing. 0 with no check of this
+ * environment, or when the source was replaced after it.
+ */
+export function blockingCount(s: Status, envId: string): number {
+  const c = s.check
+  if (!c || (c.environment_id ?? envId) !== envId || s.check_stale) return 0
+  const chosen = s.override_choices ?? {}
+  const env = s.project?.environments.find((e) => e.id === envId)
+  const { items, decide } = needsYou(s)
+  const way = env && !env.production ? wayOf(s, env) : null
+  const taken = way?.way === 'assisted' && way.taken ? 1 : 0
+  const you = items.length + decide.length + taken
+  const failed = s.deploys.find((d) => d.environment_id === envId && isFailedDeploy(d))
+  const named = s.handoff_brief?.kind === 'deploy_fix' ? s.handoff_brief.deploy?.id : undefined
+  const fixed =
+    s.agent && ACTIVE_AGENT.includes(s.agent.state) && (s.agent.kind ?? s.handoff_brief?.kind) === 'deploy_fix'
+      ? named
+        ? s.deploys.find((d) => d.id === named && isFailedDeploy(d))
+        : failed
+      : undefined
+  const ofFailed = !!fixed && c.commit === fixed.commit.sha
+  if (deployableCheck(c) && !ofFailed) return you
+  const agent = findings(s).agent.filter((i) => !i.fixed && i.severity === 'block')
+  const locking = agent.filter((i) => !i.problem || i.problem.source === 'cloud_plan' || !deployableCheck(c)).length
+  const decided = c.plan.confirmations.overrides.filter((o) => chosen[o.setting] === 'console').length
+  // The failed deployment's own row, when nothing else is listed (a failed local run is a row that locks nothing).
+  const run = c.run
+  const runRow =
+    run?.status === 'failed' &&
+    run.error?.code !== 'RUN_CANCELLED' &&
+    run.error?.owner === 'agent' &&
+    !run.error.withheld
+  const deployRow = fixed && ofFailed && !agent.length && !decided && !runRow ? 1 : 0
+  return you + locking + decided + deployRow
 }

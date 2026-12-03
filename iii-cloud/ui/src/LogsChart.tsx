@@ -24,7 +24,6 @@ export function LogsChart({
   failed,
   title,
   level,
-  serving,
   narrow,
   onLevel,
   onRange,
@@ -37,7 +36,6 @@ export function LogsChart({
   /** "Last 7 days", or the window picked. */
   title: string
   level: Level
-  serving: { number: number; since: string } | null
   narrow: boolean
   onLevel: (l: Level) => void
   onRange: (since: string, until: string) => void
@@ -125,10 +123,6 @@ export function LogsChart({
   const from = count ? Date.parse(b[0].start) : 0
   const span = count * step
   const pct = (t: number) => ((t - from) / span) * 100
-  const marker =
-    serving && count && Date.parse(serving.since) > from && Date.parse(serving.since) < from + span
-      ? pct(Date.parse(serving.since))
-      : null
   // A label that close to the end would run out of the card.
   const marks = count ? axisTicks(from, from + span, narrow ? 3 : 7).filter((t) => pct(t.at) < 94) : []
 
@@ -219,15 +213,6 @@ export function LogsChart({
               style={{ left: `${(lo / count) * 100}%`, width: `${((hi - lo + 1) / count) * 100}%` }}
             >
               {rangeWords(b[lo].start, new Date(Math.min(Date.parse(b[hi].start) + step, Date.now())).toISOString())}
-            </span>
-          ) : null}
-          {marker !== null && serving ? (
-            <span
-              className="iii-cloud-hist-mark"
-              data-flip={marker > 75 ? '' : undefined}
-              style={{ left: `${marker}%` }}
-            >
-              <span>{`#${serving.number} live · ${brief(serving.since)}`}</span>
             </span>
           ) : null}
           {shown && !sel && !narrow && hover !== null ? (
