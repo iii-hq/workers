@@ -14,6 +14,9 @@ import type { Status } from './types'
 
 type Account = ReturnType<typeof useAccountProjects>
 
+/** The Team filter's default: a value of its own, so the Select shows "All teams" as chosen. */
+const ALL = 'all'
+
 /** A project of iii cloud as its row names it: the repository, else its name. */
 const label = (p: Listed) => p.repository || p.name
 
@@ -58,6 +61,8 @@ export function FolderStep({
     .map((f) => ({ f, ...folderState(f, places, account) }))
     .sort((a, b) => a.rank - b.rank || a.f.name.localeCompare(b.f.name))
   const here = data ? tilde(data.path) : listed || '…'
+  // The worker's refusal of a path that is not there carries the OS error; the page says it plainly.
+  const missing = error && /no such file|not a directory|\bENOENT\b/i.test(error.message)
   return (
     <>
       <div className="iii-cloud-add-labeled">
@@ -73,7 +78,7 @@ export function FolderStep({
       {error ? (
         <Notice
           variant="warn"
-          headline={plainMessage(error)}
+          headline={missing ? `There is no folder at ${here}.` : plainMessage(error)}
           action={
             <Button size="sm" variant="secondary" onClick={refetch}>
               Try again
@@ -118,6 +123,7 @@ export function FolderStep({
           ) : (
             <EmptyState
               compact
+              className="iii-cloud-add-empty"
               title={`No git folders in ${here}.`}
               description="Type another path or Browse. If the path above is the project itself, use it as it is."
               action={
@@ -130,7 +136,8 @@ export function FolderStep({
         </SectionCard>
       )}
       <p className="iii-cloud-add-foot-note">
-        Not listed? Type its path above or Browse. A folder needs a GitHub remote: iii cloud builds from GitHub.
+        Not listed? Type its path above and press Enter, or Browse. A folder needs a GitHub remote: iii cloud builds
+        from GitHub.
       </p>
     </>
   )
@@ -159,7 +166,7 @@ export function CloudStep({
   refusal?: { id: string; node: React.ReactNode } | null
 }) {
   const teams = status.connection.teams
-  const [team, setTeam] = useState('')
+  const [team, setTeam] = useState(ALL)
   const [q, setQ] = useState('')
   const [open, setOpen] = useState<string | null>(null)
   const [dir, setDir] = useState('')
@@ -168,7 +175,8 @@ export function CloudStep({
   const shown = account.projects
     .filter(
       (p) =>
-        (!team || p.team.id === team) && `${p.name} ${p.repository}`.toLowerCase().includes(q.trim().toLowerCase()),
+        (team === ALL || p.team.id === team) &&
+        `${p.name} ${p.repository}`.toLowerCase().includes(q.trim().toLowerCase()),
     )
     .sort((a, b) => rank(a) - rank(b) || label(a).localeCompare(label(b)))
   const usual = tilde((places[0]?.path ?? '').replace(/\/[^/]*$/, '')) || '~/workspaces'
@@ -188,7 +196,7 @@ export function CloudStep({
               id="iii-cloud-add-team"
               aria-label="Team"
               value={team}
-              options={[{ value: '', label: 'All teams' }, ...teams.map((t) => ({ value: t.id, label: t.name }))]}
+              options={[{ value: ALL, label: 'All teams' }, ...teams.map((t) => ({ value: t.id, label: t.name }))]}
               onChange={setTeam}
             />
           </div>
@@ -202,7 +210,10 @@ export function CloudStep({
       </div>
       <ReadFailure failed={account.failed} teams={teams.length} error={account.error} retry={account.retry} />
       <SectionCard
-        title={account.loaded ? `${plural(shown.length, 'project')} in your teams` : 'Projects in your teams'}
+        title={
+          account.loaded ? `${plural(account.projects.length, 'project')} in your teams` : 'Projects in your teams'
+        }
+        sub={account.loaded && (q.trim() || team !== ALL) ? `${shown.length} found` : undefined}
         flush
         end={
           <IconButton label="Read the projects again" variant="ghost" onClick={account.retry}>
@@ -268,7 +279,9 @@ export function CloudStep({
             title={account.projects.length ? 'No project matches.' : 'No projects in your teams yet.'}
             description={
               account.projects.length
-                ? 'Try another name, or all teams.'
+                ? teams.length > 1
+                  ? 'Try another name, or all teams.'
+                  : 'Try another name.'
                 : 'Add a folder first: iii cloud creates the project from its repository.'
             }
           />

@@ -148,7 +148,7 @@ export function NextSteps({ steps }: { steps: { title: ReactNode; detail: ReactN
       steps={steps.map((s, i) => ({
         key: String(i),
         lead: (
-          <span className="iii-cloud-add-dot" aria-hidden>
+          <span className="iii-cloud-add-dot iii-cloud-add-num" aria-hidden>
             {i + 1}
           </span>
         ),

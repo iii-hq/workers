@@ -76,7 +76,7 @@ export function AddPage({
       ) : (
         <Steps step={step} />
       )}
-      <div className="iii-cloud-add-col" data-center={center ? '' : undefined}>
+      <div className="iii-cloud-add-col" data-center={center ? '' : undefined} data-step={step}>
         {!narrow && back ? <BackLink onClick={back.onClick}>{back.label}</BackLink> : null}
         <div className="iii-cloud-add-head">
           <h1 className="iii-cloud-start-title">{title}</h1>
@@ -175,17 +175,24 @@ export function PathField({
   return (
     <div className="iii-cloud-add-field">
       <div className="iii-cloud-add-pathrow">
-        <Input
-          className="iii-cloud-add-path"
-          aria-label={label}
-          spellCheck={false}
-          placeholder="~/workspaces/my-project"
-          value={value}
-          onChange={onChange}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') onEnter?.(value.trim())
-          }}
-        />
+        <div className="iii-cloud-add-pathbox">
+          <Input
+            className="iii-cloud-add-path"
+            aria-label={label}
+            spellCheck={false}
+            placeholder="~/workspaces/my-project"
+            value={value}
+            onChange={onChange}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') onEnter?.(value.trim())
+            }}
+          />
+          {onEnter ? (
+            <span className="iii-cloud-add-enter" aria-hidden>
+              Enter to open
+            </span>
+          ) : null}
+        </div>
         <Button variant="secondary" aria-expanded={browsing} onClick={() => setBrowsing(!browsing)}>
           <Folder aria-hidden />
           Browse

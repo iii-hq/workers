@@ -101,7 +101,10 @@ export function GitHubStep({
         <span className="iii-cloud-add-gh-note">{`Giving access needs an Owner or Admin of ${owner} on GitHub.`}</span>
         <span className="iii-cloud-add-gh-chip">
           <RefreshCw aria-hidden />
-          Checks again when you come back to this window ·
+          Checks again when you come back to this window
+          <span className="iii-cloud-add-sep" aria-hidden>
+            ·
+          </span>
           <button type="button" className="iii-cloud-linkbtn" disabled={checking} onClick={onCheck}>
             Check now
           </button>

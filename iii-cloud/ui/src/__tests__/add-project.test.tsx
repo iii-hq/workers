@@ -84,7 +84,7 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
     expect(text()).toContain('Not production: after the check passes, your agent can deploy it for you.')
     expect(detail('Compose file')).toMatchObject({
       value: FILE,
-      note: 'The file the cloud runs · 1 of 2 in this folder · Has its iii cloud settings · 9 workers',
+      note: 'The file the cloud runs · 1 of 2 in this folder (api/worker-compose.yaml is the other) · Has its iii cloud settings · 9 workers',
     })
     expect(detail('Your agent')?.value).toBe('Works in a clean copy of what is committed')
     expect(detail('Your agent')?.note).toContain('the 4 uncommitted changes are not in the copy')
@@ -612,6 +612,15 @@ describe('step 1: a folder on this machine (Ov14)', () => {
     expect(of(h, 'iii-cloud::project::resolve')).toEqual([{ path: '~/workspaces' }])
   })
 
+  it('a folder that is not there says so in words, not the OS error', async () => {
+    const err = Object.assign(new Error("can't read /home/you/workspaces: No such file or directory (os error 2)"), {
+      code: 'INVALID_REQUEST',
+    })
+    await mount(status, add, answers({ 'iii-cloud::folders': err }))
+    expect(text()).toContain('There is no folder at')
+    expect(text()).not.toContain('os error')
+  })
+
   it('a worker that does not list folders says so, and Try again reads again', async () => {
     const err = Object.assign(new Error('The iii-cloud worker does not have iii-cloud::folders yet.'), {
       code: 'FUNCTION_NOT_FOUND',
@@ -762,7 +771,7 @@ describe('step 1: a project in iii cloud (Ov15)', () => {
     await mount(status, add, answers())
     await tab()
     await type(el.querySelector('input[type=search]'), 'docs')
-    expect(text()).toContain('1 project in your teams')
+    expect(text()).toContain('4 projects in your teams1 found')
     expect(rowOf('iii-hq/docs-site')).toBeDefined()
     expect(rowOf('acme/billing')).toBeUndefined()
     await type(el.querySelector('input[type=search]'), 'zzz')
@@ -870,7 +879,7 @@ describe('step 1: a project in iii cloud (Ov15)', () => {
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(select, 't2')
       select.dispatchEvent(new Event('change', { bubbles: true }))
     })
-    expect(text()).toContain('1 project in your teams')
+    expect(text()).toContain('4 projects in your teams1 found')
     expect(rowOf('acme/billing')).toBeDefined()
   })
 })

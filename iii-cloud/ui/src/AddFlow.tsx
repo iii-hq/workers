@@ -25,7 +25,7 @@ import {
 } from './CreateForms'
 import { handOff } from './handoff'
 import { hubOf, useActions, useChecking } from './hub'
-import { ASSISTED, assistedHow, composeFile, plural, pullRequestWay, tilde } from './model'
+import { ASSISTED, assistedHow, composeFile, looksLikeTest, plural, pullRequestWay, tilde } from './model'
 import { DetailRow, ErrorPanel, Mono, SectionCard, StepLink, secretsNote, uncommittedCount } from './parts'
 import type { AreaProps, Route, RouteAt } from './route'
 import { placesOf } from './Start'
@@ -442,9 +442,7 @@ export function AddFlow({
   const projectValue = creatingProject ? `New project · ${repoName}` : (cp?.name ?? '')
   const projectNote = creatingProject ? (
     narrow ? (
-      <>
-        In team <span className="iii-cloud-add-val">{teamName}</span>
-      </>
+      `In team ${teamName ?? ''}`.trim()
     ) : (
       <>
         {`No project in ${teams.length > 1 ? 'your teams' : `team ${teamName ?? 'iii'}`} is built from this repository yet.`}
@@ -466,10 +464,17 @@ export function AddFlow({
       ? wayNote(env)
       : undefined
   const fileValue = file?.path ?? (env || ownFile ? composeFile(ownFile) : '')
+  // Ov16 names the other file when there is just one: "(worker-compose.test.yaml looks like a test file)".
+  const otherFile = (all: typeof files, path: string) => {
+    const rest = all.filter((f) => f.path !== path)
+    return rest.length === 1
+      ? ` (${rest[0].path}${looksLikeTest(rest[0].path) ? ' looks like a test file' : ' is the other'})`
+      : ''
+  }
   const fileNoteText = file
     ? [
         'The file the cloud runs',
-        files.length > 1 ? `1 of ${files.length} in this folder` : null,
+        files.length > 1 ? `1 of ${files.length} in this folder${otherFile(files, file.path)}` : null,
         fileNote(file, false, false),
       ]
         .filter(Boolean)

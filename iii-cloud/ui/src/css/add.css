@@ -8,6 +8,7 @@
   gap: 40px;
   width: 100%;
   min-width: 0;
+  flex-shrink: 0;
   min-height: 100%;
   padding: 40px 24px 48px;
   background: color-mix(in oklch, var(--color-panel), var(--color-surface));
@@ -69,6 +70,10 @@
   color: var(--color-panel);
   font-weight: 600;
 }
+/* The numerals of "What happens next" */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-dot.iii-cloud-add-num {
+  font-weight: 600;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-add-step[data-state='done'] .iii-cloud-add-dot {
   color: var(--color-ink);
 }
@@ -79,6 +84,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
   width: 100%;
   height: 56px;
   padding: 0 8px;
@@ -113,6 +119,9 @@
   width: 100%;
   max-width: 768px;
   min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-col[data-step='1'] {
+  gap: 28px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-col[data-center] {
   max-width: 640px;
@@ -169,11 +178,69 @@
   flex-wrap: wrap;
   gap: 8px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-add-path {
+[data-iii-ui='iii-cloud'] .iii-cloud-add-pathbox {
+  position: relative;
+  display: flex;
   flex: 1 1 200px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-path {
+  flex: 1;
   min-width: 0;
   font-family: var(--font-mono);
   font-size: 13px;
+}
+/* "Enter to open": the typed path opens only on Enter, so the field says so at its right. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-enter {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+  font-size: 12px;
+  color: var(--color-ink-faint);
+  pointer-events: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-pathbox:has(.iii-cloud-add-enter) .iii-cloud-add-path {
+  padding-right: 96px;
+}
+/* A long typed path gives way in a list's head with an ellipsis; the count and refresh stay on the row. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-panel-head {
+  flex-wrap: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-panel-head > .iii-cloud-row {
+  flex: 1;
+  flex-wrap: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-panel-head h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-panel-head .iii-cloud-desc,
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-panel-end {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+/* The empty state's "Use <path>" stays inside the card. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-empty {
+  min-width: 0;
+  max-width: 100%;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-empty button {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Long row strings: the name and the line under it clamp to two lines, each word kept whole where it can be. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-listrow[data-size='lg'] :is(.iii-cloud-listrow-name, .iii-cloud-listrow-sub) {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: break-word;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-browser {
   box-sizing: border-box;
@@ -356,8 +423,33 @@
     font-size: 12px;
     line-height: 16px;
   }
+  /* Change sits on the label's row, 4 in (Ov19); the value takes the row under. */
+  [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-label {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-value {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
   [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail > .iii-cloud-linkbtn {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: start;
     min-height: 44px;
+    padding: 0 4px;
+  }
+  /* The chip stays plain text under the buttons: the line, then Check now. */
+  [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-add-gh-chip {
+    flex-direction: column;
+    gap: 4px;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+    text-align: center;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-add-sep {
+    display: none;
   }
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-envrow {
