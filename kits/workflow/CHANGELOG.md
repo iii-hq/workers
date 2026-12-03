@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.26
+
+- **A light card sets its own effort.** Its code node runs as `workflow-impl` with `"effort":"low"`. The hidden `workflow-impl-low` profile is removed, and an installed copy is no longer used. The kit now needs harness 1.11.5, where a node's effort wins over its profile's.
+- **A rerun reuses what finished.** When a model failure leaves a design run without a plan, or a review without its refuters, the kit sends the run again with `from_run`. The workflow worker reuses every node that finished and runs the lost ones on the next model, with the nodes that read them. The kit no longer copies finished results into the rerun's input. In a review every refuter runs again, since they share one node.
+- **The review drops a repeated finding before it is refuted.** A function node, `fp::uniqBy` by title, keeps one finding per title, so a repeated one costs no refuter. The kit now needs fp 0.4.3.
+- **Pause and resume.** Say pause and the running run starts no new node, and no next run starts. Say resume to go on.
+- **Skip.** Skip a ticket, or a node by its label: its nodes in the running run end `skipped`, and the ticket ends unfinished until you drag it to To do. A batch's check is never skipped.
+- **A node waiting for your approval is named, not stopped.** The run's deadline no longer stops a paused run or one whose node waits on an approval hold. The agent names the node and the call it waits on (`waiting_approval`, `pending_calls`) and waits again. The kit now needs workflow 0.3.13.
+
 ## 0.1.25
 
 - **A run's wake reads its title, not its id.** In the chat, the observer row a finished workflow run fired read `workflow r_2746898a9abb4778b5fa59206a2a2bc6`: the wake's `label`, which the agent matches notifications by. The workflow worker's `next` observe now carries an `action` built from the run's title (`Workflow finished: <title>`, or `Workflow finished` for an untitled run), and so does the wake a resume arms for a run it adopts. Every start the orchestrator makes now passes a `title` in the board's words (the card's title, `Validation of` its cards, `Branch review`), so the row reads `Workflow finished: <title>`. Before, its starts had no `title`: the worker filled one from the call's description only when the provider sent one, so most runs were untitled. The label is unchanged.
