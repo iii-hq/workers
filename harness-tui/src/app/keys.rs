@@ -225,11 +225,19 @@ impl App {
         if self.command_line.take().is_some() || self.popup.take().is_some() {
             return;
         }
+        if self.editing_queued.is_some() {
+            // Cancels the queued edit: the message keeps its text and the
+            // draft set aside when the edit began comes back.
+            self.cancel_queued_edit();
+            self.suggest = None;
+            self.insert_snap = false;
+            self.quit_armed = None;
+            return;
+        }
         if !self.composer.is_empty() {
             self.composer.snapshot();
             self.composer.clear();
             self.suggest = None;
-            self.editing_queued = None;
             // The next edit opens its own undo point, and quitting needs two
             // presses on the empty field from here.
             self.insert_snap = false;
@@ -561,8 +569,7 @@ impl App {
         let Some((entry_id, text)) = last else {
             return false;
         };
-        self.editing_queued = Some(entry_id);
-        self.composer.set(&text);
+        self.begin_queued_edit(entry_id, &text);
         self.notify(
             "Editing the queued message · Enter saves · Ctrl-C cancels",
             Tone::Info,

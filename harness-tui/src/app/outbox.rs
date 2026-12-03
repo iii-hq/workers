@@ -33,6 +33,9 @@ pub(crate) struct Outbox {
     /// Sessions whose held messages wait for the person: the mode could not
     /// be set, or a held message failed to go out.
     stalled: HashSet<String>,
+    /// The held message being rewritten in the composer: it does not go
+    /// out, nor anything behind it, until the edit ends.
+    editing: Option<String>,
     next_id: u64,
 }
 
@@ -113,10 +116,22 @@ impl Outbox {
             return None;
         }
         let queue = self.held.get_mut(session_id)?;
-        if queue.is_empty() {
+        let head = queue.first()?;
+        if self.editing.as_deref() == Some(head.id.as_str()) {
             return None;
         }
         Some(queue.remove(0))
+    }
+
+    /// Held message `id` is being rewritten: it waits, and so does every
+    /// message behind it.
+    pub(crate) fn begin_edit(&mut self, id: &str) {
+        self.editing = Some(id.to_string());
+    }
+
+    /// The edit ended, saved or not: the message may go out again.
+    pub(crate) fn end_edit(&mut self) {
+        self.editing = None;
     }
 
     pub(crate) fn held(&self, session_id: &str) -> &[Held] {
@@ -208,6 +223,52 @@ mod tests {
             (texts(&outbox), outbox.is_unsent("s")),
             (vec!["one, edited", "two"], true)
         );
+    }
+
+    #[test]
+    fn a_held_message_being_edited_waits_and_so_does_what_follows_it() {
+        let mut outbox = Outbox::default();
+        outbox.hold("s", "one".to_string());
+        outbox.hold("s", "two".to_string());
+        let first = outbox.held("s")[0].id.clone();
+        outbox.begin_edit(&first);
+        let while_editing = outbox.next("s", false);
+        // Saved with the new text: it goes out first, still in order.
+        outbox.edit(&first, "one, edited".to_string());
+        outbox.end_edit();
+        let after = outbox.next("s", false).map(|h| h.text);
+        assert_eq!(
+            (while_editing, after.as_deref(), texts(&outbox)),
+            (None, Some("one, edited"), vec!["two"])
+        );
+    }
+
+    #[test]
+    fn messages_before_the_edited_one_still_go_out() {
+        let mut outbox = Outbox::default();
+        outbox.hold("s", "one".to_string());
+        outbox.hold("s", "two".to_string());
+        let second = outbox.held("s")[1].id.clone();
+        outbox.begin_edit(&second);
+        let first = outbox.next("s", false).map(|h| h.text);
+        outbox.sending("s", "one");
+        outbox.sent("s", "one", true);
+        assert_eq!(
+            (first.as_deref(), outbox.next("s", false)),
+            (Some("one"), None)
+        );
+    }
+
+    #[test]
+    fn an_abandoned_edit_leaves_the_held_text_and_resumes() {
+        let mut outbox = Outbox::default();
+        outbox.hold("s", "one".to_string());
+        let id = outbox.held("s")[0].id.clone();
+        outbox.begin_edit(&id);
+        // The person leaves the conversation without saving.
+        outbox.end_edit();
+        let next = outbox.next("s", false).map(|h| h.text);
+        assert_eq!(next.as_deref(), Some("one"));
     }
 
     #[test]
