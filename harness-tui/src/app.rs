@@ -511,6 +511,14 @@ fn draft_key(field: &mut Field, current: Option<&str>, text: &str) -> Option<Str
     field.take_key(current?, text)
 }
 
+/// A free-text answer starts with `text`: it takes the field, and the
+/// editor goes to INSERT so what follows is typed into it, whichever mode
+/// the option list was driven from. Returns that mode.
+fn start_answer(field: &mut Field, composer: &mut Composer, text: &str) -> Mode {
+    field.begin_answer(composer, text);
+    Mode::Insert
+}
+
 fn err(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
@@ -2405,7 +2413,8 @@ impl App {
             KeyCode::Enter => {
                 if ask.sel >= count {
                     ask.typing_other = true;
-                    self.field.begin_answer(&mut self.composer, "");
+                    self.mode = start_answer(&mut self.field, &mut self.composer, "");
+                    self.pending.clear();
                 } else if question.multi_select {
                     let mut picked: Vec<String> = question
                         .options
@@ -2434,7 +2443,8 @@ impl App {
             KeyCode::Char(c) if !ctrl(key) && !alt(key) => {
                 ask.typing_other = true;
                 ask.sel = count;
-                self.field.begin_answer(&mut self.composer, &c.to_string());
+                self.mode = start_answer(&mut self.field, &mut self.composer, &c.to_string());
+                self.pending.clear();
             }
             _ => return false,
         }
@@ -3314,6 +3324,18 @@ mod tests {
         field.end_answer(&mut composer);
         let draft = draft_key(&mut field, Some("s"), &composer.text());
         assert_eq!(draft, Some("msg-1".to_string()));
+    }
+
+    #[test]
+    fn starting_a_free_text_answer_enters_insert_mode() {
+        let mut field = Field::default();
+        let mut composer = Composer::default();
+        // From NORMAL, `x` on the option list starts an answer with "x".
+        let mode = start_answer(&mut field, &mut composer, "x");
+        assert_eq!(
+            (mode, field.answering(), composer.text()),
+            (Mode::Insert, true, "x".to_string())
+        );
     }
 
     #[test]
