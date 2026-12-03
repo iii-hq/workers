@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::call::ResultData;
+use crate::child_report::{Armed, Mode, Report};
 use crate::clients::SessionClient;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
@@ -34,6 +35,7 @@ pub struct ChildIds {
     /// The named session already existed — its transcript and parent linkage
     /// were retained (in-turn reuse is confined to the caller's own tree).
     pub reused: bool,
+    pub report: Report,
 }
 
 /// Guarded spawn from a live turn (the dispatch path AND the approval-release
@@ -151,20 +153,44 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
     } else {
         ""
     };
-    let text = format!(
-        "{ids}{reuse_note}\nTo wait for its result: arm a wake on the destination its task \
-         writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
-         arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` gives \
-         child health; its transcript is partial while status is running."
-    );
+    let (wait, report) = match child.report {
+        Report::On(Mode::All) => (
+            "\nWhen it ends, its final reply wakes you as `[notification] child <name> finished: …` \
+             (a failed or max_turns end as `[notification] child ended: …`). End your turn once \
+             every child is spawned; do not poll. `harness::status` gives child health; its \
+             transcript is partial while status is running.",
+            "all",
+        ),
+        Report::On(Mode::Failures) => (
+            "\nThe wake you armed carries its result; only a failed or max_turns end also wakes \
+             you, as `[notification] child ended: …`. End your turn once every child is spawned. \
+             `harness::status` gives child health; its transcript is partial while status is \
+             running.",
+            "failures",
+        ),
+        Report::Capacity => (
+            "\nNo report will come: this session already holds 64 observers. To wait for its \
+             result, arm a wake on the destination its task writes and read it once, or \
+             unobserve one you no longer need. `harness::status` gives child health; its \
+             transcript is partial while status is running.",
+            "capacity",
+        ),
+        Report::Off => (
+            "\nTo wait for its result: arm a wake on the destination its task \
+             writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
+             arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` gives \
+             child health; its transcript is partial while status is running.",
+            "off",
+        ),
+    };
     ResultData {
-        content: vec![ContentBlock::text(text)],
+        content: vec![ContentBlock::text(format!("{ids}{reuse_note}{wait}"))],
         is_error: false,
         details: json!({
             "child_session_id": child.session_id,
             "child_turn_id": child.turn_id,
-            "fire_and_forget": true,
             "reused": child.reused,
+            "report": report,
         }),
     }
 }
@@ -833,7 +859,28 @@ async fn seed_child(
     // opening task. Seeding by hand here is what let a spawn into an ALREADY
     // RUNNING session overwrite that session's turn record; the merge path
     // steers it instead.
-    let (outcome, _) = send::deliver(
+    let armed = match (parent, parent_record) {
+        (Some(link), Some(record))
+            if !caller_holds_child_session_lock(parent_record, &child_session_id) =>
+        {
+            let _topology = deps.topology.lock().await;
+            crate::functions::delete_session_tree::ensure_live(deps, &link.session_id).await?;
+            Some(
+                crate::child_report::arm(
+                    deps,
+                    link,
+                    record,
+                    &child_session_id,
+                    title.unwrap_or(&child_session_id),
+                )
+                .await?,
+            )
+        }
+        // A direct spawn has no turn to park; a self-target spawn would park on itself.
+        _ => None,
+    };
+    let report = armed.as_ref().map_or(Report::Off, Armed::report);
+    let delivered = send::deliver(
         deps,
         cfg,
         &child_session_id,
@@ -853,7 +900,16 @@ async fn seed_child(
             budget_ledger: None,
         },
     )
-    .await?;
+    .await;
+    let (outcome, _) = match delivered {
+        Ok(delivered) => delivered,
+        Err(e) => {
+            if let Some(Armed::Created(b)) = &armed {
+                crate::child_report::disarm(deps, b).await;
+            }
+            return Err(e);
+        }
+    };
 
     // A reused session's project follows the root only once a turn really
     // runs there: after every fallible step above, and only for a freshly
@@ -890,6 +946,7 @@ async fn seed_child(
         session_id: outcome.session_id,
         turn_id: outcome.turn_id,
         reused,
+        report,
     })
 }
 
@@ -2261,17 +2318,22 @@ mod tests {
         assert!(!compiled.allows("engine::functions::list"));
     }
 
-    #[test]
-    fn spawned_result_is_compact_for_fresh_and_reused_children() {
-        const WAIT: &str = "\nTo wait for its result: arm a wake on the destination its task \
-             writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
-             arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` \
-             gives child health; its transcript is partial while status is running.";
-        let fresh = spawned_result(&ChildIds {
+    fn ids(reused: bool, report: Report) -> ChildIds {
+        ChildIds {
             session_id: "s_child".into(),
             turn_id: "t_child".into(),
-            reused: false,
-        });
+            reused,
+            report,
+        }
+    }
+
+    #[test]
+    fn spawned_result_is_compact_for_fresh_and_reused_children() {
+        const WAIT: &str = "\nWhen it ends, its final reply wakes you as `[notification] child <name> \
+             finished: …` (a failed or max_turns end as `[notification] child ended: …`). End your \
+             turn once every child is spawned; do not poll. `harness::status` gives child health; \
+             its transcript is partial while status is running.";
+        let fresh = spawned_result(&ids(false, Report::On(Mode::All)));
         assert_eq!(
             fresh.content,
             vec![ContentBlock::text(format!(
@@ -2283,16 +2345,12 @@ mod tests {
             json!({
                 "child_session_id": "s_child",
                 "child_turn_id": "t_child",
-                "fire_and_forget": true,
                 "reused": false,
+                "report": "all",
             })
         );
 
-        let reused = spawned_result(&ChildIds {
-            session_id: "s_child".into(),
-            turn_id: "t_child".into(),
-            reused: true,
-        });
+        let reused = spawned_result(&ids(true, Report::On(Mode::All)));
         assert_eq!(
             reused.content,
             vec![ContentBlock::text(format!(
@@ -2306,9 +2364,42 @@ mod tests {
             json!({
                 "child_session_id": "s_child",
                 "child_turn_id": "t_child",
-                "fire_and_forget": true,
                 "reused": true,
+                "report": "all",
             })
+        );
+    }
+
+    #[test]
+    fn spawned_result_tail_follows_the_report() {
+        const IDS: &str = r#"{"child_session_id":"s_child","child_turn_id":"t_child"}"#;
+        const FAILURES: &str = "\nThe wake you armed carries its result; only a failed or \
+             max_turns end also wakes you, as `[notification] child ended: …`. End your turn once \
+             every child is spawned. `harness::status` gives child health; its transcript is \
+             partial while status is running.";
+        const CAPACITY: &str = "\nNo report will come: this session already holds 64 \
+             observers. To wait for its result, arm a wake on the destination its task writes and \
+             read it once, or unobserve one you no longer need. `harness::status` gives child \
+             health; its transcript is partial while status is running.";
+        const OFF: &str = "\nTo wait for its result: arm a wake on the destination its task \
+             writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
+             arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` \
+             gives child health; its transcript is partial while status is running.";
+        for (report, tail, key) in [
+            (Report::On(Mode::Failures), FAILURES, "failures"),
+            (Report::Capacity, CAPACITY, "capacity"),
+            (Report::Off, OFF, "off"),
+        ] {
+            let result = spawned_result(&ids(false, report));
+            assert_eq!(
+                result.content,
+                vec![ContentBlock::text(format!("{IDS}{tail}"))]
+            );
+            assert_eq!(result.details["report"], key);
+        }
+        assert_eq!(
+            spawned_result(&ids(false, Report::On(Mode::All))).details["report"],
+            "all"
         );
     }
 
@@ -2340,20 +2431,12 @@ mod tests {
 
     #[test]
     fn spawned_result_reports_reuse() {
-        let fresh = spawned_result(&ChildIds {
-            session_id: "s".into(),
-            turn_id: "t".into(),
-            reused: false,
-        });
+        let fresh = spawned_result(&ids(false, Report::Off));
         assert_eq!(fresh.details["reused"], false);
         let text = serde_json::to_string(&fresh.content).unwrap();
         assert!(!text.contains("already existed"), "{text}");
 
-        let reused = spawned_result(&ChildIds {
-            session_id: "s".into(),
-            turn_id: "t".into(),
-            reused: true,
-        });
+        let reused = spawned_result(&ids(true, Report::Off));
         assert_eq!(reused.details["reused"], true);
         let text = serde_json::to_string(&reused.content).unwrap();
         assert!(text.contains("already existed"), "{text}");

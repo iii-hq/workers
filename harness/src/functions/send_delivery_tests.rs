@@ -2413,4 +2413,196 @@ mod child_reports {
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
         assert_closed_cancelled(&stack, "p").await;
     }
+
+    /// The running parent turn "parent" (turn t_p) an in-turn spawn comes from.
+    async fn spawning_parent(stack: &Stack) -> crate::types::turn::TurnRecord {
+        let mut parent = crate::types::turn::tests::record();
+        parent.session_id = "parent".into();
+        parent.turn_id = "t_p".into();
+        parent.status = TurnStatus::Running;
+        parent.created_at = AgentMessage::now_ms() - 10;
+        put(stack, &parent).await;
+        parent
+    }
+
+    async fn spawn(
+        stack: &Stack,
+        parent: &crate::types::turn::TurnRecord,
+        args: Value,
+    ) -> Result<crate::subagent::ChildIds, crate::call::ResultData> {
+        crate::subagent::spawn_from_turn(&stack.deps, parent, "call-1", &args).await
+    }
+
+    fn report_keys(stack: &Stack) -> Vec<String> {
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .state
+            .iter()
+            // A compare-and-delete leaves a null in this fake.
+            .filter(|((s, k), v)| {
+                s == crate::state::BINDING_SCOPE && k.starts_with("cr_") && !v.is_null()
+            })
+            .map(|((_, k), _)| k.clone())
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_in_turn_spawn_stores_its_report_before_the_child_is_seeded() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        let child = spawn(
+            &stack,
+            &parent,
+            json!({"task": "say hi", "model": "m", "display": {"name": "Reader"}}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(child.report, crate::child_report::Report::On(Mode::All));
+        let b = stored_binding(&stack, "cr_t_p_call-1").await.unwrap();
+        assert_eq!(b.owner.session_id, "parent");
+        assert_eq!(b.target.function_id, crate::functions::SEND_ID);
+        assert_eq!(b.target.payload, Some(json!({"session_id": "parent"})));
+        assert_eq!(
+            b.dedup_key,
+            Some(json!({"label": "child Reader", "action": "child Reader ends"}))
+        );
+        assert!(b.lifecycle.once);
+        let due = AgentMessage::now_ms() + crate::child_report::EXPIRY_MS;
+        assert!((b.lifecycle.expires_at.unwrap() - due).abs() < 5000);
+        let source = b.source.as_ref().unwrap();
+        assert_eq!(source.function_id, crate::child_report::SOURCE_ID);
+        assert_eq!(
+            source.args,
+            Some(json!({"session_id": "created-child", "name": "Reader", "report": "all"}))
+        );
+        assert!(b.observer_id.is_none());
+
+        let calls = stack.data.lock().unwrap().calls.clone();
+        let armed = calls
+            .iter()
+            .position(|(f, p)| {
+                f == "harness::state::compare-and-set"
+                    && p["scope"] == crate::state::BINDING_SCOPE
+                    && p["key"] == "cr_t_p_call-1"
+            })
+            .unwrap();
+        let seeded = calls
+            .iter()
+            .position(|(f, p)| {
+                (f == "state::set" || f == "harness::state::compare-and-set")
+                    && p["scope"] == crate::state::TURN_SCOPE
+                    && p["key"] == "created-child"
+            })
+            .unwrap();
+        assert!(
+            armed < seeded,
+            "report at {armed}, child seeded at {seeded}"
+        );
+
+        let rows = crate::functions::observers_list::list(
+            &stack.deps,
+            crate::functions::observers_list::ObserversListRequest {
+                session_id: Some("parent".into()),
+            },
+        )
+        .await
+        .unwrap()
+        .observers;
+        let row = rows
+            .iter()
+            .find(|r| r.observer_id == "cr_t_p_call-1")
+            .unwrap();
+        assert_eq!(row.label.as_deref(), Some("child Reader"));
+        assert_eq!(row.action.as_deref(), Some("child Reader ends"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_self_spawn_arms_no_report() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        let child = spawn(
+            &stack,
+            &parent,
+            json!({"task": "say hi", "model": "m", "session_id": "parent"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(child.report, crate::child_report::Report::Off);
+        assert!(report_keys(&stack).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_direct_spawn_arms_no_report() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        let link = crate::types::turn::ParentLink {
+            session_id: parent.session_id.clone(),
+            turn_id: parent.turn_id.clone(),
+            function_call_id: "call-1".into(),
+        };
+        let req: crate::functions::spawn::SpawnRequest =
+            serde_json::from_value(json!({"task": "say hi", "model": "m"})).unwrap();
+        let child = crate::subagent::spawn_child(&stack.deps, &req, Some(&link))
+            .await
+            .unwrap();
+        assert_eq!(child.report, crate::child_report::Report::Off);
+        assert!(report_keys(&stack).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_spawn_whose_delivery_fails_leaves_no_report() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        stack.data.lock().unwrap().fail_appends = 1;
+        assert!(
+            spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
+                .await
+                .is_err()
+        );
+        assert!(report_keys(&stack).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_redriven_spawn_keeps_one_report() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        let args = json!({"task": "say hi", "model": "m"});
+        let first = spawn(&stack, &parent, args.clone()).await.unwrap();
+        assert_eq!(first.report, crate::child_report::Report::On(Mode::All));
+        let again = spawn(&stack, &parent, args).await.unwrap();
+        assert!(matches!(again.report, crate::child_report::Report::On(_)));
+        assert_eq!(report_keys(&stack), vec!["cr_t_p_call-1".to_string()]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_spawn_after_an_own_wake_reports_failures_only() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        arm_own_wake(&stack, "w_own", "parent").await;
+        let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            child.report,
+            crate::child_report::Report::On(Mode::Failures)
+        );
+        let b = stored_binding(&stack, "cr_t_p_call-1").await.unwrap();
+        assert_eq!(b.source.unwrap().args.unwrap()["report"], "failures");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_full_parent_spawns_without_a_report() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        for i in 0..crate::bindings::MAX_BINDINGS_PER_SESSION {
+            arm_own_wake(&stack, &format!("w_{i}"), "parent").await;
+        }
+        let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
+            .await
+            .unwrap();
+        assert_eq!(child.report, crate::child_report::Report::Capacity);
+        assert!(report_keys(&stack).is_empty());
+    }
 }

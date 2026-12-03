@@ -4,11 +4,12 @@
 //! registered function: nothing observes it, and agents cannot
 //! (`subscriptions::is_forbidden_source`).
 
-use crate::bindings::Binding;
+use crate::bindings::{Binding, BindingTarget, Lifecycle, OwnerScope, ReserveOutcome, SourceSpec};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::observer_deliver::{self, WAKE_TEXT_MAX, truncate_chars};
-use crate::types::turn::TurnRecord;
+use crate::types::message::AgentMessage;
+use crate::types::turn::{ParentLink, TurnRecord};
 use serde_json::{Value, json};
 
 pub const SOURCE_ID: &str = "harness::child-report";
@@ -362,6 +363,110 @@ pub(crate) async fn child_gone(deps: &Deps, child: &str) {
     for (owner, reports) in by_owner {
         retire_quietly(deps, &owner, &reports).await;
     }
+}
+
+/// What a spawn's result tells the parent about its report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Report {
+    /// No report: a direct spawn, or a self-target one.
+    Off,
+    On(Mode),
+    /// The parent already holds `MAX_BINDINGS_PER_SESSION` bindings.
+    Capacity,
+}
+
+pub(crate) enum Armed {
+    Created(Binding),
+    /// A redriven spawn found the report its first run stored.
+    Standing(Binding),
+    Capacity,
+}
+
+impl Armed {
+    pub(crate) fn report(&self) -> Report {
+        match self {
+            Armed::Created(b) | Armed::Standing(b) => Report::On(mode(b).unwrap_or(Mode::All)),
+            Armed::Capacity => Report::Capacity,
+        }
+    }
+}
+
+/// Store the parent's report on `child` before the child is seeded, so no end can miss it.
+pub(crate) async fn arm(
+    deps: &Deps,
+    link: &ParentLink,
+    parent: &TurnRecord,
+    child: &str,
+    name: &str,
+) -> Result<Armed, HarnessError> {
+    let store = deps.bindings().await;
+    let report = match store.list_for_owner(&link.session_id).await {
+        Ok(owned) => spawn_mode(&owned, parent),
+        Err(error) => {
+            // A double report costs one short turn; a lost one strands the parent.
+            tracing::warn!(%error, "child report: own-wake read failed; reporting everything");
+            Mode::All
+        }
+    };
+    let now = AgentMessage::now_ms();
+    let binding = Binding {
+        id: crate::ids::child_report_binding_id(&link.turn_id, &link.function_call_id),
+        observer_id: None,
+        source: Some(SourceSpec {
+            function_id: SOURCE_ID.into(),
+            namespace: None,
+            args: Some(json!({
+                "session_id": child,
+                "name": name,
+                MODE_KEY: match report { Mode::All => "all", Mode::Failures => "failures" },
+            })),
+            filters: None,
+        }),
+        owner: OwnerScope {
+            session_id: link.session_id.clone(),
+            root_session_id: None,
+        },
+        target: BindingTarget {
+            function_id: crate::functions::SEND_ID.into(),
+            payload: Some(json!({ "session_id": link.session_id })),
+            event_into: None,
+        },
+        conditions: vec![],
+        lifecycle: Lifecycle {
+            once: true,
+            max_fires: None,
+            expires_at: Some(now + EXPIRY_MS),
+        },
+        capability: None,
+        // The ADE row's label and action; no duplicate probe matches a binding without an observer.
+        dedup_key: Some(
+            json!({ "label": format!("child {name}"), "action": format!("child {name} ends") }),
+        ),
+        fires: 0,
+        claimed_at: None,
+        created_at: now,
+    };
+    match store.reserve(&binding).await {
+        Ok(ReserveOutcome::Reserved) => {
+            crate::bindings::expiry::arm(deps, &binding);
+            Ok(Armed::Created(binding))
+        }
+        Ok(ReserveOutcome::Capacity) => Ok(Armed::Capacity),
+        // The candidate itself is expired or spent: only a broken clock does that.
+        Ok(ReserveOutcome::Exhausted) => Err(HarnessError::Internal(
+            "child report expired at arm time".into(),
+        )),
+        // A redriven step re-runs this call (a spawn is not checkpointed as dispatched).
+        Err(e) => match store.get(&binding.id).await {
+            Ok(Some(b)) => Ok(Armed::Standing(b)),
+            _ => Err(e),
+        },
+    }
+}
+
+/// Roll back a report whose child was never seeded.
+pub(crate) async fn disarm(deps: &Deps, b: &Binding) {
+    let _ = deps.bindings().await.delete_if_unchanged(b).await;
 }
 
 #[cfg(test)]
