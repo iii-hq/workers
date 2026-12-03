@@ -53,7 +53,7 @@ describe('a failed deployment with a diagnosis (Next5)', () => {
   it('a missing variable has no agent action, and "Set REDIS_URL in dev" opens the variables', async () => {
     const h = await board('next-diagnosis')
     await settle()
-    expect(btn('Ask your agent to fix it')).toBeNull()
+    expect(btn('Fix with your agent')).toBeNull()
     expect(btn('Deploy again')).toBeNull()
     expect(btn("Open your agent's chat")).toBeNull()
     await click(btn('Set REDIS_URL in dev'))
@@ -62,7 +62,7 @@ describe('a failed deployment with a diagnosis (Next5)', () => {
     expect(el.querySelector('.iii-cloud-ovtitle')?.textContent).toBe('Secrets & variables')
   })
 
-  it('another diagnosed cause keeps "Ask your agent to fix it", with the diagnosis as what to do', async () => {
+  it('another diagnosed cause keeps "Fix with your agent", with the diagnosis as what to do', async () => {
     const other = structuredClone(view)
     const r = other.diagnosis?.diagnosis.result
     if (r?.kind === 'likely_cause') {
@@ -72,16 +72,16 @@ describe('a failed deployment with a diagnosis (Next5)', () => {
     await board('next-diagnosis', {}, { ...answerOf(other) })
     await settle()
     expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe('The workers did not become ready')
-    expect(btn('Ask your agent to fix it')).not.toBeNull()
+    expect(btn('Fix with your agent')).not.toBeNull()
     expect(btn('Set REDIS_URL in dev')).toBeNull()
     expect(text()).toContain('Give search more memory.')
-    expect(text()).toContain('Your agent can do this: use Ask your agent to fix it.')
+    expect(text()).toContain('Your agent can do this: use Fix with your agent.')
   })
 
   it("without a diagnosis it is today's record", async () => {
     await board('next-diagnosis', {}, answerOf({ diagnosis: null, correction: null }))
     await settle()
-    expect(btn('Ask your agent to fix it')).not.toBeNull()
+    expect(btn('Fix with your agent')).not.toBeNull()
     expect(text()).not.toContain('Likely cause')
     expect(text()).toContain('Where it stopped')
   })

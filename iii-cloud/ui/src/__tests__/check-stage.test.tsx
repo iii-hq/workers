@@ -5,6 +5,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { act } from 'react'
 import { describe, expect, it, type Mock, vi } from 'vitest'
 import { LaunchNote } from '../AgentRow'
+import { WithAgentWindow } from '../AgentWindow'
 import { setLaunch } from '../asked'
 import { CheckStage, deployLockReason, retryPayload } from '../CheckStage'
 import { findings } from '../findings'
@@ -37,10 +38,10 @@ function Live({
 }) {
   const { status } = useStatus(props.host, { refresh: false })
   return status ? (
-    <>
+    <WithAgentWindow host={props.host} status={status}>
       <LaunchNote check={status.check?.id} />
       <CheckStage {...props} status={status} narrow={narrow} />
-    </>
+    </WithAgentWindow>
   ) : null
 }
 
@@ -428,7 +429,10 @@ describe('Your agent', () => {
     expect(bar?.textContent).toMatch(/LastRemoving pg_stat_statements from 0008_trgm.sql/)
     // The window floats over the page: the page stays whole under it, the check and the list are still there.
     const kids = [...(el.querySelector('.iii-cloud-cs')?.children ?? [])]
-    expect(kids.at(-1)?.contains(bar as Element)).toBe(true)
+    expect(el.querySelector('.iii-cloud-cs')?.contains(bar as Element)).toBe(false)
+    expect(bar?.closest('.iii-cloud-float-slot')?.parentElement?.lastElementChild).toBe(
+      bar?.closest('.iii-cloud-float-slot'),
+    )
     expect(kids.indexOf(region('What the check found') as Element)).toBeGreaterThan(-1)
     // Its two actions are together, at its foot.
     expect([...(bar?.querySelectorAll('.iii-cloud-float-foot button') ?? [])].map((b) => b.textContent)).toEqual([
@@ -2810,10 +2814,12 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
   it('the agent has one window over the page; its question is in it, and its two actions together', async () => {
     const asking = { ...agent('waiting_for_you'), question: 'Keep Node and pnpm?', question_source: 'agent' as const }
     await stage({ ...B('deploy-problems'), agent: asking }, {}, { openScreen: vi.fn() })
-    const kids = [...(el.querySelector('.iii-cloud-cs')?.children ?? [])]
     const bar = region('Your agent')
     // Its window floats over the page, whole under it; the question is in it, and its two actions together.
-    expect(kids.at(-1)?.contains(bar as Element)).toBe(true)
+    expect(el.querySelector('.iii-cloud-cs')?.contains(bar as Element)).toBe(false)
+    expect(bar?.closest('.iii-cloud-float-slot')?.parentElement?.lastElementChild).toBe(
+      bar?.closest('.iii-cloud-float-slot'),
+    )
     expect(bar?.textContent).toContain('Your agent is waiting for your answer')
     expect(bar?.textContent).toContain('Keep Node and pnpm?')
     expect([...(bar?.querySelectorAll('.iii-cloud-float-foot button') ?? [])].map((b) => b.textContent)).toEqual([

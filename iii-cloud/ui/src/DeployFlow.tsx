@@ -17,9 +17,9 @@ import {
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Check, ChevronDown, ChevronUp, Circle, CircleCheck, CircleDot, Copy, TriangleAlert, X } from 'lucide-react'
 import { type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react'
+import { OnItButton } from './AgentFloat'
 import { AgentBar } from './AgentRow'
-import { AutoButton } from './AutoButton'
-import { failureBar } from './agentView'
+import { inlineFailureBar } from './agentView'
 import { type Cloud, cloudWrite, useCloud } from './api'
 import { clock, useLaunch } from './asked'
 import {
@@ -1117,8 +1117,8 @@ function Follow({
   const confirmable = !!c && deployableCheck(c) && ours
   // Held, and its plan has blocking problems (an error of the validation stage): it can never be confirmed.
   const blocked = planHeld(d)
-  // The agent fixing this deployment: its bar stands in for the fix buttons.
-  const bar = blocked && fixingThis(status, d) ? failureBar(host, status, now) : null
+  // The agent fixing this deployment is in the window; a bar stays only for what the window does not show.
+  const bar = blocked && fixingThis(status, d) ? inlineFailureBar(host, status, now) : null
   const title = blocked
     ? `Deployment #${d.number} can't start as it is`
     : elsewhere
@@ -1246,20 +1246,19 @@ function Follow({
             } A deployment like this is never started: it waits until you cancel it or a fixed commit replaces it.`}
             action={
               <span className="iii-cloud-cs-acts">
-                {bar ? null : (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={launching || !host.chat?.compose}
-                      onClick={async () => {
-                        if (await handOff(host, status, 'deploy_fix', d)) go({ at: 'deploy', env: envId })
-                      }}
-                    >
-                      {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
-                    </Button>
-                    {agentOn(status) ? null : <AutoButton host={host} status={status} />}
-                  </>
+                {bar ? null : agentOn(status) ? (
+                  <OnItButton />
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={launching || !host.chat?.compose}
+                    onClick={async () => {
+                      if (await handOff(host, status, 'deploy_fix', d)) go({ at: 'deploy', env: envId })
+                    }}
+                  >
+                    {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
+                  </Button>
                 )}
                 <Button size="sm" variant="secondary" onClick={checkHere}>
                   {`Check ${env.name} here`}

@@ -563,11 +563,11 @@ describe('the hand-over between places, end to end', () => {
     expect(path()).toBe('Home / registry · dev / Secrets & variables')
   })
 
-  it("a failed deployment's record: Ask your agent to fix it hands off, and the record stays", async () => {
+  it("a failed deployment's record: Fix with your agent hands off, and the record stays", async () => {
     const h = await board('manage-deploys-failed')
     await settle()
     expect(path()).toBe('Home / registry · dev / Deployment #2')
-    await click(btn('Ask your agent to fix it'))
+    await click(btn('Fix with your agent'))
     await settle()
     expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({
       kind: 'deploy_fix',

@@ -280,7 +280,6 @@ describe("a failed deployment's record (Env3)", () => {
       'iii-cloud::handoff': { id: 'h2', marker: '[h2]', reused: true, delivered: true, session_id: 's1' },
     })
     await settle()
-    expect(el.querySelector('section[aria-label="Your agent"]')).toBeNull()
     // Another failure is handed off too (into the same agent), not only its chat opened.
     expect(btn("Open your agent's chat")).toBeNull()
     const send = [...el.querySelectorAll('button[data-variant=primary]')].find((b) =>
@@ -327,10 +326,10 @@ describe("a failed deployment's record (Env3)", () => {
     expect(text()).toContain('Nothing was live on dev then, so nobody saw an error.')
   })
 
-  it('Ask your agent to fix it hands the failure to the agent, and the page stays: no jump to an older check', async () => {
+  it('Fix with your agent hands the failure to the agent, and the page stays: no jump to an older check', async () => {
     const h = await board('manage-deploys-failed')
     await settle()
-    await click(btn('Ask your agent to fix it'))
+    await click(btn('Fix with your agent'))
     await settle()
     expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({
       kind: 'deploy_fix',
@@ -345,7 +344,7 @@ describe("a failed deployment's record (Env3)", () => {
     const status = { ...envPageStatus, agent: { ...agent('working'), kind: 'deploy_fix' as const } }
     await mount(status, ctx({ at: 'env', env: DEV.id, deploy: 'dep-2' }), cloud)
     await settle()
-    expect(btn('Ask your agent to fix it')).toBeNull()
+    expect(btn('Fix with your agent')).toBeNull()
     const bar = el.querySelector('section[aria-label="Your agent"]')
     expect(bar?.textContent).toContain('Your agent is fixing this failure')
     // Its chat button needs a console that opens chats (this one has none); Stop is always there.
@@ -385,7 +384,7 @@ describe("a failed deployment's record (Env3)", () => {
     expect(cells[1]).toContain('you, from this machine')
     expect(cells[2]).toBe('Checked firstYes, before it was deployed.')
     expect(byText('a', 'Full log in iii cloud')).not.toBeUndefined()
-    expect(btn('Ask your agent to fix it')).toBeNull()
+    expect(btn('Fix with your agent')).toBeNull()
     expect(text()).not.toContain('Where it stopped')
   })
 
@@ -407,8 +406,7 @@ describe('on a narrow pane (Phone-Failed)', () => {
     expect(text()).toContain('Where it stopped')
     const bar = el.querySelector('.iii-cloud-recbar')
     expect([...(bar?.querySelectorAll('button') ?? [])].map((b) => b.textContent)).toEqual([
-      'Ask your agent to fix it',
-      'Do it for me',
+      'Fix with your agent',
       "Read #2's logs",
       'Retry #2',
     ])

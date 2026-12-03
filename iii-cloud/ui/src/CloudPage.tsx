@@ -4,6 +4,7 @@ import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Cloud } from 'lucide-react'
 import { useCallback, useEffect, useRef } from 'react'
 import { ChatDidntStart, LaunchNote } from './AgentRow'
+import { WithAgentWindow } from './AgentWindow'
 import { clearRefusal } from './asked'
 import { DeployArea } from './DeployFlow'
 import { useActions, useStatus } from './hub'
@@ -154,24 +155,26 @@ export function CloudPage({
     // A project's places share its shell: the top bar, the sidebar, the environments' deployments.
     return (
       <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
-        <ProjectShell
-          host={host}
-          status={status}
-          route={route}
-          go={go}
-          narrow={narrow}
-          side={panelSide}
-          onClose={onRequestClose}
-          notes={notes}
-        >
-          <Guard what="This part of the page">
-            {route.at === 'deploy' ? (
-              <DeployArea key={route.env} {...props} route={route} />
-            ) : (
-              <ManageArea {...props} route={route} />
-            )}
-          </Guard>
-        </ProjectShell>
+        <WithAgentWindow host={host} status={status}>
+          <ProjectShell
+            host={host}
+            status={status}
+            route={route}
+            go={go}
+            narrow={narrow}
+            side={panelSide}
+            onClose={onRequestClose}
+            notes={notes}
+          >
+            <Guard what="This part of the page">
+              {route.at === 'deploy' ? (
+                <DeployArea key={route.env} {...props} route={route} />
+              ) : (
+                <ManageArea {...props} route={route} />
+              )}
+            </Guard>
+          </ProjectShell>
+        </WithAgentWindow>
       </PageShell>
     )
   }

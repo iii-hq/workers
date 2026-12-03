@@ -3,7 +3,7 @@
 // small, it is a pill. What it says comes from agentView; this only draws it.
 import { Button, Checkbox, IconButton } from '@iii-dev/console-ui'
 import { Bot, Maximize2, Minus } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { createContext, type ReactNode, useContext } from 'react'
 import type { AgentPhase, AgentStep } from './agentView'
 import { MarkIcon } from './marks'
 import { type StepItem, StepList } from './parts'
@@ -120,8 +120,15 @@ export function AgentFloat({
   )
 }
 
-/** "Your agent is on it", where "Do it for me" was: it shows or hides the window. */
-export function OnItButton({ small, onSmall }: { small: boolean; onSmall: (small: boolean) => void }) {
+/** Whether the window is a pill: the page shell holds it, so every "Your agent is on it" shows or hides the one window. */
+export const FloatState = createContext<{ small: boolean; onSmall: (small: boolean) => void }>({
+  small: false,
+  onSmall: () => undefined,
+})
+
+/** "Your agent is on it", where a button would start the agent: it shows or hides the window. */
+export function OnItButton() {
+  const { small, onSmall } = useContext(FloatState)
   return (
     <Button variant="secondary" className="iii-cloud-onit" aria-pressed={!small} onClick={() => onSmall(!small)}>
       <MarkIcon mark="work" size="sm" decorative />

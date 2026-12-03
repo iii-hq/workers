@@ -31,6 +31,9 @@ export type AgentPhase =
   | 'stopped'
   | 'gaveup'
 
+/** The phases the window shows; what only needs a word (send it, done, stopped) stays a bar on the page. */
+export const isFloating = (p: AgentPhase) => ['working', 'starting', 'asks', 'waiting', 'stalled'].includes(p)
+
 export type AgentBarView = {
   phase: AgentPhase
   mark: BarMark
@@ -77,6 +80,33 @@ function phaseBar(
       />
     ),
   }
+}
+
+/**
+ * The agent is not working and something is open for it: the next step, said in its bar, follows what it waits for. A
+ * check going on makes it go on by itself; the person's own missing value is the secrets panel's; the chat only
+ * where there is one to open.
+ */
+export function agentNudge(
+  host: Host,
+  s: Status,
+  x: { lines: number; failedRun: boolean; agentRun: boolean; running: boolean; missing: number },
+): { line: string; chat: boolean } | null {
+  const a = s.agent
+  const stuck = !!a && (a.state === 'waiting' || a.state === 'stalled')
+  if (!stuck || !(x.lines > 0 || x.failedRun)) return null
+  // A failed run of the agent's has the line's own voice (and its button): no second line beside it.
+  if (x.agentRun) return null
+  // The worker continues a waiting, done or check-noted agent when a check ends; a stalled one is not continued.
+  if (x.running && a.state === 'waiting') return { line: 'Your agent goes on when the check ends.', chat: false }
+  if (!x.lines && x.missing)
+    return {
+      line: 'The local run failed, and values are still missing: set them in Secrets and variables below, then check again.',
+      chat: false,
+    }
+  return a.session_id && canOpenChat(host)
+    ? { line: 'Your agent is not working on this. Tell it in the chat, or check again.', chat: true }
+    : { line: 'Your agent is not working on this: check again.', chat: false }
 }
 
 /** The check's bar: what the agent on the check says and asks, with its chat and Stop; null when nothing is to be said. */
@@ -211,6 +241,12 @@ export function failureBar(host: Host, status: Status, now: number): AgentBarVie
     default:
       return null
   }
+}
+
+/** The failed deployment's bar that stays on its page: only a phase the window does not show. */
+export function inlineFailureBar(host: Host, status: Status, now: number): AgentBarView | null {
+  const bar = failureBar(host, status, now)
+  return bar && !isFloating(bar.phase) ? bar : null
 }
 
 export type AgentStep = { key: string; label: string; detail?: string; state: 'done' | 'now' | 'next' }

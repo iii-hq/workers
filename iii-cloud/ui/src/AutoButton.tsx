@@ -4,11 +4,12 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle } from '@iii-dev/console-ui'
 import { Bot } from 'lucide-react'
 import { useState } from 'react'
+import { OnItButton } from './AgentFloat'
 import { isLaunching, setLaunch, useLaunch } from './asked'
 import { retryPayload } from './CheckStage'
 import { handOff } from './handoff'
 import { hubOf, useActions } from './hub'
-import { recommendedMode } from './model'
+import { agentOn, recommendedMode } from './model'
 import type { AutoMode, Check, Status } from './types'
 
 const CHOICES: Record<AutoMode, { label: string; what: string }> = {
@@ -23,6 +24,10 @@ const CHOICES: Record<AutoMode, { label: string; what: string }> = {
 }
 
 export function AutoButton({ host, status }: { host: Host; status: Status }) {
+  return agentOn(status) ? <OnItButton /> : <AskAuto host={host} status={status} />
+}
+
+function AskAuto({ host, status }: { host: Host; status: Status }) {
   const [asking, setAsking] = useState(false)
   const actions = useActions(host)
   const launching = useLaunch()?.kind === 'launching'
