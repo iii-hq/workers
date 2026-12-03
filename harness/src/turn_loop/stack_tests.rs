@@ -3020,14 +3020,18 @@ async fn a_new_user_message_drops_the_kept_reply() {
     assert!(turn["kept_reply"].is_null(), "{turn}");
 }
 
-/// A lone description saying no work remains, while a reply is kept, ends
-/// the turn on that reply with no further model step.
+/// A lone description after a kept reply goes on, whatever its flag: the
+/// kept reply's step said work remains, so it may only announce the work.
+/// The reply stays kept for an empty end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lone_description_while_a_reply_is_kept_ends_on_it() {
+async fn a_lone_description_while_a_reply_is_kept_asks_the_model_again() {
     let (result, calls, turn) = generate_keeping(describe_reply(false, Some(false))).await;
-    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
-    assert_eq!(turn["result"], "Paris is the capital of France.", "{turn}");
-    assert!(!queues_a_step(&calls), "{calls:?}");
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(queues_a_step(&calls), "{calls:?}");
+    assert_eq!(
+        turn["kept_reply"], "Paris is the capital of France.",
+        "{turn}"
+    );
 }
 
 /// A lone description that goes on keeps the reply for the next step.
