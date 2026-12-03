@@ -186,16 +186,6 @@
   color: var(--color-ink);
   box-shadow: var(--shadow-raised);
 }
-/* The lists' cards: a 52 px white header at 15/600, as the boards */
-[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-panel-head {
-  min-height: 52px;
-  padding-inline: 20px;
-  background: var(--color-panel);
-  font-size: 15px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-panel-end {
-  font-size: 13px;
-}
 
 /* The folder field, Browse and its walk */
 [data-iii-ui='iii-cloud'] .iii-cloud-add-labeled {

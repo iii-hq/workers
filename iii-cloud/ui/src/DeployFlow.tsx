@@ -265,7 +265,7 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
           end={inShell ? undefined : <Fresh host={host} status={status} narrow={narrow} />}
         />
       )}
-      <div className={`iii-cloud-body iii-cloud-scroll${checkPlace ? ' iii-cloud-checkplace' : ''}`}>
+      <div className={`iii-cloud-body iii-cloud-scroll${checkPlace ? ' iii-cloud-place iii-cloud-checkplace' : ''}`}>
         <div className="iii-cloud-depcol">
           {/* One polite live region that stays mounted: the deployment's Live and Failed are announced here. */}
           <div className="iii-cloud-sr" role="status" aria-live="polite">

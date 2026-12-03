@@ -555,7 +555,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
           {null}
         </PathBar>
       )}
-      <div className="iii-cloud-body iii-cloud-mng iii-cloud-scroll" data-page="logs">
+      <div className="iii-cloud-body iii-cloud-place iii-cloud-mng iii-cloud-scroll" data-page="logs">
         {blocked ?? (
           <>
             <div className="iii-cloud-ovhead iii-cloud-placetitle">

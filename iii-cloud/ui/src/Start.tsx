@@ -906,7 +906,7 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
           {narrow || !places.length ? null : <span className="iii-cloud-desc">{where}</span>}
         </div>
       </Toolbar>
-      <div className="iii-cloud-body iii-cloud-scroll iii-cloud-start">
+      <div className="iii-cloud-body iii-cloud-place iii-cloud-scroll iii-cloud-start">
         <StaleNotice host={host} status={status} />
         {accountAside ? null : <Account host={host} status={status} />}
         {error ? (

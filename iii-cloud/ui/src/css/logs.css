@@ -1,39 +1,7 @@
 /* Logs as canvas Ov10 draws it: the title row, the search and the filters, the chart, the lines. Every rule starts with [data-iii-ui='iii-cloud']. */
 
 /* The place's body, like the overview's: 32 above, 40 at the sides and below, 24 between, full width. */
-[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='logs'] {
-  gap: 24px;
-  padding: 32px 40px 40px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='logs'] > * {
-  max-width: none;
-}
-/* Its cards: 14 round on the card colour; a 52 header 20 in at 15/600 over a hairline. */
-[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='logs'] .iii-cloud-panel {
-  overflow: hidden;
-  border-radius: var(--radius-lg);
-  background: var(--color-panel-raised);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='logs'] .iii-cloud-panel-head {
-  box-sizing: content-box;
-  height: 52px;
-  min-height: 52px;
-  padding: 0 20px;
-  border-bottom: 1px solid var(--color-edge);
-  background: none;
-  font-size: 15px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='logs'] .iii-cloud-panel-head h2 {
-  margin: 0;
-  font-size: inherit;
-  font-weight: inherit;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='logs'] .iii-cloud-panel-head .iii-cloud-desc {
-  font-size: 13px;
-  font-weight: 400;
-}
+/* The body and its cards take the one place skin (shell.css, .iii-cloud-place). */
 
 /* ---- the search and the filters ---- */
 [data-iii-ui='iii-cloud'] .iii-cloud-logs-filters {
@@ -527,10 +495,6 @@
 }
 
 /* ---- a phone ---- */
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body[data-page='logs'] {
-  gap: 16px;
-  padding: 16px 12px 12px;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body[data-page='logs'] .iii-cloud-panel-head {
   padding: 0 14px;
 }

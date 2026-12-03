@@ -1,13 +1,5 @@
 /* Deployments (the list on the environment page) and a deployment's record (FailureCard).
    Every rule starts with [data-iii-ui='iii-cloud']. */
-/* The place's body as Ov6 draws it, like the overview's: 32 above, 40 at the sides and below, 24 between, full width. */
-[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='deployments'] {
-  gap: 24px;
-  padding: 32px 40px 40px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='deployments'] > * {
-  max-width: none;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-deps {
   display: flex;
   flex-direction: column;

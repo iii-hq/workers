@@ -59,7 +59,7 @@ export function AddPage({
   foot?: ReactNode
 }) {
   return (
-    <div className="iii-cloud-add" data-narrow={narrow ? '' : undefined}>
+    <div className="iii-cloud-add iii-cloud-place" data-narrow={narrow ? '' : undefined}>
       {narrow ? (
         <div className="iii-cloud-add-bar">
           {back ? (

@@ -841,10 +841,6 @@
 
 /* The overview in iii cloud's console layout (canvas page "Overview, like iii cloud"). Its main area as Ov1 draws
    it: 32 above, 40 at the sides and below, 24 between sections, the full width. */
-[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='env'] {
-  gap: 24px;
-  padding: 32px 40px 40px;
-}
 /* A phone's (canvas Ov3): 20 above and below, 16 at the sides, 16 between sections. */
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body[data-page='env'] {
   gap: 16px;
@@ -853,9 +849,6 @@
 /* A step under the panels (the board's #fafafa under white; in the dark, under the raised panels). */
 [data-iii-ui='iii-cloud'] .iii-cloud-body:is([data-page='env'], [data-page='deployments']) {
   background: color-mix(in oklch, var(--color-panel), var(--color-surface));
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='env'] > * {
-  max-width: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-ovhead {
   display: flex;
@@ -1312,31 +1305,12 @@
 }
 /* Every panel of the overview as Ov1 draws it: 14 round on the card colour; a 52 header 20 in at 15/600 over a
    hairline, its notes 13 faint and its links 13/500. */
-[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='env'] :is(.iii-cloud-panel, .iii-cloud-next) {
+[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='env'] .iii-cloud-next {
   border-radius: var(--radius-lg);
   background: var(--color-panel-raised);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='env'] .iii-cloud-panel-head {
-  box-sizing: content-box;
-  height: 52px;
-  min-height: 52px;
-  padding: 0 20px;
-  border-bottom: 1px solid var(--color-edge);
-  background: none;
-  font-size: 15px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='env'] .iii-cloud-panel-head > :first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-ovlink {
   white-space: nowrap;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='env'] .iii-cloud-panel-head .iii-cloud-desc {
-  font-size: 13px;
-  font-weight: 400;
 }
 /* Workers' header: the name, then its count and engine under it (14/20 in). */
 [data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='env'] [aria-label='Workers'] > .iii-cloud-panel-head {

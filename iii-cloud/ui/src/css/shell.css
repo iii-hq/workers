@@ -213,7 +213,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Every panel's header, in every area: 40 px on surface at 13/600, a 32 px action fits; the end note is faint. */
+/* A panel's header: 40 px on surface at 13/600, a 32 px action fits; the end note is faint. The places (Projects,
+   Overview, Deployments, Check, Logs, Add a project) redraw it below as the boards do (.iii-cloud-place). */
 [data-iii-ui='iii-cloud'] .iii-cloud-panel-head {
   justify-content: space-between;
   min-height: 40px;
@@ -231,6 +232,48 @@
   font-weight: 400;
   color: var(--color-ink-faint);
   text-align: right;
+}
+/* The one skin of a place's cards (canvas Ov1, Ov6, Ov9, Ov10, Ov12, Ov14): a body of 32 above, 40 at the sides and
+   below, 24 between its cards (a phone 16 12 12), full width; each card 14 round on the card colour, its header 52
+   high and 20 in at 15/600 over a hairline, with no fill; the notes in it 13/400 faint, a link 13/500. Put
+   `iii-cloud-place` on the page body (or, for a page with no body of its own, its root). */
+[data-iii-ui='iii-cloud'] .iii-cloud-body.iii-cloud-place {
+  gap: 24px;
+  padding: 32px 40px 40px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body.iii-cloud-place {
+  gap: 16px;
+  padding: 16px 12px 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-body.iii-cloud-place > * {
+  max-width: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-place :is(.iii-cloud-panel, .iii-cloud-home-group) {
+  overflow: hidden;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-place .iii-cloud-panel-head {
+  box-sizing: border-box;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-height: 52px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--color-edge);
+  background: none;
+  font-size: 15px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-place .iii-cloud-panel-head h2 {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-place .iii-cloud-panel-head .iii-cloud-desc,
+[data-iii-ui='iii-cloud'] .iii-cloud-place .iii-cloud-panel-end {
+  font-size: 13px;
+  font-weight: 400;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-envhead {
   min-width: 0;

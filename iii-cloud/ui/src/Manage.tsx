@@ -551,7 +551,7 @@ function EnvPage(props: ManageProps) {
         </PathBar>
       )}
       <div
-        className="iii-cloud-body iii-cloud-mng iii-cloud-scroll"
+        className={`iii-cloud-body iii-cloud-mng iii-cloud-scroll${(route.at === 'env' && !route.deploy) || route.at === 'deployments' ? ' iii-cloud-place' : ''}`}
         data-page={route.at === 'env' ? (route.deploy ? 'record' : 'env') : route.at}
       >
         {body}

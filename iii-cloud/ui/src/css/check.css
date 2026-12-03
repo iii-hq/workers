@@ -747,10 +747,6 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-body.iii-cloud-checkplace {
   display: flex;
   flex-direction: column;
-  padding: 32px 40px 40px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body.iii-cloud-checkplace {
-  padding: 16px 12px 12px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-checkplace > .iii-cloud-depcol {
   flex: 1;
@@ -858,35 +854,10 @@
   flex-shrink: 0;
 }
 
-/* The cards of the place: 14 round on the card colour, a 52 header 20 in at 15/600 over a hairline. */
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] > .iii-cloud-panel {
-  overflow: hidden;
-  border-radius: var(--radius-lg);
-  background: var(--color-panel-raised);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-panel-head {
-  box-sizing: border-box;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  min-height: 52px;
-  padding: 8px 20px;
-  border-bottom: 1px solid var(--color-edge);
-  background: none;
-  font-size: 15px;
-  font-weight: 600;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-panel-head h2 {
-  margin: 0;
-  font-size: inherit;
-  font-weight: inherit;
-}
+/* The cards of the place take the one card skin (shell.css, .iii-cloud-place). */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-panel-head > a {
   font-size: 13px;
   font-weight: 500;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-panel-head > .iii-cloud-desc {
-  font-size: 13px;
-  font-weight: 400;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-count {
   background: var(--color-surface-selected);
