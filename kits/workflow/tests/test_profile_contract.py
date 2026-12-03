@@ -805,6 +805,9 @@ class ProfileContractTests(unittest.TestCase):
             '- Pause: `workflow::pause {"run_id":"<active.run_id>"}` when `active.run_id` names a run you have not read, then write `active` as you read it plus `"paused":true`',
             '- Resume: when `active.run_id` names a run you have not read, `workflow::resume {"run_id":"<active.run_id>"}`, `harness::unobserve {"id":"<active.timer>"}` and the backstop of Runs again',
             "Otherwise write `active` without `paused` and go on where the Pause gate held the work.",
+            # A refused call (the run ended) never strands the flag: a pause still holds the next start, a resume still clears it.
+            '`"paused":true`, also when the pause is refused (the run has ended: the gate still holds the next start)',
+            "`active` without `paused` and with the new backstop as `timer`, also when the resume is refused (the run has ended), and end the turn.",
             '- Skip: one `workflow::skip {"run_id":"<active.run_id>","node":"<id>"}` per node. For a ticket, skip `<k>-check` and then `<k>-work`, or `<k>-code`.',
             "Never skip a node of a batch, solo or check-only run (`batch-work`, `batch-check`, `batch-vote`): its check settles every card of the batch.",
             "Pause gate: before every `workflow::start`, when the pointer's `active` holds `\"paused\":true`, start nothing: reply `paused: say resume to go on` and end the turn.",
