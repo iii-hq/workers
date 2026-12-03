@@ -1577,16 +1577,48 @@ async fn folders_lists_a_home_folder_with_each_repository_read() {
     );
     assert_eq!(list.folders[2].branch.as_deref(), Some("main"));
     assert!(!list.folders[2].worktree);
-    // The home folder itself has nothing above it; outside home is refused.
+    // Up from home goes on: any folder the person can read is listed.
     let top = folders_under(&h.ctx, home.path(), req(Some("~")))
         .await
         .unwrap();
-    assert_eq!(top.parent, None);
+    assert_eq!(
+        top.parent.as_deref(),
+        home_path.parent().map(|p| p.to_string_lossy()).as_deref()
+    );
     assert_eq!(top.folders.len(), 1);
-    for outside in ["/", "~/../", "/nowhere/at/all"] {
-        let err = folders_under(&h.ctx, home.path(), req(Some(outside)))
+    // A folder outside home (an external disk), and a link in home to it, both list it.
+    let disk = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(disk.path().join("projetos").join("app")).unwrap();
+    let disk_path = disk.path().canonicalize().unwrap().join("projetos");
+    let outside = folders_under(
+        &h.ctx,
+        home.path(),
+        req(Some(&disk.path().join("projetos").to_string_lossy())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outside.path, disk_path.to_string_lossy());
+    assert_eq!(outside.folders[0].name, "app");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(disk.path().join("projetos"), home.path().join("projetos"))
+            .unwrap();
+        let linked = folders_under(&h.ctx, home.path(), req(Some("~/projetos")))
+            .await
+            .unwrap();
+        assert_eq!(linked.path, disk_path.to_string_lossy());
+        assert_eq!(linked.folders[0].name, "app");
+    }
+    // A path that is no folder is refused in the words the page shows as "There is no folder at …".
+    for missing in ["/nowhere/at/all", "~/notes-not-here"] {
+        let err = folders_under(&h.ctx, home.path(), req(Some(missing)))
             .await
             .unwrap_err();
-        assert_eq!(err.code, "INVALID_REQUEST", "{outside}");
+        assert_eq!(err.code, "INVALID_REQUEST", "{missing}");
+        assert!(
+            err.message.contains("no such file"),
+            "{missing}: {}",
+            err.message
+        );
     }
 }

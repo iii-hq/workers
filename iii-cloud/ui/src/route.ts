@@ -1,5 +1,6 @@
 // Where the iii cloud page is: one page id, five places (projects, first time, check and deploy, an
 // environment, its secrets and variables). The route travels as `panelContext.context` (chat cards, the
+import { planHeld } from './model'
 // palette, deep links) and is kept per pane with `usePaneState`. CloudPage owns the routing; every area gets
 // `AreaProps` and calls `go` to move.
 
@@ -217,7 +218,9 @@ export function pathOf(r: Route, s: Status, narrow = false): PathItem[] {
     }
     case 'deploy': {
       // A failed deployment's page is its record: "Deployment #68", on a phone too.
-      const failed = s.deploys.find((d) => d.id === r.deploy && (d.outcome === 'failed' || d.outcome === 'no_route'))
+      const failed = s.deploys.find(
+        (d) => d.id === r.deploy && (d.outcome === 'failed' || d.outcome === 'no_route' || planHeld(d)),
+      )
       if (failed) return [projects, env(r.env), { label: `Deployment #${failed.number}` }]
       // A phone's bar names only the place, so it carries the environment: "Deploy to dev".
       const name = p?.environments.find((e) => e.id === r.env)?.name

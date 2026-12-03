@@ -5,11 +5,12 @@ import type { Host } from '@iii-dev/console-ui'
 import { act } from 'react'
 import { describe, expect, it, type Mock, vi } from 'vitest'
 import { LaunchNote } from '../AgentRow'
+import { WithAgentWindow } from '../AgentWindow'
 import { setLaunch } from '../asked'
 import { CheckStage, deployLockReason, retryPayload } from '../CheckStage'
 import { findings } from '../findings'
 import { boards } from '../fixtures'
-import { agent, apiPath, base, failedDeploy, pr, problems, ready } from '../fixtures/base'
+import { agent, apiPath, base, deployFixer, failedDeploy, planHeld31, pr, problems, ready } from '../fixtures/base'
 import { found, passed, rcFixing, rcFixingHere, rcVariables } from '../fixtures/check'
 import { DEV, live6, serving5 } from '../fixtures/deploy'
 import { rcValues, valueItem } from '../fixtures/values'
@@ -37,10 +38,10 @@ function Live({
 }) {
   const { status } = useStatus(props.host, { refresh: false })
   return status ? (
-    <>
+    <WithAgentWindow host={props.host} status={status}>
       <LaunchNote check={status.check?.id} />
       <CheckStage {...props} status={status} narrow={narrow} />
-    </>
+    </WithAgentWindow>
   ) : null
 }
 
@@ -428,7 +429,10 @@ describe('Your agent', () => {
     expect(bar?.textContent).toMatch(/LastRemoving pg_stat_statements from 0008_trgm.sql/)
     // The window floats over the page: the page stays whole under it, the check and the list are still there.
     const kids = [...(el.querySelector('.iii-cloud-cs')?.children ?? [])]
-    expect(kids.at(-1)?.contains(bar as Element)).toBe(true)
+    expect(el.querySelector('.iii-cloud-cs')?.contains(bar as Element)).toBe(false)
+    expect(bar?.closest('.iii-cloud-float-slot')?.parentElement?.lastElementChild).toBe(
+      bar?.closest('.iii-cloud-float-slot'),
+    )
     expect(kids.indexOf(region('What the check found') as Element)).toBeGreaterThan(-1)
     // Its two actions are together, at its foot.
     expect([...(bar?.querySelectorAll('.iii-cloud-float-foot button') ?? [])].map((b) => b.textContent)).toEqual([
@@ -2407,7 +2411,8 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     expect(openScreen).toHaveBeenCalled()
     expect(handoffs(h)).toHaveLength(1)
     expect(handoffs(h)[0]).toMatchObject({ payload: { kind: 'ready' } })
-    expect(stop()?.textContent).toContain("Sent to your agent's chat.")
+    // The agent window says it went; the stop carries no second sentence.
+    expect(stop()?.textContent).not.toContain("Sent to your agent's chat.")
     // The worker could not put it in: the chat opens and the person is told to tell it.
     const openScreen2 = vi.fn()
     await stageRun(release(note), reused(false), { openScreen: openScreen2 })
@@ -2464,7 +2469,7 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     await click([...(stop()?.querySelectorAll('button') ?? [])][1])
     await flush()
     expect(handoffs(h)[0].payload).toMatchObject({ problem_ids: ['local_run'] })
-    expect(stop()?.textContent).toContain("Sent to your agent's chat.")
+    expect(text()).not.toContain("Sent to your agent's chat")
   })
 
   it('interrupted: a crash of the worker offers Run again, and the agent beside it', async () => {
@@ -2614,7 +2619,6 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     }
     // the worker could not send the open problems (already told) but delivered the page's text: something went in
     await press({ sent: false, delivered: true })
-    expect(stop()?.textContent).toContain("Sent to your agent's chat.")
     expect(stop()?.textContent).not.toContain('Tell it in the chat.')
     // nothing went in
     await press({ sent: false, delivered: false })
@@ -2717,9 +2721,10 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     setLaunch({ kind: 'waiting', check: 'chk-another' })
     await stageRun(st)
     expect(text()).not.toContain('Waiting for it to pick this up')
+    // The agent window says it; no bare line above the page.
     setLaunch({ kind: 'waiting', check: st.check!.id })
     await stageRun(st)
-    expect(text()).toContain('Waiting for it to pick this up')
+    expect(text()).not.toContain('Waiting for it to pick this up')
     setLaunch(null)
   })
 
@@ -2754,7 +2759,7 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     await stageRun(release(note), reused, { openScreen: vi.fn() })
     await click([...(stop()?.querySelectorAll('button') ?? [])][0])
     await flush()
-    expect(stop()?.textContent).toContain("Sent to your agent's chat.")
+    expect(text()).not.toContain("Sent to your agent's chat")
     // an hour later another check fails at Release: nothing was sent for it
     const next = release(note)
     await stageRun({ ...next, check: { ...next.check!, id: 'chk-newer' } })
@@ -2809,10 +2814,12 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
   it('the agent has one window over the page; its question is in it, and its two actions together', async () => {
     const asking = { ...agent('waiting_for_you'), question: 'Keep Node and pnpm?', question_source: 'agent' as const }
     await stage({ ...B('deploy-problems'), agent: asking }, {}, { openScreen: vi.fn() })
-    const kids = [...(el.querySelector('.iii-cloud-cs')?.children ?? [])]
     const bar = region('Your agent')
     // Its window floats over the page, whole under it; the question is in it, and its two actions together.
-    expect(kids.at(-1)?.contains(bar as Element)).toBe(true)
+    expect(el.querySelector('.iii-cloud-cs')?.contains(bar as Element)).toBe(false)
+    expect(bar?.closest('.iii-cloud-float-slot')?.parentElement?.lastElementChild).toBe(
+      bar?.closest('.iii-cloud-float-slot'),
+    )
     expect(bar?.textContent).toContain('Your agent is waiting for your answer')
     expect(bar?.textContent).toContain('Keep Node and pnpm?')
     expect([...(bar?.querySelectorAll('.iii-cloud-float-foot button') ?? [])].map((b) => b.textContent)).toEqual([
@@ -2921,7 +2928,10 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
     const fixing = { ...agent('waiting_for_you'), kind: 'deploy_fix' as const }
     // The agent's fix: a check of another commit, plan clean, while the agent waits for the person.
     await stage(production({ agent: fixing, deploys: [failedDeploy] }))
-    expect(btn('Ask your agent to open the pull request')?.hasAttribute('disabled')).toBe(false)
+    // The agent is on it: the head offers its chat, never a second message.
+    expect(btn('Send to your agent')).toBeNull()
+    expect(btn('Ask your agent to open the pull request')).toBeNull()
+    expect(btn('Open chat')).toBeTruthy()
     // A check of the failed deployment's own commit is not a go-ahead.
     await stage(
       production({ agent: fixing, deploys: [failedDeploy], check: { ...ready, commit: failedDeploy.commit.sha } }),
@@ -2971,10 +2981,59 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
       deploy: { id: failedDeploy.id, stage: null, worker: null, code: null, hint: null, log_tail: [] },
     } as never
     await stage(production({ agent: fixing, deploys: [newer, failedDeploy], handoff_brief: brief }))
-    expect(btn('Ask your agent to open the pull request')?.hasAttribute('disabled')).toBe(false)
+    expect(btn('Open chat')).toBeTruthy()
     // Without a brief naming it, the newest failed one stands in (an older worker), and its check is locked.
     await stage(production({ agent: fixing, deploys: [newer, failedDeploy], handoff_brief: null }))
     expect(btn('Ask your agent to open the pull request')).toBeNull()
+  })
+
+  describe('deployment #31, held by its plan (registry · production, 03/12)', () => {
+    const held = { ...planHeld31, environment_id: base.project!.environment!.id }
+    const pipeTimes = () => [...el.querySelectorAll('ol.iii-cloud-pipe .iii-cloud-pipe-time')].map((b) => b.textContent)
+
+    it('B: it is not "waiting for your confirmation": its true words, no Watch, and Merge and deploy stays open', async () => {
+      await stage(production({ pr, deploys: [held] }))
+      const t = text()
+      expect(t).toContain("Deployment #31 can't start: iii cloud's plan blocks 49a3c5c")
+      expect(t).toContain(`Deploying ${ready.commit.slice(0, 7)} replaces it.`)
+      expect(t).not.toContain('waits for your confirmation')
+      expect(btn('Watch deployment #31')).toBeNull()
+      expect(btn('Cancel deployment #31')).toBeTruthy()
+      expect([...el.querySelectorAll('a')].map((a) => linkText(a))).toContain('Open it in iii cloud')
+      expect(btn('Merge and deploy to production…')?.hasAttribute('disabled')).toBe(false)
+      expect(pipeTimes().at(-1)).toBe('waits for you')
+      expect(
+        deployLockReason(production({ pr, deploys: [held] }), held.environment_id, { stale: false, sending: false }),
+      ).toBeNull()
+    })
+
+    it('B: a held deployment with no plan error keeps waiting for the confirmation, and keeps the lock', async () => {
+      const confirm = { ...held, error: null }
+      await stage(production({ pr, deploys: [confirm] }))
+      expect(text()).toContain('Deployment #31 waits for your confirmation')
+      expect(btn('Merge and deploy to production…')?.hasAttribute('disabled')).toBe(true)
+    })
+
+    it('A: the deploy-fix agent at work shows its window on the passed check, with no "Send to your agent"', async () => {
+      await stage(production({ pr: null, deploys: [held], agent: deployFixer }))
+      expect(region('Your agent')?.className).toBe('iii-cloud-float')
+      expect(btn('Send to your agent')).toBeNull()
+      expect(btn('Do it for me')).toBeNull()
+    })
+
+    it('E: asking for the pull request when it is open for the checked commit sends nothing', async () => {
+      const h = await stage(production({ pr, deploys: [held], agent: deployFixer }), marker)
+      const st = production({ pr: { ...pr, head_sha: ready.commit }, deploys: [held], agent: deployFixer })
+      await act(async () => void (await handOff(h.host, st, 'pull_request')))
+      expect(handoffs(h)).toHaveLength(0)
+    })
+
+    it('C: sending to the agent leaves no bare "Sent to your agent\'s chat" line above the page', async () => {
+      setLaunch({ kind: 'sent', check: ready.id })
+      await stage(production({ pr: null, deploys: [held], agent: deployFixer }))
+      expect(text()).not.toContain("Sent to your agent's chat")
+      setLaunch(null)
+    })
   })
 
   it("what locks Deploy and is not the code is one notice above the agent's bar, with its action", async () => {

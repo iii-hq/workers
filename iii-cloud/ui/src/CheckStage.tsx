@@ -19,10 +19,9 @@ import {
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { AgentFloat, OnItButton, pillWords } from './AgentFloat'
 import { AgentBar } from './AgentRow'
 import { AutoButton } from './AutoButton'
-import { agentSteps, checkBar, whereWords } from './agentView'
+import { agentNudge, checkBar, isFloating } from './agentView'
 import { useDeployments } from './api'
 import {
   announce,
@@ -74,6 +73,7 @@ import {
   opensToPublic,
   plainDetail,
   plainMessage,
+  planHeld,
   plural,
   postgresNote,
   problemTitle,
@@ -194,8 +194,8 @@ export function fixedDeploy(s: Status, envId: string): Deploy | undefined {
   const named = s.handoff_brief?.kind === 'deploy_fix' ? s.handoff_brief.deploy?.id : undefined
   return named
     ? // Only a failed one: "keeps restarting" hands off the deployment that serves, which is no failure to fix.
-      s.deploys.find((d) => d.id === named && isFailedDeploy(d))
-    : s.deploys.find((d) => d.environment_id === envId && isFailedDeploy(d))
+      s.deploys.find((d) => d.id === named && (isFailedDeploy(d) || planHeld(d)))
+    : s.deploys.find((d) => d.environment_id === envId && (isFailedDeploy(d) || planHeld(d)))
 }
 /** The agent is on the check's fixes (a ready or deploy-fix hand-off); stalled stays here. */
 const fixing = (s: Status) => agentOn(s) && (s.agent?.kind ?? s.handoff_brief?.kind ?? 'ready') !== 'pull_request'
@@ -227,7 +227,8 @@ export function deployLockReason(
           : 'Your agent is fixing a failed deployment. Its fix goes through the check first.'
   }
   const other = s.deploys.find(
-    (d) => d.environment_id === envId && d.id !== o.exceptId && d.outcome === 'running' && !heldElsewhere(d),
+    (d) =>
+      d.environment_id === envId && d.id !== o.exceptId && d.outcome === 'running' && !heldElsewhere(d) && !planHeld(d),
   )
   if (other && needsAction(other)) return `Deployment #${other.number} waits for you: confirm or cancel it first.`
   return other ? `Deployment #${other.number} is still going.` : null
@@ -1264,10 +1265,9 @@ export function CheckStage(props: CheckStageProps) {
   // What the detail pane shows: a row of "What the check found" (`row:<id>`) or a stage (`stage:<id>`); null: the
   // default. A new check or run goes back to the default.
   const [picked, setPicked] = useState<string | null>(null)
-  // What the list of findings is narrowed to (a kind of them, and a word), and whether the agent's window is small.
+  // What the list of findings is narrowed to (a kind of them, and a word).
   const [kind, setKind] = useState<FoundFilter>('all')
   const [word, setWord] = useState('')
-  const [small, setSmall] = useState(false)
   // The check this page saw running: when it ends not ready, the agent may start (once).
   const watch = useRef<{ base: string | null } | null>(null)
 
@@ -1365,7 +1365,7 @@ export function CheckStage(props: CheckStageProps) {
     // Nothing checked yet: the same row as the checked screen's, "Do it for me" beside the (locked) Deploy.
     const idle = (
       <span className="iii-cloud-row">
-        {agentOn(s) ? null : <AutoButton host={host} status={s} />}
+        <AutoButton host={host} status={s} />
         <PageAction onClick={() => undefined} disabled>{`Deploy to ${env}`}</PageAction>
       </span>
     )
@@ -1482,11 +1482,11 @@ export function CheckStage(props: CheckStageProps) {
   const deployable = ready || (!!c && deployableCheck(c) && !running && !ofFailed && !staleSource)
   // A hand-off exists (`engaged`); the agent works only while `starting` or `working`, else it waits for something.
   // A deploy-fix agent stays engaged on its fix's passed check: its bar (working, asks, Stop) is still the truth.
-  const engaged = fixing(s) && (!ready || !!failedDeploy)
+  const engaged = fixing(s) && (!ready || !!failedDeploy || (s.agent?.kind ?? s.handoff_brief?.kind) === 'deploy_fix')
   // Its question stays on screen on a ready check too.
   const asks = fixing(s) && agentAsks(s)
   const working = engaged && agentWorking(s)
-  const a = s.agent
+  const _a = s.agent
 
   const assisted = !!p?.environment && !p.environment.production
   const pr = assisted ? null : usablePr(s)
@@ -1709,7 +1709,6 @@ export function CheckStage(props: CheckStageProps) {
             {err.owner === 'agent' && err.withheld ? ` Your part comes first: ${yours}.` : ''}
             {asked && settling && !agentWorking(s) && !agentAsks(s) ? ' Checking whether your agent took it…' : ''}
             {asked && agentWorking(s) ? ' Your agent is on it.' : ''}
-            {asked && launch?.kind === 'sent' && launch.check === c?.id ? " Sent to your agent's chat." : ''}
             {asked && launch?.kind === 'told' && launch.check === c?.id ? ' Tell it in the chat.' : ''}
             {asked && (agentAsks(s) || (launch?.kind === 'asks' && launch.check === c?.id))
               ? " Answer your agent's question in the chat first, then press this again."
@@ -1735,7 +1734,23 @@ export function CheckStage(props: CheckStageProps) {
       const url = envPageUrl(s, `deployments/${x.number}`)
       return url ? [{ label: 'Open it in iii cloud', href: url }] : []
     }
-    if (d && heldElsewhere(d)) {
+    if (d && planHeld(d)) {
+      // iii cloud's plan blocks it: it never starts, nobody can confirm it, and it locks nothing. A deploy of this
+      // check (or the agent's fix) replaces it.
+      stops.push({
+        key: 'held',
+        variant: 'info',
+        headline: `Deployment #${d.number} can't start: iii cloud's plan blocks ${sha7(d.commit.sha)}`,
+        detail: `Deploying ${sha7(c.commit)} replaces it.`,
+        acts: [
+          {
+            label: `Cancel deployment #${d.number}`,
+            onClick: () => go({ at: 'deploy', env: envId, deploy: d.id, cancel: true }),
+          },
+          ...openInCloud(d),
+        ],
+      })
+    } else if (d && heldElsewhere(d)) {
       // Waiting for confirmation in iii cloud, started elsewhere: nothing here can confirm it, and deploying replaces it.
       stops.push({
         key: 'held',
@@ -2027,13 +2042,14 @@ export function CheckStage(props: CheckStageProps) {
   let barNote: ReactNode = "Only you can confirm this; your agent can't."
   if (askPr) {
     // Production deploys through a pull request: the main action opens it (then it merges and deploys).
-    primary = prAgent ? (
-      <PageAction onClick={() => void openAgentChat(host, s)}>Open chat</PageAction>
-    ) : (
-      <PageAction disabled={launching || !host.chat?.compose} onClick={() => void handOff(host, s, 'pull_request')}>
-        {sendLabel(s, 'pull_request', 'Ask your agent to open the pull request')}
-      </PageAction>
-    )
+    primary =
+      prAgent || agentOn(s) ? (
+        <PageAction onClick={() => void openAgentChat(host, s)}>Open chat</PageAction>
+      ) : (
+        <PageAction disabled={launching || !host.chat?.compose} onClick={() => void handOff(host, s, 'pull_request')}>
+          {sendLabel(s, 'pull_request', 'Ask your agent to open the pull request')}
+        </PageAction>
+      )
     barNote = 'Merging it here deploys; only you can confirm that.'
   } else if (deployable) {
     // The same lock reason as every other control that sends `iii-cloud::deploy` (`deployLock`), plus this action's own.
@@ -2096,28 +2112,14 @@ export function CheckStage(props: CheckStageProps) {
   const current = new Set(workingOnIds(s))
   if (working && !lines.some((l) => l.id && current.has(l.id))) current.clear()
   const leader = working ? (lines.find((l) => l.id && current.has(l.id)) ?? lines[0]) : null
-  // The agent is not working and something is open for it: the next step, said in its bar, follows what it
-  // waits for. A check going on makes it go on by itself; the person's own missing value is the secrets panel's; the
-  // chat only where there is one to open.
-  const stuck = !!a && (a.state === 'waiting' || a.state === 'stalled')
-  const nudge: { line: string; chat: boolean } | null =
-    !stuck || !(lines.length > 0 || run?.status === 'failed')
-      ? null
-      : // A failed run of the agent's has the line's own voice (and its button): no second line beside it.
-        agentRun
-        ? null
-        : // The worker continues a waiting, done or check-noted agent when a check ends; a stalled one is not continued.
-          running && a?.state === 'waiting'
-          ? { line: 'Your agent goes on when the check ends.', chat: false }
-          : !lines.length && missing.length
-            ? {
-                line: 'The local run failed, and values are still missing: set them in Secrets and variables below, then check again.',
-                chat: false,
-              }
-            : a?.session_id && canOpenChat(host)
-              ? { line: 'Your agent is not working on this. Tell it in the chat, or check again.', chat: true }
-              : { line: 'Your agent is not working on this: check again.', chat: false }
-  const scoped = agentScope(s) ?? []
+  const nudge = agentNudge(host, s, {
+    lines: lines.length,
+    failedRun: run?.status === 'failed',
+    agentRun,
+    running,
+    missing: missing.length,
+  })
+  const _scoped = agentScope(s) ?? []
   // The bar says what the agent is doing; while it works for you it is the window's (the page stays whole).
   const barIn = {
     host,
@@ -2139,15 +2141,10 @@ export function CheckStage(props: CheckStageProps) {
   // `float` only words the working phase's chat button, and a working agent is always in the window.
   const bar = checkBar({ ...barIn, float: true })
   // Working, starting, waiting or asking: the window. What only needs a word (send it, done, stopped) stays a bar.
-  const floating = !!bar && ['working', 'starting', 'asks', 'waiting', 'stalled'].includes(bar.phase)
-  const floatBar = floating ? bar : null
+  const floating = !!bar && isFloating(bar.phase)
 
   // The whole way, while no agent is on (with or without a check: it asks how far to go before anything is sent): beside "Check again", the most visible place.
-  const doItForMe = floating ? (
-    <OnItButton small={small} onSmall={setSmall} />
-  ) : !agentOn(s) ? (
-    <AutoButton host={host} status={s} />
-  ) : null
+  const doItForMe = floating || !agentOn(s) ? <AutoButton host={host} status={s} /> : null
   const action = (
     <span className="iii-cloud-row">
       {checkBtn}
@@ -2717,48 +2714,6 @@ export function CheckStage(props: CheckStageProps) {
       onPick: () => setPicked('stage:deploy'),
     },
   ]
-  // Your agent doing it for you: its steps come from what the page knows of the check; the window is the bar's.
-  const leaderAt = leader ? lines.indexOf(leader) + 1 : 0
-  const on = s.agent
-  // "Do it for me" says it the way the design does; a plain hand-off says what it is fixing.
-  const doing = floatBar?.phase === 'working' && (on?.kind ?? s.handoff_brief?.kind) === 'auto'
-  const steps =
-    on && floatBar
-      ? agentSteps({
-          agent: on,
-          found: found.length,
-          toFix: scoped.length || lines.length,
-          left: lines.length,
-          at: leaderAt,
-          fixed: Math.max(0, (scoped.length || lines.length) - lines.length),
-          where: leader?.item ? location(leader.item.file, leader.item.line, leader.item.target) : null,
-          valuesLeft: missing.length,
-          checked: !!c?.ready && !running,
-          env,
-          may: s.handoff_brief?.auto ?? null,
-        })
-      : []
-  const float =
-    on && floatBar ? (
-      <AgentFloat
-        small={small}
-        onSmall={setSmall}
-        label={doing ? 'Your agent, doing it for you' : 'Your agent'}
-        title={doing ? 'Doing it for you' : floatBar.title}
-        sub={
-          doing
-            ? `Your agent · ${minutesLabel(now - Date.parse(on.started_at))} so far · ${whereWords(s, 'in its own copy')}`
-            : floatBar.sub
-        }
-        steps={steps}
-        last={floatBar.phase === 'working' ? on.current : null}
-        askFirst={s.handoff_brief?.auto ? !s.handoff_brief.auto.may_deploy : null}
-        acts={floatBar.acts}
-        pill={pillWords(steps, floatBar.phase, minutesLabel(now - Date.parse(on.started_at)))}
-        onChat={canOpenChat(host) && chatOf(on) ? () => void openAgentChat(host, s) : undefined}
-      />
-    ) : null
-
   return (
     <div className="iii-cloud-cs" data-place="" data-narrow={narrow ? '' : undefined}>
       <Announcer />
@@ -2861,7 +2816,6 @@ export function CheckStage(props: CheckStageProps) {
       )}
 
       <ActionBar narrow={narrow} action={action} note={barNote} />
-      {float}
       {importing ? (
         <ConfigImportDialog
           host={host}

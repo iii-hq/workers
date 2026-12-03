@@ -2,18 +2,18 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button, Chip, Skeleton } from '@iii-dev/console-ui'
 import { Braces, FileCode, RotateCw, Terminal } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
+import { OnItButton } from './AgentFloat'
 import { AgentBar } from './AgentRow'
 import { AutoButton } from './AutoButton'
-import { failureBar } from './agentView'
+import { inlineFailureBar } from './agentView'
 import { useCloud } from './api'
 import { clock, useLaunch } from './asked'
 import { type CheckLine, fixedDeploy, LineList, TextLink } from './CheckStage'
-import { handOff, lostDraft, openAgentChat, reopenDraft } from './handoff'
+import { handOff } from './handoff'
 import { useLocked } from './hub'
 import {
   ANSI,
   activeSameKind,
-  agentOn,
   diagnosed,
   failedStage,
   failureWords,
@@ -136,18 +136,7 @@ export function FixButton({
   const launching = useLaunch()?.kind === 'launching'
   // Its chat only for the deployment it is on: another failure is handed off too (into the same agent).
   if (deploy ? fixingThis(status, deploy) : activeSameKind(status, 'deploy_fix')) {
-    return (
-      <Button
-        variant="secondary"
-        onClick={() => {
-          // A draft this tab lost has no chat to open: hand off again, into a new draft.
-          if (lostDraft(status)) void reopenDraft(host, status)
-          else openAgentChat(host, status)
-        }}
-      >
-        Open your agent's chat
-      </Button>
-    )
+    return <OnItButton />
   }
   return (
     <>
@@ -211,8 +200,8 @@ export function FailedActions({
       {`Retry #${deploy.number}`}
     </Button>
   )
-  // "Fix with your agent" fixes this deployment with iii cloud's diagnosis; "Do it for me" is the whole way.
-  const auto = hideAgent || agentOn(status) ? null : <AutoButton host={host} status={status} />
+  // "Fix with your agent" fixes this deployment with iii cloud's diagnosis and is the one agent action: "Do it for
+  // me" (the whole way) stands only where no fix is offered, a missing variable.
   if (missing) {
     return (
       <>
@@ -220,7 +209,7 @@ export function FailedActions({
           {`Set ${missing} in ${env}`}
         </Button>
         {retry('secondary')}
-        {auto}
+        {hideAgent ? null : <AutoButton host={host} status={status} />}
       </>
     )
   }
@@ -231,7 +220,6 @@ export function FailedActions({
       deploy={deploy}
       go={go}
       note={false}
-      label="Ask your agent to fix it"
       variant={isSet ? 'secondary' : 'primary'}
     />
   )
@@ -240,14 +228,12 @@ export function FailedActions({
       <>
         {retry('primary')}
         {agent}
-        {auto}
       </>
     )
   }
   return (
     <>
       {agent}
-      {auto}
       {fix ? (
         <Button variant="secondary" onClick={() => go?.({ at: 'deploy', env: deploy.environment_id })}>
           Open the check
@@ -299,9 +285,9 @@ export function FailureCard({
   // Where the agent's fix is offered, the step doesn't also say "fix it by hand and push".
   const hint = missing ? rawHint : agentHint(rawHint, lines)
   const secrets = () => go?.({ at: 'secrets', env: deploy.environment_id })
-  // The agent's bar only on the deployment it fixes: the page stays (it never jumps to an older check); another
-  // failure keeps its own button.
-  const bar = fixedDeploy(status, deploy.environment_id)?.id === deploy.id ? failureBar(host, status, now) : null
+  // The window says the agent works; a bar stays here only for what the window does not show (a message to send).
+  const fixing = fixedDeploy(status, deploy.environment_id)?.id === deploy.id
+  const bar = fixing ? inlineFailureBar(host, status, now) : null
   // One row of actions, the Next card's too: a missing variable is the person's alone, never the agent's.
   const act = (
     <span className="iii-cloud-fail-actions">
@@ -320,7 +306,7 @@ export function FailureCard({
   const why = `Your agent gets these log lines and works in a separate copy. Its fix goes through the check, and ${yours}.`
   const only = 'Only you set variables. Your agent never sets or reads their values.'
   const actNote = missing ? only : host.chat?.compose ? why : NO_CHAT
-  const noteLine = bar ? null : <p className="iii-cloud-desc">{actNote}</p>
+  const noteLine = fixing ? null : <p className="iii-cloud-desc">{actNote}</p>
   // A check of another commit made after the failure is its fix's: the line leads to it, with or without the agent.
   const fix = fixCheck(status, deploy)
   const line = fix ? (
@@ -334,9 +320,9 @@ export function FailureCard({
       >
         See the check
       </button>
-      {bar ? `, then ${yours}.` : '.'}
+      {fixing ? `, then ${yours}.` : '.'}
     </>
-  ) : bar ? (
+  ) : fixing ? (
     `Next: its fix is checked, then ${yours}.`
   ) : null
   const next = line ? <p className="iii-cloud-desc">{line}</p> : null
@@ -527,8 +513,8 @@ export function FailureCard({
               <p className="iii-cloud-diag-step-text">
                 {missing ? `Set ${missing} in ${env}, then deploy #${deploy.number} again.` : diag.nextStep}
               </p>
-              {missing || bar ? null : (
-                <p className="iii-cloud-desc">Your agent can do this: use Ask your agent to fix it.</p>
+              {missing || fixing ? null : (
+                <p className="iii-cloud-desc">Your agent can do this: use Fix with your agent.</p>
               )}
             </div>
           </div>

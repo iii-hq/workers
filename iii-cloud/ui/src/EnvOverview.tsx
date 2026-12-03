@@ -32,7 +32,6 @@ import { handOff } from './handoff'
 import { LOCKED_WHY, useActions, useLocked } from './hub'
 import {
   agentAsks,
-  agentOn,
   agentWorking,
   barLeft,
   barParts,
@@ -49,6 +48,7 @@ import {
   LIST_SHOWN,
   minutesLabel,
   needsAction,
+  planHeld,
   plural,
   projectName,
   roleOf,
@@ -248,8 +248,8 @@ export function nextAction(
       state: 'held',
       wait: true,
       primary: true,
-      title: `Deployment #${held.number} needs your action`,
-      detail: `iii cloud holds it until you approve what it would change.${serves ? ` ${serves} until then.` : ''}`,
+      title: planHeld(held) ? `Deployment #${held.number} can't start` : `Deployment #${held.number} needs your action`,
+      detail: `${planHeld(held) ? "iii cloud's plan blocks it: a fixed commit replaces it." : 'iii cloud holds it until you approve what it would change.'}${serves ? ` ${serves} until then.` : ''}`,
       action: { label: 'Review it', kind: 'go', to: { at: 'deploy', env: envId, deploy: held.id } },
     }
   }
@@ -595,10 +595,9 @@ export function NextCard({
     go({ at: 'deploy', env: envId })
   }
   const variant = next.primary ? 'primary' : 'secondary'
-  // "Do it for me" in every state of the Next card while no agent is at work. A failed deployment's buttons
-  // (FailedActions) carry it beside "Ask your agent to fix it"; the "Also" card only shows what else blocks.
-  const auto =
-    label === 'Next' && next.state !== 'failed' && !agentOn(status) ? <AutoButton host={host} status={status} /> : null
+  // "Do it for me" in every state of the Next card (it says "Your agent is on it" while one is at work). A failed
+  // deployment has "Fix with your agent" instead (FailedActions); the "Also" card only shows what else blocks.
+  const auto = label === 'Next' && next.state !== 'failed' ? <AutoButton host={host} status={status} /> : null
   const stage = going ? going.stages.find((x) => x.status === 'in_progress' || x.status === 'running') : undefined
   const [Icon, mark] = next.first ? ([Play] as const) : NEXT_ICON[next.state]
   // Canvas Ov4: the header, then one row (a round icon, the title and its line, the buttons at the right).

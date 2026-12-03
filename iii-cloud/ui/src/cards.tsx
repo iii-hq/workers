@@ -16,6 +16,7 @@ import {
   needsAction,
   PAGE_ID,
   peopleToDecide,
+  planHeld,
   planLine,
   runLine,
   sha7,
@@ -178,7 +179,12 @@ function deployView(d: Deploy, fn: string, env: string): CardView {
   } else if (d.outcome === 'ready') {
     lines.push({ tone: 'ok', text: 'Ready' })
   } else if (needsAction(d)) {
-    lines.push({ tone: 'warn', text: 'iii cloud holds this deploy until you approve it' })
+    lines.push({
+      tone: 'warn',
+      text: planHeld(d)
+        ? "iii cloud's plan blocks this deploy: a fixed commit replaces it"
+        : 'iii cloud holds this deploy until you approve it',
+    })
   } else {
     const done = [...rows].reverse().find((r) => r.tone === 'ok')
     const live = rows.find((r) => r.tone === 'live')

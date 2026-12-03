@@ -1168,21 +1168,24 @@
 }
 
 
-/* Your agent doing it for you (canvas Ov11): a window over the lower right of the pane, 380 wide, that moves with
-   the pane and not the page; made small it is a pill. Its slot is as tall as nothing and pinned to the pane's foot. */
+/* Your agent (canvas Ov11): a window over the lower right of the pane, 380 wide, on every place; it moves with the pane
+   and not the page; made small it is a pill. Its slot is as tall as nothing and pinned 24 px from the pane's foot. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell {
+  position: relative;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-float-slot {
-  position: sticky;
-  /* The pane's own padding is 40 px at the foot: 24 from the bottom, as the board draws it. */
-  bottom: -16px;
-  z-index: 2;
+  position: absolute;
+  right: 24px;
+  bottom: 24px;
+  z-index: 5;
+  width: 0;
   height: 0;
-  margin: auto 0 -16px;
   overflow: visible;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-float,
 [data-iii-ui='iii-cloud'] .iii-cloud-float-pill {
   position: absolute;
-  right: -16px;
+  right: 0;
   bottom: 0;
   box-sizing: border-box;
   border: 1px solid var(--color-edge);
@@ -1309,19 +1312,18 @@
   border-color: var(--color-ink);
 }
 
-/* On a phone the window spans the pane, above the bar with the page's action. */
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-float-slot {
-  bottom: 0;
-  margin-bottom: 0;
+/* On a phone the window spans the pane; where a bar with the page's action sits at the foot, above it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-float-slot {
+  right: 8px;
+  bottom: 16px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-float {
-  right: -4px;
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow]:has(.iii-cloud-cs-bar, .iii-cloud-recbar) .iii-cloud-float-slot {
   bottom: 164px;
-  width: calc(100% + 8px);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-float-pill {
-  right: 0;
-  bottom: 164px;
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-float {
+  width: calc(100cqw - 16px);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-float-pill {
   height: 44px;
 }
 

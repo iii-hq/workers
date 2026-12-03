@@ -57,7 +57,8 @@ pub fn parse_remote(url: &str) -> Option<String> {
 const FOLDERS_MAX: usize = 300;
 
 /// `iii-cloud::folders`: the folders of one folder under the home folder, each read as a git
-/// repository (its GitHub repository and branch) when it is one. Nothing outside home is listed.
+/// repository (its GitHub repository and branch) when it is one. Any folder the person can read is listed: a
+/// project on an external disk, or behind a link, is as much theirs as one in home (an agent has a shell anyway).
 pub async fn folders(ctx: &Ctx, request: FoldersRequest) -> Res<Folders> {
     let home = std::env::var_os("HOME").ok_or_else(|| CloudError::invalid("no home folder"))?;
     folders_under(ctx, Path::new(&home), request).await
@@ -76,10 +77,10 @@ pub async fn folders_under(ctx: &Ctx, home: &Path, request: FoldersRequest) -> R
                     .as_ref()
                     .and_then(|p| Path::new(&p.path).parent().map(Path::to_path_buf))
             });
-            // Outside home, the project's folder is not listed: ~/workspaces instead.
+            // The project in use's folder, else ~/workspaces.
             in_use
                 .and_then(|p| p.canonicalize().ok())
-                .filter(|p| p.is_dir() && p.starts_with(&home))
+                .filter(|p| p.is_dir())
                 .unwrap_or_else(|| {
                     Some(home.join("workspaces"))
                         .filter(|p| p.is_dir())
@@ -87,11 +88,14 @@ pub async fn folders_under(ctx: &Ctx, home: &Path, request: FoldersRequest) -> R
                 })
         }
     };
+    // A link resolves to its folder. The page words "no such file" as "There is no folder at …".
     let dir = asked
         .canonicalize()
         .ok()
-        .filter(|d| d.starts_with(&home) && d.is_dir())
-        .ok_or_else(|| CloudError::invalid("path must be a folder under your home folder"))?;
+        .filter(|d| d.is_dir())
+        .ok_or_else(|| {
+            CloudError::invalid(format!("{}: no such file or directory", asked.display()))
+        })?;
     let mut names: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
         .map_err(|e| CloudError::invalid(format!("can't read {}: {e}", dir.display())))?
         .filter_map(Result::ok)
@@ -132,9 +136,7 @@ pub async fn folders_under(ctx: &Ctx, home: &Path, request: FoldersRequest) -> R
     });
     let folders = futures_util::future::join_all(read).await;
     Ok(Folders {
-        parent: (dir != home)
-            .then(|| dir.parent().map(|p| p.to_string_lossy().into_owned()))
-            .flatten(),
+        parent: dir.parent().map(|p| p.to_string_lossy().into_owned()),
         path: dir.to_string_lossy().into_owned(),
         folders,
     })
@@ -1534,8 +1536,13 @@ async fn prepare_worktree(
                 ])
                 .await?;
             }
-            catch_up(&path, &branch, &origin, &env.branch).await?;
-            (path, Start::Resumed)
+            // Work a merged pull request already carried (a squash leaves its head off the base): start again, never merge it in.
+            if refresh_merged_worktree(gh_bin, top, &path, &branch, &origin).await {
+                (path, Start::Fresh)
+            } else {
+                catch_up(&path, &branch, &origin, &env.branch).await?;
+                (path, Start::Resumed)
+            }
         }
         (Found::New, None) => {
             let path = new_path()?;
@@ -1629,6 +1636,22 @@ async fn catch_up(wt: &Path, branch: &str, origin: &str, env_branch: &str) -> Re
 /// A merge commit of `what` in `wt`. A conflict aborts it and answers the
 /// conflicting files; a merge git refused to begin is git's error.
 async fn merge_commit(wt: &Path, what: &str, message: &str) -> Res<Result<(), Vec<String>>> {
+    // The exit status, never git's words (any language): no identity, no merge commit.
+    if !tool::run(
+        "git",
+        &["var", "GIT_COMMITTER_IDENT"],
+        Some(wt),
+        None,
+        "TOOL_MISSING",
+    )
+    .await?
+    .ok()
+    {
+        return Err(CloudError::new(
+            "GIT_IDENTITY_MISSING",
+            "Git here has no name and email, and the worktree needs a merge commit. Set them with git config --global user.name \"Your Name\" and git config --global user.email you@example.com, then retry.",
+        ));
+    }
     let Err(e) = git(
         wt,
         &["merge", "--no-ff", "--no-edit", "-q", "-m", message, what],

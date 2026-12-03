@@ -6,9 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CloudPage } from '../CloudPage'
 import { failureTitle } from '../FailureCard'
 import { boards } from '../fixtures'
-import { apiPath, NOW } from '../fixtures/base'
+import { agent, apiPath, NOW } from '../fixtures/base'
 import { DEV, devDeployments, live6, running6, serving5 } from '../fixtures/deploy'
 import { hubOf } from '../hub'
+import { pathOf } from '../route'
 import type { BranchRef, Deploy, Status } from '../types'
 import { type Call, fakeHost, push } from './host'
 import {
@@ -595,7 +596,7 @@ describe('the deployment', () => {
       a.textContent?.startsWith('Full log in iii cloud'),
     )
     expect(log?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev/deployments/6')
-    expect(btn('Ask your agent to fix it')).toBeTruthy()
+    expect(btn('Fix with your agent')).toBeTruthy()
   })
 
   it("what serves is iii cloud's list: unread, no line says either way; the worker's latest records never decide it", async () => {
@@ -619,13 +620,13 @@ describe('the deployment', () => {
     expect(failureTitle(d)).toBe('The build of rbac-auth failed')
   })
 
-  it('Ask your agent to fix it hands the failure to the agent, and the screen stays on the failed deployment', async () => {
+  it('Fix with your agent hands the failure to the agent, and the screen stays on the failed deployment', async () => {
     const h = await board(
       'deploy-follow-failed',
       {},
       { 'iii-cloud::handoff': { id: 'ho-5', marker: '[iii-cloud handoff ho-5]', delivered: false } },
     )
-    await click(btn('Ask your agent to fix it'))
+    await click(btn('Fix with your agent'))
     await flush()
     const handoff = h.calls.find((c) => c.id === 'iii-cloud::handoff')
     expect(handoff?.payload).toMatchObject({ kind: 'deploy_fix', deployment_id: 'dep-6' })
@@ -729,7 +730,7 @@ describe('the deployment', () => {
     expect(region('Your agent')?.textContent).toContain('Reading the log')
     expect(text()).toContain('Next: its fix is checked, then you confirm the deploy.')
     expect(region('Problems')).toBeNull()
-    expect(btn('Ask your agent to fix it')).toBeNull()
+    expect(btn('Fix with your agent')).toBeNull()
     expect(btn('Stop')).toBeTruthy()
   })
 
@@ -776,7 +777,7 @@ describe('the deployment', () => {
     } as Status
     await mount(st, ctx({ at: 'deploy', env: DEV.id, deploy: 'dep-6' }))
     expect(text()).toContain('Its fix fffffff was checked at')
-    expect(btn('Ask your agent to fix it')).not.toBeNull()
+    expect(btn('Fix with your agent')).not.toBeNull()
     await click(btn('See the check'))
     expect(path()).toBe('Home / registry · dev / Check')
   })
@@ -850,22 +851,22 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
       'iii-cloud::check': {},
     })
     // The class the phone's wrap rules target.
-    expect(el.querySelector('.iii-cloud-cs-stop .iii-cloud-cs-decide')).toBeTruthy()
-    expect(title()).toBe("Deployment #6 can't start as it is")
+    expect(el.querySelector('.iii-cloud-cs-stop .iii-cloud-cs-acts')).toBeTruthy()
+    expect(el.querySelector('.iii-cloud-cs-stop')).toBeTruthy()
+    expect(el.querySelector('.iii-cloud-ovhead .iii-cloud-ovtitle')?.textContent).toBe(
+      "Deployment #6 can't start as it is",
+    )
     const t = text()
-    expect(t).toContain(`iii cloud's plan for ${sha(blocked)} has blocking problems`)
+    expect(t).toContain(`iii cloud's plan blocks ${sha(blocked)}`)
     expect(t).toContain('Lock missing; Invalid compose file.')
     expect(t).toContain(
       'A deployment like this is never started: it waits until you cancel it or a fixed commit replaces it.',
     )
-    expect(t).toContain(
-      `Your agent checks ${sha(blocked)} for dev in a clean copy, fixes what is its to fix and tells you what is yours.`,
-    )
-    expect(t).toContain('Lists every problem with its file and line. Nothing is deployed.')
     expect(btn('Confirm deploy')).toBeNull()
     expect(primaries()).toEqual(['Fix with your agent'])
-    // The failed stage says why beside it.
-    expect(region('Deployment stages')?.textContent).toContain('The plan has 3 blocking issues')
+    // It never started: no stage row says "started", and iii cloud's raw sentence is not repeated.
+    expect(region('Deployment stages')).toBeNull()
+    expect(t).not.toContain('The plan has 3 blocking issues')
     expect(links()).toContainEqual(['Open it in iii cloud', blocked.console_url])
     await click(btn('Cancel deployment #6'))
     expect(text()).toContain('dev keeps serving #5.')
@@ -881,6 +882,40 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
       kind: 'deploy_fix',
       deployment_id: 'dep-6',
     })
+  })
+
+  it('the plan-held page has one agent button, and the window while the agent works', async () => {
+    await mount(status(blocked), at, cloudList())
+    const agentButtons = () =>
+      [...el.querySelectorAll('.iii-cloud-cs-acts button')]
+        .map((b) => b.textContent)
+        .filter((t) => /agent|Do it for me/.test(t ?? ''))
+    expect(agentButtons()).toEqual(['Fix with your agent'])
+    expect(region('Your agent')).toBeNull()
+    await mount({ ...status(blocked), agent: { ...agent('working'), kind: 'deploy_fix' } } as Status, at, cloudList())
+    expect(agentButtons()).toEqual(['Your agent is on it'])
+    // The window, open (not the pill), is the one place that says the agent works: no bar repeats it.
+    expect(region('Your agent')?.classList.contains('iii-cloud-float')).toBe(true)
+    expect(el.querySelectorAll('[aria-label="Your agent"]')).toHaveLength(1)
+    // Minimized, it stays a pill until "Your agent is on it" opens it again.
+    await click(btn('Make it small'))
+    expect(region('Your agent')).toBeNull()
+    await click(btn('Your agent is on it'))
+    expect(region('Your agent')).toBeTruthy()
+  })
+
+  it('D: the plan-held page is a place: one card, one row of actions, no "started" row, the crumb says the deployment', async () => {
+    await mount(status(blocked), at, cloudList())
+    expect(el.querySelector('.iii-cloud-body.iii-cloud-place')).toBeTruthy()
+    expect(el.querySelectorAll('.iii-cloud-cs-stop')).toHaveLength(1)
+    const row = el.querySelector('.iii-cloud-cs-stop .iii-cloud-cs-acts')
+    expect(
+      [...(row?.querySelectorAll('button, a') ?? [])].map((b) => b.textContent?.replace(' (opens in a new tab)', '')),
+    ).toEqual(['Fix with your agent', 'Check dev here', 'Cancel deployment #6', 'Open it in iii cloud'])
+    expect(text()).not.toMatch(/of [0-9a-f]{7} started/)
+    expect(
+      pathOf({ at: 'deploy', env: blocked.environment_id, deploy: blocked.id }, status(blocked)).at(-1)?.label,
+    ).toBe('Deployment #6')
   })
 
   it('1b. checking here leaves the held deployment for the check, so the check shows while it runs', async () => {
@@ -1244,11 +1279,11 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
 })
 
 describe('a narrow pane', () => {
-  it('the failed deployment: one column, Ask your agent to fix it in the bar at the bottom', async () => {
+  it('the failed deployment: one column, Fix with your agent in the bar at the bottom', async () => {
     const { ui } = await import('./util')
     ui.narrow = true
     await board('deploy-follow-failed')
-    expect(el.querySelector('.iii-cloud-recbar')?.textContent).toContain('Ask your agent to fix it')
+    expect(el.querySelector('.iii-cloud-recbar')?.textContent).toContain('Fix with your agent')
     expect(el.querySelector('.iii-cloud-rec-head button')).toBeNull()
   })
 })

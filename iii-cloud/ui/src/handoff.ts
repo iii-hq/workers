@@ -16,6 +16,7 @@ import {
   pullRequestMessage,
   scopedMessage,
   unsent,
+  usablePr,
   workerError,
 } from './model'
 import type { AutoMode, Deploy, HandoffKind, HandoffResult, Status } from './types'
@@ -60,6 +61,8 @@ export async function handOff(
     if (!more.auto) openAgentChat(host, status)
     return true
   }
+  // The pull request this asks for is open for the checked commit: the step is done, nothing is sent.
+  if (!text && kind === 'pull_request' && usablePr(status)) return true
   const sentence =
     text ??
     (kind === 'deploy_fix' && deploy

@@ -50,9 +50,9 @@ describe('one row of actions for a failed deployment', () => {
     await board('next-diagnosis', {}, withCloud(names('REDIS_URL')))
     await settle()
     const head = el.querySelector('.iii-cloud-rec-head')
-    expect(row(head)).toEqual(['Retry #8', 'Ask your agent to fix it', 'Do it for me'])
+    expect(row(head)).toEqual(['Retry #8', 'Fix with your agent'])
     expect(btn('Retry #8')?.getAttribute('data-variant')).toBe('primary')
-    expect(btn('Ask your agent to fix it')?.getAttribute('data-variant')).toBe('secondary')
+    expect(btn('Fix with your agent')?.getAttribute('data-variant')).toBe('secondary')
     expect(dialog()).toBeNull()
     await click(btn('Retry #8'))
     await settle()
@@ -62,13 +62,8 @@ describe('one row of actions for a failed deployment', () => {
   it('another cause: the agent, the logs and the retry, as the Next card has them', async () => {
     await board('next-diagnosis', { ...ctx(diag.context) }, withCloud(other()))
     await settle()
-    expect(row(el.querySelector('.iii-cloud-rec-head'))).toEqual([
-      'Ask your agent to fix it',
-      'Do it for me',
-      "Read #8's logs",
-      'Retry #8',
-    ])
-    expect(btn('Ask your agent to fix it')?.getAttribute('data-variant')).toBe('primary')
+    expect(row(el.querySelector('.iii-cloud-rec-head'))).toEqual(['Fix with your agent', "Read #8's logs", 'Retry #8'])
+    expect(btn('Fix with your agent')?.getAttribute('data-variant')).toBe('primary')
     await click(btn('Retry #8'))
     await settle()
     expect(dialog()).not.toBeNull()
@@ -125,7 +120,7 @@ describe('the restart card has no window', () => {
     const h = await mount(st, ctx({ at: 'env', env: DEV.id }, 4), cloudAnswers(watching.cloud ?? {}))
     await settle()
     expect(btn('Fix with your agent')).toBeNull()
-    await click(btn("Open your agent's chat"))
+    await click(btn('Your agent is on it'))
     expect(h.calls.some((c) => c.id === 'iii-cloud::handoff')).toBe(false)
   })
 })

@@ -2,7 +2,7 @@
 // field, the steps your agent is on, and its floating window.
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { AgentFloat, OnItButton, pillWords } from '../AgentFloat'
+import { AgentFloat, FloatState, OnItButton, pillWords } from '../AgentFloat'
 import { type AgentStep, agentSteps } from '../agentView'
 import { CheckFound, FILTER_FROM, type FoundFilter, type FoundRow, filterFound } from '../CheckFound'
 import { FindField } from '../Find'
@@ -313,11 +313,16 @@ describe('the agent window', () => {
 
   it('"Your agent is on it" shows and hides the window', async () => {
     const onSmall = vi.fn()
-    await mount(<OnItButton small={false} onSmall={onSmall} />)
+    const withState = (small: boolean) => (
+      <FloatState.Provider value={{ small, onSmall }}>
+        <OnItButton />
+      </FloatState.Provider>
+    )
+    await mount(withState(false))
     expect(el.querySelector('button')?.getAttribute('aria-pressed')).toBe('true')
     await click(el.querySelector('button'))
     expect(onSmall).toHaveBeenCalledWith(true)
-    await mount(<OnItButton small onSmall={onSmall} />)
+    await mount(withState(true))
     expect(el.querySelector('button')?.getAttribute('aria-pressed')).toBe('false')
   })
 })

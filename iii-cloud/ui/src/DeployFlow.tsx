@@ -17,6 +17,9 @@ import {
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Check, ChevronDown, ChevronUp, Circle, CircleCheck, CircleDot, Copy, TriangleAlert, X } from 'lucide-react'
 import { type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react'
+import { OnItButton } from './AgentFloat'
+import { AgentBar } from './AgentRow'
+import { inlineFailureBar } from './agentView'
 import { type Cloud, cloudWrite, useCloud } from './api'
 import { clock, useLaunch } from './asked'
 import {
@@ -39,6 +42,7 @@ import { hubOf, useActions, useCheckError, useLocked } from './hub'
 import { logsQuery, plain } from './loglines'
 import { Deleted } from './Manage'
 import {
+  agentOn,
   ago,
   appFile,
   bestFile,
@@ -50,6 +54,7 @@ import {
   deployWord,
   envPageUrl,
   failureWords,
+  fixingThis,
   isFailedDeploy,
   lapse,
   lastWentLive,
@@ -58,6 +63,7 @@ import {
   minutesLabel,
   needsAction,
   planCodeWords,
+  planHeld,
   plural,
   RESOURCE_KIND,
   STAGE_GROUPS,
@@ -82,6 +88,7 @@ import {
   Notice,
   PageAction,
   PathBar,
+  PlaceTitle,
   SectionCard,
   Spinner,
   StaleNotice,
@@ -265,7 +272,9 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
           end={inShell ? undefined : <Fresh host={host} status={status} narrow={narrow} />}
         />
       )}
-      <div className={`iii-cloud-body iii-cloud-scroll${checkPlace ? ' iii-cloud-place iii-cloud-checkplace' : ''}`}>
+      <div
+        className={`iii-cloud-body iii-cloud-scroll${checkPlace || (asked && planHeld(asked)) ? ' iii-cloud-place iii-cloud-checkplace' : ''}`}
+      >
         <div className="iii-cloud-depcol">
           {/* One polite live region that stays mounted: the deployment's Live and Failed are announced here. */}
           <div className="iii-cloud-sr" role="status" aria-live="polite">
@@ -1107,7 +1116,9 @@ function Follow({
   // A deployable check is enough, as for Deploy: the local run only informs.
   const confirmable = !!c && deployableCheck(c) && ours
   // Held, and its plan has blocking problems (an error of the validation stage): it can never be confirmed.
-  const blocked = held && d.error?.stage === 'validation'
+  const blocked = planHeld(d)
+  // The agent fixing this deployment is in the window; a bar stays only for what the window does not show.
+  const bar = blocked && fixingThis(status, d) ? inlineFailureBar(host, status, now) : null
   const title = blocked
     ? `Deployment #${d.number} can't start as it is`
     : elsewhere
@@ -1179,7 +1190,18 @@ function Follow({
 
   return (
     <div className="iii-cloud-cs" data-narrow={narrow ? '' : undefined}>
-      {watching ? null : (
+      {watching ? null : blocked ? (
+        <PlaceTitle
+          className="iii-cloud-placetitle"
+          title={title}
+          line={
+            <>
+              <span>{sub}</span>
+              <StatePill state={deployState(d, servingId(status, envId, feed.data?.deployments))} />
+            </>
+          }
+        />
+      ) : (
         <ScreenHead
           title={title}
           chip={<StatePill state={deployState(d, servingId(status, envId, feed.data?.deployments))} />}
@@ -1211,40 +1233,44 @@ function Follow({
         />
       ) : null}
       {blocked ? (
-        <Notice
-          className="iii-cloud-cs-stop"
-          variant="warn"
-          headline={`iii cloud's plan for ${sha} has blocking problems`}
-          detail={`${
-            planCodeWords(status, d.error?.hint ?? null).length
-              ? `${planCodeWords(status, d.error?.hint ?? null).join('; ')}.`
-              : (d.error?.hint ?? '')
-          } A deployment like this is never started: it waits until you cancel it or a fixed commit replaces it.`}
-          action={
-            <div className="iii-cloud-cs-decide">
-              <Choice
-                line={`Your agent checks ${sha} for ${env.name} in a clean copy, fixes what is its to fix and tells you what is yours.`}
-              >
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={launching || !host.chat?.compose}
-                  onClick={async () => {
-                    if (await handOff(host, status, 'deploy_fix', d)) go({ at: 'deploy', env: envId })
-                  }}
-                >
-                  {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
-                </Button>
-              </Choice>
-              <Choice line="Lists every problem with its file and line. Nothing is deployed.">
+        <>
+          {bar ? <AgentBar {...bar} /> : null}
+          <Notice
+            className="iii-cloud-cs-stop"
+            variant="warn"
+            headline={`iii cloud's plan blocks ${sha}`}
+            detail={`${
+              planCodeWords(status, d.error?.hint ?? null).length
+                ? `${planCodeWords(status, d.error?.hint ?? null).join('; ')}.`
+                : "It has blocking problems. What iii cloud said is under the plan's problems in iii cloud."
+            } A deployment like this is never started: it waits until you cancel it or a fixed commit replaces it.`}
+            action={
+              <span className="iii-cloud-cs-acts">
+                {bar ? null : agentOn(status) ? (
+                  <OnItButton />
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={launching || !host.chat?.compose}
+                    onClick={async () => {
+                      if (await handOff(host, status, 'deploy_fix', d)) go({ at: 'deploy', env: envId })
+                    }}
+                  >
+                    {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
+                  </Button>
+                )}
                 <Button size="sm" variant="secondary" onClick={checkHere}>
                   {`Check ${env.name} here`}
                 </Button>
-              </Choice>
-              {heldLinks}
-            </div>
-          }
-        />
+                <Button size="sm" variant="secondary" onClick={() => setCanceling(true)}>
+                  {`Cancel deployment #${d.number}`}
+                </Button>
+                {d.console_url ? <LinkButton href={d.console_url}>Open it in iii cloud</LinkButton> : null}
+              </span>
+            }
+          />
+        </>
       ) : held && elsewhere ? (
         <Notice
           variant="info"
@@ -1334,7 +1360,7 @@ function Follow({
             ) : null
           }
         />
-      ) : (
+      ) : blocked ? null : (
         <Panel className="iii-cloud-panel" role="region" aria-label="Deployment stages">
           <ol className="iii-cloud-cs-stages">
             {stageRows(d).map((r) => (
