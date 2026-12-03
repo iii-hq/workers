@@ -407,6 +407,20 @@ fn type_problem(key: &str, val: &Value) -> Option<String> {
     if found == "a number" && key != "max_cost_usd" && val.as_u64().is_none() {
         return Some(format!("`{key}` must be {expected}, not {val}"));
     }
+    // The harness refuses a send whose `allow` or `deny` is not an id array, and a
+    // capped run adds its own entries to `deny`.
+    if let Some(policy) = val.as_object().filter(|_| key.ends_with("functions")) {
+        for field in ["allow", "deny"] {
+            if let Some(list) = policy.get(field).filter(|l| {
+                !l.as_array()
+                    .is_some_and(|ids| ids.iter().all(Value::is_string))
+            }) {
+                return Some(format!(
+                    "`{key}.{field}` must be an array of function ids, not {list}"
+                ));
+            }
+        }
+    }
     let ids = matches!(key, "reads" | "output");
     let bad = val
         .as_array()
@@ -3304,6 +3318,33 @@ mod tests {
                 "{err}"
             );
         }
+    }
+
+    #[test]
+    fn a_policy_list_that_is_not_an_id_array_is_refused() {
+        let mut request = flat_request();
+        request["nodes"]["plan"]["functions"] = json!({"allow": ["web::*"], "deny": null});
+        request["default_functions"] = json!({"allow": "web::*"});
+        let err = refusal(request);
+        assert!(
+            err.contains(
+                "node `plan`: `functions.deny` must be an array of function ids, not null"
+            ),
+            "{err}"
+        );
+        assert!(
+            err.contains(
+                "`default_functions.allow` must be an array of function ids, not \"web::*\""
+            ),
+            "{err}"
+        );
+        let mut request = flat_request();
+        request["nodes"]["plan"]["functions"] = json!({"allow": ["web::*"], "deny": [1]});
+        let err = refusal(request);
+        assert!(err.contains("`functions.deny` must be an array"), "{err}");
+        // Id arrays, or no list at all, pass.
+        flat(|v| v["nodes"]["plan"]["functions"] = json!({"deny": ["web::*"]}))
+            .expect("an id array");
     }
 
     #[tokio::test]

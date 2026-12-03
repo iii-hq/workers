@@ -90,15 +90,16 @@ pub async fn handle(deps: &Deps, _event: SweepEvent) -> Result<SweepResponse, Wo
 
 /// Delete a terminal run, and its idempotency key while the key still names it.
 async fn gc_run(deps: &Deps, run: &WorkflowRunRecord) -> Result<(), WorkflowError> {
+    // First, so a failed ledger delete keeps the idempotency key with its run.
+    if run.budget.is_some() {
+        crate::budget::delete(deps, &run.run_id).await?;
+    }
     if let Some(key) = &run.idem_key {
         let _g = deps.locks.guard(start::IDEM_LOCK).await;
         let stored = state::get_idem(&deps.iii, key).await?;
         if state::idem_points_at(stored.as_deref(), &run.run_id) {
             state::delete_idem(&deps.iii, key).await?;
         }
-    }
-    if run.budget.is_some() {
-        crate::budget::delete(deps, &run.run_id).await?;
     }
     state::delete_run(&deps.iii, run).await
 }
