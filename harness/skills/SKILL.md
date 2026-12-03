@@ -107,10 +107,9 @@ Consumer-facing:
   (and, once, its name) up to date. Offered as a tool of its own in every turn
   while the Chat setting `descriptions.agent_writes` is on; answered by the
   turn loop for the turn's own session, so a direct call fails. Call it with
-  other calls or beside the reply text. `work_remains: false` goes beside
-  your final reply text in one message (never in a message without text) and
-  ends the turn on it; update the description there when the outcome
-  differs; when more work follows, pass true. A description the
+  other calls or beside the reply text. `work_remains: false` beside your
+  final reply ends the turn on that reply with no extra step; when more work
+  follows, pass true. A description the
   user wrote is never replaced (`The user wrote this description; leave it.`).
 - `harness::projects::list { version: 2 }` — the chat projects: named,
   coloured groups of folders; a conversation's `metadata.project_id` names

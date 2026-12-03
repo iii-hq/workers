@@ -23,7 +23,7 @@ pub const SET_DESCRIPTION_ID: &str = "harness::set-description";
 
 /// The tool description (chat-projects §1.2.3), without the spec's "when you
 /// finish" cue, which read as a signal to stop.
-pub const TOOL_DESC: &str = "Set this conversation's one-line description, shown under its name in every client. Call it when the goal or the state of the work changes in a way the user would want to see at a glance: once you understand the task, when you open a pull request, when you get blocked, and beside your final reply when the outcome differs from the current description. Under 100 characters, plain text, no trailing period. Call it together with your other tool calls or beside your reply text, and never mention it. Set `work_remains` to false only in the message that carries your complete final reply and no other calls: write the reply text, then this call, in that one message, never in a message without text. Otherwise true. Pass `title` only for a new conversation, as a short name of 2 to 6 words.";
+pub const TOOL_DESC: &str = "Set this conversation's one-line description, shown under its name in every client. Call it when the goal or the state of the work changes in a way the user would want to see at a glance: once you understand the task, when you open a pull request, when you get blocked. Under 100 characters, plain text, no trailing period. Call it together with your other tool calls or beside your reply text, and never mention it. Set `work_remains` to false only when this message's text is your complete final reply and you will make no more calls; otherwise true. Pass `title` only for a new conversation, as a short name of 2 to 6 words.";
 
 pub const MAX_DESCRIPTION_CHARS: usize = 140;
 pub const MAX_TITLE_CHARS: usize = 60;
@@ -92,7 +92,7 @@ pub fn tool() -> AgentFunction {
                 },
                 "work_remains": {
                     "type": "boolean",
-                    "description": "false only when the text in this same message is your complete final reply and you will make no more calls this turn; never false in a message without text. true when work remains."
+                    "description": "false only when the text in this same message is your complete final reply and you will make no more calls this turn; true when work remains."
                 }
             },
             "required": ["description", "work_remains"]
@@ -301,10 +301,6 @@ mod tests {
             tool.description
                 .ends_with("as a short name of 2 to 6 words.")
         );
-        // It asks for the outcome and for the closing call beside the reply.
-        assert!(tool.description.contains("beside your final reply"));
-        assert!(tool.description.contains("never in a message without text"));
-        assert!(tool.description.contains("and no other calls"));
         // Nothing in it may read as a cue to stop working.
         for cue in ["when you finish", "at the end of your reply"] {
             assert!(!tool.description.contains(cue), "{cue}");
