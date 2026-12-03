@@ -504,6 +504,13 @@ fn remove_held(
     session_id
 }
 
+/// The key the person's draft goes out with when it is the text of a
+/// failed send to `current`, sent again unchanged. Only the draft
+/// submission takes it; generated text (answers) never reaches this.
+fn draft_key(field: &mut Field, current: Option<&str>, text: &str) -> Option<String> {
+    field.take_key(current?, text)
+}
+
 fn err(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
@@ -1449,10 +1456,16 @@ impl App {
         self.composer = Composer::default();
         self.history.push(text.clone());
         self.field.history_pos = None;
-        self.send_text(text);
+        // The draft of a failed send to this conversation, sent again
+        // unchanged, keeps its key: taken here, on the draft's own path.
+        let key = draft_key(&mut self.field, self.current.as_deref(), &text);
+        self.send_text(text, key);
     }
 
-    fn send_text(&mut self, text: String) {
+    /// Send `text` to the conversation shown (a new one when none is).
+    /// `key`: the `msg-` id of a failed send this is a retry of; only the
+    /// person's draft brings one, generated text never does.
+    fn send_text(&mut self, text: String, key: Option<String>) {
         let session_id = match &self.current {
             Some(id) => id.clone(),
             None => {
@@ -1474,9 +1487,6 @@ impl App {
                 id
             }
         };
-        // The draft of a failed send to this conversation, sent again
-        // unchanged, keeps its key.
-        let key = self.field.take_key(&session_id, &text);
         // No message reaches a new conversation before its chosen mode: while
         // that is pending it waits here, in order, behind the first one. A
         // recorded choice also holds it while approval-gate is not known to
@@ -2338,7 +2348,8 @@ impl App {
             .map(|(q, a)| format!("{}: {a}", q.header))
             .collect::<Vec<_>>()
             .join("\n");
-        self.send_text(message);
+        // Generated text: it never reuses a failed draft's key.
+        self.send_text(message, None);
     }
 
     fn ask_key(&mut self, key: &KeyEvent) -> bool {
@@ -3258,6 +3269,21 @@ mod tests {
             ),
             (Some("s"), "my draft".to_string(), None, Some("two"))
         );
+    }
+
+    #[test]
+    fn a_generated_answer_never_takes_the_draft_key() {
+        let mut field = Field::default();
+        let mut composer = Composer::default();
+        // "Stack: Rust" failed to send and came back as the draft.
+        field.restore_failed(&mut composer, "s", "Stack: Rust", "msg-1");
+        // A question is answered with "Rust": the generated message is
+        // "Stack: Rust" too, and goes out without the draft's key
+        // (record_answer passes none), leaving the key with the draft.
+        field.begin_answer(&mut composer, "Rust");
+        field.end_answer(&mut composer);
+        let draft = draft_key(&mut field, Some("s"), &composer.text());
+        assert_eq!(draft, Some("msg-1".to_string()));
     }
 
     #[test]
