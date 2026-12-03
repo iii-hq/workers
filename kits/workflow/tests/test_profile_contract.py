@@ -883,6 +883,10 @@ class ProfileContractTests(unittest.TestCase):
             "a `\"phase\"`, except a function node, which has only the keys of its template (below);",
             "A function node (the review's `findings`, `votes-1` to `votes-3` and `tally`, Step F; the design run's `rank` and `pick`, Step A.7) has `call` in place of `task`"])
         self.assertEqual(self.profile.count('"fanout":"critic.new_items"'), 0)
+        # A critic that passes with no findings must still return new_items, or fp::uniqBy reads null and fails.
+        self.assertIn("- CRITIC = VERDICT with `\"new_items\"` added to `required`", self.profile)
+        self.assertIn('`"critic":{"profile":"workflow-verifier","model":"<check model>","schema":CRITIC', self.profile)
+        self.assertIn('Answer `pass` when `new_items` is empty (return `"new_items":[]`, never leave it out)', self.verifier)
         # A function node's call must be one the orchestrator itself may make.
         self.assertIn("  - fp::uniqBy", self.profile.split("\n---\n", 1)[0].splitlines())
         self.assertIn('fp: ">=0.4.3"', self.manifest)
