@@ -1215,9 +1215,8 @@ async fn only_the_workflow_worker_may_join_a_budget_ledger() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workflow_sends_share_one_ledger_frozen_at_its_first_join() {
     let stack = Stack::new().await;
-    stack.reset("plain", TurnStatus::Completed).await;
     let ledger = json!({"id": "wf:r1", "max_total_tokens": 100});
-    let (other_limits, moved, added) = iii_sdk::scope(invocation_from("workflow"), async {
+    let (other_limits, moved) = iii_sdk::scope(invocation_from("workflow"), async {
         handle(&stack.deps, ledger_send("node-a", ledger.clone()))
             .await
             .unwrap();
@@ -1236,10 +1235,7 @@ async fn workflow_sends_share_one_ledger_frozen_at_its_first_join() {
         )
         .await
         .unwrap_err();
-        let added = handle(&stack.deps, ledger_send("plain", ledger.clone()))
-            .await
-            .unwrap_err();
-        (other_limits, moved, added)
+        (other_limits, moved)
     })
     .await;
     assert!(
@@ -1248,14 +1244,12 @@ async fn workflow_sends_share_one_ledger_frozen_at_its_first_join() {
             .contains("budget ledger wf:r1 already exists with other limits"),
         "{other_limits}"
     );
-    for error in [moved, added] {
-        assert!(
-            error
-                .to_string()
-                .contains("a session's budget ledger is fixed by its first send"),
-            "{error}"
-        );
-    }
+    assert!(
+        moved
+            .to_string()
+            .contains("a session's budget ledger is fixed by the first send that names one"),
+        "{moved}"
+    );
     let row = stack.data.lock().unwrap().get(LEDGER_SCOPE, "wf:r1");
     assert_eq!(row["max_total_tokens"], 100);
     assert_eq!(row["used_tokens"], 0);
@@ -1298,6 +1292,47 @@ async fn workflow_sends_share_one_ledger_frozen_at_its_first_join() {
         .unwrap();
         assert_eq!(options.budget_ledger, Some(tokens_ledger("wf:r1", 100)));
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_whose_turn_finished_unmetered_joins_a_ledger_on_its_next_send() {
+    use crate::budget::{ReserveOutcome, reserve};
+    let stack = Stack::new().await;
+    stack.reset("plain", TurnStatus::Completed).await;
+    stack.reset("live", TurnStatus::Running).await;
+    let ledger = json!({"id": "wf:r1", "max_total_tokens": 100});
+    let live = iii_sdk::scope(invocation_from("workflow"), async {
+        handle(&stack.deps, ledger_send("plain", ledger.clone()))
+            .await
+            .unwrap();
+        handle(&stack.deps, ledger_send("live", ledger))
+            .await
+            .unwrap_err()
+    })
+    .await;
+    assert!(
+        live.to_string()
+            .contains("cannot be changed, or added while the session's turn runs"),
+        "{live}"
+    );
+    let turn = crate::state::get_turn(&stack.deps.iii, "plain", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(turn.turn_id, "t-plain");
+    assert_eq!(
+        turn.options.budget_ledger,
+        Some(tokens_ledger("wf:r1", 100))
+    );
+    let ReserveOutcome::Reserved(_) = reserve(&stack.deps, &turn, 10, 5).await.unwrap() else {
+        panic!("the new turn charges the run ledger");
+    };
+    let tokens = crate::budget::report(&stack.deps, "wf:r1")
+        .await
+        .unwrap()
+        .unwrap()
+        .tokens;
+    assert_eq!(tokens.reserved, 15);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1539,6 +1574,42 @@ async fn a_stop_ends_a_generations_wait_for_its_run_ledger() {
         .unwrap()
         .tokens;
     assert_eq!(tokens.reserved, 280);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_a_refused_retry_ends_the_wait_as_cancelled() {
+    use crate::budget::{ReserveOutcome, reserve};
+    let stack = Stack::new().await;
+    let (_first, _second, third) = a_full_run_ledger(&stack).await;
+    let deps = stack.deps.clone();
+    let waiting = tokio::spawn(async move { reserve(&deps, &third, 100, 40).await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // Holding the run ledger's lock past one poll parks the next attempt
+    // inside its I/O, after the stop check that follows the poll sleep.
+    let held = stack
+        .deps
+        .locks
+        .guard(&format!("{LEDGER_SCOPE}:wf:r1"))
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    stack.deps.cancels.fire("t_c");
+    // 200 used + 140 > 300: that attempt is refused, not told to wait.
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .state
+        .get_mut(&(LEDGER_SCOPE.to_string(), "wf:r1".to_string()))
+        .unwrap()["used_tokens"] = json!(200);
+    drop(held);
+    let stopped = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+        .await
+        .expect("the refused attempt returns")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(stopped, ReserveOutcome::Cancelled));
+    let own = stack.data.lock().unwrap().get("harness_budget", "c");
+    assert_eq!(own["reserved_tokens"].as_u64(), Some(0));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -251,7 +251,8 @@ pub(crate) fn require_ledger_caller(what: &str, direct: bool) -> Result<(), Harn
 /// Validate and freeze a root session's requested budget and run ledger.
 /// Existing sessions inherit their first turn's ledgers; they cannot acquire
 /// a budget after unmetered work has already happened or replace one
-/// mid-session.
+/// mid-session. A session whose finished turn charged no run ledger joins
+/// one with its next turn, as delivery allows.
 pub async fn prepare_root(
     deps: &Deps,
     session_id: &str,
@@ -270,13 +271,25 @@ pub async fn prepare_root(
             .as_ref()
             .map(run_target)
             .transpose()?;
-        if ledger_target.is_some() && ledger_target != stored {
-            return Err(HarnessError::InvalidRequest(
-                "a session's budget ledger is fixed by its first send and cannot be added or changed"
-                    .into(),
-            ));
+        match &ledger_target {
+            // That finished turn was never part of the run; refusing the join
+            // would let any plain send fail a workflow node.
+            Some(target) if stored.is_none() && previous.status.is_terminal() => {
+                if ledger.is_some_and(|l| l.max_cost_usd.is_some()) {
+                    require_pricing(deps, options).await?;
+                }
+                open(deps, target).await?;
+                options.budget_ledger = ledger.cloned();
+            }
+            Some(_) if ledger_target != stored => {
+                return Err(HarnessError::InvalidRequest(
+                    "a session's budget ledger is fixed by the first send that names one: it \
+                     cannot be changed, or added while the session's turn runs"
+                        .into(),
+                ));
+            }
+            _ => options.budget_ledger = previous.options.budget_ledger.clone(),
         }
-        options.budget_ledger = previous.options.budget_ledger.clone();
 
         let previous_budgeted = previous.options.budget_root_session_id.is_some();
         let requested_budgeted =
@@ -322,19 +335,8 @@ pub async fn prepare_root(
         return state.verify_limits(&target);
     }
 
-    // A cost budget fails closed at every reservation (`reserve`); refuse
-    // the send here instead of accepting it and failing the turn at step 0.
     if options.max_cost_usd.is_some() || ledger.is_some_and(|l| l.max_cost_usd.is_some()) {
-        let model = deps
-            .router()
-            .await
-            .models_get(options.provider.as_deref(), &options.model)
-            .await;
-        if model.and_then(|model| model.pricing).is_none() {
-            return Err(HarnessError::InvalidRequest(pricing_unavailable(
-                &options.model,
-            )));
-        }
+        require_pricing(deps, options).await?;
     }
 
     if let Some(target) = &ledger_target {
@@ -350,6 +352,22 @@ pub async fn prepare_root(
         Some(target) => open(deps, &target).await,
         None => Ok(()),
     }
+}
+
+/// A cost budget fails closed at every reservation (`reserve`); refuse the
+/// send here instead of accepting it and failing the turn at step 0.
+async fn require_pricing(deps: &Deps, options: &TurnOptions) -> Result<(), HarnessError> {
+    let model = deps
+        .router()
+        .await
+        .models_get(options.provider.as_deref(), &options.model)
+        .await;
+    if model.and_then(|model| model.pricing).is_none() {
+        return Err(HarnessError::InvalidRequest(pricing_unavailable(
+            &options.model,
+        )));
+    }
+    Ok(())
 }
 
 /// Create the ledger with the target's limits, or check that the existing
@@ -439,6 +457,11 @@ pub async fn reserve(
         release(deps, &reservation).await?;
         reservation.held.clear();
         if let Some(Refusal::Rejected(rejection)) = refused? {
+            // A stop that landed during this attempt's I/O is a cancellation,
+            // not a budget failure.
+            if deps.cancels.is_fired(&record.turn_id) {
+                return Ok(ReserveOutcome::Cancelled);
+            }
             return Ok(ReserveOutcome::Rejected(rejection));
         }
         tokio::time::sleep(RESERVE_POLL).await;

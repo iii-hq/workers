@@ -632,10 +632,12 @@ does a workflow run joins no ledger. The request shape:
   limit rules are those of `max_total_tokens` and `max_cost_usd`.
 - The first send that names an id creates the ledger with its limits; a later
   send naming the same id with other limits is refused. A session's ledger is
-  fixed by its first send: later sends omit it (or repeat it) and inherit it,
-  and a sub-agent charges its parent's. A side chat does not. A send naming a
-  ledger is refused before its message lands if the session's live turn
-  charges another ledger or none, and a spawn that re-tasks a session keeps
+  fixed by the first send that names one: later sends omit it (or repeat it)
+  and inherit it, and a sub-agent charges its parent's. A side chat does not.
+  A session whose finished turn charged no ledger joins one with its next
+  send: that turn was never part of the run. A send naming a ledger is
+  refused before its message lands if the session's turn charges another
+  ledger, or none while it runs, and a spawn that re-tasks a session keeps
   that session's ledger.
 - Each generation reserves its worst case on the session's own budget (if
   any) and on the run ledger; both must have room. A generation that does
@@ -661,9 +663,11 @@ Risks: every generation reserves its context plus the model's maximum output,
 so parallel sessions take turns once their reservations fill a ledger. A
 reservation left by a process killed mid-generation holds its room until the
 run ends, and its waiters wait for their node's timeout. A session's own
-budget does not wait: a generation it cannot fit fails at once. A failed
-provider call charges its full reservation. A deployment whose workflow
-worker runs under another name than `workflow` cannot join ledgers.
+budget does not wait: a generation it cannot fit fails at once. A provider
+call that fails in transport, or whose failed response reports no complete
+usage, charges its full reservation; a failed response that reports complete
+usage is charged that usage. A deployment whose workflow worker runs under
+another name than `workflow` cannot join ledgers.
 
 ## Compacting a conversation (`/compact`)
 

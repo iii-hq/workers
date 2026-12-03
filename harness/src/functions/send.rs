@@ -96,8 +96,9 @@ pub struct SendOptions {
     pub max_cost_usd: Option<f64>,
     /// Reserved for the workflow worker: join this session tree to a run's
     /// shared budget ledger, created by its first join with these limits.
-    /// Any other caller is refused. Fixed by the session's first send; a
-    /// later send omits it and inherits it.
+    /// Any other caller is refused. Fixed by the first send that names one
+    /// (a session whose turn finished without one may join); a later send
+    /// omits it and inherits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_ledger: Option<crate::types::turn::BudgetLedger>,
     /// Omitting both reasoning fields on an existing session inherits the
@@ -1253,7 +1254,7 @@ fn refuse_other_ledger(turn: &TurnRecord, requested: Option<&str>) -> Result<(),
     }
     Err(HarnessError::InvalidRequest(format!(
         "options.budget_ledger {id} cannot join session {}: its turn charges {}; a session's \
-         budget ledger is fixed by its first send",
+         budget ledger is fixed by the first send that names one",
         turn.session_id,
         stored.map_or_else(
             || "no budget ledger".into(),
@@ -1462,7 +1463,7 @@ pub(crate) async fn deliver(
             session_id,
             d.caller_holds_session_lock,
             || async move {
-                let _topology = deps.topology.lock().await;
+                let topology = deps.topology.lock().await;
                 super::delete_session_tree::ensure_live(deps, session_id).await?;
                 let mut options = options;
                 let previous =
@@ -1478,6 +1479,9 @@ pub(crate) async fn deliver(
                 } else {
                     append().await?
                 };
+                // As in ordinary delivery: topology guards liveness and the
+                // append, not the seed's enqueue retries.
+                drop(topology);
                 let outcome = seed_or_merge(deps, cfg, session_id, options, &d).await?;
                 Ok((outcome, appended))
             },

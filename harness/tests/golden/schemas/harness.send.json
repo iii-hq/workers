@@ -130,7 +130,7 @@
                 "type": "null"
               }
             ],
-            "description": "Reserved for the workflow worker: join this session tree to a run's shared budget ledger, created by its first join with these limits. Any other caller is refused. Fixed by the session's first send; a later send omits it and inherits it."
+            "description": "Reserved for the workflow worker: join this session tree to a run's shared budget ledger, created by its first join with these limits. Any other caller is refused. Fixed by the first send that names one (a session whose turn finished without one may join); a later send omits it and inherits it."
           },
           "continuation_entry_id": {
             "description": "Explicit continuation of a user entry on this session's active path. Resolved and bounded by Harness; never inferred from message text.",
