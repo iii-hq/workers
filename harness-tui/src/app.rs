@@ -256,6 +256,9 @@ pub struct App {
     pub permission_mode: Option<String>,
     /// A mode chosen before the session existed, applied once it does.
     pending_mode: Option<String>,
+    /// `pending_mode` bound to the conversation the next send creates: set
+    /// once `harness::send` for that session succeeds, and never on another.
+    mode_for: Option<(String, String)>,
     pub observer_count: usize,
     /// The queued message the composer is rewriting.
     pub editing_queued: Option<String>,
@@ -265,6 +268,9 @@ pub struct App {
     pub sessions_loaded: bool,
     pub sidebar_sel: usize,
     sessions_refresh_due: Option<Instant>,
+    /// Sessions deleted while this TUI ran: a list read that started before
+    /// the deletion must not bring them back.
+    deleted: HashSet<String>,
 
     pub current: Option<String>,
     /// A session this TUI minted that has not run a turn yet: the agent
@@ -305,6 +311,9 @@ pub struct App {
     pub suggest: Option<Suggest>,
     pub ask: Option<AskState>,
     dismissed_asks: HashSet<String>,
+    /// The message draft set aside while the composer holds a free-text
+    /// answer to a question.
+    ask_draft: Option<String>,
     pub approvals: Vec<Approval>,
     pub tree: Vec<TreeNode>,
     pub traces: TracesState,
@@ -373,6 +382,7 @@ impl App {
             verbose: false,
             permission_mode: None,
             pending_mode: None,
+            mode_for: None,
             observer_count: 0,
             editing_queued: None,
             approval_sel: 0,
@@ -380,6 +390,7 @@ impl App {
             sessions_loaded: false,
             sidebar_sel: 0,
             sessions_refresh_due: None,
+            deleted: HashSet::new(),
             current: None,
             fresh: false,
             transcript: Transcript::default(),
@@ -411,6 +422,7 @@ impl App {
             suggest: None,
             ask: None,
             dismissed_asks: HashSet::new(),
+            ask_draft: None,
             approvals: Vec::new(),
             tree: Vec::new(),
             traces: TracesState::default(),
@@ -810,18 +822,43 @@ impl App {
         self.set_permission(next);
     }
 
+    /// Switch the approval-gate mode. With a session, the status line keeps
+    /// the last mode the engine confirmed until `approval::set-mode`
+    /// answers; without one, the mode waits for the first message.
     pub(crate) fn set_permission(&mut self, mode: &str) {
-        self.permission_mode = Some(mode.to_string());
-        self.notify(format!("Permissions: {mode}"), Tone::Info);
         match self.current.clone() {
-            Some(session_id) => self.act(
-                "approval::set-mode",
-                json!({ "session_id": session_id, "mode": mode }),
-                "",
-                None,
-            ),
-            None => self.pending_mode = Some(mode.to_string()),
+            Some(session_id) => {
+                self.notify(format!("Permissions: switching to {mode}…"), Tone::Info);
+                self.request_mode(session_id, mode.to_string());
+            }
+            None => {
+                self.permission_mode = Some(mode.to_string());
+                self.pending_mode = Some(mode.to_string());
+                self.notify(
+                    format!("Permissions: {mode} from the first message"),
+                    Tone::Info,
+                );
+            }
         }
+    }
+
+    fn request_mode(&self, session_id: String, mode: String) {
+        let engine = self.engine.clone();
+        self.spawn(async move {
+            let result = engine
+                .call(
+                    "approval::set-mode",
+                    json!({ "session_id": session_id, "mode": mode }),
+                )
+                .await
+                .map(|v| {
+                    v.get("mode")
+                        .and_then(Value::as_str)
+                        .map_or_else(|| mode.clone(), str::to_string)
+                })
+                .map_err(err);
+            Reply::ModeSet { session_id, result }
+        });
     }
 
     /// Ctrl-S: every conversation, filtered as you type.
@@ -893,7 +930,11 @@ impl App {
                 .await
                 .map(|v| entries_from(&v))
                 .map_err(err);
-            Reply::Range { session_id, result }
+            Reply::Range {
+                session_id,
+                ids,
+                result,
+            }
         });
     }
 
@@ -970,6 +1011,7 @@ impl App {
         self.context = None;
         self.fetching.clear();
         self.ask = None;
+        self.restore_ask_draft();
         self.suggest = None;
         self.tree.clear();
         self.observer_count = 0;
@@ -1005,6 +1047,9 @@ impl App {
         self.reset_transcript(Some(&session_id));
         self.current = Some(session_id);
         self.fresh = false;
+        // A mode picked for a new conversation never applies to an existing
+        // one: it keeps its own settings.
+        self.pending_mode = None;
         self.view = View::Chat;
         self.focus = Focus::Composer;
         self.load_tail(false);
@@ -1032,21 +1077,32 @@ impl App {
         if let (Some(entry_id), Some(session_id)) =
             (self.editing_queued.take(), self.current.clone())
         {
-            if let Some(queued) = self.queued.iter_mut().find(|q| q.entry_id == entry_id) {
-                queued.message = Value::String(text.clone());
-            }
-            self.composer.clear();
-            self.act(
-                "harness::edit_queued",
-                json!({ "session_id": session_id, "entry_id": entry_id, "message": text }),
-                "Queued message updated",
-                None,
-            );
+            // The queue shown is the engine's: it is reloaded once the edit
+            // answers, never rewritten here.
+            self.composer = Composer::default();
+            let engine = self.engine.clone();
+            self.spawn(async move {
+                let result = engine
+                    .call(
+                        "harness::edit_queued",
+                        json!({ "session_id": session_id, "entry_id": entry_id, "message": text }),
+                    )
+                    .await
+                    .map(|_| ())
+                    .map_err(err);
+                Reply::QueueEdited {
+                    session_id,
+                    entry_id,
+                    text,
+                    result,
+                }
+            });
             return;
         }
         if self.ask.as_ref().is_some_and(|a| a.typing_other) {
             self.composer.clear();
             self.record_answer(text.trim().to_string());
+            self.restore_ask_draft();
             return;
         }
         if let Some(command) = text.trim().strip_prefix('/') {
@@ -1075,6 +1131,7 @@ impl App {
                 self.current = Some(id.clone());
                 self.fresh = true;
                 self.title_for = Some((id.clone(), text::truncate(&text::one_line(&text), 60)));
+                self.mode_for = self.pending_mode.take().map(|mode| (id.clone(), mode));
                 id
             }
         };
@@ -1148,15 +1205,30 @@ impl App {
             if !skill_ids.is_empty() {
                 let mut content = vec![json!({ "type": "text", "text": text })];
                 for id in skill_ids {
-                    if let Ok(skill) = engine.call("directory::skills::get", json!({ "id": id })).await {
-                        let body = skill.get("body").and_then(Value::as_str).unwrap_or("");
-                        content.push(json!({
-                            "type": "text",
-                            "text": format!(
-                                "<skill id=\"{id}\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\n{body}\n</skill>"
-                            ),
-                        }));
-                    }
+                    // A skill the person named but that did not load would be
+                    // a different message: nothing is sent, and the text
+                    // comes back.
+                    let skill = match engine.call("directory::skills::get", json!({ "id": id })).await {
+                        Ok(skill) => skill,
+                        Err(e) => {
+                            return Reply::Sent {
+                                session_id,
+                                message_id,
+                                text,
+                                result: Err(format!(
+                                    "/skill:{id} did not load, so nothing was sent: {}",
+                                    err(e)
+                                )),
+                            };
+                        }
+                    };
+                    let body = skill.get("body").and_then(Value::as_str).unwrap_or("");
+                    content.push(json!({
+                        "type": "text",
+                        "text": format!(
+                            "<skill id=\"{id}\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\n{body}\n</skill>"
+                        ),
+                    }));
                 }
                 request["message"] = json!({ "role": "user", "content": content, "timestamp": now_ms() });
             }
@@ -1165,7 +1237,12 @@ impl App {
                 .await
                 .map(|_| ())
                 .map_err(err);
-            Reply::Sent { session_id, result }
+            Reply::Sent {
+                session_id,
+                message_id,
+                text,
+                result,
+            }
         });
     }
 
@@ -1499,13 +1576,20 @@ impl App {
             Purpose::Tree | Purpose::Session => self.open_session(value),
             Purpose::Queue => {
                 if let Some(session_id) = self.current.clone() {
-                    self.queued.retain(|q| q.entry_id != value);
-                    self.act(
-                        "harness::unqueue",
-                        json!({ "session_id": session_id, "entry_id": value }),
-                        "Message removed from the queue",
-                        None,
-                    );
+                    // The queue is reloaded from the engine once it answers,
+                    // whatever the answer: never guessed locally.
+                    let engine = self.engine.clone();
+                    self.spawn(async move {
+                        let result = engine
+                            .call(
+                                "harness::unqueue",
+                                json!({ "session_id": session_id, "entry_id": value }),
+                            )
+                            .await
+                            .map(|_| ())
+                            .map_err(err);
+                        Reply::Unqueued { session_id, result }
+                    });
                 }
             }
         }
@@ -1513,9 +1597,44 @@ impl App {
 
     // ---------------------------------------------------------------- ask
 
+    /// Keep `text` in the sent history, where Up recalls it.
+    fn remember(&mut self, text: String) {
+        if self.history.last() != Some(&text) {
+            self.history.push(text);
+        }
+        self.history_pos = None;
+    }
+
+    /// The composer is about to hold a free-text answer: set the message
+    /// draft in it aside.
+    fn save_ask_draft(&mut self) {
+        if !self.composer.is_empty() && self.ask_draft.is_none() {
+            self.ask_draft = Some(self.composer.text());
+        }
+    }
+
+    /// The answer was sent or cancelled: the draft comes back, into the
+    /// field when it is empty, else into the history.
+    fn restore_ask_draft(&mut self) {
+        let Some(draft) = self.ask_draft.take() else {
+            return;
+        };
+        if self.composer.is_empty() {
+            self.composer.set(&draft);
+        } else {
+            self.remember(draft);
+            self.notify("Your earlier draft is in history (Up)", Tone::Info);
+        }
+    }
+
+    fn drop_ask(&mut self) {
+        self.ask = None;
+        self.restore_ask_draft();
+    }
+
     fn refresh_ask(&mut self) {
         if self.is_working() {
-            self.ask = None;
+            self.drop_ask();
             return;
         }
         match pending_ask(&self.items) {
@@ -1529,7 +1648,7 @@ impl App {
                 }
             }
             Some(AskLookup::NeedsFetch(ids)) => self.fetch_entries(ids),
-            None => self.ask = None,
+            None => self.drop_ask(),
         }
     }
 
@@ -1567,6 +1686,7 @@ impl App {
             if key.code == KeyCode::Esc {
                 ask.typing_other = false;
                 self.composer.clear();
+                self.restore_ask_draft();
                 return true;
             }
             return false;
@@ -1591,6 +1711,7 @@ impl App {
             KeyCode::Enter => {
                 if ask.sel >= count {
                     ask.typing_other = true;
+                    self.save_ask_draft();
                     self.composer.clear();
                 } else if question.multi_select {
                     let mut picked: Vec<String> = question
@@ -1611,7 +1732,7 @@ impl App {
             }
             KeyCode::Esc => {
                 self.dismissed_asks.insert(ask.call_id.clone());
-                self.ask = None;
+                self.drop_ask();
                 self.notify(
                     "Question dismissed: answer in a message if you want",
                     Tone::Info,
@@ -1620,6 +1741,7 @@ impl App {
             KeyCode::Char(c) if !ctrl(key) && !alt(key) => {
                 ask.typing_other = true;
                 ask.sel = count;
+                self.save_ask_draft();
                 self.composer.clear();
                 self.composer.insert(c);
             }
@@ -1672,15 +1794,13 @@ impl App {
                 .as_ref()
                 .is_none_or(|s| s.kind != SuggestKind::File || s.query != query);
             if changed {
-                let items = match self.suggest.take() {
-                    Some(s) if s.kind == SuggestKind::File => s.items,
-                    _ => Vec::new(),
-                };
+                // Matches of the previous query would be accepted as if
+                // they answered this one: start empty until they arrive.
                 self.suggest = Some(Suggest {
                     kind: SuggestKind::File,
                     start,
                     query: query.clone(),
-                    items,
+                    items: Vec::new(),
                     sel: 0,
                 });
                 self.search_files(query);
@@ -1835,6 +1955,7 @@ impl App {
                         meta.updated_at = now;
                         self.sessions.insert(0, meta);
                     }
+                    None if self.deleted.contains(&session_id) => {}
                     None => {
                         self.sessions.insert(
                             0,
@@ -1859,6 +1980,7 @@ impl App {
             }
             Topic::SessionDeleted => {
                 self.sessions.retain(|s| s.session_id != session_id);
+                self.deleted.insert(session_id.clone());
                 if is_current {
                     self.new_chat();
                     self.notify("The conversation was deleted", Tone::Warn);
@@ -1919,7 +2041,10 @@ impl App {
     fn on_reply(&mut self, reply: Reply) {
         match reply {
             Reply::Sessions(Ok(sessions)) => {
-                self.sessions = sessions;
+                self.sessions = sessions
+                    .into_iter()
+                    .filter(|s| !self.deleted.contains(&s.session_id))
+                    .collect();
                 self.sessions_loaded = true;
                 let count = self.sidebar_sessions().len();
                 self.sidebar_sel = self.sidebar_sel.min(count.saturating_sub(1));
@@ -1958,28 +2083,36 @@ impl App {
                     }
                 }
             }
-            Reply::Range { session_id, result } => {
-                self.fetching.clear();
+            Reply::Range {
+                session_id,
+                ids,
+                result,
+            } => {
                 if self.current.as_deref() != Some(session_id.as_str()) {
                     return;
+                }
+                // Only these were answered; other ranges are still in flight.
+                for id in &ids {
+                    self.fetching.remove(id);
                 }
                 match result {
                     Ok(entries) => self.transcript.replace_entries(entries),
                     Err(e) => self.notify(e, Tone::Error),
                 }
             }
-            Reply::Sent { session_id, result } => match result {
+            Reply::Sent {
+                session_id,
+                message_id,
+                text,
+                result,
+            } => match result {
                 Ok(()) => {
-                    if let Some(mode) = self.pending_mode.take()
-                        && self.approval_gate
-                        && self.current.as_deref() == Some(session_id.as_str())
-                    {
-                        self.act(
-                            "approval::set-mode",
-                            json!({ "session_id": session_id, "mode": mode }),
-                            "",
-                            None,
-                        );
+                    if let Some((id, mode)) = self.mode_for.take() {
+                        if id != session_id {
+                            self.mode_for = Some((id, mode));
+                        } else if self.approval_gate {
+                            self.request_mode(id, mode);
+                        }
                     }
                     if let Some((id, title)) = self.title_for.take() {
                         if id == session_id {
@@ -1999,14 +2132,88 @@ impl App {
                     self.refresh_sessions_soon();
                 }
                 Err(e) => {
-                    if let Some((_, text)) = self.pending_user.take()
-                        && self.composer.is_empty()
+                    // Only this send's echo goes; a later send keeps its own.
+                    let entry_id = format!("e_idem_{message_id}");
+                    if self
+                        .pending_user
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == entry_id)
                     {
-                        self.composer.set(&text);
+                        self.pending_user = None;
                     }
-                    self.notify(e, Tone::Error);
+                    // The text comes back to the field it was typed in when
+                    // that is empty; never over a new draft, nor into another
+                    // conversation's field.
+                    let same_session = self.current.as_deref() == Some(session_id.as_str());
+                    if same_session && self.composer.is_empty() {
+                        self.composer.set(&text);
+                        self.notify(format!("Send failed: {e}"), Tone::Error);
+                    } else {
+                        self.remember(text);
+                        self.notify(
+                            format!("Send failed; the message is in history (Up): {e}"),
+                            Tone::Error,
+                        );
+                    }
                 }
             },
+            Reply::ModeSet { session_id, result } => {
+                let is_current = self.current.as_deref() == Some(session_id.as_str());
+                match result {
+                    Ok(mode) => {
+                        if is_current {
+                            self.permission_mode = Some(mode.clone());
+                        }
+                        self.notify(format!("Permissions: {mode}"), Tone::Info);
+                    }
+                    Err(e) => {
+                        self.notify(format!("Permissions unchanged: {e}"), Tone::Error);
+                        if is_current {
+                            self.load_settings();
+                        }
+                    }
+                }
+            }
+            Reply::QueueEdited {
+                session_id,
+                entry_id,
+                text,
+                result,
+            } => {
+                let is_current = self.current.as_deref() == Some(session_id.as_str());
+                if is_current {
+                    self.load_status();
+                }
+                match result {
+                    Ok(()) => self.notify("Queued message updated", Tone::Info),
+                    Err(e) if is_current && self.composer.is_empty() => {
+                        self.composer.set(&text);
+                        self.editing_queued = Some(entry_id);
+                        self.notify(
+                            format!("The queued message was not updated: {e}"),
+                            Tone::Error,
+                        );
+                    }
+                    Err(e) => {
+                        self.remember(text);
+                        self.notify(
+                            format!(
+                                "The queued message was not updated; your text is in history (Up): {e}"
+                            ),
+                            Tone::Error,
+                        );
+                    }
+                }
+            }
+            Reply::Unqueued { session_id, result } => {
+                if self.current.as_deref() == Some(session_id.as_str()) {
+                    self.load_status();
+                }
+                match result {
+                    Ok(()) => self.notify("Message removed from the queue", Tone::Info),
+                    Err(e) => self.notify(e, Tone::Error),
+                }
+            }
             Reply::Status { session_id, result } => {
                 if self.current.as_deref() == Some(session_id.as_str())
                     && let Ok(report) = result

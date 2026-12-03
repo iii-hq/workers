@@ -37,9 +37,32 @@ pub enum Reply {
     },
     Range {
         session_id: String,
+        /// The entries asked for: they stop being in flight either way.
+        ids: Vec<String>,
         result: Outcome<Vec<Entry>>,
     },
+    /// `harness::send` answered. `text` is what was sent, so a failure can
+    /// give it back.
     Sent {
+        session_id: String,
+        message_id: String,
+        text: String,
+        result: Outcome<()>,
+    },
+    /// `approval::set-mode` answered with the mode now in force.
+    ModeSet {
+        session_id: String,
+        result: Outcome<String>,
+    },
+    /// `harness::edit_queued` answered for the text the composer held.
+    QueueEdited {
+        session_id: String,
+        entry_id: String,
+        text: String,
+        result: Outcome<()>,
+    },
+    /// `harness::unqueue` answered.
+    Unqueued {
         session_id: String,
         result: Outcome<()>,
     },
