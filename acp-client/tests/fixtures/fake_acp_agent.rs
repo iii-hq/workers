@@ -97,7 +97,9 @@ impl Agent {
             .append(true)
             .open(path)
             .expect("FAKE_ACP_LOG is writable");
-        writeln!(file, "{frame}").expect("FAKE_ACP_LOG is writable");
+        // One write per line: the test polls this file and must never see half a frame.
+        file.write_all(format!("{frame}\n").as_bytes())
+            .expect("FAKE_ACP_LOG is writable");
     }
 
     fn send(&self, frame: Value) {

@@ -69,7 +69,9 @@ pub mod fake_agent {
         /// Every frame the agent received so far, in order, across its processes.
         pub fn log(&self) -> Vec<Value> {
             let text = std::fs::read_to_string(self.log_path()).unwrap_or_default();
-            text.lines()
+            // A line still being written has no newline yet; the next poll reads it whole.
+            let done = &text[..text.rfind('\n').map_or(0, |end| end + 1)];
+            done.lines()
                 .map(|line| serde_json::from_str(line).unwrap())
                 .collect()
         }
