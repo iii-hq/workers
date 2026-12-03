@@ -140,7 +140,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.28", 'workflow: ">=0.3.13"', "harness: ^1.11.6", 'fp: ">=0.4.3"',
+                          ["version: 0.1.26", 'workflow: ">=0.3.13"', "harness: ^1.11.6", 'fp: ">=0.4.3"',
                            'iii-directory: ">=1.3.14"', "kanban: ^0.2.7"])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
@@ -848,15 +848,19 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn("**A score** (the task says `Mode: judge`)", self.verifier)
         self.assertIn("An input `pick` names the judges' top-scored proposal", self.planner)
 
-    def test_readme_and_changelog_describe_0128(self):
+    def test_readme_and_changelog_describe_the_votes(self):
         self.assertNotIn("Not in the workflow kit 0.1: judges,", self.readme)
         self.assertHasAll(self.readme, ["| `votes` | 1 |", "| `judges` | `off` |", "`fp::countBy`",
                                         "`refute`, `judge`, `plan`"])
         changelog = (KIT / "CHANGELOG.md").read_text()
-        self.assertIn("\n## 0.1.28\n\n- **A review finding can get several votes.**", changelog)
-        self.assertNotRegex(changelog.split("\n## 0.1.27", 1)[0], r"\b(MOT|KAN)-\d")
-        self.assertLess(changelog.index("\n## 0.1.28\n"), changelog.index("\n## 0.1.27\n"))
-        self.assertLess(changelog.index("\n## 0.1.27\n"), changelog.index("\n## 0.1.26\n"))
+        # One 0.1.26 ships the effort, budget and votes entries, in that order, before 0.1.25.
+        section = changelog.split("\n## 0.1.26\n", 1)[1].split("\n## 0.1.25\n", 1)[0]
+        self.assertTrue(section.startswith("\n- **A light card sets its own effort.**"))
+        self.assertLess(section.index("- **A run stops at the budget left.**"),
+                        section.index("- **A review finding can get several votes.**"))
+        self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
+        self.assertNotIn("\n## 0.1.27", changelog)
+        self.assertNotIn("\n## 0.1.28", changelog)
 
     def test_lens_refuters_vote_on_the_deduped_findings(self):
         review = self.profile[self.profile.index("**Review** (label `review`): three nodes."):].split("\n\n", 1)[0]
@@ -978,10 +982,10 @@ class ProfileContractTests(unittest.TestCase):
             "or a run of this round stopped at its ceiling (Step D)",
             "An error that starts `run budget exceeded` is the run's ceiling, never a model's failure: it skips no model."])
 
-    def test_readme_and_changelog_describe_0127(self):
+    def test_readme_and_changelog_describe_the_budget(self):
         self.assertHasAll(self.readme, ["harness 1.11.6 or newer", "workflow 0.3.13 or newer"])
         changelog = (KIT / "CHANGELOG.md").read_text()
-        self.assertIn("\n## 0.1.27\n\n- **A run stops at the budget left.**", changelog)
+        self.assertIn("- **A run stops at the budget left.**", changelog.split("\n## 0.1.25", 1)[0])
         self.assertNotRegex(changelog.split("\n## 0.1.25", 1)[0], r"\b(MOT|KAN)-\d")
 
 

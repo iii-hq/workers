@@ -1,6 +1,6 @@
 iii: v1
 name: iii/workflow
-version: 0.1.28
+version: 0.1.26
 iii_engine_version: ">=0.26.0"
 description: "Sizes a goal first: a small one is done directly, with no ticket and no run, one or two tickets as one workflow run each, and a broad one as multi-agent work on the kanban board, one workflow run per wave: the ticket strategy of iii/deepwork (a run ticket, subtask cards, bounded rounds, independent verification) with every phase as a workflow node, each one with its own profile and model, retried by the run's check loop. Code goals get a run branch, one run per ticket that runs alone, one worktree per ticket of a parallel wave and a kept branch. Installs beside iii/deepwork."
 license: Apache-2.0
@@ -12,13 +12,12 @@ workers:
   # filesystem_root), an `output` naming a loop body node, the caller folder, workflow::status
   # details and the run-end observe (`next` + replay of workflow::on-run-completed): 0.3.0 is
   # the first release with all of them. 0.3.4: the `read_only` node key (an older worker
-  # refuses every run that sets it) and the transient-failure continue. 0.3.12: node effort and
-  # function nodes (call). 0.3.13, the first release after 0.3.12: from_run, workflow::pause /
-  # resume / skip, and waiting_approval in workflow::status (a node held for an approval no
-  # longer times out). No caret, like state and ide.
-  # 0.3.12: function nodes (`call`) and `when`, which votes= and judges= use.
-  # 0.3.13 also takes a run's ceiling (`max_total_tokens` on workflow::start), which an older
-  # worker refuses as an unknown key.
+  # refuses every run that sets it) and the transient-failure continue. 0.3.12: node effort,
+  # function nodes (`call`: the findings node, votes= and judges=) and `when` (votes=). 0.3.13,
+  # the first release after 0.3.12: from_run, workflow::pause / resume / skip, waiting_approval in
+  # workflow::status (a node held for an approval no longer times out) and a run's ceiling
+  # (`max_total_tokens` on workflow::start, which an older worker refuses as an unknown key).
+  # No caret, like state and ide.
   workflow: ">=0.3.13"
   # 1.9.9: a parked node keeps waiting while its wake is delivered, and every exchange ends
   # with its terminal completion (a reseeded turn, a failed reseed, a crashed finalize).
@@ -47,8 +46,8 @@ workers:
   # shell::exec, shell::on-job-finished and coder::* for the nodes. No caret: projects pin ide@latest.
   ide: ">=0.13.0"
   # fp::pipe + fp::get read node_errors when a workflow::status reply is too large to return.
-  # 0.4.3: fp::uniqBy, which the review's findings node runs.
-  # fp::compact, fp::map, fp::flatten, fp::countBy, fp::sortBy and fp::nth run in function nodes (votes=, judges=).
+  # 0.4.3: fp::uniqBy, which the review's findings node runs. fp::compact, fp::map, fp::flatten,
+  # fp::countBy, fp::sortBy and fp::nth run in the function nodes of votes= and judges=.
   # No caret: harness pulls fp@latest.
   fp: ">=0.4.3"
   # Not listed, on purpose: `browser` is optional. A run calls browser::chromium::status once (the
