@@ -316,8 +316,9 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
         })
         .description(
             "Fetch the stored JSON result of one node: `node_uid` is the node id, \
-             '{node_id}#{i}' for a fanout item, or '{node_id}#it{k}' for loop pass k ('#it0' is \
-             the first pass; the bare id of a node in a loop is its last pass; workflow::status \
+             '{node_id}#{i}' for a fanout item, '{node_id}#it{k}' for loop pass k ('#it0' is \
+             the first pass), or '{node_id}#it{k}#{i}' for copy i of a fanout in loop pass k \
+             (the bare id of a node in a loop is its last pass; workflow::status \
              lists the done passes under `node_results`). Returns {result: null} when that node \
              is not done.",
         ),
@@ -362,8 +363,9 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
         .description(
             "Skip one node of a running workflow run: stops its session and settles it as \
              skipped whatever its on_error, so its readers get null. `node` is a node id, a \
-             fanout copy '<id>#<i>' (a bare fanout id skips every unfinished copy) or a loop \
-             pass '<id>#it<k>' (a bare id is the last pass). Returns {run_id, skipped}.",
+             fanout copy '<id>#<i>' (a bare fanout id skips every unfinished copy), a loop \
+             pass '<id>#it<k>' (a bare id is the last pass) or a copy in a pass \
+             '<id>#it<k>#<i>'. Returns {run_id, skipped}.",
         ),
     );
     let d = deps.clone();

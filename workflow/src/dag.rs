@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde_json::{Number, Value};
 
-use crate::ids::{iter_uid, node_uid, split_iteration};
+use crate::ids::{iter_uid, node_uid, split_uid};
 use crate::types::{
     LoopCondition, NodeCheckpoint, NodeDef, NodeState, OnError, OutputFrom, RunStatus, StallSpec,
     WorkflowDef, WorkflowRunRecord,
@@ -24,14 +24,15 @@ const MAX_TOTAL_NODES: usize = 50_000;
 // Public API
 // ---------------------------------------------------------------------------
 
-/// Returns the materialized uids for a fanned-out node, e.g. `["read#0","read#1"]`,
-/// in NUMERIC (not lexical) order. Returns an empty vec if the node has not yet been
-/// expanded (i.e. `record.fanout_src` has no entry for `node_id`).
-pub fn fanned_uids(record: &WorkflowRunRecord, node_id: &str) -> Vec<String> {
-    match record.fanout_src.get(node_id) {
+/// Returns the materialized uids of a fanout group (a fanout node id, or one loop
+/// pass of it, `<id>#it<k>`), e.g. `["read#0","read#1"]`, in NUMERIC (not lexical)
+/// order. Returns an empty vec if the group has not yet been expanded (i.e.
+/// `record.fanout_src` has no entry for `group`).
+pub fn fanned_uids(record: &WorkflowRunRecord, group: &str) -> Vec<String> {
+    match record.fanout_src.get(group) {
         None => vec![],
         Some(items) => (0..items.len())
-            .map(|i| node_uid(node_id, Some(i as u32)))
+            .map(|i| node_uid(group, Some(i as u32)))
             .collect(),
     }
 }
@@ -65,6 +66,40 @@ fn last_pass(record: &WorkflowRunRecord, node_id: &str) -> u32 {
 /// that never repeated): what a reader outside the loop waits for and reads.
 pub fn last_uid(record: &WorkflowRunRecord, node_id: &str) -> String {
     iter_uid(node_id, last_pass(record, node_id))
+}
+
+/// The last pass of `id`'s loop (0 outside a loop). A fanout node keeps no pass
+/// checkpoint of its own, so its passes are its loop node's.
+fn loop_pass(record: &WorkflowRunRecord, groups: &BTreeMap<&str, &str>, id: &str) -> u32 {
+    last_pass(record, groups.get(id).copied().unwrap_or(id))
+}
+
+/// The uid of `dep` that node `reader` reads at loop pass `pass`: the same pass when
+/// both are in one loop, else `dep`'s last pass. For a fanout `dep` it is the group
+/// uid of that pass (`fanout_src` key; its copies are `<group>#<i>`).
+fn dep_uid(
+    record: &WorkflowRunRecord,
+    groups: &BTreeMap<&str, &str>,
+    reader: &str,
+    pass: u32,
+    dep: &str,
+) -> String {
+    match groups.get(reader) {
+        Some(g) if groups.get(dep) == Some(g) => iter_uid(dep, pass),
+        _ => iter_uid(dep, loop_pass(record, groups, dep)),
+    }
+}
+
+/// The group uid of every materialized pass of fanout node `id`: `iter_uid(id, k)`
+/// for each pass of its loop, just `[id]` outside a loop.
+pub(crate) fn fanout_groups(
+    record: &WorkflowRunRecord,
+    groups: &BTreeMap<&str, &str>,
+    id: &str,
+) -> Vec<String> {
+    (0..=loop_pass(record, groups, id))
+        .map(|k| iter_uid(id, k))
+        .collect()
 }
 
 /// The value at `field`, a dotted path, of `result`.
@@ -167,11 +202,13 @@ fn stalled(stall: &StallSpec, id: &str, k: u32, results: &BTreeMap<String, Value
 }
 
 /// Start the next pass of every loop whose last pass `k` finished: when every node
-/// of the loop is Done at pass `k`, `while` holds on the loop node's pass-`k` result
-/// and `k < max_repeats`, insert a default Pending checkpoint `<node>#it<k+1>` for
-/// every node of the loop, all or none. A failed or cancelled node (even a tolerated
-/// one), a false condition, the repeat limit, the stall stop or the run-wide node
-/// cap ends the loop quietly. A second call adds nothing. Returns the loop node ids that got a pass;
+/// of the loop is Done at pass `k` (a fanout node: expanded, every copy Done, none
+/// for an empty array), `while` holds on the loop node's pass-`k` result and
+/// `k < max_repeats`, insert a default Pending checkpoint `<node>#it<k+1>` for
+/// every non-fanout node of the loop, all or none; a fanout node expands that pass
+/// later, as any fanout. A failed, cancelled or skipped node or copy (even a
+/// tolerated one), a false condition, the repeat limit, the stall stop or the
+/// run-wide node cap ends the loop quietly. A second call adds nothing. Returns the loop node ids that got a pass;
 /// the caller persists the record. Call it before `expand_ready_fanouts` and
 /// `ready_frontier`, so readers of a loop node see its new pass.
 pub fn expand_ready_loops(
@@ -185,15 +222,24 @@ pub fn expand_ready_loops(
             continue;
         };
         let k = last_pass(record, id);
-        let members: Vec<&str> = std::iter::once(id.as_str())
-            .chain(spec.body.iter().map(String::as_str))
-            .collect();
-        let pass_done = members.iter().all(|m| {
+        let done = |uid: &str| {
             record
                 .nodes
-                .get(&iter_uid(m, k))
+                .get(uid)
                 .is_some_and(|cp| cp.state == NodeState::Done)
-        });
+        };
+        let (fanouts, members): (Vec<&str>, Vec<&str>) = std::iter::once(id.as_str())
+            .chain(spec.body.iter().map(String::as_str))
+            .partition(|m| def.nodes.get(*m).is_some_and(|n| n.fanout.is_some()));
+        // A checkpoint at a fanout's group uid is a skipped or failed expansion.
+        let fanout_done = |m: &&str| {
+            let group = iter_uid(m, k);
+            record.fanout_src.contains_key(&group)
+                && !record.nodes.contains_key(&group)
+                && fanned_uids(record, &group).iter().all(|uid| done(uid))
+        };
+        let pass_done =
+            members.iter().all(|m| done(&iter_uid(m, k))) && fanouts.iter().all(fanout_done);
         if !pass_done
             || k >= spec.max_repeats
             || !condition_holds(&spec.cond, results.get(&iter_uid(id, k)))
@@ -217,13 +263,14 @@ pub fn expand_ready_loops(
 /// node's result of the previous pass, and for a body node `Some(own_previous)`,
 /// its own result of the previous pass (`None` for the loop node, where it would
 /// equal `loop_previous`). Both are `null` on the first pass (or when that pass
-/// left no result). `None` for a node in no loop.
+/// left no result); `own_previous` is always `null` for a fanout copy, whose copies
+/// do not match from one pass to the next. `None` for a node in no loop.
 pub fn loop_previous(
     def: &WorkflowDef,
     uid: &str,
     results: &BTreeMap<String, Value>,
 ) -> Option<(Value, Option<Value>)> {
-    let (node_id, k) = split_iteration(uid);
+    let (node_id, k, _) = split_uid(uid);
     let loop_id = *loop_groups(def).get(node_id)?;
     let prev = |id: &str| match k {
         0 => Value::Null,
@@ -252,7 +299,8 @@ fn json_type_name(v: &Value) -> &'static str {
 ///
 /// Protocol:
 /// 1. Strip the `"node:"` prefix; everything that follows is a dotted path.
-/// 2. The first segment is the node_id — look it up in `results`.
+/// 2. The first segment is the node_id; its result is `results[source]`, where
+///    `source` is the uid of that node the fanout reads (a loop pass).
 /// 3. Walk the remaining segments into the JSON tree.
 /// 4. Return the value only if it is an array (`Value::Array`).
 ///
@@ -261,6 +309,7 @@ fn json_type_name(v: &Value) -> &'static str {
 /// non-array leaf) — never a misleading size-cap phrasing.
 pub fn resolve_over_path(
     over: &str,
+    source: &str,
     results: &BTreeMap<String, Value>,
 ) -> Result<Vec<Value>, String> {
     let path = over
@@ -271,7 +320,7 @@ pub fn resolve_over_path(
     let node_id = parts[0];
 
     let root = results
-        .get(node_id)
+        .get(source)
         .ok_or_else(|| format!("node '{node_id}' has no result in scope"))?
         .clone();
 
@@ -307,14 +356,14 @@ pub fn resolve_over_path(
     }
 }
 
-/// For each fanout node in `def` whose dependencies are Done and which has not yet been
-/// expanded (no entry in `record.fanout_src`), snapshot its `items`, else the `over`
-/// array, into
-/// `record.fanout_src[node_id]` and insert a `Pending` `NodeCheckpoint` for each
-/// `node_uid(node_id, Some(i))`. A fanout that `skips` gets an empty expansion and
-/// a base-id `Skipped` checkpoint instead.
+/// For each fanout group (a fanout node, or in a loop each pass of it, `<id>#it<k>`)
+/// whose dependencies are Done and which has not yet been expanded (no entry in
+/// `record.fanout_src`), snapshot its `items`, else the `over` array, into
+/// `record.fanout_src[group]` and insert a `Pending` `NodeCheckpoint` for each
+/// `node_uid(group, Some(i))`. A group that `skips` gets an empty expansion and
+/// a group-uid `Skipped` checkpoint instead.
 ///
-/// Returns the list of expanded `node_id`s (not uids).  Caller is responsible for
+/// Returns the list of expanded group uids.  Caller is responsible for
 /// persisting the record once.
 pub fn expand_ready_fanouts(
     def: &WorkflowDef,
@@ -322,56 +371,57 @@ pub fn expand_ready_fanouts(
     results: &BTreeMap<String, Value>,
 ) -> Vec<String> {
     let mut expanded = Vec::new();
+    let groups = loop_groups(def);
 
     // Collect candidates first to avoid borrow-checker issues on `record`.
-    let candidates: Vec<(&str, &NodeDef)> = def
+    let candidates: Vec<(&str, &NodeDef, String)> = def
         .nodes
         .iter()
-        .filter_map(|(id, node_def)| {
-            if node_def.fanout.is_some() && !record.fanout_src.contains_key(id.as_str()) {
-                Some((id.as_str(), node_def))
-            } else {
-                None
-            }
+        .filter(|(_, node_def)| node_def.fanout.is_some())
+        .flat_map(|(id, node_def)| {
+            fanout_groups(record, &groups, id)
+                .into_iter()
+                .filter(|group| !record.fanout_src.contains_key(group))
+                .map(move |group| (id.as_str(), node_def, group))
         })
         .collect();
 
-    let groups = loop_groups(def);
-    for (node_id, node_def) in candidates {
+    for (node_id, node_def, group) in candidates {
         // All direct depends_on (the `over` source and the reads) must be settled first.
-        if !deps_settled(def, record, node_id, &groups) {
+        if !deps_settled(def, record, &group, &groups) {
             continue;
         }
         // Gated here, against the record being expanded: a whole fanout skips at
         // once, with no copies, and its readers get `null`.
-        if skips(def, record, node_id, results) {
-            record.fanout_src.insert(node_id.to_string(), vec![]);
-            record
-                .nodes
-                .insert(node_id.to_string(), skipped_checkpoint());
-            expanded.push(node_id.to_string());
+        if skips(def, record, &group, results, &groups) {
+            record.fanout_src.insert(group.clone(), vec![]);
+            record.nodes.insert(group.clone(), skipped_checkpoint());
+            expanded.push(group);
             continue;
         }
 
         // Resolve the over path. The source is Done; if `over` doesn't resolve
         // to an array (missing path / wrong shape) or is oversized, the fanout
-        // can never expand — fail it fast (base-id Failed checkpoint) so the run
+        // can never expand — fail it fast (group-uid Failed checkpoint) so the run
         // fails instead of parking in AwaitingNodes forever.
         let fanout_spec = node_def.fanout.as_ref().unwrap();
         // The request spelling, so a runtime error does not teach the stored `node:` prefix.
+        let over = fanout_spec
+            .over
+            .strip_prefix("node:")
+            .unwrap_or(&fanout_spec.over);
         let source = match &fanout_spec.items {
             Some(_) => "its own array".to_string(),
-            None => format!(
-                "'{}'",
-                fanout_spec
-                    .over
-                    .strip_prefix("node:")
-                    .unwrap_or(&fanout_spec.over)
-            ),
+            None => format!("'{over}'"),
         };
         let outcome = match &fanout_spec.items {
             Some(items) => Ok(items.clone()),
-            None => resolve_over_path(&fanout_spec.over, results),
+            None => {
+                let (_, pass, _) = split_uid(&group);
+                let dep = over.split('.').next().unwrap_or(over);
+                let uid = dep_uid(record, &groups, node_id, pass, dep);
+                resolve_over_path(&fanout_spec.over, &uid, results)
+            }
         };
         let items = match outcome {
             Ok(v) if v.len() <= MAX_FANOUT_ITEMS => v,
@@ -386,25 +436,27 @@ pub fn expand_ready_fanouts(
                     ),
                     Err(detail) => format!("fanout '{node_id}' over {source}: {detail}"),
                 };
-                record.fanout_src.insert(node_id.to_string(), vec![]);
+                record.fanout_src.insert(group.clone(), vec![]);
                 let cp = NodeCheckpoint {
                     state: NodeState::Failed,
                     result_error: Some(reason),
                     ..Default::default()
                 };
-                record.nodes.insert(node_id.to_string(), cp);
-                expanded.push(node_id.to_string());
+                record.nodes.insert(group.clone(), cp);
+                expanded.push(group);
                 continue;
             }
         };
 
         // Run-wide cap: the per-node MAX_FANOUT_ITEMS bounds ONE fanout, but
-        // chained/multiple fanouts multiply. Fail the fanout (base-id Failed, same
-        // as the oversize path) if expanding it would push the run past the total
-        // materialized-node ceiling, so an LLM-controlled `over` can't blow up the
-        // record / spawn a session storm.
+        // chained/multiple fanouts, and a fanout in each loop pass, multiply. Fail the
+        // fanout (group-uid Failed, same as the oversize path) if expanding it would
+        // push the run past the total materialized-node ceiling, so an LLM-controlled
+        // `over` can't blow up the record / spawn a session storm.
+        // shortcut: each pass keeps its frozen array in `fanout_src`, bounded in count by
+        // this cap and in bytes only by the result cap; add a byte bound if a run record grows too big.
         if record.nodes.len() + items.len() > MAX_TOTAL_NODES {
-            record.fanout_src.insert(node_id.to_string(), vec![]);
+            record.fanout_src.insert(group.clone(), vec![]);
             let cp = NodeCheckpoint {
                 state: NodeState::Failed,
                 result_error: Some(format!(
@@ -414,48 +466,53 @@ pub fn expand_ready_fanouts(
                 )),
                 ..Default::default()
             };
-            record.nodes.insert(node_id.to_string(), cp);
-            expanded.push(node_id.to_string());
+            record.nodes.insert(group.clone(), cp);
+            expanded.push(group);
             continue;
         }
 
         // Atomically snapshot + insert Pending checkpoints.
         let n = items.len();
-        record.fanout_src.insert(node_id.to_string(), items);
+        record.fanout_src.insert(group.clone(), items);
         for i in 0..n {
-            let uid = node_uid(node_id, Some(i as u32));
-            record.nodes.entry(uid).or_default();
+            record
+                .nodes
+                .entry(node_uid(&group, Some(i as u32)))
+                .or_default();
         }
 
-        expanded.push(node_id.to_string());
+        expanded.push(group);
     }
 
     expanded
 }
 
-/// The node `id`, whose dependencies are settled, does not run: its `when` does
-/// not hold on the producer's result (none counts as not holding), its fanout
-/// walks a skipped node, or it passes on the skip of a node it depends on
-/// (`skip_if_read_skipped`, implied on a function node: a transform cannot take
-/// `null`). Pure.
+/// The node or fanout group `uid`, whose dependencies are settled, does not run:
+/// its `when` does not hold on the producer's result (none counts as not
+/// holding), its fanout walks a skipped node, or it passes on the skip of a node
+/// it depends on (`skip_if_read_skipped`, implied on a function node outside a
+/// loop: a transform cannot take `null`). Pure.
 fn skips(
     def: &WorkflowDef,
     record: &WorkflowRunRecord,
-    id: &str,
+    uid: &str,
     results: &BTreeMap<String, Value>,
+    groups: &BTreeMap<&str, &str>,
 ) -> bool {
+    let (id, pass, _) = split_uid(uid);
     let Some(node) = def.nodes.get(id) else {
         return false;
     };
+    let read = |dep: &str| dep_uid(record, groups, id, pass, dep);
     let skipped = |dep: &str| {
         record
             .nodes
-            .get(&last_uid(record, dep))
+            .get(&read(dep))
             .is_some_and(|cp| cp.state == NodeState::Skipped)
     };
     let when_fails = node.when.as_ref().is_some_and(|c| {
         let (dep, path) = c.field.split_once('.').unwrap_or((&c.field, ""));
-        !leaf_holds(c, field_at(results.get(&last_uid(record, dep)), path))
+        !leaf_holds(c, field_at(results.get(&read(dep)), path))
     });
     // `null` has no items, so a fanout over a skipped node is skipped, flag or not.
     let over_skipped = node
@@ -465,7 +522,7 @@ fn skips(
         .is_some_and(|over| skipped(over.split('.').next().unwrap_or(over)));
     when_fails
         || over_skipped
-        || ((node.skip_if_read_skipped || node.call.is_some())
+        || ((node.skip_if_read_skipped || (node.call.is_some() && !groups.contains_key(id)))
             && node.depends_on.iter().any(|d| skipped(d)))
 }
 
@@ -490,7 +547,7 @@ pub fn skip_unmet(
             || node.fanout.is_some()
             || record.nodes.contains_key(id)
             || !deps_settled(def, record, id, &groups)
-            || !skips(def, record, id, results)
+            || !skips(def, record, id, results, &groups)
         {
             continue;
         }
@@ -540,16 +597,17 @@ pub(crate) fn tolerant(def: &WorkflowDef, node_id: &str) -> bool {
         .is_some_and(|n| n.on_error == OnError::Continue)
 }
 
-/// Returns `true` when every dependency of `uid` (a node id, a fanout item, or a loop
-/// pass `<id>#it<k>`) is settled (`is_settled`):
+/// Returns `true` when every dependency of `uid` (a node id, a fanout item or group,
+/// or a loop pass `<id>#it<k>`) is settled (`is_settled`):
 /// - For a normal (non-fanout) dependency: its checkpoint must be settled; for a
 ///   dependency in the reader's loop, its checkpoint at the reader's pass; for any
 ///   other, its last pass (`last_uid`).
-/// - For a fanned-out dependency `dep_id`: the expansion must have occurred (entry in
-///   `fanout_src`); an empty expansion is vacuously satisfied (0 items → 0..0 loop);
-///   a non-empty expansion requires every `dep_id#i` checkpoint to be settled.
+/// - For a fanned-out dependency `dep_id`, at its group uid for the same pass rule: the
+///   expansion must have occurred (entry in `fanout_src`); an empty expansion is
+///   vacuously satisfied (0 items → 0..0 loop); a non-empty expansion requires every
+///   `<group>#i` checkpoint to be settled.
 ///   An *un-expanded* fanout (no `fanout_src` entry) still blocks, as does a fanout that
-///   FAILED to expand (a base-id `Failed`/`Cancelled` checkpoint) unless it is tolerant.
+///   FAILED to expand (a group-uid `Failed`/`Cancelled` checkpoint) unless it is tolerant.
 pub fn deps_done(def: &WorkflowDef, record: &WorkflowRunRecord, uid: &str) -> bool {
     deps_settled(def, record, uid, &loop_groups(def))
 }
@@ -561,16 +619,17 @@ fn deps_settled(
     uid: &str,
     groups: &BTreeMap<&str, &str>,
 ) -> bool {
-    let (_, pass) = split_iteration(uid);
-    let node_id = uid.split('#').next().unwrap_or(uid);
+    let (node_id, pass, _) = split_uid(uid);
     let node_def = match def.nodes.get(node_id) {
         Some(n) => n,
         None => return false,
     };
-    let group = groups.get(node_id);
 
     for dep_id in &node_def.depends_on {
         let tolerant = tolerant(def, dep_id);
+        // Same loop: the reader's own pass. Anything else: its last pass. For a
+        // fanout, the group uid of that pass.
+        let dep_uid = dep_uid(record, groups, node_id, pass, dep_id);
         if def
             .nodes
             .get(dep_id)
@@ -586,21 +645,21 @@ fn deps_settled(
             // covers orphan branches and the internal expand-time caller.
             if !tolerant
                 && matches!(
-                    record.nodes.get(dep_id.as_str()).map(|c| c.state),
+                    record.nodes.get(&dep_uid).map(|c| c.state),
                     Some(NodeState::Failed) | Some(NodeState::Cancelled)
                 )
             {
                 return false;
             }
             // Fanned dependency: expansion must exist AND every #i must be settled.
-            match record.fanout_src.get(dep_id.as_str()) {
+            match record.fanout_src.get(&dep_uid) {
                 None => return false, // not yet expanded
                 Some(items) => {
                     // Expanded-empty fanout (zero items) is vacuously Done — the 0..0 loop
                     // below satisfies the dependency. Only an *un-expanded* fanout (the `None`
                     // arm above) or a failed expansion (guard above) still blocks.
                     for i in 0..items.len() {
-                        let uid = node_uid(dep_id, Some(i as u32));
+                        let uid = node_uid(&dep_uid, Some(i as u32));
                         match record.nodes.get(&uid) {
                             Some(cp) if is_settled(cp.state, tolerant) => {}
                             _ => return false,
@@ -609,12 +668,6 @@ fn deps_settled(
                 }
             }
         } else {
-            // Same loop: the reader's own pass. Anything else: its last pass.
-            let dep_uid = if group.is_some() && groups.get(dep_id.as_str()) == group {
-                iter_uid(dep_id, pass)
-            } else {
-                last_uid(record, dep_id)
-            };
             match record.nodes.get(&dep_uid) {
                 Some(cp) if is_settled(cp.state, tolerant) => {}
                 _ => return false,
@@ -628,7 +681,7 @@ fn deps_settled(
 /// Returns node uids that are not yet started and have all dependencies Done.
 ///
 /// - For a fanout node that has been expanded: each materialized `#i` uid that is still
-///   `Pending` (i.e. exists in `record.nodes` with state `Pending`).
+///   `Pending` (i.e. exists in `record.nodes` with state `Pending`), in every loop pass.
 /// - For a fanout node not yet expanded: skip (expansion happens first via
 ///   `expand_ready_fanouts`).
 /// - For a normal node: the `node_id` itself if it has no checkpoint yet or a
@@ -640,22 +693,20 @@ pub fn ready_frontier(def: &WorkflowDef, record: &WorkflowRunRecord) -> Vec<Stri
 
     for (node_id, node_def) in &def.nodes {
         if node_def.fanout.is_some() {
-            // Fanout node: only emit already-materialized Pending items.
-            if let Some(items) = record.fanout_src.get(node_id.as_str()) {
-                // Every item shares the fanout node's deps: check them once, not per item.
-                if !deps_settled(def, record, node_id, &groups) {
+            // Fanout node: only emit already-materialized Pending items, per pass.
+            for group in fanout_groups(record, &groups, node_id) {
+                // Every item shares the group's deps: check them once, not per item.
+                if !record.fanout_src.contains_key(&group)
+                    || !deps_settled(def, record, &group, &groups)
+                {
                     continue;
                 }
-                for i in 0..items.len() {
-                    let uid = node_uid(node_id, Some(i as u32));
-                    if record
+                frontier.extend(fanned_uids(record, &group).into_iter().filter(|uid| {
+                    record
                         .nodes
-                        .get(&uid)
+                        .get(uid)
                         .is_some_and(|cp| cp.state == NodeState::Pending)
-                    {
-                        frontier.push(uid);
-                    }
-                }
+                }));
             }
         } else {
             // Normal node: each pass is ready if not started (no checkpoint or Pending)
@@ -681,7 +732,8 @@ pub fn ready_frontier(def: &WorkflowDef, record: &WorkflowRunRecord) -> Vec<Stri
 /// reads the reader's pass; any other dependency reads its last pass.
 ///
 /// - `input.from == "node:<dep>"` and `<dep>` is a FANOUT node → return a JSON array
-///   `[results["<dep>#0"], results["<dep>#1"], …]` in strict NUMERIC order.
+///   `[results["<dep>#0"], results["<dep>#1"], …]` in strict NUMERIC order (in a loop,
+///   the copies of the reader's pass).
 /// - `input.from == "node:<dep>"` and `<dep>` is a normal node → return that single
 ///   node's result, or `Value::Null` if not yet present.
 /// - `input.from == "node:<dep>.<path>"` → the field at that dotted path of what
@@ -694,14 +746,12 @@ pub fn gather_input(
     uid: &str,
     results: &BTreeMap<String, Value>,
 ) -> Value {
-    let (_, pass) = split_iteration(uid);
-    let node_id = uid.split('#').next().unwrap_or(uid);
+    let (node_id, pass, _) = split_uid(uid);
     let node_def = match def.nodes.get(node_id) {
         Some(n) => n,
         None => return record.input.clone(),
     };
     let groups = loop_groups(def);
-    let group = groups.get(node_id);
     let gather_one = |from: &str| {
         let Some(dep) = from.strip_prefix("node:") else {
             // run_input / literal / fanout_item → delegate to the template layer.
@@ -709,15 +759,13 @@ pub fn gather_input(
         };
         // Node ids hold no '.', so the first segment is the node; no path reads it whole.
         let (dep, path) = dep.split_once('.').unwrap_or((dep, ""));
-        let result = if group.is_some() && groups.get(dep) == group {
-            // A node of the reader's loop: the reader's own pass.
-            results
-                .get(&iter_uid(dep, pass))
-                .cloned()
-                .unwrap_or(Value::Null)
-        } else {
-            gather_node(def, record, dep, results)
-        };
+        // A node of the reader's loop: the reader's own pass.
+        let result = gather_node(
+            def,
+            record,
+            &dep_uid(record, &groups, node_id, pass, dep),
+            results,
+        );
         path.split_terminator('.')
             .try_fold(result, |mut v, seg| v.get_mut(seg).map(Value::take))
             .unwrap_or(Value::Null)
@@ -742,19 +790,21 @@ pub fn gather_input(
     }
 }
 
-/// One node's result: a fanout group's children as an array in NUMERIC order, else
-/// the node's own result (its last loop pass). A node without a result (unfinished,
-/// skipped, or failed with `on_error: continue`) reads as `null`.
+/// The result at `uid` (a node, a loop pass, or a fanout group): a fanout group's
+/// children as an array in NUMERIC order, else the uid's own result. A uid without
+/// a result (unfinished, skipped, or failed with `on_error: continue`) reads as `null`.
 fn gather_node(
     def: &WorkflowDef,
     record: &WorkflowRunRecord,
-    node_id: &str,
+    uid: &str,
     results: &BTreeMap<String, Value>,
 ) -> Value {
+    let read = |uid: &str| results.get(uid).cloned().unwrap_or(Value::Null);
     let skipped = record
         .nodes
-        .get(node_id)
+        .get(uid)
         .is_some_and(|cp| cp.state == NodeState::Skipped);
+    let node_id = uid.split('#').next().unwrap_or(uid);
     if def
         .nodes
         .get(node_id)
@@ -762,19 +812,9 @@ fn gather_node(
         .is_some()
         && !skipped
     {
-        let n = fanned_uids(record, node_id).len();
-        let arr: Vec<Value> = (0..n)
-            .map(|i| {
-                let uid = node_uid(node_id, Some(i as u32));
-                results.get(&uid).cloned().unwrap_or(Value::Null)
-            })
-            .collect();
-        Value::Array(arr)
+        Value::Array(fanned_uids(record, uid).iter().map(|u| read(u)).collect())
     } else {
-        results
-            .get(&last_uid(record, node_id))
-            .cloned()
-            .unwrap_or(Value::Null)
+        read(uid)
     }
 }
 
@@ -786,11 +826,17 @@ pub fn gather_output(
     results: &BTreeMap<String, Value>,
 ) -> Value {
     let ids = def.output.from.node_ids();
+    let groups = loop_groups(def);
+    // Each node's last pass (a fanout node: the copies of its loop's last pass).
+    let last = |id: &str| {
+        let uid = iter_uid(id, loop_pass(record, &groups, id));
+        gather_node(def, record, &uid, results)
+    };
     match &def.output.from {
-        OutputFrom::One(_) => gather_node(def, record, ids[0], results),
+        OutputFrom::One(_) => last(ids[0]),
         OutputFrom::Many(_) => Value::Object(
             ids.into_iter()
-                .map(|id| (id.to_string(), gather_node(def, record, id, results)))
+                .map(|id| (id.to_string(), last(id)))
                 .collect(),
         ),
     }
@@ -802,8 +848,8 @@ pub fn gather_output(
 /// 1. `record.abort` → `Cancelled`
 /// 2. Any node *in the required set* (or a fanned item of one) is `Failed`/`Cancelled`
 ///    and not `on_error: continue` → `Failed`
-/// 3. Every required node (every `#i` of a required fanned node, every pass of a
-///    loop node) is settled (`is_settled`) → `Completed`
+/// 3. Every required node (every `#i` of every pass of a required fanned node, every
+///    pass of a loop node) is settled (`is_settled`) → `Completed`
 /// 4. Otherwise → `AwaitingNodes`
 ///
 /// Orphan-branch state (nodes not in the transitive closure of the output node) never
@@ -813,6 +859,7 @@ pub fn quiescence(def: &WorkflowDef, record: &WorkflowRunRecord) -> RunStatus {
         return RunStatus::Cancelled;
     }
     let required = required_set(def);
+    let groups = loop_groups(def);
 
     let mut all_done = true;
     for node_id in &required {
@@ -823,32 +870,32 @@ pub fn quiescence(def: &WorkflowDef, record: &WorkflowRunRecord) -> RunStatus {
             .map(|n| n.fanout.is_some())
             .unwrap_or(false);
         // Expand a required node to the uids that actually carry state: a fanout
-        // node contributes all its #i items, a normal node every materialized pass.
-        let uids = if is_fanout {
-            fanned_uids(record, node_id.as_str())
-        } else {
-            (0..=last_pass(record, node_id))
-                .map(|k| iter_uid(node_id, k))
-                .collect()
-        };
-        // A required fanout that hasn't expanded yet is not done. An expanded-empty fanout
-        // (fanout_src entry present, zero items) is vacuously Done, so only an *un-expanded*
-        // fanout blocks completion.
+        // node contributes all its #i items of every pass, a normal node every
+        // materialized pass.
+        let mut uids = Vec::new();
         if is_fanout {
-            if !record.fanout_src.contains_key(node_id.as_str()) {
-                all_done = false;
-                continue;
+            for group in fanout_groups(record, &groups, node_id) {
+                // A required fanout that hasn't expanded yet is not done. An expanded-empty
+                // fanout (fanout_src entry present, zero items) is vacuously Done, so only an
+                // *un-expanded* fanout blocks completion.
+                if !record.fanout_src.contains_key(&group) {
+                    all_done = false;
+                    continue;
+                }
+                // A group-uid Failed/Cancelled checkpoint marks a fanout that failed to
+                // expand (over path unresolvable / oversized).
+                if !tolerant
+                    && matches!(
+                        record.nodes.get(&group).map(|c| c.state),
+                        Some(NodeState::Failed) | Some(NodeState::Cancelled)
+                    )
+                {
+                    return RunStatus::Failed;
+                }
+                uids.extend(fanned_uids(record, &group));
             }
-            // A base-id Failed/Cancelled checkpoint marks a fanout that failed to
-            // expand (over path unresolvable / oversized).
-            if !tolerant
-                && matches!(
-                    record.nodes.get(node_id.as_str()).map(|c| c.state),
-                    Some(NodeState::Failed) | Some(NodeState::Cancelled)
-                )
-            {
-                return RunStatus::Failed;
-            }
+        } else {
+            uids.extend((0..=last_pass(record, node_id)).map(|k| iter_uid(node_id, k)));
         }
         for uid in uids {
             match record.nodes.get(&uid).map(|c| c.state) {
@@ -1115,7 +1162,7 @@ mod tests {
     fn resolve_over_path_returns_array() {
         let mut results = BTreeMap::new();
         results.insert("plan".to_string(), json!({"docs":["x","y","z"]}));
-        let arr = resolve_over_path("node:plan.docs", &results);
+        let arr = resolve_over_path("node:plan.docs", "plan", &results);
         assert_eq!(arr, Ok(vec![json!("x"), json!("y"), json!("z")]));
     }
 
@@ -1124,7 +1171,7 @@ mod tests {
         let mut results = BTreeMap::new();
         results.insert("plan".to_string(), json!({"result": [1, 2], "items": [9]}));
         assert_eq!(
-            resolve_over_path("node:plan.result", &results),
+            resolve_over_path("node:plan.result", "plan", &results),
             Ok(vec![json!(1), json!(2)])
         );
     }
@@ -1133,7 +1180,7 @@ mod tests {
     fn resolve_over_path_errs_for_non_array_naming_the_type() {
         let mut results = BTreeMap::new();
         results.insert("plan".to_string(), json!({"docs": "not-an-array"}));
-        let err = resolve_over_path("node:plan.docs", &results).unwrap_err();
+        let err = resolve_over_path("node:plan.docs", "plan", &results).unwrap_err();
         assert!(
             err.contains("not an array"),
             "should name the shape problem: {err}"
@@ -1148,7 +1195,7 @@ mod tests {
             "draft".to_string(),
             json!({"blog_post": "...", "title": "t"}),
         );
-        let err = resolve_over_path("node:draft.rewrite_priority", &results).unwrap_err();
+        let err = resolve_over_path("node:draft.rewrite_priority", "draft", &results).unwrap_err();
         assert!(
             err.contains("rewrite_priority"),
             "names the missing segment: {err}"
@@ -1164,7 +1211,7 @@ mod tests {
     #[test]
     fn resolve_over_path_errs_for_missing_node() {
         let results: BTreeMap<String, Value> = BTreeMap::new();
-        let err = resolve_over_path("node:plan.docs", &results).unwrap_err();
+        let err = resolve_over_path("node:plan.docs", "plan", &results).unwrap_err();
         assert!(
             err.contains("no result in scope"),
             "should name the missing node: {err}"
@@ -2722,5 +2769,262 @@ mod tests {
         assert_eq!(r.nodes["f"].state, NodeState::Skipped);
         assert!(fanned_uids(&r, "f").is_empty());
         assert_eq!(fanned_uids(&r, "g").len(), 2, "no flag: it still runs");
+    }
+
+    // -----------------------------------------------------------------------
+    // A fanout in a loop body: p (items) → f (fanout over p.items) → v (loop node)
+    // -----------------------------------------------------------------------
+
+    fn fanout_loop_def() -> WorkflowDef {
+        gated_def(
+            json!({
+                "p": {},
+                "f": {"input": {"from": "fanout_item"}, "depends_on": ["p"],
+                      "fanout": {"over": "node:p.items"}},
+                "v": {"input": {"from": "node:f"}, "depends_on": ["f"],
+                      "loop": {"body": ["p", "f"], "while": {"field": "verdict", "equals": "reject"},
+                               "max_repeats": 3}},
+                "out": {"input": {"from": "node:v"}, "depends_on": ["v"]}
+            }),
+            json!("node:out"),
+        )
+    }
+
+    /// Pass 0 done: `p` lists `items`, every copy of `f` done, `v` says `verdict`.
+    fn fanout_pass_done(
+        items: Value,
+        verdict: &str,
+    ) -> (WorkflowRunRecord, BTreeMap<String, Value>) {
+        let d = fanout_loop_def();
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        set_done(&mut r, &mut results, "p", json!({"items": items}));
+        materialize(&d, &mut r, &results);
+        for uid in fanned_uids(&r, "f") {
+            set_done(&mut r, &mut results, &uid, json!(format!("found {uid}")));
+        }
+        set_done(&mut r, &mut results, "v", json!({"verdict": verdict}));
+        (r, results)
+    }
+
+    #[test]
+    fn a_body_fanout_expands_again_in_each_pass_from_that_pass() {
+        let mut d = fanout_loop_def();
+        let (mut r, mut results) = fanout_pass_done(json!(["a", "b"]), "reject");
+        assert_eq!(
+            gather_input(&d, &r, "v", &results),
+            json!(["found f#0", "found f#1"])
+        );
+        materialize(&d, &mut r, &results);
+        assert!(r.nodes.contains_key("p#it1") && r.nodes.contains_key("v#it1"));
+        assert!(
+            !r.nodes.contains_key("f#it1") && !r.fanout_src.contains_key("f#it1"),
+            "a fanout keeps no pass checkpoint; it expands when its pass's source is done"
+        );
+        assert_eq!(ready_frontier(&d, &r), ["p#it1"]);
+        assert_eq!(quiescence(&d, &r), RunStatus::AwaitingNodes);
+
+        set_done(
+            &mut r,
+            &mut results,
+            "p#it1",
+            json!({"items": ["c", "d", "e"]}),
+        );
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.fanout_src["f#it1"], [json!("c"), json!("d"), json!("e")]);
+        assert_eq!(r.fanout_src["f"], [json!("a"), json!("b")], "pass 0 kept");
+        assert_eq!(ready_frontier(&d, &r), ["f#it1#0", "f#it1#1", "f#it1#2"]);
+        let before = r.clone();
+        materialize(&d, &mut r, &results);
+        assert_eq!(r, before, "idempotent");
+
+        set_done(&mut r, &mut results, "f#it1#0", json!("c0"));
+        set_done(&mut r, &mut results, "f#it1#2", json!("e2"));
+        assert!(
+            !deps_done(&d, &r, "v#it1"),
+            "v#it1 waits for every copy of its pass"
+        );
+        set_done(&mut r, &mut results, "f#it1#1", json!("d1"));
+        assert_eq!(ready_frontier(&d, &r), ["v#it1"]);
+        assert_eq!(
+            gather_input(&d, &r, "v#it1", &results),
+            json!(["c0", "d1", "e2"])
+        );
+        assert_eq!(
+            loop_previous(&d, "f#it1#1", &results),
+            Some((json!({"verdict": "reject"}), Some(Value::Null)))
+        );
+
+        set_done(&mut r, &mut results, "v#it1", json!({"verdict": "pass"}));
+        materialize(&d, &mut r, &results);
+        assert!(!r.nodes.contains_key("p#it2"), "the loop ended");
+        assert_eq!(ready_frontier(&d, &r), ["out"]);
+        d.output.from = "node:f".into();
+        assert_eq!(quiescence(&d, &r), RunStatus::Completed);
+        assert_eq!(
+            gather_output(&d, &r, &results),
+            json!(["c0", "d1", "e2"]),
+            "the last pass's copies"
+        );
+    }
+
+    #[test]
+    fn a_pass_of_a_body_fanout_with_no_copies_is_done() {
+        let d = fanout_loop_def();
+        let (mut r, results) = fanout_pass_done(json!([]), "reject");
+        assert_eq!(gather_input(&d, &r, "v", &results), json!([]));
+        assert_eq!(expand_ready_loops(&d, &mut r, &results), ["v"]);
+    }
+
+    #[test]
+    fn a_failed_or_skipped_copy_ends_the_loop_after_its_pass() {
+        let mut d = fanout_loop_def();
+        d.nodes.get_mut("f").unwrap().on_error = OnError::Continue;
+        for cp in [
+            failed_checkpoint(),
+            cancelled_checkpoint(),
+            skipped_checkpoint(),
+        ] {
+            let (mut r, mut results) = fanout_pass_done(json!(["a", "b"]), "reject");
+            r.nodes.insert("f#1".into(), cp.clone());
+            results.remove("f#1");
+            assert!(
+                deps_done(&d, &r, "v"),
+                "{:?} is settled for its reader",
+                cp.state
+            );
+            assert_eq!(
+                gather_input(&d, &r, "v", &results),
+                json!(["found f#0", null])
+            );
+            assert!(
+                expand_ready_loops(&d, &mut r, &results).is_empty(),
+                "{:?} copy ends the loop",
+                cp.state
+            );
+        }
+        // A skipped pass (its group) also ends it, and the loop node reads null.
+        let (mut r, results) = fanout_pass_done(json!(["a"]), "reject");
+        r.nodes.insert("f".into(), skipped_checkpoint());
+        assert_eq!(gather_input(&d, &r, "v", &results), Value::Null);
+        assert!(expand_ready_loops(&d, &mut r, &results).is_empty());
+    }
+
+    #[test]
+    fn a_body_fanout_over_a_skipped_outside_node_ends_the_loop_after_its_first_pass() {
+        let d = gated_def(
+            json!({
+                "src": {},
+                "f": {"input": {"from": "fanout_item"}, "depends_on": ["src"],
+                      "fanout": {"over": "node:src.items"}},
+                "v": {"input": {"from": "node:f"}, "depends_on": ["f"],
+                      "loop": {"body": ["f"], "while": {"field": "verdict", "equals": "reject"},
+                               "max_repeats": 3}}
+            }),
+            json!("node:v"),
+        );
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        r.nodes.insert("src".into(), skipped_checkpoint());
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.nodes["f"].state, NodeState::Skipped);
+        assert_eq!(ready_frontier(&d, &r), ["v"]);
+        set_done(&mut r, &mut results, "v", json!({"verdict": "reject"}));
+        materialize(&d, &mut r, &results);
+        assert!(
+            !r.nodes.contains_key("v#it1"),
+            "while holds, yet the loop ended"
+        );
+        assert_eq!(quiescence(&d, &r), RunStatus::Completed);
+    }
+
+    /// A function node of a loop is not skipped (a pass is all or none), fanout or
+    /// not: its copies read the skipped outside node's `null`.
+    #[test]
+    fn a_function_fanout_of_a_loop_reading_a_skipped_outside_node_expands() {
+        let d = gated_def(
+            json!({
+                "src": {},
+                "f": {"input": {"from": "node:src"}, "depends_on": ["src"],
+                      "fanout": {"items": [1, 2]}, "call": {"function_id": "fp::size"}},
+                "v": {"input": {"from": "node:f"}, "depends_on": ["f"],
+                      "loop": {"body": ["f"], "while": {"field": "verdict", "equals": "reject"},
+                               "max_repeats": 3}}
+            }),
+            json!("node:v"),
+        );
+        let mut r = record();
+        r.nodes.insert("src".into(), skipped_checkpoint());
+        materialize(&d, &mut r, &BTreeMap::new());
+        assert!(!r.nodes.contains_key("f"), "the group is not skipped");
+        assert_eq!(fanned_uids(&r, "f"), ["f#0", "f#1"]);
+    }
+
+    #[test]
+    fn a_strict_failed_copy_of_a_later_pass_fails_the_run() {
+        let mut d = fanout_loop_def();
+        d.output.from = "node:v".into();
+        let (mut r, mut results) = fanout_pass_done(json!(["a"]), "reject");
+        materialize(&d, &mut r, &results);
+        set_done(&mut r, &mut results, "p#it1", json!({"items": ["b"]}));
+        materialize(&d, &mut r, &results);
+        r.nodes.insert("f#it1#0".into(), running_checkpoint());
+        assert_eq!(quiescence(&d, &r), RunStatus::AwaitingNodes);
+        r.nodes.insert("f#it1#0".into(), failed_checkpoint());
+        assert_eq!(quiescence(&d, &r), RunStatus::Failed);
+    }
+
+    #[test]
+    fn a_pass_fanout_past_the_run_cap_fails() {
+        let d = fanout_loop_def();
+        let (mut r, mut results) = fanout_pass_done(json!(["a"]), "reject");
+        materialize(&d, &mut r, &results);
+        let mut i = 0;
+        while r.nodes.len() < MAX_TOTAL_NODES - 1 {
+            r.nodes.insert(format!("filler{i}"), done_checkpoint());
+            i += 1;
+        }
+        set_done(&mut r, &mut results, "p#it1", json!({"items": ["b", "c"]}));
+        materialize(&d, &mut r, &results);
+        let cp = &r.nodes["f#it1"];
+        assert_eq!(cp.state, NodeState::Failed);
+        assert!(
+            cp.result_error
+                .as_deref()
+                .unwrap()
+                .contains("run-wide cap of 50000"),
+            "{cp:?}"
+        );
+        assert!(fanned_uids(&r, "f#it1").is_empty());
+        assert_eq!(quiescence(&d, &r), RunStatus::Failed);
+    }
+
+    #[test]
+    fn a_fanout_outside_the_loop_iterates_the_loop_nodes_last_pass() {
+        let mut d = loop_def(2);
+        d.nodes.insert(
+            "each".into(),
+            serde_json::from_value(json!({
+                "agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                "depends_on": ["v"], "fanout": {"over": "node:v.todo"}
+            }))
+            .unwrap(),
+        );
+        let (mut r, mut results) = first_pass_done("reject");
+        results.insert("v".into(), json!({"verdict": "reject", "todo": ["x"]}));
+        materialize(&d, &mut r, &results);
+        assert!(
+            !r.fanout_src.contains_key("each"),
+            "waits for the loop to end"
+        );
+        set_done(&mut r, &mut results, "w#it1", json!("work 1"));
+        set_done(
+            &mut r,
+            &mut results,
+            "v#it1",
+            json!({"verdict": "pass", "todo": ["y", "z"]}),
+        );
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.fanout_src["each"], [json!("y"), json!("z")]);
     }
 }

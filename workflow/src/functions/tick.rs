@@ -6,7 +6,9 @@ use crate::{
     dag,
     error::WorkflowError,
     ids, state,
-    types::{NodeCheckpoint, NodeDef, NodeState, RunStatus, WorkflowDef, WorkflowRunRecord},
+    types::{
+        CallAt, NodeCheckpoint, NodeDef, NodeState, RunStatus, WorkflowDef, WorkflowRunRecord,
+    },
 };
 
 use super::Deps;
@@ -102,8 +104,8 @@ fn is_call(def: &WorkflowDef, uid: &str) -> bool {
 }
 
 /// The call a function node uid makes: its function and `args` plus `"value"`,
-/// the input a session node with the same wiring would receive. `None` for a
-/// session node. Pure.
+/// the input a session node with the same wiring would receive, or the value(s)
+/// `call.at` points at in it. `None` for a session node. Pure.
 pub fn call_request(
     def: &WorkflowDef,
     record: &WorkflowRunRecord,
@@ -113,7 +115,14 @@ pub fn call_request(
     let node = def.nodes.get(uid.split('#').next().unwrap_or(uid))?;
     let call = node.call.as_ref()?;
     let mut payload = call.args.clone().unwrap_or_default();
-    payload.insert("value".into(), node_input(def, record, node, uid, results));
+    let input = node_input(def, record, node, uid, results);
+    let at = |p: &String| input.pointer(p).cloned().unwrap_or(Value::Null);
+    let value = match &call.at {
+        None => input,
+        Some(CallAt::One(p)) => at(p),
+        Some(CallAt::Many(ps)) => Value::Array(ps.iter().map(at).collect()),
+    };
+    payload.insert("value".into(), value);
     Some((call.function_id.clone(), Value::Object(payload)))
 }
 
@@ -374,7 +383,8 @@ fn node_session(title: String, caller_session_id: Option<&str>, run_id: &str) ->
 }
 
 /// Readable node-session title: the node's `label` (`"<label> #<i>"` for a fanout
-/// item, `"<label> #it<k>"` for a loop pass), else `"<uid> · <profile or model>"`, so the console shows which agent ran
+/// item, `"<label> #it<k>"` for a loop pass, `"<label> #it<k>#<i>"` for a copy in a
+/// pass), else `"<uid> · <profile or model>"`, so the console shows which agent ran
 /// instead of the opaque `wf_<run>_<uid>` id.
 // The profile wins: a model it pins overrides the definition's (possibly inherited) model.
 fn node_title(node_uid: &str, node: &NodeDef) -> String {
@@ -485,12 +495,13 @@ fn node_input(
     node_uid: &str,
     results: &BTreeMap<String, Value>,
 ) -> Value {
-    let (base_id, item) = node_uid.split_once('#').unwrap_or((node_uid, ""));
+    // A copy's element sits in its pass's group: `find#it2#3` → `fanout_src["find#it2"][3]`.
+    let (base_id, pass, copy) = ids::split_uid(node_uid);
     let element = || {
         record
             .fanout_src
-            .get(base_id)
-            .and_then(|items| items.get(item.parse::<usize>().ok()?))
+            .get(&ids::iter_uid(base_id, pass))
+            .and_then(|items| items.get(copy? as usize))
             .cloned()
             .unwrap_or(Value::Null)
     };
@@ -828,7 +839,8 @@ pub(crate) fn summarize_failure(nodes: &BTreeMap<String, NodeCheckpoint>) -> Opt
 }
 
 /// One `node '<uid>': <error>` line per node in one of `states`, by uid with a
-/// loop's passes in number order (`v#it2` before `v#it10`).
+/// loop's passes and fanout copies in number order (`v#it2` before `v#it10`,
+/// `f#it1#9` before `f#it1#10`).
 pub(crate) fn node_errors(
     nodes: &BTreeMap<String, NodeCheckpoint>,
     states: &[NodeState],
@@ -837,7 +849,7 @@ pub(crate) fn node_errors(
         .iter()
         .filter(|(_, cp)| states.contains(&cp.state))
         .collect();
-    failed.sort_by_key(|&(uid, _)| ids::split_iteration(uid));
+    failed.sort_by_key(|&(uid, _)| ids::split_uid(uid));
     failed
         .into_iter()
         .map(|(uid, cp)| match &cp.result_error {
@@ -2454,13 +2466,17 @@ mod tests {
     #[test]
     fn summarize_failure_lists_loop_passes_in_number_order() {
         let mut nodes = BTreeMap::new();
-        for uid in ["v#it10", "v#it2", "v", "w"] {
+        for uid in [
+            "v#it10", "v#it2", "v", "w", "f#it10#0", "f#it2#10", "f#it2#9", "f#3",
+        ] {
             nodes.insert(uid.to_string(), failed_cp(None));
         }
         assert_eq!(
             summarize_failure(&nodes),
             Some(
-                "node 'v' failed; node 'v#it2' failed; node 'v#it10' failed; node 'w' failed"
+                "node 'f#3' failed; node 'f#it2#9' failed; node 'f#it2#10' failed; \
+                 node 'f#it10#0' failed; node 'v' failed; node 'v#it2' failed; \
+                 node 'v#it10' failed; node 'w' failed"
                     .into()
             )
         );
@@ -2934,6 +2950,38 @@ mod tests {
         assert_eq!(node_title("kan#it2", &node), "kan#it2 · deepwork-lead");
         node.label = Some("KAN-12 verify".into());
         assert_eq!(node_title("kan#it2", &node), "KAN-12 verify #it2");
+        assert_eq!(node_title("kan#it1#1", &node), "KAN-12 verify #it1#1");
+    }
+
+    #[test]
+    fn a_copy_in_a_pass_reads_its_element_of_that_pass() {
+        let mut def = loop_def();
+        def.nodes.get_mut("w").unwrap().fanout = Some(crate::types::FanoutSpec {
+            over: String::new(),
+            items: Some(vec![json!("first"), json!("second")]),
+        });
+        def.nodes.get_mut("w").unwrap().input.from = "fanout_item".into();
+        let mut record = fresh_record();
+        record
+            .fanout_src
+            .insert("w".into(), vec![json!("a0"), json!("a1")]);
+        record
+            .fanout_src
+            .insert("w#it1".into(), vec![json!("b0"), json!("b1")]);
+        let results = BTreeMap::from([
+            ("w#1".to_string(), json!("done a1")),
+            ("v".to_string(), json!({"verdict": "reject"})),
+        ]);
+        let node = &def.nodes["w"];
+        assert_eq!(
+            node_input(&def, &record, node, "w#1", &results),
+            json!({"input": "a1", "loop_previous": null, "own_previous": null})
+        );
+        assert_eq!(
+            node_input(&def, &record, node, "w#it1#1", &results),
+            json!({"input": "b1", "loop_previous": {"verdict": "reject"}, "own_previous": null}),
+            "a copy has no previous copy of its own"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -2996,6 +3044,41 @@ mod tests {
         assert_eq!(
             call_request(&def, &record, "tally#it1", &results).map(|(_, p)| p),
             Some(json!({"value": {"input": {"topic": "rust"}, "loop_previous": {"value": 1}}}))
+        );
+    }
+
+    #[test]
+    fn call_at_passes_the_value_at_each_pointer() {
+        let def = |at: Value| {
+            start_def(json!({"nodes": {
+                "count": {"call": {"function_id": "fp::size", "at": at}},
+                "v": {"call": {"function_id": "fp::get", "args": {"path": "/input"}},
+                      "reads": "count",
+                      "loop": {"body": ["count"], "while": {"field": "value", "lt": 3},
+                               "max_repeats": 2}}
+            }}))
+        };
+        let record = fresh_record();
+        let results = BTreeMap::from([("v".to_string(), json!({"value": 1}))]);
+        let value = |at: Value| {
+            call_request(&def(at), &record, "count#it1", &results).map(|(_, p)| p["value"].clone())
+        };
+        assert_eq!(value(json!("/input")), Some(json!({"topic": "rust"})));
+        assert_eq!(
+            value(json!([
+                "/loop_previous/value",
+                "/own_previous",
+                "/input/topic"
+            ])),
+            Some(json!([1, null, "rust"]))
+        );
+        assert_eq!(value(json!("/missing")), Some(Value::Null));
+        assert_eq!(
+            value(json!("")),
+            Some(
+                json!({"input": {"topic": "rust"}, "loop_previous": {"value": 1},
+                        "own_previous": null})
+            )
         );
     }
 

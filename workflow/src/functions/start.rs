@@ -155,7 +155,11 @@ struct Node {
     /// the array itself. Without `reads` a copy receives its element; with
     /// `reads` it receives `{"input": <what reads delivers>, "fanout_item": <its
     /// element>}`. The node's result is the array of its copies' results, in
-    /// element order. Not allowed on a node of a loop.
+    /// element order. In a loop body it fans out again in each pass, from that
+    /// pass's array: copy i of pass k is `<id>#it<k>#<i>` (the first pass keeps
+    /// `<id>#<i>`), a pass ends when every copy is done, and `own_previous` is
+    /// `null`. Over a skipped node outside the loop it is skipped, which ends the
+    /// loop after its first pass. Not allowed on a loop node.
     fanout: Option<Fanout>,
     /// JSON Schema, with a top-level `type`, of the JSON value this node
     /// delivers; declare every field read downstream. Omit it for a text node.
@@ -189,7 +193,7 @@ struct Node {
     /// result. Outside the loop a node can read only this node, and readers get
     /// its last pass; `output` may also name a body node, which returns its last
     /// pass (`null` when that pass failed). Put the loop node in `output`, or
-    /// read it from a later node.
+    /// read it from a later node. A body node may fan out; the loop node may not.
     /// After the run, a result that still meets `while` means the loop gave up:
     /// the repeats ran out, `stall` ended it, or a node of the last pass failed
     /// (see `failed_nodes`). Any other value means the condition stopped holding. The
@@ -246,13 +250,16 @@ struct Node {
     /// A function node, in place of `task`: `{"function_id": "fp::uniqBy",
     /// "args": {"path": "/id"}}` calls an fp value transform with `args` plus
     /// `"value": <the node's input>` and stores its response (`{"value": …}`) as
-    /// the node's JSON result, checked against `schema`. No session, no tokens:
+    /// the node's JSON result, checked against `schema`. `"at": "/input"` (a JSON
+    /// pointer, or an array of them) passes the value there instead: a body node of
+    /// a loop gets `{"input", "loop_previous", "own_previous"}`, the loop node has
+    /// no `own_previous`. No session, no tokens:
     /// it settles in the tick. It takes no `task`, `model`, `profile`,
     /// `provider`, `system_prompt`, `functions`, `filesystem_root`,
     /// `timeout_ms`, `retries`, `read_only` or `effort`. From an agent turn the function
     /// must be one your session may call. Outside a loop it is skipped when a node
     /// it reads was skipped, since a transform cannot take `null`, even with
-    /// `skip_if_read_skipped: false`. In a loop it receives `null` and fails.
+    /// `skip_if_read_skipped: false`. In a loop it reads `null` there.
     call: Option<CallSpec>,
     /// Reasoning effort of the node's session: `off`, `minimal`, `low`, `medium`,
     /// `high` or `xhigh` (the provider maps a level the model lacks), or a
@@ -824,10 +831,25 @@ fn call_problems(id: &str, n: &Map<String, Value>, typed: bool, p: &mut Vec<Stri
     };
     for k in call
         .keys()
-        .filter(|k| !matches!(k.as_str(), "function_id" | "args"))
+        .filter(|k| !matches!(k.as_str(), "function_id" | "args" | "at"))
     {
         p.push(format!(
-            "node `{id}`: unknown `call` field `{k}` (fields: function_id, args)"
+            "node `{id}`: unknown `call` field `{k}` (fields: function_id, args, at)"
+        ));
+    }
+    let pointer = |v: &Value| {
+        v.as_str()
+            .is_some_and(|s| s.is_empty() || s.starts_with('/'))
+    };
+    let at_ok = match call.get("at") {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(ps)) => !ps.is_empty() && ps.iter().all(pointer),
+        Some(at) => pointer(at),
+    };
+    if !at_ok {
+        p.push(format!(
+            "node `{id}`: `call.at` must be a JSON pointer into the node's input (\"\" or \
+             starting with \"/\", for example \"/input\"), or a non-empty array of them"
         ));
     }
     if !call
@@ -1200,8 +1222,8 @@ fn submit_blocked(def: &WorkflowDef) -> Option<String> {
 ///    `while` operator, a JSON loop node whose declared schema has `while.field`
 ///    (and `stall.field`) of the type the operator compares (string operands in
 ///    its enum), a body of distinct other nodes that all feed the loop node, at
-///    most one loop per node, no fanout in a loop, and nothing outside the loop
-///    reads a body node; no node of a loop declares `when` or `skip_if_read_skipped`.
+///    most one loop per node, no fanout on the loop node, and nothing outside the
+///    loop reads a body node; no node of a loop declares `when` or `skip_if_read_skipped`.
 ///    Runs before Rule 3 and reads `depends_on` after `add_read_dependencies`.
 /// 7. A `when` is well formed (`validate_when`): one operator, a field
 ///    `"<id>.<path>"` naming another node that is not a fanout and has a `schema`
@@ -1531,6 +1553,7 @@ const CALLABLE: &[&str] = &[
     "fp::join",
     "fp::uniq",
     "fp::uniqBy",
+    "fp::differenceBy",
     "fp::size",
     "fp::compact",
     "fp::nth",
@@ -1629,9 +1652,10 @@ fn validate_loops(def: &WorkflowDef) -> Result<(), String> {
     }
     for (m, c) in &group {
         let node = &def.nodes[*m];
-        if node.fanout.is_some() {
+        // `while` reads one result; a fanout's result is an array of copies.
+        if m == c && node.fanout.is_some() {
             return Err(format!(
-                "node '{m}': a node of the loop '{c}' must not declare fanout"
+                "node '{c}': a loop node must not declare fanout; put the fanout in loop.body"
             ));
         }
         // A pass is all or none: a skipped pass would end the loop or leave a gap.
@@ -1682,21 +1706,6 @@ fn validate_loops(def: &WorkflowDef) -> Result<(), String> {
                      '{c}', which returns the last pass"
                 ));
             }
-        }
-    }
-    for (x, node) in &def.nodes {
-        let over_dep = node
-            .fanout
-            .as_ref()
-            .and_then(|f| f.over.strip_prefix("node:"))
-            .map(|r| r.split('.').next().unwrap_or(r));
-        if let Some(c) =
-            over_dep.filter(|d| def.nodes.get(*d).is_some_and(|n| n.loop_spec.is_some()))
-        {
-            return Err(format!(
-                "node '{x}': fanout reads '{c}', which carries a loop; a fanout cannot \
-                 iterate a loop's result"
-            ));
         }
     }
     Ok(())
@@ -4673,32 +4682,35 @@ mod tests {
     }
 
     #[test]
-    fn rejects_fanout_on_loop_node() {
-        let err = loop_err(|v| {
-            v["nodes"]["plan"] = json!({
-                "agent": {"model": "m", "output": {"type": "json", "schema": {
-                    "type": "object", "properties": {"items": {"type": "array"}}}}},
-                "input": {"from": "run_input"}
-            });
-            v["nodes"]["work"]["input"] = json!({"from": "fanout_item"});
-            v["nodes"]["work"]["fanout"] = json!({"over": "node:plan.items"});
+    fn a_body_node_may_fan_out_but_not_the_loop_node() {
+        let plan = json!({
+            "agent": {"model": "m", "output": {"type": "json", "schema": {
+                "type": "object", "properties": {"items": {"type": "array"}}}}},
+            "input": {"from": "run_input"}
         });
-        assert!(
-            err.contains("node 'work': a node of the loop 'verify' must not declare fanout"),
-            "{err}"
-        );
-        // The loop node itself is a member too.
+        let mut v = loop_json();
+        v["nodes"]["plan"] = plan.clone();
+        v["nodes"]["work"]["input"] = json!({"from": "fanout_item"});
+        v["nodes"]["work"]["fanout"] = json!({"over": "node:plan.items"});
+        assert_eq!(check_loop(v), Ok(()));
         let err = loop_err(|v| {
-            v["nodes"]["plan"] = json!({
-                "agent": {"model": "m", "output": {"type": "json", "schema": {
-                    "type": "object", "properties": {"items": {"type": "array"}}}}},
-                "input": {"from": "run_input"}
-            });
+            v["nodes"]["plan"] = plan;
             v["nodes"]["verify"]["input"] = json!({"from": "fanout_item"});
             v["nodes"]["verify"]["fanout"] = json!({"over": "node:plan.items"});
         });
         assert!(
-            err.contains("node 'verify': a node of the loop 'verify' must not declare fanout"),
+            err.contains(
+                "node 'verify': a loop node must not declare fanout; put the fanout in loop.body"
+            ),
+            "{err}"
+        );
+        // A body fanout over its own loop node reads the node that carries its loop.
+        let err = loop_err(|v| {
+            v["nodes"]["work"]["input"] = json!({"from": "fanout_item"});
+            v["nodes"]["work"]["fanout"] = json!({"over": "node:verify.findings"});
+        });
+        assert!(
+            err.contains("node 'work' reads 'verify', the node that carries its loop"),
             "{err}"
         );
     }
@@ -4804,18 +4816,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_fanout_over_loop_node() {
-        let err = loop_err(|v| {
-            v["nodes"]["report"]["input"] = json!({"from": "fanout_item"});
-            v["nodes"]["report"]["fanout"] = json!({"over": "node:verify.findings"});
-        });
-        assert!(
-            err.contains(
-                "node 'report': fanout reads 'verify', which carries a loop; a fanout cannot \
-                 iterate a loop's result"
-            ),
-            "{err}"
-        );
+    fn a_fanout_outside_the_loop_iterates_the_loop_node() {
+        let mut v = loop_json();
+        v["nodes"]["report"]["input"] = json!({"from": "fanout_item"});
+        v["nodes"]["report"]["fanout"] = json!({"over": "node:verify.findings"});
+        assert_eq!(check_loop(v), Ok(()));
     }
 
     // -----------------------------------------------------------------------
@@ -5894,6 +5899,15 @@ mod tests {
         // A node named like a top-level key is a node when it has `call`.
         let req = parse(json!({"nodes": {"output": {"call": {"function_id": "fp::compact"}}}}));
         assert!(req.definition.nodes["output"].call.is_some());
+        // `at` is one pointer or several.
+        for at in [json!("/input"), json!(""), json!(["/input/a", ""])] {
+            let req =
+                parse(json!({"nodes": {"n": {"call": {"function_id": "fp::size", "at": at}}}}));
+            assert_eq!(
+                serde_json::to_value(&req.definition.nodes["n"].call).unwrap()["at"],
+                at
+            );
+        }
     }
 
     #[test]
@@ -5921,7 +5935,24 @@ mod tests {
             ),
             (
                 json!({"function_id": "fp::take", "fn": 1}),
-                "unknown `call` field `fn` (fields: function_id, args)",
+                "unknown `call` field `fn` (fields: function_id, args, at)",
+            ),
+            (
+                json!({"function_id": "fp::size", "at": "input"}),
+                "`call.at` must be a JSON pointer into the node's input (\"\" or starting with \
+                 \"/\", for example \"/input\"), or a non-empty array of them",
+            ),
+            (
+                json!({"function_id": "fp::size", "at": []}),
+                "`call.at` must be",
+            ),
+            (
+                json!({"function_id": "fp::size", "at": ["/a", 1]}),
+                "`call.at` must be",
+            ),
+            (
+                json!({"function_id": "fp::size", "at": {"p": "/a"}}),
+                "`call.at` must be",
             ),
         ];
         for (call, want) in cases {

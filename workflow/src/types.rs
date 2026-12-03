@@ -202,7 +202,8 @@ pub struct NodeDef {
     /// barrier / join).
     #[serde(default)]
     pub depends_on: Vec<String>,
-    /// Fan out: one child agent runs per item of the referenced array.
+    /// Fan out: one child agent runs per item of the referenced array; in a loop
+    /// body, again in each pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fanout: Option<FanoutSpec>,
     /// Milliseconds an attempt may run, wall clock from its send (harness queue wait
@@ -268,6 +269,20 @@ pub struct CallSpec {
     /// Arguments beside `value`, which carries the node's input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<serde_json::Map<String, Value>>,
+    /// A JSON pointer into the node's input, for example `"/input"` in a loop or a
+    /// fanout with `reads`, or an array of pointers. `value` then carries the value
+    /// there (for an array, the array of their values, in order) in place of the
+    /// whole input; a pointer that finds nothing gives `null`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<CallAt>,
+}
+
+/// One JSON pointer, or several.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum CallAt {
+    One(String),
+    Many(Vec<String>),
 }
 
 /// A bounded do-while loop on the loop node. Pass `k` of a node runs as uid
@@ -527,7 +542,8 @@ pub struct WorkflowRunRecord {
     /// Keyed by node_uid
     #[serde(default)]
     pub nodes: BTreeMap<String, NodeCheckpoint>,
-    /// node_id → FROZEN `over` snapshot; N = len
+    /// Fanout group uid (the node id, or `<id>#it<k>` for loop pass k) → FROZEN
+    /// `over` snapshot; N = len
     #[serde(default)]
     pub fanout_src: BTreeMap<String, Vec<Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
