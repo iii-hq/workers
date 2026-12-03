@@ -220,3 +220,41 @@ async fn no_usage_update_waits_then_is_ready_without_a_window() {
     assert_eq!(cache.context_size, None);
     assert!(cache.model().is_some());
 }
+
+#[tokio::test]
+async fn a_failed_close_still_leaves_the_agent_ready() {
+    let failing = json!({"answers": {"session/close": {"error": {"code": -32603, "message": "close broke"}}}});
+    let (cache, agent) = probe_script(failing).await;
+    assert!(logged(&agent.log(), "session/close").is_some());
+    assert_eq!(
+        cache.status,
+        ProbeStatus::Ready,
+        "detail: {:?}",
+        cache.detail
+    );
+    assert_eq!(cache.detail, None);
+    assert_eq!(
+        cache.model().and_then(|m| m.current),
+        Some("fake-smart".into())
+    );
+}
+
+#[tokio::test]
+async fn a_hanging_close_still_leaves_the_agent_ready() {
+    let started = Instant::now();
+    let (cache, agent) = probe_script(json!({"answers": {"session/close": {"hang": true}}})).await;
+    let t = timings();
+    let bound = t.usage_wait + t.close + t.stop_grace + Duration::from_secs(1);
+    assert!(started.elapsed() < bound, "took {:?}", started.elapsed());
+    assert!(logged(&agent.log(), "session/close").is_some());
+    assert_eq!(
+        cache.status,
+        ProbeStatus::Ready,
+        "detail: {:?}",
+        cache.detail
+    );
+    assert_eq!(
+        cache.model().and_then(|m| m.current),
+        Some("fake-smart".into())
+    );
+}

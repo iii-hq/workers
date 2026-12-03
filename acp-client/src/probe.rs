@@ -93,7 +93,7 @@ async fn run(
         }
         Err(SpawnError::Failed(e)) => return (ProbeStatus::Failed, Some(e)),
     };
-    let outcome = talk(&agent, &mut inbound, timings, cwd, cache).await;
+    let outcome = talk(&entry.key, &agent, &mut inbound, timings, cwd, cache).await;
     let result = match outcome {
         Ok(()) => (ProbeStatus::Ready, None),
         Err(Failure::SignIn) => (ProbeStatus::SignIn, Some(cache.sign_in_detail())),
@@ -116,6 +116,7 @@ async fn run(
 
 /// The ACP exchange; the caller owns starting and stopping the process.
 async fn talk(
+    key: &str,
     agent: &AgentProcess,
     inbound: &mut UnboundedReceiver<Inbound>,
     timings: &ProbeTimings,
@@ -152,9 +153,16 @@ async fn talk(
         }
     }
 
+    // The cache is complete by now: a failed close does not unmake that.
     if cache.caps.close {
         let params = json!({"sessionId": session_id});
-        call(agent, "session/close", params, timings.close).await?;
+        if let Err(failure) = call(agent, "session/close", params, timings.close).await {
+            let error = match failure {
+                Failure::SignIn => "session/close asked for sign-in".to_string(),
+                Failure::Other(error) => error,
+            };
+            tracing::warn!(agent = %key, %error, "the probe could not close its session");
+        }
     }
     Ok(())
 }
