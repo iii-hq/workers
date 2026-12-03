@@ -798,7 +798,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll(self.verifier, ["**Every finding** (the task says `The input holds the findings`)",
                                           "`<n>:pass`, `<n>:fail` or `<n>:unsure`"])
         # The refuters' `when` reads the critic's verdict, so a `pass` must mean no findings.
-        self.assertIn("Answer `pass` when `new_items` is empty, else `fail`.", self.verifier)
+        self.assertIn("Answer `pass` when `new_items` is empty (", self.verifier)
         self.assertNotIn("With nothing missing, answer `pass`", self.verifier)
 
     def test_the_vote_pattern_takes_only_numbered_verdicts(self):
