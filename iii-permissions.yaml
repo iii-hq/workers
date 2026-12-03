@@ -278,20 +278,9 @@ rules:
   - '!harness::autocompact::models'
   - '!harness::autocompact::log'
   # A workflow run's shared budget ledger (MOT-6023): the workflow worker
-  # reads and deletes it; agents never do, whatever run it belongs to. Nor
-  # through its state scope: these come before the state::get/list allows.
+  # reads and deletes it; agents never do, whatever run it belongs to.
   - '!harness::budget::get'
   - '!harness::budget::delete'
-  - function: state::get
-    action: deny
-    rule_id: run-budget-ledger-get
-    args:
-      scope: { equals: harness_budget_ledger }
-  - function: state::list
-    action: deny
-    rule_id: run-budget-ledger-list
-    args:
-      scope: { equals: harness_budget_ledger }
   # kanban: console asset delivery and the configuration reload sink are
   # engine plumbing. Deleting/restoring a ticket is the human's call from the
   # ticket screen; the ticket working loop is allowlisted below. Planning is

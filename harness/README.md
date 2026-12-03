@@ -653,8 +653,9 @@ remaining }, cost_usd: { … } }` (USD; `total` and `remaining` are null for a
 dimension without a cap), or `null` when the ledger does not exist. Any worker
 may read it. `harness::budget::delete { id }` returns `{ deleted }`; only the
 workflow worker may call it, since deleting a ledger resets its meter.
-`iii-permissions.yaml` denies both to agents, and denies `state::get` and
-`state::list` on the ledger's state scope (`harness_budget_ledger`).
+`iii-permissions.yaml` denies both to agents. Its counters stay readable
+through `state::get` on scope `harness_budget_ledger`, like a session's
+`harness_budget` row: they are usage numbers, not secrets.
 
 Risks: every generation reserves its context plus the model's maximum output,
 so parallel sessions take turns once their reservations fill a ledger. A
