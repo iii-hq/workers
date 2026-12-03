@@ -14,7 +14,7 @@ use llm_router::types::router::{
 };
 
 pub const STREAM_ID: &str = "provider::claude-code::stream";
-pub const STREAM_DESC: &str = "Stream a Claude Code (subscription) chat completion: resolve credentials, call the \
+pub const STREAM_DESC: &str = "Stream a Claude (subscription) chat completion: resolve credentials, call the \
      upstream Messages API, and relay AssistantMessageEvent frames to writer_ref.";
 
 pub const ABORT_ID: &str = "provider::claude-code::abort";

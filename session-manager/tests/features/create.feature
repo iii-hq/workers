@@ -110,3 +110,27 @@ Feature: session::create — create a session at status idle
     And I call "session::create" with "{}"
     Then function "obs::u1" received 1 delivery
     And delivery 0 to "obs::u1" has "session_id" = "s_001"
+
+  # Prevents: create dropping the harness — a conversation the Chat starts
+  # must say which loop runs it, and keep saying it after a reload.
+  Scenario: an explicit harness is persisted on the session
+    When I call "session::create" with:
+      """
+      { "harness": "iii" }
+      """
+    Then the call succeeds
+    And the response field "meta.harness" is "iii"
+    When I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "meta.harness" is "iii"
+
+  # Prevents: a display name ("Claude Code") stored where a worker name
+  # belongs, which no harness catalogue entry would match.
+  Scenario: a harness that is not a worker name is rejected
+    When I call "session::create" with:
+      """
+      { "harness": "Claude Code" }
+      """
+    Then the call fails with code "session/invalid_request"

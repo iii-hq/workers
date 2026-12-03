@@ -12,7 +12,7 @@ use crate::functions::{
     ASK_ID, COMPACT_ID, CONTEXT_POLICY_ID, FUNCTION_CALL_ID, FUNCTION_RESOLVE_ID, METRICS_ID,
     SEND_ID, SESSION_TREE_ID, SPAWN_ID, STATUS_ID, STOP_ID, SYSTEM_PROMPT_ID, TURN_ID,
 };
-use crate::functions::{budget, chat_settings, folders, projects};
+use crate::functions::{budget, chat_settings, folders, harnesses, projects};
 use crate::functions::{
     compact::CompactRequest,
     context_policy::{ContextPolicyRequest, ContextPolicyResponse},
@@ -164,5 +164,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
         // MOT-6023
         spec::<budget::BudgetLedgerRequest, Option<budget::BudgetReport>>(budget::GET_ID),
         spec::<budget::BudgetLedgerRequest, budget::DeleteAck>(budget::DELETE_ID),
+        // chat harnesses
+        spec::<harnesses::HarnessesListRequest, harnesses::HarnessesListResponse>(
+            harnesses::LIST_ID,
+        ),
+        spec::<harnesses::HarnessModelsRequest, harnesses::HarnessModelsResponse>(
+            harnesses::MODELS_ID,
+        ),
     ]
 }

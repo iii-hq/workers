@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   ensureSession,
@@ -124,5 +125,59 @@ describe('the new chat across a browser restart', () => {
     await act(async () => api.ensureSession(id, 'send me'))
     await boot()
     expect(api.getDraftText(newChat().id)).toBeUndefined()
+  })
+
+  it('records the harness the person picked when it creates the session (D14)', async () => {
+    setChatCapabilitiesForTests({ harnesses: true })
+    try {
+      await boot()
+      const { id } = newChat()
+      await act(async () => api.setHarness(id, 'alpha', null))
+      expect(newChat().harness).toBe('alpha')
+      const meta: SessionMeta = {
+        session_id: id,
+        title: 'hi',
+        description: '',
+        status: 'idle',
+        harness: 'alpha',
+        metadata: {},
+        created_at: 1,
+        updated_at: 1,
+        message_count: 0,
+      }
+      vi.mocked(ensureSession).mockResolvedValue({ meta } as never)
+      vi.mocked(getSession).mockResolvedValue(meta)
+      await act(async () => api.ensureSession(id, 'hi'))
+      expect(vi.mocked(ensureSession).mock.calls[0]?.[0]).toMatchObject({
+        session_id: id,
+        harness: 'alpha',
+      })
+      // Fixed once the session exists (D5): a later pick changes nothing.
+      await act(async () => api.setHarness(id, 'iii', null))
+      expect(api.conversations.find((c) => c.id === id)?.harness).toBe('alpha')
+    } finally {
+      setChatCapabilitiesForTests(null)
+    }
+  })
+
+  it('sends no harness to an engine without the catalogue, and starts on the default', async () => {
+    await boot()
+    const { id } = newChat()
+    const meta: SessionMeta = {
+      session_id: id,
+      title: 'hi',
+      description: '',
+      status: 'idle',
+      metadata: {},
+      created_at: 1,
+      updated_at: 1,
+      message_count: 0,
+    }
+    vi.mocked(ensureSession).mockResolvedValue({ meta } as never)
+    vi.mocked(getSession).mockResolvedValue(meta)
+    await act(async () => api.ensureSession(id, 'hi'))
+    expect(vi.mocked(ensureSession).mock.calls[0]?.[0]).not.toHaveProperty(
+      'harness',
+    )
   })
 })

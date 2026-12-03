@@ -120,8 +120,20 @@ lists; the write and its event happen all the same. Write metadata with
 `session::list` accepts `roots: true` to keep only sessions whose metadata
 has no `spawned_by` key (missing or empty metadata qualifies). Omit `roots`
 or set it to false to include sub-agents. This combines with `status`,
-`kinds` and `metadata` filters before ordering and pagination, so `limit`
-counts matching root sessions.
+`kinds`, `harnesses` and `metadata` filters before ordering and pagination,
+so `limit` counts matching root sessions.
+
+A session records the harness that runs it: the agent loop, its tools and
+its sign-in. `session::create` and `session::ensure` take `harness` (a worker
+name: lowercase letters, digits and `-`, starting with a letter, at most 64
+characters; anything else is `session/invalid_request`) and store it only
+when they create the session; it never changes afterwards, `fork` copies it,
+and `session::on-created` carries it. `iii` is the harness worker's own loop.
+A session created without one (every session written before the field, and
+those an older caller creates) runs in the harness its `metadata.agent`
+names (`claude-code`, `pi` and `devin` write it), else in `iii`.
+`session::list { harnesses: [...] }` matches on that same reading, so
+`harnesses: ["iii"]` finds the old chats too; `[]` matches nothing.
 
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render

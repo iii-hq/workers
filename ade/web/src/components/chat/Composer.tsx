@@ -44,11 +44,16 @@ import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
 import {
+  ALL_HARNESS_CAPABILITIES,
+  type HarnessCapabilities,
+} from '@/lib/harnesses'
+import {
   bindingMatchesEvent,
   formatBinding,
   shortcutPlatform,
 } from '@/lib/keybindings/bindings'
 import type { MentionSearchContext } from '@/lib/mentions/types'
+import type { ProviderListEntry } from '@/lib/models-catalog'
 import { type SendKey, sendBinding, useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
 import type {
@@ -424,6 +429,25 @@ interface ComposerProps {
    */
   composerActions?: ReactNode
   agentPicker?: ReactNode
+  /**
+   * The Harness chip (chat harnesses M2), first in the bar: who runs this
+   * conversation. Absent on an engine without the harness catalogue.
+   */
+  harnessPicker?: ReactNode
+  /**
+   * The controls the conversation's harness takes (D10): without `model`
+   * there is no model picker, without `effort` no effort slider, without
+   * `attachments` no attach button. Absent = every control.
+   */
+  harnessControls?: HarnessCapabilities
+  /**
+   * The model picker's groups when the list is not the chat context's (a
+   * conversation on another harness, D15): that harness's providers, with
+   * no provider setup (which configures iii's model layer).
+   */
+  modelProviders?: ProviderListEntry[]
+  /** The line under a new chat's composer: who runs it. */
+  harnessNote?: ReactNode
   /** Starter prompts fill this composer without sending. */
   showSuggestions?: boolean
   /**
@@ -540,6 +564,10 @@ export function Composer({
   syncedAttachments,
   composerActions,
   agentPicker,
+  harnessPicker,
+  harnessControls = ALL_HARNESS_CAPABILITIES,
+  modelProviders,
+  harnessNote,
   showSuggestions = false,
   composerControls,
   projectControls,
@@ -1002,8 +1030,9 @@ export function Composer({
   // ⌘⇧/ steps the effort to the next level the model offers, wrapping; the
   // menu's footer names the chord and does the same on click.
   const selectedOption = modelOptions.find((option) => option.id === model)
+  const takesEffort = harnessControls.model && harnessControls.effort
   const cycleEffort = useCallback(() => {
-    if (optionsDisabled || modelLocked || lockedModel) return
+    if (!takesEffort || optionsDisabled || modelLocked || lockedModel) return
     const levels = effortOptionsFor(selectedOption).filter(
       (option) => !option.disabled,
     )
@@ -1012,6 +1041,7 @@ export function Composer({
     const next = levels[(at + 1) % levels.length]
     if (next) onThinkingLevelChange(next.effort)
   }, [
+    takesEffort,
     optionsDisabled,
     modelLocked,
     lockedModel,
@@ -1161,6 +1191,7 @@ export function Composer({
         }
         disabled={inputDisabled}
         autoFocus={autoFocus}
+        slashCompact={harnessControls.compact}
         externalInput={externalInput}
         composerId={composerId}
         initialContent={resolvedInitialContent}
@@ -1292,10 +1323,11 @@ export function Composer({
                 >
                   <Plus className="size-5 shrink-0" aria-hidden />
                 </button>
+                {harnessPicker}
                 <ComposerActionsSlot layout="narrow">
                   {agentPicker}
                 </ComposerActionsSlot>
-                {lockedModel ? (
+                {!harnessControls.model ? null : lockedModel ? (
                   // The narrowest panes shed it like the picker (the
                   // `composer-mobile-model` rule).
                   <span className="composer-mobile-model flex min-w-0 shrink">
@@ -1316,6 +1348,9 @@ export function Composer({
                     disabled={optionsDisabled || modelLocked}
                     loading={catalogLoading}
                     showRefresh={false}
+                    showReasoningEffort={harnessControls.effort}
+                    providers={modelProviders}
+                    showProviderConfiguration={modelProviders === undefined}
                     triggerAppearance="subtle"
                     className="composer-mobile-model min-w-0 shrink"
                   />
@@ -1358,7 +1393,8 @@ export function Composer({
  mode), each on its own named row in the popover. */}
           <div className="composer-desktop-toolbar hidden min-w-0 items-center gap-1 px-2 pb-2 sm:flex">
             <div className="flex min-w-0 flex-1 items-center gap-1">
-              {lockedModel ? (
+              {harnessPicker}
+              {!harnessControls.model ? null : lockedModel ? (
                 <LockedModelLabel
                   label={lockedModel.label}
                   hint={lockedModel.hint}
@@ -1375,6 +1411,9 @@ export function Composer({
                   disabled={optionsDisabled || modelLocked}
                   loading={catalogLoading}
                   showRefresh={false}
+                  showReasoningEffort={harnessControls.effort}
+                  providers={modelProviders}
+                  showProviderConfiguration={modelProviders === undefined}
                   triggerAppearance="subtle"
                   className="min-w-0 max-w-[24rem]"
                 />
@@ -1410,11 +1449,13 @@ export function Composer({
               <ComposerActionsSlot layout="wide">
                 {composerActions}
               </ComposerActionsSlot>
-              <AttachmentButton
-                onAttach={handleAttach}
-                disabled={inputDisabled}
-                className={toolbarIconButtonClass}
-              />
+              {harnessControls.attachments ? (
+                <AttachmentButton
+                  onAttach={handleAttach}
+                  disabled={inputDisabled}
+                  className={toolbarIconButtonClass}
+                />
+              ) : null}
               {/* ONE action button. Mid-stream the slot shows Stop, but the moment
  the composer holds queueable content (text or attachments) it
  flips to send — the editor advertises "queue a message…", and the
@@ -1424,6 +1465,14 @@ export function Composer({
           </div>
         </div>
       </div>
+      {showSuggestions && harnessNote && !cardHidden ? (
+        <p
+          data-harness-note
+          className="mt-3 px-4 text-center text-xs leading-5 text-pretty text-ink-faint"
+        >
+          {harnessNote}
+        </p>
+      ) : null}
       {/* The prompts stay mounted while a draft exists — faded and inert —
  because the welcome stack is centred: unmounting them on the first
  keystroke would shrink the stack and drop the composer mid-type. */}
@@ -1483,7 +1532,9 @@ export function Composer({
         defaultWorkingDir={defaultWorkingDir}
         worktreePicker={worktreePicker}
         disabled={optionsDisabled}
-        modelDisabled={modelLocked || lockedModel !== undefined}
+        modelDisabled={
+          modelLocked || lockedModel !== undefined || !harnessControls.model
+        }
         onModelChange={onModelChange}
         onMemoryBankChange={onMemoryBankChange}
         onWorkingDirChange={onWorkingDirChange}
@@ -1492,7 +1543,7 @@ export function Composer({
         attachDisabled={inputDisabled}
         controls={composerControls}
         onAttachFiles={
-          mobileLayout
+          mobileLayout && harnessControls.attachments
             ? () => {
                 // Inside the tap, so the browser lets the picker open.
                 attachInputRef.current?.click()

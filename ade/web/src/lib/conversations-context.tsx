@@ -44,6 +44,7 @@ import type { ChatBackend } from '@/lib/backend'
 import { getDefaultBackend } from '@/lib/backend'
 import { hasWorkingConversation } from '@/lib/chat-activity'
 import { SIDE_CHAT_KEEP_KEY, SIDE_CHAT_QUESTION_KEY } from '@/lib/chat-aside'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { requestChatShown } from '@/lib/chat-requests'
 import { requestComposerFocus } from '@/lib/composer-insert'
 import { composerModelFor } from '@/lib/composer-model'
@@ -83,6 +84,8 @@ interface ConversationsContextValue extends ConversationsApi {
    */
   refreshModels: (providerId?: string) => Promise<void>
   refreshingModels: boolean
+  /** The model a new chat on iii starts on right now (the last one used, else the list's best). */
+  newChatModel: () => string | null
   /**
    * Presence of the `harness` worker plus the in-app install lifecycle.
    * Powers the chat empty state (install / configure / ready). Only live on
@@ -161,6 +164,7 @@ export function ConversationsProvider({
 }: ConversationsProviderProps) {
   const harnessStatus = useHarnessStatus(backend.id === 'real')
   const harnessAvailable = isHarnessAvailable(harnessStatus)
+  const chatCapabilities = useChatCapabilities(backend.id === 'real')
   const approvalGateAvailable = isApprovalGateAvailable(
     useApprovalGateStatus(backend.id === 'real'),
   )
@@ -191,7 +195,11 @@ export function ConversationsProvider({
     catalogLoading,
     presentProviders,
     refresh,
-  } = useModelPickerSource(backend.id, harnessAvailable)
+  } = useModelPickerSource(backend.id, harnessAvailable, {
+    // The model list is iii's (chat harnesses D15): through the harness when
+    // the engine has it, else llm-router as before.
+    viaHarness: chatCapabilities.harnessModels,
+  })
   // Conversations are backed by the session-manager worker on the real
   // backend; mocks stay in-memory. A real backend WITHOUT session-manager
   // (an engine + console with no agent stack) stays in-memory too: every
@@ -417,6 +425,7 @@ export function ConversationsProvider({
     presentProviders,
     refreshModels,
     refreshingModels,
+    newChatModel: () => startingModelRef.current(),
     harnessStatus,
     approvalGateAvailable,
     shellAvailable,

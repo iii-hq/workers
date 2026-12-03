@@ -358,10 +358,16 @@ impl TurnEvents {
             crate::functions::chat_settings::ON_CHANGED_DESC,
             schema_value::<crate::functions::chat_settings::ChatSettingsChangedEvent>(),
         );
+        register_event(
+            iii,
+            crate::functions::harnesses::ON_MODELS_CHANGED_FN,
+            crate::functions::harnesses::ON_MODELS_CHANGED_DESC,
+            schema_value::<crate::functions::harnesses::ModelsChangedEvent>(),
+        );
         tracing::info!(
             "registered harness::on-ready / on-turn-started / on-turn-completed / \
              on-message-queued / on-observers-changed / on-session-tree-deletion / on-compaction / \
-             projects::on-changed / chat-settings::on-changed"
+             projects::on-changed / chat-settings::on-changed / harnesses::on-models-changed"
         );
 
         Self {

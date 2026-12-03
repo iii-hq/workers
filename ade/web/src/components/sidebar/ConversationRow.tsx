@@ -15,6 +15,7 @@ import type { CSSProperties, DragEvent } from 'react'
 import { useRef, useState } from 'react'
 import { SUBAGENT_ICON_COMPONENTS } from '@/components/chat/ActiveSubagentChips'
 import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'
+import { HarnessMark } from '@/components/chat/HarnessMark'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import {
   DropdownMenu,
@@ -35,8 +36,15 @@ import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { type ChatProject, NO_PROJECT, tildePath } from '@/lib/backend/projects'
 import { isAwaitingAnswer } from '@/lib/chat-activity'
+import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
+import {
+  DEFAULT_HARNESS_ID,
+  type HarnessEntry,
+  harnessEntry,
+  useHarnessCatalog,
+} from '@/lib/harnesses'
 import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
 import type {
@@ -203,6 +211,28 @@ function resolveGlyph(conversation: Conversation, depth: number): RowGlyph {
   return {}
 }
 
+/**
+ * The harness's mark in the glyph's place (chat harnesses D7), on an engine
+ * with the catalogue: a conversation another harness runs always shows its
+ * harness; an iii one shows iii where it has no mark of its own (a plain
+ * chat), and keeps its profile's or sub-agent's glyph, which only iii has
+ * (profiles and kits hold only on iii, D2).
+ */
+function useHarnessMark(
+  conversation: Conversation,
+  depth: number,
+  hasGlyph: boolean,
+): HarnessEntry | null {
+  const caps = useKnownChatCapabilities()
+  const catalog = useHarnessCatalog(caps.harnesses)
+  if (!caps.harnesses) return null
+  const id =
+    conversation.harness ??
+    (conversation.draft ? catalog.default : DEFAULT_HARNESS_ID)
+  if (id === DEFAULT_HARNESS_ID && (hasGlyph || depth > 0)) return null
+  return harnessEntry(catalog, id)
+}
+
 /** Conversation tree row: title, quiet metadata, and a row menu on hover. */
 export function ConversationRow({
   conversation,
@@ -234,6 +264,7 @@ export function ConversationRow({
   const rowRef = useRef<HTMLDivElement>(null)
 
   const glyph = resolveGlyph(conversation, depth)
+  const harnessMark = useHarnessMark(conversation, depth, !!glyph.Icon)
   // An inactive sub-agent (done for now; an observation or the main agent
   // can start it again): a hollow mark and a quieter title, so the live ones
   // above it read first. A main chat at rest is not "done".
@@ -298,7 +329,15 @@ export function ConversationRow({
         }
       }}
     >
-      {glyph.Icon ? (
+      {harnessMark ? (
+        <span
+          className={uiClasses.treeItemIcon}
+          title={`${harnessMark.name} runs this chat`}
+          data-harness-mark={harnessMark.id}
+        >
+          <HarnessMark harnessId={harnessMark.id} name={harnessMark.name} />
+        </span>
+      ) : glyph.Icon ? (
         <span
           className={uiClasses.treeItemIcon}
           data-color={glyph.color}

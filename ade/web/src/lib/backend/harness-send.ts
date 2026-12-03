@@ -130,6 +130,13 @@ export interface HarnessSendRequest {
   provider?: string
   /** Webhook dedupe: a repeated key returns the original `{session_id, turn_id}`. */
   idempotency_key?: string
+  /**
+   * The harness that runs the conversation (harness 1.14.0): `iii` runs as
+   * before; another id is `unsupported_harness`, and `iii` for a session
+   * another harness runs is `harness_mismatch`. Sent only to an engine with
+   * the harness catalogue.
+   */
+  harness?: string
   session?: HarnessSessionInit
   options?: HarnessSendOptions
 }

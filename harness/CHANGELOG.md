@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.14.0
+
+### Added
+
+- **Harnesses** (tech-specs/2026-12-chat-harnesses). `harness::harnesses::list {}`
+  (internal) answers the harnesses a Chat conversation can run in, `{ default: "iii",
+  harnesses: [{ id, name, description, worker, state, detail?, capabilities }] }`: `iii`,
+  this worker's own loop, first, then every harness an agent worker describes with
+  `<namespace>::harness::describe` (3 s each; a malformed, reserved or repeated
+  description is left out). `state` is `ready`, `sign_in`, `install` or `soon`;
+  `capabilities` are the composer controls (`model`, `effort`, `profiles`,
+  `attachments`, `compact`, `stop`, each a boolean).
+- `harness::harnesses::models { harness? }` (internal) answers the models a conversation
+  in a harness can pick, `{ harness, providers, models }` in the shape of llm-router's
+  catalogue: for `iii`, `router::provider::list` and `router::models::list` passed
+  through; for another harness, its `<namespace>::harness::models`. The Chat's model
+  picker reads it instead of the router. `harness::harnesses::on-models-changed
+  { harness, provider? }` announces a change (for `iii`, llm-router's model and
+  provider change events, which the harness now observes).
+- `harness::send` takes `harness`. Only `iii` runs here: another id is refused with
+  `unsupported_harness`, and `iii` for a session another harness runs with
+  `harness_mismatch` (both `harness/rejected`). Without it, a send runs as before.
+- Every session this worker creates (sends, sub-agents, side chats) records
+  `harness: "iii"` through `session::create` / `session::ensure` (session-manager 1.4.0;
+  an older one ignores it).
+
 ## 1.13.0
 
 ### Added

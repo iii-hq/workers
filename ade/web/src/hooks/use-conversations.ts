@@ -70,6 +70,7 @@ import {
   formatLineRange,
   parseFileMentionInner,
 } from '@/lib/file-mention-token'
+import { getHarnessCatalog, sessionHarnessId } from '@/lib/harnesses'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
@@ -878,6 +879,7 @@ function conversationFromMeta(
         : null,
     systemPrompt,
     agentProfile,
+    harness: sessionHarnessId(meta),
     skills,
     legacySkillMigration,
     started,
@@ -1233,6 +1235,7 @@ export function mergeConversationMeta(
       memoryBank: existing.memoryBank,
       systemPrompt: existing.systemPrompt,
       agentProfile: existing.agentProfile,
+      harness: existing.harness,
       skills: existing.skills,
       legacySkillMigration: existing.legacySkillMigration,
       sessionMetadata: existing.sessionMetadata,
@@ -1419,6 +1422,12 @@ export interface ConversationsApi {
     options?: AgentProfileChangeOptions,
   ) => void
   setSkills: (id: string, skills: string[] | undefined) => void
+  /**
+   * The harness a new chat runs on, with the model it starts on there
+   * (that harness's list). A draft only: the harness is fixed once the
+   * session exists (chat harnesses D5).
+   */
+  setHarness: (id: string, harness: string, model: ModelId | null) => void
   /** Per-session working directory; null clears a scope that is no longer usable. */
   setWorkingDir: (id: string, dir: string | null) => void
   /**
@@ -3426,6 +3435,15 @@ export function useConversations(
     [editMeta],
   )
 
+  const setHarness = useCallback(
+    (id: string, harness: string, model: ModelId | null) => {
+      patchConversation(id, (c) =>
+        c.draft && c.harness !== harness ? { ...c, harness, model } : c,
+      )
+    },
+    [patchConversation],
+  )
+
   const setSkills = useCallback(
     (id: string, skills: string[] | undefined) => {
       const normalized = skills?.length ? skills : undefined
@@ -3729,6 +3747,11 @@ export function useConversations(
           // A chat someone starts here is a user session; automations and
           // the e2e suite name their own kind when they create theirs.
           kind: 'user',
+          // The harness the person picked (or the default), recorded by the
+          // one that creates the session (chat harnesses D14).
+          ...(getChatCapabilities().harnesses
+            ? { harness: conv.harness ?? getHarnessCatalog().default }
+            : {}),
         })
         // The chat the person started last is what the next one starts on,
         // so a provider they chose sticks instead of falling back to a default.
@@ -4016,6 +4039,7 @@ export function useConversations(
     setSystemPrompt,
     setAgentProfile,
     setSkills,
+    setHarness,
     setWorkingDir,
     prefillWorkingDir,
     appendMessage,

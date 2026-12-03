@@ -120,6 +120,10 @@ pub struct SessionCreatedEvent {
     /// Source session id when created by fork.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<String>,
+    /// The harness recorded at creation (`SessionMeta.harness`); absent when
+    /// none was, which reads as `metadata.agent`, then `iii`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
     pub created_at: i64,
 }
 
@@ -822,6 +826,7 @@ mod tests {
                     description: "d".into(),
                     status: SessionStatus::Idle,
                     forked_from: Some("s_0".into()),
+                    harness: Some("iii".into()),
                     created_at: 7,
                 }),
                 session_metadata: Some(map(json!({ "owner": "u_1" }))),

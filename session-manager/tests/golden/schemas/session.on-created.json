@@ -30,6 +30,13 @@
           "null"
         ]
       },
+      "harness": {
+        "description": "The harness recorded at creation (`SessionMeta.harness`); absent when none was, which reads as `metadata.agent`, then `iii`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       },
@@ -88,6 +95,13 @@
       },
       "forked_from": {
         "description": "Source session id when created by fork.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "harness": {
+        "description": "The harness recorded at creation (`SessionMeta.harness`); absent when none was, which reads as `metadata.agent`, then `iii`.",
         "type": [
           "string",
           "null"

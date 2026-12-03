@@ -93,6 +93,49 @@ Feature: session::list — pagination, ordering and filters
       """
     Then the response field "sessions" has length 0
 
+  # Prevents: the Chat's harness filter missing conversations made before
+  # the field existed — an unrecorded harness reads as metadata.agent
+  # (claude-code, pi and devin write it), then iii.
+  Scenario: harnesses filters on the recorded harness, then metadata.agent, then iii
+    Given a bare session
+    And a session created with:
+      """
+      { "harness": "iii" }
+      """
+    And a session created with:
+      """
+      { "metadata": { "agent": "claude-code", "parent_session_id": "s_001" } }
+      """
+    And a session created with:
+      """
+      { "harness": "codex", "metadata": { "agent": "claude-code" } }
+      """
+    When I call "session::list" with:
+      """
+      { "harnesses": ["iii"], "order": "created_asc" }
+      """
+    Then the response field "sessions" has length 2
+    And the response field "sessions.0.session_id" is "s_001"
+    And the response field "sessions.1.session_id" is "s_002"
+    When I call "session::list" with:
+      """
+      { "harnesses": ["claude-code"] }
+      """
+    Then the response field "sessions" has length 1
+    And the response field "sessions.0.session_id" is "s_003"
+    When I call "session::list" with:
+      """
+      { "harnesses": ["codex", "claude-code"] }
+      """
+    Then the response field "sessions" has length 2
+    When I call "session::list" with:
+      """
+      { "harnesses": [] }
+      """
+    Then the response field "sessions" has length 0
+    When I call "session::list" with "{}"
+    Then the response field "sessions" has length 4
+
   # Prevents: tenancy leaks through list — the metadata filter must be
   # subset equality, not best-effort.
   Scenario: metadata filters by subset equality

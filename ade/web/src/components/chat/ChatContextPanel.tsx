@@ -1401,7 +1401,7 @@ export function ChatContextPanel({
       subagentTotal > 0 ? (
         <Section
           id="subagents"
-          label="Subagents"
+          label="Agents"
           count={subagentTotal}
           extra={
             activeCount > 0 ? (
@@ -1734,7 +1734,7 @@ export function ChatContextPanel({
             compact
             icon={Layers}
             title="Nothing gathered yet"
-            description="Links, files, images, subagents and pull requests from this conversation show up here."
+            description="Links, files, images, agents and pull requests from this conversation show up here."
           />
         ) : null}
         {landBlocked && workingDir ? (

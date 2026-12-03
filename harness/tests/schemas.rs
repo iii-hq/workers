@@ -115,6 +115,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::autocompact::log",
             "harness::budget::get",
             "harness::budget::delete",
+            "harness::harnesses::list",
+            "harness::harnesses::models",
         ]
     );
 }

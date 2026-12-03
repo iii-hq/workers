@@ -156,9 +156,12 @@ pub struct SendRequest {
     /// The incoming user message text.
     pub message: MessageInput,
     /// Required on a new session unless `options.agent` supplies a model;
-    /// an existing session inherits its last turn's model when omitted.
+    /// an existing session inherits its last turn's model when omitted. The
+    /// `id` of a row of `harness::harnesses::models`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The model's group: the `provider` of its `harness::harnesses::models`
+    /// row. Omit to let the model id pick it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// Webhook dedupe: a repeated key returns the original `{session_id,
@@ -170,6 +173,13 @@ pub struct SendRequest {
     pub session: Option<SessionInit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<SendOptions>,
+    /// The harness that runs the conversation (`harness::harnesses::list`).
+    /// Only `iii`, this worker's own loop, runs here: another id is refused
+    /// with `unsupported_harness`, and `iii` for a session another harness
+    /// runs with `harness_mismatch`. Omit for `iii`. Every session this
+    /// worker creates records `harness: "iii"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
 }
 
 /// An effort the harness resolves from the model's catalog row.
@@ -342,6 +352,7 @@ async fn handle_with_delivery_lock(
             "ask: and ask-expiry: idempotency keys are reserved for harness ask delivery".into(),
         ));
     }
+    super::harnesses::check_send_harness(req.harness.as_deref())?;
     if let Some(command) = compact_command(&req.message) {
         return start_compaction(deps, req, command).await;
     }
@@ -756,6 +767,7 @@ async fn start_with_delivery_lock(
             let ensured = session
                 .ensure(id, title.as_deref(), metadata.as_ref(), kind.as_deref())
                 .await?;
+            super::harnesses::check_session_harness(req.harness.as_deref(), id, &ensured.harness)?;
             // Console materialises its draft before calling harness::send, so
             // ensure cannot apply the authoritative Directory snapshot, nor a
             // response language pinned by this send, on creation. Merge them
@@ -1709,6 +1721,7 @@ pub(crate) async fn next_turn_options(
         idempotency_key: None,
         session: None,
         options: None,
+        harness: None,
     };
     let functions = send_functions(cfg, &req, prev.options.functions.as_ref()).cloned();
     let (model, provider) = resolve_model_route(None, &req, Some(&prev.options), None)?;
@@ -3018,6 +3031,7 @@ mod tests {
             idempotency_key: None,
             session: None,
             options: Some(SendOptions::default()),
+            harness: None,
         };
         let opts = build_options(
             &cfg,
@@ -3047,6 +3061,7 @@ mod tests {
                 system_prompt_strategy: Some(SystemPromptStrategy::Override),
                 ..Default::default()
             }),
+            harness: None,
         };
         let opts = build_options(
             &cfg,
@@ -3744,6 +3759,7 @@ mod tests {
                 }),
                 ..Default::default()
             }),
+            harness: None,
         };
         let opts = build_options(&cfg, &req, "m".into(), None, None, crate::prompt::DEFAULT);
         let compiled = policy::CompiledPolicy::from(opts.functions.as_ref());
@@ -3767,6 +3783,7 @@ mod tests {
                 provider_options: Some(serde_json::from_value(provider_options).unwrap()),
                 ..Default::default()
             }),
+            harness: None,
         };
         let build = |req: &SendRequest| {
             build_options(
@@ -3813,6 +3830,7 @@ mod tests {
                 system_prompt_strategy: Some(SystemPromptStrategy::Enrich),
                 ..Default::default()
             }),
+            harness: None,
         };
         let opts = build_options(
             &cfg,
@@ -3838,6 +3856,7 @@ mod tests {
                 idempotency_key: None,
                 session: None,
                 options: None,
+                harness: None,
             },
             "m".into(),
             None,
@@ -3990,6 +4009,7 @@ mod tests {
             idempotency_key: None,
             session: None,
             options: Some(options),
+            harness: None,
         }
     }
 
@@ -4082,6 +4102,7 @@ mod tests {
             idempotency_key: None,
             session: None,
             options: None,
+            harness: None,
         }
     }
 

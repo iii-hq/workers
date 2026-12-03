@@ -60,6 +60,7 @@ import { AttachmentChip } from './AttachmentChip'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
 import { MemoryChip } from './MemoryChip'
 import { ModelMark } from './ModelMark'
+import { ReplyHarnessContext, replyRunsLabel } from './reply-harness'
 import { SystemNotice } from './SystemNotice'
 import { ThoughtMessage } from './ThoughtMessage'
 import { useSmoothText } from './use-smooth-text'
@@ -910,6 +911,7 @@ function ReplyFooter({
 }) {
   const sideChat = useContext(AskInSideChatContext)
   const sideReplies = useContext(SideChatRepliesContext)
+  const replyHarness = useContext(ReplyHarnessContext)
   const fork = sideChat?.fork
   const forkHere = fork ? () => fork(entryIdOfMessage(message.id)) : undefined
   const openFile = useOpenMessageFile()
@@ -924,6 +926,18 @@ function ReplyFooter({
   return (
     <footer className="chat-reply-footer" data-reply-footer="">
       <span className="chat-reply-meta" data-reply-meta="">
+        {replyHarness ? (
+          <>
+            <Hint label="The chat's harness and this reply's model" side="top">
+              <span data-reply-runs="">
+                {replyRunsLabel(replyHarness, message)}
+              </span>
+            </Hint>
+            <span className="chat-reply-meta__dot" aria-hidden>
+              ·
+            </span>
+          </>
+        ) : null}
         {turnDurationMs !== null ? (
           <>
             <Hint label="Time from your message to this reply" side="top">

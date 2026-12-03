@@ -204,6 +204,7 @@ async fn imported_session_start_requires_explicit_runtime_options() {
             idempotency_key: None,
             session: None,
             options: None,
+            harness: None,
         },
     )
     .await
@@ -238,6 +239,7 @@ async fn imported_session_start_requires_explicit_runtime_options() {
                 metadata: Some(json!({ "fs_scope": { "root": "/workspace" } })),
                 ..Default::default()
             }),
+            harness: None,
         },
     )
     .await
@@ -255,6 +257,7 @@ async fn imported_session_start_requires_explicit_runtime_options() {
             idempotency_key: None,
             session: None,
             options: None,
+            harness: None,
         },
     )
     .await
@@ -288,6 +291,7 @@ async fn imported_session_start_requires_explicit_runtime_options() {
                 idempotency_key: None,
                 session: None,
                 options,
+                harness: None,
             },
         )
         .await

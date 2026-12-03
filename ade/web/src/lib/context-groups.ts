@@ -8,7 +8,9 @@ export type ContextGroup = (typeof CONTEXT_GROUPS)[number]
 
 const GROUP_LABELS: Record<ContextGroup, string> = {
   sidechats: 'Sidechats',
-  subagents: 'Subagents',
+  // Every session this conversation opened, of its own harness or another
+  // (chat harnesses D8); the id stays `subagents` for the saved layout.
+  subagents: 'Agents',
   prs: 'Pull requests',
   links: 'Links',
   attachments: 'Attachments',
