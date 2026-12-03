@@ -486,6 +486,26 @@ async fn set_mode(engine: &Engine, session_id: &str, mode: &str) -> Result<Strin
         .map_err(err)
 }
 
+/// Remove held message `id` (`:queue`). Its session is captured before the
+/// removal; if the message owned the field, that edit ends and the draft it
+/// set aside comes back. Returns the session, whose queue should move on.
+fn remove_held(
+    outbox: &mut Outbox,
+    field: &mut Field,
+    composer: &mut Composer,
+    id: &str,
+) -> Option<String> {
+    let session_id = outbox.session_of(id).map(str::to_string);
+    if !outbox.remove(id) {
+        return None;
+    }
+    if field.editing() == Some(id) {
+        field.end_edit(composer);
+        outbox.end_edit();
+    }
+    session_id
+}
+
 fn err(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
@@ -2140,8 +2160,16 @@ impl App {
             }
             Purpose::Tree | Purpose::Session => self.open_session(value),
             Purpose::Queue if value.starts_with(HELD_PREFIX) => {
-                if self.outbox.remove(&value) {
+                if let Some(session_id) = remove_held(
+                    &mut self.outbox,
+                    &mut self.field,
+                    &mut self.composer,
+                    &value,
+                ) {
                     self.notify("Held message removed", Tone::Info);
+                    // The rest of its queue goes on, through the usual
+                    // stall and in-flight checks.
+                    self.drain(&session_id);
                 }
             }
             Purpose::Queue => {
@@ -3132,6 +3160,30 @@ mod tests {
         let first = card_allows(&mut card, &replacement);
         let second = card_allows(&mut card, &replacement);
         assert_eq!((first, second, card), (false, false, None));
+    }
+
+    #[test]
+    fn removing_the_held_message_being_edited_ends_the_edit_and_frees_its_queue() {
+        let mut outbox = Outbox::default();
+        let mut field = Field::default();
+        let mut composer = Composer::default();
+        composer.set("my draft");
+        outbox.hold("s", "one".to_string(), None);
+        outbox.hold("s", "two".to_string(), None);
+        let first = outbox.held("s")[0].id.clone();
+        outbox.begin_edit(&first);
+        field.begin_edit(&mut composer, first.clone(), Some("s".to_string()), "one");
+        let session = remove_held(&mut outbox, &mut field, &mut composer, &first);
+        let next = outbox.next("s", false).map(|h| h.text);
+        assert_eq!(
+            (
+                session.as_deref(),
+                composer.text(),
+                field.editing(),
+                next.as_deref()
+            ),
+            (Some("s"), "my draft".to_string(), None, Some("two"))
+        );
     }
 
     #[test]
