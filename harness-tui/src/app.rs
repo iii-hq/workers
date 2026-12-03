@@ -509,9 +509,11 @@ fn remove_held(
 
 /// The key the person's draft goes out with when it is the text of a
 /// failed send to `current`, sent again unchanged. Only the draft
-/// submission takes it; generated text (answers) never reaches this.
+/// submission takes it; generated text (answers) never reaches this. With
+/// no conversation open the key is still taken, so it never outlives the
+/// send and turns a later message into a retry.
 fn draft_key(field: &mut Field, current: Option<&str>, text: &str) -> Option<String> {
-    field.take_key(current?, text)
+    field.take_key(current.unwrap_or_default(), text)
 }
 
 /// A free-text answer starts with `text`: it takes the field, and the
@@ -3369,6 +3371,18 @@ mod tests {
             function_id: "shell::exec".to_string(),
             arguments: Value::Null,
         }
+    }
+
+    #[test]
+    fn a_send_with_no_conversation_open_drops_the_retry_key() {
+        let mut field = Field::default();
+        let mut composer = Composer::default();
+        field.restore_failed(&mut composer, "x", "hi", "msg-1");
+        // Sent while no conversation is open: the key is dropped, not kept.
+        let none_open = draft_key(&mut field, None, "hi");
+        // The same text sent to x later is a new message.
+        let later = draft_key(&mut field, Some("x"), "hi");
+        assert_eq!((none_open, later), (None, None));
     }
 
     #[test]
