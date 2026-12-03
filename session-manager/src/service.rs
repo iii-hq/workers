@@ -2351,7 +2351,6 @@ mod tests {
                 warnings: None,
                 usage: None,
                 agent: None,
-                streaming: false,
                 model: "m".into(),
                 provider: "p".into(),
                 timestamp: 1_000,
