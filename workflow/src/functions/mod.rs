@@ -288,7 +288,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             let d = d.clone();
             async move { tick::handle(&d, req).await.map_err(Error::from) }
         })
-        .description("Internal durable workflow step."),
+        .description("Internal durable workflow step.")
+        .metadata(serde_json::json!({ "internal": true })),
     );
     let d = deps.clone();
     iii.register_function(
@@ -375,7 +376,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             let d = d.clone();
             async move { sweep::handle(&d, req).await.map_err(Error::from) }
         })
-        .description(sweep::SWEEP_DESC),
+        .description(sweep::SWEEP_DESC)
+        .metadata(serde_json::json!({ "internal": true })),
     );
     let d = deps.clone();
     iii.register_function(
@@ -387,7 +389,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
                 async move { wake::handle(&d, req).await.map_err(Error::from) }
             },
         )
-        .description(wake::WAKE_DESC),
+        .description(wake::WAKE_DESC)
+        .metadata(serde_json::json!({ "internal": true })),
     );
 
     iii.register_function(
@@ -399,7 +402,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             "Internal pre_call hook on workflow::start, workflow::list and workflow-result::submit: \
              stamps the caller's session and folder into the arguments. Always continues; not \
              called directly.",
-        ),
+        )
+        .metadata(serde_json::json!({ "internal": true })),
     );
 
     let d = deps.clone();
@@ -419,7 +423,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             let d = d.clone();
             async move { validate_result::handle(&d, event).await }
         })
-        .description(validate_result::VALIDATE_RESULT_DESC),
+        .description(validate_result::VALIDATE_RESULT_DESC)
+        .metadata(serde_json::json!({ "internal": true })),
     );
 
     let d = deps.clone();
@@ -429,7 +434,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             let d = d.clone();
             async move { inject_result_contract::handle(&d, event).await }
         })
-        .description(inject_result_contract::RESULT_CONTRACT_DESC),
+        .description(inject_result_contract::RESULT_CONTRACT_DESC)
+        .metadata(serde_json::json!({ "internal": true })),
     );
 
     crate::events::register_run_completed(iii, deps);
@@ -439,7 +445,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
         RegisterFunction::new_async(move |event: inject_guidance::PreGenerateEvent| async move {
             inject_guidance::handle(event).await
         })
-        .description(inject_guidance::GUIDANCE_HOOK_DESC),
+        .description(inject_guidance::GUIDANCE_HOOK_DESC)
+        .metadata(serde_json::json!({ "internal": true })),
     );
 }
 
