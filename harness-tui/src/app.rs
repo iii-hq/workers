@@ -398,7 +398,6 @@ pub struct App {
 
     pub composer: Composer,
     history: Vec<String>,
-    history_pos: Option<usize>,
 
     pub models: Vec<ModelInfo>,
     pub providers: Vec<ProviderInfo>,
@@ -437,7 +436,6 @@ pub struct App {
     pub command_line: Option<Composer>,
     register: String,
     register_linewise: bool,
-    insert_snap: bool,
     /// A conversation this TUI started, titled from its first message once
     /// `harness::send` has created it.
     title_for: Option<(String, String)>,
@@ -570,7 +568,6 @@ impl App {
             fetching: HashSet::new(),
             composer: Composer::default(),
             history: Vec::new(),
-            history_pos: None,
             models: Vec::new(),
             providers: Vec::new(),
             agents: Vec::new(),
@@ -598,7 +595,6 @@ impl App {
             command_line: None,
             register: String::new(),
             register_linewise: false,
-            insert_snap: false,
             quit_armed: None,
             title_for: None,
             _global_subs: Vec::new(),
@@ -1452,7 +1448,7 @@ impl App {
         // A fresh field: undo must not bring the sent text back.
         self.composer = Composer::default();
         self.history.push(text.clone());
-        self.history_pos = None;
+        self.field.history_pos = None;
         self.send_text(text);
     }
 
@@ -2286,7 +2282,7 @@ impl App {
         if self.history.last() != Some(&text) {
             self.history.push(text);
         }
-        self.history_pos = None;
+        self.field.history_pos = None;
     }
 
     /// The question goes away (answered elsewhere, dismissed, the turn

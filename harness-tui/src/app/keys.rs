@@ -232,7 +232,7 @@ impl App {
                 // the draft set aside when the edit began comes back.
                 self.cancel_queued_edit();
                 self.suggest = None;
-                self.insert_snap = false;
+                self.field.insert_snap = false;
                 self.quit_armed = None;
                 return;
             }
@@ -250,7 +250,7 @@ impl App {
                 self.suggest = None;
                 // The next edit opens its own undo point, and quitting needs
                 // two presses on the empty field from here.
-                self.insert_snap = false;
+                self.field.insert_snap = false;
                 self.quit_armed = None;
                 return;
             }
@@ -274,14 +274,14 @@ impl App {
 
     pub(crate) fn enter_insert(&mut self) {
         self.mode = Mode::Insert;
-        self.insert_snap = false;
+        self.field.insert_snap = false;
         self.pending.clear();
     }
 
     fn enter_normal(&mut self) {
         self.mode = Mode::Normal;
         self.suggest = None;
-        self.insert_snap = false;
+        self.field.insert_snap = false;
         let at = self.composer.cursor();
         if at > self.composer.line_start(at) {
             self.composer.left();
@@ -291,9 +291,9 @@ impl App {
 
     /// One undo point per insert session, taken before its first change.
     fn begin_edit(&mut self) {
-        if !self.insert_snap {
+        if !self.field.insert_snap {
             self.composer.snapshot();
-            self.insert_snap = true;
+            self.field.insert_snap = true;
         }
     }
 
@@ -467,7 +467,7 @@ impl App {
         match key.code {
             KeyCode::Enter => {
                 self.submit();
-                self.insert_snap = false;
+                self.field.insert_snap = false;
                 return;
             }
             // History and queued edits belong to the draft; in an edit or an
@@ -475,12 +475,14 @@ impl App {
             KeyCode::Up if !self.field.on_draft() => self.composer.up(),
             KeyCode::Down if !self.field.on_draft() => self.composer.down(),
             KeyCode::Up => {
-                if self.composer.is_empty() && self.history_pos.is_none() && self.edit_last_queued()
+                if self.composer.is_empty()
+                    && self.field.history_pos.is_none()
+                    && self.edit_last_queued()
                 {
                     return;
                 }
                 if self.composer.on_first_line()
-                    && (self.composer.is_empty() || self.history_pos.is_some())
+                    && (self.composer.is_empty() || self.field.history_pos.is_some())
                 {
                     self.history_back();
                 } else {
@@ -488,7 +490,7 @@ impl App {
                 }
             }
             KeyCode::Down => {
-                if self.history_pos.is_some() && self.composer.on_last_line() {
+                if self.field.history_pos.is_some() && self.composer.on_last_line() {
                     self.history_forward();
                 } else {
                     self.composer.down();
@@ -600,23 +602,23 @@ impl App {
         if self.history.is_empty() {
             return;
         }
-        let pos = match self.history_pos {
+        let pos = match self.field.history_pos {
             Some(0) => 0,
             Some(p) => p - 1,
             None => self.history.len() - 1,
         };
-        self.history_pos = Some(pos);
+        self.field.history_pos = Some(pos);
         self.composer.set(&self.history[pos]);
     }
 
     fn history_forward(&mut self) {
-        match self.history_pos {
+        match self.field.history_pos {
             Some(p) if p + 1 < self.history.len() => {
-                self.history_pos = Some(p + 1);
+                self.field.history_pos = Some(p + 1);
                 self.composer.set(&self.history[p + 1]);
             }
             _ => {
-                self.history_pos = None;
+                self.field.history_pos = None;
                 self.composer.clear();
             }
         }
@@ -697,7 +699,7 @@ impl App {
                     self.composer.set_cursor(start);
                 }
                 self.enter_insert();
-                self.insert_snap = true;
+                self.field.insert_snap = true;
             }
             ('h', None) => {
                 let at = self.composer.cursor();
@@ -717,7 +719,7 @@ impl App {
             ('j', None) => {
                 for _ in 0..count {
                     if self.composer.on_last_line() {
-                        if self.field.on_draft() && self.history_pos.is_some() {
+                        if self.field.on_draft() && self.field.history_pos.is_some() {
                             self.history_forward();
                         }
                         break;
@@ -733,7 +735,7 @@ impl App {
                         // draft or one already showing history; never an edit
                         // or an answer.
                         if self.field.on_draft()
-                            && (self.composer.is_empty() || self.history_pos.is_some())
+                            && (self.composer.is_empty() || self.field.history_pos.is_some())
                         {
                             self.history_back();
                         }
@@ -789,7 +791,7 @@ impl App {
                 if first == 's' {
                     self.enter_insert();
                     // Only a deletion took the undo point this insert shares.
-                    self.insert_snap = removed;
+                    self.field.insert_snap = removed;
                 } else {
                     self.composer.clamp_normal();
                 }
@@ -802,7 +804,7 @@ impl App {
                 self.register_linewise = false;
                 if first == 'C' {
                     self.enter_insert();
-                    self.insert_snap = true;
+                    self.field.insert_snap = true;
                 } else {
                     self.composer.clamp_normal();
                 }
@@ -815,7 +817,7 @@ impl App {
                 self.register = self.composer.delete_range(start, end);
                 self.register_linewise = true;
                 self.enter_insert();
-                self.insert_snap = true;
+                self.field.insert_snap = true;
             }
             ('d', Some('d')) => self.delete_lines(count),
             ('y', Some('y')) | ('Y', None) => self.yank_lines(count),
@@ -938,7 +940,7 @@ impl App {
                 self.register_linewise = false;
                 if op == 'c' {
                     self.enter_insert();
-                    self.insert_snap = true;
+                    self.field.insert_snap = true;
                 } else {
                     self.composer.clamp_normal();
                 }

@@ -49,6 +49,11 @@ pub(crate) struct Field {
     below: Vec<Suspended>,
     /// The retry key of the draft, after a failed send gave it back.
     draft_key: Option<DraftKey>,
+    /// Per-editor state, reset whenever the field's content is replaced:
+    /// the undo point of the current INSERT session was taken.
+    pub(crate) insert_snap: bool,
+    /// Where Up has walked in the sent history.
+    pub(crate) history_pos: Option<usize>,
 }
 
 impl Default for Field {
@@ -57,6 +62,8 @@ impl Default for Field {
             top: ComposerOwner::Draft,
             below: Vec::new(),
             draft_key: None,
+            insert_snap: false,
+            history_pos: None,
         }
     }
 }
@@ -102,6 +109,13 @@ impl Field {
         }
     }
 
+    /// The field's content was replaced: the per-editor state of the text
+    /// that was there does not carry over.
+    fn replaced(&mut self) {
+        self.insert_snap = false;
+        self.history_pos = None;
+    }
+
     /// Suspend the top owner, as the field holds it, under `owner`.
     fn push(&mut self, composer: &mut Composer, owner: ComposerOwner, text: &str) {
         let below = std::mem::replace(&mut self.top, owner);
@@ -111,6 +125,7 @@ impl Field {
             cursor: composer.cursor(),
         });
         *composer = fresh(text, text.chars().count());
+        self.replaced();
     }
 
     /// The top owner goes; the one below comes back with its text and
@@ -118,6 +133,7 @@ impl Field {
     fn pop(&mut self, composer: &mut Composer) -> Option<ComposerOwner> {
         let below = self.below.pop()?;
         *composer = fresh(&below.text, below.cursor);
+        self.replaced();
         Some(std::mem::replace(&mut self.top, below.owner))
     }
 
@@ -232,6 +248,7 @@ impl Field {
         message_id: &str,
     ) {
         *composer = fresh(text, text.chars().count());
+        self.replaced();
         self.draft_key = Some(DraftKey {
             session: session_id.to_string(),
             text: text.to_string(),
@@ -332,6 +349,33 @@ mod tests {
                 Some("held-1".to_string()),
                 "my draft".to_string()
             )
+        );
+    }
+
+    #[test]
+    fn every_owner_change_resets_the_per_editor_state() {
+        let mut field = Field::default();
+        let mut composer = typed("my draft");
+        let dirty = |field: &mut Field| {
+            field.insert_snap = true;
+            field.history_pos = Some(2);
+        };
+        let clean = |field: &Field| !field.insert_snap && field.history_pos.is_none();
+        dirty(&mut field);
+        edit(&mut field, &mut composer, "held-1", "queued");
+        let pushed = clean(&field);
+        dirty(&mut field);
+        field.begin_answer(&mut composer, "");
+        let answered = clean(&field);
+        dirty(&mut field);
+        field.end_answer(&mut composer);
+        let popped = clean(&field);
+        dirty(&mut field);
+        field.remove_edit(&mut composer, "held-1");
+        let removed = clean(&field);
+        assert_eq!(
+            (pushed, answered, popped, removed),
+            (true, true, true, true)
         );
     }
 
