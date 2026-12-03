@@ -792,6 +792,23 @@ pub fn read(ctx: &Ctx, request: CheckReadRequest) -> Res<CheckRead> {
 /// `iii-cloud/` fix branch no environment tracks: an environment's branch is
 /// pushed by the person's deploy.
 async fn push_fix_branch(ctx: &Ctx, sel: &Selected, commit: &str) -> Res<()> {
+    let branch = fix_branch(ctx, sel).await?;
+    git(
+        &sel.workspace,
+        &[
+            "push",
+            "--force-with-lease",
+            "origin",
+            &format!("{commit}:refs/heads/{branch}"),
+        ],
+    )
+    .await
+    .map(|_| ())
+}
+
+/// The workspace's branch when the check may push it: an `iii-cloud/` branch no environment
+/// tracks. An environment's branch is pushed by the person's deploy only.
+async fn fix_branch(ctx: &Ctx, sel: &Selected) -> Res<String> {
     let branch = git(&sel.workspace, &["rev-parse", "--abbrev-ref", "HEAD"])
         .await?
         .trim()
@@ -818,17 +835,7 @@ async fn push_fix_branch(ctx: &Ctx, sel: &Selected, commit: &str) -> Res<()> {
             format!("{branch} is not a fix branch: the check pushes only an iii-cloud/ branch."),
         ));
     }
-    git(
-        &sel.workspace,
-        &[
-            "push",
-            "--force-with-lease",
-            "origin",
-            &format!("{commit}:refs/heads/{branch}"),
-        ],
-    )
-    .await
-    .map(|_| ())
+    Ok(branch)
 }
 
 /// The environment branch's head on the remote.
@@ -1284,7 +1291,24 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             .trim()
             .to_string(),
     };
-    if request.push.unwrap_or(false) {
+    // The page leaves `push` out: its check pushes when the copy is a worktree on a fix branch
+    // (the push's own rules below), so the page keeps no copy of them.
+    let push = match request.push {
+        Some(p) => p,
+        None => {
+            request.from_page
+                && request.handoff_id.is_none()
+                && request.commit.is_none()
+                && ctx.store.read(|s| {
+                    s.project
+                        .as_ref()
+                        .and_then(|p| p.workspace.as_ref())
+                        .is_some_and(|w| w.mode == WorkspaceMode::Worktree)
+                })
+                && fix_branch(ctx, &sel).await.is_ok()
+        }
+    };
+    if push {
         push_fix_branch(ctx, &sel, &commit).await?;
     }
     // Everything that waits on a network or a process starts together: the one
@@ -1616,6 +1640,10 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     // worktree (rewritten seed files, data) is not the agent's: it counts again only
     // once its content is not what the run left.
     let split = crate::run::dirty_split(ctx, &sel.workspace).await;
+    // While a local run goes, its own files are in the copy (it puts them aside when it ends): a
+    // check that starts no run doesn't judge what is uncommitted then; the next one does.
+    let slot = sel.workspace.to_string_lossy().into_owned();
+    let run_going = !request.run.unwrap_or(false) && ctx.runs.lock().unwrap().contains_key(&slot);
     let own_changes = split.as_ref().map(|(agent, _)| agent.clone());
     let set_aside = split.map(|(_, aside)| aside).unwrap_or_default();
     let dirty = own_changes.as_ref().is_none_or(|p| !p.is_empty());
@@ -1627,7 +1655,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             .map(|p| std::path::PathBuf::from(&p.path))
     });
     let copies = match &folder {
-        Some(f) if request.commit.is_none() && dirty && *f != sel.workspace => {
+        Some(f) if request.commit.is_none() && dirty && !run_going && *f != sel.workspace => {
             copies_of_the_folders_changes(&sel.workspace, f).await
         }
         _ => None,
@@ -1646,7 +1674,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             Owner::Agent,
             None,
         ));
-    } else if request.commit.is_none() && dirty {
+    } else if request.commit.is_none() && dirty && !run_going {
         here_problems.push(crate::local::here(
             "UNCOMMITTED_CHANGES",
             "The worktree has changes that are not committed".into(),
@@ -1836,17 +1864,13 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             &skipped,
         )
         .await;
-        let head = git(&sel.workspace, &["rev-parse", "HEAD"])
-            .await
-            .map(|h| h.trim().to_string())
-            .unwrap_or_default();
         let blocked = check
             .problems
             .iter()
             .any(|p| p.code == "LOCAL_ENGINE_VERSION");
         let reusable = match &key {
             Some(key) if !request.force.unwrap_or(false) && !dirty && !blocked => {
-                passed_run(ctx, key, &head)
+                passed_run(ctx, key, &check.commit)
             }
             _ => None,
         };
@@ -1918,63 +1942,93 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             }
         }
         // Back as soon as the run ended or says it waits on a worker (still running).
-        loop {
-            let current = ctx.store.read(|s| s.find_check(&check.id).cloned());
-            if let Some(c) = current {
-                check = c;
-                if check
-                    .run
-                    .as_ref()
-                    .is_none_or(|r| r.status != RunStatus::Running || r.waiting_on.is_some())
-                    || Instant::now() >= deadline
-                {
-                    break;
-                }
+        // A check no longer kept (its project forgotten meanwhile) has nothing to wait on.
+        while let Some(c) = ctx.store.read(|s| s.find_check(&check.id).cloned()) {
+            check = c;
+            if check
+                .run
+                .as_ref()
+                .is_none_or(|r| r.status != RunStatus::Running || r.waiting_on.is_some())
+                || Instant::now() >= deadline
+            {
+                break;
             }
             tokio::time::sleep(ctx.secs(1).min(Duration::from_millis(500))).await;
         }
-    } else if !dirty
-        && !check
-            .problems
-            .iter()
-            .any(|p| p.code == "LOCAL_ENGINE_VERSION")
-        && ctx.store.read(|s| {
-            s.checks.iter().any(|c| {
-                c.run
-                    .as_ref()
-                    .is_some_and(|r| r.status == RunStatus::Passed)
-            })
-        })
-    {
-        // No run asked for: the passed run of the same commit and inputs still stands (the
-        // worker's fast check after a turn, a "Check again" on nothing new). Never starts one.
-        let key = run_key(
-            &sel.workspace,
-            manifest.as_ref(),
-            iii_version.as_deref(),
-            &sel.env.id,
-            &settings,
-            &from_files,
-            &cloud_set,
-            &skipped,
-        )
-        .await;
-        let head = git(&sel.workspace, &["rev-parse", "HEAD"])
-            .await
-            .map(|h| h.trim().to_string())
-            .unwrap_or_default();
-        if let Some(old) = key.and_then(|k| passed_run(ctx, &k, &head)) {
-            let id = check.id.clone();
-            let kept = update_check(ctx, &id, |c| {
-                c.run = Some(Run {
-                    check_id: id.clone(),
-                    reused: true,
-                    ..old
-                })
-            });
-            if let Some(c) = kept {
-                check = c;
+    } else {
+        // No run asked for (the worker's quick check after an agent turn, a "Check again" on
+        // nothing new). Never starts one; the newest run of this commit stays the check's: one
+        // going is followed (its Stop stays), a failed one keeps its reason and Run again, a
+        // passed one counts only when made from the same inputs on a clean tree.
+        let newest = ctx.store.read(|s| {
+            s.checks
+                .iter()
+                .filter(|c| c.environment_id == check.environment_id && c.id != check.id)
+                .filter_map(|c| c.run.as_ref())
+                .find(|r| r.commit.trim_end_matches("+dirty") == check.commit)
+                .cloned()
+        });
+        let id = check.id.clone();
+        let carried = match newest {
+            Some(r) if r.status == RunStatus::Running => {
+                // Only a run of this copy is followed: its publishes reach this check from now
+                // on. One of another copy (or one that just ended) is not shown as going here.
+                let joined = ctx
+                    .runs
+                    .lock()
+                    .unwrap()
+                    .get(&slot)
+                    .filter(|a| a.id == r.id)
+                    .map(|a| a.followers.lock().unwrap().push(id.clone()))
+                    .is_some();
+                // Read again after joining: what it published in between.
+                joined
+                    .then(|| {
+                        ctx.store.read(|s| {
+                            s.checks
+                                .iter()
+                                .filter_map(|c| c.run.as_ref())
+                                .find(|x| x.id == r.id)
+                                .cloned()
+                        })
+                    })
+                    .flatten()
             }
+            Some(r) if r.status == RunStatus::Failed => Some(Run {
+                check_id: id.clone(),
+                reused: true,
+                ..r
+            }),
+            _ if !dirty
+                && !check
+                    .problems
+                    .iter()
+                    .any(|p| p.code == "LOCAL_ENGINE_VERSION") =>
+            {
+                let key = run_key(
+                    &sel.workspace,
+                    manifest.as_ref(),
+                    iii_version.as_deref(),
+                    &sel.env.id,
+                    &settings,
+                    &from_files,
+                    &cloud_set,
+                    &skipped,
+                )
+                .await;
+                key.and_then(|k| passed_run(ctx, &k, &check.commit))
+                    .map(|old| Run {
+                        check_id: id.clone(),
+                        reused: true,
+                        ..old
+                    })
+            }
+            _ => None,
+        };
+        if let Some(run) = carried
+            && let Some(c) = update_check(ctx, &id, |c| c.run = Some(run))
+        {
+            check = c;
         }
     }
     // A check the person started on a hand-off's worktree: an agent that waits on a wake hears of it.
@@ -2045,7 +2099,9 @@ pub async fn run_key(
     Some(hex::encode(hash.finalize()))
 }
 
-/// The passed run made from `key` on a clean `head`, from a check the store still keeps.
+/// The passed run made from `key` on a clean `head`, from a check the store still keeps. `head`
+/// is the check's own commit: the key holds the HEAD it read, so a commit that landed during the
+/// check matches no run, and the check is never answered by a run of another commit.
 fn passed_run(ctx: &Ctx, key: &str, head: &str) -> Option<Run> {
     ctx.store.read(|s| {
         s.checks

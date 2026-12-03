@@ -390,7 +390,8 @@ fn a_check(env: &str, commit: &str) -> Check {
         },
         problems: vec![],
         run: None,
-        ready: false, deployable: false,
+        ready: false,
+        deployable: false,
         report: String::new(),
         manifest: None,
         handoff_id: None,
@@ -426,7 +427,9 @@ async fn switching_to_another_environment_of_the_same_folder_replaces_the_projec
     staging(&server).await;
     let first = use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
     let first_ws = first.workspace.unwrap();
-    h.ctx.store.update(|s| s.put_check(a_check(ENV, "abc")));
+    h.ctx
+        .store
+        .update(|s| s.put_check_for(a_check(ENV, "abc"), true));
     let env2 = || UseRequest {
         path: r.checkout.to_string_lossy().into(),
         environment_id: Some(ENV2.into()),
@@ -476,7 +479,9 @@ async fn switching_to_another_folder_keeps_the_checks_and_coming_back_restores_i
     let h = connected(&server, "worker-compose.yaml").await;
     staging(&server).await;
     use_project(&h.ctx, use_req(&r1.checkout)).await.unwrap();
-    h.ctx.store.update(|s| s.put_check(a_check(ENV, "abc")));
+    h.ctx
+        .store
+        .update(|s| s.put_check_for(a_check(ENV, "abc"), true));
     let p = use_project(
         &h.ctx,
         UseRequest {
@@ -1458,7 +1463,7 @@ async fn a_check_is_for_the_source_commit_and_ordinary_flows_keep_it() {
     let ws = std::path::PathBuf::from(&w.path);
     let mut c = a_check(ENV2, &git(&ws, &["rev-parse", "HEAD"]));
     c.id = "c1".into();
-    h.ctx.store.update(|s| s.put_check(c));
+    h.ctx.store.update(|s| s.put_check_for(c, true));
     let fine = |h: &support::Harness| h.ctx.store.read(|s| s.source_unchanged("c1"));
     assert!(fine(&h));
     // The agent commits on the fix branch: the source's commit does not move.
@@ -1487,4 +1492,32 @@ async fn a_check_is_for_the_source_commit_and_ordinary_flows_keep_it() {
         .await
         .unwrap();
     assert!(!fine(&h));
+}
+
+#[tokio::test]
+async fn use_is_refused_while_a_local_run_of_the_environment_goes() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    let (cancel, _) = tokio::sync::watch::channel(false);
+    let (_done_tx, done) = tokio::sync::watch::channel(false);
+    h.ctx.runs.lock().unwrap().insert(
+        "/some/worktree".into(),
+        iii_cloud::ctx::ActiveRun {
+            id: "run-going".into(),
+            env_id: ENV.into(),
+            key: None,
+            followers: Default::default(),
+            cancel,
+            done,
+        },
+    );
+    // The worktree the use would take is the run's: refused, and the message names no run id.
+    let err = use_project(&h.ctx, use_req(&r.checkout)).await.unwrap_err();
+    assert_eq!(err.code, "RUN_BUSY", "{}", err.message);
+    assert!(!err.message.contains("run-going"), "{}", err.message);
+    // Once it ended, the use goes on.
+    h.ctx.runs.lock().unwrap().clear();
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
 }

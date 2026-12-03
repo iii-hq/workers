@@ -227,8 +227,11 @@ impl AlertBook {
             self.clear(|a| a.kind == AlertKind::NeedsAction && mine(a))
                 | (self.dismissed.len() != was)
         };
+        // iii cloud says `ready` for a deployment that serves no route; the worker's verdict
+        // (`Outcome::NoRoute`) makes it the failure it is.
+        let failed = d.status == "failed" || d.outcome == Outcome::NoRoute;
         // A newer deployment that is not a dead end is the way on from an older failure: a retry, a ready.
-        if !matches!(d.status.as_str(), "failed" | "canceled" | "replaced") {
+        if !failed && !matches!(d.status.as_str(), "canceled" | "replaced") {
             changed |= self.clear(|a| {
                 a.kind == AlertKind::Failed
                     && a.environment_id == *env
@@ -251,7 +254,7 @@ impl AlertBook {
             detail,
             at: when,
         };
-        match d.status.as_str() {
+        match if failed { "failed" } else { d.status.as_str() } {
             "needs_action" => {
                 let detail = d
                     .status_detail
@@ -274,9 +277,11 @@ impl AlertBook {
                     .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
                     .map(|t| t.timestamp_millis());
                 // Seen going from moving to failed, or just ended: not the history of an environment.
-                let news = prev
-                    .is_some_and(|p| !matches!(p, "failed" | "ready" | "canceled" | "replaced"))
-                    || (prev.is_none() && ended.is_some_and(|t| now_ms - t <= FRESH_MS));
+                // A no-route deployment was `ready` before its verdict: that is not history yet.
+                let news = prev.is_some_and(|p| {
+                    !matches!(p, "failed" | "canceled" | "replaced")
+                        && (p != "ready" || d.outcome == Outcome::NoRoute)
+                }) || (prev.is_none() && ended.is_some_and(|t| now_ms - t <= FRESH_MS));
                 if news {
                     let (title, said) = match &d.error {
                         Some(e) => (
@@ -852,6 +857,39 @@ mod tests {
             NOW
         ));
         assert!(b.list().is_empty());
+    }
+
+    #[test]
+    fn a_deployment_with_no_route_is_a_failure_and_keeps_the_older_one() {
+        let mut b = AlertBook::default();
+        assert!(b.deploy(
+            &at("env-dev"),
+            &deploy("d20", 20, "env-dev", "failed"),
+            Some("in_progress"),
+            Some(17),
+            NOW
+        ));
+        // iii cloud says `ready`; the worker's verdict says no route answers.
+        let mut d = deploy("d21", 21, "env-dev", "ready");
+        d.outcome = Outcome::NoRoute;
+        d.finished_at = Some(
+            chrono::DateTime::from_timestamp_millis(NOW - 30_000)
+                .unwrap()
+                .to_rfc3339(),
+        );
+        d.error = Some(DeployError {
+            stage: "routes_tls".into(),
+            worker: None,
+            code: "NO_ROUTE".into(),
+            hint: "No route answers on the address".into(),
+            action: None,
+        });
+        // Seen `ready` first, the verdict after it: that is news, not history.
+        assert!(b.deploy(&at("env-dev"), &d, Some("ready"), Some(17), NOW));
+        // The newest failure of an environment is the one that matters: #20's goes, by #21's, not as a way on.
+        let ids: Vec<_> = b.list().iter().map(|a| a.id.clone()).collect();
+        assert_eq!(ids, vec!["failed:d21".to_string()]);
+        assert_eq!(b.list()[0].title, "#21 failed at Routes and TLS");
     }
 
     #[test]

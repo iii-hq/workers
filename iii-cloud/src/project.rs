@@ -847,6 +847,18 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     // Before any file comes over: the run's files and `.env` stay out of git.
     exclude_run_files(&top).await?;
     let mut start = Start::Reused;
+    // A local run uses its copy's files: a use never changes them under it (the environment's
+    // worktree is the one this use takes). The run is stopped first, on the page.
+    let busy = ctx
+        .runs
+        .lock()
+        .unwrap()
+        .values()
+        .find(|a| a.env_id == env.id)
+        .map(|a| a.id.clone());
+    if let Some(id) = busy {
+        return Err(crate::run::busy_error(ctx, &id, &env.id));
+    }
     let workspace = match request.mode {
         WorkspaceMode::Checkout => Workspace {
             mode: WorkspaceMode::Checkout,

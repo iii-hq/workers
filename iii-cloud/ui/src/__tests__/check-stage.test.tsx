@@ -678,12 +678,6 @@ describe('when the check cannot finish', () => {
     await click(btn('Sign in again'))
     expect(lastCall(h.calls)).toEqual({ id: 'iii-cloud::connect', payload: { method: 'browser' } })
   })
-
-  it('a replaced run is not an error', async () => {
-    const run = { ...found.run, status: 'failed', error: { stage: 'build', code: 'RUN_REPLACED', message: 'x' } }
-    await stage({ ...B('deploy-problems'), check: { ...found, run: run as NonNullable<typeof found.run> } })
-    expect(el.querySelector('.iii-cloud-cs-stop')).toBeNull()
-  })
 })
 
 describe('a narrow pane', () => {
@@ -2684,29 +2678,6 @@ describe("a local run that failed at the release stage is the agent's to fix", (
     await stageRun(st)
     expect(text()).toContain('Waiting for it to pick this up')
     setLaunch(null)
-  })
-
-  it("a run replaced by another environment's says whose", async () => {
-    const st = owned('replaced', { code: 'RUN_REPLACED', message: 'replaced' })
-    const other = {
-      ...st.checks![0],
-      id: 'chk-staging',
-      environment_id: 'e-staging',
-      checked_at: '2999-01-01T00:00:00.000Z',
-    }
-    const p = st.project!
-    await stageRun({
-      ...st,
-      checks: [other, ...(st.checks ?? [])],
-      project: { ...p, environments: [...p.environments, { ...p.environments[0], id: 'e-staging', name: 'staging' }] },
-    } as Status)
-    // Said by the run's line alone.
-    expect(pipe()?.textContent).toContain('A newer run replaced this one in staging.')
-    await stageRun(owned('replaced', { code: 'RUN_REPLACED', message: 'replaced' }))
-    expect(pipe()?.textContent).toContain('A newer run replaced this one.')
-    // a newer run took its place: nothing to fix and no action
-    expect(stop()).toBeNull()
-    expect(title() ?? '').not.toContain('problem before')
   })
 
   it('asks without a session (the older answer): the launch path runs, so the hand-off is not left without a chat', async () => {

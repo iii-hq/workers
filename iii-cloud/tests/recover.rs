@@ -4,8 +4,8 @@ mod support;
 
 use std::sync::Arc;
 
-use iii_cloud::run::recover;
 use iii_cloud::types::*;
+use support::recover;
 use support::{Fake, harness};
 
 #[tokio::test]
@@ -66,27 +66,31 @@ async fn a_restart_fails_the_running_run_and_cleans_up_its_files() {
     let (part, _) =
         iii_cloud::check::plan_part(&serde_json::json!({"can_deploy": true, "plan": {}}));
     h.ctx.store.update(|s| {
-        s.put_check(Check {
-            id: "c1".into(),
-            environment_id: "e".into(),
-            commit: "abc".into(),
-            base: String::new(),
-            checked_at: "t".into(),
-            duration_ms: 0,
-            plan: part,
-            here: HerePart {
-                problems: 0,
-                iii_version: None,
-                accepts_cloud_block: true,
+        s.put_check_for(
+            Check {
+                id: "c1".into(),
+                environment_id: "e".into(),
+                commit: "abc".into(),
+                base: String::new(),
+                checked_at: "t".into(),
+                duration_ms: 0,
+                plan: part,
+                here: HerePart {
+                    problems: 0,
+                    iii_version: None,
+                    accepts_cloud_block: true,
+                },
+                problems: vec![],
+                run: Some(running),
+                ready: false,
+                deployable: false,
+                report: String::new(),
+                manifest: None,
+                handoff_id: None,
+                commits: vec![],
             },
-            problems: vec![],
-            run: Some(running),
-            ready: false, deployable: false,
-            report: String::new(),
-            manifest: None,
-            handoff_id: None,
-            commits: vec![],
-        })
+            true,
+        )
     });
     recover(&h.ctx).await;
     let run = h

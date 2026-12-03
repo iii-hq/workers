@@ -1460,7 +1460,6 @@ export function CheckStage(props: CheckStageProps) {
     (runError.owner
       ? runError.owner === 'agent' && !runError.withheld
       : !(runError.code in DOCKER_HEAD) &&
-        !['RUN_REPLACED', 'RUN_CANCELLED'].includes(runError.code) &&
         !openProblems(s, true).some((x) => x.source === 'check_here') &&
         !missing.length)
   // What the person owes first, said for a withheld failure.
@@ -1681,20 +1680,6 @@ export function CheckStage(props: CheckStageProps) {
           { label: err.code === 'DOCKER_MISSING' ? 'How to install Docker' : 'How to start Docker', href: DOCKER_DOCS },
         ],
       })
-    } else if (err?.owner === 'replaced' && err.code !== 'RUN_CANCELLED') {
-      // When the newer run is another environment's on the same folder, say whose.
-      const newer = (s.checks ?? []).find(
-        (x) => x.environment_id !== c.environment_id && Date.parse(x.checked_at) > Date.parse(c.checked_at),
-      )
-      const newerEnv = newer && p?.environments.find((e) => e.id === newer.environment_id)?.name
-      // A newer run took its place: nothing to fix and nothing to offer; the newer run speaks for itself.
-      stops.push({
-        key: 'run',
-        variant: 'info',
-        headline: `A newer run replaced this one${newerEnv ? ` in ${newerEnv}` : ''}.`,
-        detail: '',
-        acts: [],
-      })
     } else if (err?.code === 'RUN_CANCELLED') {
       stops.push({
         key: 'run',
@@ -1705,7 +1690,6 @@ export function CheckStage(props: CheckStageProps) {
       })
     } else if (
       err &&
-      err.code !== 'RUN_REPLACED' &&
       // The person's values count here too: a name the run lacks is why it failed, and the values card says so.
       !openProblems(s, true).some((x) => x.source === 'check_here')
     ) {
@@ -1924,29 +1908,23 @@ export function CheckStage(props: CheckStageProps) {
             line: 'you stopped the local run',
             dialog: 'you stopped the local run',
           }
-        : err?.owner === 'replaced'
+        : run?.status === 'failed'
           ? {
               title: "the local run didn't finish",
-              line: 'a newer run replaced the local run',
-              dialog: 'a newer run replaced the local run',
+              line: `the local run failed${err ? ` at ${stageLabel(err.stage)}` : ''}`,
+              dialog: `the local run failed${err ? ` at ${stageLabel(err.stage)}` : ''}`,
             }
-          : run?.status === 'failed'
+          : run
             ? {
-                title: "the local run didn't finish",
-                line: `the local run failed${err ? ` at ${stageLabel(err.stage)}` : ''}`,
-                dialog: `the local run failed${err ? ` at ${stageLabel(err.stage)}` : ''}`,
+                title: 'something is open here',
+                line: 'something found here is still open',
+                dialog: 'something found here is still open',
               }
-            : run
-              ? {
-                  title: 'something is open here',
-                  line: 'something found here is still open',
-                  dialog: 'something found here is still open',
-                }
-              : {
-                  title: "the local run hasn't started",
-                  line: "the local run hasn't run",
-                  dialog: "the local run hasn't run",
-                }
+            : {
+                title: "the local run hasn't started",
+                line: "the local run hasn't run",
+                dialog: "the local run hasn't run",
+              }
 
   const prWords = pr
     ? { passing: 'passed', failing: 'failed', pending: 'are running', none: 'have not run' }[pr.checks]
@@ -2453,13 +2431,6 @@ export function CheckStage(props: CheckStageProps) {
       })
     } else if (r.error?.code === 'RUN_CANCELLED') {
       Object.assign(runLine, { mark: 'wait', sub: 'You stopped the local run', state: 'stopped', body: null })
-    } else if (r.error?.owner === 'replaced') {
-      Object.assign(runLine, {
-        mark: 'wait',
-        sub: stops.find((x) => x.key === 'run')?.headline ?? 'A newer run replaced it',
-        state: 'replaced',
-        body: null,
-      })
     } else {
       Object.assign(runLine, {
         mark: 'bad',
@@ -2480,7 +2451,7 @@ export function CheckStage(props: CheckStageProps) {
     }
   }
   // A replaced run is said by its line alone.
-  if (runStop && runLine.state !== 'replaced' && runLine.state !== 'waits' && !running)
+  if (runStop && runLine.state !== 'waits' && !running)
     runLine.foot = (
       <LineFoot
         stop={runStop}

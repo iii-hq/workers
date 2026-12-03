@@ -1396,7 +1396,8 @@ pub struct Run {
     pub not_covered: Vec<String>,
     pub log_tail: Vec<String>,
     pub error: Option<RunError>,
-    /// A passed run of an earlier check answered this one: nothing ran again.
+    /// A run of an earlier check answered this one (passed, or failed and not run since):
+    /// nothing ran again.
     #[serde(default)]
     pub reused: bool,
     /// The workers stage has gone a minute with no new worker: who it waits for.

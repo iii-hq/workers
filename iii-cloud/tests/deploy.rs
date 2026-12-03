@@ -177,7 +177,7 @@ async fn setup(plan_value: Value) -> Setup {
         handoff_id: None,
         commits: vec![],
     };
-    h.ctx.store.update(|s| s.put_check(check.clone()));
+    h.ctx.store.update(|s| s.put_check_for(check.clone(), true));
     iii_cloud::deploy::save_plan(&h.ctx, "chk", &plan_value);
     let fakegh = repo.root.path().join("fakegh");
     std::fs::create_dir_all(&fakegh).unwrap();
@@ -1196,11 +1196,14 @@ async fn a_deployment_made_elsewhere_is_read_and_recorded_when_the_environment_s
         .mount(&s.server)
         .await;
     s.h.ctx.store.update(|st| {
-        st.put_check({
-            let mut c = st.check.clone().unwrap();
-            c.commit = "abc1234ffff".into();
-            c
-        });
+        st.put_check_for(
+            {
+                let mut c = st.check.clone().unwrap();
+                c.commit = "abc1234ffff".into();
+                c
+            },
+            true,
+        );
     });
     iii_cloud::alerts::reconcile(&s.h.ctx);
     for _ in 0..300 {
@@ -2076,7 +2079,7 @@ async fn a_run_records_the_workspace_head_and_dirty_state_and_ready_needs_it_equ
     let s = setup(plan(false)).await;
     // Dirty: the run's commit is `<head>+dirty`, never equal to the checked commit.
     std::fs::write(s.ws.join("dirty.txt"), "x").unwrap();
-    iii_cloud::run::start(&s.h.ctx, "chk".into()).await.unwrap();
+    support::start(&s.h.ctx, "chk".into()).await.unwrap();
     let run =
         s.h.ctx
             .store
@@ -4992,14 +4995,16 @@ async fn the_agents_deploy_is_only_for_a_ready_check_of_a_non_production_environ
             .read(|st| st.find_check("chk").cloned())
             .unwrap();
     check.ready = false;
-    s.h.ctx.store.update(|st| st.put_check(check.clone()));
+    s.h.ctx
+        .store
+        .update(|st| st.put_check_for(check.clone(), true));
     assert_eq!(
         code(iii_cloud::auto::deploy(&s.h.ctx, auto_deploy(&auto)).await),
         "NOT_READY"
     );
     // Ready: it reaches the deploy and pushes the checked commit to the environment's own branch.
     check.ready = true;
-    s.h.ctx.store.update(|st| st.put_check(check));
+    s.h.ctx.store.update(|st| st.put_check_for(check, true));
     push_list(&s, "queued").await;
     let d = iii_cloud::auto::deploy(&s.h.ctx, auto_deploy(&auto))
         .await
