@@ -180,6 +180,8 @@ export interface WorkflowRunView {
   title: string
   status: RunStatus
   live: boolean
+  /** Held by `workflow::pause`: its running nodes finish, no new one starts. */
+  paused: boolean
   createdAt?: number
   updatedAt?: number
   counts: DagCounts
@@ -323,6 +325,7 @@ export function buildRunView(ref: WorkflowRunRef, status: RunDetails & { status:
     title: ref.title ?? labelTitle(nodes) ?? `Run ${ref.runId.slice(0, 10)}`,
     status: status.status,
     live: isLiveRun(status.status),
+    paused: status.paused === true,
     createdAt: status.created_at ?? undefined,
     updatedAt: status.updated_at ?? undefined,
     counts: tallyNodes(status.nodes),
@@ -378,6 +381,7 @@ export function nodeMark(node: WorkflowNodeView, now: number): WorkflowMark {
 
 /** The dot and word at a run row's end. */
 export function runMark(run: WorkflowRunView, now: number): WorkflowMark {
+  if (run.live && run.paused) return { tone: 'warn', text: 'paused' }
   if (run.live) return { tone: 'accent', pulse: true, text: 'running' }
   if (run.status === 'failed') return { tone: 'alert', text: 'failed' }
   if (run.status === 'cancelled') return { tone: 'warn', text: 'cancelled' }

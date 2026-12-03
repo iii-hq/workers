@@ -4,6 +4,7 @@
 //! the same `handle` functions directly (SOP §7).
 
 pub mod ask_settle;
+pub mod budget;
 pub mod chat_settings;
 pub mod compact;
 pub mod context_policy;
@@ -669,6 +670,21 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::autocompact::LOG_ID,
         crate::autocompact::LOG_DESC,
         |d, r| async move { crate::autocompact::log(&d, r).await },
+    );
+    // MOT-6023: a workflow run's shared budget ledger.
+    register_internal(
+        iii,
+        deps,
+        budget::GET_ID,
+        budget::GET_DESC,
+        |d, r| async move { budget::get(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        budget::DELETE_ID,
+        budget::DELETE_DESC,
+        |d, r| async move { budget::delete(&d, r).await },
     );
 
     // Internal cron target — registered, but kept off the public catalog.

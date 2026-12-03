@@ -226,8 +226,9 @@ pub fn write_failed(error: &HarnessError) -> ResultData {
 
 /// Whether a step's only calls are `harness::set-description`, in an
 /// assistant message that already has reply text: the turn loop then keeps
-/// that text as the turn's answer and answers the description with
-/// [`GO_ON_NOTE`]. `call_ids` are the step's dispatched calls' function ids.
+/// that text as the turn's answer, and that step's description result
+/// carries [`GO_ON_NOTE`]. `call_ids` are the step's dispatched calls'
+/// function ids.
 pub fn describes_beside_reply<'a>(
     mut call_ids: impl Iterator<Item = &'a str>,
     has_reply_text: bool,
@@ -241,22 +242,37 @@ pub fn describes_beside_reply<'a>(
     any && only_descriptions && has_reply_text && !has_submit
 }
 
-/// What the description answers when its step has reply text beside it, at
-/// any point of the turn. That text can be an announcement ("I'll check the
-/// tests first"): a model that makes one call per step sends it with this
-/// call alone, and ending the turn there stopped such turns before their
-/// work, at the turn's start and after other work alike. So the turn goes
-/// on, and the model ends it itself once the work is done; the note never
-/// nudges it to stop, since that cut turns short before their work.
-pub const GO_ON_NOTE: &str = "Setting the description does not end your turn. If work remains, make your next call, and end with your final reply once it is done. Only if your reply above already answers the user, end the turn with no text and do not repeat it.";
+/// What the description answers in the step that kept a reply. That text
+/// can be an announcement ("I'll check the tests first"): a model that makes
+/// one call per step sends it with this call alone, and ending the turn there
+/// stopped such turns before their work. So the turn goes on and the note
+/// never says to stop; it leads with the answered case, as a condition, and
+/// asks for nothing more there. The harness keeps the answer either way: a
+/// later description-only step ends the turn on it, and later text is added
+/// after it, never in its place.
+pub const GO_ON_NOTE: &str = "If your text above already answers the user, write nothing more. If work remains, make your next call, and end with your final reply once it is done.";
+
+/// The kept reply with later text added after it, never in its place: that
+/// text can be filler or an apology, and after an announcement it is the
+/// real answer. Only a whole repeat of the kept reply is dropped: a short
+/// answer can sit inside an announcement ("whether the answer is 42" / "42.").
+pub fn after_kept(kept: String, text: &str) -> String {
+    let later = text.trim();
+    if later.is_empty() || kept.trim() == later {
+        kept
+    } else {
+        format!("{kept}\n\n{text}")
+    }
+}
 
 /// Whether any of these calls is not `harness::set-description`.
 pub fn did_other_work<'a>(mut function_ids: impl Iterator<Item = &'a str>) -> bool {
     function_ids.any(|id| id != SET_DESCRIPTION_ID)
 }
 
-/// The description's result with [`GO_ON_NOTE`] as `next`, its content kept
-/// (a failed write's error included) and the note added after it.
+/// The description's result while a reply is kept, with [`GO_ON_NOTE`] as
+/// `next`, its content kept (a failed write's error included) and the note
+/// added after it.
 pub fn with_go_on(mut data: ResultData) -> ResultData {
     if let Value::Object(details) = &mut data.details {
         details.insert("next".into(), Value::String(GO_ON_NOTE.into()));
@@ -504,9 +520,14 @@ mod tests {
         assert_eq!(texts.len(), 2, "{texts:?}");
         assert!(texts[0].contains("\"ok\":true"), "{texts:?}");
         assert_eq!(texts[1], GO_ON_NOTE);
-        assert!(GO_ON_NOTE.contains("does not end your turn"));
         assert!(!GO_ON_NOTE.contains("end your turn now"));
-        assert!(GO_ON_NOTE.contains("do not repeat it"));
+        // A condition, never a plain statement that the text is the answer:
+        // the text can be an announcement of work still to do.
+        assert!(GO_ON_NOTE.starts_with("If your text above already answers the user"));
+        assert!(GO_ON_NOTE.contains("write nothing more"));
+        // Never pushes the model to make a call just to stop.
+        assert!(!GO_ON_NOTE.contains("description"));
+        assert!(GO_ON_NOTE.contains("If work remains, make your next call"));
         // After other work the earlier reply is no longer kept, so a later
         // empty end would carry no answer: the note asks for a final reply.
         assert!(GO_ON_NOTE.contains("end with your final reply"));
@@ -521,5 +542,24 @@ mod tests {
         };
         assert!(text.contains("session store is down"), "{text}");
         assert_eq!(data.details["next"], json!(GO_ON_NOTE));
+    }
+
+    #[test]
+    fn later_text_comes_after_the_kept_reply_and_a_repeat_once() {
+        let kept = || "The Berlin Wall fell in 1989, on November 9.".to_string();
+        assert_eq!(after_kept(kept(), "  "), kept());
+        assert_eq!(
+            after_kept(kept(), " The Berlin Wall fell in 1989, on November 9. "),
+            kept()
+        );
+        let announced = || "I'll work out whether the answer is 42.".to_string();
+        assert_eq!(
+            after_kept(announced(), "42."),
+            format!("{}\n\n42.", announced())
+        );
+        assert_eq!(
+            after_kept(kept(), "Sorry, answered above."),
+            format!("{}\n\nSorry, answered above.", kept())
+        );
     }
 }

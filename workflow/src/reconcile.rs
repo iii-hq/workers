@@ -522,6 +522,12 @@ pub(crate) fn status_outcome(resp: &Value, abort: bool, submitted: bool) -> Node
     // (`settle_outcomes`): in a wake gap the parking turn reads finished.
     // An attempt that submitted has delivered: its wake is a leftover, so the
     // turn's own status settles it, and reconcile then stops its session.
+    // A turn stopped by the run's budget ledger ends the node, even with a wake
+    // armed: no later turn of the session could generate.
+    if resp["status"] == "failed" && resp["failure"]["code"] == crate::budget::EXCEEDED_CODE {
+        let error = resp["result_error"].as_str().unwrap_or("failed");
+        return NodeOutcome::Failed(format!("{}{error}", crate::budget::EXCEEDED_PREFIX));
+    }
     if resp.is_null() || (!submitted && wake_armed(resp)) {
         return NodeOutcome::StillRunning;
     }
@@ -1424,6 +1430,30 @@ mod tests {
         assert_eq!(
             status_outcome(&armed, false, false),
             NodeOutcome::StillRunning
+        );
+    }
+
+    #[test]
+    fn a_turn_stopped_by_the_run_budget_fails_the_node() {
+        let err = "generation requires up to 24000 tokens, but only 12656 remain in the shared \
+                   200000-token budget";
+        let reply = |armed: bool| {
+            json!({"status": "failed", "result_error": err, "expects_wake": armed,
+                   "failure": {"code": "harness.budget_exceeded", "retryable": false}})
+        };
+        // Also with a wake armed: no later turn of the session could generate.
+        for armed in [false, true] {
+            assert_eq!(
+                status_outcome(&reply(armed), false, false),
+                NodeOutcome::Failed(format!("run budget exceeded: {err}"))
+            );
+        }
+        // A ledger gone or a model without pricing is an ordinary failure.
+        let mut unavailable = reply(false);
+        unavailable["failure"]["code"] = json!("harness.budget_unavailable");
+        assert_eq!(
+            status_outcome(&unavailable, false, false),
+            NodeOutcome::Failed(err.into())
         );
     }
 

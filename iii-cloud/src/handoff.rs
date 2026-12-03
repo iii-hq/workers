@@ -18,6 +18,8 @@ use crate::types::*;
 
 /// No new message for this long while the session works: stalled.
 const STALL_SECONDS: u64 = 180;
+/// A hand-off stalled on a fast check that kept failing tries it again after this long.
+const CHECK_RETRY_SECONDS: u64 = 60;
 /// Stop looking for a session that never shows up.
 const GIVE_UP_SECONDS: u64 = 1800;
 const CURRENT_MAX: usize = 120;
@@ -653,6 +655,19 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 asks: true,
             });
         }
+        // Another failed deployment sent into this agent: its brief is about that one now (the
+        // kind stays: an auto hand-off keeps what it may do).
+        let h = match request.deployment_id.as_deref() {
+            Some(d) if h.deployment_id.as_deref() != Some(d) => ctx
+                .store
+                .update(|s| {
+                    let r = s.handoffs.iter_mut().find(|x| x.id == h.id)?;
+                    r.deployment_id = Some(d.to_string());
+                    Some(r.clone())
+                })
+                .unwrap_or(h),
+            _ => h,
+        };
         let sent = send_on(ctx, &h).await;
         // The continue went: one message, not two.
         let delivered = if sent {
@@ -888,11 +903,24 @@ pub async fn stop(ctx: &Arc<Ctx>, request: HandoffStopRequest) -> Res<HandoffSto
         .store
         .read(|s| s.handoffs.iter().find(|h| h.id == request.id).cloned())
         .ok_or_else(|| CloudError::invalid("no such hand-off"))?;
-    let session = handoff
-        .agent
-        .session_id
-        .clone()
-        .ok_or_else(|| CloudError::invalid("the agent has no session yet; nothing to stop"))?;
+    // No chat yet (a draft the person never sent, or one this tab lost): nothing runs, so
+    // stopping is only ending the hand-off.
+    let Some(session) = handoff.agent.session_id.clone() else {
+        let agent = ctx.store.update(|s| {
+            let h = s.handoffs.iter_mut().find(|h| h.id == request.id)?;
+            h.agent.state = AgentPhase::Stopped;
+            h.agent.working_on.clear();
+            h.agent.note = None;
+            Some(h.agent.clone())
+        });
+        if let Some(agent) = agent {
+            emit(ctx, &agent);
+        }
+        return Ok(HandoffStopResponse {
+            id: request.id,
+            stopping: false,
+        });
+    };
     // Stopped first: a "continue" that lands while the harness stops the turn must not start another.
     let before = ctx.store.update(|s| {
         let h = s.handoffs.iter_mut().find(|h| h.id == request.id)?;
@@ -1077,6 +1105,38 @@ struct Local {
     seen_working: bool,
     /// The fast check of this idle stretch has run (reset when the session works again).
     idle_checked: bool,
+    /// Stalled on a fast check that kept failing: the next try waits until then.
+    retry_check_at: Option<std::time::Instant>,
+}
+
+/// A retry of the failed deployment's own commit went live: the failure was not in the code, and a
+/// fix hand-off has nothing left to do. `(text for the agent, note for the page)`. A rollback or
+/// another commit going live says nothing here: the code may still need the fix.
+fn retried_live(s: &crate::store::State, h: &Handoff) -> Option<(String, String)> {
+    let id = h.deployment_id.as_deref()?;
+    let failed = s.deploys.iter().find(|d| d.id == id)?;
+    let live = s
+        .deploys
+        .iter()
+        .filter(|d| {
+            d.environment_id == failed.environment_id
+                && d.number > failed.number
+                && d.commit.sha == failed.commit.sha
+                // ponytail: `ready` before the no-route probe lands reads as live for a poll or two;
+                // a later no-route verdict lights its own failure, and Fix starts over from it.
+                && d.outcome == Outcome::Ready
+        })
+        .max_by_key(|d| d.number)?;
+    Some((
+        format!(
+            "#{} deployed the same commit as #{} and is live: the failure was not in the code. Stop here and open no pull request; tell the person in one line what you had changed, if anything.",
+            live.number, failed.number
+        ),
+        format!(
+            "#{} of the same commit went live: nothing to fix.",
+            live.number
+        ),
+    ))
 }
 
 enum Poll {
@@ -1237,6 +1297,24 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             });
         }
     }
+    if let Some((text, note)) = ctx.store.read(|s| retried_live(s, &handoff)) {
+        // The key makes it once per hand-off, across restarts too.
+        let key = format!("{}-retried-live", handoff.id);
+        let marked = format!("{}\n{text}", handoff.marker);
+        if deliver(ctx, &session, &marked, &key, &handoff.workspace_path).await {
+            let ended = ctx.store.update(|s| {
+                let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
+                h.agent.state = AgentPhase::Stopped;
+                h.agent.working_on.clear();
+                h.agent.note = Some(note);
+                Some(h.agent.clone())
+            });
+            if let Some(agent) = ended {
+                emit(ctx, &agent);
+            }
+            return Poll::Finished;
+        }
+    }
     let mut obs = Observed::default();
     // The session's own status.
     // A read that fails says nothing: this poll judges nothing and the next one tries again.
@@ -1353,6 +1431,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     let mut continue_at = handoff.continue_at_ms;
     if obs.status == "working" {
         local.idle_checked = false;
+        local.retry_check_at = None;
         // The agent is up by itself (its wake fired, or it was never idle): a check the person
         // started earlier is old news, and would arrive stale at its next wait. This also drops
         // one the worker's own continue woke the agent for: if that person's run then fails, nobody
@@ -1519,6 +1598,13 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             // The agent's own mistake (the worktree on another branch) is its to fix;
             // another failure is retried, and after three in a row the hand-off stalls.
             let mut forced: Option<(String, String)> = None;
+            // Stalled on a check that kept failing (offline, say): tried once a minute, not every poll.
+            if local
+                .retry_check_at
+                .is_some_and(|t| std::time::Instant::now() < t)
+            {
+                return Poll::Continue;
+            }
             if !local.idle_checked {
                 local.idle_checked = true;
                 ctx.store.update(|s| {
@@ -1555,6 +1641,9 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                                 h.check_failures += 1;
                                 Some(h.check_failures)
                             });
+                            local.retry_check_at = failures
+                                .filter(|n| *n >= MAX_CHECK_FAILURES)
+                                .map(|_| std::time::Instant::now() + ctx.secs(CHECK_RETRY_SECONDS));
                             if failures.is_some_and(|n| n >= MAX_CHECK_FAILURES) {
                                 let message = crate::run::redact(&e.message, &secrets);
                                 let stalled = ctx.store.update(|s| {
@@ -2220,8 +2309,7 @@ fn passed_run_here(ctx: &Ctx, handoff: &Handoff) -> bool {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum RunOwner {
-    /// A newer run of the workspace replaced this one, or the person stopped it: nothing to fix
-    /// and nothing to send (a newer run is judged in its turn).
+    /// The person stopped it (`RUN_CANCELLED`): nothing to fix and nothing to send.
     Replaced,
     /// The agent fixes it in the worktree.
     Agent,
@@ -2279,7 +2367,7 @@ pub fn run_code_owner(code: &str) -> RunOwner {
         | "ROUTE_OUTSIDE_PREFIX"
         | "HEALTHCHECK_FAILED"
         | "RUN_TIMEOUT" => RunOwner::Agent,
-        "RUN_REPLACED" | "RUN_CANCELLED" => RunOwner::Replaced,
+        "RUN_CANCELLED" => RunOwner::Replaced,
         "TOOL_MISSING"
         | "DOCKER_MISSING"
         | "DOCKER_NOT_RUNNING"

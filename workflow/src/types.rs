@@ -518,6 +518,9 @@ pub struct WorkflowRunRecord {
     /// Observed by tick → finalize Cancelled
     #[serde(default)]
     pub abort: bool,
+    /// Set by `workflow::pause`: the tick starts no new node until `workflow::resume`.
+    #[serde(default)]
+    pub paused: bool,
     /// Key into workflow_def/<run_id>
     pub def_ref: String,
     pub input: Value,
@@ -534,6 +537,9 @@ pub struct WorkflowRunRecord {
     /// Caller-supplied completion callback (push instead of poll). See `NotifySpec`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<NotifySpec>,
+    /// Token and cost ceiling of the run (MOT-6023); `None` runs without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<crate::budget::RunBudget>,
     /// Session that started this run (the chat that called `workflow::start`).
     /// Stamped onto every node session's metadata as `parent_session_id` so the
     /// console nests workflow nodes under their orchestrator. `None` for a
@@ -550,6 +556,9 @@ pub struct WorkflowRunRecord {
     /// the caller agent gave its `workflow::start` call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The earlier run this one reused finished nodes from (`workflow::start`'s `from_run`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_run: Option<String>,
     /// Scoped idempotency key that points at this run; the GC deletes it with the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idem_key: Option<String>,
@@ -589,6 +598,10 @@ pub struct NodeCheckpoint {
     /// attempt; the value is stored as the node's result.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub submitted: bool,
+    /// Settled Done at start with the result of the same node of `from_run`; it
+    /// never ran in this run and adds no usage.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reused: bool,
     /// First failed `harness::send` of this attempt; the send is retried until
     /// the node's timeout has passed since then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -619,6 +632,9 @@ pub struct NodeCheckpoint {
     /// read counts from here, not from its start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_credited_at: Option<i64>,
+    /// Skipped by `workflow::skip`, not by its `when`: `from_run` (MOT-6013) reruns it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual_skip: bool,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -737,6 +753,7 @@ mod tests {
             step: 3,
             status: RunStatus::AwaitingNodes,
             abort: false,
+            paused: false,
             def_ref: "run_abc123".to_string(),
             input: json!({"topic": "test"}),
             nodes: {
@@ -748,6 +765,7 @@ mod tests {
                         session_id: Some("wf_run_abc123_plan".to_string()),
                         turn_id: Some("turn_xyz".to_string()),
                         result_ref: Some("run_abc123/plan".to_string()),
+                        reused: true,
                         ..Default::default()
                     },
                 );
@@ -757,9 +775,11 @@ mod tests {
             result: None,
             result_error: None,
             notify: None,
+            budget: None,
             caller_session_id: None,
             caller_fs_root: Some("/home/u/proj".to_string()),
             title: None,
+            from_run: Some("r_src".to_string()),
             idem_key: None,
             usage: Default::default(),
             created_at: 1_700_000_000,
@@ -786,6 +806,10 @@ mod tests {
         let record: WorkflowRunRecord = serde_json::from_value(v).expect("deserialize minimal");
 
         assert!(!record.abort, "abort should default to false");
+        assert!(
+            !record.paused,
+            "a run stored before pause existed is not paused"
+        );
         assert!(record.nodes.is_empty(), "nodes should default to empty");
         assert!(
             record.fanout_src.is_empty(),
@@ -799,6 +823,14 @@ mod tests {
         assert!(
             record.caller_fs_root.is_none(),
             "caller_fs_root should default to None"
+        );
+        // A run stored before MOT-6023 has no ceiling, and is written back without one.
+        assert_eq!(record.budget, None);
+        assert!(
+            serde_json::to_value(&record)
+                .unwrap()
+                .get("budget")
+                .is_none()
         );
     }
 
@@ -886,7 +918,14 @@ mod tests {
         assert_eq!(cp.retries, 1);
         assert_eq!((cp.transient_retries, cp.retry_at), (0, None));
         let out = serde_json::to_value(&cp).unwrap();
-        for gone in ["pending_timeout_ms", "transient_retries", "retry_at"] {
+        assert!(!cp.reused);
+        for gone in [
+            "pending_timeout_ms",
+            "transient_retries",
+            "retry_at",
+            "reused",
+            "manual_skip",
+        ] {
             assert!(out.get(gone).is_none(), "{out}");
         }
     }

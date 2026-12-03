@@ -1076,9 +1076,11 @@ type StatusResponse = {
 ```
 
 The default response contains exactly the common fields above. `result` keeps its original JSON
-type and value when its compact JSON serialization is at most 600 Unicode scalar characters. A
-longer result becomes a string containing the first 600 characters followed by
-` …(truncated; use verbose: true for the full result)`. Pass `verbose: true` for the complete
+type and value when it is at most 600 Unicode scalar characters long, measured on the text itself
+for a string result and on the compact JSON serialization for any other value. A longer result
+becomes a string containing the first 600 of those characters followed by
+` …(truncated; use verbose: true for the full result)`; a string result is cut as plain text,
+without JSON quoting or escapes. Pass `verbose: true` for the complete
 runtime report and unmodified result; this preserves the legacy response's field and empty-value
 omission behavior.
 

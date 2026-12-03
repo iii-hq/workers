@@ -41,14 +41,26 @@ pub struct StatusRequest {
 pub struct StatusResponse {
     pub run_id: String,
     pub status: RunStatus,
+    /// `workflow::pause` holds the run: no new node starts until `workflow::resume`.
+    /// Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
     /// The run's display title, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The run that `workflow::start`'s `from_run` named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_run: Option<String>,
+    /// Node uids settled `done` at start with their result in `from_run`: they did
+    /// not run in this run and add no usage. Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reused_nodes: Vec<String>,
     /// Per-node state keyed by node uid. Definition nodes that have not started
     /// are `pending`; an unexpanded fanout is listed once under its node id, and so
     /// is a skipped one. `skipped`: the node's `when` did not hold (or it passed on
-    /// a skip, as a function node does when a node it reads was skipped); it never
-    /// ran, and it is neither failed nor cancelled.
+    /// a skip, as a function node does when a node it reads was skipped), or
+    /// `workflow::skip` settled it, maybe partway through its run; it is neither
+    /// failed nor cancelled, and its readers get `null`.
     pub nodes: BTreeMap<String, NodeState>,
     /// Errors for nodes that failed, keyed by node uid — e.g. "no provider
     /// registered for model …". Present so a caller can diagnose a `failed` run
@@ -83,6 +95,11 @@ pub struct StatusResponse {
     /// `node_details` was cut at 100 nodes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub details_truncated: bool,
+    /// Only for a run started with `max_total_tokens` or `max_cost_usd`: the
+    /// limits and, once a node was sent, the run ledger's `total`, `used`,
+    /// `reserved` and `remaining` tokens and US dollars, read live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<crate::budget::BudgetStatus>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -105,6 +122,9 @@ pub struct PhaseCounts {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeDetail {
     pub state: NodeState,
+    /// Settled at start with its result in `from_run`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,7 +206,7 @@ fn node_def<'a>(def: Option<&'a WorkflowDef>, uid: &str) -> Option<&'a NodeDef> 
 /// is 0). A dependency missing from the definition counts as a source, and a cycle
 /// (refused at start) ends the walk. Pure; an explicit stack, since a valid chain
 /// can be as deep as the node cap.
-fn node_depths(def: &WorkflowDef) -> BTreeMap<&str, u32> {
+pub(crate) fn node_depths(def: &WorkflowDef) -> BTreeMap<&str, u32> {
     let mut memo: BTreeMap<&str, u32> = BTreeMap::new();
     let mut on_path: BTreeSet<&str> = BTreeSet::new();
     // (node, next dependency index, deepest dependency so far + 1)
@@ -311,6 +331,7 @@ fn node_detail(
         .map(|n| n.agent.model.clone());
     NodeDetail {
         state,
+        reused: cp.is_some_and(|cp| cp.reused),
         label: node.and_then(|n| n.label.clone()),
         phase: node.and_then(|n| n.phase.clone()),
         model: live.model.or(def_model),
@@ -373,11 +394,21 @@ pub(crate) fn build_status(
         .iter()
         .filter_map(|(uid, cp)| cp.result_ref.clone().map(|r| (uid.clone(), r)))
         .collect();
+    let reused_nodes = record
+        .nodes
+        .iter()
+        .filter(|(_, cp)| cp.reused)
+        .map(|(uid, _)| uid.clone())
+        .collect();
 
     StatusResponse {
         run_id: record.run_id,
         status: record.status,
+        // The flag stays stored when a paused run ends; a finished run is not held.
+        paused: record.paused && !record.status.is_terminal(),
         title: record.title,
+        from_run: record.from_run,
+        reused_nodes,
         nodes,
         node_errors,
         node_results,
@@ -389,6 +420,7 @@ pub(crate) fn build_status(
         usage,
         node_details,
         details_truncated,
+        budget: None,
     }
 }
 
@@ -592,14 +624,17 @@ pub async fn handle(
     } else {
         BTreeMap::new()
     };
+    let budget = match &record.budget {
+        Some(budget) => Some(crate::budget::status(
+            budget,
+            crate::budget::read(deps, &record.run_id).await,
+        )),
+        None => None,
+    };
     // Read after the live reads, so elapsed is as of the reply.
-    Ok(Some(build_status(
-        record,
-        def.as_ref(),
-        &live,
-        req.details,
-        deps.now_ms(),
-    )))
+    let mut status = build_status(record, def.as_ref(), &live, req.details, deps.now_ms());
+    status.budget = budget;
+    Ok(Some(status))
 }
 
 // ---------------------------------------------------------------------------
@@ -616,7 +651,10 @@ mod tests {
         StatusResponse {
             run_id: "r_xyz".to_string(),
             status: RunStatus::Running,
+            paused: false,
             title: Some("Writing tests".to_string()),
+            from_run: None,
+            reused_nodes: Vec::new(),
             nodes,
             node_errors: BTreeMap::new(),
             node_results: BTreeMap::new(),
@@ -628,6 +666,7 @@ mod tests {
             usage: Usage::default(),
             node_details: BTreeMap::new(),
             details_truncated: false,
+            budget: None,
         }
     }
 
@@ -664,10 +703,34 @@ mod tests {
                 state: NodeState::Running,
                 label: Some("Read".to_string()),
                 usage: Some(json!({"turns": 3, "complete": true})),
+                waiting_approval: true,
+                pending_calls: vec![PendingCall {
+                    session_id: "wf_r_xyz_read@r0".to_string(),
+                    function_call_id: "c1".to_string(),
+                    function_id: "shell::run".to_string(),
+                    pending_at: 7,
+                }],
+                ..Default::default()
+            },
+        );
+        resp.node_details.insert(
+            "plan".to_string(),
+            NodeDetail {
+                state: NodeState::Done,
+                reused: true,
                 ..Default::default()
             },
         );
         resp.details_truncated = true;
+        resp.paused = true;
+        resp.from_run = Some("r_src".to_string());
+        resp.reused_nodes = vec!["plan".to_string()];
+        resp.budget = Some(crate::budget::BudgetStatus {
+            max_total_tokens: Some(1000),
+            max_cost_usd: None,
+            tokens: None,
+            cost_usd: None,
+        });
 
         let serialized = serde_json::to_string(&resp).expect("serialize StatusResponse");
         let decoded: StatusResponse =
@@ -684,6 +747,21 @@ mod tests {
         assert_eq!(decoded.phases, resp.phases);
         assert_eq!(decoded.node_details, resp.node_details);
         assert!(decoded.details_truncated);
+        assert_eq!(decoded.budget, resp.budget);
+        // Every wave-3 field serializes beside the others (MOT-6023, 6022, 6013, 6010).
+        assert!(decoded.paused);
+        assert_eq!(decoded.from_run.as_deref(), Some("r_src"));
+        assert_eq!(decoded.reused_nodes, ["plan"]);
+        let out = serde_json::to_value(&resp).unwrap();
+        for key in ["budget", "paused", "from_run", "reused_nodes"] {
+            assert!(out.get(key).is_some(), "{key}: {out}");
+        }
+        assert_eq!(out["node_details"]["plan"]["reused"], json!(true));
+        assert_eq!(out["node_details"]["read"]["waiting_approval"], json!(true));
+        assert_eq!(
+            out["node_details"]["read"]["pending_calls"][0]["function_call_id"],
+            json!("c1")
+        );
     }
 
     #[test]
@@ -697,6 +775,10 @@ mod tests {
             "phases",
             "node_details",
             "details_truncated",
+            "from_run",
+            "reused_nodes",
+            "budget",
+            "paused",
         ] {
             assert!(serialized.get(key).is_none(), "{key} omitted when empty");
         }
@@ -746,6 +828,16 @@ mod tests {
             ]
         );
         assert_eq!((resp.created_at, resp.updated_at), (1, 2));
+        assert!(!resp.paused);
+
+        let mut rec = record(json!({}));
+        rec.paused = true;
+        let resp = build_status(rec.clone(), Some(&def()), &BTreeMap::new(), false, 100);
+        assert_eq!(serde_json::to_value(&resp).unwrap()["paused"], json!(true));
+
+        rec.status = RunStatus::Completed;
+        let resp = build_status(rec, Some(&def()), &BTreeMap::new(), false, 100);
+        assert!(!resp.paused, "a run that ended while paused is not held");
     }
 
     #[test]
@@ -1089,6 +1181,46 @@ mod tests {
         let partial = read(json!({"input_tokens": 3, "complete": false}));
         assert!(!attempt_usage(Some(&partial)).complete);
         assert!(!attempt_usage(None).complete);
+    }
+
+    #[test]
+    fn reused_nodes_are_marked_and_add_no_usage() {
+        let mut rec = record(json!({
+            "plan": {"state": "done", "result_ref": "r_1/plan", "finished_at": 1, "reused": true},
+            "read#0": {"state": "running", "session_id": "wf_r_1_read#0@r0", "pending_at": 7}
+        }));
+        rec.from_run = Some("r_0".into());
+        rec.usage = Usage {
+            input_tokens: Some(10),
+            complete: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            live_targets(&rec, Some(&def())),
+            [("read#0".to_string(), "wf_r_1_read#0@r0".to_string(), true)]
+        );
+        let reads = BTreeMap::from([(
+            "read#0".to_string(),
+            LiveNode {
+                usage: Some(json!({"input_tokens": 5, "complete": true})),
+                ..Default::default()
+            },
+        )]);
+        let resp = build_status(rec, Some(&def()), &reads, true, 9);
+        assert_eq!(resp.from_run.as_deref(), Some("r_0"));
+        assert_eq!(resp.reused_nodes, ["plan"]);
+        assert!(resp.node_details["plan"].reused);
+        assert!(!resp.node_details["read#0"].reused);
+        assert_eq!(
+            (resp.usage.input_tokens, resp.usage.complete),
+            (Some(15), true)
+        );
+        let out = serde_json::to_value(&resp).unwrap();
+        assert_eq!(out["reused_nodes"], json!(["plan"]));
+        assert!(
+            out["node_details"]["read#0"].get("reused").is_none(),
+            "{out}"
+        );
     }
 
     /// A definition of `(id, depends_on)` nodes.

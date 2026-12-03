@@ -1,7 +1,8 @@
 # workflow worker
 
 A deterministic DAG orchestrator running over the iii harness. Accepts
-`workflow::start` / `workflow::tick` / `workflow::stop` calls; persists run
+`workflow::start` / `workflow::tick` / `workflow::stop` / `workflow::pause` /
+`workflow::resume` / `workflow::skip` calls; persists run
 state in state; fans out nodes as child harness sessions with deterministic
 ids so duplicate deliveries are idempotent.
 
@@ -132,6 +133,8 @@ for each moved key.
 | `default_functions` | everything except `workflow::*`, `configuration::*`, `approval::*`, `harness::hook::*` and `harness::send` | Dispatch policy of every node without `functions`. From an agent turn it is narrowed to what the caller session may call; see **The node policy** below. |
 | `idempotency_key`, `notify` | none | See [Getting the result back](#getting-the-result-back-dont-poll). |
 | `title` | the call's description | Display title of the run, returned by `workflow::list` and `workflow::status`. Trimmed and cut to 80 characters; blank counts as omitted. When an agent omits it, the pre-call hook fills it from the description the agent gave its `workflow::start` call. A repeated `idempotency_key` returns the original run with its original title. |
+| `from_run` | none | Id of an ended run (completed, failed or cancelled) whose finished nodes this run reuses instead of running them again; see [Reusing an earlier run](#reusing-an-earlier-run). Blank counts as omitted. |
+| `max_total_tokens`, `max_cost_usd` | none | A ceiling on the tokens (an integer, at least 1) or the US dollars (a number above 0) that every node session of the run and its sub-agents may spend; see [Run budget](#run-budget). |
 
 | Node key | Default | Meaning |
 |---|---|---|
@@ -407,6 +410,50 @@ without repeating calls that already returned, and to deliver its result.
 - An older harness, which reports no `failure` on `harness::status`, makes
   every failed turn fail the node.
 
+## Run budget
+
+`max_total_tokens` and `max_cost_usd` cap the whole run, every node session and
+its sub-agents, with one harness budget ledger, `wf:<run_id>`. Without them a
+run behaves as before.
+
+- Every opening send of a node session joins the ledger with the run's limits
+  in `options.budget_ledger`: each fanout copy, loop pass and timeout refire,
+  and a probe that re-sends. A function node, a skipped node and a node
+  reused from [`from_run`](#reusing-an-earlier-run) spend nothing.
+  A sub-agent inherits its parent's ledger, and a correction or continue
+  message goes into a session that already has it. The harness accepts that
+  option from the workflow worker only, so an agent cannot leave its cap.
+- The harness checks the ledger before each generation and reserves its worst
+  case, the context plus the model's maximum output, then charges what it
+  used. Parallel nodes reserve at once, so a run can stop well before `used`
+  reaches the limit: give it room for `max_concurrency` × (context + maximum
+  output), or lower `max_concurrency`. A failed provider call keeps its
+  reservation. With `max_cost_usd`, a node whose model has no pricing fails.
+- A node whose turn ends on the budget (`failure.code`
+  `harness.budget_exceeded` on `harness::status`) fails with
+  `run budget exceeded: <the harness's text>`, even with a wake armed or
+  `on_error: "continue"`. The run then stops its remaining nodes, as
+  `workflow::stop` does, and fails with a `result_error` that names the
+  limits, what the ledger used of each, and the node:
+  `run budget exceeded: max_total_tokens 200000 (used 187344); node
+  'review#2': generation requires up to 24000 tokens, but only 12656 remain in
+  the shared 200000-token budget`. `(used …)` is left out when the ledger
+  cannot be read. A node that delivered its result before its turn hit the
+  budget settles `done`; the next generation of any node stops the run.
+- In such a run no node may call `workflow::start` or `harness::send`: both
+  are added to every node's `deny`, whatever its `functions` allows, since a
+  nested run or a session it sends to would spend outside the ledger.
+- `workflow::start` asks the harness for budget ledgers first
+  (`harness::budget::delete` of `wf:probe`) and refuses a capped run when the
+  harness lacks them or does not take the join from this worker: an older
+  harness would ignore the option. The worker must run under the name
+  `workflow`.
+- `workflow::status` returns the limits and the ledger in `budget`. The ledger
+  stays until the sweep collects the run, 24 h after it ends, and is deleted
+  with it.
+- A repeated `idempotency_key` returns the original run with its original
+  limits.
+
 ## Conditional nodes
 
 `when` runs a node only when a condition on another node's JSON result holds:
@@ -539,17 +586,68 @@ condition on a field of its JSON result holds, as a do-while:
 - Under `max_concurrency`, free slots go to ready uids in node-id order, so an
   earlier node's pass can take a slot before a later node's first pass.
 
+## Reusing an earlier run
+
+`"from_run": "<run id>"` resumes an earlier run after an edit, a failure or a
+stop: each node that run finished is settled `done` at start with its stored
+result, and only the rest run. Send the whole request again with the edits;
+the worker decides per node. A node is reused when all of these hold:
+
+- the earlier run has a `done` node with the same id;
+- the node is unchanged, as the worker stores it: `task`, `reads`, `schema`,
+  `model`, `provider`, `profile`, `system_prompt`, `functions` (with
+  `default_functions` for a node without its own), the folder
+  (`filesystem_root`, else the caller's), `effort`, `fanout`, `when`,
+  `skip_if_read_skipped` and `call`. `label`, `phase`, `timeout_ms`,
+  `retries`, `read_only` and `on_error` may change;
+- every node it reads (or gates on) was reused, so a change reruns the node
+  and every node downstream of it, and nothing else;
+- a node that receives the run `input` gets the same `input`.
+
+A fanout node that passes these keeps the earlier run's array: each copy that
+was `done` is reused and the others run; its readers are reused only when every
+copy was. A changed `fanout` array reruns every copy.
+
+Never reused: the nodes of a loop and every node that reads one (the loop runs
+again from its first pass), and a failed or cancelled node, `on_error:
+"continue"` or not, with its readers. A node the earlier run `skipped` that
+passes the same checks is settled `skipped` again at start, as its gate decides
+the same from the same inputs, so its readers can be reused. A node
+`workflow::skip` skipped is not: a person's skip is no decision of its inputs,
+so it runs again, and so do its readers. A model or
+folder a node inherits from its caller is part of the node, so a start from
+another model or folder reruns those nodes. A profile edited since the earlier
+run is not detected: the node stores only the profile id.
+
+- A reused node adds no `usage` to the new run: its tokens stay counted in the
+  earlier run. It has no session or start time; `workflow::node-result` on the
+  new run returns its result.
+- The results are copied into the new run, which can itself be a later run's
+  `from_run`. A run is deleted 24 h after it ends; after that `from_run` is
+  refused and the request must run in full.
+- `workflow::start` refuses a `from_run` that names no run (or one already
+  collected), a run still running (stop it with `workflow::stop` or wait), a
+  run being stopped (retry in a moment), or a run it cannot read. A repeated
+  `idempotency_key` returns the original run before `from_run` is read.
+- `from_run` reads the earlier run's results under the rule `workflow::status`
+  and `workflow::node-result` use: the run id.
+
 ## `workflow::status`
 
 `workflow::status { run_id, details? }` returns `run_id`, `status`, `title`
-(when the run has one), `nodes` (uid → state), `node_errors`, `node_results`, `result`, `result_error`,
-`created_at`, `updated_at`, `phases` and `usage`.
+(when the run has one), `paused: true` (while [paused](#workflowpause-workflowresume-and-workflowskip)), `nodes` (uid → state), `node_errors`, `node_results`, `result`, `result_error`,
+`created_at`, `updated_at`, `phases`, `usage` and, for a run with a
+[budget](#run-budget), `budget`. A run started with
+`from_run` also returns `from_run`, and `reused_nodes`, the uids settled from it
+(each `done`, and `"reused": true` in `node_details`). `reused_nodes` is left
+out when no node was reused: read a missing list as empty.
 
 - `nodes` also lists the nodes that have not started as `pending`. An
   unexpanded fanout appears once under its node id; a fanout over an empty
   array lists nothing. A node whose `when` did not hold is `skipped` (a
   skipped fanout once, under its node id), apart from `failed` and
-  `cancelled`; it has no entry in `node_errors`. Each loop pass is listed under its own `<id>#it<k>` uid,
+  `cancelled`; it has no entry in `node_errors`. So is a node a person
+  settled with `workflow::skip`, which may have run partway. Each loop pass is listed under its own `<id>#it<k>` uid,
   in `nodes`, `node_errors`, `node_results` and `node_details`. These maps are
   keyed in text order (`v#it10` before `v#it2`).
 - `phases` counts node uids per `phase`: `{"code": {"total": 2, "done": 0,
@@ -584,6 +682,18 @@ condition on a field of its JSON result holds, as a do-while:
   as `≥`; a running attempt whose turns have all settled can read as complete. A session tree that keeps generating after its attempt ended
   (a sub-agent still running, a stop that has not landed yet) is counted as it
   stood then.
+- `budget`, only for a run started with `max_total_tokens` or `max_cost_usd`:
+  the limits, and the run ledger read live from `harness::budget::get` (5 s
+  timeout), with or without `details`:
+  `{"max_total_tokens": 200000, "max_cost_usd": 1.5, "tokens": {"total":
+  200000, "used": 187344, "reserved": 0, "remaining": 12656}, "cost_usd":
+  {"total": 1.5, "used": 0.92, "reserved": 0.0, "remaining": 0.58}}`.
+  `reserved` is held by generations in flight, `remaining` is `total - used -
+  reserved` (at least 0), and `total` and `remaining` are `null` for a
+  dimension without a limit. `tokens` and `cost_usd` are left out before the
+  first node send and when the read fails. The ledger counts every generation
+  of the node sessions' trees, so it can differ from `usage`, which is read
+  when an attempt ends.
 
 With `details: true` it adds `node_details` for at most 100 uids (running
 first, then pending, failed, cancelled, done, skipped; within each, by uid with a
@@ -652,6 +762,50 @@ collected, 24 h after it ended. For an agent's call the pre-call hook
 overwrites `caller_session_id` with the agent's own session, so an agent lists
 only its own runs. The console's Workflow section calls it.
 
+## `workflow::pause`, `workflow::resume` and `workflow::skip`
+
+- `workflow::pause { run_id }` returns `{ run_id, paused: true }`. While a run
+  is paused its tick starts no new node: no agent node, no function node, no
+  refire. Running nodes finish and settle as usual, and their timeouts keep
+  counting: a node that times out with a retry left has its session stopped
+  at once and its refire waits for `workflow::resume` (the pause stops the
+  session of a refire marked just before it). An attempt whose session the tick already reserved still goes
+  out (its probe or send retry). A paused run still ends: it completes or
+  fails once its nodes settle, and `workflow::stop` still cancels it.
+- `workflow::resume { run_id }` returns `{ run_id, paused: false }` and ticks
+  the run, so the held nodes start. Pausing a paused run, or resuming a
+  running one, is a no-op success.
+- `workflow::skip { run_id, node }` returns `{ run_id, skipped: [uid…] }`. It
+  settles each named node as `skipped`, whatever its `on_error`, so its readers
+  get `null` exactly as for a node whose `when` did not hold
+  (`skip_if_read_skipped` and a function node's implied skip apply). A running
+  node's session is stopped the way `workflow::stop` stops it, which also
+  disposes the wakes of a parked node; a node that has not started is marked
+  at once. A result or failure the stopped turn delivers later is ignored,
+  also one it submitted before the skip.
+  - `node` is a node id, a fanout copy `<id>#<i>` or a loop pass `<id>#it<k>`.
+    A bare id is the node's last loop pass.
+  - A bare fanout id skips the whole fanout before it expands (readers get
+    `null`), and every copy that has not ended after it expanded. Skipping one
+    copy gives readers `null` at its position, and does not count as a
+    skipped fanout for `skip_if_read_skipped`.
+  - In a loop it skips that pass only. A pass repeats only when every node of
+    it is done, so the loop ends after that pass; the pass's other nodes still
+    run, and read `null` for the skipped one.
+  - A skipped node counts as settled, so its readers start even while the
+    skipped node's own dependencies still run. On a paused run they wait for
+    `workflow::resume`.
+- All three refuse an unknown run (`workflow::<fn>: no run '<id>'`), a run that
+  has finished (`… has finished (<status>)`) and a run `workflow::stop` is
+  ending (`… is stopping`). `workflow::skip` also refuses an unknown node (`run
+  '<id>' has no node '<node>'`), a node that has ended (`node '<uid>' has
+  already finished (<state>)`) and a fanout with every copy ended (`fanout
+  '<id>' has no unfinished copy`).
+- Like `workflow::stop`, they check no caller: whoever may call
+  `workflow::stop` on a run may call them, and node sessions are denied
+  `workflow::*` by default. `workflow::status` shows `paused` until the run
+  ends.
+
 ## Limits
 
 - **Parked nodes and stop.** A node whose session waits on an armed wake stays
@@ -669,8 +823,12 @@ only its own runs. The console's Workflow section calls it.
   that turn arms before the second stop stay armed, so the session can still
   wake once more. If `harness::stop` fails, the observers stay and the session
   can still wake; nothing retries the stop or the disposal for a refired,
-  timed-out or settled submitted node; only `workflow::stop` gets a second pass
-  when the run finalizes. A node stopped from outside while it holds armed wakes
+  timed-out, skipped or settled submitted node; only `workflow::stop` gets a
+  second pass when the run finalizes. A skipped node's session that wakes
+  that way runs once more, and its output is ignored. The node's new state is
+  written before its stop, so a worker that exits between the two leaves that
+  session unstopped: it runs its current turn out and keeps its wakes, and its
+  output is ignored. A node stopped from outside while it holds armed wakes
   settles only when its wakes retire or at its `timeout_ms`, unless it had
   submitted. A submitted one settles at once from its turn's status: done if the
   turn had completed, cancelled if the stop cancelled a running turn.
@@ -746,6 +904,12 @@ only its own runs. The console's Workflow section calls it.
 - **Node usage covers the current attempt.** A refired node's `usage` in
   `node_details` covers its newest `@r<n>` session tree only; the run's
   `usage` counts every attempt.
+- **A run budget errs toward stopping early.** A generation a harness restart
+  interrupts keeps its reservation, and parallel nodes reserve their worst
+  case at once (see [Run budget](#run-budget)). A sub-agent that alone hits
+  the budget fails; its node fails at its own next generation, or at its
+  `timeout_ms` refire when it stays parked. A message sent into a node session
+  after the sweep collected its run fails with `harness.budget_unavailable`.
 - **Stopping an idle caller.** Stopping an idle caller cancels the running
   nodes, but consumers of `on_error: continue` nodes still fire. Use
   `workflow::stop` to end the run.
@@ -815,7 +979,10 @@ The worker ships its console UI into any running console (the injectable-UI
 protocol): a Workflow section in the chat's Context panel, which lists the
 chat's runs with `workflow::list` and follows each with `workflow::status`, and
 the chat cards for `workflow::start`, `workflow::status`, `workflow::stop` and
-`workflow::node-result`. It also renders the `<workflow_input>` block a node
+`workflow::node-result`. A running run's row has a Pause button (Resume while it
+is paused, marked `paused`), and each running or pending node row of it a Skip
+button; they call `workflow::pause`, `workflow::resume` and `workflow::skip`,
+and a refused call shows on the run's row and is announced to a screen reader. A run of one node gets no buttons. It also renders the `<workflow_input>` block a node
 session opens with as a card (readable rows, the JSON one click away) through
 the console's message-block slot; a console without that slot shows the raw
 tag. It is built from `ui/` (`build.rs` runs `pnpm install
@@ -831,7 +998,8 @@ to hot-swap the assets in open consoles.
 ### Single-writer-per-run (the correctness model)
 
 Every path that reads, mutates, and writes a run record — `workflow::tick`,
-`reconcile`, the pending-timeout sweep, and `workflow::stop` — holds the
+`reconcile`, the pending-timeout sweep, `workflow::stop`, `workflow::pause`,
+`workflow::resume` and `workflow::skip` — holds the
 per-run `WorkflowLocks` guard before touching state.  This serialises writes
 within one process and closes the read-modify-write race.
 

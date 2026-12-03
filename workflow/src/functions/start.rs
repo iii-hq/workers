@@ -55,6 +55,10 @@ pub struct StartRequest {
     pub caller_fs_root: Option<String>,
     /// Trimmed, at most [`MAX_TITLE_CHARS`] characters, never empty.
     pub title: Option<String>,
+    /// Run id to reuse finished nodes from; trimmed, never empty.
+    pub from_run: Option<String>,
+    /// Set when the request has `max_total_tokens` or `max_cost_usd`.
+    pub budget: Option<crate::budget::RunBudget>,
 }
 
 // No `deny_unknown_fields` on the wire structs: a closed published schema lets the
@@ -106,6 +110,28 @@ struct RequestWire {
     /// call from an agent turn, the `workflow::stamp-reply` hook fills it from
     /// the call's description.
     title: Option<String>,
+    /// An ended run (completed, failed or cancelled, kept 24 hours after it ends)
+    /// to resume: a node it finished (`done`) settles with that result instead of
+    /// running again when its id, task, reads, schema, model, provider, profile,
+    /// system_prompt, functions, folder, effort, fanout, when and call are
+    /// unchanged, every node it reads was reused, and `input` is unchanged if it
+    /// receives it. `label`, `phase`, `timeout_ms`, `retries`, `read_only` and
+    /// `on_error` may differ. A node its `when` skipped under the same rules is
+    /// skipped again; one `workflow::skip` skipped runs again. Nodes of a loop
+    /// always run again.
+    from_run: Option<String>,
+    /// Ceiling on the tokens of every node session of the run and its
+    /// sub-agents, at least 1. Each generation reserves its worst case (its
+    /// context plus the model's maximum output) before it runs, so parallel
+    /// nodes can reach the ceiling early. A node turn refused by it stops the run:
+    /// the remaining nodes are stopped and the run fails with a `result_error`
+    /// that names the budget. In a run with a ceiling no node may call
+    /// `workflow::start` or `harness::send`. `workflow::status` `budget` reads it.
+    max_total_tokens: Option<u64>,
+    /// Ceiling on the cost, in US dollars, of every node session of the run and
+    /// its sub-agents, greater than 0; as `max_total_tokens`. A node whose model
+    /// has no pricing fails.
+    max_cost_usd: Option<f64>,
 }
 
 /// One sub-agent session. Its opening message is `task`, followed by its input
@@ -281,7 +307,7 @@ const SHAPE_HINT: &str = "Shape: {\"nodes\":{\"a\":{\"task\":\"<what a does>\"},
     read_only, on_error, when, skip_if_read_skipped, call, effort. A node with `call` runs an \
     fp transform on its input and takes no `task`.\n\
     Top-level keys: nodes (required), input, output, max_concurrency, default_functions, \
-    idempotency_key, title.\n\
+    idempotency_key, title, max_total_tokens, max_cost_usd, from_run.\n\
     Omit `model` to run a node on your own model. Omit `output` to return every node no other \
     node reads.";
 
@@ -297,6 +323,9 @@ const TOP_KEYS: &[&str] = &[
     "caller_session_id",
     "caller_fs_root",
     "title",
+    "from_run",
+    "max_total_tokens",
+    "max_cost_usd",
 ];
 const NODE_KEYS: &[&str] = &[
     "task",
@@ -361,6 +390,7 @@ fn key_type(key: &str) -> Option<(&'static [&'static str], &'static str)> {
         "task" | "model" | "provider" | "profile" | "system_prompt" | "filesystem_root"
         | "label" | "phase" | "idempotency_key" | "caller_session_id" | "caller_fs_root"
         | "title" | "effort" => (STRING, "a string"),
+        "from_run" => (STRING, "a run id string"),
         "reads" | "output" => (IDS, "a node id or an array of ids"),
         "fanout" => (IDS, "\"<id>.<path to an array>\" or an array of values"),
         "schema" => (OBJECT, "a JSON Schema object"),
@@ -370,6 +400,8 @@ fn key_type(key: &str) -> Option<(&'static [&'static str], &'static str)> {
         ),
         "loop" | "notify" | "when" => (OBJECT, "an object"),
         "timeout_ms" | "retries" | "max_concurrency" => (NUMBER, "a non-negative integer"),
+        "max_total_tokens" => (NUMBER, "a positive integer"),
+        "max_cost_usd" => (NUMBER, "a positive number"),
         "on_error" => (STRING, "\"fail\" or \"continue\""),
         "read_only" | "skip_if_read_skipped" => (BOOL, "true or false"),
         "call" => (OBJECT, "{\"function_id\":\"fp::…\",\"args\":{…}}"),
@@ -384,10 +416,24 @@ fn type_problem(key: &str, val: &Value) -> Option<String> {
     if !types.contains(&found) {
         return Some(format!("`{key}` must be {expected}, not {found}"));
     }
-    // Only the integer keys accept a number; the typed parse would refuse -1 or 1.5
-    // without naming the key.
-    if found == "a number" && val.as_u64().is_none() {
+    // Every number key but `max_cost_usd` is an integer; the typed parse would
+    // refuse -1 or 1.5 without naming the key.
+    if found == "a number" && key != "max_cost_usd" && val.as_u64().is_none() {
         return Some(format!("`{key}` must be {expected}, not {val}"));
+    }
+    // The harness refuses a send whose `allow` or `deny` is not an id array, and a
+    // capped run adds its own entries to `deny`.
+    if let Some(policy) = val.as_object().filter(|_| key.ends_with("functions")) {
+        for field in ["allow", "deny"] {
+            if let Some(list) = policy.get(field).filter(|l| {
+                !l.as_array()
+                    .is_some_and(|ids| ids.iter().all(Value::is_string))
+            }) {
+                return Some(format!(
+                    "`{key}.{field}` must be an array of function ids, not {list}"
+                ));
+            }
+        }
     }
     let ids = matches!(key, "reads" | "output");
     let bad = val
@@ -610,7 +656,8 @@ fn collect_node_problems(
             "input" => recipes.add(INPUT_REMOVED, id),
             "depends_on" => recipes.add(DEPENDS_ON_REMOVED, id),
             "output" => recipes.add(NODE_OUTPUT, id),
-            "max_concurrency" | "idempotency_key" | "notify" => p.push(format!(
+            "max_concurrency" | "idempotency_key" | "notify" | "max_total_tokens"
+            | "max_cost_usd" => p.push(format!(
                 "node `{id}`: `{k}` is a top-level field: put it beside `nodes`"
             )),
             "default_functions" => p.push(format!(
@@ -992,6 +1039,16 @@ fn lower(w: RequestWire) -> StartRequest {
                     .to_string()
             })
             .filter(|t| !t.is_empty()),
+        from_run: w
+            .from_run
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty()),
+        budget: (w.max_total_tokens.is_some() || w.max_cost_usd.is_some()).then_some(
+            crate::budget::RunBudget {
+                max_total_tokens: w.max_total_tokens,
+                max_cost_usd: w.max_cost_usd,
+            },
+        ),
     }
 }
 
@@ -2515,6 +2572,40 @@ async fn idem_hit(
     }
 }
 
+/// The `from_run` source from its `get_run` and `get_def`: a run that ended, with
+/// its definition. Pure.
+fn reuse_source(
+    id: &str,
+    run: Result<Option<WorkflowRunRecord>, WorkflowError>,
+    def: Result<Option<WorkflowDef>, WorkflowError>,
+) -> Result<(WorkflowRunRecord, WorkflowDef), WorkflowError> {
+    let refuse = |why: String| Err(WorkflowError::InvalidDef(format!("from_run `{id}`{why}")));
+    let gone = ": no such run. A run is deleted 24 hours after it ends; start without \
+                `from_run` to run every node";
+    let run = match run {
+        Ok(Some(run)) => run,
+        Ok(None) => return refuse(gone.into()),
+        Err(WorkflowError::Serde(e)) => return refuse(format!(" cannot be read: {e}")),
+        Err(e) => return Err(e),
+    };
+    if !run.status.is_terminal() {
+        if run.abort {
+            return refuse(" is being stopped: retry in a moment".into());
+        }
+        return refuse(format!(
+            " is still running (status `{}`): wait for it to end or stop it with workflow::stop",
+            crate::telemetry::status_label(run.status)
+        ));
+    }
+    match def {
+        Ok(Some(def)) => Ok((run, def)),
+        // The GC deletes the definition before the run record.
+        Ok(None) => refuse(gone.into()),
+        Err(WorkflowError::Serde(e)) => refuse(format!(" cannot be read: {e}")),
+        Err(e) => Err(e),
+    }
+}
+
 /// Count the workflow runs in a caller's ancestry, to bound sub-workflow nesting.
 /// Every workflow node session is reverse-indexed to its run (state::put_session_index
 /// in fire_node), and every run records the session that started it
@@ -2570,6 +2661,18 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         return Err(WorkflowError::InvalidDef(
             "caller_fs_root must not be empty; omit it to use the harness default folder".into(),
         ));
+    }
+    if let Some(budget) = &req.budget {
+        if budget.max_total_tokens == Some(0) {
+            return Err(WorkflowError::InvalidDef(
+                "max_total_tokens must be at least 1".into(),
+            ));
+        }
+        if budget.max_cost_usd.is_some_and(|usd| usd <= 0.0) {
+            return Err(WorkflowError::InvalidDef(
+                "max_cost_usd must be greater than 0".into(),
+            ));
+        }
     }
     validate_folders(&req.definition, req.caller_fs_root.as_deref())?;
     // `notify` calls a function at run end outside every node policy and the
@@ -2635,6 +2738,9 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
     model_step(&mut req.definition, registered.as_ref(), &caller)
         .map_err(WorkflowError::InvalidDef)?;
     check_calls_registered(deps, &req.definition).await?;
+    if req.budget.is_some() {
+        crate::budget::probe(deps).await?;
+    }
 
     // A node never gets more than its caller may call (MOT-6005). Read once and
     // written into the stored definition, like the model, so retries, loop passes
@@ -2643,6 +2749,21 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         let turn = state::get_harness_turn(&deps.iii, session_id).await?;
         narrow_to_caller(&mut req.definition, &turn, session_id)?;
     }
+
+    // `workflow::status` and `workflow::node-result` read any run by its id, so
+    // reading the source's results here needs no other check. An ended run no
+    // longer changes, so it is read without its lock.
+    let source = match req.from_run.as_deref() {
+        Some(id) => {
+            let run = state::get_run(&deps.iii, id).await;
+            let def = state::get_def(&deps.iii, id).await;
+            let (mut src, src_def) = reuse_source(id, run, def)?;
+            // A Done node whose result is gone reads as Failed, so it runs again.
+            let results = state::load_done_results(&deps.iii, &mut src).await?;
+            Some((src, src_def, results))
+        }
+        None => None,
+    };
 
     let _idem_guard = match &idem_key {
         Some(_) => Some(deps.locks.guard(IDEM_LOCK).await),
@@ -2673,6 +2794,7 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         step: 0,
         status: RunStatus::Running,
         abort: false,
+        paused: false,
         def_ref: run_id.clone(),
         input: req.input,
         nodes: BTreeMap::new(),
@@ -2680,11 +2802,13 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         result: None,
         result_error: None,
         notify: req.notify,
+        budget: req.budget,
         caller_session_id,
         caller_fs_root: req.caller_fs_root,
         title: req.title,
+        from_run: req.from_run,
         idem_key,
-        // Every attempt is counted from the start.
+        // Every attempt is counted from the start; a reused node adds none.
         usage: crate::types::Usage {
             complete: true,
             ..Default::default()
@@ -2693,7 +2817,33 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         updated_at: now,
     };
 
-    state::put_run(&deps.iii, &record).await?;
+    let reused = match &source {
+        Some((src, src_def, src_results)) => crate::reuse::reuse_finished(
+            &req.definition,
+            &mut record,
+            src_def,
+            src,
+            src_results,
+            now,
+        ),
+        None => BTreeMap::new(),
+    };
+    // The results before the record, so a Done checkpoint always has its result.
+    // shortcut: one state write per reused node, under the idempotency lock when a
+    // key is set (it must cover the record write, or a retry with the key sees no
+    // run and starts another); batch them if large reuses make starts slow.
+    let stored = async {
+        for (uid, result) in &reused {
+            state::put_node_result(&deps.iii, &run_id, uid, result).await?;
+        }
+        state::put_run(&deps.iii, &record).await
+    }
+    .await;
+    if let Err(e) = stored {
+        // No record lists what this start stored, so no GC would ever delete it.
+        let _ = state::delete_run(&deps.iii, &record).await;
+        return Err(e);
+    }
 
     crate::telemetry::record_run_started();
 
@@ -3210,6 +3360,123 @@ mod tests {
         .expect("StartRequest with caller_session_id and notify");
         let err = handle(&offline_deps(), req).await.unwrap_err().to_string();
         assert!(err.contains("`notify` is for worker callers"), "{err}");
+    }
+
+    #[test]
+    fn a_run_budget_parses() {
+        let req = flat(|v| {
+            v["max_total_tokens"] = json!(1000);
+            v["max_cost_usd"] = json!(0.5);
+        })
+        .expect("a budget");
+        let budget = |tokens, usd| {
+            Some(crate::budget::RunBudget {
+                max_total_tokens: tokens,
+                max_cost_usd: usd,
+            })
+        };
+        assert_eq!(req.budget, budget(Some(1000), Some(0.5)));
+        let req = flat(|v| v["max_cost_usd"] = json!(0.25)).expect("a cost cap");
+        assert_eq!(req.budget, budget(None, Some(0.25)));
+        assert_eq!(flat(|_| {}).expect("no budget").budget, None);
+    }
+
+    #[test]
+    fn a_run_budget_of_the_wrong_type_or_place_is_refused() {
+        for (key, value, want) in [
+            ("max_total_tokens", json!(-1), "not -1"),
+            ("max_total_tokens", json!(1.5), "not 1.5"),
+            ("max_total_tokens", json!("5"), "not a string"),
+            ("max_cost_usd", json!("1"), "not a string"),
+        ] {
+            let mut request = flat_request();
+            request[key] = value;
+            let err = refusal(request);
+            let kind = match key {
+                "max_cost_usd" => "a positive number",
+                _ => "a positive integer",
+            };
+            assert!(
+                err.contains(&format!("`{key}` must be {kind}, {want}")),
+                "{err}"
+            );
+        }
+        let mut request = flat_request();
+        request["nodes"]["plan"]["max_total_tokens"] = json!(10);
+        request["nodes"]["plan"]["max_cost_usd"] = json!(1);
+        let err = refusal(request);
+        for key in ["max_total_tokens", "max_cost_usd"] {
+            assert!(
+                err.contains(&format!(
+                    "node `plan`: `{key}` is a top-level field: put it beside `nodes`"
+                )),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_policy_list_that_is_not_an_id_array_is_refused() {
+        let mut request = flat_request();
+        request["nodes"]["plan"]["functions"] = json!({"allow": ["web::*"], "deny": null});
+        request["default_functions"] = json!({"allow": "web::*"});
+        let err = refusal(request);
+        assert!(
+            err.contains(
+                "node `plan`: `functions.deny` must be an array of function ids, not null"
+            ),
+            "{err}"
+        );
+        assert!(
+            err.contains(
+                "`default_functions.allow` must be an array of function ids, not \"web::*\""
+            ),
+            "{err}"
+        );
+        let mut request = flat_request();
+        request["nodes"]["plan"]["functions"] = json!({"allow": ["web::*"], "deny": [1]});
+        let err = refusal(request);
+        assert!(err.contains("`functions.deny` must be an array"), "{err}");
+        // Id arrays, or no list at all, pass.
+        flat(|v| v["nodes"]["plan"]["functions"] = json!({"deny": ["web::*"]}))
+            .expect("an id array");
+    }
+
+    #[tokio::test]
+    async fn a_run_budget_must_be_positive() {
+        for (key, value, want) in [
+            (
+                "max_total_tokens",
+                json!(0),
+                "max_total_tokens must be at least 1",
+            ),
+            (
+                "max_cost_usd",
+                json!(0),
+                "max_cost_usd must be greater than 0",
+            ),
+            (
+                "max_cost_usd",
+                json!(-1),
+                "max_cost_usd must be greater than 0",
+            ),
+        ] {
+            let req = flat(|v| v[key] = value).expect("the shape is fine");
+            let err = handle(&offline_deps(), req).await.unwrap_err().to_string();
+            assert!(err.contains(want), "{err}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_capped_run_is_refused_by_a_harness_without_ledgers() {
+        let req = flat(|v| v["max_total_tokens"] = json!(1000)).expect("a budget");
+        // The client never connects: every call fails, the budget probe too.
+        let err = handle(&offline_deps(), req).await.unwrap_err().to_string();
+        assert!(
+            err.contains("this run has a budget, but the harness refused or lacks budget ledgers")
+                && err.contains("drop max_total_tokens and max_cost_usd"),
+            "{err}"
+        );
     }
 
     fn caller(allow: &[&str], deny: &[&str]) -> CallerPolicy {
@@ -5233,6 +5500,68 @@ mod tests {
     }
 
     #[test]
+    fn from_run_is_a_top_level_key() {
+        let from = |v: Value| flat(|r| r["from_run"] = v).map(|req| req.from_run);
+        assert_eq!(from(json!(" r_1 ")).unwrap().as_deref(), Some("r_1"));
+        assert_eq!(from(json!("  ")).unwrap(), None);
+        assert_eq!(from(Value::Null).unwrap(), None);
+        let err = from(json!(7)).unwrap_err();
+        assert!(
+            err.contains("`from_run` must be a run id string, not a number"),
+            "{err}"
+        );
+        assert!(SHAPE_HINT.contains("from_run"));
+    }
+
+    #[test]
+    fn reuse_source_refuses_a_missing_a_running_and_an_unreadable_run() {
+        let run = |status: &str| -> WorkflowRunRecord {
+            serde_json::from_value(json!({
+                "run_id": "r_1", "step": 0, "status": status, "def_ref": "r_1",
+                "input": {}, "created_at": 0, "updated_at": 0
+            }))
+            .unwrap()
+        };
+        let def = || Ok(Some(well_formed_def()));
+        let refusal = |r: Result<(WorkflowRunRecord, WorkflowDef), WorkflowError>| match r {
+            Err(WorkflowError::InvalidDef(m)) => m,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        for status in ["completed", "failed", "cancelled"] {
+            let (src, _) = reuse_source("r_1", Ok(Some(run(status))), def()).unwrap();
+            assert_eq!(src.run_id, "r_1");
+        }
+        for status in ["running", "awaiting_nodes"] {
+            let msg = refusal(reuse_source("r_1", Ok(Some(run(status))), def()));
+            assert!(
+                msg.contains(&format!("`r_1` is still running (status `{status}`)")),
+                "{msg}"
+            );
+            // Stopped, not yet finalized by its tick.
+            let mut stopping = run(status);
+            stopping.abort = true;
+            let msg = refusal(reuse_source("r_1", Ok(Some(stopping)), def()));
+            assert!(
+                msg.contains("`r_1` is being stopped: retry in a moment"),
+                "{msg}"
+            );
+        }
+        let missing = refusal(reuse_source("r_1", Ok(None), def()));
+        assert!(missing.contains("`r_1`: no such run"), "{missing}");
+        // Collected halfway: the definition goes first.
+        let half = refusal(reuse_source("r_1", Ok(Some(run("failed"))), Ok(None)));
+        assert!(half.contains("no such run"), "{half}");
+        let bad = serde_json::from_value::<WorkflowRunRecord>(json!({"run_id": 1})).unwrap_err();
+        let msg = refusal(reuse_source("r_1", Err(WorkflowError::Serde(bad)), def()));
+        assert!(msg.contains("`r_1` cannot be read"), "{msg}");
+        // A failed state read is not a refusal: the caller may retry.
+        assert!(matches!(
+            reuse_source("r_1", Err(WorkflowError::State("timed out".into())), def()),
+            Err(WorkflowError::State(_))
+        ));
+    }
+
+    #[test]
     fn null_means_omitted() {
         let req = parse(json!({
             "nodes": {"a": {
@@ -5244,7 +5573,8 @@ mod tests {
             }},
             "input": null, "output": null, "max_concurrency": null, "default_functions": null,
             "idempotency_key": null, "notify": null, "caller_session_id": null,
-            "caller_fs_root": null, "title": null, "definition": null, "version": null
+            "caller_fs_root": null, "title": null, "definition": null, "version": null,
+            "max_total_tokens": null, "max_cost_usd": null
         }));
         let a = &req.definition.nodes["a"];
         assert!(
@@ -5260,6 +5590,7 @@ mod tests {
         assert_eq!(a.agent, AgentSpec::default());
         assert_eq!(req.definition.output.from, OutputFrom::One("node:a".into()));
         assert_eq!(req.input, Value::Null);
+        assert_eq!(req.budget, None);
     }
 
     #[test]

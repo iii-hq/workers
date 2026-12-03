@@ -10,10 +10,11 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use iii_cloud::run::{clean_stale, recover_runs, start};
+use iii_cloud::run::{clean_stale, recover_runs};
 use iii_cloud::types::*;
 use serde_json::json;
 use support::repo::*;
+use support::start;
 use wiremock::MockServer;
 
 const COMPOSE: &str = "containers:\n  db:\n    worker: package://database\n";
@@ -72,12 +73,12 @@ async fn workspace(server: &MockServer) -> (support::Harness, PathBuf) {
             workspace: Some(Workspace { mode: WorkspaceMode::Checkout, path: ws.to_string_lossy().into(), branch: "main".into(), from_head: None, source: None, source_sha: None }),
             fell_back_from: None,
         });
-        s.put_check(Check {
+        s.put_check_for(Check {
             id: "chk".into(), environment_id: ENV.into(), commit: head, base: String::new(), checked_at: "t".into(), duration_ms: 0,
             plan: serde_json::from_value(json!({"status": "clean", "fingerprint": null, "digest": null, "blocking": 0, "warnings": 0, "at_least": false,
                 "confirmations": {"resources": [], "overrides": []}, "web_candidates": null, "error": null})).unwrap(),
-            here: HerePart { problems: 0, iii_version: None, accepts_cloud_block: true }, problems: vec![], run: None, ready: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![],
-        });
+            here: HerePart { problems: 0, iii_version: None, accepts_cloud_block: true }, problems: vec![], run: None, ready: false, deployable: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![],
+        }, true);
     });
     (h, ws)
 }

@@ -15,6 +15,7 @@ import {
 } from '@iii-dev/console-ui'
 import {
   ArrowLeft,
+  ChevronRight,
   CircleAlert,
   CircleCheck,
   ExternalLink,
@@ -24,7 +25,7 @@ import {
   RefreshCw,
   TriangleAlert,
 } from 'lucide-react'
-import { Fragment, type ReactNode, useEffect, useState } from 'react'
+import { createContext, Fragment, type ReactNode, useContext, useEffect, useState } from 'react'
 import { clock } from './asked'
 import { hubOf, useActions, useLocked, useStale } from './hub'
 import { drafts, envName, needsAction, plainDetail, plainMessage, type RowTone, type Tone, whatWaits } from './model'
@@ -103,7 +104,8 @@ const DOT: Record<RowTone, { tone: 'ok' | 'alert' | 'warn' | 'ghost' | 'accent';
 
 export function Dot({ tone }: { tone: RowTone | 'ghost' }) {
   const d = tone === 'ghost' ? DOT.edge : DOT[tone]
-  return <StatusDot tone={d.tone} pulse={d.pulse} aria-hidden />
+  // Nothing is there yet (not deployed): a hollow ring (shell.css).
+  return <StatusDot tone={d.tone} pulse={d.pulse} data-ring={tone === 'ghost' ? '' : undefined} aria-hidden />
 }
 
 /** Spinner for a running check (the shared spin recipe). */
@@ -141,50 +143,150 @@ export function monoShas(text: string): ReactNode {
 
 const TINT: Partial<Record<Tone, string>> = { ok: 'ok', alert: 'alert', warn: 'warn' }
 
-/** A state word with its dot on the status tint (`deployState`, `liveOf`): the word stays ink. */
-export function StatePill({ state }: { state: { label: string; tone: Tone } }) {
+/** A state word with its dot on the status tint (`deployState`, `liveOf`): the word stays ink. `ring`: a hollow dot (not deployed). */
+export function StatePill({ state, ring }: { state: { label: string; tone: Tone }; ring?: boolean }) {
   return (
-    <Chip className="iii-cloud-state" data-tint={TINT[state.tone]}>
+    <Chip className="iii-cloud-state" data-tint={TINT[state.tone]} data-ring={ring ? '' : undefined}>
       <Dot tone={state.tone} />
       {state.label}
     </Chip>
   )
 }
 
+/** A square mark on the surface (a project's initial, a folder's icon): `lg` is 40, else 32. */
+export function Tile({ mark, size, children }: { mark?: string; size?: 'lg'; children?: ReactNode }) {
+  return (
+    <span className="iii-cloud-tile" data-size={size} data-mark={mark} aria-hidden>
+      {children}
+    </span>
+  )
+}
+
 /**
- * A card with a header: the title (`onTitle` makes it a link), its `count` beside it, a right-hand `note`
- * (faint) and `end` (an action); then the body (`flush`: a list or table fills it). The look of "You",
- * "Your agent" and "Deployments".
+ * One row of a list, the recipe of the Home's side lists, Add a project's lists and the folder browser: a `lead`
+ * (a dot, a Tile, an icon), the `name` with its `sub` line under it, what the row `end`s with, and a chevron when
+ * it opens something. With `onClick` the whole row is its button; without, `end` may hold its own. `size` is the
+ * padding: the Home's 12 (default), Add's lists 14 (`lg`), the folder browser's 8 (`sm`). A hairline divides the
+ * rows of a `.iii-cloud-listrows` parent.
+ */
+export function ListRow({
+  lead,
+  name,
+  sub,
+  end,
+  chevron,
+  size,
+  onClick,
+  disabled,
+}: {
+  lead?: ReactNode
+  name: ReactNode
+  sub?: ReactNode
+  end?: ReactNode
+  chevron?: boolean
+  size?: 'lg' | 'sm'
+  onClick?: () => void
+  disabled?: boolean
+}) {
+  const body = (
+    <>
+      {lead}
+      <span className="iii-cloud-listrow-text">
+        <span className="iii-cloud-listrow-name">{name}</span>
+        {sub ? <span className="iii-cloud-desc iii-cloud-listrow-sub">{sub}</span> : null}
+      </span>
+      {end}
+      {chevron ? <ChevronRight className="iii-cloud-chev" aria-hidden /> : null}
+    </>
+  )
+  return onClick ? (
+    <button type="button" className="iii-cloud-listrow" data-size={size} disabled={disabled} onClick={onClick}>
+      {body}
+    </button>
+  ) : (
+    <div className="iii-cloud-listrow" data-size={size}>
+      {body}
+    </div>
+  )
+}
+
+/** A step of a `StepList`: what leads it (a mark, a number), its title and the detail under it; `now` is the one going on. */
+export type StepItem = {
+  key: string
+  lead: ReactNode
+  title: ReactNode
+  detail?: ReactNode
+  state?: 'done' | 'now' | 'next'
+}
+
+/** The steps of a way, in order: the agent's window and the review's "What happens next". `lg` is a card's rows. */
+export function StepList({ steps, label, size }: { steps: StepItem[]; label?: string; size?: 'lg' }) {
+  return (
+    <ol className="iii-cloud-steps" aria-label={label} data-size={size}>
+      {steps.map((s) => (
+        <li key={s.key} data-state={s.state} aria-current={s.state === 'now' ? 'step' : undefined}>
+          {s.lead}
+          <span className="iii-cloud-steps-text">
+            <span>{s.title}</span>
+            {s.detail ? <span className="iii-cloud-desc">{s.detail}</span> : null}
+          </span>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+/**
+ * A card with a header: the title (a heading; `onTitle` makes it a link), its `count` beside it, a faint `sub`
+ * line after that (a window, a total, "6 found"), a right-hand `note` (faint) and `end` (an action); then the body
+ * (`flush`: a list or table fills it). The look of "You", "Your agent", "Deployments", the chart and the lines of
+ * Logs. `label` is what a screen reader names the card, when it is not the title (a day's name).
  */
 export function SectionCard({
   title,
+  label,
   count,
+  sub,
   note,
   onTitle,
   end,
   flush,
+  className,
+  busy,
   children,
 }: {
   title: string
+  label?: string
   count?: number
+  sub?: ReactNode
   note?: ReactNode
   onTitle?: () => void
   end?: ReactNode
   flush?: boolean
+  className?: string
+  busy?: boolean
   children: ReactNode
 }) {
   return (
-    <Panel className="iii-cloud-panel" role="region" aria-label={title}>
+    <Panel
+      className={className ? `iii-cloud-panel ${className}` : 'iii-cloud-panel'}
+      role="region"
+      aria-label={label ?? title}
+      aria-busy={busy || undefined}
+    >
       <PanelHeader className="iii-cloud-panel-head">
         <span className="iii-cloud-row">
-          {onTitle ? (
-            <button type="button" className="iii-cloud-titlelink" onClick={onTitle}>
-              {title}
-            </button>
-          ) : (
-            <span>{title}</span>
-          )}
+          <h2>
+            {onTitle ? (
+              <button type="button" className="iii-cloud-titlelink" onClick={onTitle}>
+                {title}
+              </button>
+            ) : (
+              title
+            )}
+          </h2>
           {count != null ? <span className="iii-cloud-count">{count}</span> : null}
+          {sub ? <span className="iii-cloud-desc">{sub}</span> : null}
         </span>
         {note || end ? (
           <span className="iii-cloud-panel-end">
@@ -259,7 +361,7 @@ export function PageAction({
 }
 
 /** The hidden words a screen reader needs after a link that opens a new tab. */
-export const NewTabHint = () => <span className="iii-cloud-cs-sr"> (opens in a new tab)</span>
+export const NewTabHint = () => <span className="iii-cloud-sr"> (opens in a new tab)</span>
 
 /** A small secondary button that opens `href` in a new tab (GitHub, iii cloud, the app). */
 export function LinkButton({ href, children }: { href: string; children: ReactNode }) {
@@ -336,6 +438,62 @@ export function waitingElsewhere(s: Status, r?: Route): boolean {
   )
 }
 
+/** A phone's primary action, at the bottom of the pane. */
+export function ActionBar({ narrow, action, note }: { narrow: boolean; action?: ReactNode; note?: ReactNode }) {
+  if (!narrow || !action) return null
+  return (
+    <div className="iii-cloud-cs-bar">
+      {action}
+      {note ? <span className="iii-cloud-cs-barnote">{note}</span> : null}
+    </div>
+  )
+}
+
+/**
+ * A place's title row (Overview, Deployments, Check, Logs; all but the overview add `iii-cloud-placetitle`, which names a
+ * place the top bar does not): the title, the line under it (`line`, with the state
+ * beside it), anything else under that (`below`), and its links and actions at the end (`children`).
+ */
+export function PlaceTitle({
+  title,
+  line,
+  lineClass,
+  className,
+  below,
+  children,
+}: {
+  title: ReactNode
+  line: ReactNode
+  lineClass?: string
+  className?: string
+  below?: ReactNode
+  children?: ReactNode
+}) {
+  return (
+    <div className={className ? `iii-cloud-ovhead ${className}` : 'iii-cloud-ovhead'}>
+      <div className="iii-cloud-ovhead-text">
+        <h2 className="iii-cloud-ovtitle">{title}</h2>
+        <span className={lineClass ? `iii-cloud-ovhead-line ${lineClass}` : 'iii-cloud-ovhead-line'}>{line}</span>
+        {below}
+      </div>
+      {children}
+    </div>
+  )
+}
+
+/** A link back to the screen before: an arrow and where it goes ("Back to Projects", "Deployments"). */
+export function BackLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" className="iii-cloud-backlink" onClick={onClick}>
+      <ArrowLeft aria-hidden />
+      {children}
+    </button>
+  )
+}
+
+/** True inside the project's shell on a wide pane: its top bar says where the page is, so a path bar is only the page's title. */
+export const InShell = createContext(false)
+
 /**
  * The one path bar at the top of every area's PageMain: the ancestors as links, " / ", the place itself as
  * the page's heading. Narrow: a back button to the parent (the last ancestor that goes somewhere) and the
@@ -365,7 +523,20 @@ export function PathBar({
   host?: Host
 }) {
   const here = path[path.length - 1]
+  const inShell = useContext(InShell)
   const held = status ? waitingElsewhere(status, route) : false
+  // In the project's shell the top bar names the project and environment (and keeps as of and Refresh): the bar is
+  // the page's title, and what the page adds beside it.
+  if (inShell)
+    return (
+      <Toolbar aria-label={here.label} className="iii-cloud-envhead iii-cloud-placehead" end={end}>
+        {route && 'env' in route && here.label.startsWith('Deployment #') ? (
+          <BackLink onClick={() => go({ at: 'deployments', env: route.env })}>Deployments</BackLink>
+        ) : null}
+        <h2 className="iii-cloud-ovtitle">{here.label}</h2>
+        {children}
+      </Toolbar>
+    )
   const dot = <StatusDot tone="warn" className="iii-cloud-crumb-dot" aria-hidden />
   const up = path.slice(0, -1)
   const parent = up.filter((p) => p.to).at(-1)
@@ -480,12 +651,22 @@ export function moving(s: Status): Moving[] {
 }
 
 /** "as of 14:40" and Refresh: reads the status again, and with it every cloud route on the page. */
-export function Fresh({ host, status }: { host: Host; status: Status; narrow?: boolean }) {
+export function Fresh({ host, status, narrow }: { host: Host; status: Status; narrow?: boolean }) {
+  // A refresh reads the folder, GitHub and iii cloud: a few seconds, so the button says it is on it.
+  const [reading, setReading] = useState(false)
+  const refresh = async () => {
+    setReading(true)
+    await hubOf(host).refresh(true)
+    setReading(false)
+  }
   return (
     <>
-      {status.refreshed_at ? <span className="iii-cloud-desc">as of {clock(status.refreshed_at)}</span> : null}
-      <IconButton label="Refresh" variant="ghost" onClick={() => void hubOf(host).refresh(true)}>
-        <RefreshCw />
+      {/* A phone keeps Refresh alone (canvas Ov3). */}
+      {status.refreshed_at && !narrow ? (
+        <span className="iii-cloud-desc">{reading ? 'refreshing' : `as of ${clock(status.refreshed_at)}`}</span>
+      ) : null}
+      <IconButton label="Refresh" variant="ghost" disabled={reading} aria-busy={reading || undefined} onClick={refresh}>
+        <RefreshCw className={reading ? 'iii-ui-spin' : undefined} />
       </IconButton>
     </>
   )
@@ -500,7 +681,7 @@ export function Fresh({ host, status }: { host: Host; status: Status; narrow?: b
 export function useSwitch(host: Host, status: Status, go: (r: Route) => void) {
   const { busy, error, call } = useActions(host)
   const { leave, dialog } = useLeave(host, status)
-  const [target, setTarget] = useState<string | null>(null)
+  const [target, setTarget] = useState<{ key: string; name: string } | null>(null)
   const switchTo = (
     key: string,
     name: string,
@@ -509,7 +690,7 @@ export function useSwitch(host: Host, status: Status, go: (r: Route) => void) {
     then?: Route,
   ) =>
     leave(name, () => {
-      setTarget(key)
+      setTarget({ key, name })
       void call<Project>('use', 'iii-cloud::project::use', payload).then(async (out) => {
         setTarget(null)
         if (out === null) return
@@ -523,7 +704,25 @@ export function useSwitch(host: Host, status: Status, go: (r: Route) => void) {
         go(note ? { at: 'env', env: '', note } : { at: 'env', env: '' })
       })
     })
-  return { switching: busy === 'use' ? target : null, error, switchTo, leave, dialog }
+  const going = busy === 'use' ? target : null
+  // Opening a project takes seconds (its copy, its checkout, iii cloud's reads): say so wherever it was asked from.
+  return {
+    switching: going?.key ?? null,
+    error,
+    switchTo,
+    leave,
+    dialog: (
+      <>
+        {dialog}
+        {going ? (
+          <div className="iii-cloud-switching" role="status">
+            <Spinner />
+            {`Opening ${going.name}…`}
+          </div>
+        ) : null}
+      </>
+    ),
+  }
 }
 
 /** The worker stopped answering: the page keeps its last status, and saves stay locked (`useLocked`). */

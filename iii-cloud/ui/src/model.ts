@@ -166,7 +166,7 @@ export function cloudStageLabel(name: string): string {
 const PLAIN: Record<string, string> = {
   WORKTREE_FAILED: 'A separate copy of your code could not be prepared. Nothing was changed in your own files.',
   RUN_WAITS_FOR_VALUES: 'The local run starts once the value is saved.',
-  RUN_BUSY: 'A local run is already going. Wait for it to end, or stop it.',
+  RUN_BUSY: 'A local run is going. Stop it, or wait for it to end.',
   RUN_CANCELLED: 'You stopped the local run.',
   NO_RUN: 'No local run is going.',
   DOCKER_MISSING: "Docker isn't installed on this machine. Install it, then run again.",
@@ -947,6 +947,8 @@ export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 /** The agent states that count as the agent being at work. */
 export const ACTIVE_AGENT: AgentState[] = ['starting', 'working', 'waiting_for_you', 'waiting', 'stalled']
+/** An agent is at work for this environment (the one test "Do it for me" and the cards share). */
+export const agentOn = (s: Status) => !!s.agent && ACTIVE_AGENT.includes(s.agent.state)
 
 /** "2 min 50 s", "3 min", "11 s": a length of time to the second, as the canvas writes it. */
 export function lapse(ms: number): string {
@@ -1088,24 +1090,8 @@ export const VALUE_CODES = new Set(['EMPTY_DEFAULT_VARIABLE', 'SECRET_MISSING', 
 export const isPersonValue = (p: { code: string; owner: Problem['owner'] }) =>
   VALUE_CODES.has(p.code) && p.owner === 'person'
 
-/** Codes of the checks here about the local run only: none changes what a deployment does. Mirrors `RUN_ONLY` in the
- * worker's `check.rs`. */
-const RUN_ONLY = new Set(['LOCAL_ENGINE_VERSION', 'LOCAL_VARIABLE_UNSET', 'UNCOMMITTED_CHANGES'])
-
-/** Deploy can go: iii cloud's plan accepts the commit and no check here blocks it, the run-only ones aside; the local
- * run informs. Mirrors the worker's `check::is_deployable`, which `iii-cloud::deploy` applies. */
-/** A problem that keeps Deploy off: any blocker of iii cloud's plan, or one found here that changes what a deployment
-    does (the same rule as `deployableCheck`). */
-export const locksDeploy = (p: Problem) =>
-  p.severity === 'block' && (p.source === 'cloud_plan' || !RUN_ONLY.has(p.code))
-
-export function deployableCheck(c: Check): boolean {
-  return (
-    c.ready ||
-    (c.plan.status === 'clean' &&
-      !c.problems.some((p) => p.source === 'check_here' && p.severity === 'block' && !RUN_ONLY.has(p.code)))
-  )
-}
+/** Deploy can go: the worker's own answer (`Check.deployable`, its `is_deployable`); a ready check always can. */
+export const deployableCheck = (c: Check): boolean => c.deployable ?? c.ready
 
 /**
  * The one list every count comes from: the current check's problems that still need someone, without the person's
@@ -1266,14 +1252,15 @@ export const workerError = (err: unknown, code: string | undefined, message: str
 /** The header description: who is signed in, and for which team or key. */
 export function whoLine(s: Status): string {
   const c = s.connection
+  // The Home notice says the sign-in expired: the header agrees.
+  if (c.status === 'expired') return 'Sign-in expired'
   if (!isConnected(c)) return 'Not connected'
   const id = s.project?.team?.id ?? (c.api_key ? c.api_key.team_id : c.teams[0]?.id)
   const team = c.teams.find((t) => t.id === id) ?? c.teams[0]
   const name = s.project?.team?.name ?? team?.name
   if (c.api_key) return `API key${name ? ` · ${name}` : ''}`
-  const role = team?.role ? ` (${team.role.charAt(0).toUpperCase()}${team.role.slice(1)})` : ''
   const who = c.user?.name || c.user?.email || 'Signed in'
-  return `${who}${name ? ` · team ${name}${role}` : ''}`
+  return `${who}${name ? ` · team ${name}` : ''}`
 }
 
 export function expiresIn(c: Connection, now = Date.now()): string {
@@ -1579,15 +1566,6 @@ export function watchOf(h: Health | null | undefined, since: string) {
     .sort((a, b) => count(b) - count(a))
   const why = (w: string) => [...events].reverse().find((e) => e.worker === w && e.type !== 'restart')?.detail ?? null
   return { marks, count, names, why, last: marks.at(-1)?.at ?? null }
-}
-
-/** The memory of a group size (cloud-v1.yaml, Size). */
-export const SIZE_MEMORY: Record<string, string> = {
-  '0.25x': '500 MiB',
-  '0.5x': '1 GiB',
-  '1x': '2 GiB',
-  '2x': '4 GiB',
-  '4x': '8 GiB',
 }
 
 /**

@@ -134,6 +134,23 @@ pub struct ResponseLanguage {
     pub name: String,
 }
 
+/// A budget ledger several root sessions share, keyed by an opaque id (the
+/// workflow worker sends `wf:<run id>`). Created by the first send that names
+/// it; its limits are frozen then.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetLedger {
+    /// 1 to 128 characters.
+    pub id: String,
+    /// Input-plus-output token cap shared by every session on the ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_total_tokens: Option<u64>,
+    /// USD cap shared by every session on the ledger; every model used must
+    /// advertise catalog pricing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
+}
+
 /// Per-send options frozen onto the turn record when it is created; they
 /// apply unchanged until the turn ends (a merged send never changes them,
 /// except to adopt a first `response_language`).
@@ -173,6 +190,11 @@ pub struct TurnOptions {
     /// bookkeeping populated by `harness::send` and inherited by sub-agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_root_session_id: Option<String>,
+    /// Shared run ledger this session (and every sub-agent it spawns) also
+    /// charges, joined by the workflow worker's first send. Fixed for the
+    /// session's life.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_ledger: Option<BudgetLedger>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<ThinkingLevel>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -585,6 +607,13 @@ pub struct TurnRecord {
         skip_serializing_if = "Option::is_none"
     )]
     pub kept_reply: Option<String>,
+    /// The last step whose description write failed or was refused. That
+    /// step and the next one go on to the model instead of ending on the kept
+    /// reply, which can be an announcement of work not yet done. A step
+    /// number, not a flag, so a later successful write or a redelivered step
+    /// never erases it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_failed_step: Option<u64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -724,6 +753,7 @@ pub(crate) mod tests {
                 max_total_tokens: None,
                 max_cost_usd: None,
                 budget_root_session_id: None,
+                budget_ledger: None,
                 thinking_level: None,
                 provider_options: None,
                 output: OutputContract::Text,
@@ -763,6 +793,7 @@ pub(crate) mod tests {
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,
+            description_failed_step: None,
             created_at: 1,
             updated_at: 1,
         }
@@ -828,6 +859,7 @@ pub(crate) mod tests {
         let seen = TurnRecord {
             ask_seen_step: Some(4),
             kept_reply: None,
+            description_failed_step: None,
             ..record()
         };
         let wire = serde_json::to_value(&seen).unwrap();

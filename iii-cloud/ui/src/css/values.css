@@ -1,49 +1,64 @@
-/* The values editor (ValuesEditor): the Values step, the dialogs of Deploy step 1 and the check, and Settings.
-   A row is one line where there is room (name · source · value · kind), else two (name and kind; source and
-   value), and on a phone a card (the name; its tags and kind; the source; the value). */
+/* The values editor (ValuesEditor), the dialog of the check and of the secrets place: "Secrets and variables for dev".
+   Needed and Optional are two groups; a row is the name and its kind, then where the value comes from and the field.
+   On a phone the dialog is the whole screen: 44 px controls, the footer fixed at the bottom. Rules start with [data-iii-ui='iii-cloud']. */
 
-[data-iii-ui='iii-cloud'] .iii-cloud-val {
-  container-type: inline-size;
-  container-name: iii-cloud-val;
+[data-iii-ui='iii-cloud'] .iii-cloud-vdialog {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 0;
+  width: min(760px, calc(100vw - 32px));
+  max-width: min(760px, calc(100vw - 32px));
+  max-height: min(800px, calc(100dvh - 64px));
+  padding: 0;
+  overflow: hidden;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   min-width: 0;
+  min-height: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-dhead {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 20px 24px 16px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val-bar {
+[data-iii-ui='iii-cloud'] .iii-cloud-val-dtext {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val-count {
-  flex: 1 1 260px;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
   min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-dtext > :first-child {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-dtext > :nth-child(2) {
+  margin: 0;
   font-size: 13px;
+  line-height: 19px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-body > .iii-cloud-panel,
+[data-iii-ui='iii-cloud'] .iii-cloud-val-body > .iii-ui-notice {
+  margin: 0 24px 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-lead {
   margin: 0;
+  padding: 0 24px 16px;
   font-size: 13px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val-n {
-  font-weight: 400;
-  color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-skel {
   height: 160px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val-paste {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-lg);
+  margin: 0 24px 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-area {
   width: 100%;
@@ -54,119 +69,87 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-val-area[data-masked] {
   -webkit-text-security: disc;
 }
-/* All set: the fold is a 36 px line until it opens on the list. */
-[data-iii-ui='iii-cloud'] .iii-cloud-val-all {
+
+/* ── the groups ── */
+
+[data-iii-ui='iii-cloud'] .iii-cloud-val-ghead {
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 8px;
-  padding: 0 8px;
-  border-radius: var(--radius-lg);
+  min-height: 44px;
+  padding: 0 24px;
+  border-top: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-edge);
   background: var(--color-surface);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val-all > .iii-cloud-val-list {
-  margin-bottom: 8px;
+[data-iii-ui='iii-cloud'] .iii-cloud-val-ghead h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-gnote {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-fold {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 4px;
-  border: 0;
-  background: transparent;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--color-ink);
-  cursor: pointer;
+  margin-left: auto;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val-fold[aria-expanded='true'] .iii-cloud-cs-chev {
-  transform: rotate(90deg);
+[data-iii-ui='iii-cloud'] .iii-cloud-val-more {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 48px;
+  margin: 0;
+  padding: 0 24px;
+  font-size: 13px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-more .iii-cloud-val-link {
+  font-size: 13px;
 }
 
 /* ── the rows ── */
 
-[data-iii-ui='iii-cloud'] .iii-cloud-val-list {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val-ghead {
-  margin: 0 0 6px;
-  font-size: 13px;
-  font-weight: 600;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-val-rows {
   margin: 0;
   padding: 0;
   list-style: none;
-  overflow: hidden;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-xl);
-  background: var(--color-panel);
 }
-/* Two lines: the name, its tags and its kind; then the source and the value. */
 [data-iii-ui='iii-cloud'] .iii-cloud-val-row {
   display: grid;
-  grid-template-columns: 212px minmax(0, 1fr) auto;
+  grid-template-columns: 232px minmax(0, 1fr) auto;
   grid-template-areas:
     'name name kind'
     'pick field field'
     'extra extra extra';
   align-items: center;
-  /* No row gap: an empty line (no value, no note) would still take one; the parts below say their own. */
-  gap: 0 12px;
-  padding: 10px 14px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val-pick,
-[data-iii-ui='iii-cloud'] .iii-cloud-val-field,
-[data-iii-ui='iii-cloud'] .iii-cloud-val-wide {
-  margin-top: 8px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val-extra {
-  margin-top: 6px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val-row + .iii-cloud-val-row {
-  border-top: 1px solid var(--color-edge);
+  gap: 10px 8px;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-name {
   grid-area: name;
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+  align-items: baseline;
+  gap: 4px 10px;
   min-width: 0;
 }
-/* The name shrinks to its longest part and wraps after an underscore (<wbr>), so its tags keep its line when they
-   fit; it never grows past its own width, so the tags stay beside it. */
 [data-iii-ui='iii-cloud'] .iii-cloud-val-key {
-  flex: 1 1 0;
-  max-width: max-content;
   font-size: 13px;
   font-weight: 500;
   overflow-wrap: break-word;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val-tags {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val-need {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  box-sizing: border-box;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-full);
+[data-iii-ui='iii-cloud'] .iii-cloud-val-reads {
   font-size: 12px;
-  white-space: nowrap;
+  color: var(--color-ink-faint);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val-state {
-  white-space: nowrap;
+[data-iii-ui='iii-cloud'] .iii-cloud-val-kindcell {
+  grid-area: kind;
+  display: flex;
+  justify-content: flex-end;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-pick {
   grid-area: pick;
@@ -175,26 +158,14 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-val-select {
   width: 100%;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val-paste-btn {
-  margin-left: auto;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-val-field {
   grid-area: field;
   display: flex;
   min-width: 0;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val-kindcell {
-  grid-area: kind;
-  display: flex;
-  justify-content: flex-end;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-val-wide {
   grid-column: 1 / -1;
   grid-row: 2;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val-db {
-  font-size: 12px;
-  line-height: 1.5;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-one {
   display: flex;
@@ -214,12 +185,27 @@
   gap: 4px;
   min-width: 0;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val-url {
+/* A source that gives the value itself (an env file, this environment's address): a field that is not typed in. */
+[data-iii-ui='iii-cloud'] .iii-cloud-val-fake {
+  display: flex;
+  flex: 1;
+  align-items: center;
   min-width: 0;
+  min-height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
   overflow: hidden;
-  font-size: 12px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  font-size: 13px;
+  color: var(--color-ink-faint);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-fake .iii-cloud-mono {
+  font-size: 12px;
+  color: var(--color-ink);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-note,
 [data-iii-ui='iii-cloud'] .iii-cloud-val-fixed {
@@ -231,10 +217,6 @@
   font-size: 12px;
   line-height: 1.5;
   color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val-note > svg {
-  width: 16px;
-  height: 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-link {
   padding: 0;
@@ -271,78 +253,64 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-val-err b {
   font-weight: 500;
 }
-
-/* One line where there is room (the step page): name · source · value · kind. */
-@container iii-cloud-val (min-width: 860px) {
-  [data-iii-ui='iii-cloud'] .iii-cloud-val-row {
-    grid-template-columns: minmax(0, 330px) 212px minmax(0, 1fr) auto;
-    grid-template-areas:
-      'name pick field kind'
-      '. extra extra extra';
-    padding: 8px 14px;
-    min-height: 48px;
-  }
-  [data-iii-ui='iii-cloud'] .iii-cloud-val-pick,
-  [data-iii-ui='iii-cloud'] .iii-cloud-val-field,
-  [data-iii-ui='iii-cloud'] .iii-cloud-val-wide {
-    margin-top: 0;
-  }
-  [data-iii-ui='iii-cloud'] .iii-cloud-val-wide {
-    grid-column: 2 / -1;
-    grid-row: 1;
-  }
-}
-
-/* ── Save stays in reach while the list scrolls ── */
-
-[data-iii-ui='iii-cloud'] .iii-cloud-val-foot {
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  padding: 12px 0;
-  border-top: 1px solid var(--color-edge);
-  background: var(--color-bg);
-}
-/* All set: nothing to save, so the foot is a line under the fold (Check at its end), not a bar. */
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-allset]:not([data-mode='dialog']) .iii-cloud-val-foot {
-  position: static;
-  padding: 0;
-  border-top: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val-sum {
-  flex: 1 1 240px;
-  min-width: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val-acts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-left: auto;
+[data-iii-ui='iii-cloud'] .iii-cloud-val-filled {
+  grid-column: 1 / -1;
+  height: auto;
+  min-height: 24px;
+  white-space: normal;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val-roacts {
   margin-top: 8px;
 }
 
-/* ── the dialog: about 720 wide, at most 80% high, its footer on a band; a phone gets the whole screen ── */
+/* ── the Paste a .env step ── */
 
-[data-iii-ui='iii-cloud'] .iii-cloud-vdialog {
-  width: min(720px, calc(100vw - 32px));
-  max-width: min(720px, calc(100vw - 32px));
-  max-height: 80vh;
-  padding-bottom: 0;
+[data-iii-ui='iii-cloud'] .iii-cloud-val-paste {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 0 24px 16px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-vdialog .iii-cloud-val-foot {
-  margin: 0 -24px;
+[data-iii-ui='iii-cloud'] .iii-cloud-val-paste .iii-cloud-val-area {
+  min-height: 196px;
+  line-height: 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-kept {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-kept b {
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* ── the footer: what will be saved, then the buttons ── */
+
+[data-iii-ui='iii-cloud'] .iii-cloud-val-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   padding: 14px 24px;
-  background: var(--color-surface);
+  border-top: 1px solid var(--color-edge);
+  background: var(--color-bg);
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-val-sum {
+  flex: 1 1 240px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-ink-faint);
+}
+
+/* ── a phone: the dialog is the screen; rows stack; every control is 44 px; Save is fixed at the bottom ── */
+
 [data-iii-ui='iii-cloud'] .iii-cloud-vdialog[data-narrow] {
   width: 100vw;
   max-width: 100vw;
@@ -350,75 +318,65 @@
   max-height: 100dvh;
   border-radius: 0;
 }
-
-/* ── phone, the step and Settings: the filter and Paste full width, each name a card, Save on top of the bar ── */
-
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow]:not([data-mode='dialog']) .iii-cloud-val-count,
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow]:not([data-mode='dialog']) .iii-cloud-val-filter,
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow]:not([data-mode='dialog']) .iii-cloud-val-paste-btn {
-  flex: 1 1 100%;
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-dhead {
+  align-items: center;
+  padding: 12px 16px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow]:not([data-mode='dialog']) .iii-cloud-val-filter-item {
-  flex: 1 1 0;
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-dhead > :last-child {
+  order: -1;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow]:not([data-mode='dialog']) .iii-cloud-val-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  overflow: visible;
-  border: 0;
-  background: transparent;
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-ghead,
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-more {
+  padding: 0 16px;
 }
-/* A phone: the name has the whole first line; its tags and its kind share the next, then the source and the value. */
 [data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-row {
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas:
-    'key key'
-    'tags kind'
+    'name kind'
     'pick pick'
     'field field'
     'extra extra';
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-name {
-  display: contents;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-key {
-  grid-area: key;
-  max-width: none;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-tags,
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-kindcell {
-  margin-top: 6px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-tags {
-  grid-area: tags;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow]:not([data-mode='dialog']) .iii-cloud-val-row {
-  padding: 12px;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-xl);
-  background: var(--color-panel);
+  padding: 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-wide {
-  grid-column: 1 / -1;
-  grid-row: 3;
+  grid-row: auto;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow]:not([data-mode='dialog']) .iii-cloud-val-key {
-  font-size: 14px;
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-name {
+  flex-direction: column;
+  align-items: flex-start;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow]:not([data-mode='dialog']) .iii-cloud-val-acts {
-  flex: 1 1 100%;
-  flex-direction: column-reverse;
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] button,
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] input,
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] select,
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-fake {
+  min-height: 44px;
 }
-/* The phone dialog: the summary and Cancel on a line, Save under them. */
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow][data-mode='dialog'] .iii-cloud-val-acts {
-  display: contents;
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-link {
+  min-height: 0;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow][data-mode='dialog'] .iii-cloud-val-sum {
-  flex: 1 1 120px;
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-paste,
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-lead,
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-body > .iii-cloud-panel,
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-body > .iii-ui-notice {
+  padding-right: 16px;
+  padding-left: 16px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val-filled {
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-foot {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 12px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-sum {
+  flex: none;
+  text-align: center;
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-foot button {
   height: auto;
-  min-height: 24px;
+  min-height: 48px;
   white-space: normal;
+}
+/* The close button of the header is the phone's Cancel. */
+[data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-cancel {
+  display: none;
 }
