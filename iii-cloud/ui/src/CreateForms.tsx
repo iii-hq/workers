@@ -1,7 +1,7 @@
-// The fields of the confirm screen's Project and Environment rows when the choice is "New project" or "New
+// The fields of the review's Project and First environment rows when the choice is "New project" or "New
 // environment", and the calls that make them. Nothing is created here: the confirm button does it, in order.
 
-import { Checkbox, Input, ListItem, Select, Selector } from '@iii-dev/console-ui'
+import { Input, ListItem, Select, Selector, Switch } from '@iii-dev/console-ui'
 import { Circle, CircleDot } from 'lucide-react'
 import { composeFile, deployWay, plainDetail, plainMessage, pullRequestWay } from './model'
 import { Mono, Notice } from './parts'
@@ -77,29 +77,31 @@ export function NewProjectFields({
         : null}
       {part === 'env' ? (
         <>
-          {field(
-            'iii-cloud-np-env',
-            'Name',
-            <>
-              <Input
-                id="iii-cloud-np-env"
-                value={value.env}
-                onChange={(env) => onChange({ ...value, env })}
-                aria-invalid={badEnv || undefined}
-                aria-describedby="iii-cloud-np-env-hint"
+          <div className="iii-cloud-add-envrow">
+            <Input
+              id="iii-cloud-np-env"
+              className="iii-cloud-add-envname"
+              aria-label="First environment"
+              value={value.env}
+              onChange={(env) => onChange({ ...value, env })}
+              aria-invalid={badEnv || undefined}
+              aria-describedby="iii-cloud-np-env-hint"
+            />
+            <span className="iii-cloud-add-switch">
+              <Switch
+                aria-label="Production"
+                checked={value.production}
+                onChange={(e) => onChange({ ...value, production: e.target.checked })}
               />
-              <span id="iii-cloud-np-env-hint" className="iii-cloud-psmall">
-                Lowercase letters, digits and hyphens, at most 30.
-              </span>
-            </>,
-          )}
-          <Checkbox
-            label="Production environment"
-            checked={value.production}
-            onChange={(e) => onChange({ ...value, production: e.target.checked })}
-          />
-          <p className="iii-cloud-desc">
-            {value.production ? pullRequestWay(branch) : 'Not production: you confirm each deploy here.'}
+              Production
+            </span>
+          </div>
+          <p id="iii-cloud-np-env-hint" className="iii-cloud-desc">
+            {badEnv
+              ? 'Lowercase letters, digits and hyphens, at most 30.'
+              : value.production
+                ? pullRequestWay(branch)
+                : 'Not production: after the check passes, your agent can deploy it for you. Add production later with New environment.'}
           </p>
         </>
       ) : null}

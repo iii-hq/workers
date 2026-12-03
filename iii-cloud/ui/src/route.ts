@@ -16,10 +16,10 @@ export type Route =
   /** Home, the projects on this machine: where the page opens once one is known, and the way to open or add one. */
   | { at: 'start' }
   /**
-   * First time: sign in, then confirm what the page read (folder, project, environment, compose file).
-   * `adding`: Start's "Add a project": the steps read `status.candidate`, and nothing is selected before
-   * Continue. `newProject`: confirm opens with the new cloud project form. `open`: the row that starts open
-   * (Home's "No environment yet" opens `env`); `path` and `cp` read that folder for that cloud project on arrival.
+   * First time and Add a project: sign in, then the flow (pick the folder, review, create). `adding`: Start's
+   * "Add a project": the flow reads `status.candidate`, and nothing is selected before its button. `newProject`: the
+   * review opens with the new cloud project form. `open`: the review row that starts open (Home's "No environment
+   * yet" opens `env`); `path` and `cp` read that folder for that cloud project on arrival.
    */
   | {
       at: 'setup'

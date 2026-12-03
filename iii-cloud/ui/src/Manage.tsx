@@ -51,10 +51,29 @@ import { setRestarting } from './watched'
 type ManageProps = AreaProps<RouteAt<'env' | 'secrets' | 'logs' | 'deployments'>>
 
 /** An environment of the project in use (its sidebar and tabs are the shell's, CloudPage) or its secrets and variables. */
+/** What was just done, said on arrival (board Ov18): its first sentence leads, the rest is the detail. */
+function ArrivalNote({ note, onDismiss }: { note: string; onDismiss: () => void }) {
+  const [headline, ...rest] = note.split(/(?<=\.) /)
+  return (
+    <Notice
+      variant="success"
+      headline={headline}
+      detail={rest.join(' ') || undefined}
+      action={
+        <Button size="sm" variant="ghost" onClick={onDismiss}>
+          Dismiss
+        </Button>
+      }
+    />
+  )
+}
+
 export function ManageArea(props: ManageProps) {
   const { host, status, route } = props
   const { error, call } = useActions(host)
   const stale = useStale(host)
+  // The arrival note (a project just added, an environment the agent selected), until dismissed.
+  const [noteGone, setNoteGone] = useState<string | null>(null)
   const project = status.project
   if (!project) return null
   const deleted = status.problems?.find((p) => p.code === 'PROJECT_DELETED')
@@ -66,7 +85,9 @@ export function ManageArea(props: ManageProps) {
     <EnvPage {...props} />
   )
   const notes = [
-    route.at === 'env' && route.note ? <Notice key="note" variant="info" headline={route.note} /> : null,
+    route.at === 'env' && route.note && route.note !== noteGone ? (
+      <ArrivalNote key="note" note={route.note} onDismiss={() => setNoteGone(route.note ?? null)} />
+    ) : null,
     stale ? <StaleNotice key="stale" host={host} status={status} /> : null,
     signInRequired(status) ? (
       <Notice

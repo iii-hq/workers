@@ -335,9 +335,9 @@ describe('Home (desktop)', () => {
     const h = await board('start')
     await settle()
     await click(btn('Add a project'))
-    expect(path()).toBe('Home / Add a project')
+    expect(el.querySelector('.iii-cloud-add-title')?.textContent).toBe('Add a project')
     expect(uses(h)).toEqual([])
-    await click(btn('Home'))
+    await click(btn('Back to Projects'))
     await click(homeOpen('registry', 'production'))
     expect(path()).toBe('Home / registry · production')
     expect(uses(h)).toEqual([])
@@ -348,8 +348,8 @@ describe('Home (desktop)', () => {
     expect(text()).toContain('No projects on this machine yet')
     expect(text()).toContain('Add the folder of a project.')
     await click(btn('Add a project'))
-    expect(path()).toBe('Home / Add a project')
-    expect(el.querySelector('.iii-cloud-setup-title')?.textContent).toBe("Choose your project's folder")
+    expect(el.querySelector('.iii-cloud-add-title')?.textContent).toBe('Add a project')
+    expect(el.querySelector('.iii-cloud-add-steps')).not.toBeNull()
     expect(text()).not.toContain('Choose how to start')
   })
 
@@ -417,6 +417,6 @@ describe('Home: the account and a project without an environment', () => {
     expect(callsOf(h, 'iii-cloud::project::resolve')).toEqual([
       { path: '/home/you/workspaces/billing', cloud_project_id: 'p-billing' },
     ])
-    expect(path()).toBe('Home / Add a project')
+    expect(el.querySelector('.iii-cloud-add')).not.toBeNull()
   })
 })

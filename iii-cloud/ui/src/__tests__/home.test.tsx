@@ -213,7 +213,7 @@ describe('The project selector (board Home2)', () => {
     await settle()
     await click(trigger())
     await click(btn('Add a project'))
-    expect(path()).toBe('Home / Add a project')
+    expect(el.querySelector('.iii-cloud-add-title')?.textContent).toBe('Add a project')
   })
 
   it('while project::use runs, the pane says which project is opening; the line goes once it answers', async () => {
