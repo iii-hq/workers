@@ -723,11 +723,6 @@ async fn generate_step(
         crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     }
     drain?;
-    // A user message this step reads is this step's to answer: the kept
-    // reply is no longer the turn's answer.
-    if record.kept_reply.is_some() && has_user_after_watermark(&session, &record).await? {
-        record.kept_reply = None;
-    }
 
     // First-step bookkeeping: mark working + emit turn-started + pre_turn hook.
     // The reason is the live phase detail UIs render while the shimmer shows;
@@ -2168,39 +2163,16 @@ async fn finish_step(
         .filter(|c| c.kind == CallKind::Call)
         .collect();
     let submit_call = planned.iter().find(|c| c.kind == CallKind::SubmitResult);
-    // A description beside reply text never ends the turn: the text
-    // can announce more work; it stays the answer if the next step writes none.
-    let keeps_reply = crate::description::describes_beside_reply(
-        dispatch_calls.iter().map(|call| call.function_id.as_str()),
+    // Reply text beside descriptions that all say no work remains is the
+    // final reply: the turn ends on it with no extra model step, so the
+    // answer is never asked for twice. Anything else goes on as a call step.
+    let ends_on_reply = crate::description::ends_on_reply(
+        dispatch_calls
+            .iter()
+            .map(|call| (call.function_id.as_str(), &call.arguments)),
         crate::description::has_reply_text(&outcome.message.content),
         submit_call.is_some(),
     );
-    let text_contract = matches!(strategy, crate::contract::OutputStrategy::Text);
-    // A description-only step with no text, while a reply is kept, ends the
-    // turn on that reply: asking the model again drew repeats and filler that
-    // replaced the answer. Only a text contract can end on plain text.
-    let ends_on_kept = !keeps_reply
-        && record.kept_reply.is_some()
-        && !dispatch_calls.is_empty()
-        && submit_call.is_none()
-        && text_contract
-        // At the cap the turn keeps its max_turns signal: the kept text may
-        // only announce work.
-        && record.turn_count < record.options.max_turns;
-    if keeps_reply {
-        let text = ContentBlock::join_text(&outcome.message.content);
-        record.kept_reply = Some(match record.kept_reply.take() {
-            // A second text+description step must not swap the answer for filler.
-            Some(kept) if text_contract => crate::description::after_kept(kept, &text),
-            _ => text,
-        });
-    } else if crate::description::did_other_work(
-        dispatch_calls.iter().map(|call| call.function_id.as_str()),
-    ) {
-        record.kept_reply = None;
-    }
-    let ends_on_kept = ends_on_kept && record.kept_reply.is_some();
-    let go_on = keeps_reply;
 
     if !dispatch_calls.is_empty() {
         crate::session_status::write_phase(deps, &record, "running tools").await;
@@ -2278,10 +2250,6 @@ async fn finish_step(
                     &call.arguments,
                     outcome.message.stop_reason,
                 );
-                // A description that never ran failed too: the model must read why.
-                if call.function_id == crate::description::SET_DESCRIPTION_ID {
-                    record.description_failed_step = Some(record.step);
-                }
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 append_function_result(
                     &session,
@@ -2463,12 +2431,6 @@ async fn finish_step(
                     call_args,
                 ))
                 .await;
-                if data.is_error || data.details["ok"] == false {
-                    record.description_failed_step = Some(record.step);
-                }
-                if go_on {
-                    data = crate::description::with_go_on(data);
-                }
                 let mut annotations = serde_json::Map::new();
                 crate::reconcile::settle_result(
                     deps,
@@ -2935,17 +2897,13 @@ async fn finish_step(
             ))
             .await;
         }
-        // At the step cap the next step would end on the max_turns notice: end on the kept reply.
-        let at_cap = go_on && record.turn_count >= record.options.max_turns;
-        let steering = ends_on_kept
-            && (has_user_after_watermark(&session, &record).await?
-                || has_queued(deps, &record).await?);
-        // A failed description write is retried by the model, or its error
-        // must reach it: the step goes on instead of ending on the kept reply.
-        let failed = record
-            .description_failed_step
-            .is_some_and(|failed_at| failed_at + 1 >= record.step);
-        if at_cap || (ends_on_kept && !steering && !failed) {
+        // Like a text-only step: a waiting user message goes to the model, and
+        // the step cap does not apply. A failed write's error stays in its
+        // result for the next turn: re-asking would only draw a second answer.
+        if ends_on_reply
+            && !(has_user_after_watermark(&session, &record).await?
+                || has_queued(deps, &record).await?)
+        {
             return Box::pin(finalize_with_contract(
                 deps,
                 &session,
@@ -3318,14 +3276,7 @@ async fn finalize_with_contract(
     strategy: &crate::contract::OutputStrategy,
     message: &AssistantMessage,
 ) -> Result<TurnStepResult, HarnessError> {
-    let mut text = ContentBlock::join_text(&message.content);
-    if let Some(kept) = record.kept_reply.take() {
-        if matches!(strategy, crate::contract::OutputStrategy::Text) {
-            text = crate::description::after_kept(kept, &text);
-        } else if text.trim().is_empty() || text.trim() == kept.trim() {
-            text = kept;
-        }
-    }
+    let text = ContentBlock::join_text(&message.content);
     match strategy {
         crate::contract::OutputStrategy::Text => {
             complete_validated(deps, session, record, json!(text)).await
