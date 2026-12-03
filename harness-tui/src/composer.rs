@@ -346,13 +346,6 @@ impl Composer {
         let mut cursor = (0, 0);
         for (i, &c) in self.chars.iter().enumerate() {
             if i == self.cursor {
-                // Right before a newline on an exactly full row the column
-                // would be the box's width: keep the cursor inside it.
-                let column = if c == '\n' {
-                    column.min(width - 1)
-                } else {
-                    column
-                };
                 cursor = (lines.len() - 1, column);
             }
             if c == '\n' {
@@ -380,6 +373,10 @@ impl Composer {
             }
             cursor = (lines.len() - 1, column);
         }
+        // On an exactly full row (before a newline, or on a zero-width
+        // character that did not wrap) the column would be the box's width:
+        // the drawn cursor stays inside it.
+        cursor.1 = cursor.1.min(width - 1);
         (lines, cursor)
     }
 }
@@ -481,6 +478,13 @@ mod tests {
     #[test]
     fn a_cursor_before_a_newline_stays_inside_a_full_row() {
         let composer = at("abcde\nx", 5);
+        assert_eq!(composer.layout(5).1, (0, 4));
+    }
+
+    #[test]
+    fn a_cursor_on_a_zero_width_character_stays_inside_a_full_row() {
+        // A combining accent after a full row does not wrap.
+        let composer = at("abcde\u{301}\u{301}", 6);
         assert_eq!(composer.layout(5).1, (0, 4));
     }
 

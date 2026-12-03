@@ -78,29 +78,29 @@ fn parse_pending(pending: &mut String, c: char) -> Option<(usize, String)> {
     Some((count, sequence))
 }
 
-/// `dd` with a count: remove `count` source lines from the cursor's on, and
-/// return them. On the last line the separator before it goes too, and
-/// nothing below remains, so the deletion stops there instead of eating
-/// the lines above.
-fn delete_source_lines(composer: &mut Composer, count: usize) -> Vec<String> {
-    let mut removed = Vec::new();
-    for _ in 0..count {
-        if composer.is_empty() {
+/// `dd` with a count: the `count` source lines from the cursor's on (fewer
+/// when the text ends first), removed in one operation and returned joined
+/// for the linewise register. A range that ends on the last line takes the
+/// newline before it too, when there is one, so no empty line is left.
+fn delete_source_lines(composer: &mut Composer, count: usize) -> String {
+    let at = composer.cursor();
+    let start = composer.line_start(at);
+    let mut end = composer.line_end(at);
+    for _ in 1..count {
+        if end >= composer.len() {
             break;
         }
-        let at = composer.cursor();
-        let start = composer.line_start(at);
-        let end = composer.line_end(at);
-        removed.push(composer.slice(start, end));
-        if end < composer.len() {
-            composer.delete_range(start, end + 1);
-        } else if start > 0 {
-            composer.delete_range(start - 1, end);
-            break;
-        } else {
-            composer.delete_range(start, end);
-        }
+        end = composer.line_end(end + 1);
     }
+    let removed = composer.slice(start, end);
+    let (from, to) = if end < composer.len() {
+        (start, end + 1)
+    } else if start > 0 {
+        (start - 1, end)
+    } else {
+        (start, end)
+    };
+    composer.delete_range(from, to);
     removed
 }
 
@@ -899,8 +899,7 @@ impl App {
             return;
         }
         self.composer.snapshot();
-        let removed = delete_source_lines(&mut self.composer, count);
-        self.register = removed.join("\n");
+        self.register = delete_source_lines(&mut self.composer, count);
         self.register_linewise = true;
         let to = self.composer.first_non_blank(self.composer.cursor());
         self.composer.set_cursor(to);
@@ -1516,7 +1515,31 @@ mod tests {
         let removed = delete_source_lines(&mut composer, 2);
         assert_eq!(
             (composer.text(), removed),
-            ("a\nb".to_string(), vec!["c".to_string()])
+            ("a\nb".to_string(), "c".to_string())
+        );
+    }
+
+    #[test]
+    fn dd_with_a_count_registers_a_trailing_empty_line() {
+        let mut composer = Composer::default();
+        composer.set("a\n");
+        composer.set_cursor(0);
+        let removed = delete_source_lines(&mut composer, 2);
+        assert_eq!(
+            (composer.text(), removed),
+            (String::new(), "a\n".to_string())
+        );
+    }
+
+    #[test]
+    fn dd_with_a_count_removes_the_lines_in_the_middle() {
+        let mut composer = Composer::default();
+        composer.set("a\nb\nc\nd");
+        composer.set_cursor(2);
+        let removed = delete_source_lines(&mut composer, 2);
+        assert_eq!(
+            (composer.text(), removed),
+            ("a\nd".to_string(), "b\nc".to_string())
         );
     }
 
