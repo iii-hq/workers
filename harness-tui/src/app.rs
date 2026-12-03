@@ -1527,7 +1527,9 @@ impl App {
     /// does not go out meanwhile, nor anything behind it. The edit that
     /// already owns the field stays as it is: it is neither ended nor sent.
     pub(crate) fn begin_queued_edit(&mut self, entry_id: String, text: &str) {
-        if self.field.editing() == Some(entry_id.as_str()) {
+        // A free-text answer owns the field: no edit replaces it.
+        if self.field.editing() == Some(entry_id.as_str()) || !self.field.may_edit(self.answering())
+        {
             return;
         }
         self.cancel_queued_edit();

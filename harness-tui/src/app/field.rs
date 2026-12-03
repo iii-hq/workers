@@ -58,6 +58,12 @@ impl Field {
         }
     }
 
+    /// Whether a queued edit may take the field: never over a free-text
+    /// answer, whose text it would replace.
+    pub(crate) fn may_edit(&self, answering: bool) -> bool {
+        self.owner(answering) != ComposerOwner::Answer
+    }
+
     /// The queued or held message being rewritten.
     pub(crate) fn editing(&self) -> Option<&str> {
         self.edit.as_ref().map(|e| e.id.as_str())
@@ -159,6 +165,12 @@ mod tests {
             (again, composer.text(), field.editing()),
             (false, "queued and more".to_string(), Some("held-1"))
         );
+    }
+
+    #[test]
+    fn a_queued_edit_never_takes_the_field_from_an_answer() {
+        let field = Field::default();
+        assert_eq!((field.may_edit(true), field.may_edit(false)), (false, true));
     }
 
     #[test]

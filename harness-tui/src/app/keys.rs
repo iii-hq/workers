@@ -563,6 +563,13 @@ impl App {
     /// ↑ on an empty field rewrites the last message waiting: the last one
     /// held back for the chosen mode, else the last in the engine's queue.
     fn edit_last_queued(&mut self) -> bool {
+        // While a free-text answer owns the field, ↑ is not an edit.
+        if !self
+            .field
+            .may_edit(self.ask.as_ref().is_some_and(|a| a.typing_other))
+        {
+            return false;
+        }
         let last = match self.held_messages().last() {
             Some(held) => Some((held.id.clone(), held.text.clone())),
             None => self
