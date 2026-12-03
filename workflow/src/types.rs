@@ -534,6 +534,9 @@ pub struct WorkflowRunRecord {
     /// Caller-supplied completion callback (push instead of poll). See `NotifySpec`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<NotifySpec>,
+    /// Token and cost ceiling of the run (MOT-6023); `None` runs without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<crate::budget::RunBudget>,
     /// Session that started this run (the chat that called `workflow::start`).
     /// Stamped onto every node session's metadata as `parent_session_id` so the
     /// console nests workflow nodes under their orchestrator. `None` for a
@@ -741,6 +744,7 @@ mod tests {
             result: None,
             result_error: None,
             notify: None,
+            budget: None,
             caller_session_id: None,
             caller_fs_root: Some("/home/u/proj".to_string()),
             title: None,
@@ -783,6 +787,14 @@ mod tests {
         assert!(
             record.caller_fs_root.is_none(),
             "caller_fs_root should default to None"
+        );
+        // A run stored before MOT-6023 has no ceiling, and is written back without one.
+        assert_eq!(record.budget, None);
+        assert!(
+            serde_json::to_value(&record)
+                .unwrap()
+                .get("budget")
+                .is_none()
         );
     }
 

@@ -55,6 +55,8 @@ pub struct StartRequest {
     pub caller_fs_root: Option<String>,
     /// Trimmed, at most [`MAX_TITLE_CHARS`] characters, never empty.
     pub title: Option<String>,
+    /// Set when the request has `max_total_tokens` or `max_cost_usd`.
+    pub budget: Option<crate::budget::RunBudget>,
 }
 
 // No `deny_unknown_fields` on the wire structs: a closed published schema lets the
@@ -106,6 +108,18 @@ struct RequestWire {
     /// call from an agent turn, the `workflow::stamp-reply` hook fills it from
     /// the call's description.
     title: Option<String>,
+    /// Ceiling on the tokens of every node session of the run and its
+    /// sub-agents, at least 1. Each generation reserves its worst case (its
+    /// context plus the model's maximum output) before it runs, so parallel
+    /// nodes can reach the ceiling early. A node turn refused by it stops the run:
+    /// the remaining nodes are stopped and the run fails with a `result_error`
+    /// that names the budget. In a run with a ceiling no node may call
+    /// `workflow::start` or `harness::send`. `workflow::status` `budget` reads it.
+    max_total_tokens: Option<u64>,
+    /// Ceiling on the cost, in US dollars, of every node session of the run and
+    /// its sub-agents, greater than 0; as `max_total_tokens`. A node whose model
+    /// has no pricing fails.
+    max_cost_usd: Option<f64>,
 }
 
 /// One sub-agent session. Its opening message is `task`, followed by its input
@@ -281,7 +295,7 @@ const SHAPE_HINT: &str = "Shape: {\"nodes\":{\"a\":{\"task\":\"<what a does>\"},
     read_only, on_error, when, skip_if_read_skipped, call, effort. A node with `call` runs an \
     fp transform on its input and takes no `task`.\n\
     Top-level keys: nodes (required), input, output, max_concurrency, default_functions, \
-    idempotency_key, title.\n\
+    idempotency_key, title, max_total_tokens, max_cost_usd.\n\
     Omit `model` to run a node on your own model. Omit `output` to return every node no other \
     node reads.";
 
@@ -297,6 +311,8 @@ const TOP_KEYS: &[&str] = &[
     "caller_session_id",
     "caller_fs_root",
     "title",
+    "max_total_tokens",
+    "max_cost_usd",
 ];
 const NODE_KEYS: &[&str] = &[
     "task",
@@ -370,6 +386,8 @@ fn key_type(key: &str) -> Option<(&'static [&'static str], &'static str)> {
         ),
         "loop" | "notify" | "when" => (OBJECT, "an object"),
         "timeout_ms" | "retries" | "max_concurrency" => (NUMBER, "a non-negative integer"),
+        "max_total_tokens" => (NUMBER, "a positive integer"),
+        "max_cost_usd" => (NUMBER, "a positive number"),
         "on_error" => (STRING, "\"fail\" or \"continue\""),
         "read_only" | "skip_if_read_skipped" => (BOOL, "true or false"),
         "call" => (OBJECT, "{\"function_id\":\"fp::…\",\"args\":{…}}"),
@@ -384,9 +402,9 @@ fn type_problem(key: &str, val: &Value) -> Option<String> {
     if !types.contains(&found) {
         return Some(format!("`{key}` must be {expected}, not {found}"));
     }
-    // Only the integer keys accept a number; the typed parse would refuse -1 or 1.5
-    // without naming the key.
-    if found == "a number" && val.as_u64().is_none() {
+    // Every number key but `max_cost_usd` is an integer; the typed parse would
+    // refuse -1 or 1.5 without naming the key.
+    if found == "a number" && key != "max_cost_usd" && val.as_u64().is_none() {
         return Some(format!("`{key}` must be {expected}, not {val}"));
     }
     let ids = matches!(key, "reads" | "output");
@@ -610,7 +628,8 @@ fn collect_node_problems(
             "input" => recipes.add(INPUT_REMOVED, id),
             "depends_on" => recipes.add(DEPENDS_ON_REMOVED, id),
             "output" => recipes.add(NODE_OUTPUT, id),
-            "max_concurrency" | "idempotency_key" | "notify" => p.push(format!(
+            "max_concurrency" | "idempotency_key" | "notify" | "max_total_tokens"
+            | "max_cost_usd" => p.push(format!(
                 "node `{id}`: `{k}` is a top-level field: put it beside `nodes`"
             )),
             "default_functions" => p.push(format!(
@@ -992,6 +1011,12 @@ fn lower(w: RequestWire) -> StartRequest {
                     .to_string()
             })
             .filter(|t| !t.is_empty()),
+        budget: (w.max_total_tokens.is_some() || w.max_cost_usd.is_some()).then_some(
+            crate::budget::RunBudget {
+                max_total_tokens: w.max_total_tokens,
+                max_cost_usd: w.max_cost_usd,
+            },
+        ),
     }
 }
 
@@ -2571,6 +2596,18 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
             "caller_fs_root must not be empty; omit it to use the harness default folder".into(),
         ));
     }
+    if let Some(budget) = &req.budget {
+        if budget.max_total_tokens == Some(0) {
+            return Err(WorkflowError::InvalidDef(
+                "max_total_tokens must be at least 1".into(),
+            ));
+        }
+        if budget.max_cost_usd.is_some_and(|usd| usd <= 0.0) {
+            return Err(WorkflowError::InvalidDef(
+                "max_cost_usd must be greater than 0".into(),
+            ));
+        }
+    }
     validate_folders(&req.definition, req.caller_fs_root.as_deref())?;
     // `notify` calls a function at run end outside every node policy and the
     // approval gate, so an agent turn cannot name one (MOT-6005).
@@ -2635,6 +2672,9 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
     model_step(&mut req.definition, registered.as_ref(), &caller)
         .map_err(WorkflowError::InvalidDef)?;
     check_calls_registered(deps, &req.definition).await?;
+    if req.budget.is_some() {
+        crate::budget::probe(deps).await?;
+    }
 
     // A node never gets more than its caller may call (MOT-6005). Read once and
     // written into the stored definition, like the model, so retries, loop passes
@@ -2680,6 +2720,7 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         result: None,
         result_error: None,
         notify: req.notify,
+        budget: req.budget,
         caller_session_id,
         caller_fs_root: req.caller_fs_root,
         title: req.title,
@@ -3210,6 +3251,96 @@ mod tests {
         .expect("StartRequest with caller_session_id and notify");
         let err = handle(&offline_deps(), req).await.unwrap_err().to_string();
         assert!(err.contains("`notify` is for worker callers"), "{err}");
+    }
+
+    #[test]
+    fn a_run_budget_parses() {
+        let req = flat(|v| {
+            v["max_total_tokens"] = json!(1000);
+            v["max_cost_usd"] = json!(0.5);
+        })
+        .expect("a budget");
+        let budget = |tokens, usd| {
+            Some(crate::budget::RunBudget {
+                max_total_tokens: tokens,
+                max_cost_usd: usd,
+            })
+        };
+        assert_eq!(req.budget, budget(Some(1000), Some(0.5)));
+        let req = flat(|v| v["max_cost_usd"] = json!(0.25)).expect("a cost cap");
+        assert_eq!(req.budget, budget(None, Some(0.25)));
+        assert_eq!(flat(|_| {}).expect("no budget").budget, None);
+    }
+
+    #[test]
+    fn a_run_budget_of_the_wrong_type_or_place_is_refused() {
+        for (key, value, want) in [
+            ("max_total_tokens", json!(-1), "not -1"),
+            ("max_total_tokens", json!(1.5), "not 1.5"),
+            ("max_total_tokens", json!("5"), "not a string"),
+            ("max_cost_usd", json!("1"), "not a string"),
+        ] {
+            let mut request = flat_request();
+            request[key] = value;
+            let err = refusal(request);
+            let kind = match key {
+                "max_cost_usd" => "a positive number",
+                _ => "a positive integer",
+            };
+            assert!(
+                err.contains(&format!("`{key}` must be {kind}, {want}")),
+                "{err}"
+            );
+        }
+        let mut request = flat_request();
+        request["nodes"]["plan"]["max_total_tokens"] = json!(10);
+        request["nodes"]["plan"]["max_cost_usd"] = json!(1);
+        let err = refusal(request);
+        for key in ["max_total_tokens", "max_cost_usd"] {
+            assert!(
+                err.contains(&format!(
+                    "node `plan`: `{key}` is a top-level field: put it beside `nodes`"
+                )),
+                "{err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_budget_must_be_positive() {
+        for (key, value, want) in [
+            (
+                "max_total_tokens",
+                json!(0),
+                "max_total_tokens must be at least 1",
+            ),
+            (
+                "max_cost_usd",
+                json!(0),
+                "max_cost_usd must be greater than 0",
+            ),
+            (
+                "max_cost_usd",
+                json!(-1),
+                "max_cost_usd must be greater than 0",
+            ),
+        ] {
+            let req = flat(|v| v[key] = value).expect("the shape is fine");
+            let err = handle(&offline_deps(), req).await.unwrap_err().to_string();
+            assert!(err.contains(want), "{err}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_capped_run_is_refused_by_a_harness_without_ledgers() {
+        let req = flat(|v| v["max_total_tokens"] = json!(1000)).expect("a budget");
+        // The client never connects: every call fails, the budget probe too.
+        let err = handle(&offline_deps(), req).await.unwrap_err().to_string();
+        assert!(
+            err.contains("this run has a budget, but the harness refused or lacks budget ledgers")
+                && err.contains("drop max_total_tokens and max_cost_usd"),
+            "{err}"
+        );
     }
 
     fn caller(allow: &[&str], deny: &[&str]) -> CallerPolicy {
@@ -5244,7 +5375,8 @@ mod tests {
             }},
             "input": null, "output": null, "max_concurrency": null, "default_functions": null,
             "idempotency_key": null, "notify": null, "caller_session_id": null,
-            "caller_fs_root": null, "title": null, "definition": null, "version": null
+            "caller_fs_root": null, "title": null, "definition": null, "version": null,
+            "max_total_tokens": null, "max_cost_usd": null
         }));
         let a = &req.definition.nodes["a"];
         assert!(
@@ -5260,6 +5392,7 @@ mod tests {
         assert_eq!(a.agent, AgentSpec::default());
         assert_eq!(req.definition.output.from, OutputFrom::One("node:a".into()));
         assert_eq!(req.input, Value::Null);
+        assert_eq!(req.budget, None);
     }
 
     #[test]

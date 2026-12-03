@@ -97,6 +97,9 @@ async fn gc_run(deps: &Deps, run: &WorkflowRunRecord) -> Result<(), WorkflowErro
             state::delete_idem(&deps.iii, key).await?;
         }
     }
+    if run.budget.is_some() {
+        crate::budget::delete(deps, &run.run_id).await?;
+    }
     state::delete_run(&deps.iii, run).await
 }
 
