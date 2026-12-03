@@ -41,7 +41,10 @@ export const flush = () => act(async () => void (await new Promise((r) => setTim
 /** The page's text as seen: without the screen-reader live region (it repeats the page) and the links' hidden hints. */
 export const text = () => {
   const copy = el.cloneNode(true) as HTMLElement
-  for (const n of copy.querySelectorAll('[data-live-region], .iii-cloud-cs-sr')) n.remove()
+  // A screen-reader word stays when it is a step's sentence or the deploy's announcement; the links' hints go.
+  for (const n of copy.querySelectorAll('[data-live-region], .iii-cloud-sr'))
+    if (n.hasAttribute('data-live-region') || !(n.hasAttribute('aria-live') || n.closest('.iii-cloud-pipe-step')))
+      n.remove()
   return copy.textContent ?? ''
 }
 export const click = (node: Element | null | undefined) => act(async () => void (node as HTMLElement).click())

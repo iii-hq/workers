@@ -4,16 +4,17 @@ import { type ReactNode, useState } from 'react'
 import { clearRefusal, useLaunch } from './asked'
 import { canOpenChat, chatOf, handOff, handoffTarget, openChatFor, reopenDraft } from './handoff'
 import { hubOf, useActions } from './hub'
+import { MarkIcon } from './marks'
 import { ACTIVE_AGENT, chatDidntStart, unsent } from './model'
 import { Dot, ErrorPanel, Notice } from './parts'
 import type { AgentRun, Status } from './types'
 
 export type BarMark = 'alert' | 'warn' | 'live' | 'ok' | 'ring' | 'dashed'
 
-/** The mark of a bar or a row: a status dot, or a ring (solid: starting or on it now; dashed: next). */
+/** The mark of a bar or a row: a status dot, or a step's mark (a turning ring: starting or on it now; dashed: next). */
 export function StateMark({ mark }: { mark: BarMark }) {
   return mark === 'ring' || mark === 'dashed' ? (
-    <span className="iii-cloud-cs-ring" data-mark={mark} aria-hidden />
+    <MarkIcon mark={mark === 'ring' ? 'work' : 'wait'} size="sm" decorative />
   ) : (
     <Dot tone={mark} />
   )

@@ -3688,7 +3688,7 @@ describe('your agent doing it for you', () => {
     const w = region('Your agent') as HTMLElement
     expect(w.className).toBe('iii-cloud-float')
     expect(w.querySelector('.iii-cloud-float-title b')?.textContent).toBe('Your agent is fixing 1 problem')
-    expect([...w.querySelectorAll('.iii-cloud-float-step')].map((s) => s.getAttribute('data-state'))).toEqual([
+    expect([...w.querySelectorAll('.iii-cloud-steps > li')].map((s) => s.getAttribute('data-state'))).toEqual([
       'done',
       'now',
       'next',
@@ -3732,7 +3732,7 @@ describe('your agent doing it for you', () => {
       /^Your agent · \d+ min so far · in its own copy$/,
     )
     expect(
-      [...w.querySelectorAll('.iii-cloud-float-step b, .iii-cloud-float-text > span:first-child')].map(
+      [...w.querySelectorAll('.iii-cloud-steps > li b, .iii-cloud-steps-text > span:first-child')].map(
         (x) => x.textContent,
       ),
     ).toContain('Set the values it can')

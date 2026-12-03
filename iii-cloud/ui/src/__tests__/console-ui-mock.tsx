@@ -212,9 +212,9 @@ export const Select = ({ value, options, groups, onChange, ...p }: P) => {
     </select>
   )
 }
-export const Checkbox = ({ label, checked, onChange }: P) => (
+export const Checkbox = ({ label, checked, onChange, disabled }: P) => (
   <label>
-    <input type="checkbox" checked={!!checked} onChange={onChange as never} />
+    <input type="checkbox" checked={!!checked} disabled={!!disabled} onChange={onChange as never} />
     {label as ReactNode}
   </label>
 )

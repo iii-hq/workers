@@ -20,7 +20,7 @@ import {
   sha7,
   when,
 } from './model'
-import { Mono, NewTabHint } from './parts'
+import { Mono, NewTabHint, PlaceTitle } from './parts'
 import type { Route } from './route'
 import { StageBar } from './StageBar'
 import type { CloudDeployment, Deploy, Members, Status } from './types'
@@ -119,11 +119,7 @@ export function Deployments({
   // Canvas Ov6: the place's title row, then the table with its column heads, then what the bars mean and more.
   return (
     <>
-      <div className="iii-cloud-ovhead iii-cloud-placetitle">
-        <div className="iii-cloud-ovhead-text">
-          <h2 className="iii-cloud-ovtitle">Deployments</h2>
-          <span className="iii-cloud-ovhead-line">{`${env}'s deployments, newest first`}</span>
-        </div>
+      <PlaceTitle className="iii-cloud-placetitle" title="Deployments" line={`${env}'s deployments, newest first`}>
         {url ? (
           <a className="iii-cloud-ovlink" href={url} target="_blank" rel="noreferrer">
             All, with their logs, in iii cloud
@@ -131,7 +127,7 @@ export function Deployments({
             <NewTabHint />
           </a>
         ) : null}
-      </div>
+      </PlaceTitle>
       <Panel className="iii-cloud-panel iii-cloud-deptable" role="region" aria-label="Deployments">
         {deploys.length === 0 ? (
           <EmptyState

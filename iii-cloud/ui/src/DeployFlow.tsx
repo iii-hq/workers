@@ -20,7 +20,6 @@ import { type ReactNode, type RefObject, useContext, useEffect, useRef, useState
 import { type Cloud, cloudWrite, useCloud } from './api'
 import { clock, useLaunch } from './asked'
 import {
-  ActionBar,
   ActionError,
   CheckStage,
   checkPayload,
@@ -74,6 +73,7 @@ import {
   type WentLive,
 } from './model'
 import {
+  ActionBar,
   Fresh,
   InShell,
   LinkButton,
@@ -427,7 +427,7 @@ function ChangePanel({
               Code
             </span>
             <fieldset className="iii-cloud-cs-fieldset">
-              <legend className="iii-cloud-cs-sr">Code</legend>
+              <legend className="iii-cloud-sr">Code</legend>
               {sources && chosen ? (
                 <List role="radiogroup" aria-label="Code" className="iii-cloud-cs-choices">
                   {sources.map((o) => (
@@ -470,7 +470,7 @@ function ChangePanel({
               Compose file
             </span>
             <fieldset className="iii-cloud-cs-fieldset">
-              <legend className="iii-cloud-cs-sr">Compose file</legend>
+              <legend className="iii-cloud-sr">Compose file</legend>
               {better ? (
                 <p className="iii-cloud-cs-sub">
                   {env.name} runs a file that looks like a test file. To change that, pick <Mono>{better.path}</Mono>{' '}
@@ -1341,7 +1341,7 @@ function Follow({
                   {stageSays(r, d, env.name, deployOrigin(status, d).from === 'machine')}
                 </span>
                 {held && r.tone === 'alert' && d.error && stageKeyOf(d.error.stage) === r.key ? (
-                  <span className="iii-cloud-cs-sreason">{d.error.hint || failureWords(d.error)}</span>
+                  <span className="iii-cloud-sreason">{d.error.hint || failureWords(d.error)}</span>
                 ) : null}
                 <span className="iii-cloud-cs-state">
                   {r.key === 'plan' && r.tone === 'ok' ? clock(d.created_at) : r.time}

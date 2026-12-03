@@ -25,7 +25,7 @@ import {
   when,
 } from './model'
 import { newEnvironmentWhy } from './NewEnvDialog'
-import { Dot, Mono, NewTabHint, StatePill } from './parts'
+import { Dot, Mono, NewTabHint, PlaceTitle, StatePill } from './parts'
 import type { Route } from './route'
 import type { CloudDeployment, DeploymentList, Domains, LogHistogram, Members, SitePreview, Status } from './types'
 
@@ -37,10 +37,10 @@ export function OverviewHead({ status, envId, live }: { status: Status; envId: s
   const url = p.environment?.id === envId ? p.environment.url : null
   const console = envPageUrl(status, '', env.name)
   return (
-    <div className="iii-cloud-ovhead">
-      <div className="iii-cloud-ovhead-text">
-        <h2 className="iii-cloud-ovtitle">{projectName(status)}</h2>
-        <span className="iii-cloud-ovhead-line">
+    <PlaceTitle
+      title={projectName(status)}
+      line={
+        <>
           {/* A project named after its repository says it once. */}
           {p.repository === projectName(status) ? null : (
             <span className="iii-cloud-row">
@@ -50,8 +50,9 @@ export function OverviewHead({ status, envId, live }: { status: Status; envId: s
           )}
           <span>{`${env.name} environment`}</span>
           {live ? <StatePill state={live} /> : null}
-        </span>
-      </div>
+        </>
+      }
+    >
       {console ? (
         <a className="iii-cloud-ovlink" href={console} target="_blank" rel="noreferrer">
           Open in iii cloud
@@ -65,7 +66,7 @@ export function OverviewHead({ status, envId, live }: { status: Status; envId: s
           <NewTabHint />
         </a>
       ) : null}
-    </div>
+    </PlaceTitle>
   )
 }
 

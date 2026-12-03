@@ -1,4 +1,5 @@
 import { Button, EmptyState, Panel, PanelHeader, SegmentedControl, Skeleton } from '@iii-dev/console-ui'
+import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { CalendarDays, ChevronDown, ChevronRight, Copy, ExternalLink, Pause, Play, X } from 'lucide-react'
 import { Fragment, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useCloud } from './api'
@@ -32,7 +33,7 @@ import {
   zoneName,
 } from './loglines'
 import { envPageUrl, plural } from './model'
-import { Dot, ErrorPanel, InShell, NewTabHint, Notice, PathBar, SectionCard, StaleNotice } from './parts'
+import { Dot, ErrorPanel, InShell, NewTabHint, Notice, PathBar, PlaceTitle, SectionCard, StaleNotice } from './parts'
 import { type AreaProps, LOG_LEVELS, LOG_SOURCES, type LogsFilter, pathOf, type RouteAt } from './route'
 import type { CloudLogPage, Health, LogHistogram } from './types'
 
@@ -549,11 +550,11 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
       <div className="iii-cloud-body iii-cloud-place iii-cloud-mng iii-cloud-scroll" data-page="logs">
         {blocked ?? (
           <>
-            <div className="iii-cloud-ovhead iii-cloud-placetitle">
-              <div className="iii-cloud-ovhead-text">
-                <h2 className="iii-cloud-ovtitle">Logs</h2>
-                <span className="iii-cloud-ovhead-line">{`What ${env?.name ?? 'the environment'}'s workers wrote, newest first`}</span>
-              </div>
+            <PlaceTitle
+              className="iii-cloud-placetitle"
+              title="Logs"
+              line={`What ${env?.name ?? 'the environment'}'s workers wrote, newest first`}
+            >
               {narrow ? null : followButton}
               {url && !narrow ? (
                 <a className="iii-cloud-ovlink" href={url} target="_blank" rel="noreferrer">
@@ -562,7 +563,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
                   <NewTabHint />
                 </a>
               ) : null}
-            </div>
+            </PlaceTitle>
             {stale ? <StaleNotice host={host} status={status} /> : null}
             {filters}
             {endedNote}
@@ -595,7 +596,7 @@ function LineDetail({
   /** Absent while a trace is the page: it is already read. */
   onTrace?: () => void
 }) {
-  const [copied, setCopied] = useState(false)
+  const copy = useCopyFlash(line.message)
   const at = line.time ? Date.parse(line.time) : 0
   // The engine restarting just before a line explains many of them: said only when health recorded it.
   const hit = restart?.events
@@ -611,16 +612,9 @@ function LineDetail({
             Read this trace
           </Button>
         ) : null}
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => {
-            void navigator.clipboard?.writeText(line.message)
-            setCopied(true)
-          }}
-        >
+        <Button size="sm" variant="secondary" onClick={copy.copy}>
           <Copy aria-hidden />
-          {copied ? 'Copied' : 'Copy the line'}
+          {copy.state === 'copied' ? 'Copied' : 'Copy the line'}
         </Button>
         {line.time ? (
           <Button size="sm" variant="secondary" onClick={onAround}>

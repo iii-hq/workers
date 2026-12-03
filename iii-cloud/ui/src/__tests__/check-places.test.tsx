@@ -266,7 +266,7 @@ describe('the agent window', () => {
     await mount(<AgentFloat {...props()} />)
     const w = el.querySelector('section[aria-label="Your agent, doing it for you"]') as HTMLElement
     expect(w.querySelector('.iii-cloud-float-title b')?.textContent).toBe('Doing it for you')
-    expect([...w.querySelectorAll('.iii-cloud-float-step')].map((s) => s.getAttribute('data-state'))).toEqual([
+    expect([...w.querySelectorAll('.iii-cloud-steps > li')].map((s) => s.getAttribute('data-state'))).toEqual([
       'done',
       'now',
       'next',

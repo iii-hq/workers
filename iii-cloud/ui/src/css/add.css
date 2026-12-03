@@ -116,28 +116,6 @@
   gap: 16px;
   padding: 20px 16px 0;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-add-back {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  align-self: flex-start;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--color-ink);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-back svg {
-  width: 14px;
-  height: 14px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-back:focus-visible {
-  outline: 2px solid var(--color-rule-focus);
-  outline-offset: 2px;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-add-head {
   display: flex;
   flex-direction: column;
@@ -285,13 +263,6 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-add-where[data-kind='machine'] svg {
   color: var(--color-ok);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-add-empty {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 24px 20px;
-  font-size: 14px;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-add-skel {
   display: block;
   height: 160px;
@@ -384,23 +355,7 @@
   gap: 8px;
   font-size: 13px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-add-next {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-next li {
-  display: flex;
-  gap: 14px;
-  padding: 14px 20px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-next li + li {
-  border-top: 1px solid var(--color-edge);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-next .iii-cloud-add-dot {
-  color: var(--color-ink);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-next {
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-steps {
   display: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] [aria-label='What happens next'] {
@@ -431,28 +386,15 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-add-foottext > :empty {
   display: none;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-foot {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
+/* A phone's bar is the pane's ActionBar, its line above the button; it runs across the column's 16. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-cs-bar {
   margin: auto -16px 0;
   padding: 12px 16px 20px;
-  border-top: 1px solid var(--color-edge);
-  border-radius: 0;
-  box-shadow: none;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-foottext {
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-cs-barnote {
   order: -1;
-  align-items: center;
-  text-align: center;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-foottext .iii-cloud-add-rowsub {
-  font-size: 12px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-footback {
-  display: none;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-foot > button {
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-cs-bar button {
   min-height: 44px;
 }
 

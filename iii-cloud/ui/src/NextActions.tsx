@@ -96,7 +96,7 @@ export function PromoteAction({ host, status, promote }: { host: Host; status: S
           <a href={made.url} target="_blank" rel="noreferrer">
             <GitPullRequest size={16} aria-hidden />
             {`Open pull request #${made.number}`}
-            <span className="iii-cloud-cs-sr"> (opens in a new tab)</span>
+            <span className="iii-cloud-sr"> (opens in a new tab)</span>
           </a>
         </Button>
       ) : (

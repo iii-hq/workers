@@ -7,7 +7,7 @@ import { ArrowLeft, ArrowUp, Check, Cloud, Folder, FolderGit2 } from 'lucide-rea
 import { type ReactNode, useState } from 'react'
 import { useFolders } from './AddProject'
 import { plainMessage, tilde } from './model'
-import { ListRow, Tile } from './parts'
+import { BackLink, ListRow, Notice, Tile } from './parts'
 
 export type AddStep = 1 | 2 | 3
 const STEPS = ['Folder', 'Review', 'Check']
@@ -77,12 +77,7 @@ export function AddPage({
         <Steps step={step} />
       )}
       <div className="iii-cloud-add-col" data-center={center ? '' : undefined}>
-        {!narrow && back ? (
-          <button type="button" className="iii-cloud-add-back" onClick={back.onClick}>
-            <ArrowLeft aria-hidden />
-            {back.label}
-          </button>
-        ) : null}
+        {!narrow && back ? <BackLink onClick={back.onClick}>{back.label}</BackLink> : null}
         <div className="iii-cloud-add-head">
           <h1 className="iii-cloud-add-title">{title}</h1>
           {lead ? <p className="iii-cloud-add-lead">{lead}</p> : null}
@@ -135,7 +130,7 @@ function FolderBrowser({ host, from, onChoose }: { host: Host; from: string; onC
         </Button>
       </div>
       {error ? (
-        <p className="iii-cloud-desc iii-cloud-add-browsernote">{plainMessage(error)}</p>
+        <Notice variant="warn" headline={plainMessage(error)} />
       ) : loading && !data ? (
         <Skeleton className="iii-cloud-add-skel" />
       ) : data?.folders.length ? (

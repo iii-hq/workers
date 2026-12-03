@@ -209,6 +209,32 @@ export function ListRow({
   )
 }
 
+/** A step of a `StepList`: what leads it (a mark, a number), its title and the detail under it; `now` is the one going on. */
+export type StepItem = {
+  key: string
+  lead: ReactNode
+  title: ReactNode
+  detail?: ReactNode
+  state?: 'done' | 'now' | 'next'
+}
+
+/** The steps of a way, in order: the agent's window and the review's "What happens next". `lg` is a card's rows. */
+export function StepList({ steps, label, size }: { steps: StepItem[]; label?: string; size?: 'lg' }) {
+  return (
+    <ol className="iii-cloud-steps" aria-label={label} data-size={size}>
+      {steps.map((s) => (
+        <li key={s.key} data-state={s.state} aria-current={s.state === 'now' ? 'step' : undefined}>
+          {s.lead}
+          <span className="iii-cloud-steps-text">
+            <span>{s.title}</span>
+            {s.detail ? <span className="iii-cloud-desc">{s.detail}</span> : null}
+          </span>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
 /**
  * A card with a header: the title (a heading; `onTitle` makes it a link), its `count` beside it, a faint `sub`
  * line after that (a window, a total, "6 found"), a right-hand `note` (faint) and `end` (an action); then the body
@@ -334,7 +360,7 @@ export function PageAction({
 }
 
 /** The hidden words a screen reader needs after a link that opens a new tab. */
-export const NewTabHint = () => <span className="iii-cloud-cs-sr"> (opens in a new tab)</span>
+export const NewTabHint = () => <span className="iii-cloud-sr"> (opens in a new tab)</span>
 
 /** A small secondary button that opens `href` in a new tab (GitHub, iii cloud, the app). */
 export function LinkButton({ href, children }: { href: string; children: ReactNode }) {
@@ -411,6 +437,59 @@ export function waitingElsewhere(s: Status, r?: Route): boolean {
   )
 }
 
+/** A phone's primary action, at the bottom of the pane. */
+export function ActionBar({ narrow, action, note }: { narrow: boolean; action?: ReactNode; note?: ReactNode }) {
+  if (!narrow || !action) return null
+  return (
+    <div className="iii-cloud-cs-bar">
+      {action}
+      {note ? <span className="iii-cloud-cs-barnote">{note}</span> : null}
+    </div>
+  )
+}
+
+/**
+ * A place's title row (Overview, Deployments, Check, Logs; all but the overview add `iii-cloud-placetitle`, which names a
+ * place the top bar does not): the title, the line under it (`line`, with the state
+ * beside it), anything else under that (`below`), and its links and actions at the end (`children`).
+ */
+export function PlaceTitle({
+  title,
+  line,
+  lineClass,
+  className,
+  below,
+  children,
+}: {
+  title: ReactNode
+  line: ReactNode
+  lineClass?: string
+  className?: string
+  below?: ReactNode
+  children?: ReactNode
+}) {
+  return (
+    <div className={className ? `iii-cloud-ovhead ${className}` : 'iii-cloud-ovhead'}>
+      <div className="iii-cloud-ovhead-text">
+        <h2 className="iii-cloud-ovtitle">{title}</h2>
+        <span className={lineClass ? `iii-cloud-ovhead-line ${lineClass}` : 'iii-cloud-ovhead-line'}>{line}</span>
+        {below}
+      </div>
+      {children}
+    </div>
+  )
+}
+
+/** A link back to the screen before: an arrow and where it goes ("Back to Projects", "Deployments"). */
+export function BackLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" className="iii-cloud-backlink" onClick={onClick}>
+      <ArrowLeft aria-hidden />
+      {children}
+    </button>
+  )
+}
+
 /** True inside the project's shell on a wide pane: its top bar says where the page is, so a path bar is only the page's title. */
 export const InShell = createContext(false)
 
@@ -451,14 +530,7 @@ export function PathBar({
     return (
       <Toolbar aria-label={here.label} className="iii-cloud-envhead iii-cloud-placehead" end={end}>
         {route && 'env' in route && here.label.startsWith('Deployment #') ? (
-          <button
-            type="button"
-            className="iii-cloud-linkbtn iii-cloud-placeback"
-            onClick={() => go({ at: 'deployments', env: route.env })}
-          >
-            <ArrowLeft aria-hidden />
-            Deployments
-          </button>
+          <BackLink onClick={() => go({ at: 'deployments', env: route.env })}>Deployments</BackLink>
         ) : null}
         <h2 className="iii-cloud-ovtitle">{here.label}</h2>
         {children}

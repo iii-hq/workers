@@ -7,7 +7,7 @@ import { Circle, CircleDot } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useCloud } from './api'
 import { bestFile, COMPOSE_ISSUE, composeFile, liveOf, looksLikeTest, plural, sha7 } from './model'
-import { Spinner } from './parts'
+import { ActionBar, Spinner, StepList } from './parts'
 import type { ComposeFile, DeploymentList, Status } from './types'
 
 /** The compose files to pick from: the repository's on GitHub before it is imported, else the worktree's. */
@@ -143,19 +143,18 @@ export function Open({
 /** What happens after the button, in order (Ov16's "What happens next"). */
 export function NextSteps({ steps }: { steps: { title: ReactNode; detail: ReactNode }[] }) {
   return (
-    <ol className="iii-cloud-add-next">
-      {steps.map((s, i) => (
-        <li key={i}>
+    <StepList
+      size="lg"
+      steps={steps.map((s, i) => ({
+        key: String(i),
+        lead: (
           <span className="iii-cloud-add-dot" aria-hidden>
             {i + 1}
           </span>
-          <span className="iii-cloud-add-rowtext">
-            <span className="iii-cloud-add-rowname">{s.title}</span>
-            <span className="iii-cloud-add-rowsub">{s.detail}</span>
-          </span>
-        </li>
-      ))}
-    </ol>
+        ),
+        ...s,
+      }))}
+    />
   )
 }
 
@@ -166,6 +165,7 @@ export function AddFoot({
   busy,
   working,
   disabled,
+  narrow,
   onBack,
   onGo,
   children,
@@ -175,23 +175,29 @@ export function AddFoot({
   busy: boolean
   working: boolean
   disabled: boolean
+  narrow: boolean
   onBack: () => void
   onGo: () => void
   children: ReactNode
 }) {
+  const go = (
+    <Button variant="primary" disabled={disabled || busy} aria-busy={busy || undefined} onClick={onGo}>
+      {working ? <Spinner /> : null}
+      {children}
+    </Button>
+  )
+  // A phone: the one action in the pane's bar, its line above it.
+  if (narrow) return <ActionBar narrow action={go} note={<span role={working ? 'status' : undefined}>{note}</span>} />
   return (
     <div className="iii-cloud-add-foot">
       <span className="iii-cloud-add-foottext" role={working ? 'status' : undefined}>
-        <span className="iii-cloud-add-rowname">{what}</span>
-        <span className="iii-cloud-add-rowsub">{note}</span>
+        <span className="iii-cloud-listrow-name">{what}</span>
+        <span className="iii-cloud-desc iii-cloud-listrow-sub">{note}</span>
       </span>
-      <Button variant="secondary" className="iii-cloud-add-footback" disabled={busy} onClick={onBack}>
+      <Button variant="secondary" disabled={busy} onClick={onBack}>
         Back
       </Button>
-      <Button variant="primary" disabled={disabled || busy} aria-busy={busy || undefined} onClick={onGo}>
-        {working ? <Spinner /> : null}
-        {children}
-      </Button>
+      {go}
     </div>
   )
 }

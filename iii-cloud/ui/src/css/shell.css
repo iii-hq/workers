@@ -409,6 +409,83 @@
   width: 16px;
   height: 16px;
 }
+/* StepList: the steps of a way (the agent's window; the review's "What happens next", `lg`, rows of a card). */
+[data-iii-ui='iii-cloud'] .iii-cloud-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 16px;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-steps > li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-steps > li > .iii-cloud-mark {
+  margin-top: 1px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-steps-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-steps-text > .iii-cloud-desc {
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-steps > li[data-state='now'] > .iii-cloud-steps-text > span:first-child {
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-steps[data-size='lg'] {
+  gap: 0;
+  padding: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-steps[data-size='lg'] > li {
+  align-items: center;
+  gap: 14px;
+  padding: 14px 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-steps[data-size='lg'] > li + li {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-steps[data-size='lg'] .iii-cloud-steps-text {
+  gap: 3px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-steps[data-size='lg'] .iii-cloud-steps-text > span:first-child {
+  font-size: 14px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-steps[data-size='lg'] .iii-cloud-steps-text > .iii-cloud-desc {
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-steps .iii-cloud-add-dot {
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-backlink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-backlink svg {
+  width: 14px;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-backlink:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-envhead {
   min-width: 0;
 }
@@ -572,7 +649,7 @@
   line-height: 1.4;
 }
 
-/* The narrow environment tabs and New environment beside them; a word only a screen reader reads. */
+/* A word only a screen reader reads (the deploy's Live / Failed, "opens in a new tab", a step's detail). */
 [data-iii-ui='iii-cloud'] .iii-cloud-sr {
   position: absolute;
   width: 1px;

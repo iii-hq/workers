@@ -102,6 +102,7 @@ import {
   workingOnIds,
 } from './model'
 import {
+  ActionBar,
   Dot,
   ErrorPanel,
   LinkButton,
@@ -287,17 +288,6 @@ export function ScreenHead({
   )
 }
 
-/** A phone's primary action, at the bottom of the pane. */
-export function ActionBar({ narrow, action, note }: { narrow: boolean; action?: ReactNode; note?: ReactNode }) {
-  if (!narrow || !action) return null
-  return (
-    <div className="iii-cloud-cs-bar">
-      {action}
-      {note ? <span className="iii-cloud-cs-barnote">{note}</span> : null}
-    </div>
-  )
-}
-
 /** The one polite live region of the check, mounted for the whole check: its outcome and the hand-off are said here. */
 function Announcer() {
   return <LiveRegion announcement={useAnnouncement()} />
@@ -318,7 +308,7 @@ export function TextLink({ href, children }: { href: string; children: ReactNode
   return (
     <a className="iii-cloud-link iii-cloud-small" href={href} target="_blank" rel="noreferrer">
       {children}
-      <span className="iii-cloud-cs-sr"> (opens in a new tab)</span>
+      <span className="iii-cloud-sr"> (opens in a new tab)</span>
     </a>
   )
 }
@@ -1110,7 +1100,7 @@ function Acts({ acts, deployLocked }: { acts: Act[]; deployLocked: boolean }) {
           <Button key={act.label} asChild size="sm" variant="secondary">
             <a href={act.href} target="_blank" rel="noreferrer">
               {act.label}
-              <span className="iii-cloud-cs-sr"> (opens in a new tab)</span>
+              <span className="iii-cloud-sr"> (opens in a new tab)</span>
             </a>
           </Button>
         ) : (

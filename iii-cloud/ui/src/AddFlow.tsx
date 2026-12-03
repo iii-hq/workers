@@ -632,7 +632,8 @@ export function AddFlow({
       }
       foot={
         <AddFoot
-          what={narrow ? '' : what}
+          what={what}
+          narrow={!!narrow}
           note={
             actions.busy === 'use'
               ? `Preparing the copy of ${repoName} your agent works in.`

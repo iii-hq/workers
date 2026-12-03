@@ -483,7 +483,7 @@ describe('step 2: iii cloud cannot see the repository on GitHub (Ov17)', () => {
     await flush()
     expect((btn('Ask your agent to do it') as HTMLButtonElement).disabled).toBe(true)
     expect(text()).toContain('Open an agent chat in this console first')
-    await click(el.querySelector('.iii-cloud-add-back'))
+    await click(el.querySelector('.iii-cloud-backlink'))
     expect(stepOf()).toBe('Add a project, step 1 of 3')
   })
 })

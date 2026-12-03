@@ -2,7 +2,7 @@
 // repository, or a project iii cloud already has and the folder to work on it in.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Button, IconButton, SearchField, Select, Skeleton, TerminalCommandLine } from '@iii-dev/console-ui'
+import { Button, EmptyState, IconButton, SearchField, Select, Skeleton, TerminalCommandLine } from '@iii-dev/console-ui'
 import { RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { AddRow, PathField, Where } from './AddParts'
@@ -114,23 +114,16 @@ export function FolderStep({
               ))}
             </ul>
           ) : (
-            <div className="iii-cloud-add-empty">
-              <span>{`No git folders in ${here}.`}</span>
-              <span className="iii-cloud-desc">
-                Type another path or Browse. If the path above is the project itself, use it as it is.
-              </span>
-              <span>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={!data || !!reading}
-                  onClick={() => onPick(where.replace(/\/+$/, ''))}
-                >
-                  {reading ? <Spinner /> : null}
-                  {`Use ${where.replace(/\/+$/, '')}`}
-                </Button>
-              </span>
-            </div>
+            <EmptyState
+              compact
+              title={`No git folders in ${here}.`}
+              description="Type another path or Browse. If the path above is the project itself, use it as it is."
+              action={
+                data && !reading
+                  ? { label: `Use ${where.replace(/\/+$/, '')}`, onClick: () => onPick(where.replace(/\/+$/, '')) }
+                  : undefined
+              }
+            />
           )}
         </SectionCard>
       )}
@@ -263,14 +256,15 @@ export function CloudStep({
             })}
           </ul>
         ) : (
-          <div className="iii-cloud-add-empty">
-            <span>{account.projects.length ? 'No project matches.' : 'No projects in your teams yet.'}</span>
-            <span className="iii-cloud-desc">
-              {account.projects.length
+          <EmptyState
+            compact
+            title={account.projects.length ? 'No project matches.' : 'No projects in your teams yet.'}
+            description={
+              account.projects.length
                 ? 'Try another name, or all teams.'
-                : 'Add a folder first: iii cloud creates the project from its repository.'}
-            </span>
-          </div>
+                : 'Add a folder first: iii cloud creates the project from its repository.'
+            }
+          />
         )}
       </SectionCard>
       <p className="iii-cloud-add-foot-note">

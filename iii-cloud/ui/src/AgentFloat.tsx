@@ -1,38 +1,25 @@
 // Your agent while it does the check for you: a window that floats over the lower right of the page (the page stays
 // whole and usable under it), with its steps, the one going on, what it did last, Stop, and a way to talk to it. Made
 // small, it is a pill. What it says comes from agentView; this only draws it.
-import { Button } from '@iii-dev/console-ui'
-import { Bot, CircleCheck, Maximize2, Minus } from 'lucide-react'
+import { Button, Checkbox, IconButton } from '@iii-dev/console-ui'
+import { Bot, Maximize2, Minus } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { AgentPhase, AgentStep } from './agentView'
+import { MarkIcon } from './marks'
+import { type StepItem, StepList } from './parts'
 
 /** The pill's words: the step going on, and how long it has been at it. */
 export const pillWords = (steps: AgentStep[], phase: AgentPhase, since: string) =>
   `${phase === 'asks' ? 'Waits for your answer' : (steps.find((x) => x.state === 'now')?.label.split(':')[0] ?? 'Your agent')} · ${since}`
 
-/** One step: done (ticked), going on (a ring that turns), or next (an empty ring). */
-function Step({ step }: { step: AgentStep }) {
-  return (
-    <li
-      className="iii-cloud-float-step"
-      data-state={step.state}
-      aria-current={step.state === 'now' ? 'step' : undefined}
-    >
-      {step.state === 'done' ? (
-        <CircleCheck className="iii-cloud-float-mark" data-state="done" aria-hidden />
-      ) : (
-        <span
-          className={step.state === 'now' ? 'iii-cloud-float-mark iii-ui-spin' : 'iii-cloud-float-mark'}
-          aria-hidden
-        />
-      )}
-      <span className="iii-cloud-float-text">
-        <span>{step.label}</span>
-        {step.detail ? <span className="iii-cloud-desc">{step.detail}</span> : null}
-      </span>
-    </li>
-  )
-}
+/** A step as the float draws it: done (a ticked ring), going on (a ring that turns), or next (an empty ring). */
+const stepOf = (st: AgentStep): StepItem => ({
+  key: st.key,
+  lead: <MarkIcon mark={st.state === 'done' ? 'ok' : st.state === 'now' ? 'work' : 'wait'} size="sm" ring decorative />,
+  title: st.label,
+  detail: st.detail,
+  state: st.state,
+})
 
 export function AgentFloat({
   small,
@@ -89,24 +76,15 @@ export function AgentFloat({
               <span className="iii-cloud-desc">{sub}</span>
             </span>
             {onChat ? (
-              <button type="button" className="iii-cloud-float-btn" aria-label="Open the chat" onClick={onChat}>
-                <Maximize2 aria-hidden />
-              </button>
+              <IconButton label="Open the chat" variant="ghost" onClick={onChat}>
+                <Maximize2 />
+              </IconButton>
             ) : null}
-            <button
-              type="button"
-              className="iii-cloud-float-btn"
-              aria-label="Make it small"
-              onClick={() => onSmall(true)}
-            >
-              <Minus aria-hidden />
-            </button>
+            <IconButton label="Make it small" variant="ghost" onClick={() => onSmall(true)}>
+              <Minus />
+            </IconButton>
           </header>
-          <ol className="iii-cloud-float-steps" aria-label="Its steps">
-            {steps.map((st) => (
-              <Step key={st.key} step={st} />
-            ))}
-          </ol>
+          <StepList label="Its steps" steps={steps.map(stepOf)} />
           {last ? (
             <div className="iii-cloud-float-last">
               <span className="iii-cloud-desc">Last</span>
@@ -114,10 +92,14 @@ export function AgentFloat({
             </div>
           ) : null}
           {askFirst == null ? null : (
-            <label className="iii-cloud-float-ask" title="Chosen when you pressed Do it for me">
-              <input type="checkbox" checked={askFirst} disabled readOnly />
-              Ask me before it deploys
-            </label>
+            <Checkbox
+              className="iii-cloud-float-ask"
+              title="Chosen when you pressed Do it for me"
+              label="Ask me before it deploys"
+              checked={askFirst}
+              disabled
+              readOnly
+            />
           )}
           <footer className="iii-cloud-float-foot">{acts}</footer>
         </section>
@@ -130,7 +112,7 @@ export function AgentFloat({
 export function OnItButton({ small, onSmall }: { small: boolean; onSmall: (small: boolean) => void }) {
   return (
     <Button variant="secondary" className="iii-cloud-onit" aria-pressed={!small} onClick={() => onSmall(!small)}>
-      <span className="iii-cloud-float-ring iii-ui-spin" aria-hidden />
+      <MarkIcon mark="work" size="sm" decorative />
       Your agent is on it
     </Button>
   )
