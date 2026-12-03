@@ -1058,7 +1058,8 @@ impl App {
                 return;
             }
         }
-        self.composer.clear();
+        // A fresh field: undo must not bring the sent text back.
+        self.composer = Composer::default();
         self.history.push(text.clone());
         self.history_pos = None;
         self.send_text(text);

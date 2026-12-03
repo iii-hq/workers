@@ -98,15 +98,14 @@ impl Composer {
         self.cursor += 1;
     }
 
-    /// Pasted text: carriage returns become newlines, tabs four spaces.
+    /// Pasted text at the cursor: carriage returns become newlines, tabs
+    /// four spaces.
     pub fn insert_str(&mut self, text: &str) {
         let normalized = text
             .replace("\r\n", "\n")
             .replace('\r', "\n")
             .replace('\t', "    ");
-        for c in normalized.chars() {
-            self.insert(c);
-        }
+        self.insert_at(self.cursor, &normalized);
     }
 
     pub fn backspace(&mut self) {
@@ -136,11 +135,14 @@ impl Composer {
         removed
     }
 
+    /// Insert `text` exactly as given at `at`, in one splice (a long paste
+    /// does not shift the tail once per character); the cursor lands after
+    /// it.
     pub fn insert_at(&mut self, at: usize, text: &str) {
-        self.cursor = at.min(self.chars.len());
-        for c in text.chars() {
-            self.insert(c);
-        }
+        let at = at.min(self.chars.len());
+        let before = self.chars.len();
+        self.chars.splice(at..at, text.chars());
+        self.cursor = at + (self.chars.len() - before);
     }
 
     pub fn replace_char(&mut self, c: char) {
@@ -331,10 +333,7 @@ impl Composer {
     /// Replace `start..cursor` with `with`.
     pub fn replace_token(&mut self, start: usize, with: &str) {
         self.chars.drain(start..self.cursor);
-        self.cursor = start;
-        for c in with.chars() {
-            self.insert(c);
-        }
+        self.insert_at(start, with);
     }
 
     // ---------------------------------------------------------- layout
@@ -347,6 +346,13 @@ impl Composer {
         let mut cursor = (0, 0);
         for (i, &c) in self.chars.iter().enumerate() {
             if i == self.cursor {
+                // Right before a newline on an exactly full row the column
+                // would be the box's width: keep the cursor inside it.
+                let column = if c == '\n' {
+                    column.min(width - 1)
+                } else {
+                    column
+                };
                 cursor = (lines.len() - 1, column);
             }
             if c == '\n' {
@@ -469,6 +475,22 @@ mod tests {
         assert_eq!(
             (lines, cursor),
             (vec!["abcde".to_string(), "fgh".to_string()], (1, 3))
+        );
+    }
+
+    #[test]
+    fn a_cursor_before_a_newline_stays_inside_a_full_row() {
+        let composer = at("abcde\nx", 5);
+        assert_eq!(composer.layout(5).1, (0, 4));
+    }
+
+    #[test]
+    fn insert_str_splices_at_the_cursor() {
+        let mut composer = at("ad", 1);
+        composer.insert_str("b\r\nc");
+        assert_eq!(
+            (composer.text(), composer.cursor()),
+            ("ab\ncd".to_string(), 4)
         );
     }
 

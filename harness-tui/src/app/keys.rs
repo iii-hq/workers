@@ -77,6 +77,32 @@ fn parse_pending(pending: &mut String, c: char) -> Option<(usize, String)> {
     Some((count, sequence))
 }
 
+/// `dd` with a count: remove `count` source lines from the cursor's on, and
+/// return them. On the last line the separator before it goes too, and
+/// nothing below remains, so the deletion stops there instead of eating
+/// the lines above.
+fn delete_source_lines(composer: &mut Composer, count: usize) -> Vec<String> {
+    let mut removed = Vec::new();
+    for _ in 0..count {
+        if composer.is_empty() {
+            break;
+        }
+        let at = composer.cursor();
+        let start = composer.line_start(at);
+        let end = composer.line_end(at);
+        removed.push(composer.slice(start, end));
+        if end < composer.len() {
+            composer.delete_range(start, end + 1);
+        } else if start > 0 {
+            composer.delete_range(start - 1, end);
+            break;
+        } else {
+            composer.delete_range(start, end);
+        }
+    }
+    removed
+}
+
 impl App {
     pub(crate) fn on_paste(&mut self, text: &str) {
         if let Some(input) = self.command_line.as_mut() {
@@ -84,7 +110,11 @@ impl App {
             return;
         }
         match self.popup.as_mut() {
-            Some(Popup::Picker(picker)) => picker.query.push_str(text.trim()),
+            Some(Popup::Picker(picker)) => {
+                picker.query.push_str(text.trim());
+                // The filter changed: the old index may point past the end.
+                picker.sel = 0;
+            }
             Some(Popup::Rename { input, .. }) => input.insert_str(text),
             Some(_) => {}
             None if self.view == View::Chat => {
@@ -195,6 +225,10 @@ impl App {
             self.composer.clear();
             self.suggest = None;
             self.editing_queued = None;
+            // The next edit opens its own undo point, and quitting needs two
+            // presses on the empty field from here.
+            self.insert_snap = false;
+            self.quit_armed = None;
             return;
         }
         if self.is_working() {
@@ -354,6 +388,9 @@ impl App {
         if self.ask_key(key) {
             return;
         }
+        let newline = (key.code == KeyCode::Enter
+            && (alt(key) || key.modifiers.contains(KeyModifiers::SHIFT)))
+            || (ctrl(key) && key.code == KeyCode::Char('j'));
         if let Some(suggest) = self.suggest.as_mut() {
             let last = suggest.items.len().saturating_sub(1);
             match key.code {
@@ -373,7 +410,8 @@ impl App {
                     suggest.sel = (suggest.sel + 1).min(last);
                     return;
                 }
-                KeyCode::Tab | KeyCode::Enter if !suggest.items.is_empty() => {
+                // Alt/Shift-Enter is a new line even with suggestions open.
+                KeyCode::Tab | KeyCode::Enter if !suggest.items.is_empty() && !newline => {
                     self.begin_edit();
                     self.accept_suggest();
                     return;
@@ -395,12 +433,11 @@ impl App {
             }
             return;
         }
-        let newline = (key.code == KeyCode::Enter
-            && (alt(key) || key.modifiers.contains(KeyModifiers::SHIFT)))
-            || (ctrl(key) && key.code == KeyCode::Char('j'));
         if newline {
             self.begin_edit();
             self.composer.insert('\n');
+            // A new line ends the word a suggestion completes.
+            self.suggest = None;
             return;
         }
         match key.code {
@@ -642,7 +679,11 @@ impl App {
             ('k', None) => {
                 for _ in 0..count {
                     if self.composer.on_first_line() {
-                        self.history_back();
+                        // As with INSERT's Up: history replaces only an empty
+                        // field or one already showing history.
+                        if self.composer.is_empty() || self.history_pos.is_some() {
+                            self.history_back();
+                        }
                         break;
                     }
                     self.composer.up();
@@ -686,14 +727,16 @@ impl App {
                 } else {
                     (at, (at + count).min(self.composer.line_end(at)))
                 };
-                if start < end {
+                let removed = start < end;
+                if removed {
                     self.composer.snapshot();
                     self.register = self.composer.delete_range(start, end);
                     self.register_linewise = false;
                 }
                 if first == 's' {
                     self.enter_insert();
-                    self.insert_snap = true;
+                    // Only a deletion took the undo point this insert shares.
+                    self.insert_snap = removed;
                 } else {
                     self.composer.clamp_normal();
                 }
@@ -855,24 +898,7 @@ impl App {
             return;
         }
         self.composer.snapshot();
-        let mut removed = Vec::new();
-        for _ in 0..count {
-            if self.composer.is_empty() {
-                break;
-            }
-            let at = self.composer.cursor();
-            let start = self.composer.line_start(at);
-            let end = self.composer.line_end(at);
-            removed.push(self.composer.slice(start, end));
-            let (from, to) = if end < self.composer.len() {
-                (start, end + 1)
-            } else if start > 0 {
-                (start - 1, end)
-            } else {
-                (start, end)
-            };
-            self.composer.delete_range(from, to);
-        }
+        let removed = delete_source_lines(&mut self.composer, count);
         self.register = removed.join("\n");
         self.register_linewise = true;
         let to = self.composer.first_non_blank(self.composer.cursor());
@@ -897,14 +923,16 @@ impl App {
     }
 
     fn paste(&mut self, after: bool, count: usize) {
-        if self.register.is_empty() {
+        // A yanked blank line is an empty linewise register, and pastes a
+        // blank line; only an empty characterwise one has nothing to add.
+        if self.register.is_empty() && !self.register_linewise {
             return;
         }
         self.composer.snapshot();
         let at = self.composer.cursor();
         if self.register_linewise {
             let block = vec![self.register.clone(); count].join("\n");
-            if self.composer.is_empty() {
+            if self.composer.is_empty() && !self.register.is_empty() {
                 self.composer.insert_at(0, &block);
                 self.composer.set_cursor(0);
             } else if after {
@@ -1467,7 +1495,20 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_pending;
+    use super::{delete_source_lines, parse_pending};
+    use crate::composer::Composer;
+
+    #[test]
+    fn dd_with_a_count_on_the_last_line_keeps_the_lines_above() {
+        let mut composer = Composer::default();
+        composer.set("a\nb\nc");
+        composer.set_cursor(4);
+        let removed = delete_source_lines(&mut composer, 2);
+        assert_eq!(
+            (composer.text(), removed),
+            ("a\nb".to_string(), vec!["c".to_string()])
+        );
+    }
 
     #[test]
     fn a_count_prefixes_the_command() {
