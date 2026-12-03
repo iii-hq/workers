@@ -106,6 +106,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             );
             Ok(())
         })
-        .scenario_timeout_ms(60_000)
+        // The three resumes back off 2 s, 8 s and 30 s.
+        .scenario_timeout_ms(120_000)
         .build()
 }

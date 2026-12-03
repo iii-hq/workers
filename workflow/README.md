@@ -380,8 +380,9 @@ with `fp::compact`.
 ### Transient provider failures
 
 The harness resumes a turn whose provider fails temporarily (an outage, a rate
-limit, a cut stream) up to `max_transient_resumes` times, at once, and then
-fails the turn with `failure.retryable: true` on `harness::status`. A node with
+limit, a cut stream) up to `max_transient_resumes` times in a row, waiting
+2 s, 8 s and then 30 s before each resume (a successful generation resets the
+count), and then fails the turn with `failure.retryable: true` on `harness::status`. A node with
 `read_only: true` whose turn fails that way is not failed: it stays running,
 and at least 60 s later the worker sends one continue message into the same
 session, so the transcript and the provider's prompt cache carry over and the

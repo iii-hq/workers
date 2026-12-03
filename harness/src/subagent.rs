@@ -1276,6 +1276,7 @@ mod tests {
             native_names: Default::default(),
             validation_retries: 0,
             transient_resumes: 0,
+            transient_resumes_total: 0,
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,

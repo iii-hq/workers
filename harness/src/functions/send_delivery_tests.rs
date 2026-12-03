@@ -891,6 +891,7 @@ async fn a_send_into_a_failed_session_continues_it_with_the_same_identity() {
         details: None,
     });
     failed.transient_resumes = 3;
+    failed.transient_resumes_total = 5;
     failed.options.provider = Some("anthropic".into());
     failed.options.system_prompt = Some("Workflow verifier profile".into());
     failed.options.agent = Some(crate::types::turn::AgentIdentity {
@@ -948,6 +949,7 @@ async fn a_send_into_a_failed_session_continues_it_with_the_same_identity() {
     assert_eq!(next.failure, None);
     assert_eq!(next.result_error, None);
     assert_eq!(next.transient_resumes, 0);
+    assert_eq!(next.transient_resumes_total, 0);
     assert_eq!(next.options.model, failed.options.model);
     assert_eq!(next.options.provider, failed.options.provider);
     assert_eq!(next.options.system_prompt, failed.options.system_prompt);

@@ -1036,6 +1036,7 @@
             "description": "Why a `failed` turn failed: `code`, and `retryable` when the failure is temporary, so a later send into this session may succeed. Present in the lean report too, only on a failed turn; its `details` (a usage limit's window, reset and account) are verbose only."
           },
           "max_transient_resumes": {
+            "description": "The resumes allowed per run of consecutive retryable failures: a successful generation starts a fresh run. Verbose only.",
             "format": "uint32",
             "minimum": 0.0,
             "type": [
@@ -1117,6 +1118,7 @@
             ]
           },
           "transient_resumes": {
+            "description": "Transient resumes the turn spent in all. Verbose only.",
             "format": "uint32",
             "minimum": 0.0,
             "type": [
@@ -1182,7 +1184,7 @@
             "description": "What the code alone does not say: for `llm.usage_limit`, the limit's window and reset and the account that hit it; for `harness.unknown_account`, the account that is gone."
           },
           "retryable": {
-            "description": "The failure is temporary, so a later send into the session may succeed: a provider outage, rate limit or cut stream that outlasted the turn's `max_transient_resumes` recovery generations, or a turn the harness could not schedule.",
+            "description": "The failure is temporary, so a later send into the session may succeed: a provider outage, rate limit or cut stream that outlasted the turn's `max_transient_resumes` consecutive recovery generations, or a turn the harness could not schedule.",
             "type": "boolean"
           }
         },
