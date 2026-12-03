@@ -45,6 +45,9 @@ pub const HANDOFF_STOP_ID: &str = "iii-cloud::handoff::stop";
 pub const HANDOFF_PROGRESS_ID: &str = "iii-cloud::handoff::progress";
 pub const HANDOFF_BRIEF_ID: &str = "iii-cloud::handoff::brief";
 pub const HANDOFF_WORKTREE_ID: &str = "iii-cloud::handoff::worktree";
+pub const AGENT_FEED_ID: &str = "iii-cloud::agent::feed";
+pub const AGENT_SEND_ID: &str = "iii-cloud::agent::send";
+pub const AGENT_ANSWER_ID: &str = "iii-cloud::agent::answer";
 pub const VALUES_ID: &str = "iii-cloud::values";
 pub const VALUES_SAVE_ID: &str = "iii-cloud::values::save";
 pub const VALUES_SKIP_ID: &str = "iii-cloud::values::skip";
@@ -87,6 +90,9 @@ pub const HANDOFF_STOP_DESC: &str = "The page's own: stop the agent's running tu
 pub const HANDOFF_PROGRESS_DESC: &str = "Tell the person which problems you start on: call it before each group of fixes with the problem ids or codes (a code stands for every open problem of it) and a short plain note. Clears itself when those problems leave a newer check or the hand-off ends.";
 pub const HANDOFF_BRIEF_DESC: &str = "Your brief, and only it: where to work, the base, the compose file, the problems (id, code, owner, severity, title, detail, file, line, fix) split into yours and the person's, the deploy failure when there is one, the next step, and run_failure ({stage, code, message, log_tail}) when your hand-off's latest local run failed. handoff_id is the id or the 8 characters of the marker line.";
 pub const HANDOFF_WORKTREE_DESC: &str = "Your hand-off's own worktree: {path, branch, base, created, merged_from, conflict}. Work only there, never in the person's folder. A hand-off that points at the person's folder gets one now (from the environment's branch, the person's branch merged in) and works there from then on; the page's selection does not change. handoff_id defaults to the selected environment's open hand-off.";
+pub const AGENT_FEED_DESC: &str = "The page's mini chat: the newest lines of the selected environment's agent chat (the agent's words, the person's, and what each call says it does; secrets redacted) and the questions the agent has open, with their choices. Empty when the environment has no agent.";
+pub const AGENT_SEND_DESC: &str = "The page's own: the person's text into the selected environment's agent chat. Agents never call it.";
+pub const AGENT_ANSWER_DESC: &str = "The page's own: the person's pick (`choice`, an option's label) or own words (`text`) for one open question of the selected environment's agent, through harness::ask::answer. Agents never call it.";
 pub const VALUES_DESC: &str = "The names the compose file reads (`${NAME}`, `${NAME:-}`, `${NAME:-default}` in containers) for the selected environment: whether each is set in iii cloud, secret or variable, and where its value can come from (a .env file of the person's folder, the environment's address, a copy from another environment). Names, file names and flags only: never a secret's value. manifest: another worker-compose*.yaml; from: checkout reads the person's folder.";
 pub const VALUES_SAVE_DESC: &str = "The page's own: write the values the person chose to iii cloud, one by one, and the run's .env where the compose file reads `${NAME}`. Agents never call it.";
 pub const VALUES_SKIP_DESC: &str = "The page's own: skip names for now in the selected environment (`skip: false` undoes it). A skipped name gets an empty value in the run here and no LOCAL_VARIABLE_UNSET; EMPTY_DEFAULT_VARIABLE turns to info; SECRET_MISSING stays a block. Agents never call it.";
@@ -169,6 +175,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<HandoffBriefRequest, HandoffBriefResponse>(HANDOFF_BRIEF_ID, HANDOFF_BRIEF_DESC),
         spec::<HandoffWorktreeRequest, HandoffWorktree>(HANDOFF_WORKTREE_ID, HANDOFF_WORKTREE_DESC),
+        spec::<AgentFeedRequest, AgentFeed>(AGENT_FEED_ID, AGENT_FEED_DESC),
+        spec::<AgentSendRequest, AgentSent>(AGENT_SEND_ID, AGENT_SEND_DESC),
+        spec::<AgentAnswerRequest, AgentSent>(AGENT_ANSWER_ID, AGENT_ANSWER_DESC),
         spec::<ValuesRequest, Values>(VALUES_ID, VALUES_DESC),
         spec::<ValuesSave, ValuesSaved>(VALUES_SAVE_ID, VALUES_SAVE_DESC),
         spec::<ValuesSkip, ValuesSkipped>(VALUES_SKIP_ID, VALUES_SKIP_DESC),
@@ -503,6 +512,30 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         HANDOFF_WORKTREE_DESC,
         false,
         |c, r: HandoffWorktreeRequest| async move { crate::handoff::worktree(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        AGENT_FEED_ID,
+        AGENT_FEED_DESC,
+        false,
+        |c, r: AgentFeedRequest| async move { crate::minichat::feed(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        AGENT_SEND_ID,
+        AGENT_SEND_DESC,
+        false,
+        |c, r: AgentSendRequest| async move { crate::minichat::send(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        AGENT_ANSWER_ID,
+        AGENT_ANSWER_DESC,
+        false,
+        |c, r: AgentAnswerRequest| async move { crate::minichat::answer(&c, r).await },
     );
     register(
         iii,

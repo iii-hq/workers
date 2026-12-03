@@ -89,7 +89,7 @@ pub fn call_label(block: &Value) -> Option<String> {
     (!plain.is_empty()).then(|| cut(plain, CURRENT_MAX))
 }
 
-fn blocks(message: &Value) -> &[Value] {
+pub(crate) fn blocks(message: &Value) -> &[Value] {
     message
         .get("content")
         .and_then(Value::as_array)
@@ -97,11 +97,11 @@ fn blocks(message: &Value) -> &[Value] {
         .unwrap_or(&[])
 }
 
-fn is_call(block: &Value) -> bool {
+pub(crate) fn is_call(block: &Value) -> bool {
     block.get("type").and_then(Value::as_str) == Some("function_call")
 }
 
-fn first_text(message: &Value) -> String {
+pub(crate) fn first_text(message: &Value) -> String {
     blocks(message)
         .iter()
         .filter_map(|b| b.get("text").and_then(Value::as_str))
@@ -833,7 +833,13 @@ fn function_policy() -> Value {
 /// agent (that would change an existing session's profile). The harness queues
 /// it when the session is busy. False when the session is gone or the send fails.
 /// `folder` is the hand-off's worktree: the turn's root when the session has none.
-async fn deliver(ctx: &Ctx, session: &str, message: &str, handoff_id: &str, folder: &str) -> bool {
+pub(crate) async fn deliver(
+    ctx: &Ctx,
+    session: &str,
+    message: &str,
+    handoff_id: &str,
+    folder: &str,
+) -> bool {
     let Ok(meta) = ctx
         .plat
         .call("session::get", json!({ "session_id": session }))
