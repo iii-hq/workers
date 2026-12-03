@@ -1147,7 +1147,7 @@ fn approval_lines(app: &App, approval: &Approval, width: usize) -> Vec<Line<'sta
 fn draw_queue(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let width = area.width as usize;
     let row = |label: &'static str, id: &str, text: &str, editable: bool| {
-        let editing = app.editing_queued.as_deref() == Some(id);
+        let editing = app.editing_queued() == Some(id);
         let hint = if editing {
             Span::styled("editing", theme::accent())
         } else if editable {
@@ -1195,7 +1195,7 @@ fn draw_composer(frame: &mut Frame<'_>, area: Rect, app: &App) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(border);
-    let title = if app.editing_queued.is_some() {
+    let title = if app.editing_queued().is_some() {
         Some(" Editing the queued message · Enter saves · Ctrl-C cancels ".to_string())
     } else {
         app.ask.as_ref().filter(|a| a.typing_other).map(|ask| {

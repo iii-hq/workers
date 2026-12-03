@@ -225,7 +225,7 @@ impl App {
         if self.command_line.take().is_some() || self.popup.take().is_some() {
             return;
         }
-        if self.editing_queued.is_some() {
+        if self.editing_queued().is_some() {
             // Cancels the queued edit: the message keeps its text and the
             // draft set aside when the edit began comes back.
             self.cancel_queued_edit();
@@ -235,8 +235,14 @@ impl App {
             return;
         }
         if !self.composer.is_empty() {
-            self.composer.snapshot();
-            self.composer.clear();
+            if self.ask.as_ref().is_some_and(|a| a.typing_other) {
+                self.composer.snapshot();
+                self.composer.clear();
+            } else {
+                // A discarded draft takes its retry key along: the same
+                // text typed later is a new message.
+                self.field.discard_draft(&mut self.composer);
+            }
             self.suggest = None;
             // The next edit opens its own undo point, and quitting needs two
             // presses on the empty field from here.

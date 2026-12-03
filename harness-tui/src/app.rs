@@ -1,6 +1,7 @@
 //! Application state and everything that changes it: keys, live engine
 //! events and the answers to background calls. Drawing lives in `ui`.
 
+mod field;
 mod keys;
 mod modes;
 mod outbox;
@@ -16,8 +17,9 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
+use self::field::Field;
 use self::modes::ModeWrites;
-use self::outbox::{HELD_PREFIX, Held, Outbox, retry_key};
+use self::outbox::{HELD_PREFIX, Held, Outbox};
 use self::sessions::SessionBook;
 use crate::composer::Composer;
 use crate::engine::{Engine, SLOW_CALL_TIMEOUT_MS, Subscription, session_filter};
@@ -351,11 +353,9 @@ pub struct App {
     settings_gen: u64,
     pub observer_count: usize,
     /// The queued message the composer is rewriting.
-    pub editing_queued: Option<String>,
-    /// The draft the composer held when that edit began.
-    edit_draft: String,
-    /// The text and `msg-` id of a draft given back after a failed send.
-    draft_key: Option<(String, String)>,
+    /// Who owns the message field: the draft, a queued edit (and the draft
+    /// it set aside), or an answer; and the retry key of a given-back draft.
+    field: Field,
     pub approval_sel: usize,
     /// The approval the card showed in the last frame: an inline decision
     /// key resolves it only, never one that took its place since.
@@ -486,13 +486,6 @@ async fn set_mode(engine: &Engine, session_id: &str, mode: &str) -> Result<Strin
         .map_err(err)
 }
 
-/// The composer after a queued edit ends: the draft it held before, with a
-/// fresh undo history, so the edit text is gone.
-fn restore_draft(composer: &mut Composer, draft: &str) {
-    *composer = Composer::default();
-    composer.set(draft);
-}
-
 fn err(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
@@ -528,9 +521,7 @@ impl App {
             status_gen: 0,
             settings_gen: 0,
             observer_count: 0,
-            editing_queued: None,
-            edit_draft: String::new(),
-            draft_key: None,
+            field: Field::default(),
             approval_sel: 0,
             approval_card: None,
             approval_detail_scroll: 0,
@@ -1366,9 +1357,10 @@ impl App {
             return;
         }
         if let Some(entry_id) = self
-            .editing_queued
-            .clone()
+            .field
+            .editing()
             .filter(|id| id.starts_with(HELD_PREFIX))
+            .map(str::to_string)
         {
             // A held message is edited here: it never reached the engine.
             let session_id = self.outbox.session_of(&entry_id).map(str::to_string);
@@ -1390,9 +1382,10 @@ impl App {
             }
             return;
         }
-        if let (Some(entry_id), Some(session_id)) =
-            (self.editing_queued.clone(), self.current.clone())
-        {
+        if let (Some(entry_id), Some(session_id)) = (
+            self.field.editing().map(str::to_string),
+            self.current.clone(),
+        ) {
             // The queue shown is the engine's: it is reloaded once the edit
             // answers, never rewritten here.
             self.end_queued_edit();
@@ -1439,7 +1432,7 @@ impl App {
 
     fn send_text(&mut self, text: String) {
         // The draft of a failed send, sent again unchanged, keeps its key.
-        let key = retry_key(self.draft_key.take(), &text);
+        let key = self.field.take_key(&text);
         let session_id = match &self.current {
             Some(id) => id.clone(),
             None => {
@@ -1483,32 +1476,44 @@ impl App {
         self.dispatch(session_id, text, false, key);
     }
 
+    /// The queued or held message being rewritten in the field.
+    pub fn editing_queued(&self) -> Option<&str> {
+        self.field.editing()
+    }
+
+    /// The field holds a free-text answer to a question.
+    fn answering(&self) -> bool {
+        self.ask.as_ref().is_some_and(|a| a.typing_other)
+    }
+
     /// Start rewriting queued or held message `entry_id` in the composer.
     /// The draft there is set aside until the edit ends, and a held message
-    /// does not go out meanwhile, nor anything behind it.
+    /// does not go out meanwhile, nor anything behind it. The edit that
+    /// already owns the field stays as it is: it is neither ended nor sent.
     pub(crate) fn begin_queued_edit(&mut self, entry_id: String, text: &str) {
-        self.cancel_queued_edit();
-        self.edit_draft = self.composer.text();
-        if entry_id.starts_with(HELD_PREFIX) {
-            self.outbox.begin_edit(&entry_id);
+        if self.field.editing() == Some(entry_id.as_str()) {
+            return;
         }
-        self.editing_queued = Some(entry_id);
-        self.composer.set(text);
+        self.cancel_queued_edit();
+        let session_id = if entry_id.starts_with(HELD_PREFIX) {
+            self.outbox.begin_edit(&entry_id);
+            self.outbox.session_of(&entry_id).map(str::to_string)
+        } else {
+            self.current.clone()
+        };
+        self.field
+            .begin_edit(&mut self.composer, entry_id, session_id, text);
     }
 
     /// The queued edit ended, saved or not: the draft set aside comes back,
     /// and a held message's queue moves on. Returns the edited id.
     fn end_queued_edit(&mut self) -> Option<String> {
-        let entry_id = self.editing_queued.take()?;
-        let session_id = if entry_id.starts_with(HELD_PREFIX) {
+        let (entry_id, session_id) = self.field.end_edit(&mut self.composer)?;
+        if entry_id.starts_with(HELD_PREFIX) {
             self.outbox.end_edit();
-            self.outbox.session_of(&entry_id).map(str::to_string)
-        } else {
-            None
-        };
-        restore_draft(&mut self.composer, &std::mem::take(&mut self.edit_draft));
-        if let Some(session_id) = session_id {
-            self.drain(&session_id);
+            if let Some(session_id) = session_id {
+                self.drain(&session_id);
+            }
         }
         Some(entry_id)
     }
@@ -2694,12 +2699,13 @@ impl App {
                 // free-text answer or a queued message being edited, where
                 // Enter would send it as something else.
                 let same_session = self.current.as_deref() == Some(session_id.as_str());
-                let ordinary_draft = self.editing_queued.is_none()
-                    && !self.ask.as_ref().is_some_and(|a| a.typing_other);
-                if same_session && self.composer.is_empty() && ordinary_draft {
-                    self.composer.set(&text);
+                if self
+                    .field
+                    .accepts(&self.composer, self.answering(), same_session)
+                {
                     // Sent again unchanged, it reuses this key.
-                    self.draft_key = Some((text.clone(), message_id.to_string()));
+                    self.field
+                        .restore_failed(&mut self.composer, &text, message_id);
                     self.notify(format!("Send failed: {e}"), Tone::Error);
                 } else {
                     self.remember(text);
@@ -2899,7 +2905,14 @@ impl App {
                 }
                 match result {
                     Ok(()) => self.notify("Queued message updated", Tone::Info),
-                    Err(e) if is_current && self.composer.is_empty() => {
+                    // Back into the field only when it holds an empty draft
+                    // of this conversation; never over another edit, an
+                    // answer, or another conversation's draft.
+                    Err(e)
+                        if self
+                            .field
+                            .accepts(&self.composer, self.answering(), is_current) =>
+                    {
                         self.begin_queued_edit(entry_id, &text);
                         self.notify(
                             format!("The queued message was not updated: {e}"),
@@ -3119,15 +3132,6 @@ mod tests {
         let first = card_allows(&mut card, &replacement);
         let second = card_allows(&mut card, &replacement);
         assert_eq!((first, second, card), (false, false, None));
-    }
-
-    #[test]
-    fn leaving_a_queued_edit_brings_the_draft_back() {
-        let mut composer = Composer::default();
-        composer.set("the rewritten queued message");
-        restore_draft(&mut composer, "my draft");
-        let undone = composer.undo();
-        assert_eq!((composer.text(), undone), ("my draft".to_string(), false));
     }
 
     #[test]
