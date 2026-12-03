@@ -2013,7 +2013,7 @@ async fn finish_step(
         session,
         mut record,
         strategy,
-        outcome,
+        mut outcome,
         durable_abort,
         guard: _guard,
         replayed,
@@ -2026,6 +2026,14 @@ async fn finish_step(
     if cancel_requested(record.abort, durable_abort, outcome.message.stop_reason) {
         record.abort = true;
         return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled")).await;
+    }
+    if outcome.ok
+        && let Some(error) =
+            empty_reply_error(&outcome.message, &strategy, record.kept_reply.is_some())
+    {
+        outcome.ok = false;
+        outcome.message.error_kind = error.kind;
+        outcome.error = Some(error);
     }
     if !outcome.ok {
         let generation_error = outcome.error.clone().unwrap_or_else(|| ChatError {
@@ -3702,6 +3710,13 @@ fn failure_presentation(public_message: &str, failure: FailureInfo<'_>) -> Failu
             "The provider temporarily failed while generating a response.",
             &["Retry the turn in a moment."],
         ),
+        "llm.empty_reply" => (
+            "The model returned an empty reply.",
+            &[
+                "Retry the turn.",
+                "Choose another model if it happens again.",
+            ],
+        ),
         "router/provider_rejected" => (
             "The provider rejected this request.",
             &["Review the selected model and provider settings, then try again."],
@@ -4131,6 +4146,39 @@ async fn retry_account_resolution(
         next_step: Some(record.step),
         skipped: false,
     })
+}
+
+/// A reply that stopped normally with no text, thinking or call is not an
+/// answer: completing on it ends the turn on a blank message. It is a
+/// retryable generation failure, so the turn asks again (the window drops the
+/// blank entry from the model input) and fails with a named error when the
+/// retries run out. Not a failure: the step after a kept reply, which the
+/// `next` note asks to write nothing more; a contract that re-prompts on a
+/// missing result; a cut (`length`) or filtered answer, which a retry repeats.
+fn empty_reply_error(
+    message: &AssistantMessage,
+    strategy: &crate::contract::OutputStrategy,
+    kept_reply: bool,
+) -> Option<ChatError> {
+    let blank_stop = message.stop_reason == crate::types::event::StopReason::End
+        && !message.has_content()
+        && !matches!(
+            message.native_stop_reason.as_deref(),
+            Some("content_filter" | "refusal")
+        );
+    (blank_stop && !kept_reply && matches!(strategy, crate::contract::OutputStrategy::Text)).then(
+        || ChatError {
+            code: Some("llm.empty_reply".into()),
+            message: "The model returned an empty reply.".into(),
+            detail: Some(
+                "empty reply: the generation stopped normally with no text, thinking or function call"
+                    .into(),
+            ),
+            kind: Some(ErrorKind::Transient),
+            retryable: Some(true),
+            error_details: None,
+        },
+    )
 }
 
 fn transient_resume_allowed(
@@ -6158,8 +6206,8 @@ mod tests {
 
     use super::{
         ExposeMode, call_description, cancel_requested, concrete_allowed_tools,
-        count_model_visible, dispatch_unless_stopped, retryable_function_result_append_error,
-        transient_resume_allowed, turn_step_matches,
+        count_model_visible, dispatch_unless_stopped, empty_reply_error,
+        retryable_function_result_append_error, transient_resume_allowed, turn_step_matches,
     };
 
     #[test]
@@ -7873,6 +7921,79 @@ mod tests {
         assert!(aid.contains("w00::fn"));
         assert!(!aid.contains("w39::fn"));
         assert!(aid.contains("…"));
+    }
+
+    fn reply(content: Vec<ContentBlock>, stop: StopReason) -> super::AssistantMessage {
+        let mut message = crate::types::message::empty_assistant("openrouter", "fixture-model");
+        message.content = content;
+        message.stop_reason = stop;
+        message
+    }
+
+    #[test]
+    fn a_normal_stop_with_nothing_in_it_is_a_retryable_failure() {
+        use crate::contract::OutputStrategy;
+        let blank = reply(vec![], StopReason::End);
+        let error = empty_reply_error(&blank, &OutputStrategy::Text, false).unwrap();
+        assert_eq!(error.kind, Some(ErrorKind::Transient));
+        assert_eq!(error.retryable, Some(true));
+        assert!(error.detail.unwrap().contains("empty reply"));
+
+        let whitespace = reply(
+            vec![ContentBlock::Text { text: " \n".into() }],
+            StopReason::End,
+        );
+        assert!(empty_reply_error(&whitespace, &OutputStrategy::Text, false).is_some());
+    }
+
+    #[test]
+    fn an_empty_reply_that_outlasts_its_retries_says_so_in_the_failure() {
+        use crate::contract::OutputStrategy;
+        let blank = reply(vec![], StopReason::End);
+        let error = empty_reply_error(&blank, &OutputStrategy::Text, false).unwrap();
+        let failure = super::llm_failure_info(Some(&error), None, None, None);
+        assert_eq!(failure.code, "llm.empty_reply");
+        assert!(failure.retryable);
+        assert_eq!(super::failure_class(failure), "llm.transient");
+        // The user reads what happened, not the generic provider line.
+        assert_eq!(
+            super::failure_presentation(&error.message, failure).summary,
+            "The model returned an empty reply."
+        );
+    }
+
+    #[test]
+    fn a_reply_with_content_or_an_expected_blank_is_not_a_failure() {
+        use crate::contract::OutputStrategy;
+        let blank = reply(vec![], StopReason::End);
+        // The step after a kept reply is asked to write nothing more.
+        assert!(empty_reply_error(&blank, &OutputStrategy::Text, true).is_none());
+        // A missing submit_result is re-prompted by the output contract.
+        let submit = OutputStrategy::SubmitResultJson { schema: None };
+        assert!(empty_reply_error(&blank, &submit, false).is_none());
+        // A cut or filtered answer is an outcome, not a blank stop.
+        let cut = reply(vec![], StopReason::Length);
+        assert!(empty_reply_error(&cut, &OutputStrategy::Text, false).is_none());
+        for native in ["content_filter", "refusal"] {
+            let mut filtered = reply(vec![], StopReason::End);
+            filtered.native_stop_reason = Some(native.into());
+            assert!(empty_reply_error(&filtered, &OutputStrategy::Text, false).is_none());
+        }
+        let text = reply(
+            vec![ContentBlock::Text {
+                text: "Paris.".into(),
+            }],
+            StopReason::End,
+        );
+        assert!(empty_reply_error(&text, &OutputStrategy::Text, false).is_none());
+        let thinking = reply(
+            vec![ContentBlock::Thinking {
+                text: "hm".into(),
+                signature: None,
+            }],
+            StopReason::End,
+        );
+        assert!(empty_reply_error(&thinking, &OutputStrategy::Text, false).is_none());
     }
 
     #[test]
