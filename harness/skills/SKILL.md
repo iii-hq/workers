@@ -1,11 +1,11 @@
 ---
 name: harness
 description: >-
-  The durable agent turn loop — kick off a turn with `harness::send`, render
-  it from session-manager transcript events, observe
-  `harness::on-turn-completed` from a worker (agents watch state instead),
-  with deny-by-default tool dispatch and synchronous hook points for policy
-  siblings.
+  The durable agent turn loop: start a turn with `harness::send`, render it
+  from session-manager transcript events, and wait on results via
+  `state::on-changed`. Workers (not agents) may observe
+  `harness::on-turn-completed`; tool dispatch is deny-by-default with
+  synchronous hook points for policy siblings.
 ---
 
 # harness
