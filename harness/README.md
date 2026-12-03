@@ -673,7 +673,10 @@ run ends, and its waiters wait for their node's timeout. A session's own
 budget does not wait: a generation it cannot fit fails at once. A provider
 call that fails in transport, or whose failed response reports no complete
 usage, charges its full reservation; a failed response that reports complete
-usage is charged that usage. A deployment whose workflow worker runs under
+usage is charged that usage. A refusal that comes alone, before any other
+frame and with no output or usage (a failed sign-in, a rate or usage limit,
+a context too large), charges nothing: the provider never took the request.
+A deployment whose workflow worker runs under
 another name than `workflow` cannot join ledgers.
 
 ## Compacting a conversation (`/compact`)

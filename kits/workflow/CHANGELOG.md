@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.27
+
+- **A rerun says what it runs again.** 0.1.26 said a rerun from the failed run (`from_run`) runs none of the finished nodes again. The workflow worker never reuses a loop: a check with a `loop` runs again from its first pass, its work node too, and so does each node after it. A batch run with a `loop` reuses none of its nodes, since `batch-check` repeats `batch-work` and `batch-vote` reads `batch-check`. The orchestrator's rule now says so.
+- **No invented notifications.** The orchestrator ended a turn with a made-up `[notification] workflow …` line, with a commit and results it had not read. It now never writes a `[notification]` line, or a run's result it has not read: a notification comes only from the harness, as the next turn's message.
+- **Fixes in the workers the kit runs on.** With the next harness release, a send the provider refuses before it takes it (a failed sign-in, a rate limit, a Claude Code usage limit, a context too large) no longer spends the run's ceiling. Before, each one charged its worst case, about 148,000 tokens in a live run. With the next provider-openai-codex release, a signed-out Codex fails as a sign-in (`authentication needs attention`), so the failed-model rule skips every Codex id at once instead of one per rerun. The kit's worker floors do not change.
+
 ## 0.1.26
 
 - **A light card sets its own effort.** Its code node runs as `workflow-impl` with `"effort":"low"`. The hidden `workflow-impl-low` profile is removed, and an installed copy is no longer used.
