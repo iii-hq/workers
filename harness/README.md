@@ -1440,7 +1440,12 @@ without a deadline gets 10 minutes, unless it observes `harness::on-timer` or
 `cron::on-tick`; when one passes unfired, the session is woken with a notice. The harness waits
 briefly for the observer to become active, so `INVALID_ARGS`, `FORBIDDEN`,
 `NOT_OBSERVABLE` and a worker's rejection come back to the agent. An observer
-reads every call of the function it observes, other sessions' included, so the
+reads the calls of the function it observes that its session and its
+descendants make, and those of other workers, the engine and `publish` (every
+call the harness makes for a session carries `{"__harness_session": "<id>"}` as
+call metadata, so another session's own calls never reach it, though a call
+another worker relays for it does, and `provider::*` is never observable; see
+architecture/observer-bindings.md § Whose calls reach a binding). The
 session's dispatch policy must allow that function, as it must allow a target
 or a condition; functions no agent may call (credential and private state
 accessors, `harness::observer::deliver`) are refused either way. `workflow::start`

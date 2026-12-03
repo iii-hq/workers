@@ -58,6 +58,45 @@ the event, without the engine's `_caller_worker_id` stamp. Both calls carry the
 observer's metadata sidecar, whose `__binding` names the binding; an envelope
 also names it as its `observer_id`.
 
+### Whose calls reach a binding
+
+Every session's calls leave on the harness's one engine connection, so an
+observer of a function sessions share (`coder::read-file`, an MCP tool,
+`engine::functions::info`) would hand one session the calls of every other,
+payloads included. Each call the harness makes for a session (an agent's call,
+a deferred call, `harness::function::call`, a binding's target call) carries
+the call metadata `{"__harness_session": "<session id>"}`; agents cannot set
+call metadata. A binding's observer captures `[input, output, caller,
+metadata]`, so the envelope carries that stamp beside the engine-stamped
+`caller.worker_name`. After the binding lookup and the deletion guard, before
+conditions and the claim, the delivery hop decides; the first rule that matches
+wins:
+
+1. A payload a source's deliver hook sends (kanban, stories) delivers.
+2. A `publish` delivers: pub/sub, migrated `subscribe` bindings included,
+   crosses sessions by design.
+3. A stamped call delivers to its own session and that session's ancestors
+   (parents read from the turn records, at most 64 levels; a missing record or
+   a failed read drops it).
+4. An unstamped call whose `caller.worker_name` is this harness's
+   (`III_WORKER_NAME`, else `harness`) drops, `harness::on-timer` excepted.
+5. Any other call (another worker's, the engine's, one with no caller)
+   delivers: `state::on-changed`, kanban, shell, cron and database events.
+
+Rules 3 and 4 fail closed, rule 5 fails open; a stamp another worker forges
+only narrows delivery. A dropped call writes no `observer_fired` record.
+Attribution is by session id, so a harness under the same worker name in
+another namespace is told apart. Limits: a call another worker relays
+(`fp::batch`, `workflow::*`, an MCP bridge) is that worker's call and
+delivers, and so is the state worker's `state::on-changed` for the harness's
+own public `harness_turn` writes (the same records `state::get` reads). A
+provider (`provider::*`), to which the router relays every session's model
+call, is refused as a source. A second harness under a different worker name
+is another worker, so its unstamped internal calls deliver. Any callee, and any observer that
+captures `metadata`, sees the calling session's id. An observer created before
+the stamp was captured drops its own session's calls until the boot replay
+observes it again from its record with the new capture.
+
 ## The binding record
 
 Durable in the state worker under the private `harness_binding/<binding_id>`

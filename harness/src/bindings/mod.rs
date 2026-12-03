@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iii_sdk::protocol::CallRequest;
-use iii_sdk::{ObserverHandle, ObserverOptions, Source};
+use iii_sdk::{Capture, ObserverHandle, ObserverOptions, Source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -199,8 +199,15 @@ pub struct SourceSpec {
 }
 
 impl SourceSpec {
+    /// The observer's source. It captures the call's metadata too, beside the
+    /// default parts: delivery reads the session stamp there.
     pub fn to_source(&self) -> Source {
-        let mut source = Source::function(self.function_id.clone());
+        let mut source = Source::function(self.function_id.clone()).capture([
+            Capture::Input,
+            Capture::Output,
+            Capture::Caller,
+            Capture::Metadata,
+        ]);
         if let Some(namespace) = &self.namespace {
             source = source.namespace(namespace.clone());
         }
@@ -539,6 +546,27 @@ mod tests {
             claimed_at: None,
             created_at: 0,
         }
+    }
+
+    /// A binding's observer captures the call metadata, where delivery reads
+    /// the session stamp, beside the default parts.
+    #[test]
+    fn a_binding_source_captures_the_call_metadata() {
+        let spec = SourceSpec {
+            function_id: "coder::read-file".into(),
+            namespace: None,
+            args: None,
+            filters: None,
+        };
+        assert_eq!(
+            spec.to_source(),
+            Source::function("coder::read-file").capture([
+                Capture::Input,
+                Capture::Output,
+                Capture::Caller,
+                Capture::Metadata,
+            ])
+        );
     }
 
     #[test]

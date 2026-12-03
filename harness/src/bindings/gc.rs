@@ -324,7 +324,7 @@ async fn catch_up_state_wake(deps: &Deps, binding: &crate::bindings::Binding) ->
         "replayed": true,
     });
     let metadata = json!({ "__binding": binding.id });
-    match crate::functions::observer_deliver::handle(deps, event, Some(metadata)).await {
+    match crate::functions::observer_deliver::handle(deps, event, Some(metadata), None).await {
         Ok(result) => {
             tracing::info!(
                 binding = %binding.id,

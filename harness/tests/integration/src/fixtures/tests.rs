@@ -56,6 +56,7 @@ fn all_selection_returns_the_checked_in_fixtures() {
             "INT-048",
             "INT-049",
             "INT-050",
+            "INT-051",
             "UI-001",
             "UI-002",
             "UI-003",
@@ -72,7 +73,7 @@ fn all_selection_returns_the_checked_in_fixtures() {
             .iter()
             .filter(|fixture| fixture.driver == crate::scenarios::ScenarioDriver::Direct)
             .count(),
-        46
+        47
     );
 }
 
