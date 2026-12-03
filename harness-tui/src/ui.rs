@@ -13,7 +13,9 @@ use ratatui::widgets::{
 };
 use serde_json::Value;
 
-use crate::app::{App, ApprovalKey, AskState, Focus, Mode, Popup, Suggest, SuggestKind, View};
+use crate::app::{
+    App, ApprovalKey, AskState, ComposerOwner, Focus, Mode, Popup, Suggest, SuggestKind, View,
+};
 use crate::markdown;
 use crate::model::{Approval, CallStatus, CallView, Item, Tone};
 use crate::present::{self, DiffKind, Kind};
@@ -1195,15 +1197,19 @@ fn draw_composer(frame: &mut Frame<'_>, area: Rect, app: &App) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(border);
-    let title = if app.editing_queued().is_some() {
-        Some(" Editing the queued message · Enter saves · Ctrl-C cancels ".to_string())
-    } else {
-        app.ask.as_ref().filter(|a| a.typing_other).map(|ask| {
+    // The title is the top owner's: an answer typed during a queued edit
+    // shows as an answer, the edit waits under it.
+    let title = match app.field_owner() {
+        ComposerOwner::QueuedEdit { .. } => {
+            Some(" Editing the queued message · Enter saves · Ctrl-C cancels ".to_string())
+        }
+        ComposerOwner::Answer => app.ask.as_ref().map(|ask| {
             format!(
                 " Answer to “{}” · Enter answers · Esc back to the options ",
                 ask.question().map_or("", |q| q.header.as_str())
             )
-        })
+        }),
+        ComposerOwner::Draft => None,
     };
     if let Some(title) = title {
         block = block.title(Span::styled(title, theme::accent()));

@@ -9,8 +9,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent
 use serde_json::json;
 
 use super::{
-    App, ConfirmAction, Decision, EFFORTS, Focus, Mode, PERMISSION_MODES, Popup, Purpose, View,
-    alt, approval_key, ctrl,
+    App, ComposerOwner, ConfirmAction, Decision, EFFORTS, Focus, Mode, PERMISSION_MODES, Popup,
+    Purpose, View, alt, approval_key, ctrl,
 };
 use crate::composer::Composer;
 use crate::model::{Item, Tone};
@@ -225,30 +225,35 @@ impl App {
         if self.command_line.take().is_some() || self.popup.take().is_some() {
             return;
         }
-        if self.editing_queued().is_some() {
-            // Cancels the queued edit: the message keeps its text and the
-            // draft set aside when the edit began comes back.
-            self.cancel_queued_edit();
-            self.suggest = None;
-            self.insert_snap = false;
-            self.quit_armed = None;
-            return;
-        }
-        if !self.composer.is_empty() {
-            if self.ask.as_ref().is_some_and(|a| a.typing_other) {
-                self.composer.snapshot();
-                self.composer.clear();
-            } else {
-                // A discarded draft takes its retry key along: the same
-                // text typed later is a new message.
-                self.field.discard_draft(&mut self.composer);
+        // Ctrl-C acts on the top owner of the field only.
+        match self.field_owner() {
+            ComposerOwner::QueuedEdit { .. } => {
+                // Cancels the queued edit: the message keeps its text and
+                // the draft set aside when the edit began comes back.
+                self.cancel_queued_edit();
+                self.suggest = None;
+                self.insert_snap = false;
+                self.quit_armed = None;
+                return;
             }
-            self.suggest = None;
-            // The next edit opens its own undo point, and quitting needs two
-            // presses on the empty field from here.
-            self.insert_snap = false;
-            self.quit_armed = None;
-            return;
+            _ if self.composer.is_empty() => {}
+            owner => {
+                if *owner == ComposerOwner::Answer {
+                    // Clears the answer being typed; it stays an answer.
+                    self.composer.snapshot();
+                    self.composer.clear();
+                } else {
+                    // A discarded draft takes its retry key along: the same
+                    // text typed later is a new message.
+                    self.field.discard_draft(&mut self.composer);
+                }
+                self.suggest = None;
+                // The next edit opens its own undo point, and quitting needs
+                // two presses on the empty field from here.
+                self.insert_snap = false;
+                self.quit_armed = None;
+                return;
+            }
         }
         if self.is_working() {
             self.stop();
@@ -465,6 +470,10 @@ impl App {
                 self.insert_snap = false;
                 return;
             }
+            // History and queued edits belong to the draft; in an edit or an
+            // answer, Up and Down only move the cursor.
+            KeyCode::Up if !self.field.on_draft() => self.composer.up(),
+            KeyCode::Down if !self.field.on_draft() => self.composer.down(),
             KeyCode::Up => {
                 if self.composer.is_empty() && self.history_pos.is_none() && self.edit_last_queued()
                 {
@@ -563,11 +572,8 @@ impl App {
     /// ↑ on an empty field rewrites the last message waiting: the last one
     /// held back for the chosen mode, else the last in the engine's queue.
     fn edit_last_queued(&mut self) -> bool {
-        // While a free-text answer owns the field, ↑ is not an edit.
-        if !self
-            .field
-            .may_edit(self.ask.as_ref().is_some_and(|a| a.typing_other))
-        {
+        // Only over the draft: in an edit or an answer, ↑ is not an edit.
+        if !self.field.on_draft() {
             return false;
         }
         let last = match self.held_messages().last() {
@@ -711,7 +717,7 @@ impl App {
             ('j', None) => {
                 for _ in 0..count {
                     if self.composer.on_last_line() {
-                        if self.history_pos.is_some() {
+                        if self.field.on_draft() && self.history_pos.is_some() {
                             self.history_forward();
                         }
                         break;
@@ -724,8 +730,11 @@ impl App {
                 for _ in 0..count {
                     if self.composer.on_first_line() {
                         // As with INSERT's Up: history replaces only an empty
-                        // field or one already showing history.
-                        if self.composer.is_empty() || self.history_pos.is_some() {
+                        // draft or one already showing history; never an edit
+                        // or an answer.
+                        if self.field.on_draft()
+                            && (self.composer.is_empty() || self.history_pos.is_some())
+                        {
                             self.history_back();
                         }
                         break;

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
+pub(crate) use self::field::ComposerOwner;
 use self::field::Field;
 use self::modes::{Gate, GateDiscovery, ModeGate, ModeWrites, mode_gate};
 use self::outbox::{HELD_PREFIX, Held, Outbox};
@@ -414,9 +415,6 @@ pub struct App {
     pub suggest: Option<Suggest>,
     pub ask: Option<AskState>,
     dismissed_asks: HashSet<String>,
-    /// The message draft set aside while the composer holds a free-text
-    /// answer to a question.
-    ask_draft: Option<String>,
     /// When to fetch the entries of a pending ask again after a failed
     /// range read, and how many tries in a row failed (for the backoff).
     ask_retry_at: Option<Instant>,
@@ -500,8 +498,9 @@ fn remove_held(
     if !outbox.remove(id) {
         return None;
     }
-    if field.editing() == Some(id) {
-        field.end_edit(composer);
+    // On top the draft comes back; suspended under an answer, the answer
+    // stays and the draft shows when it ends.
+    if field.remove_edit(composer, id) {
         outbox.end_edit();
     }
     session_id
@@ -584,7 +583,6 @@ impl App {
             suggest: None,
             ask: None,
             dismissed_asks: HashSet::new(),
-            ask_draft: None,
             ask_retry_at: None,
             ask_retry_attempts: 0,
             approvals: Vec::new(),
@@ -1271,11 +1269,23 @@ impl App {
     }
 
     fn reset_transcript(&mut self, session_id: Option<&str>) {
-        // Leaving a queued edit cancels it: the message keeps its text and
-        // the draft set aside when the edit began comes back. An ordinary
-        // draft stays as it is. First, so a held message this lets go
-        // leaves no trace in the conversation shown next.
-        self.cancel_queued_edit();
+        // Leaving the conversation. A free-text answer on top belongs to its
+        // question: it pops, its unfinished text kept in history. A queued
+        // edit (on top, or under that answer) is cancelled: the message keeps
+        // its text and the draft set aside comes back. An ordinary draft
+        // stays as it is. First, so a held message this lets go leaves no
+        // trace in the conversation shown next.
+        let (answer, edit) = self.field.leave(&mut self.composer);
+        if let Some(answer) = answer.filter(|a| !a.trim().is_empty()) {
+            self.remember(answer);
+        }
+        if let Some((entry_id, edit_session)) = edit {
+            self.edit_ended(&entry_id, edit_session);
+            self.notify(
+                "Queued edit discarded; the message keeps its text",
+                Tone::Info,
+            );
+        }
         self.dispose_transcript_subs();
         self.transcript = session_id.map(Transcript::new).unwrap_or_default();
         self.items.clear();
@@ -1290,26 +1300,8 @@ impl App {
         self.fetching.clear();
         self.ask_retry_at = None;
         self.ask_retry_attempts = 0;
-        // The ask belongs to the conversation being left. Only while its
-        // free-text answer is typed does the composer hold that answer
-        // instead of the person's draft: then the draft comes back (the
-        // unfinished answer stays in history). Otherwise the composer is
-        // left as it is.
-        if let Some(ask) = self.ask.take()
-            && ask.typing_other
-        {
-            let answer = self.composer.text();
-            if !answer.trim().is_empty() {
-                self.remember(answer);
-            }
-            match self.ask_draft.take() {
-                Some(draft) => self.composer.set(&draft),
-                None => self.composer.clear(),
-            }
-        }
-        if let Some(draft) = self.ask_draft.take() {
-            self.remember(draft);
-        }
+        // The ask belongs to the conversation being left.
+        self.ask = None;
         self.suggest = None;
         self.tree.clear();
         self.observer_count = 0;
@@ -1366,25 +1358,30 @@ impl App {
 
     // ---------------------------------------------------------------- send
 
+    /// Enter: what it does is the top owner's.
     fn submit(&mut self) {
         let text = self.composer.text();
-        if text.trim().is_empty() {
-            // Enter on an empty field retries held messages that wait for
-            // the person (the mode could not be set, or a send failed).
-            if let Some(session_id) = self.current.clone()
-                && !self.outbox.held(&session_id).is_empty()
-            {
-                self.outbox.resume(&session_id);
-                self.drain(&session_id);
+        match self.field.owner().clone() {
+            ComposerOwner::Answer => {
+                if text.trim().is_empty() {
+                    return;
+                }
+                // The answer pops first: the owner it suspended comes back.
+                self.field.end_answer(&mut self.composer);
+                self.record_answer(text.trim().to_string());
             }
-            return;
+            ComposerOwner::QueuedEdit { id, .. } => {
+                if !text.trim().is_empty() {
+                    self.save_queued_edit(id, text);
+                }
+            }
+            ComposerOwner::Draft => self.submit_draft(text),
         }
-        if let Some(entry_id) = self
-            .field
-            .editing()
-            .filter(|id| id.starts_with(HELD_PREFIX))
-            .map(str::to_string)
-        {
+    }
+
+    /// Enter on the queued edit on top: the message takes the new text.
+    fn save_queued_edit(&mut self, entry_id: String, text: String) {
+        if entry_id.starts_with(HELD_PREFIX) {
             // A held message is edited here: it never reached the engine.
             let session_id = self.outbox.session_of(&entry_id).map(str::to_string);
             let edited = self.outbox.edit(&entry_id, text.clone());
@@ -1405,36 +1402,42 @@ impl App {
             }
             return;
         }
-        if let (Some(entry_id), Some(session_id)) = (
-            self.field.editing().map(str::to_string),
-            self.current.clone(),
-        ) {
-            // The queue shown is the engine's: it is reloaded once the edit
-            // answers, never rewritten here.
-            self.end_queued_edit();
-            let engine = self.engine.clone();
-            self.spawn(async move {
-                let result = engine
-                    .call(
-                        "harness::edit_queued",
-                        json!({ "session_id": session_id, "entry_id": entry_id, "message": text }),
-                    )
-                    .await
-                    .map(|_| ())
-                    .map_err(err);
-                Reply::QueueEdited {
-                    session_id,
-                    entry_id,
-                    text,
-                    result,
-                }
-            });
+        let Some(session_id) = self.current.clone() else {
             return;
-        }
-        if self.ask.as_ref().is_some_and(|a| a.typing_other) {
-            self.composer.clear();
-            self.record_answer(text.trim().to_string());
-            self.restore_ask_draft();
+        };
+        // The queue shown is the engine's: it is reloaded once the edit
+        // answers, never rewritten here.
+        self.end_queued_edit();
+        let engine = self.engine.clone();
+        self.spawn(async move {
+            let result = engine
+                .call(
+                    "harness::edit_queued",
+                    json!({ "session_id": session_id, "entry_id": entry_id, "message": text }),
+                )
+                .await
+                .map(|_| ())
+                .map_err(err);
+            Reply::QueueEdited {
+                session_id,
+                entry_id,
+                text,
+                result,
+            }
+        });
+    }
+
+    /// Enter on the draft: a command, or a message.
+    fn submit_draft(&mut self, text: String) {
+        if text.trim().is_empty() {
+            // Enter on an empty field retries held messages that wait for
+            // the person (the mode could not be set, or a send failed).
+            if let Some(session_id) = self.current.clone()
+                && !self.outbox.held(&session_id).is_empty()
+            {
+                self.outbox.resume(&session_id);
+                self.drain(&session_id);
+            }
             return;
         }
         if let Some(command) = text.trim().strip_prefix('/') {
@@ -1515,27 +1518,26 @@ impl App {
         self.dispatch(session_id, text, false, key);
     }
 
-    /// The queued or held message being rewritten in the field.
+    /// The queued or held message being rewritten in the field, on top or
+    /// suspended under an answer (its queue marker shows either way).
     pub fn editing_queued(&self) -> Option<&str> {
         self.field.editing()
     }
 
-    /// The field holds a free-text answer to a question.
-    fn answering(&self) -> bool {
-        self.ask.as_ref().is_some_and(|a| a.typing_other)
+    /// Who owns the field now; keys act on this owner only.
+    pub fn field_owner(&self) -> &ComposerOwner {
+        self.field.owner()
     }
 
-    /// Start rewriting queued or held message `entry_id` in the composer.
-    /// The draft there is set aside until the edit ends, and a held message
-    /// does not go out meanwhile, nor anything behind it. The edit that
-    /// already owns the field stays as it is: it is neither ended nor sent.
+    /// Start rewriting queued or held message `entry_id` in the composer,
+    /// over the draft only. The draft is set aside until the edit ends, and a
+    /// held message does not go out meanwhile, nor anything behind it. The
+    /// edit that already owns the field stays as it is: it is neither ended
+    /// nor sent.
     pub(crate) fn begin_queued_edit(&mut self, entry_id: String, text: &str) {
-        // A free-text answer owns the field: no edit replaces it.
-        if self.field.editing() == Some(entry_id.as_str()) || !self.field.may_edit(self.answering())
-        {
+        if self.field.editing() == Some(entry_id.as_str()) || !self.field.on_draft() {
             return;
         }
-        self.cancel_queued_edit();
         let session_id = if entry_id.starts_with(HELD_PREFIX) {
             self.outbox.begin_edit(&entry_id);
             self.outbox.session_of(&entry_id).map(str::to_string)
@@ -1546,21 +1548,27 @@ impl App {
             .begin_edit(&mut self.composer, entry_id, session_id, text);
     }
 
-    /// The queued edit ended, saved or not: the draft set aside comes back,
-    /// and a held message's queue moves on. Returns the edited id.
+    /// The queued edit on top ended, saved or not: the draft set aside comes
+    /// back, and a held message's queue moves on. Returns the edited id.
     fn end_queued_edit(&mut self) -> Option<String> {
         let (entry_id, session_id) = self.field.end_edit(&mut self.composer)?;
+        self.edit_ended(&entry_id, session_id);
+        Some(entry_id)
+    }
+
+    /// A queued edit left the field: a held message's marker goes and its
+    /// queue moves on, through the usual stall and in-flight checks.
+    fn edit_ended(&mut self, entry_id: &str, session_id: Option<String>) {
         if entry_id.starts_with(HELD_PREFIX) {
             self.outbox.end_edit();
             if let Some(session_id) = session_id {
                 self.drain(&session_id);
             }
         }
-        Some(entry_id)
     }
 
-    /// Leave a queued edit without saving it (Ctrl-C, another conversation):
-    /// the message keeps its text and the unsaved edit is dropped.
+    /// Leave the queued edit on top without saving it (Ctrl-C): the message
+    /// keeps its text and the unsaved edit is dropped.
     pub(crate) fn cancel_queued_edit(&mut self) {
         if self.end_queued_edit().is_some() {
             self.notify(
@@ -2281,31 +2289,12 @@ impl App {
         self.history_pos = None;
     }
 
-    /// The composer is about to hold a free-text answer: set the message
-    /// draft in it aside.
-    fn save_ask_draft(&mut self) {
-        if !self.composer.is_empty() && self.ask_draft.is_none() {
-            self.ask_draft = Some(self.composer.text());
-        }
-    }
-
-    /// The answer was sent or cancelled: the draft comes back, into the
-    /// field when it is empty, else into the history.
-    fn restore_ask_draft(&mut self) {
-        let Some(draft) = self.ask_draft.take() else {
-            return;
-        };
-        if self.composer.is_empty() {
-            self.composer.set(&draft);
-        } else {
-            self.remember(draft);
-            self.notify("Your earlier draft is in history (Up)", Tone::Info);
-        }
-    }
-
+    /// The question goes away (answered elsewhere, dismissed, the turn
+    /// moved on): an answer being typed pops, and the owner it suspended
+    /// comes back as it was.
     fn drop_ask(&mut self) {
         self.ask = None;
-        self.restore_ask_draft();
+        self.field.end_answer(&mut self.composer);
     }
 
     fn refresh_ask(&mut self) {
@@ -2319,6 +2308,8 @@ impl App {
                     return;
                 }
                 if self.ask.as_ref().is_none_or(|a| a.call_id != call_id) {
+                    // A new question: an answer typed for the old one ends.
+                    self.field.end_answer(&mut self.composer);
                     self.ask = Some(AskState::new(call_id, questions));
                     self.focus = Focus::Composer;
                 }
@@ -2360,9 +2351,10 @@ impl App {
         };
         if ask.typing_other {
             if key.code == KeyCode::Esc {
+                // The answer is cancelled: the owner it suspended (the
+                // draft, or a queued edit) comes back as it was.
                 ask.typing_other = false;
-                self.composer.clear();
-                self.restore_ask_draft();
+                self.field.end_answer(&mut self.composer);
                 return true;
             }
             return false;
@@ -2387,8 +2379,7 @@ impl App {
             KeyCode::Enter => {
                 if ask.sel >= count {
                     ask.typing_other = true;
-                    self.save_ask_draft();
-                    self.composer.clear();
+                    self.field.begin_answer(&mut self.composer, "");
                 } else if question.multi_select {
                     let mut picked: Vec<String> = question
                         .options
@@ -2417,9 +2408,7 @@ impl App {
             KeyCode::Char(c) if !ctrl(key) && !alt(key) => {
                 ask.typing_other = true;
                 ask.sel = count;
-                self.save_ask_draft();
-                self.composer.clear();
-                self.composer.insert(c);
+                self.field.begin_answer(&mut self.composer, &c.to_string());
             }
             _ => return false,
         }
@@ -2805,10 +2794,7 @@ impl App {
                 // free-text answer or a queued message being edited, where
                 // Enter would send it as something else.
                 let same_session = self.current.as_deref() == Some(session_id.as_str());
-                if self
-                    .field
-                    .accepts(&self.composer, self.answering(), same_session)
-                {
+                if self.field.accepts(&self.composer, same_session) {
                     // Sent again unchanged, it reuses this key.
                     self.field
                         .restore_failed(&mut self.composer, &session_id, &text, message_id);
@@ -3014,11 +3000,7 @@ impl App {
                     // Back into the field only when it holds an empty draft
                     // of this conversation; never over another edit, an
                     // answer, or another conversation's draft.
-                    Err(e)
-                        if self
-                            .field
-                            .accepts(&self.composer, self.answering(), is_current) =>
-                    {
+                    Err(e) if self.field.accepts(&self.composer, is_current) => {
                         self.begin_queued_edit(entry_id, &text);
                         self.notify(
                             format!("The queued message was not updated: {e}"),

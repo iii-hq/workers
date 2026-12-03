@@ -1,16 +1,19 @@
-//! Who owns the message field, and what it set aside.
+//! Who owns the message field: a stack of owners.
 //!
-//! The field holds the person's draft for the conversation shown, a queued
-//! or held message being rewritten, or the free-text answer to a question.
-//! Every write into it that did not come from typing (a failed send given
-//! back, a rejected edit restored) asks `accepts` first, and a queued edit
-//! keeps the draft it replaced, with its retry key, until the edit ends.
+//! The base is the person's draft for the conversation shown. A queued or
+//! held message being rewritten is pushed over the draft; a free-text answer
+//! to a question is pushed over whatever is on top, suspending it with its
+//! text and cursor intact (an edit under an answer is neither ended nor
+//! saved). Keys act on the top owner only, and when it pops the owner below
+//! comes back as it was, with a fresh undo history. Every write into the
+//! field that did not come from typing (a failed send given back, a rejected
+//! edit restored) asks `accepts` first.
 
 use crate::composer::Composer;
 
 use super::outbox::retry_key;
 
-/// Who the message field belongs to right now.
+/// Who the message field belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ComposerOwner {
     /// The person's own draft for the conversation shown.
@@ -30,59 +33,97 @@ struct DraftKey {
     message_id: String,
 }
 
-/// A queued edit in progress, and the draft it set aside.
+/// A suspended owner and the field as it left it.
 #[derive(Debug)]
-struct QueuedEdit {
-    id: String,
-    session: Option<String>,
-    draft: String,
-    draft_key: Option<DraftKey>,
+struct Suspended {
+    owner: ComposerOwner,
+    text: String,
+    cursor: usize,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Field {
-    edit: Option<QueuedEdit>,
-    /// The text and `msg-` id of a draft given back after a failed send.
+    /// The owner the field belongs to now.
+    top: ComposerOwner,
+    /// The owners under it, the draft first.
+    below: Vec<Suspended>,
+    /// The retry key of the draft, after a failed send gave it back.
     draft_key: Option<DraftKey>,
 }
 
-/// A composer holding `text`, with no undo history.
-fn fresh(text: &str) -> Composer {
+impl Default for Field {
+    fn default() -> Self {
+        Self {
+            top: ComposerOwner::Draft,
+            below: Vec::new(),
+            draft_key: None,
+        }
+    }
+}
+
+/// A composer holding `text` with the cursor at `cursor`, no undo history.
+fn fresh(text: &str, cursor: usize) -> Composer {
     let mut composer = Composer::default();
     composer.set(text);
+    composer.set_cursor(cursor);
     composer
 }
 
 impl Field {
-    /// `answering`: the field holds a free-text answer (an ask with
-    /// `typing_other`).
-    pub(crate) fn owner(&self, answering: bool) -> ComposerOwner {
-        match &self.edit {
-            _ if answering => ComposerOwner::Answer,
-            Some(edit) => ComposerOwner::QueuedEdit {
-                id: edit.id.clone(),
-                session: edit.session.clone(),
-            },
-            None => ComposerOwner::Draft,
+    pub(crate) fn owner(&self) -> &ComposerOwner {
+        &self.top
+    }
+
+    /// The draft is on top: history recall, queued edits and sends apply.
+    pub(crate) fn on_draft(&self) -> bool {
+        self.top == ComposerOwner::Draft
+    }
+
+    /// A free-text answer is on top.
+    pub(crate) fn answering(&self) -> bool {
+        self.top == ComposerOwner::Answer
+    }
+
+    /// The queued or held message being rewritten, on top or suspended.
+    pub(crate) fn editing(&self) -> Option<&str> {
+        std::iter::once(&self.top)
+            .chain(self.below.iter().map(|s| &s.owner))
+            .find_map(|owner| match owner {
+                ComposerOwner::QueuedEdit { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+    }
+
+    /// The edit on top, which Enter saves and Ctrl-C cancels.
+    pub(crate) fn edit_on_top(&self) -> Option<&str> {
+        match &self.top {
+            ComposerOwner::QueuedEdit { id, .. } => Some(id),
+            _ => None,
         }
     }
 
-    /// Whether a queued edit may take the field: never over a free-text
-    /// answer, whose text it would replace.
-    pub(crate) fn may_edit(&self, answering: bool) -> bool {
-        self.owner(answering) != ComposerOwner::Answer
+    /// Suspend the top owner, as the field holds it, under `owner`.
+    fn push(&mut self, composer: &mut Composer, owner: ComposerOwner, text: &str) {
+        let below = std::mem::replace(&mut self.top, owner);
+        self.below.push(Suspended {
+            owner: below,
+            text: composer.text(),
+            cursor: composer.cursor(),
+        });
+        *composer = fresh(text, text.chars().count());
     }
 
-    /// The queued or held message being rewritten.
-    pub(crate) fn editing(&self) -> Option<&str> {
-        self.edit.as_ref().map(|e| e.id.as_str())
+    /// The top owner goes; the one below comes back with its text and
+    /// cursor, and a fresh undo history.
+    fn pop(&mut self, composer: &mut Composer) -> Option<ComposerOwner> {
+        let below = self.below.pop()?;
+        *composer = fresh(&below.text, below.cursor);
+        Some(std::mem::replace(&mut self.top, below.owner))
     }
 
-    /// Start rewriting `id` (of `session`) with `text`. False, and nothing
-    /// changes, when `id` already owns the field: that edit, its text and
-    /// its marker stay. Otherwise the draft and its retry key are set aside
-    /// and the field holds `text` with a fresh undo history, so undo never
-    /// brings the draft into the edit. End any other edit first.
+    /// Start rewriting `id` (of `session`) with `text`, over the draft only.
+    /// False, and nothing changes, when `id` already owns the field (that
+    /// edit, its text and its marker stay) or when the draft is not on top.
     pub(crate) fn begin_edit(
         &mut self,
         composer: &mut Composer,
@@ -90,27 +131,71 @@ impl Field {
         session: Option<String>,
         text: &str,
     ) -> bool {
-        if self.editing() == Some(id.as_str()) {
+        if self.editing() == Some(id.as_str()) || !self.on_draft() {
             return false;
         }
-        self.edit = Some(QueuedEdit {
-            id,
-            session,
-            draft: composer.text(),
-            draft_key: self.draft_key.take(),
-        });
-        *composer = fresh(text);
+        self.push(composer, ComposerOwner::QueuedEdit { id, session }, text);
         true
     }
 
-    /// The edit ends, saved or not: the draft set aside comes back with a
-    /// fresh undo history (none of the edit's) and its retry key. Returns
-    /// the edited id and its session.
+    /// The edit on top ends, saved or not: the draft comes back. Returns
+    /// the edited id and its session; nothing when no edit is on top.
     pub(crate) fn end_edit(&mut self, composer: &mut Composer) -> Option<(String, Option<String>)> {
-        let edit = self.edit.take()?;
-        *composer = fresh(&edit.draft);
-        self.draft_key = edit.draft_key;
-        Some((edit.id, edit.session))
+        self.edit_on_top()?;
+        match self.pop(composer)? {
+            ComposerOwner::QueuedEdit { id, session } => Some((id, session)),
+            _ => None,
+        }
+    }
+
+    /// Held message `id` went away (`:queue`): its edit leaves the stack.
+    /// On top, the draft comes back; suspended under an answer, the answer
+    /// stays as it is and the draft shows when the answer ends. True when an
+    /// edit was dropped.
+    pub(crate) fn remove_edit(&mut self, composer: &mut Composer, id: &str) -> bool {
+        if self.edit_on_top() == Some(id) {
+            return self.end_edit(composer).is_some();
+        }
+        let at = self.below.iter().position(
+            |s| matches!(&s.owner, ComposerOwner::QueuedEdit { id: edit, .. } if edit == id),
+        );
+        match at {
+            Some(at) => {
+                self.below.remove(at);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A free-text answer takes the field with `text`, over whatever owns
+    /// it. False when an answer already does.
+    pub(crate) fn begin_answer(&mut self, composer: &mut Composer, text: &str) -> bool {
+        if self.answering() {
+            return false;
+        }
+        self.push(composer, ComposerOwner::Answer, text);
+        true
+    }
+
+    /// The answer ends (submitted, cancelled, or its question went away):
+    /// the owner it suspended comes back as it was.
+    pub(crate) fn end_answer(&mut self, composer: &mut Composer) -> bool {
+        self.answering() && self.pop(composer).is_some()
+    }
+
+    /// Leaving the conversation: an answer on top pops (its unfinished text
+    /// is returned), then an edit on top ends (returned, to cancel it). The
+    /// draft stays as it is.
+    pub(crate) fn leave(
+        &mut self,
+        composer: &mut Composer,
+    ) -> (Option<String>, Option<(String, Option<String>)>) {
+        let answer = self.answering().then(|| composer.text());
+        if answer.is_some() {
+            self.pop(composer);
+        }
+        (answer, self.end_edit(composer))
     }
 
     /// Ctrl-C discards an ordinary draft: its retry key goes with it, so a
@@ -132,10 +217,10 @@ impl Field {
 
     /// Whether text given back to `same_session`'s conversation (a failed
     /// send, a rejected edit) may go into the field: only into an empty
-    /// ordinary draft of that conversation, never over another edit, an
-    /// answer, or another conversation's draft.
-    pub(crate) fn accepts(&self, composer: &Composer, answering: bool, same_session: bool) -> bool {
-        same_session && composer.is_empty() && self.owner(answering) == ComposerOwner::Draft
+    /// draft of that conversation on top, never over an edit, an answer, or
+    /// another conversation's draft.
+    pub(crate) fn accepts(&self, composer: &Composer, same_session: bool) -> bool {
+        same_session && composer.is_empty() && self.on_draft()
     }
 
     /// A failed send's text comes back as the draft, keeping its key.
@@ -146,7 +231,7 @@ impl Field {
         text: &str,
         message_id: &str,
     ) {
-        *composer = fresh(text);
+        *composer = fresh(text, text.chars().count());
         self.draft_key = Some(DraftKey {
             session: session_id.to_string(),
             text: text.to_string(),
@@ -166,23 +251,97 @@ mod tests {
         composer
     }
 
+    fn edit(field: &mut Field, composer: &mut Composer, id: &str, text: &str) -> bool {
+        field.begin_edit(composer, id.to_string(), Some("s".to_string()), text)
+    }
+
+    #[test]
+    fn an_answer_suspends_an_edit_and_gives_it_back_intact() {
+        let mut field = Field::default();
+        let mut composer = typed("my draft");
+        edit(&mut field, &mut composer, "held-1", "queued");
+        composer.insert_str(", edited");
+        composer.set_cursor(3);
+        // A question's free-text answer arrives during the edit.
+        field.begin_answer(&mut composer, "");
+        composer.insert_str("yes");
+        let while_answering = (
+            field.editing().map(str::to_string),
+            field.edit_on_top().is_some(),
+        );
+        field.end_answer(&mut composer);
+        let undo = composer.undo();
+        assert_eq!(
+            (
+                while_answering,
+                composer.text(),
+                composer.cursor(),
+                field.edit_on_top(),
+                undo
+            ),
+            (
+                (Some("held-1".to_string()), false),
+                "queued, edited".to_string(),
+                3,
+                Some("held-1"),
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn under_an_answer_an_edit_can_be_neither_ended_nor_replaced() {
+        let mut field = Field::default();
+        let mut composer = typed("my draft");
+        edit(&mut field, &mut composer, "held-1", "queued");
+        field.begin_answer(&mut composer, "yes");
+        let ended = field.end_edit(&mut composer);
+        let other = edit(&mut field, &mut composer, "held-2", "other");
+        assert_eq!(
+            (ended, other, composer.text(), field.answering()),
+            (None, false, "yes".to_string(), true)
+        );
+    }
+
+    #[test]
+    fn removing_a_suspended_edit_keeps_the_answer_and_reveals_the_draft_later() {
+        let mut field = Field::default();
+        let mut composer = typed("my draft");
+        edit(&mut field, &mut composer, "held-1", "queued");
+        field.begin_answer(&mut composer, "yes");
+        let removed = field.remove_edit(&mut composer, "held-1");
+        let answer = composer.text();
+        field.end_answer(&mut composer);
+        assert_eq!(
+            (removed, answer, composer.text(), field.on_draft()),
+            (true, "yes".to_string(), "my draft".to_string(), true)
+        );
+    }
+
+    #[test]
+    fn leaving_pops_the_answer_then_cancels_the_edit() {
+        let mut field = Field::default();
+        let mut composer = typed("my draft");
+        edit(&mut field, &mut composer, "held-1", "queued");
+        field.begin_answer(&mut composer, "half an answer");
+        let (answer, edited) = field.leave(&mut composer);
+        assert_eq!(
+            (answer.as_deref(), edited.map(|(id, _)| id), composer.text()),
+            (
+                Some("half an answer"),
+                Some("held-1".to_string()),
+                "my draft".to_string()
+            )
+        );
+    }
+
     #[test]
     fn beginning_the_edit_that_owns_the_field_keeps_it() {
         let mut field = Field::default();
         let mut composer = typed("my draft");
-        field.begin_edit(
-            &mut composer,
-            "held-1".to_string(),
-            Some("s".to_string()),
-            "queued",
-        );
+        edit(&mut field, &mut composer, "held-1", "queued");
         composer.insert_str(" and more");
-        let again = field.begin_edit(
-            &mut composer,
-            "held-1".to_string(),
-            Some("s".to_string()),
-            "queued",
-        );
+        let again = edit(&mut field, &mut composer, "held-1", "queued");
         assert_eq!(
             (again, composer.text(), field.editing()),
             (false, "queued and more".to_string(), Some("held-1"))
@@ -191,8 +350,11 @@ mod tests {
 
     #[test]
     fn a_queued_edit_never_takes_the_field_from_an_answer() {
-        let field = Field::default();
-        assert_eq!((field.may_edit(true), field.may_edit(false)), (false, true));
+        let mut field = Field::default();
+        let mut composer = Composer::default();
+        field.begin_answer(&mut composer, "yes");
+        let began = edit(&mut field, &mut composer, "held-1", "queued");
+        assert_eq!((began, composer.text()), (false, "yes".to_string()));
     }
 
     #[test]
@@ -209,7 +371,7 @@ mod tests {
         let mut field = Field::default();
         let mut composer = Composer::default();
         field.restore_failed(&mut composer, "s", "hi", "msg-1");
-        field.begin_edit(&mut composer, "held-1".to_string(), None, "queued");
+        edit(&mut field, &mut composer, "held-1", "queued");
         field.end_edit(&mut composer);
         assert_eq!(
             (composer.text(), field.take_key("s", "hi")),
@@ -229,17 +391,20 @@ mod tests {
     #[test]
     fn a_rejected_edit_goes_back_only_into_an_empty_draft_of_its_conversation() {
         let empty = Composer::default();
-        let mut editing = Field::default();
-        let mut field = Composer::default();
-        editing.begin_edit(&mut field, "other".to_string(), None, "");
         let idle = Field::default();
+        let mut editing = Field::default();
+        let mut edit_field = Composer::default();
+        edit(&mut editing, &mut edit_field, "other", "");
+        let mut answering = Field::default();
+        let mut answer_field = Composer::default();
+        answering.begin_answer(&mut answer_field, "");
         assert_eq!(
             (
-                idle.accepts(&empty, false, true),
-                editing.accepts(&field, false, true),
-                idle.accepts(&empty, true, true),
-                idle.accepts(&empty, false, false),
-                idle.accepts(&typed("mine"), false, true),
+                idle.accepts(&empty, true),
+                editing.accepts(&edit_field, true),
+                answering.accepts(&answer_field, true),
+                idle.accepts(&empty, false),
+                idle.accepts(&typed("mine"), true),
             ),
             (true, false, false, false, false)
         );
@@ -249,7 +414,7 @@ mod tests {
     fn each_queued_edit_starts_and_ends_with_a_fresh_undo_history() {
         let mut field = Field::default();
         let mut composer = typed("my draft");
-        field.begin_edit(&mut composer, "held-1".to_string(), None, "queued");
+        edit(&mut field, &mut composer, "held-1", "queued");
         let undo_in_edit = composer.undo();
         composer.snapshot();
         composer.insert_str(" edited");
