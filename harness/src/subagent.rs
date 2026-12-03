@@ -630,6 +630,7 @@ async fn seed_child(
         max_cost_usd: parent_record.and_then(|p| p.options.max_cost_usd),
         budget_root_session_id: parent_record
             .and_then(|p| p.options.budget_root_session_id.clone()),
+        budget_ledger: parent_record.and_then(|p| p.options.budget_ledger.clone()),
         thinking_level,
         provider_options,
         output: req
@@ -849,6 +850,7 @@ async fn seed_child(
                 &child_session_id,
             ),
             skills_explicit: requested_skills.is_some(),
+            budget_ledger: None,
         },
     )
     .await?;
@@ -1237,6 +1239,7 @@ mod tests {
                 max_total_tokens: None,
                 max_cost_usd: None,
                 budget_root_session_id: None,
+                budget_ledger: None,
                 thinking_level: None,
                 provider_options: None,
                 output: OutputContract::Text,

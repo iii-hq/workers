@@ -1,11 +1,19 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Input, ShadcnTextarea } from '@iii-dev/console-ui'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { type ReactNode, useId, useState } from 'react'
+import { type ClipboardEvent, type ReactNode, useId, useState } from 'react'
 import { useActions } from './hub'
 import { envName, envPageUrl, plainMessage } from './model'
-import { ErrorPanel, Mono, NewTabHint, Notice, useDraft } from './parts'
+import { ErrorPanel, NewTabHint, Notice, useDraft } from './parts'
 import type { SecretRequest, Status } from './types'
+
+/** The one-line field would drop line breaks: a paste that has them goes whole to `take` (the Multi-line field). */
+export const keepLineBreaks = (take: (text: string) => void) => (e: ClipboardEvent<HTMLElement>) => {
+  const text = e.clipboardData.getData('text')
+  if (!/\n/.test(text.replace(/\s+$/, ''))) return
+  e.preventDefault()
+  take(text)
+}
 
 /** Where the value goes, in the person's words ("Goes to…" until it is saved, "It went to…" after). */
 export function Destinations({
@@ -71,8 +79,8 @@ export function SecretEntry({
   why: string
   request?: SecretRequest
   extra?: ReactNode
-  /** After the value reached `secret::provide` (the field is empty again). */
-  onSaved?: () => void
+  /** After the value reached `secret::provide` (the field is empty again), with what it says about where it went. */
+  onSaved?: (note: ReactNode) => void
 }) {
   const { busy, error, call } = useActions(host)
   const [value, setValue] = useState('')
@@ -107,11 +115,22 @@ export function SecretEntry({
     if (out.state === 'set' || out.cloud === 'set') {
       setValue('')
       setSaved(true)
-      setLocalSkipped(out.state === 'set' ? out.local === 'skipped' : true)
-      if (out.state !== 'set')
-        setLocalWhy(out.error ? plainMessage(out.error) : "The .env of the agent's copy of your code was not written.")
+      const skipped = out.state === 'set' ? out.local === 'skipped' : true
+      const why =
+        out.state !== 'set'
+          ? out.error
+            ? plainMessage(out.error)
+            : "The .env of the agent's copy of your code was not written."
+          : null
+      setLocalSkipped(skipped)
+      setLocalWhy(why)
       setShow(false)
-      onSaved?.()
+      onSaved?.(
+        <>
+          <Destinations status={status} saved localSkipped={skipped} />
+          {why ? <span className="iii-cloud-psmall"> Not written to the .env: {why}</span> : null}
+        </>,
+      )
     } else {
       setSaved(false)
       setRefused(
@@ -121,8 +140,8 @@ export function SecretEntry({
   }
   return (
     <div className="iii-cloud-secret">
-      <label className="iii-cloud-lbl" htmlFor={id}>
-        <Mono>{name}</Mono>
+      <label className="iii-cloud-sr" htmlFor={id}>
+        {name}
       </label>
       <button
         type="button"
@@ -150,15 +169,11 @@ export function SecretEntry({
             />
           ) : (
             <div
-              onPaste={(e) => {
-                // The one-line field would drop the breaks: the text goes to Multi-line whole.
-                const text = e.clipboardData.getData('text')
-                if (!/\n/.test(text.replace(/\s+$/, ''))) return
-                e.preventDefault()
+              onPaste={keepLineBreaks((text) => {
                 setMulti(true)
                 setValue(text)
                 setLineBreak(true)
-              }}
+              })}
             >
               <Input
                 id={id}

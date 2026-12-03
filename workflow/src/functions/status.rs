@@ -40,6 +40,10 @@ pub struct StatusRequest {
 pub struct StatusResponse {
     pub run_id: String,
     pub status: RunStatus,
+    /// `workflow::pause` holds the run: no new node starts until `workflow::resume`.
+    /// Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
     /// The run's display title, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -53,8 +57,9 @@ pub struct StatusResponse {
     /// Per-node state keyed by node uid. Definition nodes that have not started
     /// are `pending`; an unexpanded fanout is listed once under its node id, and so
     /// is a skipped one. `skipped`: the node's `when` did not hold (or it passed on
-    /// a skip, as a function node does when a node it reads was skipped); it never
-    /// ran, and it is neither failed nor cancelled.
+    /// a skip, as a function node does when a node it reads was skipped), or
+    /// `workflow::skip` settled it, maybe partway through its run; it is neither
+    /// failed nor cancelled, and its readers get `null`.
     pub nodes: BTreeMap<String, NodeState>,
     /// Errors for nodes that failed, keyed by node uid — e.g. "no provider
     /// registered for model …". Present so a caller can diagnose a `failed` run
@@ -89,6 +94,11 @@ pub struct StatusResponse {
     /// `node_details` was cut at 100 nodes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub details_truncated: bool,
+    /// Only for a run started with `max_total_tokens` or `max_cost_usd`: the
+    /// limits and, once a node was sent, the run ledger's `total`, `used`,
+    /// `reserved` and `remaining` tokens and US dollars, read live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<crate::budget::BudgetStatus>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -379,6 +389,8 @@ pub(crate) fn build_status(
     StatusResponse {
         run_id: record.run_id,
         status: record.status,
+        // The flag stays stored when a paused run ends; a finished run is not held.
+        paused: record.paused && !record.status.is_terminal(),
         title: record.title,
         from_run: record.from_run,
         reused_nodes,
@@ -393,6 +405,7 @@ pub(crate) fn build_status(
         usage,
         node_details,
         details_truncated,
+        budget: None,
     }
 }
 
@@ -566,14 +579,17 @@ pub async fn handle(
     } else {
         BTreeMap::new()
     };
+    let budget = match &record.budget {
+        Some(budget) => Some(crate::budget::status(
+            budget,
+            crate::budget::read(deps, &record.run_id).await,
+        )),
+        None => None,
+    };
     // Read after the live reads, so elapsed is as of the reply.
-    Ok(Some(build_status(
-        record,
-        def.as_ref(),
-        &live,
-        req.details,
-        deps.now_ms(),
-    )))
+    let mut status = build_status(record, def.as_ref(), &live, req.details, deps.now_ms());
+    status.budget = budget;
+    Ok(Some(status))
 }
 
 // ---------------------------------------------------------------------------
@@ -590,6 +606,7 @@ mod tests {
         StatusResponse {
             run_id: "r_xyz".to_string(),
             status: RunStatus::Running,
+            paused: false,
             title: Some("Writing tests".to_string()),
             from_run: None,
             reused_nodes: Vec::new(),
@@ -604,6 +621,7 @@ mod tests {
             usage: Usage::default(),
             node_details: BTreeMap::new(),
             details_truncated: false,
+            budget: None,
         }
     }
 
@@ -644,6 +662,13 @@ mod tests {
             },
         );
         resp.details_truncated = true;
+        resp.paused = true;
+        resp.budget = Some(crate::budget::BudgetStatus {
+            max_total_tokens: Some(1000),
+            max_cost_usd: None,
+            tokens: None,
+            cost_usd: None,
+        });
 
         let serialized = serde_json::to_string(&resp).expect("serialize StatusResponse");
         let decoded: StatusResponse =
@@ -660,6 +685,8 @@ mod tests {
         assert_eq!(decoded.phases, resp.phases);
         assert_eq!(decoded.node_details, resp.node_details);
         assert!(decoded.details_truncated);
+        assert_eq!(decoded.budget, resp.budget);
+        assert!(decoded.paused, "paused serializes beside budget");
     }
 
     #[test]
@@ -675,6 +702,8 @@ mod tests {
             "details_truncated",
             "from_run",
             "reused_nodes",
+            "budget",
+            "paused",
         ] {
             assert!(serialized.get(key).is_none(), "{key} omitted when empty");
         }
@@ -724,6 +753,16 @@ mod tests {
             ]
         );
         assert_eq!((resp.created_at, resp.updated_at), (1, 2));
+        assert!(!resp.paused);
+
+        let mut rec = record(json!({}));
+        rec.paused = true;
+        let resp = build_status(rec.clone(), Some(&def()), &BTreeMap::new(), false, 100);
+        assert_eq!(serde_json::to_value(&resp).unwrap()["paused"], json!(true));
+
+        rec.status = RunStatus::Completed;
+        let resp = build_status(rec, Some(&def()), &BTreeMap::new(), false, 100);
+        assert!(!resp.paused, "a run that ended while paused is not held");
     }
 
     #[test]

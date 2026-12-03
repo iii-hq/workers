@@ -41,7 +41,10 @@ export const flush = () => act(async () => void (await new Promise((r) => setTim
 /** The page's text as seen: without the screen-reader live region (it repeats the page) and the links' hidden hints. */
 export const text = () => {
   const copy = el.cloneNode(true) as HTMLElement
-  for (const n of copy.querySelectorAll('[data-live-region], .iii-cloud-cs-sr')) n.remove()
+  // A screen-reader word stays when it is a step's sentence or the deploy's announcement; the links' hints go.
+  for (const n of copy.querySelectorAll('[data-live-region], .iii-cloud-sr'))
+    if (n.hasAttribute('data-live-region') || !(n.hasAttribute('aria-live') || n.closest('.iii-cloud-pipe-step')))
+      n.remove()
   return copy.textContent ?? ''
 }
 export const click = (node: Element | null | undefined) => act(async () => void (node as HTMLElement).click())
@@ -50,6 +53,28 @@ export const byText = (sel: string, t: string) =>
 export const btn = (t: string) => byText('button', t) ?? el.querySelector(`button[aria-label="${t}"]`)
 /** A row of a list (the mock renders ListItem as `[role=row]`) whose text starts with `t`. */
 export const row = (t: string) => [...el.querySelectorAll('[role=row]')].find((r) => r.textContent?.startsWith(t))
+/**
+ * Where the page is, as a path: "Home", "Home / Add a project", "Home / registry · dev / Check". In the project's
+ * shell the top bar names the project and environment and the place's title says the rest; elsewhere (Home, setup,
+ * a phone) it is the path bar.
+ */
+export const where = () => {
+  const top = el.querySelector('nav[aria-label="Location"]')
+  if (!top) return el.querySelector('[role=toolbar] nav, [role=toolbar] h2')?.textContent
+  const name = (label: string) => top.querySelector(`[aria-label^="${label}"] .iii-cloud-topname`)?.textContent
+  // A place's title: the bar's, or a title row of its own (Deployments, canvas Ov6).
+  const place = el.querySelector(
+    '[role=toolbar] h2, .iii-cloud-placetitle h2, .iii-cloud-set .iii-cloud-ovtitle',
+  )?.textContent
+  return `Home / ${name('Project:')} · ${name('Environment:')}${place ? ` / ${place}` : ''}`
+}
+/** The sidebar's environment switch (canvas Ov1): an environment's item in its menu, by name. */
+export const envItem = (name: string) =>
+  [...el.querySelectorAll('[role=menu][aria-label$=" environments"] [role=menuitemradio]')].find(
+    (r) => r.querySelector('.iii-cloud-selitem-name')?.textContent === name,
+  )
+/** The sidebar's places (Overview, Check, Logs, Secrets & variables): the one that is the page. */
+export const place = () => el.querySelector('aside [role=row][aria-current=page]')?.textContent
 /** Home's table (canvas Home4): the projects in order, a project's group, an environment's row and its cells. */
 export const homeNames = () =>
   [...el.querySelectorAll('[role=table][aria-label="Projects on this machine"] [role=rowgroup]')].map((g) =>
@@ -61,7 +86,7 @@ export const homeRow = (name: string, env: string) =>
   [...(homeGroup(name)?.querySelectorAll('.iii-cloud-home-row') ?? [])].find(
     (r) => r.querySelector('.iii-cloud-home-env')?.textContent === env,
   )
-export const homeCell = (name: string, env: string, cell: 'now' | 'serving' | 'last') =>
+export const homeCell = (name: string, env: string, cell: 'now' | 'last') =>
   homeRow(name, env)?.querySelector(`.iii-cloud-home-${cell}`)?.textContent
 /** The button that opens an environment from its row (the whole row is it). */
 export const homeOpen = (name: string, env: string) =>
@@ -97,7 +122,7 @@ export function cloudAnswers(map: Record<string, unknown>) {
 }
 
 export async function mount(
-  status: Status,
+  status: Status | (() => Status),
   extra: Partial<PageRenderProps> = {},
   answers: Parameters<typeof fakeHost>[1] = {},
 ) {

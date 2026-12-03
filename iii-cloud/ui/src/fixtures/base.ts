@@ -246,6 +246,7 @@ export const check = (ready: boolean, withRun: boolean): Check => ({
   problems: ready ? [] : problems,
   run: withRun ? run : null,
   ready,
+  deployable: ready,
   report: ready ? '## iii cloud readiness\nCloud plan for 3c4d2e0: no blocking issue.' : '',
 })
 

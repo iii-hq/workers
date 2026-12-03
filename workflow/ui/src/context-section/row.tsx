@@ -25,12 +25,14 @@ interface RowProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'title'
   title?: string
   ariaLabel?: string
   onActivate?: () => void
+  /** `RowAction`s at the row's end, shown on hover or focus as the recipe shows them. */
+  actions?: ReactNode
 }
 
 /** A two-line row keeps the recipe's padding and grows to the list height. */
 const TWO_LINE_ROW = { '--iii-ui-tree-row': '2.75rem' } as CSSProperties
 
-/** One tree row of the Context panel, the button itself. */
+/** One tree row of the Context panel: the button itself, or with `actions` the row around its button. */
 export function Row({
   icon,
   label,
@@ -39,18 +41,20 @@ export function Row({
   title,
   ariaLabel,
   onActivate,
+  actions,
   onClick,
   style,
   ...rest
 }: RowProps) {
   const labelNode = <span className={`${uiClasses.treeItemLabel} wf-ctx-row-label`}>{label}</span>
-  return (
+  const rowStyle = description ? { ...TWO_LINE_ROW, ...style } : style
+  const button = (
     <button
       type="button"
       title={title}
       aria-label={ariaLabel}
-      className={uiClasses.treeItem}
-      style={description ? { ...TWO_LINE_ROW, ...style } : style}
+      className={actions ? 'wf-ctx-row-main' : uiClasses.treeItem}
+      style={actions ? undefined : rowStyle}
       onClick={(event) => {
         onClick?.(event)
         if (!event.defaultPrevented) onActivate?.()
@@ -68,6 +72,42 @@ export function Row({
       )}
       {/* Not the recipe's trailing slot: that one hides on hover for actions this row has none of. */}
       {meta ? <span className="wf-ctx-row-meta">{meta}</span> : null}
+    </button>
+  )
+  if (!actions) return button
+  // A button cannot hold buttons, so the row holds its button and the actions.
+  return (
+    <div className={uiClasses.treeItem} style={rowStyle}>
+      {button}
+      <span className={`${uiClasses.treeItemActions} wf-ctx-row-actions`}>{actions}</span>
+    </div>
+  )
+}
+
+/** One action of a row; `busy` while its call is in flight. */
+export function RowAction({
+  label,
+  busy,
+  onClick,
+  children,
+}: {
+  label: string
+  busy: boolean
+  onClick: () => void
+  children: ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      className={uiClasses.treeItemAction}
+      aria-label={label}
+      title={label}
+      aria-disabled={busy || undefined}
+      onClick={() => {
+        if (!busy) onClick()
+      }}
+    >
+      {children}
     </button>
   )
 }

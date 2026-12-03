@@ -53,8 +53,107 @@ pub fn parse_remote(url: &str) -> Option<String> {
     (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
 }
 
+/// At most this many folders in one listing.
+const FOLDERS_MAX: usize = 300;
+
+/// `iii-cloud::folders`: the folders of one folder under the home folder, each read as a git
+/// repository (its GitHub repository and branch) when it is one. Nothing outside home is listed.
+pub async fn folders(ctx: &Ctx, request: FoldersRequest) -> Res<Folders> {
+    let home = std::env::var_os("HOME").ok_or_else(|| CloudError::invalid("no home folder"))?;
+    folders_under(ctx, Path::new(&home), request).await
+}
+
+/// `folders`, with `home` as the home folder.
+pub async fn folders_under(ctx: &Ctx, home: &Path, request: FoldersRequest) -> Res<Folders> {
+    let home = home
+        .canonicalize()
+        .map_err(|_| CloudError::invalid("no home folder"))?;
+    let asked = match request.path.as_deref().map(str::trim) {
+        Some(p) => under_home(&home, p),
+        None => {
+            let in_use = ctx.store.read(|s| {
+                s.project
+                    .as_ref()
+                    .and_then(|p| Path::new(&p.path).parent().map(Path::to_path_buf))
+            });
+            // Outside home, the project's folder is not listed: ~/workspaces instead.
+            in_use
+                .and_then(|p| p.canonicalize().ok())
+                .filter(|p| p.is_dir() && p.starts_with(&home))
+                .unwrap_or_else(|| {
+                    Some(home.join("workspaces"))
+                        .filter(|p| p.is_dir())
+                        .unwrap_or(home.clone())
+                })
+        }
+    };
+    let dir = asked
+        .canonicalize()
+        .ok()
+        .filter(|d| d.starts_with(&home) && d.is_dir())
+        .ok_or_else(|| CloudError::invalid("path must be a folder under your home folder"))?;
+    let mut names: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
+        .map_err(|e| CloudError::invalid(format!("can't read {}: {e}", dir.display())))?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            (!name.starts_with('.')).then(|| (name, e.path()))
+        })
+        .collect();
+    names.sort_by_key(|(n, _)| n.to_lowercase());
+    names.truncate(FOLDERS_MAX);
+    // Read side by side: a folder of many repositories answers in one git round, not one per folder.
+    let read = names.into_iter().map(|(name, path)| async move {
+        let dot_git = path.join(".git");
+        let git_dir = dot_git.exists();
+        let (repository, branch) = if git_dir {
+            let (url, head) = tokio::join!(
+                git(&path, &["config", "--get", "remote.origin.url"]),
+                git(&path, &["symbolic-ref", "--short", "-q", "HEAD"]),
+            );
+            (
+                url.ok().and_then(|u| parse_remote(&u)),
+                head.ok()
+                    .map(|h| h.trim().to_string())
+                    .filter(|h| !h.is_empty()),
+            )
+        } else {
+            (None, None)
+        };
+        Folder {
+            name,
+            path: path.to_string_lossy().into_owned(),
+            git: git_dir,
+            worktree: dot_git.is_file(),
+            repository,
+            branch,
+        }
+    });
+    let folders = futures_util::future::join_all(read).await;
+    Ok(Folders {
+        parent: (dir != home)
+            .then(|| dir.parent().map(|p| p.to_string_lossy().into_owned()))
+            .flatten(),
+        path: dir.to_string_lossy().into_owned(),
+        folders,
+    })
+}
+
+/// `~` and `~/x` as typed on the page, under `home`; any other path as it is.
+fn under_home(home: &Path, path: &str) -> PathBuf {
+    match path {
+        "~" => home.to_path_buf(),
+        p if p.starts_with("~/") => home.join(&p[2..]),
+        p => PathBuf::from(p),
+    }
+}
+
 pub async fn toplevel(path: &str) -> Res<PathBuf> {
-    let dir = Path::new(path);
+    let dir = &match std::env::var_os("HOME") {
+        Some(home) => under_home(Path::new(&home), path.trim()),
+        None => PathBuf::from(path),
+    };
     if !dir.is_dir() {
         return Err(CloudError::new(
             "NOT_A_GIT_REPO",
@@ -847,6 +946,18 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     // Before any file comes over: the run's files and `.env` stay out of git.
     exclude_run_files(&top).await?;
     let mut start = Start::Reused;
+    // A local run uses its copy's files: a use never changes them under it (the environment's
+    // worktree is the one this use takes). The run is stopped first, on the page.
+    let busy = ctx
+        .runs
+        .lock()
+        .unwrap()
+        .values()
+        .find(|a| a.env_id == env.id)
+        .map(|a| a.id.clone());
+    if let Some(id) = busy {
+        return Err(crate::run::busy_error(ctx, &id, &env.id));
+    }
     let workspace = match request.mode {
         WorkspaceMode::Checkout => Workspace {
             mode: WorkspaceMode::Checkout,
@@ -898,6 +1009,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     };
     project.environment = Some(env.clone());
     project.workspace = Some(workspace);
+    project.checkout.not_served = crate::status::folder_not_served(ctx, &project).await;
     ctx.store.update(|s| {
         // An API-key session has no cloud project to switch back to: not kept.
         if let Some(cp) = &project.cloud_project {
@@ -950,6 +1062,65 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     }
     project.fell_back_from = fell_back_from;
     Ok(project)
+}
+
+/// A check the person starts on the page is of what they committed: when the folder's HEAD (or the branch the copy
+/// took, `source`) is not what the copy took last, the copy takes it now (`use {from: checkout}`). Never for
+/// production (a pull request), the folder itself (`checkout` mode), or a copy an agent is in a turn in (one that
+/// waits gets the commits with the check that wakes it).
+pub async fn follow_checkout(ctx: &Arc<Ctx>) -> Res<()> {
+    let Some((path, env, ws, cp)) = ctx.store.read(|s| {
+        let p = s.project.as_ref()?;
+        let env = p.environment.clone().filter(|e| !e.production)?;
+        let busy = s.handoffs.iter().any(|h| {
+            h.environment_id == env.id
+                && h.agent.session_id.is_some()
+                && matches!(
+                    h.agent.state,
+                    AgentPhase::Starting | AgentPhase::Working | AgentPhase::Stalled
+                )
+        });
+        if busy {
+            return None;
+        }
+        let ws = p
+            .workspace
+            .clone()
+            .filter(|w| w.mode == WorkspaceMode::Worktree)?;
+        Some((
+            p.path.clone(),
+            env,
+            ws,
+            p.cloud_project.as_ref().map(|c| c.id.clone()),
+        ))
+    }) else {
+        return Ok(());
+    };
+    // A local run uses the copy's files: never changed under one (the check then waits for it or says it's busy).
+    if ctx.runs.lock().unwrap().contains_key(&ws.path) {
+        return Ok(());
+    }
+    let top = Path::new(&path);
+    let tip = match &ws.source {
+        Some(s) => source_commit(top, s).await?,
+        None => git(top, &["rev-parse", "HEAD"]).await?.trim().to_string(),
+    };
+    if ws.source_sha.as_deref() == Some(tip.as_str()) {
+        return Ok(());
+    }
+    use_project(
+        ctx,
+        UseRequest {
+            path,
+            environment_id: Some(env.id),
+            mode: WorkspaceMode::Worktree,
+            cloud_project_id: cp,
+            from: Some(UseFrom::Checkout),
+            source: ws.source,
+        },
+    )
+    .await
+    .map(|_| ())
 }
 
 /// The paths of the worktrees this worker made: the ones it recorded something about.

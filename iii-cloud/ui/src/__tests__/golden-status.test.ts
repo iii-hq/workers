@@ -8,6 +8,7 @@ const STATUS_KEYS: Record<keyof Status, true> = {
   connection: true,
   project: true,
   check: true,
+  check_stale: true,
   checks: true,
   problems: true,
   secrets: true,

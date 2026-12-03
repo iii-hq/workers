@@ -558,3 +558,19 @@ fn page_written_rules_compile_allow_reads_and_hold_writes() {
         );
     }
 }
+
+/// A workflow run's budget ledger functions (MOT-6023) are the workflow
+/// worker's: agents may call neither.
+#[test]
+fn agents_cannot_call_the_run_budget_ledger_functions() {
+    let permissions = repository_permissions();
+    for id in ["harness::budget::get", "harness::budget::delete"] {
+        assert!(
+            matches!(
+                permissions.check(id, &json!({ "id": "wf:r1" }), PermissionMode::Manual),
+                Decision::Deny { .. }
+            ),
+            "{id} should be denied"
+        );
+    }
+}

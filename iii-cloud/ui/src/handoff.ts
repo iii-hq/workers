@@ -12,8 +12,10 @@ import {
   handoffMessage,
   type ImportChoice,
   importMessage,
+  isFailedDeploy,
   pullRequestMessage,
   scopedMessage,
+  unsent,
   workerError,
 } from './model'
 import type { AutoMode, Deploy, HandoffKind, HandoffResult, Status } from './types'
@@ -263,4 +265,29 @@ export const chatOf = (a: { handoff_id: string; session_id?: string | null } | n
 export function openAgentChat(host: Host, status: Status): boolean {
   const id = chatOf(status.agent)
   return id ? openChatFor(host, id) : false
+}
+
+/** The hand-off's message waits in a draft chat this tab doesn't know (it reloaded or switched tab before sending). */
+export const lostDraft = (s: Status) => unsent(s.agent) && !chatOf(s.agent)
+
+/** What the current hand-off is about: its kind, the deployment it names (deploy fix) and the way it was chosen (auto). */
+export function handoffTarget(status: Status): { kind: HandoffKind; deploy?: Deploy; more: { mode?: AutoMode } } {
+  const brief = status.handoff_brief
+  const kind = status.agent?.kind ?? brief?.kind ?? 'ready'
+  const named = brief?.kind === 'deploy_fix' ? brief.deploy?.id : undefined
+  // The deployment the brief names, else the environment's newest failed one (an older worker's brief names none).
+  const envId = status.project?.environment?.id
+  const deploy =
+    kind === 'deploy_fix'
+      ? named
+        ? status.deploys.find((d) => d.id === named)
+        : status.deploys.find((d) => d.environment_id === envId && isFailedDeploy(d))
+      : undefined
+  return { kind, deploy, more: kind === 'auto' && brief?.auto?.mode ? { mode: brief.auto.mode } : {} }
+}
+
+/** A lost draft: the worker returns the same hand-off and the page opens a new draft chat for it. */
+export function reopenDraft(host: Host, status: Status): Promise<boolean> {
+  const { kind, deploy, more } = handoffTarget(status)
+  return handOff(host, status, kind, deploy, undefined, undefined, { ...more, call: true })
 }

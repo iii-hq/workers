@@ -27,9 +27,13 @@ pub enum TickDecision {
 // ---------------------------------------------------------------------------
 
 pub fn decide(def: &WorkflowDef, record: &WorkflowRunRecord) -> TickDecision {
-    // Abort flag always wins.
+    // Abort flag always wins, over pause too.
     if record.abort {
         return TickDecision::Finalize(RunStatus::Cancelled);
+    }
+    // Before quiescence: a tolerant node's budget failure would let the run go on.
+    if crate::budget::exceeded(record).is_some() {
+        return TickDecision::Finalize(RunStatus::Failed);
     }
 
     // Check quiescence for terminal states.
@@ -44,6 +48,16 @@ pub fn decide(def: &WorkflowDef, record: &WorkflowRunRecord) -> TickDecision {
         .into_iter()
         .partition(|uid| is_call(def, uid));
     ready.extend(cap_ready(sessions, record, def.max_concurrency));
+    if record.paused {
+        // Only an attempt whose session is already reserved goes on (a probe or send
+        // retry, as `reserve` tells them); new nodes, function nodes and refires wait.
+        ready.retain(|uid| {
+            record.nodes.get(uid).is_some_and(|cp| {
+                cp.session_id.as_deref()
+                    == Some(ids::attempt_session_id(&record.run_id, uid, cp.retries).as_str())
+            })
+        });
+    }
     if ready.is_empty() {
         TickDecision::Park
     } else {
@@ -454,6 +468,7 @@ fn node_send_payload(
     {
         payload["options"]["metadata"] = json!({ "fs_scope": { "root": root } });
     }
+    crate::budget::apply_to_send(&mut payload, record);
     payload
 }
 
@@ -713,6 +728,11 @@ async fn finalize(
             record.result_error = summarize_failure(&record.nodes)
         }
         None => {}
+    }
+    if status == RunStatus::Failed
+        && let Some(error) = crate::budget::run_error(deps, record).await
+    {
+        record.result_error = Some(error);
     }
 
     // Stop any sibling nodes still Running. `quiescence` returns Failed the instant
@@ -1108,6 +1128,7 @@ mod tests {
             step: 0,
             status: RunStatus::Running,
             abort: false,
+            paused: false,
             def_ref: "run_test".to_string(),
             input: json!({"topic": "rust"}),
             nodes: BTreeMap::new(),
@@ -1115,6 +1136,7 @@ mod tests {
             result: None,
             result_error: None,
             notify: None,
+            budget: None,
             caller_session_id: None,
             caller_fs_root: None,
             title: None,
@@ -1916,6 +1938,67 @@ mod tests {
         assert!(payload["options"].get("metadata").is_none(), "{payload}");
     }
 
+    fn capped(record: WorkflowRunRecord) -> WorkflowRunRecord {
+        WorkflowRunRecord {
+            budget: Some(crate::budget::RunBudget {
+                max_total_tokens: Some(1000),
+                max_cost_usd: None,
+            }),
+            ..record
+        }
+    }
+
+    #[test]
+    fn every_node_send_of_a_capped_run_joins_its_ledger() {
+        let record = capped(WorkflowRunRecord {
+            run_id: "r1".into(),
+            ..chat_record()
+        });
+        let def = def_with_default(None);
+        // The opening send of a copy, a loop pass and a refire.
+        for (uid, attempt) in [("a", 0), ("a#1", 0), ("v#it2", 0), ("a", 1)] {
+            let sid = ids::attempt_session_id("r1", uid, attempt);
+            let payload =
+                node_send_payload(&node_with(None), &def, &record, uid, &sid, "go".into());
+            assert_eq!(
+                payload["options"]["budget_ledger"],
+                json!({"id": "wf:r1", "max_total_tokens": 1000}),
+                "{uid}"
+            );
+            // The implicit policy already denies harness::send: listed once.
+            assert_eq!(
+                payload["options"]["functions"]["deny"],
+                json!([
+                    "workflow::*",
+                    "configuration::*",
+                    "approval::*",
+                    "harness::hook::*",
+                    "harness::send",
+                    "router::chat",
+                    "router::complete",
+                    "workflow::start"
+                ]),
+                "{uid}"
+            );
+        }
+        // A node that allows itself a nested run still cannot start one.
+        let node = node_with(Some(json!(["workflow::start", "harness::send"])));
+        let payload = node_send_payload(&node, &def, &record, "a", "sid", "go".into());
+        assert_eq!(
+            payload["options"]["functions"],
+            json!({
+                "allow": ["workflow::start", "harness::send"],
+                "deny": ["router::chat", "router::complete", "workflow::start", "harness::send"]
+            })
+        );
+        // A run without a ceiling sends no ledger.
+        let payload = node_send_payload(&node, &def, &chat_record(), "a", "sid", "go".into());
+        assert!(
+            payload["options"].get("budget_ledger").is_none(),
+            "{payload}"
+        );
+    }
+
     #[test]
     fn json_node_is_sent_with_a_text_contract() {
         let schema = json!({"type": "object", "required": ["verdict"]});
@@ -2518,6 +2601,80 @@ mod tests {
 
         assert_eq!(record.status, RunStatus::Completed);
         assert!(events.calls().is_empty());
+    }
+
+    const BUDGET_ERROR: &str = "run budget exceeded: generation requires up to 600 tokens, \
+        but only 400 remain in the shared 1000-token budget";
+
+    #[test]
+    fn a_budget_failure_ends_a_capped_run_even_on_a_tolerant_node() {
+        let mut def = one_node_def();
+        let mut side = def.nodes["only"].clone();
+        side.on_error = crate::types::OnError::Continue;
+        def.nodes.insert("side".into(), side);
+        let mut record = capped(fresh_record());
+        record
+            .nodes
+            .insert("side".into(), failed_cp(Some(BUDGET_ERROR)));
+        assert!(matches!(
+            decide(&def, &record),
+            TickDecision::Finalize(RunStatus::Failed)
+        ));
+        // A paused run stops on its budget too: the pause holds new nodes only.
+        record.paused = true;
+        assert!(matches!(
+            decide(&def, &record),
+            TickDecision::Finalize(RunStatus::Failed)
+        ));
+        record.paused = false;
+        // Without a ceiling the text is only a tolerated failure.
+        record.budget = None;
+        assert!(matches!(decide(&def, &record), TickDecision::Fire(u) if u == ["only"]));
+        // A stop still wins.
+        let mut record = capped(record);
+        record.abort = true;
+        assert!(matches!(
+            decide(&def, &record),
+            TickDecision::Finalize(RunStatus::Cancelled)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn finalize_names_the_run_budget_and_stops_the_rest() {
+        let mut def = one_node_def();
+        let sibling = def.nodes["only"].clone();
+        def.nodes.insert("sibling".into(), sibling);
+        let mut record = capped(fresh_record());
+        record
+            .nodes
+            .insert("only".into(), failed_cp(Some(BUDGET_ERROR)));
+        // No session, so the stop cascade makes no bus call.
+        let live = NodeCheckpoint {
+            state: NodeState::Running,
+            ..Default::default()
+        };
+        record.nodes.insert("sibling".into(), live);
+        let (deps, events) = recording_deps(true);
+
+        finalize(
+            &deps,
+            &def,
+            &mut record,
+            RunStatus::Failed,
+            &BTreeMap::new(),
+        )
+        .await
+        .expect("finalize");
+
+        assert_eq!(record.status, RunStatus::Failed);
+        // The ledger read fails offline, so no `(used …)`.
+        let want = "run budget exceeded: max_total_tokens 1000; node 'only': generation \
+                    requires up to 600 tokens, but only 400 remain in the shared 1000-token budget";
+        assert_eq!(record.result_error.as_deref(), Some(want));
+        assert_eq!(record.nodes["sibling"].state, NodeState::Cancelled);
+        let event: RunCompletedEvent =
+            serde_json::from_value(events.calls()[0].payload.clone()).expect("event shape");
+        assert_eq!(event.result_error.as_deref(), Some(want));
     }
 
     #[tokio::test]

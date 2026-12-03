@@ -78,7 +78,8 @@ pub fn reuse_finished(
         if src
             .nodes
             .get(id)
-            .is_some_and(|cp| cp.state == NodeState::Skipped)
+            // A `when` decides the same from the same inputs; a person's skip may not.
+            .is_some_and(|cp| cp.state == NodeState::Skipped && !cp.manual_skip)
         {
             record
                 .nodes
