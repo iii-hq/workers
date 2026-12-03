@@ -620,12 +620,28 @@ pub struct NodeCheckpoint {
     /// node stays Running and is not polled until it is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<i64>,
+    /// Earliest `pending_at` of a call approval-gate holds on this attempt's
+    /// session (or a direct sub-agent's), set by the sweep; the timeout does not
+    /// run while it is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_since: Option<i64>,
+    /// Ms of this attempt spent in holds that ended; added to its `timeout_ms`.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub held_ms: u64,
+    /// When `held_ms` last took a hold's time: a hold seen again after a failed
+    /// read counts from here, not from its start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_credited_at: Option<i64>,
     /// Skipped by `workflow::skip`, not by its `when`: `from_run` (MOT-6013) reruns it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub manual_skip: bool,
 }
 
 fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_zero_u64(n: &u64) -> bool {
     *n == 0
 }
 

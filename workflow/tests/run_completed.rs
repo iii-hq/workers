@@ -975,6 +975,106 @@ async fn a_start_refuses_a_function_node_whose_function_no_worker_registered() {
 }
 
 // ---------------------------------------------------------------------------
+// A refire does not stop a session held since the sweep's read (MOT-6010)
+// ---------------------------------------------------------------------------
+
+/// A run whose node `a` the sweep marked for refire: attempt 1 is next and the
+/// checkpoint still names attempt 0's session.
+fn refired(run_id: &str) -> WorkflowRunRecord {
+    let mut record = record(run_id, RunStatus::AwaitingNodes);
+    record.nodes.insert(
+        "a".into(),
+        NodeCheckpoint {
+            state: NodeState::Pending,
+            session_id: Some(workflow::ids::attempt_session_id(run_id, "a", 0)),
+            turn_id: Some("t0".into()),
+            pending_at: Some(0),
+            retries: 1,
+            ..NodeCheckpoint::default()
+        },
+    );
+    record
+}
+
+async fn tick_and_read(deps: &Deps, runs: &Runs, run_id: &str) -> NodeCheckpoint {
+    put(runs, &refired(run_id));
+    let tick = TickRequest {
+        run_id: run_id.into(),
+        step: 3,
+        wake: false,
+    };
+    functions::tick::handle(deps, tick).await.expect("the tick");
+    let stored = runs.lock().unwrap()[run_id]["nodes"]["a"].clone();
+    serde_json::from_value(stored).expect("a checkpoint")
+}
+
+#[tokio::test]
+async fn a_refire_whose_old_session_is_held_keeps_the_node_on_its_attempt() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let (state, runs) = fake_state(&engine.url).await;
+    let (host, deps) = workflow_host(&engine.url);
+    let harness = register_worker(&engine.url, named("workflow-test-harness"));
+    let stops: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = stops.clone();
+    harness.register_function(
+        "harness::stop",
+        RegisterFunction::new(move |req: Value| {
+            seen.lock()
+                .unwrap()
+                .push(req["session_id"].as_str().unwrap_or("").into());
+            Ok::<_, Error>(json!({}))
+        }),
+    );
+    wait_registered(&harness, "harness::stop").await;
+    let r0 = |run_id: &str| workflow::ids::attempt_session_id(run_id, "a", 0);
+    let r1 = |run_id: &str| workflow::ids::attempt_session_id(run_id, "a", 1);
+
+    // approval-gate not installed: the refire goes ahead as before.
+    let cp = tick_and_read(&deps, &runs, "r-gone").await;
+    assert_eq!(cp.session_id, Some(r1("r-gone")));
+    assert!(stops.lock().unwrap().contains(&r0("r-gone")));
+
+    // A sub-agent of r-held's old session holds a call, filed by its parent.
+    let held = r0("r-held");
+    let approval = register_worker(&engine.url, named("workflow-test-approval"));
+    approval.register_function(
+        workflow::holds::LIST_PENDING_FN,
+        RegisterFunction::new(move |req: Value| {
+            let pending = if req["metadata"]["parent_session_id"] == held.as_str() {
+                vec![json!({
+                    "session_id": "sub_1", "function_call_id": "fc_1",
+                    "function_id": "shell::run", "pending_at": 600,
+                    "session_metadata": { "parent_session_id": held },
+                })]
+            } else {
+                vec![]
+            };
+            Ok::<_, Error>(json!({ "pending": pending }))
+        }),
+    );
+    wait_registered(&approval, workflow::holds::LIST_PENDING_FN).await;
+
+    let cp = tick_and_read(&deps, &runs, "r-held").await;
+    assert_eq!(
+        (cp.state, cp.retries, cp.session_id, cp.held_since),
+        (NodeState::Running, 0, Some(r0("r-held")), Some(600))
+    );
+    assert!(!stops.lock().unwrap().contains(&r0("r-held")));
+
+    // Nothing held: the refire goes ahead.
+    let cp = tick_and_read(&deps, &runs, "r-free").await;
+    assert_eq!(cp.session_id, Some(r1("r-free")));
+    assert!(stops.lock().unwrap().contains(&r0("r-free")));
+
+    approval.shutdown_async().await;
+    harness.shutdown_async().await;
+    state.shutdown_async().await;
+    host.shutdown_async().await;
+}
+
+// ---------------------------------------------------------------------------
 // A start with `from_run` stores the reused results before the run (MOT-6013)
 // ---------------------------------------------------------------------------
 

@@ -148,7 +148,7 @@ for each moved key.
 | `system_prompt` | none | Appended to the child's built-in identity prompt. |
 | `functions` | `default_functions` | The node session's dispatch policy: an allow-list array or `{ "allow", "deny" }`. List a denied id to give it back; a node that starts a sub-run lists both `workflow::start` and `workflow::on-run-completed`. From an agent turn it is narrowed to what the caller session may call; see **The node policy** below. |
 | `filesystem_root` | the caller's folder | Absolute folder the node's session runs in. It must lie inside the caller's folder with symlinks resolved, checked once at start on the worker's host; a run without a caller folder cannot set it. Fanout copies and loop passes share it. |
-| `timeout_ms` | `default_pending_timeout_ms` (30 min) | Wall clock an attempt may run, from its send. At least 1000. |
+| `timeout_ms` | `default_pending_timeout_ms` (30 min) | Wall clock an attempt may run, from its send, not counting time a call of the attempt's session, or of a direct sub-agent, waits in an approval hold. At least 1000. |
 | `retries` | `max_node_retries` (1) | Refires after a timeout, each in a new `@r<n>` session. At most 10. A failed turn is not refired; see `read_only`. |
 | `read_only` | `false` | `true` states that the node has no side effects, so a turn that fails on a transient provider failure is continued once in its own session; see [Transient provider failures](#transient-provider-failures). The worker does not check it. |
 | `on_error` | `"fail"` | `"continue"`: a failed or cancelled node counts as finished with a `null` result, so its readers run and the run can complete. The error stays in `node_errors`. |
@@ -393,7 +393,7 @@ without repeating calls that already returned, and to deliver its result.
   failure fails the node, and so does any failure of a node without
   `read_only`.
 - The continue runs in what is left of `timeout_ms`, which still counts from
-  the attempt's send, and needs at least 5 minutes of it when sent: it reloads
+  the attempt's send (less time in approval holds), and needs at least 5 minutes of it when sent: it reloads
   the whole transcript, so a continue the timeout stops at once would be paid
   for nothing. With less than 7 minutes left at the failure (the wait, one
   default sweep period and those 5 minutes), the node fails at once instead.
@@ -710,8 +710,21 @@ list:
             "function_call_errors": 0, "input_tokens": 1, "output_tokens": 1,
             "cache_read_tokens": 1, "cache_write_tokens": 1,
             "reasoning_tokens": null, "cost_usd": 0.42},
-  "depth": 2}}
+  "depth": 2, "waiting_approval": true,
+  "pending_calls": [{"session_id": "wf_r_ab_kan-12@r0", "function_call_id": "fc_1",
+                     "function_id": "shell::run", "pending_at": 4}]}}
 ```
+
+`waiting_approval: true` marks a running node whose session, or a direct
+sub-agent of it, has a call held by
+[approval-gate](../approval-gate/README.md) for a person's decision.
+`pending_calls` lists those calls: `session_id` and `function_call_id` name the
+hold for `approval::resolve`, and `pending_at` is when it was held; arguments
+are not copied. Status reads them with one paginated `approval::list-pending`
+read per request (up to 20 calls of 500 rows), only when a described node is
+running. Both keys are absent for any
+other node, and for every node when approval-gate is not installed or the read
+fails. A sub-agent of a sub-agent is not matched.
 
 `depth` is the longest `depends_on` path from a source to the node in the
 definition: 0 for a node with no dependencies, and for every node once the
@@ -734,7 +747,8 @@ model. Callers compute idle time from `last_generate_at`.
 `elapsed_ms` is `finished_at` minus `started_at`, or the time since
 `started_at` while the node runs. It is the clock `timeout_ms` is checked
 against, so harness queue wait, parked time and the 2 s settle poll are
-included. It covers the current attempt: a timeout refire starts it again, and
+included; time in an approval hold is included too, but the deadline moves
+past it (see Limits). It covers the current attempt: a timeout refire starts it again, and
 `attempt` counts those; each earlier attempt ran the full `timeout_ms`.
 
 ## `workflow::list`
@@ -829,6 +843,28 @@ only its own runs. The console's Workflow section calls it.
 - **The timeout counts queue wait.** `timeout_ms` runs from the send, so it
   includes harness queue wait and parked time. The sweep checks it once a
   minute.
+- **An approval hold pauses the timeout.** Each sweep pass that finds a
+  running node makes one paginated `approval::list-pending` read (up to 20
+  calls of 500 rows). A node whose session,
+  or a direct sub-agent of it, has a held call is not timed out, refired,
+  failed or settled while the hold lasts; when the hold ends, the node gets the
+  time it had left when the hold started, plus up to one sweep period, since
+  the end is seen at the next pass. The transient-retry window counts the same
+  way. Holds do not expire, so a hold nobody resolves keeps the node running
+  until `workflow::stop`. A sub-agent's hold counts only when approval-gate
+  recorded the sub-agent session's `parent_session_id` (it reads it from
+  session-manager when the call is held); a deeper sub-agent's hold, or one
+  recorded without it, is not seen and its node times out as before. A hold
+  that starts after a pass's read is seen at the next pass, but a refire checks
+  first: before the tick stops the timed-out attempt, it reads that session's
+  holds again (filtered to the session and to its direct sub-agents), and a
+  node with a call held by then stays on its attempt as a held node. A node
+  out of retries fails without that check. A pass reads at most 10,000 holds,
+  the oldest first; a held call beyond the cap is not seen, so its node times
+  out as before: the refire check still finds it, but a node out of retries
+  fails. approval-gate is optional: when the call is missing or fails,
+  timeouts work as without it (a refire goes ahead), and a hold it already
+  tracked ends at that pass; seen again later, it counts from that pass.
 - **`retries` defaults to 1.** A node that times out is refired once unless it
   sets `retries: 0`, and a refire repeats the node's side effects.
 - **A transient retry waits 1 to 2 minutes.** The continue goes out with the

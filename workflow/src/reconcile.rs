@@ -257,12 +257,17 @@ fn node_timeout_ms(def: &WorkflowDef, cfg: &WorkerConfig, uid: &str) -> u64 {
 }
 
 /// At least `MIN_CONTINUE_MS` of the node's window, `timeout_ms` from its
-/// attempt's send, is left at `at`. Pure.
+/// attempt's send plus its time in approval holds, is left at `at`. Pure.
 fn continue_fits(cp: &NodeCheckpoint, timeout_ms: u64, at: i64) -> bool {
+    // A hold the sweep has not seen end yet counts up to `at`, as the sweep's timeout pauses it.
+    let open = cp
+        .held_since
+        .map_or(0, |since| at.saturating_sub(since).max(0) as u64);
+    let window = timeout_ms.saturating_add(cp.held_ms).saturating_add(open);
     let deadline = cp
         .pending_at
         .unwrap_or(at)
-        .saturating_add(i64::try_from(timeout_ms).unwrap_or(i64::MAX));
+        .saturating_add(i64::try_from(window).unwrap_or(i64::MAX));
     deadline.saturating_sub(at) >= MIN_CONTINUE_MS
 }
 
@@ -1575,6 +1580,29 @@ mod tests {
             &def, "ro", &mut cp, false, 2_520_000, 2_400_000
         ));
         assert_eq!(cp, running_since(0));
+    }
+
+    #[test]
+    fn time_in_approval_holds_extends_the_continue_window() {
+        let def = retry_def();
+        // A 10-minute node failing at minute 9: no room without a hold.
+        let (timeout, now) = (600_000, 540_000);
+        let mut cp = running_since(0);
+        assert!(!schedule_transient_retry(
+            &def, "ro", &mut cp, false, timeout, now
+        ));
+        // 8 minutes in a hold that ended: the window ends at minute 18.
+        let mut cp = running_since(0);
+        cp.held_ms = 480_000;
+        assert!(schedule_transient_retry(
+            &def, "ro", &mut cp, false, timeout, now
+        ));
+        // A hold the sweep has not seen end yet keeps the 9 minutes left at its start.
+        let mut cp = running_since(0);
+        cp.held_since = Some(60_000);
+        assert!(schedule_transient_retry(
+            &def, "ro", &mut cp, false, timeout, now
+        ));
     }
 
     #[test]
