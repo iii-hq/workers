@@ -2582,6 +2582,12 @@ impl App {
             // The main loop stops on it before it reaches the app.
             AppEvent::InputError(_) => {}
         }
+        // Whatever changed the field's owner (a push, a pop, an answer
+        // cancelled or abandoned, a draft given back), a suggestion opened
+        // for the text that left is stale.
+        if self.field.take_owner_changed() {
+            self.suggest = None;
+        }
     }
 
     fn on_tick(&mut self) {

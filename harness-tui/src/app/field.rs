@@ -54,6 +54,8 @@ pub(crate) struct Field {
     pub(crate) insert_snap: bool,
     /// Where Up has walked in the sent history.
     pub(crate) history_pos: Option<usize>,
+    /// The content was replaced by an owner change since it was last read.
+    owner_changed: bool,
 }
 
 impl Default for Field {
@@ -64,6 +66,7 @@ impl Default for Field {
             draft_key: None,
             insert_snap: false,
             history_pos: None,
+            owner_changed: false,
         }
     }
 }
@@ -114,6 +117,14 @@ impl Field {
     fn replaced(&mut self) {
         self.insert_snap = false;
         self.history_pos = None;
+        self.owner_changed = true;
+    }
+
+    /// Whether the field's content was replaced since the last call: an
+    /// open suggestion (a `/` command, an `@` file, a skill) was for the
+    /// text that left, so it is stale. Typing never sets it.
+    pub(crate) fn take_owner_changed(&mut self) -> bool {
+        std::mem::take(&mut self.owner_changed)
     }
 
     /// Suspend the top owner, as the field holds it, under `owner`.
@@ -413,6 +424,25 @@ mod tests {
         assert_eq!(
             (pushed, answered, popped, removed),
             (true, true, true, true)
+        );
+    }
+
+    #[test]
+    fn every_owner_change_invalidates_the_open_suggestion_and_typing_does_not() {
+        let mut field = Field::default();
+        let mut composer = typed("/he");
+        let typing = field.take_owner_changed();
+        field.begin_answer(&mut composer, "");
+        let pushed = field.take_owner_changed();
+        composer.insert_str("@sr");
+        let typed_more = field.take_owner_changed();
+        field.end_answer(&mut composer);
+        let popped = field.take_owner_changed();
+        field.restore_failed(&mut composer, "s", "hi", "msg-1");
+        let restored = field.take_owner_changed();
+        assert_eq!(
+            (typing, pushed, typed_more, popped, restored),
+            (false, true, false, true, true)
         );
     }
 
