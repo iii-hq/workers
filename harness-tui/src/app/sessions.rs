@@ -9,13 +9,26 @@
 
 use std::collections::{HashMap, HashSet};
 
+use serde_json::Value;
+
 use crate::model::SessionMeta;
 
-/// The last status event of a session, and when it arrived.
+/// A session's effective turn status: the newest of its status events and
+/// list observations, and when it was seen (a list row counts at the epoch
+/// its read started).
 #[derive(Debug)]
-struct LiveStatus {
+struct Effective {
     status: String,
     reason: Option<String>,
+    epoch: u64,
+}
+
+/// The last meta event of a session (only the fields it carried), and when
+/// it arrived.
+#[derive(Debug, Default)]
+struct LiveMeta {
+    title: Option<String>,
+    metadata: Option<Value>,
     epoch: u64,
 }
 
@@ -23,9 +36,12 @@ struct LiveStatus {
 pub(crate) struct SessionBook {
     /// Confirmed rows, newest first.
     rows: Vec<SessionMeta>,
-    /// Live status by session id, listed or not.
-    live: HashMap<String, LiveStatus>,
-    /// Bumped by every status event; a list read captures it when issued.
+    /// Effective status by session id, listed or not.
+    effective: HashMap<String, Effective>,
+    /// Meta events by session id.
+    meta: HashMap<String, LiveMeta>,
+    /// Bumped by every status and meta event; a list read captures it when
+    /// issued.
     epoch: u64,
     /// User root sessions this TUI created: a status event may make their
     /// row before a list read has seen them.
@@ -68,9 +84,9 @@ impl SessionBook {
         now_ms: u64,
     ) -> bool {
         self.epoch += 1;
-        self.live.insert(
+        self.effective.insert(
             session_id.to_string(),
-            LiveStatus {
+            Effective {
                 status: status.to_string(),
                 reason: reason.clone(),
                 epoch: self.epoch,
@@ -112,30 +128,83 @@ impl SessionBook {
         self.deleted.insert(session_id.to_string());
     }
 
-    /// A `session::list` reply issued at `epoch`. It predates any status
-    /// event newer than the read: a row it lists takes that newer status from
-    /// the live map, and a confirmed row it omits but that had such an event
-    /// started after the read, so it stays (unless deleted). Other omitted
-    /// rows go, as the reply says; sessions seen only through status events
-    /// never become rows here.
+    /// A meta event (title, metadata). True when the session has no row, so
+    /// the list should be read again; it never makes a row by itself.
+    pub(crate) fn meta_event(
+        &mut self,
+        session_id: &str,
+        title: Option<String>,
+        metadata: Option<Value>,
+    ) -> bool {
+        self.epoch += 1;
+        let live = self.meta.entry(session_id.to_string()).or_default();
+        live.epoch = self.epoch;
+        if title.is_some() {
+            live.title.clone_from(&title);
+        }
+        if metadata.is_some() {
+            live.metadata.clone_from(&metadata);
+        }
+        if self.deleted.contains(session_id) {
+            return false;
+        }
+        let Some(row) = self.rows.iter_mut().find(|s| s.session_id == session_id) else {
+            return true;
+        };
+        if let Some(title) = title {
+            row.title = title;
+        }
+        if let Some(metadata) = metadata {
+            row.metadata = metadata;
+        }
+        false
+    }
+
+    /// A `session::list` reply issued at `epoch`. Each row it lists counts
+    /// as an observation at that epoch: a status event newer than the read
+    /// wins over it, else it becomes the session's effective status; a meta
+    /// event newer than the read keeps its title and metadata. A confirmed
+    /// row it omits but whose status changed after the read started after
+    /// it, so it stays (unless deleted). Other omitted rows go, as the reply
+    /// says; sessions seen only through events never become rows here.
     pub(crate) fn list_reply(&mut self, fresh: Vec<SessionMeta>, epoch: u64) {
-        let newer_than_read = |id: &str| self.live.get(id).filter(|l| l.epoch > epoch);
         let mut fresh: Vec<SessionMeta> = fresh
             .into_iter()
             .filter(|s| !self.deleted.contains(&s.session_id))
             .collect();
         for meta in &mut fresh {
-            if let Some(live) = newer_than_read(&meta.session_id) {
-                meta.status.clone_from(&live.status);
-                meta.status_reason.clone_from(&live.reason);
+            match self.effective.get(&meta.session_id) {
+                Some(newer) if newer.epoch > epoch => {
+                    meta.status.clone_from(&newer.status);
+                    meta.status_reason.clone_from(&newer.reason);
+                }
+                _ => {
+                    self.effective.insert(
+                        meta.session_id.clone(),
+                        Effective {
+                            status: meta.status.clone(),
+                            reason: meta.status_reason.clone(),
+                            epoch,
+                        },
+                    );
+                }
+            }
+            if let Some(live) = self.meta.get(&meta.session_id).filter(|l| l.epoch > epoch) {
+                if let Some(title) = &live.title {
+                    meta.title.clone_from(title);
+                }
+                if let Some(metadata) = &live.metadata {
+                    meta.metadata.clone_from(metadata);
+                }
             }
         }
+        let newer_than_read = |id: &str| self.effective.get(id).is_some_and(|e| e.epoch > epoch);
         // Newest first, as a status event already placed them.
         let mut rows: Vec<SessionMeta> = self
             .rows
             .iter()
             .filter(|h| {
-                newer_than_read(&h.session_id).is_some()
+                newer_than_read(&h.session_id)
                     && !fresh.iter().any(|f| f.session_id == h.session_id)
             })
             .cloned()
@@ -144,20 +213,17 @@ impl SessionBook {
         self.rows = rows;
     }
 
-    /// The session's turn status, listed or not: its row's, else the last
-    /// status event's.
+    /// The session's effective turn status, listed or not: the newest of its
+    /// status events and list observations. A row going away never brings
+    /// back an older one.
     pub(crate) fn status(&self, session_id: &str) -> Option<&str> {
-        match self.row(session_id) {
-            Some(meta) => Some(meta.status.as_str()),
-            None => self.live.get(session_id).map(|l| l.status.as_str()),
-        }
+        self.effective.get(session_id).map(|e| e.status.as_str())
     }
 
     pub(crate) fn reason(&self, session_id: &str) -> Option<&str> {
-        match self.row(session_id) {
-            Some(meta) => meta.status_reason.as_deref(),
-            None => self.live.get(session_id).and_then(|l| l.reason.as_deref()),
-        }
+        self.effective
+            .get(session_id)
+            .and_then(|e| e.reason.as_deref())
     }
 }
 
@@ -233,6 +299,52 @@ mod tests {
             (book.is_deleted("left"), book.is_deleted("gone")),
             (false, true)
         );
+    }
+
+    #[test]
+    fn a_title_changed_during_a_read_survives_its_reply() {
+        let mut book = SessionBook::default();
+        let titled = |title: &str| SessionMeta {
+            title: title.to_string(),
+            ..meta("a", "idle")
+        };
+        book.list_reply(vec![titled("old")], book.epoch());
+        let read = book.epoch();
+        book.meta_event("a", Some("new".to_string()), None);
+        book.list_reply(vec![titled("old")], read);
+        let during = book.row("a").map(|s| s.title.clone());
+        // A read issued after the event says what the engine has now.
+        book.list_reply(vec![titled("newer")], book.epoch());
+        let after = book.row("a").map(|s| s.title.clone());
+        assert_eq!(
+            (during.as_deref(), after.as_deref()),
+            (Some("new"), Some("newer"))
+        );
+    }
+
+    #[test]
+    fn an_evicted_row_never_brings_back_an_older_status() {
+        let mut book = SessionBook::default();
+        book.list_reply(vec![meta("a", "idle")], book.epoch());
+        book.status_event("a", "working", None, 1);
+        // A read issued after that event sees the turn over.
+        let read = book.epoch();
+        book.list_reply(vec![meta("a", "idle")], read);
+        // A later read no longer lists it: the row goes.
+        book.list_reply(Vec::new(), book.epoch());
+        assert_eq!((ids(&book).len(), book.status("a")), (0, Some("idle")));
+    }
+
+    #[test]
+    fn an_older_read_answered_late_keeps_the_newer_observation() {
+        let mut book = SessionBook::default();
+        book.list_reply(vec![meta("a", "idle")], book.epoch());
+        let old_read = book.epoch();
+        book.status_event("a", "working", None, 1);
+        let new_read = book.epoch();
+        book.list_reply(vec![meta("a", "idle")], new_read);
+        book.list_reply(vec![meta("a", "working")], old_read);
+        assert_eq!(book.status("a"), Some("idle"));
     }
 
     #[test]

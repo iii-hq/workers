@@ -2489,21 +2489,15 @@ impl App {
         match topic {
             Topic::SessionCreated => self.refresh_sessions_soon(),
             Topic::SessionMeta => {
-                match self
-                    .sessions
-                    .rows_mut()
-                    .iter_mut()
-                    .find(|s| s.session_id == session_id)
-                {
-                    Some(meta) => {
-                        if let Some(title) = event.get("title").and_then(Value::as_str) {
-                            meta.title = title.to_string();
-                        }
-                        if let Some(metadata) = event.get("metadata").filter(|m| m.is_object()) {
-                            meta.metadata = metadata.clone();
-                        }
-                    }
-                    None => self.refresh_sessions_soon(),
+                let title = event
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let metadata = event.get("metadata").filter(|m| m.is_object()).cloned();
+                // Recorded with an epoch, so a list read that started before
+                // it cannot undo it; a session without a row gets none.
+                if self.sessions.meta_event(&session_id, title, metadata) {
+                    self.refresh_sessions_soon();
                 }
             }
             Topic::SessionStatus => {
