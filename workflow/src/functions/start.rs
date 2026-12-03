@@ -158,7 +158,8 @@ struct Node {
     /// element order. In a loop body it fans out again in each pass, from that
     /// pass's array: copy i of pass k is `<id>#it<k>#<i>` (the first pass keeps
     /// `<id>#<i>`), a pass ends when every copy is done, and `own_previous` is
-    /// `null`. Not allowed on a loop node.
+    /// `null`. Over a skipped node outside the loop it is skipped, which ends the
+    /// loop after its first pass. Not allowed on a loop node.
     fanout: Option<Fanout>,
     /// JSON Schema, with a top-level `type`, of the JSON value this node
     /// delivers; declare every field read downstream. Omit it for a text node.
@@ -250,8 +251,9 @@ struct Node {
     /// "args": {"path": "/id"}}` calls an fp value transform with `args` plus
     /// `"value": <the node's input>` and stores its response (`{"value": …}`) as
     /// the node's JSON result, checked against `schema`. `"at": "/input"` (a JSON
-    /// pointer, or an array of them) passes the value there instead: in a loop the
-    /// input is `{"input", "loop_previous", "own_previous"}`. No session, no tokens:
+    /// pointer, or an array of them) passes the value there instead: a body node of
+    /// a loop gets `{"input", "loop_previous", "own_previous"}`, the loop node has
+    /// no `own_previous`. No session, no tokens:
     /// it settles in the tick. It takes no `task`, `model`, `profile`,
     /// `provider`, `system_prompt`, `functions`, `filesystem_root`,
     /// `timeout_ms`, `retries`, `read_only` or `effort`. From an agent turn the function

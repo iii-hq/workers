@@ -301,8 +301,9 @@ between agents: drop nulls, dedupe, flatten, count votes.
 - **`at`.** A JSON pointer into that input (`""` or starting with `/`), or a
   non-empty array of them. `value` then carries the value there, or for an
   array the array of the values, in order; a pointer that finds nothing gives
-  `null`. A node of a loop receives `{"input", "loop_previous",
-  "own_previous"}` and a fanout copy with `reads` `{"input", "fanout_item"}`,
+  `null`. A body node of a loop receives `{"input", "loop_previous",
+  "own_previous"}` (the loop node has no `own_previous`) and a fanout copy
+  with `reads` `{"input", "fanout_item"}`,
   so `"at": "/input"` hands a transform the array itself.
 - **Result.** The function's response as is: `{"value": <the transformed
   value>}` for a transform. Readers pick the field: `"reads": "dedupe.value"`,
@@ -589,7 +590,8 @@ condition on a field of its JSON result holds, as a do-while:
   pass (for a fanout node, every copy of that pass; a pass with no copy is
   done). A failed or skipped node or copy ends the loop, even with
   `on_error: "continue"`; to retry a pass that timed out, set the body node's
-  `retries`.
+  `retries`. A body fanout over a skipped node outside the loop is skipped
+  too, so the loop ends after its first pass.
 - Pass `k` of a node runs as uid `<id>#it<k>` (the first pass keeps `<id>`), in
   its own session, with the node's `timeout_ms` and `retries`.
   `workflow::node-result` with `<id>#it<k>` returns pass `k` (`<id>#it0` the

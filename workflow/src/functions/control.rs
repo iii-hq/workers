@@ -29,7 +29,9 @@ pub struct PauseResponse {
 pub struct SkipRequest {
     pub run_id: String,
     /// A node id (its last loop pass; every unfinished copy of an expanded
-    /// fanout), a fanout copy `<id>#<i>`, or a loop pass `<id>#it<k>`.
+    /// fanout), a fanout copy `<id>#<i>`, a loop pass `<id>#it<k>`, or a fanout
+    /// copy in a pass `<id>#it<k>#<i>`. For a fanout in a loop, `<id>#it<k>` is
+    /// that pass's fanout.
     pub node: String,
 }
 

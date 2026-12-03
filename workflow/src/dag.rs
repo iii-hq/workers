@@ -2911,6 +2911,34 @@ mod tests {
     }
 
     #[test]
+    fn a_body_fanout_over_a_skipped_outside_node_ends_the_loop_after_its_first_pass() {
+        let d = gated_def(
+            json!({
+                "src": {},
+                "f": {"input": {"from": "fanout_item"}, "depends_on": ["src"],
+                      "fanout": {"over": "node:src.items"}},
+                "v": {"input": {"from": "node:f"}, "depends_on": ["f"],
+                      "loop": {"body": ["f"], "while": {"field": "verdict", "equals": "reject"},
+                               "max_repeats": 3}}
+            }),
+            json!("node:v"),
+        );
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        r.nodes.insert("src".into(), skipped_checkpoint());
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.nodes["f"].state, NodeState::Skipped);
+        assert_eq!(ready_frontier(&d, &r), ["v"]);
+        set_done(&mut r, &mut results, "v", json!({"verdict": "reject"}));
+        materialize(&d, &mut r, &results);
+        assert!(
+            !r.nodes.contains_key("v#it1"),
+            "while holds, yet the loop ended"
+        );
+        assert_eq!(quiescence(&d, &r), RunStatus::Completed);
+    }
+
+    #[test]
     fn a_strict_failed_copy_of_a_later_pass_fails_the_run() {
         let mut d = fanout_loop_def();
         d.output.from = "node:v".into();
