@@ -75,6 +75,7 @@ async function stageLive(status: Status, answers: Parameters<typeof fakeHost>[1]
 }
 
 const B = (id: keyof typeof boards) => boards[id].status
+const PASSED = /^9c04e7f passed at \d\d:\d\d, here, the way iii cloud will run it$/
 const title = () => el.querySelector('.iii-cloud-cs-verdict > span')?.textContent
 /** A link's words without the hidden new-tab hint. */
 const linkText = (a: Element) => a.textContent?.replace(' (opens in a new tab)', '')
@@ -411,9 +412,11 @@ describe('Your agent', () => {
     const h = await stage(B('deploy-fixing'), { 'iii-cloud::handoff::stop': {} }, { openScreen })
     const bar = region('Your agent')
     expect(bar?.textContent).toMatch(/Your agent is fixing 1 problem/)
-    expect(bar?.textContent).toMatch(
-      /working 4 min, in a separate copy · Removing pg_stat_statements from 0008_trgm.sql/,
+    // One line under the title; what it did last is the Last box's, said once.
+    expect(bar?.querySelector('.iii-cloud-float-title .iii-cloud-desc')?.textContent).toBe(
+      'Your agent · 4 min so far · in its own copy',
     )
+    expect(bar?.textContent).toMatch(/LastRemoving pg_stat_statements from 0008_trgm.sql/)
     // The window floats over the page: the page stays whole under it, the check and the list are still there.
     const kids = [...(el.querySelector('.iii-cloud-cs')?.children ?? [])]
     expect(kids.at(-1)?.contains(bar as Element)).toBe(true)
@@ -465,8 +468,13 @@ describe('the confirmation says what the deploy does', () => {
 
   it('passed: the title, the check, no list on the screen; the confirmation lists the commits and the release command; Deploy deploys', async () => {
     const h = await stage(dev, { 'iii-cloud::deploy': { id: 'dep-9', number: 9 } })
-    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
+    expect(title()).toMatch(PASSED)
     expect(stageCard("iii cloud's plan")?.textContent).toContain('No problems')
+    // A passed check offers "Do it for me" too (it asks how far to go; nothing is sent until the person picks), and
+    // Deploy has no ellipsis.
+    expect(btn('Do it for me')).toBeTruthy()
+    expect(btn('Deploy to dev')).toBeTruthy()
+    expect(el.querySelector('.iii-cloud-cs-verdict .iii-cloud-mono')?.textContent).toBe('9c04e7f')
     expect(stageCard('Local run')?.textContent).toContain('Passed')
     expect(stageCard('Deploy to dev')?.textContent).toContain('Open')
     expect(region('What this deploy does')).toBeNull()
@@ -535,7 +543,7 @@ describe('the confirmation says what the deploy does', () => {
     for (const brief of [undefined, false, true]) {
       const h = await stage(onDefault(brief), { 'iii-cloud::deploy': { id: 'dep-9', number: 9 } })
       expect(text()).not.toContain('Ask your agent to open')
-      expect(btn('Deploy to test…')?.hasAttribute('disabled')).toBe(false)
+      expect(btn('Deploy to test')?.hasAttribute('disabled')).toBe(false)
       const dialog = (await confirmation())?.textContent ?? ''
       expect(dialog, String(brief)).toContain('This pushes 9c04e7f to iii-cloud/test and starts the deploy')
       expect(dialog).toContain('test moves from main to its own branch, iii-cloud/test. main is not pushed.')
@@ -576,8 +584,8 @@ describe('the confirmation says what the deploy does', () => {
     >
     const h = await stage({ ...dev, check: { ...passed, run: reused } })
     // a reused run is still a pass
-    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
-    expect(btn('Deploy to dev…')?.hasAttribute('disabled')).toBe(false)
+    expect(title()).toMatch(PASSED)
+    expect(btn('Deploy to dev')?.hasAttribute('disabled')).toBe(false)
     // Its line says when it really ran, and its foot has the quiet action.
     expect(lineOf('Local run').textContent).toMatch(/Passed at \d\d:\d\d, not run again: nothing changed/)
     await openStage('Local run')
@@ -596,7 +604,7 @@ describe('the confirmation says what the deploy does', () => {
       ...dev,
       deploys: [{ ...going, check_id: 'other', environment_id: dev.project?.environment?.id ?? '' }],
     })
-    expect(btn('Deploy to dev…')?.hasAttribute('disabled')).toBe(true)
+    expect(btn('Deploy to dev')?.hasAttribute('disabled')).toBe(true)
     expect(text()).toContain('Deployment #6 to dev is already running')
     await click(btn('Watch deployment #6'))
     expect(h.go).toHaveBeenCalledWith({ at: 'deploy', env: expect.any(String), deploy: 'dep-6' })
@@ -639,7 +647,7 @@ describe('when the check cannot finish', () => {
     )
     expect(tip).toBeTruthy()
     expect(tip?.hasAttribute('disabled')).toBe(false)
-    expect(btn('Deploy to dev…')?.hasAttribute('disabled')).toBe(true)
+    expect(btn('Deploy to dev')?.hasAttribute('disabled')).toBe(true)
     // The lock says what to do first.
     expect(text()).toMatch(/Check [0-9a-f]{7} first\./)
   })
@@ -687,7 +695,7 @@ describe('a narrow pane', () => {
   it('one column; the primary action is in a bar at the bottom, not in the header', async () => {
     await stage(B('deploy-passed'), {}, { narrow: true })
     expect(el.querySelector('.iii-cloud-cs[data-narrow]')).toBeTruthy()
-    expect(el.querySelector('.iii-cloud-cs-bar')?.textContent).toContain('Deploy to dev…')
+    expect(el.querySelector('.iii-cloud-cs-bar')?.textContent).toContain('Deploy to dev')
     expect(el.querySelector('.iii-cloud-cs-head > .iii-cloud-row')).toBeNull()
   })
 })
@@ -1099,7 +1107,7 @@ describe('the review: what a check that is not ready still offers', () => {
     // A check of the new source arrives: the worker no longer says stale.
     cur = { ...outdated, check: { ...outdated.check!, id: 'chk-new' }, check_stale: false }
     await act(async () => hubOf(h.host).refresh(true))
-    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
+    expect(title()).toMatch(PASSED)
   })
 
   it("the confirmation names the deployment iii cloud says serves, not the worker's newest; none before the list is read", async () => {
@@ -1675,13 +1683,15 @@ describe('the check follows the canvas', () => {
     expect(el.querySelector('.iii-cloud-cs-reason')?.textContent).toBe('Unlocks when this check passes')
   })
 
-  it('ready: the commits and the compose file are links in the line under the title; the confirmation links the changes', async () => {
+  it('ready: the commits are a link and the compose file plain mono in the facts card; the confirmation links the changes', async () => {
     await stage(B('deploy-review'))
     expect(btn('See changes')).toBeNull()
     const links = [...el.querySelectorAll('.iii-cloud-cs-facts a.iii-cloud-link')]
     expect(links[0] && linkText(links[0])).toBe("6 commits dev doesn't have")
     expect(links[0]?.getAttribute('href')).toContain('/compare/')
-    expect(links[1]?.getAttribute('href')).toContain('/blob/')
+    // The compose file is plain mono in the card (the board's cell), not a link.
+    expect(links).toHaveLength(1)
+    expect(el.querySelector('.iii-cloud-cs-factfile .iii-cloud-mono')).toBeTruthy()
     expect(text()).not.toContain('Pinned to the plan')
     expect(el.querySelector('.iii-cloud-cs-reason')).toBeNull()
     const dialog = await confirmation()
@@ -1716,7 +1726,7 @@ describe('a branch another environment follows', () => {
     expect(problemsText()).toContain('staging follows')
     expect(problemsText()).toContain('Deploy will refuse')
     // ...and Deploy is off, with the reason beside it, before it is pressed.
-    expect((btn('Deploy to dev…') ?? deployButton()) as HTMLButtonElement).toHaveProperty('disabled', true)
+    expect((btn('Deploy to dev') ?? deployButton()) as HTMLButtonElement).toHaveProperty('disabled', true)
     expect(text()).toContain('Deploy will refuse: staging follows')
   })
 })
@@ -2160,7 +2170,7 @@ describe('an agent that ended its turn waiting on a wake', () => {
     const r = B('deploy-passed')
     const asking = { ...agent('waiting_for_you'), question: 'Keep path:// for http and storage?' }
     await stage({ ...r, agent: asking })
-    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
+    expect(title()).toMatch(PASSED)
     expect(region('Your agent')?.textContent).toContain('Keep path:// for http and storage?')
   })
 })
@@ -2895,11 +2905,11 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
     // Production with its pull request: "Merge and deploy" is open on the fix's check.
     await stage(production({ agent: fixing, deploys: [failedDeploy], pr }))
     expect(btn('Merge and deploy to production…')?.hasAttribute('disabled')).toBe(false)
-    // Dev: "Deploy to dev…" is open on the fix's clean check while the agent waits; the failed commit's check is not.
+    // Dev: "Deploy to dev" is open on the fix's clean check while the agent waits; the failed commit's check is not.
     const dev = B('deploy-passed')
     const failedDev = { ...failedDeploy, environment_id: dev.check!.environment_id }
     await stage({ ...dev, agent: fixing, deploys: [failedDev] })
-    expect(btn('Deploy to dev…')?.hasAttribute('disabled')).toBe(false)
+    expect(btn('Deploy to dev')?.hasAttribute('disabled')).toBe(false)
     await stage({
       ...dev,
       agent: fixing,
@@ -3259,7 +3269,7 @@ describe('the review fixes', () => {
     expect(text()).not.toContain('Bring fffffff into the check')
     expect(text()).not.toContain('open it first')
     expect(text()).not.toContain("can't be merged yet")
-    const go = btn('Deploy to production…')
+    const go = btn('Deploy to production')
     expect(go?.hasAttribute('disabled')).toBe(false)
     await click(go)
     expect(text()).toContain('already merged')
@@ -3281,7 +3291,7 @@ describe('the review fixes', () => {
     }
     await stage({ ...base, check: ready, checks: [], pr: merged, deploys: [live] })
     expect(text()).toContain('merged and live')
-    expect(btn('Deploy to production…')?.hasAttribute('disabled')).toBe(true)
+    expect(btn('Deploy to production')?.hasAttribute('disabled')).toBe(true)
     expect(text()).toContain('is merged and live: nothing new to deploy')
   })
 
@@ -3541,7 +3551,7 @@ describe('the check page: counts per environment, and the run an earlier check c
     const s = B('deploy-passed')
     const h = await stage(s)
     await act(async () => hubOf(h.host).checking(1, 'e-other'))
-    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
+    expect(title()).toMatch(PASSED)
     expect(deployButton()?.hasAttribute('disabled')).toBe(false)
     await act(async () => hubOf(h.host).checking(1, s.check!.environment_id))
     expect(title()).toMatch(/^Checking /)
@@ -3627,7 +3637,7 @@ describe('the check as a place of its own', () => {
   it('names itself Check, says the verdict under it, and keeps the way it ran as one line of steps', async () => {
     await stage(B('deploy-passed'))
     expect(el.querySelector('.iii-cloud-cs-head h2')?.textContent).toBe('Check')
-    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
+    expect(title()).toMatch(PASSED)
     const steps = [...el.querySelectorAll('ol.iii-cloud-pipe button')]
     expect(steps.map((b) => b.querySelector('.iii-cloud-pipe-name')?.textContent)).toEqual([
       "iii cloud's plan",

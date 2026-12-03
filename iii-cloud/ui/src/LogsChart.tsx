@@ -1,6 +1,6 @@
 import { Skeleton } from '@iii-dev/console-ui'
 import { type KeyboardEvent, type PointerEvent, type ReactNode, useRef, useState } from 'react'
-import { axisTicks, barAt, barsWindow, brief, dayOf, rangeWords, stamp, stepWords, sum } from './loglines'
+import { axisTicks, barAt, barsWindow, brief, dayOf, rangeWords, stepWords, sum } from './loglines'
 import { plural } from './model'
 import { SectionCard } from './parts'
 import { LOG_LEVELS, type LogsFilter } from './route'
@@ -129,8 +129,8 @@ export function LogsChart({
     serving && count && Date.parse(serving.since) > from && Date.parse(serving.since) < from + span
       ? pct(Date.parse(serving.since))
       : null
-  // The last label is "now": a tick that close to it would run into it.
-  const marks = count ? axisTicks(from, from + span, narrow ? 3 : 7).filter((t) => pct(t.at) < 84) : []
+  // A label that close to the end would run out of the card.
+  const marks = count ? axisTicks(from, from + span, narrow ? 3 : 7).filter((t) => pct(t.at) < 94) : []
 
   let body: ReactNode
   if (failed) {
@@ -248,9 +248,6 @@ export function LogsChart({
               {t.label}
             </span>
           ))}
-          <span style={{ right: 0 }}>
-            {narrow ? 'now' : `now · ${stamp(new Date().toISOString()).replace(/:\d\d$/, '')}`}
-          </span>
         </div>
         <p className="iii-cloud-hist-help">
           {narrow

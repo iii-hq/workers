@@ -94,7 +94,7 @@
   content: '';
   width: 8px;
   height: 8px;
-  border-radius: var(--radius-xs);
+  border-radius: 0;
   background: var(--seg);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-hist-legend [data-level='error'],
@@ -109,9 +109,11 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-hist-seg[data-level='info'] {
   --seg: var(--color-ink-ghost);
 }
+/* The counts are words: ink at 13 px; the mark carries the level. */
 [data-iii-ui='iii-cloud'] .iii-cloud-hist-legend [data-level='error'] :where(span, button) {
-  color: var(--color-alert);
-  font-weight: 500;
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 400;
   text-decoration: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-hist-legend [data-level='error'] button:hover {
@@ -610,4 +612,16 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] button.iii-cloud-lrow-btn.iii-cloud-lrow-btn,
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] button.iii-cloud-hist-bar.iii-cloud-hist-bar {
   min-height: 0;
+}
+
+/* An opened line: the buttons and the meta share one line (they wrap together on a phone). */
+[data-iii-ui='iii-cloud'] .iii-cloud-ldetail-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+/* The level's chip is a 6 px chip. */
+[data-iii-ui='iii-cloud'] .iii-cloud-lrow-lvl .iii-cloud-state {
+  border-radius: 6px;
 }

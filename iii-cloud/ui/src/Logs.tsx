@@ -30,7 +30,6 @@ import {
   timeOf,
   utcOf,
   windowOf,
-  zoneName,
 } from './loglines'
 import { envPageUrl, plural, type Tone } from './model'
 import {
@@ -54,6 +53,8 @@ type Props = AreaProps<RouteAt<'logs'>> & {
 }
 
 const MAX_LIVE = 500
+/** How many lines the card shows; Show older adds this many again. */
+const PAGE = 100
 const ALL = 'all'
 
 type Live = { id: number; line?: LogLine; missed?: number }
@@ -174,6 +175,11 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
   ]
   if (trace) rows.reverse()
   const lines = rows.flatMap((r) => (r.line ? [r.line] : []))
+  // The card shows a hundred lines and then more by hundreds (a trace is read whole).
+  const [cap, setCap] = useState({ key: '', n: PAGE })
+  const limit = trace ? rows.length : cap.key === query ? cap.n : PAGE
+  const shownRows = rows.slice(0, limit)
+  const shownLines = shownRows.filter((r) => r.line).length
   const lastPushed = kept.find((i) => i.line?.time)?.line?.time
 
   const followButton = following ? (
@@ -213,7 +219,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
     [read, f.worker],
   )
 
-  const period = f.period ?? (f.deploy ? '7d' : '3d')
+  const period = f.period ?? '7d'
   const custom = !!(f.since || f.until)
   const url = env ? envPageUrl(status, 'logs', env.name) : null
   const buckets = hist.data?.buckets
@@ -289,6 +295,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
           />
           <SegmentedControl
             variant="radio"
+            className="iii-cloud-track"
             aria-label="Source"
             value={f.source ?? ALL}
             options={[
@@ -347,7 +354,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
   const firstDay = narrow && lines[0]?.time ? dayOf(lines[0].time) : null
   // A day's lines come under its name; today's need none.
   let day = narrow ? (firstDay ?? '') : dayOf(new Date().toISOString())
-  const list = rows.map((r) => {
+  const list = shownRows.map((r) => {
     if (r.missed !== undefined)
       return (
         <li key={r.key} className="iii-cloud-logs-gap">
@@ -397,16 +404,6 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
               number={dep}
               sha={status.deploys.find((d) => d.id === l.deployment_id)?.commit.sha}
               restart={health.data}
-              onAround={() => {
-                const at = Date.parse(l.time as string)
-                go({
-                  at: 'logs',
-                  env: envId,
-                  since: new Date(at - 60_000).toISOString(),
-                  until: new Date(at + 60_000).toISOString(),
-                })
-              }}
-              onWorker={() => set({ worker: l.worker as string })}
               onTrace={trace ? undefined : () => go({ at: 'logs', env: envId, trace: l.trace_id as string })}
             />
           ) : null}
@@ -434,9 +431,9 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
       <span className="iii-cloud-grow">
         {trace
           ? `${plural(lines.length, 'line')}${next ? ' so far' : filtered ? ' of this trace' : ': all of this trace'}`
-          : total !== null && lines.length < total
-            ? `Showing ${lines.length} of ${total}`
-            : `${plural(lines.length, 'line')}${next ? ' so far' : ''}`}
+          : total !== null && shownLines < total
+            ? `Showing ${shownLines} of ${total}`
+            : `${plural(shownLines, 'line')}${next && shownLines === lines.length ? ' so far' : ''}`}
       </span>
       {trace ? (
         <button
@@ -450,12 +447,16 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
           {copied ? 'Copied' : 'Copy the trace id'}
         </button>
       ) : null}
-      {next ? (
+      {next || rows.length > limit ? (
         <Button
           size="sm"
           variant="secondary"
           disabled={!!older.asking}
-          onClick={() => setMore({ ...older, asking: next })}
+          onClick={() => {
+            setCap({ key: query, n: limit + PAGE })
+            // What is held shows first; the next page is read when it would run out.
+            if (next && rows.length < limit + PAGE) setMore({ ...older, asking: next })
+          }}
         >
           Show older
         </Button>
@@ -469,7 +470,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
       label="Lines"
       className="iii-cloud-logs-lines"
       count={narrow || (total === null && !rows.length) ? undefined : trace ? lines.length : (total ?? lines.length)}
-      sub={`${trace ? 'the whole trace, oldest first' : 'Newest first'}${narrow && !trace ? '' : ` · ${trace ? 'every level' : `your time (${zoneName()})`}`}`}
+      sub={trace ? 'the whole trace, oldest first · every level' : 'Newest first'}
       flush
     >
       {first.error ? (
@@ -598,16 +599,12 @@ function LineDetail({
   number,
   sha,
   restart,
-  onAround,
-  onWorker,
   onTrace,
 }: {
   line: LogLine
   number: number | null
   sha?: string
   restart: Health | null
-  onAround: () => void
-  onWorker: () => void
   /** Absent while a trace is the page: it is already read. */
   onTrace?: () => void
 }) {
@@ -620,62 +617,54 @@ function LineDetail({
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: it only keeps a click inside it from closing the row
     <div className="iii-cloud-ldetail" onClick={(e) => e.stopPropagation()}>
-      <pre className="iii-cloud-mono iii-cloud-ldetail-text">{line.message}</pre>
-      <span className="iii-cloud-ldetail-acts">
-        {line.trace_id && onTrace ? (
-          <Button size="sm" variant="secondary" onClick={onTrace}>
-            Read this trace
+      <pre className="iii-cloud-mono iii-cloud-ldetail-text">{plain(line.message)}</pre>
+      <div className="iii-cloud-ldetail-foot">
+        <span className="iii-cloud-ldetail-acts">
+          {line.trace_id && onTrace ? (
+            <Button size="sm" variant="secondary" onClick={onTrace}>
+              Read this trace
+            </Button>
+          ) : null}
+          <Button size="sm" variant="secondary" onClick={copy.copy}>
+            <Copy aria-hidden />
+            {copy.state === 'copied' ? 'Copied' : 'Copy the line'}
           </Button>
-        ) : null}
-        <Button size="sm" variant="secondary" onClick={copy.copy}>
-          <Copy aria-hidden />
-          {copy.state === 'copied' ? 'Copied' : 'Copy the line'}
-        </Button>
-        {line.time ? (
-          <Button size="sm" variant="secondary" onClick={onAround}>
-            Lines around it
-          </Button>
-        ) : null}
-        {line.worker ? (
-          <Button size="sm" variant="secondary" onClick={onWorker}>
-            {`Only ${line.worker}`}
-          </Button>
-        ) : null}
-      </span>
-      <span className="iii-cloud-ldetail-kv">
-        {number ? (
-          <span>
-            Deploy <b>#{number}</b>
-            {sha ? (
-              <>
-                {' · '}
-                <span className="iii-cloud-mono">{sha.slice(0, 7)}</span>
-              </>
-            ) : null}
-          </span>
-        ) : null}
-        {line.worker ? (
-          <span>
-            Worker <b>{line.worker}</b>
-            {line.group ? `, group ${line.group}` : ''}
-          </span>
-        ) : (
-          <span>Source {line.source}</span>
-        )}
-        {line.time ? <span>{`${stamp(line.time, true)} · ${utcOf(line.time)}`}</span> : null}
-        {line.trace_id ? (
-          <span>
-            Trace <span className="iii-cloud-mono">{line.trace_id.slice(0, 8)}</span>
-          </span>
-        ) : (
-          <span>No trace</span>
-        )}
-        {hit && line.time ? (
-          <span>
-            {`The engine restarted at ${timeOf(hit.at)}, ${at - Date.parse(hit.at) < 1000 ? 'under 1 s' : `${Math.floor((at - Date.parse(hit.at)) / 1000)} s`} before this line (health).`}
-          </span>
-        ) : null}
-      </span>
+        </span>
+        <span className="iii-cloud-ldetail-kv">
+          {number ? (
+            <span>
+              Deploy <b>#{number}</b>
+              {sha ? (
+                <>
+                  {' · '}
+                  <span className="iii-cloud-mono">{sha.slice(0, 7)}</span>
+                </>
+              ) : null}
+            </span>
+          ) : null}
+          {line.worker ? (
+            <span>
+              Worker <b>{line.worker}</b>
+              {line.group ? `, group ${line.group}` : ''}
+            </span>
+          ) : (
+            <span>Source {line.source}</span>
+          )}
+          {line.time ? <span>{`${stamp(line.time, true)} · ${utcOf(line.time)}`}</span> : null}
+          {line.trace_id ? (
+            <span>
+              Trace <span className="iii-cloud-mono">{line.trace_id.slice(0, 8)}</span>
+            </span>
+          ) : (
+            <span>No trace</span>
+          )}
+          {hit && line.time ? (
+            <span>
+              {`The engine restarted at ${timeOf(hit.at)}, ${at - Date.parse(hit.at) < 1000 ? 'under 1 s' : `${Math.floor((at - Date.parse(hit.at)) / 1000)} s`} before this line (health).`}
+            </span>
+          ) : null}
+        </span>
+      </div>
     </div>
   )
 }

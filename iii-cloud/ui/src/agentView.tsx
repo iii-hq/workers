@@ -126,12 +126,8 @@ export function checkBar(x: {
       title: problems
         ? `Your agent is fixing ${plural(scoped.length || problems, 'problem')}`
         : 'Your agent is checking its fix',
-      sub: [
-        `working ${minutesLabel(now - Date.parse(a.started_at))}, ${whereWords(s)}${a.current ? ` · ${a.current}` : ''}`,
-        folder,
-      ]
-        .filter(Boolean)
-        .join('. '),
+      // One line, and not what it did last: the window's "Last" box says that.
+      sub: `Your agent · ${minutesLabel(now - Date.parse(a.started_at))} so far · ${whereWords(s, 'in its own copy')}`,
       chat: float ? 'Talk to it in the chat' : 'Open chat',
     })
   }

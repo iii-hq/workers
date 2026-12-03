@@ -21,6 +21,18 @@ const stepOf = (st: AgentStep): StepItem => ({
   state: st.state,
 })
 
+/** The pill's words: the step in ink at 500, the time after it in ink-faint (the words end with " · <time>"). */
+function PillWords({ words }: { words: string }) {
+  const at = words.lastIndexOf(' · ')
+  if (at < 0) return <span>{words}</span>
+  return (
+    <span>
+      <span className="iii-cloud-float-step">{words.slice(0, at)}</span>
+      <span className="iii-cloud-float-since">{words.slice(at)}</span>
+    </span>
+  )
+}
+
 export function AgentFloat({
   small,
   onSmall,
@@ -63,7 +75,7 @@ export function AgentFloat({
           <span className="iii-cloud-float-bot">
             <Bot aria-hidden />
           </span>
-          {pill}
+          <PillWords words={pill} />
         </button>
       ) : (
         <section className="iii-cloud-float" aria-label={label}>

@@ -76,12 +76,14 @@ const rows = () => [...el.querySelectorAll('.iii-cloud-lrow, .iii-cloud-logs-gap
 
 describe('the filter, as iii cloud is asked', () => {
   it('is a query: the level and the period, and the same for the histogram', () => {
+    // No period is 7 days, all that iii cloud keeps: it asks for no window.
     const w = windowOf({ level: 'warn' }, LOGS_NOW, null)
-    expect(w).toEqual({ since: '2026-11-26T03:20:00.000Z' })
+    expect(w).toEqual({})
     expect(logsQuery({ level: 'warn', q: 'refused', worker: 'http', deploy: 'dep-17', source: 'worker' }, w)).toBe(
-      '?level=warn&source=worker&worker=http&deployment_id=dep-17&q=refused&since=2026-11-26T03%3A20%3A00.000Z',
+      '?level=warn&source=worker&worker=http&deployment_id=dep-17&q=refused',
     )
-    expect(windowOf({}, LOGS_NOW, null)).toEqual({ since: '2026-11-26T03:20:00.000Z' })
+    expect(windowOf({}, LOGS_NOW, null)).toEqual({})
+    expect(windowOf({ period: '3d' }, LOGS_NOW, null)).toEqual({ since: '2026-11-26T03:20:00.000Z' })
     // 7 days is all iii cloud keeps, a deployment's or a trace's lines are read whole, `live` is since what serves.
     expect(windowOf({ period: '7d' }, LOGS_NOW, null)).toEqual({})
     expect(windowOf({ deploy: 'dep-17' }, LOGS_NOW, null)).toEqual({})
@@ -157,12 +159,14 @@ describe('the filter, as iii cloud is asked', () => {
 })
 
 describe('the page', () => {
-  it('opens on warnings and errors of the last 3 days, newest first, in the person’s time', async () => {
+  it('opens on warnings and errors of the last 7 days, newest first, in the person’s time', async () => {
     at('2026-11-29T03:20:00Z')
     const h = await board('env-logs')
     await flush()
-    expect(logsRead(h)).toMatchObject({ level: 'warn', since: '2026-11-26T03:20:00.000Z' })
-    expect(reads(h, '/logs/histogram').at(-1)).toMatchObject({ level: 'warn', since: '2026-11-26T03:20:00.000Z' })
+    expect(logsRead(h)).toMatchObject({ level: 'warn' })
+    expect(logsRead(h)?.since).toBeUndefined()
+    expect(reads(h, '/logs/histogram').at(-1)).toMatchObject({ level: 'warn' })
+    expect(text()).toContain('Last 7 days')
     expect(rows()[0]).toBe('07:59:30WarningEngineengineWorker WebSocket read failed')
     expect(rows()[3]).toContain('GET /v1/workers/storage took 2.41 s')
     // The lines come under the day they are of (none is today's), and the time says no more than the time.
@@ -171,7 +175,7 @@ describe('the page', () => {
     expect(rows()[4]).toBe(
       '07:56:51ErrorWorkerssecretsengine WebSocket connect failed: Connection refused (os error 111)',
     )
-    expect(text()).toContain('your time (UTC−3)')
+    expect(text()).not.toContain('your time')
     expect(text()).toContain('6 errors')
     expect(text()).toContain('198 warnings')
     expect(text()).toContain('#17 live · 07:55')
@@ -231,24 +235,48 @@ describe('the page', () => {
     expect(rows().filter((r) => r.includes('cache-http'))).toHaveLength(2)
   })
 
+  it('shows a hundred lines and adds a hundred more with Show older, reading the next page only when it runs out', async () => {
+    at('2026-11-29T03:20:00Z')
+    const many = Array.from({ length: 130 }, (_, i) => ({
+      worker: 'http',
+      source: 'worker',
+      level: 'warn',
+      message: `line ${i}`,
+      deployment_id: 'dep-17',
+      time: new Date(Date.parse('2026-11-27T10:00:00Z') - i * 1000).toISOString(),
+    }))
+    const h = await board(
+      'env-logs',
+      {},
+      cloudAnswers({ ...boards['env-logs'].cloud, [apiPath('/logs', DEV.id)]: { lines: many, next_cursor: null } }),
+    )
+    expect(rows()).toHaveLength(100)
+    expect(text()).toContain('Showing 100 of')
+    await click(btn('Show older'))
+    expect(rows()).toHaveLength(130)
+    expect(btn('Show older')).toBeNull()
+    expect(reads(h, '/logs')).toHaveLength(1)
+  })
+
   it('opens a line with all of it, and says the engine restarted just before it when health recorded it', async () => {
     at('2026-11-29T03:20:00Z')
-    const h = await board('env-logs')
+    await board('env-logs')
     await click(el.querySelectorAll('.iii-cloud-lrow-btn')[4])
     const d = el.querySelector('.iii-cloud-ldetail')?.textContent ?? ''
-    expect(d).toContain('2026-11-27T10:56:51.643576Z ERROR iii_helpers::observability: engine WebSocket connect failed')
+    // The message as a block: without the logger's timestamp, level and target; Copy the line takes the whole line.
+    expect(el.querySelector('.iii-cloud-ldetail-text')?.textContent).toBe(
+      'engine WebSocket connect failed: Connection refused (os error 111)',
+    )
     expect(d).toContain('Deploy #17 · 98a3223')
     expect(d).toContain('Worker secrets, group app')
     expect(d).toContain('27 Nov 07:56:51.643 · 10:56:51 UTC')
     expect(d).toContain('No trace')
     expect(d).toContain('The engine restarted at 07:56:49, 2 s before this line (health).')
-    await click(btn('Only secrets'))
-    expect(logsRead(h)?.worker).toBe('secrets')
-    expect((el.querySelector('select[aria-label="Worker"]') as HTMLSelectElement).value).toBe('secrets')
-    await click(el.querySelectorAll('.iii-cloud-lrow-btn')[0])
-    await click(btn('Lines around it'))
-    expect(logsRead(h)).toMatchObject({ since: '2026-11-27T10:58:30.000Z', until: '2026-11-27T11:00:30.000Z' })
-    expect(logsRead(h)?.level).toBeUndefined()
+    // Only Copy the line and, with a trace, Read this trace: no "Lines around it", no "Only <worker>".
+    expect(btn('Copy the line')).toBeTruthy()
+    expect(btn('Lines around it')).toBeNull()
+    expect(btn('Only secrets')).toBeNull()
+    expect(btn('Read this trace')).toBeNull()
   })
 })
 
@@ -303,8 +331,7 @@ describe('Follow', () => {
 
   it('closes the follow when the page goes away, and follows only the worker it is filtered to', async () => {
     const h = await board('env-logs')
-    await click(el.querySelectorAll('.iii-cloud-lrow-btn')[4])
-    await click(btn('Only secrets'))
+    await choose('Worker', 'secrets')
     await click(btn('Follow'))
     expect(follows(h).at(-1)?.payload).toMatchObject({ worker: 'secrets' })
     await act(async () => root.unmount())

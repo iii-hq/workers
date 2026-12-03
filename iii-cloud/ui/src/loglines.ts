@@ -26,7 +26,7 @@ export type Window = { since?: string; until?: string }
 export function windowOf(f: LogsFilter, now: number, servingSince: string | null): Window {
   if (f.since || f.until) return { since: f.since, until: f.until }
   if (f.trace) return {}
-  const period = f.period ?? (f.deploy ? '7d' : '3d')
+  const period = f.period ?? '7d'
   if (period === 'live') return servingSince ? { since: servingSince } : {}
   if (period === '7d') return {}
   return { since: new Date(now - PERIOD_MS[period]).toISOString() }
@@ -210,7 +210,7 @@ export const rangeWords = (since?: string, until?: string) =>
 export function periodWords(f: LogsFilter, period: string, serving: number | null): string {
   if (f.since || f.until) return rangeWords(f.since, f.until)
   if (period === 'live') return serving ? `Since #${serving} went live` : 'Since it went live'
-  return PERIOD_WORDS[period as keyof typeof PERIOD_WORDS] ?? PERIOD_WORDS['3d']
+  return PERIOD_WORDS[period as keyof typeof PERIOD_WORDS] ?? PERIOD_WORDS['7d']
 }
 
 const MINUTE = 60_000

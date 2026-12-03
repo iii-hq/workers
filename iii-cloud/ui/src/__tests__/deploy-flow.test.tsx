@@ -54,6 +54,7 @@ const cloudList = (current: typeof serving5 | null = serving5, more: Record<stri
       })),
     },
   })
+const PASSED = /^9c04e7f passed at \d\d:\d\d, here, the way iii cloud will run it$/
 const title = () => el.querySelector('.iii-cloud-cs-verdict > span, h2.iii-cloud-h')?.textContent
 const path = where
 const radio = (label: string) =>
@@ -85,7 +86,7 @@ describe('one screen, no step rail', () => {
 
   it('Ready: Deploy, then the same screen follows the deployment', async () => {
     const h = await board('deploy-review', {}, { 'iii-cloud::deploy': { ...running6 } })
-    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
+    expect(title()).toMatch(PASSED)
     expect(text()).toContain("6 commits dev doesn't have, 2 by your agent")
     // The plan's line opens in place: what it runs.
     await click(
@@ -93,7 +94,7 @@ describe('one screen, no step rail', () => {
     )
     expect(el.querySelector('#iii-cloud-cs-detail')?.textContent).toContain('11 workers in 3 groups')
     expect(el.querySelector('input[type=checkbox]')).toBeNull()
-    await click(btn('Deploy to dev…'))
+    await click(btn('Deploy to dev'))
     // The confirmation says what the deploy does; confirming sends it.
     expect(el.querySelector('[role=dialog]')?.textContent).toContain("6 commits dev doesn't have, 2 by your agent")
     await click([...el.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Deploy'))
@@ -1013,11 +1014,11 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     const w = movesOnUse(ready)
     // The check after the `use` is refused: the old ready check is all the screen has, and it is of the old source.
     const h = await mount(w.status, ctx(route), w.answers)
-    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
+    expect(title()).toMatch(PASSED)
     await click(btn('Change'))
     await click(btn('Check this instead'))
     await flush()
-    expect(title()).not.toBe('9c04e7f passed · ready to deploy to dev')
+    expect(title()).not.toMatch(PASSED)
     expect(text()).toContain('Commit something first')
     expect(deployButtons().every((b) => b.hasAttribute('disabled'))).toBe(true)
     expect(region('Problems')).toBeNull()
@@ -1033,7 +1034,7 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
       }),
     )
     await act(async () => hubOf(h.host).refresh(true))
-    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
+    expect(title()).toMatch(PASSED)
     // ...and the check that arrived replaced the kept refusal.
     expect(text()).not.toContain('Commit something first')
   })
@@ -1042,7 +1043,7 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     const base = boards['deploy-review'].status
     const ready = { ...base, check: { ...base.check!, environment_id: DEV.id } }
     await mount({ ...ready, check_stale: true }, ctx(route))
-    expect(title()).not.toBe('9c04e7f passed · ready to deploy to dev')
+    expect(title()).not.toMatch(PASSED)
     expect(deployButtons().every((b) => b.hasAttribute('disabled'))).toBe(true)
   })
 
@@ -1058,7 +1059,7 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     await flush()
     await page(route, 3)
     await flush()
-    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
+    expect(title()).toMatch(PASSED)
   })
 
   it("after a refused Change, Check again checks the compose file that was picked, not the old check's", async () => {
@@ -1113,7 +1114,7 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
     expect(text()).toContain('Deploying from the check replaces it.')
     await click(btn('Go to the check'))
     expect(path()).toBe('Home / registry · dev / Check')
-    expect(title()).toBe('9c04e7f passed · ready to deploy to dev')
+    expect(title()).toMatch(PASSED)
   })
 
   it('Confirm deploy is off for every lock: signed out, a deploy-fix hand-off, another deployment running', async () => {

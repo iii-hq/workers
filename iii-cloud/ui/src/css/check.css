@@ -1180,8 +1180,8 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 52px;
-  padding: 0 8px 0 16px;
+  min-height: 52px;
+  padding: 8px 8px 8px 16px;
   border-bottom: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-float-bot {
@@ -1205,6 +1205,12 @@
   flex-direction: column;
   min-width: 0;
   font-size: 12px;
+}
+/* The subline is one line, cut with an ellipsis; the title may wrap and the header grows with it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-float-title > .iii-cloud-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-float-title > b {
   font-size: 14px;
@@ -1246,10 +1252,25 @@
   justify-content: space-between;
   gap: 8px;
 }
+/* Stop is 32 px at 13 px; the way into the chat is a 13 px link. */
+[data-iii-ui='iii-cloud'] .iii-cloud-float-foot .iii-cloud-agent-acts > button {
+  height: 32px;
+  font-size: 13px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-float-foot .iii-cloud-agent-acts > button:not(:last-child) {
+  padding: 0;
   border: 0;
   background: none;
   font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-step {
+  font-weight: 500;
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-since {
+  white-space: pre;
+  font-weight: 400;
+  color: var(--color-ink-faint);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-float-pill {
   display: inline-flex;
@@ -1279,4 +1300,67 @@
   right: 0;
   bottom: 92px;
   height: 44px;
+}
+
+/* A link out with its icon (Open on GitHub), as the board draws it: ink, no underline. */
+[data-iii-ui='iii-cloud'] .iii-cloud-link.iii-cloud-link-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  text-decoration: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-link-icon > svg {
+  width: 14px;
+  height: 14px;
+}
+/* The compose file in the facts card: 13 px plain mono, Change on the same line. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-factfile {
+  flex-wrap: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-factfile .iii-cloud-mono {
+  min-width: 0;
+  font-size: 13px;
+}
+
+/* The values card is one row: the facts at the left, [Set values] [Skip for now] (36 px) at the right. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-vals:has(> .iii-cloud-cs-vtext) {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-vtext {
+  display: flex;
+  flex: 1 1 280px;
+  flex-direction: column;
+  gap: inherit;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-vals > .iii-cloud-cs-acts {
+  flex: 0 0 auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-linkbtn.iii-cloud-small.iii-cloud-cs-allnames {
+  font-size: 13px;
+}
+
+/* A disclosure's line: a chevron that turns when it opens, not the browser's marker. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-sum {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  list-style: none;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-sum::-webkit-details-marker {
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-sumchev {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  transition: transform var(--motion-duration-control) var(--motion-ease-standard);
+}
+[data-iii-ui='iii-cloud'] details[open] > .iii-cloud-cs-sum > .iii-cloud-cs-sumchev {
+  transform: rotate(90deg);
 }
