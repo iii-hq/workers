@@ -26,6 +26,16 @@ pub enum Topic {
 /// Errors travel as display strings: the app only ever shows them.
 pub type Outcome<T> = Result<T, String>;
 
+/// The outcome of one numbered `approval::set-mode` write.
+#[derive(Debug)]
+pub struct ModeWrite {
+    /// From one counter for every write: only the latest write of a
+    /// session may set the mode the status line shows.
+    pub seq: u64,
+    /// The mode now in force.
+    pub result: Outcome<String>,
+}
+
 /// The answer to a call the app started in the background.
 #[derive(Debug)]
 pub enum Reply {
@@ -47,15 +57,15 @@ pub enum Reply {
         session_id: String,
         message_id: String,
         text: String,
-        /// The permission mode `approval::set-mode` confirmed before the
-        /// send, for a new conversation that had one chosen.
-        mode: Option<String>,
+        /// The mode write made before the send, for a new conversation that
+        /// had a mode chosen; it stands whatever the send did.
+        mode_write: Option<ModeWrite>,
         result: Outcome<()>,
     },
-    /// `approval::set-mode` answered with the mode now in force.
+    /// An explicit `approval::set-mode` write answered.
     ModeSet {
         session_id: String,
-        result: Outcome<String>,
+        write: ModeWrite,
     },
     /// `harness::edit_queued` answered for the text the composer held.
     QueueEdited {

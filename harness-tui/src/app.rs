@@ -3,7 +3,7 @@
 
 mod keys;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::composer::Composer;
 use crate::engine::{Engine, SLOW_CALL_TIMEOUT_MS, Subscription, session_filter};
-use crate::event::{AppEvent, Reply, Topic};
+use crate::event::{AppEvent, ModeWrite, Reply, Topic};
 use crate::model::{
     AgentInfo, Approval, AskLookup, AskQuestion, ContextReport, Entry, Item, ModelInfo,
     ProviderInfo, QueuedMessage, SessionList, SessionMeta, SkillInfo, StatusReport, TailPage, Tone,
@@ -326,6 +326,10 @@ pub struct App {
     /// with `approval::set-mode` before that conversation's first message,
     /// kept until a set-mode confirms it, and never applied to another.
     mode_for: Option<(String, String)>,
+    /// Numbers every mode write; `latest_mode_write` keeps each session's
+    /// latest number, so an older confirmation never overrides a newer one.
+    mode_write_seq: u64,
+    latest_mode_write: HashMap<String, u64>,
     /// Bumped by every `harness::status` read; older answers drop.
     status_gen: u64,
     /// Bumped by every settings read and every confirmed mode write: a
@@ -446,6 +450,23 @@ fn ask_retry_delay(failures: u32) -> Duration {
     Duration::from_secs((2u64 << failures.min(4)).min(30))
 }
 
+/// `approval::set-mode`: the mode now in force, as the engine answers it
+/// (the requested one when the answer does not say).
+async fn set_mode(engine: &Engine, session_id: &str, mode: &str) -> Result<String, String> {
+    engine
+        .call(
+            "approval::set-mode",
+            json!({ "session_id": session_id, "mode": mode }),
+        )
+        .await
+        .map(|v| {
+            v.get("mode")
+                .and_then(Value::as_str)
+                .map_or_else(|| mode.to_string(), str::to_string)
+        })
+        .map_err(err)
+}
+
 fn err(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
@@ -476,6 +497,8 @@ impl App {
             permission_mode: None,
             pending_mode: None,
             mode_for: None,
+            mode_write_seq: 0,
+            latest_mode_write: HashMap::new(),
             status_gen: 0,
             settings_gen: 0,
             observer_count: 0,
@@ -972,7 +995,16 @@ impl App {
         match self.current.clone() {
             Some(session_id) => {
                 self.notify(format!("Permissions: switching to {mode}…"), Tone::Info);
-                self.request_mode(session_id, mode.to_string());
+                let seq = self.next_mode_write(&session_id);
+                let engine = self.engine.clone();
+                let mode = mode.to_string();
+                self.spawn(async move {
+                    let result = set_mode(&engine, &session_id, &mode).await;
+                    Reply::ModeSet {
+                        session_id,
+                        write: ModeWrite { seq, result },
+                    }
+                });
             }
             None => {
                 self.permission_mode = Some(mode.to_string());
@@ -985,23 +1017,13 @@ impl App {
         }
     }
 
-    fn request_mode(&self, session_id: String, mode: String) {
-        let engine = self.engine.clone();
-        self.spawn(async move {
-            let result = engine
-                .call(
-                    "approval::set-mode",
-                    json!({ "session_id": session_id, "mode": mode }),
-                )
-                .await
-                .map(|v| {
-                    v.get("mode")
-                        .and_then(Value::as_str)
-                        .map_or_else(|| mode.clone(), str::to_string)
-                })
-                .map_err(err);
-            Reply::ModeSet { session_id, result }
-        });
+    /// Number the next mode write of `session_id`. Every write, explicit or
+    /// made before a first send, takes its number from the same counter.
+    fn next_mode_write(&mut self, session_id: &str) -> u64 {
+        self.mode_write_seq += 1;
+        self.latest_mode_write
+            .insert(session_id.to_string(), self.mode_write_seq);
+        self.mode_write_seq
     }
 
     /// Ctrl-S: every conversation, filtered as you type.
@@ -1391,68 +1413,58 @@ impl App {
             Some((id, mode)) if *id == session_id && self.approval_gate => Some(mode.clone()),
             _ => None,
         };
+        let mode_write = mode.map(|mode| (self.next_mode_write(&session_id), mode));
 
         let engine = self.engine.clone();
         self.spawn(async move {
-            let mode = match mode {
-                Some(mode) => {
-                    let set = engine
-                        .call(
-                            "approval::set-mode",
-                            json!({ "session_id": session_id, "mode": mode }),
-                        )
-                        .await;
-                    match set {
-                        Ok(v) => Some(
-                            v.get("mode")
-                                .and_then(Value::as_str)
-                                .map_or_else(|| mode.clone(), str::to_string),
-                        ),
-                        Err(e) => {
-                            return Reply::Sent {
-                                session_id,
-                                message_id,
-                                text,
-                                mode: None,
-                                result: Err(format!(
-                                    "could not set permissions: {}; message not sent",
-                                    err(e)
-                                )),
-                            };
-                        }
+            // Skills first: one that does not load stops the send before
+            // anything changed, the mode included. A skill the person named
+            // but that did not load would make it a different message.
+            let mut skill_blocks = Vec::new();
+            for id in skill_ids {
+                let skill = match engine.call("directory::skills::get", json!({ "id": id })).await {
+                    Ok(skill) => skill,
+                    Err(e) => {
+                        return Reply::Sent {
+                            session_id,
+                            message_id,
+                            text,
+                            mode_write: None,
+                            result: Err(format!(
+                                "/skill:{id} did not load, so nothing was sent: {}",
+                                err(e)
+                            )),
+                        };
                     }
+                };
+                let body = skill.get("body").and_then(Value::as_str).unwrap_or("");
+                skill_blocks.push(json!({
+                    "type": "text",
+                    "text": format!(
+                        "<skill id=\"{id}\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\n{body}\n</skill>"
+                    ),
+                }));
+            }
+            let mode_write = match mode_write {
+                Some((seq, mode)) => {
+                    let result = set_mode(&engine, &session_id, &mode).await;
+                    if let Err(e) = &result {
+                        let error = format!("could not set permissions: {e}; message not sent");
+                        return Reply::Sent {
+                            session_id,
+                            message_id,
+                            text,
+                            mode_write: Some(ModeWrite { seq, result }),
+                            result: Err(error),
+                        };
+                    }
+                    Some(ModeWrite { seq, result })
                 }
                 None => None,
             };
-            if !skill_ids.is_empty() {
+            if !skill_blocks.is_empty() {
                 let mut content = vec![json!({ "type": "text", "text": text })];
-                for id in skill_ids {
-                    // A skill the person named but that did not load would be
-                    // a different message: nothing is sent, and the text
-                    // comes back.
-                    let skill = match engine.call("directory::skills::get", json!({ "id": id })).await {
-                        Ok(skill) => skill,
-                        Err(e) => {
-                            return Reply::Sent {
-                                session_id,
-                                message_id,
-                                text,
-                                mode,
-                                result: Err(format!(
-                                    "/skill:{id} did not load, so nothing was sent: {}",
-                                    err(e)
-                                )),
-                            };
-                        }
-                    };
-                    let body = skill.get("body").and_then(Value::as_str).unwrap_or("");
-                    content.push(json!({
-                        "type": "text",
-                        "text": format!(
-                            "<skill id=\"{id}\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\n{body}\n</skill>"
-                        ),
-                    }));
-                }
+                content.extend(skill_blocks);
                 request["message"] = json!({ "role": "user", "content": content, "timestamp": now_ms() });
             }
             let result = engine
@@ -1464,7 +1476,7 @@ impl App {
                 session_id,
                 message_id,
                 text,
-                mode,
+                mode_write,
                 result,
             }
         });
@@ -2270,6 +2282,31 @@ impl App {
         }
     }
 
+    /// A numbered mode write for `session_id` was confirmed as `mode`. True
+    /// when it is now the mode on the status line.
+    fn mode_confirmed(&mut self, session_id: &str, seq: u64, mode: &str) -> bool {
+        // A confirmed write supersedes the initial mode still waiting for
+        // this session: the next send must not set that one again.
+        if self
+            .mode_for
+            .as_ref()
+            .is_some_and(|(id, _)| id == session_id)
+        {
+            self.mode_for = None;
+        }
+        if self.current.as_deref() != Some(session_id) {
+            return false;
+        }
+        // A settings read of this session issued before the write is stale.
+        self.settings_gen += 1;
+        // Writes can answer out of order: an older one never overrides.
+        let latest = self.latest_mode_write.get(session_id) == Some(&seq);
+        if latest {
+            self.permission_mode = Some(mode.to_string());
+        }
+        latest
+    }
+
     /// `harness::send` answered for `text`.
     fn on_sent(
         &mut self,
@@ -2408,44 +2445,34 @@ impl App {
                 session_id,
                 message_id,
                 text,
-                mode,
+                mode_write,
                 result,
             } => {
-                // The mode was set before the send, whatever the send did.
-                if let Some(mode) = mode {
-                    if self
-                        .mode_for
-                        .as_ref()
-                        .is_some_and(|(id, _)| *id == session_id)
-                    {
-                        self.mode_for = None;
-                    }
-                    self.settings_gen += 1;
-                    if self.current.as_deref() == Some(session_id.as_str()) {
-                        self.permission_mode = Some(mode);
-                    }
+                // The write ran before the send: it stands whatever the send
+                // did. A failed one is what the send's error reports, and the
+                // chosen mode stays pending for the retry.
+                if let Some(ModeWrite {
+                    seq,
+                    result: Ok(mode),
+                }) = mode_write
+                {
+                    self.mode_confirmed(&session_id, seq, &mode);
                 }
                 self.on_sent(session_id, &message_id, text, result);
             }
-            Reply::ModeSet { session_id, result } => {
-                let is_current = self.current.as_deref() == Some(session_id.as_str());
-                match result {
-                    Ok(mode) => {
-                        // A read issued before this write is stale now.
-                        self.settings_gen += 1;
-                        if is_current {
-                            self.permission_mode = Some(mode.clone());
-                        }
+            Reply::ModeSet { session_id, write } => match write.result {
+                Ok(mode) => {
+                    if self.mode_confirmed(&session_id, write.seq, &mode) {
                         self.notify(format!("Permissions: {mode}"), Tone::Info);
                     }
-                    Err(e) => {
-                        self.notify(format!("Permissions unchanged: {e}"), Tone::Error);
-                        if is_current {
-                            self.load_settings();
-                        }
+                }
+                Err(e) => {
+                    self.notify(format!("Permissions unchanged: {e}"), Tone::Error);
+                    if self.current.as_deref() == Some(session_id.as_str()) {
+                        self.load_settings();
                     }
                 }
-            }
+            },
             Reply::QueueEdited {
                 session_id,
                 entry_id,
