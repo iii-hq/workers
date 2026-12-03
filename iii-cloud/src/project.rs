@@ -69,9 +69,7 @@ pub async fn folders_under(ctx: &Ctx, home: &Path, request: FoldersRequest) -> R
         .canonicalize()
         .map_err(|_| CloudError::invalid("no home folder"))?;
     let asked = match request.path.as_deref().map(str::trim) {
-        Some("~") => home.clone(),
-        Some(p) if p.starts_with("~/") => home.join(&p[2..]),
-        Some(p) => PathBuf::from(p),
+        Some(p) => under_home(&home, p),
         None => {
             let in_use = ctx.store.read(|s| {
                 s.project
@@ -142,8 +140,20 @@ pub async fn folders_under(ctx: &Ctx, home: &Path, request: FoldersRequest) -> R
     })
 }
 
+/// `~` and `~/x` as typed on the page, under `home`; any other path as it is.
+fn under_home(home: &Path, path: &str) -> PathBuf {
+    match path {
+        "~" => home.to_path_buf(),
+        p if p.starts_with("~/") => home.join(&p[2..]),
+        p => PathBuf::from(p),
+    }
+}
+
 pub async fn toplevel(path: &str) -> Res<PathBuf> {
-    let dir = Path::new(path);
+    let dir = &match std::env::var_os("HOME") {
+        Some(home) => under_home(Path::new(&home), path.trim()),
+        None => PathBuf::from(path),
+    };
     if !dir.is_dir() {
         return Err(CloudError::new(
             "NOT_A_GIT_REPO",
