@@ -1,5 +1,5 @@
 import { Skeleton } from '@iii-dev/console-ui'
-import { type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type PointerEvent, type ReactNode, useRef, useState } from 'react'
 import { axisTicks, barAt, barsWindow, brief, dayOf, rangeWords, stamp, stepWords, sum } from './loglines'
 import { plural } from './model'
 import { SectionCard } from './parts'
@@ -68,15 +68,6 @@ export function LogsChart({
     setCur(0)
     drag.current = null
   }
-  useEffect(() => {
-    const onEscape = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      drag.current = null
-      setSel(null)
-    }
-    document.addEventListener('keydown', onEscape)
-    return () => document.removeEventListener('keydown', onEscape)
-  }, [])
 
   const at = (clientX: number) => {
     const box = plot.current?.getBoundingClientRect()
@@ -158,6 +149,11 @@ export function LogsChart({
           ref={plot}
           role="group"
           aria-label={`Lines per ${stepWords(data.step_seconds)}`}
+          onKeyDown={(e) => {
+            if (e.key !== 'Escape') return
+            drag.current = null
+            setSel(null)
+          }}
           onPointerDown={down}
           onPointerMove={move}
           onPointerUp={up}

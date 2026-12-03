@@ -32,8 +32,19 @@ import {
   windowOf,
   zoneName,
 } from './loglines'
-import { envPageUrl, plural } from './model'
-import { Dot, ErrorPanel, InShell, NewTabHint, Notice, PathBar, PlaceTitle, SectionCard, StaleNotice } from './parts'
+import { envPageUrl, plural, type Tone } from './model'
+import {
+  Dot,
+  ErrorPanel,
+  InShell,
+  NewTabHint,
+  Notice,
+  PathBar,
+  PlaceTitle,
+  SectionCard,
+  StaleNotice,
+  StatePill,
+} from './parts'
 import { type AreaProps, LOG_LEVELS, LOG_SOURCES, type LogsFilter, pathOf, type RouteAt } from './route'
 import type { CloudLogPage, Health, LogHistogram } from './types'
 
@@ -50,6 +61,7 @@ type Row = { key: string; line?: LogLine; missed?: number }
 
 const LEVEL_LABEL = { debug: 'All levels', info: 'Info and above', warn: 'Warning and above', error: 'Error only' }
 const LEVEL_WORD: Record<string, string> = { debug: 'Debug', info: 'Info', warn: 'Warning', error: 'Error' }
+const LEVEL_TONE: Record<string, Tone> = { debug: 'ghost', info: 'ghost', warn: 'warn', error: 'alert' }
 /** What iii cloud calls the places a line comes from, in the words its Logs page uses. */
 const SOURCE_LABEL: Record<(typeof LOG_SOURCES)[number], string> = {
   build: 'Build',
@@ -360,9 +372,12 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
         >
           <span className="iii-cloud-lrow-time iii-cloud-mono">{l.time ? timeOf(l.time, !!trace) : ''}</span>
           <span className="iii-cloud-lrow-lvl">
-            <span className="iii-cloud-lvl" data-level={l.level ?? 'info'}>
-              {LEVEL_WORD[l.level ?? 'info'] ?? l.level}
-            </span>
+            <StatePill
+              state={{
+                label: LEVEL_WORD[l.level ?? 'info'] ?? l.level ?? '',
+                tone: LEVEL_TONE[l.level ?? 'info'] ?? 'ghost',
+              }}
+            />
           </span>
           <span className="iii-cloud-lrow-src">
             {SOURCE_LABEL[l.source as keyof typeof SOURCE_LABEL] ?? l.source ?? ''}

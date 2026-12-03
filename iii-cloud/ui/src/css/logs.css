@@ -305,25 +305,6 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-lrow-src {
   color: var(--color-ink-faint);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-lvl {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  color: var(--color-ink-faint);
-  font-size: 12px;
-  font-weight: 500;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-lvl[data-level='error'] {
-  background: var(--color-alert-muted);
-  color: var(--color-alert);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-lvl[data-level='warn'] {
-  background: var(--color-warn-muted);
-  color: var(--color-warn-strong);
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-lrow-src,
 [data-iii-ui='iii-cloud'] .iii-cloud-lrow-worker {
   overflow: hidden;
@@ -482,7 +463,7 @@
 
 /* ---- a phone ---- */
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body[data-page='logs'] .iii-cloud-panel-head {
-  padding: 0 14px;
+  padding-inline: 14px;
 }
 /* Search on its own row; the range and the filters under it; the row of filters scrolls sideways. */
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-logs-find > .iii-cloud-find {

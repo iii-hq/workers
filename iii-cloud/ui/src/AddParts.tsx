@@ -79,7 +79,7 @@ export function AddPage({
       <div className="iii-cloud-add-col" data-center={center ? '' : undefined}>
         {!narrow && back ? <BackLink onClick={back.onClick}>{back.label}</BackLink> : null}
         <div className="iii-cloud-add-head">
-          <h1 className="iii-cloud-add-title">{title}</h1>
+          <h1 className="iii-cloud-start-title">{title}</h1>
           {lead ? <p className="iii-cloud-add-lead">{lead}</p> : null}
         </div>
         {children}

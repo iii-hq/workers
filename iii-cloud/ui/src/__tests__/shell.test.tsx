@@ -272,7 +272,7 @@ describe('Manage', () => {
     const h = await mount(live, ctx({ at: 'start' }))
     await click(btn('Add a project'))
     expect(el.querySelector('aside[aria-label="Setup steps"]')).toBeNull()
-    expect(el.querySelector('.iii-cloud-add-title')?.textContent).toBe('Add a project')
+    expect(el.querySelector('.iii-cloud-add h1')?.textContent).toBe('Add a project')
     expect(el.querySelector('.iii-cloud-add-steps')).not.toBeNull()
     expect(text()).not.toContain('Choose how to start')
     await click(btn('Back to Projects'))

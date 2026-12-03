@@ -544,7 +544,12 @@ describe('the chart', () => {
     const h = await board('env-logs')
     const first = reads(h, '/logs').length
     const { fire } = await drag(3, 6)
-    await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    await act(
+      async () =>
+        void (el.querySelector('.iii-cloud-hist-bars') as HTMLElement).dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        ),
+    )
     expect(el.querySelector('.iii-cloud-hist-span')).toBeNull()
     await fire('pointerup', 6)
     expect(reads(h, '/logs')).toHaveLength(first)

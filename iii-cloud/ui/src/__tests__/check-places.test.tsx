@@ -7,7 +7,7 @@ import { type AgentStep, agentSteps } from '../agentView'
 import { CheckFound, FILTER_FROM, type FoundFilter, type FoundRow, filterFound } from '../CheckFound'
 import { FindField } from '../Find'
 import type { AgentRun } from '../types'
-import { btn, click, el, flush, root, text, type, usePage } from './util'
+import { btn, click, el, root, text, type, usePage } from './util'
 
 usePage()
 

@@ -69,7 +69,7 @@ describe('step 2: the review of a project iii cloud does not have yet (Ov16)', (
   it('the rows, filled with what the page found, and the step the person is on', async () => {
     await board('setup-new')
     expect(stepOf()).toBe('Add a project, step 2 of 3')
-    expect(el.querySelector('.iii-cloud-add-title')?.textContent).toBe('Put registry on iii cloud')
+    expect(el.querySelector('.iii-cloud-add h1')?.textContent).toBe('Put registry on iii cloud')
     expect(text()).toContain('iii cloud has no project built from iii-hq/registry yet.')
     expect(labels()).toEqual(['Folder', 'Project', 'First environment', 'Compose file', 'Your agent', 'GitHub'])
     expect(detail('Folder')).toMatchObject({
@@ -418,7 +418,7 @@ describe('step 2: iii cloud cannot see the repository on GitHub (Ov17)', () => {
 
   it('says so in place of the review, with what waits for the access; the agent imports it', async () => {
     const h = await open()
-    expect(el.querySelector('.iii-cloud-add-title')?.textContent).toBe("iii cloud can't see iii-hq/registry yet")
+    expect(el.querySelector('.iii-cloud-add h1')?.textContent).toBe("iii cloud can't see iii-hq/registry yet")
     expect(stepOf()).toBe('Add a project, step 2 of 3')
     expect(go()).toBeNull()
     expect(text()).toContain('Giving access needs an Owner or Admin of iii-hq on GitHub.')
@@ -525,7 +525,7 @@ describe('step 1: a folder on this machine (Ov14)', () => {
   it('lists the git folders with where each stands, and a folder with no GitHub remote cannot be picked', async () => {
     await mount(status, add, answers())
     expect(stepOf()).toBe('Add a project, step 1 of 3')
-    expect(el.querySelector('.iii-cloud-add-title')?.textContent).toBe('Add a project')
+    expect(el.querySelector('.iii-cloud-add h1')?.textContent).toBe('Add a project')
     expect(text()).toContain('Git folders in ~/workspaces')
     expect(text()).toContain('4 found')
     const row = (name: string) =>

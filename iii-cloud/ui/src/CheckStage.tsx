@@ -14,8 +14,6 @@ import {
   DialogTitle,
   Input,
   LiveRegion,
-  Panel,
-  PanelHeader,
   TerminalStream,
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
