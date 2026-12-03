@@ -651,6 +651,7 @@ rules:
   - fp::split
   - fp::join
   - fp::uniq
+  - fp::uniqBy
   - fp::size
   - fp::compact
   - fp::nth

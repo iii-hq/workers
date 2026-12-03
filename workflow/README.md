@@ -125,7 +125,7 @@ for each moved key.
 
 | Top-level key | Default | Meaning |
 |---|---|---|
-| `nodes` | required | One sub-agent session per node, keyed by node id. An id has no `#`, `.` or `/`. |
+| `nodes` | required | One sub-agent session per node (a [function node](#function-nodes) runs a function instead), keyed by node id. An id has no `#`, `.` or `/`. |
 | `input` | `null` | Any JSON. Every node without `reads` or `fanout` receives it. |
 | `output` | every unread node | A node id returns that result as is; an array of ids returns an object keyed by id. An unread node is one no other node names in `reads`, `fanout` or `when`: one returns its result as is, several an object keyed by id. A loop node or a loop body node returns its last pass; see [Loops](#loops). |
 | `max_concurrency` | `default_max_concurrency` in the `workflow` configuration entry; unset, the worker host's parallelism minus 2 (1 to 16) | Live node sessions at once (running, or reserved for a send); further ready nodes queue for a slot. At least 1. Start writes the value into the run's stored definition, so a change to the configuration key reaches new runs only, and a run stored before this default keeps no cap. A sub-run a node starts gets its own cap, not a share of its parent's. |
@@ -135,10 +135,10 @@ for each moved key.
 
 | Node key | Default | Meaning |
 |---|---|---|
-| `task` | required | The node's opening message. Its input follows as JSON, fenced as untrusted data. |
+| `task` | required unless `call` | The node's opening message. Its input follows as JSON, fenced as untrusted data. |
 | `reads` | the run `input` | A node id delivers that result as is (a text node as a JSON string, a fanout node as the array of its copies' results); `"<id>.<path>"` delivers one field of that node's JSON result, see [Reading one field](#reading-one-field); an array delivers an object keyed by each entry as written. The node runs after them. |
 | `fanout` | none | One copy per element of an array; see [Fanout](#fanout). |
-| `schema` | text node | JSON Schema, with a top-level `type`, of the JSON value the node delivers. Required on a node a `fanout` or `reads` path points at and on a loop node. |
+| `schema` | text node (a function node: unchecked JSON) | JSON Schema, with a top-level `type`, of the JSON value the node delivers. Required on a session node a `fanout` or `reads` path points at and on a loop node. On a function node it describes the `{"value": …}` object, so its `type` must be `"object"`. |
 | `model` | the caller's model | A model id from `router::models::list`; an unregistered id is refused at start. |
 | `provider` | the routed provider | Only with `model` or `profile`. |
 | `profile` | none | Agent profile id (lowercase letters, digits, `-` and `_`, at most 64 characters) sent as the harness `options.agent`. It excludes `system_prompt`, and a model it pins wins over `model`. |
@@ -154,7 +154,8 @@ for each moved key.
 | `phase` | none | Group counted in `workflow::status` `phases`. 1 to 80 characters. |
 | `loop` | none | Repeat this node and its `body` while a condition on a field of its result holds; see [Loops](#loops). |
 | `when` | none | Run the node only when a condition on another node's result holds, in `loop.while`'s shape with the node id first: `{"field": "triage.risk", "equals": "high"}`. Otherwise the node is `skipped`; see [Conditional nodes](#conditional-nodes). |
-| `skip_if_read_skipped` | `false` | `true`: the node is skipped too when a node it reads or gates on was skipped, so a skip passes down a chain. |
+| `skip_if_read_skipped` | `false` (implied on a `call` node outside a loop, where `false` does not turn it off) | `true`: the node is skipped too when a node it reads or gates on was skipped, so a skip passes down a chain. |
+| `call` | none | `{"function_id": "fp::…", "args": {…}}` in place of `task`: the node runs an fp transform on its input instead of a session, and is skipped when a node it reads was skipped; see [Function nodes](#function-nodes). |
 
 **The model.** A node that omits `model` and `provider` runs on the caller's
 model, read once at start from the caller session's `harness::status`
@@ -198,8 +199,9 @@ A fanout node runs one copy per element of an array.
 receives the run `input`. The node's result, for its readers and `output`, is
 the array of its copies' results in element order (the order written, for a
 written array); a failed copy of an `on_error: "continue"` node reads as
-`null`. A fanout cannot iterate another fanout's result: read it with a join
-node that returns one array.
+`null`. A fanout cannot iterate another fanout's result: flatten it with a
+[function node](#function-nodes), or read it with a join node that returns one
+array.
 
 Several critics, each with an angle, over one draft:
 
@@ -225,8 +227,9 @@ the entry as written: `"reads": ["plan.summary", "brief"]` delivers
 `{"plan.summary": …, "brief": …}`.
 
 - **At start**: the node needs a `schema`, as for a fanout path (a text node
-  has no fields), must not be a fanout node (its result is an array), and its
-  schema must declare every segment under `properties`. A level without
+  has no fields; a function node without one is read unchecked), must not be
+  a fanout node (its result is an array), and a `schema` it has must declare
+  every segment under `properties`. A level without
   `properties`, or with `additionalProperties`, `anyOf`, `$ref` and the like,
   is not checked.
 - **At run time** a field the result lacks, or a value on the way that is not
@@ -277,6 +280,99 @@ schema with `required` fields a status line cannot satisfy. Under
 `{"type": "object"}` alone, or any schema with no `required`, a status object
 such as `{"status": "waiting on build"}` sent after a refused
 `harness::observe` becomes the node's result.
+
+### Function nodes
+
+A node with `call` in place of `task` runs an fp value transform on its input
+inside the tick: no session, no model, no tokens. It does the plain code
+between agents: drop nulls, dedupe, flatten, count votes.
+
+```jsonc
+"dedupe": {"reads": "find", "call": {"function_id": "fp::uniqBy", "args": {"path": "/id"}}}
+```
+
+- **Input.** The function receives `call.args` plus `"value": <the node's
+  input>`: what a session node with the same `reads`, `fanout` or `loop`
+  receives. fp's transforms take their input at `value`, so `call.args` must
+  not hold one.
+- **Result.** The function's response as is: `{"value": <the transformed
+  value>}` for a transform. Readers pick the field: `"reads": "dedupe.value"`,
+  `"fanout": "flat.value"`, a loop `while` on `"field": "value…"`. The result
+  counts as JSON without a `schema`; with one it is checked against it, with
+  the validator `workflow-result::submit` uses. The schema describes the whole
+  response, so it is an object schema with the value under `properties.value`,
+  for example `{"type": "object", "properties": {"value": {"type": "array"}}}`;
+  start refuses a top-level `type` other than `"object"`. A null response, one
+  that fails `schema`, or one over the 1 MiB result cap fails the node.
+- **Keys.** Beside `call`: `reads`, `fanout`, `schema`, `loop`, `on_error`,
+  `when`, `skip_if_read_skipped`, `label`, `phase`. `task`, `model`,
+  `profile`, `provider`, `system_prompt`, `functions`, `filesystem_root`,
+  `timeout_ms`, `retries`, `read_only` and `effort` are refused.
+- **Skips.** A function node is skipped when a node it reads or gates on was
+  skipped, as if it set `skip_if_read_skipped: true`, since a transform cannot
+  take the `null` that node delivers; `skip_if_read_skipped: false` does not
+  turn this off. In a loop it is not: it receives `null` and its transform
+  fails, as a node of a loop cannot be skipped, so the run fails unless the
+  node has `on_error: "continue"`.
+- **Which functions.** fp value transforms only, the ones that answer
+  `{"value": …}` (`fp::compact`, `fp::flatten`, `fp::uniqBy`, `fp::countBy`,
+  …), since the call skips the approval gate and every pre-call hook.
+  `fp::pipe`, `fp::batch`, `fp::when`, `fp::condition`, every other fp
+  function and other workers' functions are refused at start; chain function
+  nodes for several steps. From an agent turn the caller session must be
+  allowed to call the function (an allow entry matches and no deny does), or
+  the start is refused. A namespaced entry such as `laptop/fp::*` never
+  grants the call and, as a deny, always refuses it, since the run's
+  namespace is not known at start. A function no worker registered is refused at
+  start, as an unknown model is, so the fp worker must be installed.
+- **Failure.** A call that errors, or runs longer than `dispatch_timeout_ms`,
+  fails the node at once: there is no retry, and `on_error` applies as for any
+  node. A function node holds no `max_concurrency` slot and adds nothing to the
+  run's `usage`. It settles in the tick that finds it ready; its readers start
+  on the next tick.
+
+A vote tally over three refuters:
+
+```jsonc
+{"nodes": {
+   "claim":  {"task": "State the claim in the run input as one sentence."},
+   "refute": {"fanout": ["r1", "r2", "r3"], "reads": "claim",
+              "task": "Try to refute the claim in `input`; `fanout_item` names your attempt.",
+              "schema": {"type": "object", "properties": {"verdict": {"enum": ["refuted", "holds"]}},
+                         "required": ["verdict"]}},
+   "vote":   {"reads": "refute", "call": {"function_id": "fp::countBy", "args": {"path": "/verdict"}}}}}
+```
+
+`vote` delivers `{"value": {"refuted": 2, "holds": 1}}`. It counts and does
+not decide: no fp transform picks the top key, so the node that reads the
+counts (or the caller) takes the majority from them.
+
+Findings deduped by key before one node fixes them:
+
+```jsonc
+{"nodes": {
+   "find":   {"task": "List the problems, each {\"id\", \"text\"}.", "schema": {"type": "array"}},
+   "dedupe": {"reads": "find", "call": {"function_id": "fp::uniqBy", "args": {"path": "/id"}}},
+   "fix":    {"reads": "dedupe.value", "task": "Fix every problem."}}}
+```
+
+`fp::uniqBy` keeps the first element per `id`; `"path": ""` compares whole
+elements, as `fp::uniq` does.
+
+A fanout over the files every copy of another fanout listed:
+
+```jsonc
+{"nodes": {
+   "scan": {"fanout": ["src", "docs"], "task": "List the files of this folder.",
+            "schema": {"type": "array", "items": {"type": "string"}}},
+   "flat": {"reads": "scan", "call": {"function_id": "fp::flatten"}},
+   "each": {"fanout": "flat.value", "task": "Review this file."}}}
+```
+
+`scan` delivers `[["a.rs", "b.rs"], ["README.md"]]`, `flat` delivers
+`{"value": ["a.rs", "b.rs", "README.md"]}`, and `each` runs one copy per file.
+On `on_error: "continue"` a failed `scan` copy reads as `null`; drop it first
+with `fp::compact`.
 
 ### Transient provider failures
 
@@ -340,8 +436,9 @@ without repeating calls that already returned, and to deliver its result.
   `output`, under its key). With `skip_if_read_skipped: true` a reader is
   skipped instead, so `"discover"` → `"plan"` (`when count gt 0`) →
   `"apply"` (`skip_if_read_skipped`) ends the run at once when `discover`
-  finds nothing. A fanout over a skipped node is always skipped: `null` has no
-  elements.
+  finds nothing. A fanout over a skipped node is always skipped, and so is a
+  function node outside a loop that reads one: `null` has no elements, and a
+  transform cannot take it.
 - A skipped output node makes a completed run's `result` `null`, as a failed
   one under `on_error: "continue"` does; `workflow::status` tells them apart.
   A node only a `when` reads is not unread, so name it in `output` to keep its

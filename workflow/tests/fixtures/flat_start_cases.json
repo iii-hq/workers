@@ -339,6 +339,32 @@
         },
         "output": { "from": "node:report" }
       }
+    },
+    {
+      "name": "function node dedupes a json node",
+      "request": {
+        "nodes": {
+          "find": { "task": "List the findings, each with an id.", "schema": { "type": "array" } },
+          "dedupe": { "reads": "find", "call": { "function_id": "fp::uniqBy", "args": { "path": "/id" } } }
+        }
+      },
+      "stored": {
+        "version": 1,
+        "nodes": {
+          "dedupe": {
+            "agent": { "output": { "type": "json" } },
+            "input": { "from": "node:find" },
+            "depends_on": ["find"],
+            "call": { "function_id": "fp::uniqBy", "args": { "path": "/id" } }
+          },
+          "find": {
+            "agent": { "output": { "type": "json", "schema": { "type": "array" } } },
+            "input": { "from": "run_input", "template": "List the findings, each with an id." },
+            "depends_on": []
+          }
+        },
+        "output": { "from": "node:dedupe" }
+      }
     }
   ]
 }

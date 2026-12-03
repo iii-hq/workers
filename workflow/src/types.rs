@@ -249,9 +249,25 @@ pub struct NodeDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<LoopCondition>,
     /// The node is skipped too when a node it depends on was skipped; otherwise
-    /// it runs and reads `null` there.
+    /// it runs and reads `null` there. Implied on a `call` node outside a loop.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_if_read_skipped: bool,
+    /// A function node: the tick calls this function with the node's input
+    /// instead of starting a session (`agent` is then only the JSON contract).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<CallSpec>,
+}
+
+/// The function a function node calls, settled inline by the tick: no session,
+/// no tokens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CallSpec {
+    /// An fp value transform, for example `fp::compact`.
+    pub function_id: String,
+    /// Arguments beside `value`, which carries the node's input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<serde_json::Map<String, Value>>,
 }
 
 /// A bounded do-while loop on the loop node. Pass `k` of a node runs as uid
