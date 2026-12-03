@@ -28,6 +28,42 @@ pub(crate) enum Gate {
     Absent,
 }
 
+/// Approval-gate discovery: what is known so far, and which request may
+/// still change it.
+#[derive(Debug, Default)]
+pub(crate) struct GateDiscovery {
+    gate: Gate,
+    generation: u64,
+}
+
+impl GateDiscovery {
+    pub(crate) fn gate(&self) -> Gate {
+        self.gate
+    }
+
+    /// A discovery request goes out: only its answer applies from now on.
+    pub(crate) fn request(&mut self) -> u64 {
+        self.generation += 1;
+        self.generation
+    }
+
+    /// A discovery answer: `Ok(true)` the gate runs, `Ok(false)` it does
+    /// not. Applied only for the latest request. A failure changes nothing:
+    /// an unknown gate stays unknown, so a recorded choice keeps holding its
+    /// messages. True when a result was applied.
+    pub(crate) fn answer(&mut self, generation: u64, result: Result<bool, ()>) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        match result {
+            Ok(true) => self.gate = Gate::Present,
+            Ok(false) => self.gate = Gate::Absent,
+            Err(()) => return false,
+        }
+        true
+    }
+}
+
 /// What a message to a session does about the session's recorded choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ModeGate {
@@ -242,7 +278,29 @@ impl ModeWrites {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gate, ModeGate, ModeWrites, mode_gate};
+    use super::{Gate, GateDiscovery, ModeGate, ModeWrites, mode_gate};
+
+    #[test]
+    fn only_the_latest_discovery_answer_applies_and_a_failure_keeps_holding() {
+        let mut discovery = GateDiscovery::default();
+        let first = discovery.request();
+        let second = discovery.request();
+        // The first request answers late: ignored.
+        let stale = discovery.answer(first, Ok(true));
+        // The latest one fails: the gate stays unknown.
+        let failed = discovery.answer(second, Err(()));
+        let gate = discovery.gate();
+        assert_eq!(
+            (
+                stale,
+                failed,
+                gate,
+                mode_gate(true, gate),
+                mode_gate(false, gate)
+            ),
+            (false, false, Gate::Pending, ModeGate::Hold, ModeGate::Send)
+        );
+    }
 
     #[test]
     fn a_recorded_choice_holds_its_send_until_the_gate_is_known() {

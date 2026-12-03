@@ -126,7 +126,11 @@ pub enum Reply {
         generation: u64,
         result: Outcome<Vec<SpanNode>>,
     },
-    Functions(Outcome<Vec<String>>),
+    /// Approval-gate discovery; only the latest request's answer applies.
+    Functions {
+        generation: u64,
+        result: Outcome<Vec<String>>,
+    },
     /// How many observers the current session owns.
     Observers {
         session_id: String,
