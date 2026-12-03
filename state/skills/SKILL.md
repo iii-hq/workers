@@ -2,9 +2,9 @@
 name: state
 tags: state, key-value, storage, observe, reactive
 description: >-
-  Shared, adapter-backed key/value store addressed by scope and key, with an
-  observable `state::on-changed` event so other functions run on every
-  create, update, or delete without polling.
+  Shared, adapter-backed key/value store addressed by scope and key; observe
+  `state::on-changed` to react to every create, update, or delete without
+  polling.
 ---
 
 # state
