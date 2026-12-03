@@ -51,12 +51,18 @@ pub enum NodeState {
     Done,
     Failed,
     Cancelled,
+    /// The node's `when` did not hold, or it passed on a skip: it never ran and
+    /// its readers receive `null`. Ended, and not a failure.
+    Skipped,
 }
 
 impl NodeState {
-    /// Done, Failed or Cancelled.
+    /// Done, Failed, Cancelled or Skipped.
     pub fn has_ended(self) -> bool {
-        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+        matches!(
+            self,
+            Self::Done | Self::Failed | Self::Cancelled | Self::Skipped
+        )
     }
 }
 
@@ -236,6 +242,16 @@ pub struct NodeDef {
     /// last pass.
     #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
     pub loop_spec: Option<LoopSpec>,
+    /// Runs the node only when this condition holds on another node's result:
+    /// `field` is `"<node id>.<path>"`, and that node is in `depends_on`. When it
+    /// does not hold (also when that node has no result), the node settles
+    /// `Skipped`. Not on a node of a loop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<LoopCondition>,
+    /// The node is skipped too when a node it depends on was skipped; otherwise
+    /// it runs and reads `null` there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_if_read_skipped: bool,
 }
 
 /// A bounded do-while loop on the loop node. Pass `k` of a node runs as uid
@@ -263,7 +279,8 @@ pub struct LoopSpec {
 }
 
 /// `field` of the loop node's result compared by exactly one operator. A missing
-/// field, a value of another type or a null result does not hold.
+/// field, a value of another type or a null result does not hold. A node's `when`
+/// uses the same shape, with `field` starting with the id of the node it reads.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LoopCondition {
@@ -564,7 +581,7 @@ pub struct NodeCheckpoint {
     /// its session counts the node's timeout from here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<i64>,
-    /// When the node reached Done, Failed or Cancelled (stamped on the next write).
+    /// When the node reached Done, Failed, Cancelled or Skipped (stamped on the next write).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<i64>,
     /// Transient-failure continues sent for this node uid, over all its attempts.

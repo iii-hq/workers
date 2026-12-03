@@ -279,6 +279,16 @@ describe('the Workflow section', () => {
     expect(container?.textContent).toContain('2.5k tokens · $0.500')
   })
 
+  it('names the skipped nodes of a phase', async () => {
+    LIST = ['r_kit']
+    RUNS.r_kit = {
+      ...KIT,
+      phases: { ...KIT.phases, refute: { total: 2, done: 0, failed: 0, running: 0, skipped: 2 } },
+    }
+    await render()
+    expect(phaseHeader('refute')?.getAttribute('aria-label')).toBe('refute phase, 2 skipped, 0 of 2 done (done)')
+  })
+
   it("lists a run's nodes under its phases, the current one open", async () => {
     LIST = ['r_kit']
     RUNS.r_kit = KIT

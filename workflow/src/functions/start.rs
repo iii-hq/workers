@@ -9,8 +9,8 @@ use crate::{
     ids::new_run_id,
     state,
     types::{
-        AgentSpec, FanoutSpec, InputFrom, InputSpec, LoopSpec, NodeDef, NotifySpec, OnError,
-        OutputFrom, OutputRef, RunStatus, WorkflowDef, WorkflowRunRecord,
+        AgentSpec, FanoutSpec, InputFrom, InputSpec, LoopCondition, LoopSpec, NodeDef, NotifySpec,
+        OnError, OutputFrom, OutputRef, RunStatus, WorkflowDef, WorkflowRunRecord,
     },
 };
 
@@ -200,6 +200,21 @@ struct Node {
     /// result, so readers still run and the run can complete; the error stays in
     /// `node_errors`. Retries run first; a run abort still cancels everything.
     on_error: Option<OnError>,
+    /// Run this node only when a condition holds on another node's result, in
+    /// `loop.while`'s shape: `{"field": "<id>.<path>", <one operator>}`, for
+    /// example `{"field": "triage.risk", "equals": "high"}`. The node runs after
+    /// `<id>`, which needs a `schema` that declares the field and lists it in
+    /// `required`. When the condition does not hold (also when `<id>` has no
+    /// result: it failed under `on_error: "continue"`, or was skipped), the node
+    /// is `skipped`: it never runs, it is not a failure, and its readers receive
+    /// `null` (a fanout node too). For if/else, give two nodes opposite
+    /// conditions. Not allowed on a node of a loop.
+    when: Option<LoopCondition>,
+    /// `true`: this node is skipped too when a node it reads (or gates on) was
+    /// skipped, so a skip passes down a chain. Default `false`: the node runs
+    /// and receives `null` for the skipped node. A fanout over a skipped node is
+    /// always skipped. Not allowed on a node of a loop.
+    skip_if_read_skipped: Option<bool>,
     /// Reasoning effort of the node's session: `off`, `minimal`, `low`, `medium`,
     /// `high` or `xhigh` (the provider maps a level the model lacks), or a
     /// provider-native string such as `max`, sent under the node's `provider` (so a
@@ -250,7 +265,7 @@ const SHAPE_HINT: &str = "Shape: {\"nodes\":{\"a\":{\"task\":\"<what a does>\"},
     does>\",\"reads\":\"a\"}},\"input\":<any JSON>}.\n\
     Node keys: task (required), reads, fanout, schema, model, profile, provider, system_prompt, \
     functions, filesystem_root, loop, label, phase, timeout_ms, retries, read_only, on_error, \
-    effort.\n\
+    when, skip_if_read_skipped, effort.\n\
     Top-level keys: nodes (required), input, output, max_concurrency, default_functions, \
     idempotency_key, title.\n\
     Omit `model` to run a node on your own model. Omit `output` to return every node no other \
@@ -287,6 +302,8 @@ const NODE_KEYS: &[&str] = &[
     "retries",
     "read_only",
     "on_error",
+    "when",
+    "skip_if_read_skipped",
     "effort",
 ];
 const MAX_LISTED_IDS: usize = 20;
@@ -336,10 +353,10 @@ fn key_type(key: &str) -> Option<(&'static [&'static str], &'static str)> {
             POLICY,
             "an allow-list array, a string, or {\"allow\":[…],\"deny\":[…]}",
         ),
-        "loop" | "notify" => (OBJECT, "an object"),
+        "loop" | "notify" | "when" => (OBJECT, "an object"),
         "timeout_ms" | "retries" | "max_concurrency" => (NUMBER, "a non-negative integer"),
         "on_error" => (STRING, "\"fail\" or \"continue\""),
-        "read_only" => (BOOL, "true or false"),
+        "read_only" | "skip_if_read_skipped" => (BOOL, "true or false"),
         _ => return None,
     })
 }
@@ -740,7 +757,7 @@ fn lower(w: RequestWire) -> StartRequest {
     fn node_ref(id: &str) -> String {
         format!("node:{id}")
     }
-    // Nodes another node names in `reads` or `fanout`; the rest are the default output.
+    // Nodes another node names in `reads`, `fanout` or `when`; the rest are the default output.
     let mut read: BTreeSet<&str> = BTreeSet::new();
     for (id, n) in &w.nodes {
         let fanout_src = match &n.fanout {
@@ -752,7 +769,13 @@ fn lower(w: RequestWire) -> StartRequest {
             .iter()
             .flat_map(NodeRefs::ids)
             .map(|r| r.split('.').next().unwrap_or(r));
-        read.extend(reads.chain(fanout_src).filter(|r| *r != id.as_str()));
+        let gate = n.when.as_ref().and_then(|c| c.field.split('.').next());
+        read.extend(
+            reads
+                .chain(fanout_src)
+                .chain(gate)
+                .filter(|r| *r != id.as_str()),
+        );
     }
     let unread: Vec<&String> = w
         .nodes
@@ -835,6 +858,8 @@ fn lower(w: RequestWire) -> StartRequest {
                 label: n.label,
                 phase: n.phase,
                 loop_spec: n.loop_spec,
+                when: n.when,
+                skip_if_read_skipped: n.skip_if_read_skipped.unwrap_or(false),
             };
             (id, node)
         })
@@ -927,8 +952,9 @@ fn start_response(
 // Validation
 // ---------------------------------------------------------------------------
 
-/// Fold each node's `input.from` / `fanout.over` `"node:<id>"` reads into its
-/// `depends_on` (deduped). A read is a data dependency, but scheduling consults only
+/// Fold each node's `input.from` / `fanout.over` `"node:<id>"` reads and the node
+/// its `when.field` names into its `depends_on` (deduped). A read is a data
+/// dependency, but scheduling consults only
 /// `depends_on` (see `dag::deps_done` / `ready_frontier`); aligning them here means a
 /// node never fires before a node it reads, and keeps `validate_def`'s cycle check
 /// honest about the graph that actually executes. Run BEFORE `validate_def`. Idempotent.
@@ -944,6 +970,9 @@ fn add_read_dependencies(def: &mut WorkflowDef) {
             && let Some(rest) = fanout.over.strip_prefix("node:")
         {
             refs.push(rest.split('.').next().unwrap_or(rest).to_string());
+        }
+        if let Some(when) = &node.when {
+            refs.extend(when.field.split('.').next().map(str::to_string));
         }
         for r in refs {
             if !node.depends_on.contains(&r) {
@@ -1012,8 +1041,11 @@ fn submit_blocked(def: &WorkflowDef) -> Option<String> {
 ///    (and `stall.field`) of the type the operator compares (string operands in
 ///    its enum), a body of distinct other nodes that all feed the loop node, at
 ///    most one loop per node, no fanout in a loop, and nothing outside the loop
-///    reads a body node.
+///    reads a body node; no node of a loop declares `when` or `skip_if_read_skipped`.
 ///    Runs before Rule 3 and reads `depends_on` after `add_read_dependencies`.
+/// 7. A `when` is well formed (`validate_when`): one operator, a field
+///    `"<id>.<path>"` naming another node that is not a fanout and has a `schema`
+///    declaring the path as for `loop.while`.
 pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
     // Rule 0a: supported schema version.
     if def.version != SUPPORTED_DEF_VERSION {
@@ -1291,6 +1323,9 @@ pub fn validate_def(def: &WorkflowDef) -> Result<(), WorkflowError> {
         }
     }
 
+    // Rule 7, before Rule 3: a gate on the node itself gets the `when` error.
+    validate_when(def).map_err(WorkflowError::InvalidDef)?;
+
     // Rule 6, before Rule 3: a body node reading its loop node gets the loop error.
     validate_loops(def).map_err(WorkflowError::InvalidDef)?;
 
@@ -1315,39 +1350,7 @@ fn validate_loops(def: &WorkflowDef) -> Result<(), String> {
             ));
         }
         let c = &spec.cond;
-        // (operator, the declared types it can hold on, its string operands)
-        let ops: Vec<(&str, &[&str], Vec<&str>)> = [
-            c.equals.as_deref().map(|v| ("equals", STRING, vec![v])),
-            c.not_equals
-                .as_deref()
-                .map(|v| ("not_equals", STRING, vec![v])),
-            c.one_of
-                .as_ref()
-                .map(|vs| ("in", STRING, vs.iter().map(String::as_str).collect())),
-            c.lt.as_ref().map(|_| ("lt", NUMBER, vec![])),
-            c.lte.as_ref().map(|_| ("lte", NUMBER, vec![])),
-            c.gt.as_ref().map(|_| ("gt", NUMBER, vec![])),
-            c.gte.as_ref().map(|_| ("gte", NUMBER, vec![])),
-            c.is.map(|_| ("is", BOOLEAN, vec![])),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        let [(op, types, values)] = ops.as_slice() else {
-            let given: Vec<&str> = ops.iter().map(|o| o.0).collect();
-            return Err(format!(
-                "node '{id}': loop.while takes exactly one operator of equals, not_equals, in, \
-                 lt, lte, gt, gte and is; got {}",
-                if given.is_empty() {
-                    "none".to_string()
-                } else {
-                    given.join(", ")
-                }
-            ));
-        };
-        if *types == STRING && (values.is_empty() || values.contains(&"")) {
-            return Err(format!("node '{id}': loop.while.{op} must not be empty"));
-        }
+        let op = cond_op(id, "loop.while", c)?;
         let output = node.agent.output.as_ref();
         if output.and_then(|o| o.get("type")).and_then(Value::as_str) != Some("json") {
             return Err(format!(
@@ -1357,7 +1360,15 @@ fn validate_loops(def: &WorkflowDef) -> Result<(), String> {
         let schema = output
             .and_then(|o| o.get("schema"))
             .filter(|s| s.is_object());
-        check_loop_field(id, "while", &c.field, op, types, values, schema)?;
+        check_loop_field(
+            id,
+            "loop.while",
+            &c.field,
+            &c.field,
+            "the node's",
+            op,
+            schema,
+        )?;
         if let Some(stall) = &spec.stall {
             // A stall over `max_repeats` passes could fire only when the repeats ran out.
             if stall.passes == 0 || stall.passes >= spec.max_repeats {
@@ -1367,7 +1378,16 @@ fn validate_loops(def: &WorkflowDef) -> Result<(), String> {
                     spec.max_repeats
                 ));
             }
-            check_loop_field(id, "stall", &stall.field, "stall", NUMBER, &[], schema)?;
+            let op = ("stall", NUMBER, vec![]);
+            check_loop_field(
+                id,
+                "loop.stall",
+                &stall.field,
+                &stall.field,
+                "the node's",
+                op,
+                schema,
+            )?;
         }
         let mut seen = BTreeSet::new();
         for b in &spec.body {
@@ -1392,9 +1412,17 @@ fn validate_loops(def: &WorkflowDef) -> Result<(), String> {
         }
     }
     for (m, c) in &group {
-        if def.nodes[*m].fanout.is_some() {
+        let node = &def.nodes[*m];
+        if node.fanout.is_some() {
             return Err(format!(
                 "node '{m}': a node of the loop '{c}' must not declare fanout"
+            ));
+        }
+        // A pass is all or none: a skipped pass would end the loop or leave a gap.
+        if node.when.is_some() || node.skip_if_read_skipped {
+            return Err(format!(
+                "node '{m}': a node of the loop '{c}' must not declare when or \
+                 skip_if_read_skipped"
             ));
         }
     }
@@ -1458,23 +1486,66 @@ fn validate_loops(def: &WorkflowDef) -> Result<(), String> {
     Ok(())
 }
 
-/// Rule 6 for a loop's `while.field` or `stall.field` (`key`): a dotted path that
-/// the loop node's `schema`, where it declares the path, types as one of `types`
-/// (`op` compares those only), with each of `values` in its `enum`, and lists in
-/// `required`.
+/// A condition's one operator: (operator, the declared types it can hold on, its
+/// string operands). `key` names the condition (`loop.while`, `when`) in errors.
+fn cond_op<'a>(
+    id: &str,
+    key: &str,
+    c: &'a LoopCondition,
+) -> Result<(&'static str, &'static [&'static str], Vec<&'a str>), String> {
+    let ops: Vec<(&str, &[&str], Vec<&str>)> = [
+        c.equals.as_deref().map(|v| ("equals", STRING, vec![v])),
+        c.not_equals
+            .as_deref()
+            .map(|v| ("not_equals", STRING, vec![v])),
+        c.one_of
+            .as_ref()
+            .map(|vs| ("in", STRING, vs.iter().map(String::as_str).collect())),
+        c.lt.as_ref().map(|_| ("lt", NUMBER, vec![])),
+        c.lte.as_ref().map(|_| ("lte", NUMBER, vec![])),
+        c.gt.as_ref().map(|_| ("gt", NUMBER, vec![])),
+        c.gte.as_ref().map(|_| ("gte", NUMBER, vec![])),
+        c.is.map(|_| ("is", BOOLEAN, vec![])),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let given: Vec<&str> = ops.iter().map(|o| o.0).collect();
+    let Ok([(op, types, values)]) = <[_; 1]>::try_from(ops) else {
+        return Err(format!(
+            "node '{id}': {key} takes exactly one operator of equals, not_equals, in, \
+             lt, lte, gt, gte and is; got {}",
+            if given.is_empty() {
+                "none".to_string()
+            } else {
+                given.join(", ")
+            }
+        ));
+    };
+    if types == STRING && (values.is_empty() || values.contains(&"")) {
+        return Err(format!("node '{id}': {key}.{op} must not be empty"));
+    }
+    Ok((op, types, values))
+}
+
+/// Rule 6 for a loop's `while.field` or `stall.field`, and Rule 7 for a `when`
+/// (`key`, the condition's full name): `field` as written; `path`, the dotted path
+/// into the result, which `owner`'s `schema` (`"the node's"`, `"node 'y's"`),
+/// where it declares the path, types as one of the types `op` compares, with each
+/// of its string operands in its `enum`, and lists in `required`.
 fn check_loop_field(
     id: &str,
     key: &str,
     field: &str,
-    op: &str,
-    types: &[&str],
-    values: &[&str],
+    path: &str,
+    owner: &str,
+    (op, types, values): (&str, &[&str], Vec<&str>),
     schema: Option<&Value>,
 ) -> Result<(), String> {
-    let segs: Vec<&str> = field.split('.').collect();
+    let segs: Vec<&str> = path.split('.').collect();
     if segs.iter().any(|s| s.is_empty()) {
         return Err(format!(
-            "node '{id}': loop.{key}.field must be a dotted path without empty segments; got \"{field}\""
+            "node '{id}': {key}.field must be a dotted path without empty segments; got \"{field}\""
         ));
     }
     let Some(schema) = schema else {
@@ -1483,12 +1554,12 @@ fn check_loop_field(
     match schema_at(schema, &segs) {
         Err(Some(seg)) => {
             return Err(format!(
-                "node '{id}': loop.{key}.field = \"{field}\" is not declared in the node's \
+                "node '{id}': {key}.field = \"{field}\" is not declared in {owner} \
                  schema (missing segment '{seg}')"
             ));
         }
         Ok(leaf) => {
-            // `dag::condition_holds` and `dag::stalled` never hold on another type.
+            // `dag::leaf_holds` and `dag::stalled` never hold on another type.
             let declared: Vec<&str> = match leaf.get("type") {
                 Some(Value::String(t)) => vec![t.as_str()],
                 Some(Value::Array(ts)) => ts.iter().filter_map(Value::as_str).collect(),
@@ -1499,7 +1570,7 @@ fn check_loop_field(
                 && !declared.iter().any(|t| types.contains(t))
             {
                 return Err(format!(
-                    "node '{id}': loop.{key}.field = \"{field}\" is declared as {}; `{op}` \
+                    "node '{id}': {key}.field = \"{field}\" is declared as {}; `{op}` \
                      compares {}s",
                     declared.join("|"),
                     types[0]
@@ -1515,7 +1586,7 @@ fn check_loop_field(
                     .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
                     .collect();
                 return Err(format!(
-                    "node '{id}': loop.{key}.{op} = \"{v}\" is not one of the values the \
+                    "node '{id}': {key}.{op} = \"{v}\" is not one of the values the \
                      schema declares for '{field}' ({})",
                     listed.join(", ")
                 ));
@@ -1529,15 +1600,63 @@ fn check_loop_field(
         } else {
             String::new()
         };
-        let without = if key == "stall" {
-            "counts as a stalled pass"
-        } else {
-            "ends the loop after one pass"
+        let without = match key {
+            "loop.stall" => "counts as a stalled pass",
+            "when" => "skips the node",
+            _ => "ends the loop after one pass",
         };
         return Err(format!(
-            "node '{id}': loop.{key}.field = \"{field}\" must be listed in the schema's \
+            "node '{id}': {key}.field = \"{field}\" must be listed in the schema's \
              `required`{at}; a result without it {without}"
         ));
+    }
+    Ok(())
+}
+
+/// Rule 7: a `when` names another, non-fanout JSON node as `"<id>.<path>"` and
+/// takes one operator whose field that node's schema declares, as `loop.while`
+/// does. Runs before Rule 3, which reports a cycle through the gate. Pure.
+fn validate_when(def: &WorkflowDef) -> Result<(), String> {
+    for (id, node) in &def.nodes {
+        let Some(c) = &node.when else {
+            continue;
+        };
+        let op = cond_op(id, "when", c)?;
+        let field = &c.field;
+        let Some((dep, path)) = field
+            .split_once('.')
+            .filter(|(dep, path)| !dep.is_empty() && !path.split('.').any(str::is_empty))
+        else {
+            return Err(format!(
+                "node '{id}': when.field must be \"<node id>.<field>\", a dotted path without \
+                 empty segments; got \"{field}\""
+            ));
+        };
+        let Some(producer) = def.nodes.get(dep) else {
+            return Err(format!(
+                "node '{id}': when.field names '{dep}', which is not a node"
+            ));
+        };
+        if dep == id {
+            return Err(format!(
+                "node '{id}': when.field names the node itself; a condition reads another \
+                 node's result"
+            ));
+        }
+        if producer.fanout.is_some() {
+            return Err(format!(
+                "node '{id}': when.field \"{field}\" picks a field, but '{dep}' is a fanout \
+                 node: its result is an array"
+            ));
+        }
+        let Some(output) = producer.agent.json_output() else {
+            return Err(format!(
+                "node '{id}': when reads '{dep}'s result, so '{dep}' needs a `schema`"
+            ));
+        };
+        let schema = output.get("schema").filter(|s| s.is_object());
+        let owner = format!("node '{dep}'s");
+        check_loop_field(id, "when", field, path, &owner, op, schema)?;
     }
     Ok(())
 }
@@ -4181,6 +4300,196 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
+    // Rule 7: when
+    // -----------------------------------------------------------------------
+
+    /// `triage` → `review`, gated on `triage.risk`, as a flat request.
+    fn when_request() -> Value {
+        json!({"nodes": {
+            "triage": {"task": "t", "schema": {"type": "object",
+                "properties": {"risk": {"type": "string", "enum": ["low", "high"]},
+                               "score": {"type": "integer"}},
+                "required": ["risk", "score"]}},
+            "review": {"task": "t", "when": {"field": "triage.risk", "equals": "high"}}
+        }})
+    }
+
+    fn when_err(edit: impl FnOnce(&mut Value)) -> String {
+        let mut v = when_request();
+        edit(&mut v);
+        let req: StartRequest = serde_json::from_value(v).expect("request parses");
+        validate_def(&req.definition)
+            .expect_err("definition should be rejected")
+            .to_string()
+    }
+
+    #[test]
+    fn a_when_folds_its_producer_into_depends_on_and_output() {
+        let req = parse(when_request());
+        let review = &req.definition.nodes["review"];
+        assert_eq!(review.depends_on, ["triage"]);
+        assert_eq!(review.input.from, InputFrom::from("run_input"));
+        assert_eq!(
+            review.when.as_ref().map(|c| c.field.as_str()),
+            Some("triage.risk")
+        );
+        assert!(!review.skip_if_read_skipped);
+        // A gate is a read: only `review` is the default output.
+        assert_eq!(
+            req.definition.output.from,
+            OutputFrom::One("node:review".into())
+        );
+        assert_eq!(
+            validate_def(&req.definition).map_err(|e| e.to_string()),
+            Ok(())
+        );
+        let mut v = when_request();
+        v["nodes"]["review"]["when"] = json!({"field": "triage.score", "gte": 3});
+        v["nodes"]["review"]["skip_if_read_skipped"] = json!(true);
+        let req = parse(v);
+        assert!(req.definition.nodes["review"].skip_if_read_skipped);
+        assert_eq!(
+            validate_def(&req.definition).map_err(|e| e.to_string()),
+            Ok(())
+        );
+        // An unknown operator is the condition's own parse error.
+        let err = refusal(json!({"nodes": {"a": {"task": "t"},
+            "b": {"task": "t", "when": {"field": "a.x", "matches": "y"}}}}));
+        assert!(err.contains("matches") && err.contains("Shape: "), "{err}");
+    }
+
+    #[test]
+    fn rejects_malformed_when() {
+        let when = |cond: Value| move |v: &mut Value| v["nodes"]["review"]["when"] = cond;
+        let cases: Vec<(Value, String)> = vec![
+            (
+                json!({"field": "triage.risk"}),
+                "when takes exactly one operator of equals, not_equals, in, lt, lte, gt, gte \
+                 and is; got none"
+                    .into(),
+            ),
+            (
+                json!({"field": "triage.risk", "equals": "high", "is": true}),
+                "when takes exactly one operator of equals, not_equals, in, lt, lte, gt, gte \
+                 and is; got equals, is"
+                    .into(),
+            ),
+            (
+                json!({"field": "triage.risk", "in": []}),
+                "when.in must not be empty".into(),
+            ),
+            (
+                json!({"field": "triage", "equals": "high"}),
+                "when.field must be \"<node id>.<field>\", a dotted path without empty \
+                 segments; got \"triage\""
+                    .into(),
+            ),
+            (
+                json!({"field": "triage..risk", "equals": "high"}),
+                "when.field must be \"<node id>.<field>\", a dotted path without empty \
+                 segments; got \"triage..risk\""
+                    .into(),
+            ),
+            (
+                json!({"field": "ghost.risk", "equals": "high"}),
+                "when.field names 'ghost', which is not a node".into(),
+            ),
+            (
+                json!({"field": "review.risk", "equals": "high"}),
+                "when.field names the node itself; a condition reads another node's result".into(),
+            ),
+            (
+                json!({"field": "triage.gone", "equals": "high"}),
+                "when.field = \"triage.gone\" is not declared in node 'triage's schema \
+                 (missing segment 'gone')"
+                    .into(),
+            ),
+            (
+                json!({"field": "triage.score", "equals": "3"}),
+                "when.field = \"triage.score\" is declared as integer; `equals` compares strings"
+                    .into(),
+            ),
+            (
+                json!({"field": "triage.risk", "equals": "medium"}),
+                "when.equals = \"medium\" is not one of the values the schema declares for \
+                 'triage.risk' (low, high)"
+                    .into(),
+            ),
+        ];
+        for (cond, msg) in cases {
+            let err = when_err(when(cond.clone()));
+            assert!(
+                err.contains(&format!("node 'review': {msg}")),
+                "{cond}: {err}"
+            );
+        }
+        let err = when_err(|v| {
+            v["nodes"]["triage"]["schema"]["required"] = json!(["risk"]);
+            v["nodes"]["review"]["when"] = json!({"field": "triage.score", "gt": 0});
+        });
+        assert!(
+            err.contains(
+                "node 'review': when.field = \"triage.score\" must be listed in the schema's \
+                 `required`; a result without it skips the node"
+            ),
+            "{err}"
+        );
+        let err = when_err(|v| {
+            v["nodes"]["triage"]
+                .as_object_mut()
+                .unwrap()
+                .remove("schema");
+        });
+        assert!(
+            err.contains(
+                "node 'review': when reads 'triage's result, so 'triage' needs a `schema`"
+            ),
+            "{err}"
+        );
+        let err = when_err(|v| {
+            v["nodes"]["list"] = json!({"task": "t", "fanout": ["x"], "schema": {"type": "object",
+                "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}});
+            v["nodes"]["review"]["when"] = json!({"field": "list.ok", "is": true});
+        });
+        assert!(
+            err.contains(
+                "node 'review': when.field \"list.ok\" picks a field, but 'list' is a fanout \
+                 node: its result is an array"
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn rejects_when_on_a_node_of_a_loop() {
+        for key in ["work", "verify"] {
+            for (k, v) in [
+                ("when", json!({"field": "gate.verdict", "equals": "go"})),
+                ("skip_if_read_skipped", json!(true)),
+            ] {
+                let err = loop_err(|d| {
+                    d["nodes"]["gate"] = json!({"agent": {"model": "m", "output": {"type": "json",
+                        "schema": {"type": "object", "properties": {"verdict": {"type": "string"}},
+                                   "required": ["verdict"]}}},
+                        "input": {"from": "run_input"}});
+                    d["nodes"][key][k] = v.clone();
+                });
+                assert!(
+                    err.contains(&format!(
+                        "node '{key}': a node of the loop 'verify' must not declare when or \
+                         skip_if_read_skipped"
+                    )),
+                    "{key}.{k}: {err}"
+                );
+            }
+        }
+        // Outside the loop, a node may gate on the loop node's last pass.
+        let mut v = loop_json();
+        v["nodes"]["report"]["when"] = json!({"field": "verify.verdict", "equals": "pass"});
+        assert_eq!(check_loop(v), Ok(()));
+    }
+
+    // -----------------------------------------------------------------------
     // The flat request: lowering, defaults, the shape pass
     // -----------------------------------------------------------------------
 
@@ -4502,6 +4811,14 @@ mod tests {
             (
                 node(json!({"read_only": "yes"})),
                 "node `a`: `read_only` must be true or false, not a string",
+            ),
+            (
+                node(json!({"when": "b.risk == high"})),
+                "node `a`: `when` must be an object, not a string",
+            ),
+            (
+                node(json!({"skip_if_read_skipped": 1})),
+                "node `a`: `skip_if_read_skipped` must be true or false, not a number",
             ),
             (
                 node(json!({"reads": []})),
