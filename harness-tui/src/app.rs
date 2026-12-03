@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 pub(crate) use self::field::ComposerOwner;
 use self::field::Field;
-use self::modes::{Gate, GateDiscovery, ModeGate, ModeWrites, mode_gate};
+use self::modes::{Discovery, Gate, GateDiscovery, ModeGate, ModeWrites, mode_gate};
 use self::outbox::{HELD_PREFIX, Held, Outbox};
 use self::sessions::SessionBook;
 use crate::composer::Composer;
@@ -3178,22 +3178,20 @@ impl App {
                     .as_ref()
                     .map(|functions| functions.iter().any(|f| f == "approval::list-pending"))
                     .map_err(|_| ());
-                if self.gate.answer(generation, present) {
-                    self.load_approvals();
-                    self.load_settings();
-                    self.gate_answered();
-                } else if result.is_err()
-                    && self
-                        .outbox
-                        .sessions()
-                        .iter()
-                        .any(|s| self.mode_writes.needs_mode(s))
-                {
-                    // The gate stays unknown: a recorded choice keeps holding.
-                    self.notify(
-                        "Could not check for approval-gate; messages wait for the chosen mode (:reload retries, :perm off sends without it)",
+                match self.gate.answer(generation, present) {
+                    Discovery::Applied => {
+                        self.load_approvals();
+                        self.load_settings();
+                        self.gate_answered();
+                    }
+                    // The latest request failed and the gate is still
+                    // unknown: a recorded choice keeps holding.
+                    Discovery::StillPending => self.notify(
+                        "Could not check for approval-gate; a chosen permission mode holds its messages until it is found (:reload retries, :perm off sends without it)",
                         Tone::Warn,
-                    );
+                    ),
+                    // A superseded request: no notice, no change.
+                    Discovery::Ignored => {}
                 }
             }
             Reply::Approvals { generation, result } => {

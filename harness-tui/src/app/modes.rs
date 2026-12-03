@@ -48,20 +48,34 @@ impl GateDiscovery {
     }
 
     /// A discovery answer: `Ok(true)` the gate runs, `Ok(false)` it does
-    /// not. Applied only for the latest request. A failure changes nothing:
-    /// an unknown gate stays unknown, so a recorded choice keeps holding its
-    /// messages. True when a result was applied.
-    pub(crate) fn answer(&mut self, generation: u64, result: Result<bool, ()>) -> bool {
+    /// not. A superseded request's answer, success or failure, changes
+    /// nothing. A failure of the latest one changes nothing either: an
+    /// unknown gate stays unknown (a recorded choice keeps holding), a known
+    /// one stays known.
+    pub(crate) fn answer(&mut self, generation: u64, result: Result<bool, ()>) -> Discovery {
         if generation != self.generation {
-            return false;
+            return Discovery::Ignored;
         }
         match result {
             Ok(true) => self.gate = Gate::Present,
             Ok(false) => self.gate = Gate::Absent,
-            Err(()) => return false,
+            Err(()) if self.gate == Gate::Pending => return Discovery::StillPending,
+            Err(()) => return Discovery::Ignored,
         }
-        true
+        Discovery::Applied
     }
+}
+
+/// What a discovery answer did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Discovery {
+    /// The latest request answered: the gate is known now.
+    Applied,
+    /// The latest request failed while the gate is still unknown: the only
+    /// answer worth a notice.
+    StillPending,
+    /// Superseded, or a failure that leaves a known gate as it was.
+    Ignored,
 }
 
 /// What a message to a session does about the session's recorded choice.
@@ -293,7 +307,7 @@ impl ModeWrites {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gate, GateDiscovery, ModeGate, ModeWrites, mode_gate};
+    use super::{Discovery, Gate, GateDiscovery, ModeGate, ModeWrites, mode_gate};
 
     #[test]
     fn perm_off_releases_even_after_its_choice_failed_until_a_new_choice() {
@@ -325,8 +339,11 @@ mod tests {
         let mut discovery = GateDiscovery::default();
         let first = discovery.request();
         let second = discovery.request();
-        // The first request answers late: ignored.
-        let stale = discovery.answer(first, Ok(true));
+        // The first request answers late, success or failure: ignored.
+        let stale = (
+            discovery.answer(first, Ok(true)),
+            discovery.answer(first, Err(())),
+        );
         // The latest one fails: the gate stays unknown.
         let failed = discovery.answer(second, Err(()));
         let gate = discovery.gate();
@@ -338,7 +355,27 @@ mod tests {
                 mode_gate(true, gate),
                 mode_gate(false, gate)
             ),
-            (false, false, Gate::Pending, ModeGate::Hold, ModeGate::Send)
+            (
+                (Discovery::Ignored, Discovery::Ignored),
+                Discovery::StillPending,
+                Gate::Pending,
+                ModeGate::Hold,
+                ModeGate::Send
+            )
+        );
+    }
+
+    #[test]
+    fn a_failed_rediscovery_leaves_a_known_gate_alone() {
+        let mut discovery = GateDiscovery::default();
+        let first = discovery.request();
+        let found = discovery.answer(first, Ok(true));
+        // :reload asks again, and that request fails.
+        let again = discovery.request();
+        let failed = discovery.answer(again, Err(()));
+        assert_eq!(
+            (found, failed, discovery.gate()),
+            (Discovery::Applied, Discovery::Ignored, Gate::Present)
         );
     }
 
