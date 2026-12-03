@@ -83,6 +83,10 @@ impl SessionBook {
         reason: Option<String>,
         now_ms: u64,
     ) -> bool {
+        // A deleted conversation records nothing any more.
+        if self.deleted.contains(session_id) {
+            return false;
+        }
         self.epoch += 1;
         self.effective.insert(
             session_id.to_string(),
@@ -92,9 +96,6 @@ impl SessionBook {
                 epoch: self.epoch,
             },
         );
-        if self.deleted.contains(session_id) {
-            return false;
-        }
         if let Some(i) = self.rows.iter().position(|s| s.session_id == session_id) {
             let mut meta = self.rows.remove(i);
             meta.status = status.to_string();
@@ -123,8 +124,12 @@ impl SessionBook {
         self.deleted.contains(session_id)
     }
 
+    /// The session was deleted: its row and everything known about it go,
+    /// and the tombstone keeps later events and reads from recording it.
     pub(crate) fn remove(&mut self, session_id: &str) {
         self.rows.retain(|s| s.session_id != session_id);
+        self.effective.remove(session_id);
+        self.meta.remove(session_id);
         self.deleted.insert(session_id.to_string());
     }
 
@@ -136,6 +141,10 @@ impl SessionBook {
         title: Option<String>,
         metadata: Option<Value>,
     ) -> bool {
+        // A deleted conversation records nothing any more.
+        if self.deleted.contains(session_id) {
+            return false;
+        }
         self.epoch += 1;
         let live = self.meta.entry(session_id.to_string()).or_default();
         live.epoch = self.epoch;
@@ -144,9 +153,6 @@ impl SessionBook {
         }
         if metadata.is_some() {
             live.metadata.clone_from(&metadata);
-        }
-        if self.deleted.contains(session_id) {
-            return false;
         }
         let Some(row) = self.rows.iter_mut().find(|s| s.session_id == session_id) else {
             return true;
@@ -345,6 +351,27 @@ mod tests {
         book.list_reply(vec![meta("a", "idle")], new_read);
         book.list_reply(vec![meta("a", "working")], old_read);
         assert_eq!(book.status("a"), Some("idle"));
+    }
+
+    #[test]
+    fn a_deleted_session_keeps_no_status_or_meta() {
+        let mut book = SessionBook::default();
+        book.created("gone");
+        book.status_event("gone", "working", None, 1);
+        book.meta_event("gone", Some("title".to_string()), None);
+        book.remove("gone");
+        // Late events for it record nothing.
+        let refresh = book.status_event("gone", "idle", None, 2);
+        book.meta_event("gone", Some("late".to_string()), None);
+        assert_eq!(
+            (
+                refresh,
+                book.status("gone"),
+                book.effective.len(),
+                book.meta.len()
+            ),
+            (false, None, 0, 0)
+        );
     }
 
     #[test]
