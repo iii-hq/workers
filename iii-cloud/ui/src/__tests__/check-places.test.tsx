@@ -1,13 +1,12 @@
 // What the Check place is made of: the findings card (kinds, find, folds, five then Show more), the shared search
-// field, the steps your agent is on, and its floating window.
+// field, and the steps your agent is on.
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { AgentFloat, FloatState, OnItButton, pillWords } from '../AgentFloat'
 import { type AgentStep, agentSteps } from '../agentView'
 import { CheckFound, FILTER_FROM, type FoundFilter, type FoundRow, filterFound } from '../CheckFound'
 import { FindField } from '../Find'
 import type { AgentRun } from '../types'
-import { btn, click, el, root, text, type, usePage } from './util'
+import { click, el, root, text, type, usePage } from './util'
 
 usePage()
 
@@ -238,91 +237,5 @@ describe('the steps your agent is on', () => {
       'check',
     ])
     expect(agentSteps({ ...base, at: 0 })[1].label).toBe('Fixing 4 problems')
-  })
-
-  it('says its pill in the step going on and how long it has been at it', () => {
-    expect(pillWords(agentSteps(base), 'working', '2 min')).toBe('Fixing problem 3 of 6 · 2 min')
-    expect(pillWords(agentSteps(base), 'asks', '2 min')).toBe('Waits for your answer · 2 min')
-    expect(pillWords([], 'working', '1 min')).toBe('Your agent · 1 min')
-  })
-})
-
-describe('the agent window', () => {
-  const props = (over: Partial<Parameters<typeof AgentFloat>[0]> = {}) => ({
-    small: false,
-    onSmall: vi.fn(),
-    label: 'Your agent, doing it for you',
-    title: 'Doing it for you',
-    sub: 'Your agent · 2 min so far · in its own copy',
-    steps: agentSteps(base),
-    last: 'edited worker-compose.yaml · +3 −1',
-    askFirst: false,
-    acts: <button type="button">Stop</button>,
-    pill: 'Fixing problem 3 of 6 · 2 min',
-    onChat: vi.fn(),
-    ...over,
-  })
-
-  it('floats with its steps, the one going on, what it did last, whether it asks first, and Stop', async () => {
-    await mount(<AgentFloat {...props()} />)
-    const w = el.querySelector('section[aria-label="Your agent, doing it for you"]') as HTMLElement
-    expect(w.querySelector('.iii-cloud-float-title b')?.textContent).toBe('Doing it for you')
-    expect([...w.querySelectorAll('.iii-cloud-steps > li')].map((s) => s.getAttribute('data-state'))).toEqual([
-      'done',
-      'now',
-      'next',
-      'next',
-      'next',
-    ])
-    expect(w.querySelector('[aria-current=step]')?.textContent).toContain('Fixing problem 3 of 6')
-    expect(w.querySelector('.iii-cloud-float-last')?.textContent).toBe('Lastedited worker-compose.yaml · +3 −1')
-    const ask = w.querySelector('input[type=checkbox]') as HTMLInputElement
-    // It says what was chosen; it does not change it from here.
-    expect(ask.checked).toBe(false)
-    expect(ask.disabled).toBe(true)
-    expect(w.querySelector('.iii-cloud-float-foot')?.textContent).toBe('Stop')
-  })
-
-  it('has no box for asking before a deploy when it never deploys, and no "Last" when there is none', async () => {
-    await mount(<AgentFloat {...props({ askFirst: null, last: null })} />)
-    expect(el.querySelector('input[type=checkbox]')).toBeNull()
-    expect(el.querySelector('.iii-cloud-float-last')).toBeNull()
-  })
-
-  it('is made small, and is a pill that opens it again', async () => {
-    const onSmall = vi.fn()
-    await mount(<AgentFloat {...props({ onSmall })} />)
-    await click(btn('Make it small'))
-    expect(onSmall).toHaveBeenCalledWith(true)
-    await mount(<AgentFloat {...props({ onSmall, small: true })} />)
-    expect(el.querySelector('section')).toBeNull()
-    const pill = el.querySelector('.iii-cloud-float-pill') as HTMLElement
-    expect(pill.textContent).toBe('Fixing problem 3 of 6 · 2 min')
-    await click(pill)
-    expect(onSmall).toHaveBeenLastCalledWith(false)
-  })
-
-  it('opens the chat from its head only when there is a chat', async () => {
-    const onChat = vi.fn()
-    await mount(<AgentFloat {...props({ onChat })} />)
-    await click(btn('Open the chat'))
-    expect(onChat).toHaveBeenCalled()
-    await mount(<AgentFloat {...props({ onChat: undefined })} />)
-    expect(btn('Open the chat')).toBeFalsy()
-  })
-
-  it('"Your agent is on it" shows and hides the window', async () => {
-    const onSmall = vi.fn()
-    const withState = (small: boolean) => (
-      <FloatState.Provider value={{ small, onSmall }}>
-        <OnItButton />
-      </FloatState.Provider>
-    )
-    await mount(withState(false))
-    expect(el.querySelector('button')?.getAttribute('aria-pressed')).toBe('true')
-    await click(el.querySelector('button'))
-    expect(onSmall).toHaveBeenCalledWith(true)
-    await mount(withState(true))
-    expect(el.querySelector('button')?.getAttribute('aria-pressed')).toBe('false')
   })
 })

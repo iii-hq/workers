@@ -726,7 +726,7 @@ describe('the deployment', () => {
     await mount(fixing, ctx({ at: 'deploy', env: DEV.id, deploy: 'dep-6' }))
     // Its bar says what it does, over the failure it works on; the check comes when its fix is checked.
     expect(title()).toBe('The search worker ran out of memory while starting')
-    expect(region('Your agent')?.textContent).toContain('Your agent is fixing this failure')
+    expect(region('Your agent')?.textContent).toContain('Working')
     expect(region('Your agent')?.textContent).toContain('Reading the log')
     expect(text()).toContain('Next: its fix is checked, then you confirm the deploy.')
     expect(region('Problems')).toBeNull()
@@ -895,10 +895,10 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
     await mount({ ...status(blocked), agent: { ...agent('working'), kind: 'deploy_fix' } } as Status, at, cloudList())
     expect(agentButtons()).toEqual(['Your agent is on it'])
     // The window, open (not the pill), is the one place that says the agent works: no bar repeats it.
-    expect(region('Your agent')?.classList.contains('iii-cloud-float')).toBe(true)
+    expect(region('Your agent')?.classList.contains('iii-cloud-mini')).toBe(true)
     expect(el.querySelectorAll('[aria-label="Your agent"]')).toHaveLength(1)
     // Minimized, it stays a pill until "Your agent is on it" opens it again.
-    await click(btn('Make it small'))
+    await click(btn('Minimize'))
     expect(region('Your agent')).toBeNull()
     await click(btn('Your agent is on it'))
     expect(region('Your agent')).toBeTruthy()

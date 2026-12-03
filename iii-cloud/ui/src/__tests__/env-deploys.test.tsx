@@ -293,9 +293,7 @@ describe("a failed deployment's record (Env3)", () => {
     })
     await mount(status, ctx({ at: 'env', env: DEV.id, deploy: 'dep-1' }, 2), cloud)
     await settle()
-    expect(el.querySelector('section[aria-label="Your agent"]')?.textContent).toContain(
-      'Your agent is fixing this failure',
-    )
+    expect(el.querySelector('section[aria-label="Your agent"]')?.textContent).toContain('Working')
   })
 
   it('a failure with no failed step keeps its hint, its lines and the links, under the steps', async () => {
@@ -346,7 +344,7 @@ describe("a failed deployment's record (Env3)", () => {
     await settle()
     expect(btn('Fix with your agent')).toBeNull()
     const bar = el.querySelector('section[aria-label="Your agent"]')
-    expect(bar?.textContent).toContain('Your agent is fixing this failure')
+    expect(bar?.textContent).toContain('Working')
     // Its chat button needs a console that opens chats (this one has none); Stop is always there.
     expect([...(bar?.querySelectorAll('button') ?? [])].map((b) => b.textContent)).toContain('Stop')
     expect(text()).toContain('Next: its fix is checked, then you confirm the deploy.')
@@ -372,7 +370,7 @@ describe("a failed deployment's record (Env3)", () => {
     await mount(asks, ctx({ at: 'env', env: DEV.id, deploy: 'dep-2' }, 2), cloud)
     await settle()
     const asking = el.querySelector('section[aria-label="Your agent"]')
-    expect(asking?.textContent).toContain('Your agent is waiting for your answer')
+    expect(asking?.textContent).toContain('Asks you')
     expect(asking?.textContent).toContain('Push it?')
   })
 

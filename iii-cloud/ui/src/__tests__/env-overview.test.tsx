@@ -1009,8 +1009,8 @@ describe('"Do it for me" on the Next card: every state, while no agent is at wor
     const working = { ...dev(), agent: { ...agent('working'), kind: 'deploy_fix' as const } } as Status
     await mount(working, ctx({ at: 'env', env: ENV.id }), cloudAnswers({}))
     await settle()
-    expect(el.querySelector('section[aria-label="Your agent"].iii-cloud-float')).toBeTruthy()
-    expect(el.querySelector('.iii-cloud-float-pill')).toBeNull()
+    expect(el.querySelector('section[aria-label="Your agent"].iii-cloud-mini')).toBeTruthy()
+    expect(el.querySelector('.iii-cloud-mini-pill')).toBeNull()
   })
 
   it('on a failed deployment it is "Fix with your agent" alone: one agent button, not two', async () => {

@@ -244,14 +244,16 @@ export const canOpenChat = (host: Host) =>
   !!(host.chat?.openConversation || host.panels?.openScreen || host.chat?.selectConversation)
 
 /**
- * Brings a session's chat forward without a second pane: `openConversation` reuses a pane that already shows it,
- * `openScreen` places or reuses a screen, and a host with neither selects the conversation.
+ * Brings a session's chat forward beside the page, without a second pane: `openScreen` takes the column that already
+ * shows a session chat next to the page, else places one there (the page stays); a console without it opens the
+ * conversation in its own pane, and one with neither selects it.
  */
 export function openChatFor(host: Host, sessionId: string): boolean {
   const chat = host.chat
   try {
-    if (chat?.openConversation) chat.openConversation(sessionId)
-    else if (host.panels?.openScreen) host.panels.openScreen({ screen: `chat:${sessionId}` })
+    if (host.panels?.openScreen)
+      host.panels.openScreen({ screen: `chat:${sessionId}`, relativeTo: 'ext:iii-cloud', reuseBeside: true })
+    else if (chat?.openConversation) chat.openConversation(sessionId)
     else if (chat?.selectConversation) chat.selectConversation(sessionId)
     else return false
     return true

@@ -4,11 +4,11 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle } from '@iii-dev/console-ui'
 import { Bot } from 'lucide-react'
 import { useState } from 'react'
-import { OnItButton } from './AgentFloat'
 import { isLaunching, setLaunch, useLaunch } from './asked'
 import { retryPayload } from './CheckStage'
 import { handOff } from './handoff'
 import { hubOf, useActions } from './hub'
+import { OnItButton } from './miniState'
 import { agentOn, recommendedMode } from './model'
 import type { AutoMode, Check, Status } from './types'
 
@@ -21,6 +21,27 @@ const CHOICES: Record<AutoMode, { label: string; what: string }> = {
     label: 'Get it production-ready',
     what: 'Your agent fixes what is its to fix and asks you for every real value. It never deploys production: you do, on this page.',
   },
+}
+
+/**
+ * The status with a check of the selected environment, for a hand-off that starts from one (the worker refuses it
+ * without). A new environment has none yet (canvas Ov18): read iii cloud's plan for it here, the run is the agent's
+ * first step. Through the hub, as Check now: the compose file the person picked, the wait a check gets, and its
+ * refusal kept for the page. Null when the read was refused (the page says why).
+ */
+export async function withCheck(
+  host: Host,
+  status: Status,
+  actions: ReturnType<typeof useActions>,
+): Promise<Status | null> {
+  const envId = status.project?.environment?.id ?? ''
+  if (status.check?.environment_id === envId) return status
+  setLaunch({ kind: 'launching' })
+  const check = await actions.call<Check>('check', 'iii-cloud::check', { ...retryPayload(host, status), run: false })
+  const refused = check ? null : hubOf(host).checkError(envId)
+  // The hand-off sets its own launch, and refuses while one is going.
+  setLaunch(refused ? { kind: 'refused', error: refused } : null)
+  return check ? { ...status, check } : null
 }
 
 export function AutoButton({ host, status }: { host: Host; status: Status }) {
@@ -37,23 +58,8 @@ function AskAuto({ host, status }: { host: Host; status: Status }) {
     // A second click while the first is going would hand off twice.
     if (isLaunching()) return
     setAsking(false)
-    let from = status
-    // The whole way starts from a check of the environment (the worker refuses it without one). A new environment has
-    // none yet (canvas Ov18): read iii cloud's plan for it here, the run is the agent's first step. Through the hub, as
-    // Check now: the compose file the person picked, the wait a check gets, and its refusal kept for the page.
-    const envId = status.project?.environment?.id ?? ''
-    if (status.check?.environment_id !== envId) {
-      setLaunch({ kind: 'launching' })
-      const check = await actions.call<Check>('check', 'iii-cloud::check', {
-        ...retryPayload(host, status),
-        run: false,
-      })
-      const refused = check ? null : hubOf(host).checkError(envId)
-      // The hand-off below sets its own launch, and refuses while one is going.
-      setLaunch(refused ? { kind: 'refused', error: refused } : null)
-      if (!check) return
-      from = { ...status, check }
-    }
+    const from = await withCheck(host, status, actions)
+    if (!from) return
     // The click path: the chat opens in front with the message ready, so the person picks the model and sends it.
     void handOff(host, from, 'auto', undefined, undefined, undefined, { mode })
   }

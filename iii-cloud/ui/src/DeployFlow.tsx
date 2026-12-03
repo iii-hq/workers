@@ -17,7 +17,6 @@ import {
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Check, ChevronDown, ChevronUp, Circle, CircleCheck, CircleDot, Copy, TriangleAlert, X } from 'lucide-react'
 import { type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react'
-import { OnItButton } from './AgentFloat'
 import { AgentBar } from './AgentRow'
 import { inlineFailureBar } from './agentView'
 import { type Cloud, cloudWrite, useCloud } from './api'
@@ -41,6 +40,7 @@ import { handOff } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
 import { logsQuery, plain } from './loglines'
 import { Deleted } from './Manage'
+import { OnItButton } from './miniState'
 import {
   agentOn,
   ago,

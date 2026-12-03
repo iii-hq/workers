@@ -815,3 +815,17 @@ export type Proposal = {
   /** A rollback's preview; null for cancel and retry. */
   preview: { returns: string[]; stays: string[]; side_effects: string[]; queue: string | null } | null
 }
+
+/** One compact line of the agent's chat (`iii-cloud::agent::feed`), secrets redacted. */
+export type FeedLine = { id: string; role: 'agent' | 'person' | 'tool'; text: string }
+
+/** A question of the agent's that is open, with its choices; `recommended` is the agent's own preference. */
+export type FeedAsk = {
+  question_id: string
+  question: string
+  choices: { label: string; description?: string; recommended: boolean }[]
+  /** One question, one pick: the mini chat can answer it; any other is answered in the chat. */
+  answerable: boolean
+}
+
+export type AgentFeed = { session_id: string | null; lines: FeedLine[]; asks: FeedAsk[] }

@@ -5,7 +5,6 @@ import type { Host } from '@iii-dev/console-ui'
 import { act } from 'react'
 import { describe, expect, it, type Mock, vi } from 'vitest'
 import { LaunchNote } from '../AgentRow'
-import { WithAgentWindow } from '../AgentWindow'
 import { setLaunch } from '../asked'
 import { CheckStage, deployLockReason, retryPayload } from '../CheckStage'
 import { findings } from '../findings'
@@ -16,6 +15,7 @@ import { DEV, live6, serving5 } from '../fixtures/deploy'
 import { rcValues, valueItem } from '../fixtures/values'
 import { handOff } from '../handoff'
 import { hubOf, useStatus } from '../hub'
+import { WithMiniChat } from '../MiniChat'
 import { agentAsks, checklist, handoffMessage, notConnected, openProblems, runTail, wayOf } from '../model'
 import { secretLike, waitingElsewhere } from '../parts'
 import type { Route } from '../route'
@@ -38,10 +38,10 @@ function Live({
 }) {
   const { status } = useStatus(props.host, { refresh: false })
   return status ? (
-    <WithAgentWindow host={props.host} status={status}>
+    <WithMiniChat host={props.host} status={status} go={props.go}>
       <LaunchNote check={status.check?.id} />
       <CheckStage {...props} status={status} narrow={narrow} />
-    </WithAgentWindow>
+    </WithMiniChat>
   ) : null
 }
 
@@ -417,27 +417,26 @@ describe('Your agent', () => {
     expect(pane()?.textContent).toContain('The message is in the chat. Send it to start your agent.')
   })
 
-  it('working: its bar on top (what it does, how long and where, Open chat and Stop together), its row marked fixing', async () => {
+  it('working: its window (steps, what it did last, Stop and Open full chat), its row marked fixing', async () => {
     const openScreen = vi.fn()
     const h = await stage(B('deploy-fixing'), { 'iii-cloud::handoff::stop': {} }, { openScreen })
     const bar = region('Your agent')
-    expect(bar?.textContent).toMatch(/Your agent is fixing 1 problem/)
-    // One line under the title; what it did last is the Last box's, said once.
-    expect(bar?.querySelector('.iii-cloud-float-title .iii-cloud-desc')?.textContent).toBe(
-      'Your agent · 4 min so far · in its own copy',
+    expect(bar?.querySelector('.iii-cloud-mini-head')?.textContent).toMatch(/Your agentWorking· 4 min/)
+    // What it did last (the feed has none here: the status's own line) is one of its lines.
+    expect(bar?.querySelector('.iii-cloud-mini-lines')?.textContent).toContain(
+      'Removing pg_stat_statements from 0008_trgm.sql',
     )
-    expect(bar?.textContent).toMatch(/LastRemoving pg_stat_statements from 0008_trgm.sql/)
     // The window floats over the page: the page stays whole under it, the check and the list are still there.
     const kids = [...(el.querySelector('.iii-cloud-cs')?.children ?? [])]
     expect(el.querySelector('.iii-cloud-cs')?.contains(bar as Element)).toBe(false)
-    expect(bar?.closest('.iii-cloud-float-slot')?.parentElement?.lastElementChild).toBe(
-      bar?.closest('.iii-cloud-float-slot'),
+    expect(bar?.closest('.iii-cloud-mini-slot')?.parentElement?.lastElementChild).toBe(
+      bar?.closest('.iii-cloud-mini-slot'),
     )
     expect(kids.indexOf(region('What the check found') as Element)).toBeGreaterThan(-1)
-    // Its two actions are together, at its foot.
-    expect([...(bar?.querySelectorAll('.iii-cloud-float-foot button') ?? [])].map((b) => b.textContent)).toEqual([
-      'Talk to it in the chat',
+    // Stop and the way into the full chat are together, at its foot.
+    expect([...(bar?.querySelectorAll('.iii-cloud-mini-foot button') ?? [])].map((b) => b.textContent)).toEqual([
       'Stop',
+      'Open full chat',
     ])
     const lines = agentLines()
     expect(lines).toHaveLength(1)
@@ -446,7 +445,7 @@ describe('Your agent', () => {
     expect(pane()?.textContent).toContain('Your agent is fixing this')
     expect(btn('Ask your agent to fix it')).toBeNull()
     await click(btn('Open chat'))
-    expect(openScreen).toHaveBeenCalledWith({ screen: 'chat:sess-1' })
+    expect(openScreen).toHaveBeenCalledWith({ screen: 'chat:sess-1', relativeTo: 'ext:iii-cloud', reuseBeside: true })
     await click(btn('Stop'))
     expect(el.querySelector('[role=alertdialog]')?.textContent).toContain(
       'Its commits so far stay on iii-cloud/ready-dev.',
@@ -1917,9 +1916,9 @@ describe('small things the review found', () => {
     await stage(none, {}, { openScreen: vi.fn() })
     expect(title()).toBe('Your agent asks you one thing')
     expect(region('Your agent')?.textContent).toContain(text)
-    expect(region('Your agent')?.textContent).toContain('waiting for your answer')
+    expect(region('Your agent')?.textContent).toContain('Asks you')
     // Its question is the bar's, with the way to answer it; the problems list has no row for it.
-    expect(btn('Answer in the chat')).toBeTruthy()
+    expect(btn('Open full chat')).toBeTruthy()
     expect(el.querySelectorAll('li.iii-cloud-cs-prow')).toHaveLength(0)
   })
 
@@ -2050,7 +2049,7 @@ describe('an agent that ended its turn waiting on a wake', () => {
     await stage(waiting(), {}, { openScreen })
     const t = region('Your agent')?.textContent ?? ''
     expect(t).toContain('Your agent is not working on this. Tell it in the chat, or check again.')
-    const open = [...el.querySelectorAll('button')].filter((b) => b.textContent === 'Open chat')
+    const open = [...el.querySelectorAll('button')].filter((b) => b.textContent === 'Open full chat')
     expect(open).toHaveLength(1)
     await click(open[0])
     expect(openScreen).toHaveBeenCalled()
@@ -2095,7 +2094,7 @@ describe('an agent that ended its turn waiting on a wake', () => {
     await stage(q)
     expect(title()).toMatch(/your agent asks you one thing$/)
     expect(title()).not.toMatch(/is fixing/)
-    expect(region('Your agent')?.textContent).toContain('waiting for your answer')
+    expect(region('Your agent')?.textContent).toContain('Asks you')
     expect(region('Your agent')?.textContent).toContain('Keep path://?')
     expect(region('Your agent')?.textContent).not.toMatch(/working \d+ min/)
   })
@@ -2138,7 +2137,7 @@ describe('an agent that ended its turn waiting on a wake', () => {
 
   it('the worker\'s own wake texts read "waits for …", a long label is cut at 80 characters', async () => {
     const w = passedRun(waiting(true))
-    const barTitle = () => region('Your agent')?.querySelector('.iii-cloud-float-title b')?.textContent
+    const barTitle = () => region('Your agent')?.querySelector('.iii-cloud-mini-note > span')?.textContent
     await stage({ ...w, agent: { ...w.agent!, waiting_for: 'the check to end' } })
     expect(barTitle()).toBe('Your agent waits for the check to end')
     await stage({ ...w, agent: { ...w.agent!, waiting_for: 'x'.repeat(200) } })
@@ -2330,7 +2329,7 @@ describe("the run's last lines", () => {
 
   it('an agent that works still says it works', async () => {
     await stage({ ...rcFixing, agent: { ...rcFixing.agent!, state: 'working' as const } })
-    expect(region('Your agent')?.textContent).toMatch(/Your agent is fixing \d+ problems?/)
+    expect(region('Your agent')?.textContent).toMatch(/Working· \d+ minRead the check/)
   })
 })
 
@@ -2817,14 +2816,14 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
     const bar = region('Your agent')
     // Its window floats over the page, whole under it; the question is in it, and its two actions together.
     expect(el.querySelector('.iii-cloud-cs')?.contains(bar as Element)).toBe(false)
-    expect(bar?.closest('.iii-cloud-float-slot')?.parentElement?.lastElementChild).toBe(
-      bar?.closest('.iii-cloud-float-slot'),
+    expect(bar?.closest('.iii-cloud-mini-slot')?.parentElement?.lastElementChild).toBe(
+      bar?.closest('.iii-cloud-mini-slot'),
     )
-    expect(bar?.textContent).toContain('Your agent is waiting for your answer')
-    expect(bar?.textContent).toContain('Keep Node and pnpm?')
-    expect([...(bar?.querySelectorAll('.iii-cloud-float-foot button') ?? [])].map((b) => b.textContent)).toEqual([
-      'Answer in the chat',
+    expect(bar?.textContent).toContain('Asks you')
+    expect(bar?.querySelector('.iii-cloud-mini-ask')?.textContent).toContain('Keep Node and pnpm?')
+    expect([...(bar?.querySelectorAll('.iii-cloud-mini-foot button') ?? [])].map((b) => b.textContent)).toEqual([
       'Stop',
+      'Open full chat',
     ])
     // Not started: there is no bar. Fixing starts in the detail of a row, a secondary button (one primary per view).
     await stage(B('deploy-problems'))
@@ -3016,7 +3015,7 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
 
     it('A: the deploy-fix agent at work shows its window on the passed check, with no "Send to your agent"', async () => {
       await stage(production({ pr: null, deploys: [held], agent: deployFixer }))
-      expect(region('Your agent')?.className).toBe('iii-cloud-float')
+      expect(region('Your agent')?.className).toBe('iii-cloud-mini')
       expect(btn('Send to your agent')).toBeNull()
       expect(btn('Do it for me')).toBeNull()
     })
@@ -3756,8 +3755,8 @@ describe('your agent doing it for you', () => {
   it('is a window over the page, with its steps and Stop; "Your agent is on it" takes the place of "Do it for me"', async () => {
     await stage(fixing())
     const w = region('Your agent') as HTMLElement
-    expect(w.className).toBe('iii-cloud-float')
-    expect(w.querySelector('.iii-cloud-float-title b')?.textContent).toBe('Your agent is fixing 1 problem')
+    expect(w.className).toBe('iii-cloud-mini')
+    expect(w.querySelector('.iii-cloud-mini-head')?.textContent).toMatch(/^Your agentWorking· \d+ min/)
     expect([...w.querySelectorAll('.iii-cloud-steps > li')].map((s) => s.getAttribute('data-state'))).toEqual([
       'done',
       'now',
@@ -3772,13 +3771,13 @@ describe('your agent doing it for you', () => {
 
   it("is made small, a pill with the step going on; the head's button or the pill opens it again", async () => {
     await stage(fixing())
-    await click(btn('Make it small'))
+    await click(btn('Minimize'))
     expect(region('Your agent')).toBeNull()
-    expect(el.querySelector('.iii-cloud-float-pill')?.textContent).toMatch(/^Fixing problem 1 of 1 · \d+ min$/)
+    expect(el.querySelector('.iii-cloud-mini-pill')?.textContent).toBe('Working · step 2 of 3')
     expect(btn('Your agent is on it')?.getAttribute('aria-pressed')).toBe('false')
-    await click(el.querySelector('.iii-cloud-float-pill'))
+    await click(el.querySelector('.iii-cloud-mini-pill'))
     expect(region('Your agent')).toBeTruthy()
-    await click(btn('Make it small'))
+    await click(btn('Minimize'))
     await click(btn('Your agent is on it'))
     expect(region('Your agent')).toBeTruthy()
   })
@@ -3797,10 +3796,7 @@ describe('your agent doing it for you', () => {
       }) as Status
     await stage(auto(false))
     const w = region('Your agent, doing it for you') as HTMLElement
-    expect(w.querySelector('.iii-cloud-float-title b')?.textContent).toBe('Doing it for you')
-    expect(w.querySelector('.iii-cloud-float-title .iii-cloud-desc')?.textContent).toMatch(
-      /^Your agent · \d+ min so far · in its own copy$/,
-    )
+    expect(w.querySelector('.iii-cloud-mini-head')?.textContent).toMatch(/^Your agentWorking· \d+ min/)
     expect(
       [...w.querySelectorAll('.iii-cloud-steps > li b, .iii-cloud-steps-text > span:first-child')].map(
         (x) => x.textContent,
@@ -3818,6 +3814,6 @@ describe('your agent doing it for you', () => {
     const s = fixing()
     await stage({ ...s, agent: { ...s.agent!, state: 'starting', session_id: null, draft: true } })
     expect(region('Your agent')?.className).toContain('iii-cloud-cs-agent')
-    expect(el.querySelector('.iii-cloud-float')).toBeNull()
+    expect(el.querySelector('.iii-cloud-mini')).toBeNull()
   })
 })

@@ -2,7 +2,6 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button, Chip, Skeleton } from '@iii-dev/console-ui'
 import { Braces, FileCode, RotateCw, Terminal } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
-import { OnItButton } from './AgentFloat'
 import { AgentBar } from './AgentRow'
 import { AutoButton } from './AutoButton'
 import { inlineFailureBar } from './agentView'
@@ -11,6 +10,7 @@ import { clock, useLaunch } from './asked'
 import { type CheckLine, fixedDeploy, LineList, TextLink } from './CheckStage'
 import { handOff } from './handoff'
 import { useLocked } from './hub'
+import { OnItButton } from './miniState'
 import {
   ANSI,
   activeSameKind,
