@@ -31,6 +31,10 @@ jobs:
           package-manager-cache: false
       - run: pip install --quiet pytest pyyaml
       - run: pytest .github/scripts/tests/ ade/web/e2e/test_namespaced_provider_ports.py -v
+      # One geometry for the iii mark in every drawing and favicon (the same
+      # script and rule in iii-hq/registry and iii-hq/iii-cloud).
+      - name: The iii mark
+        run: python3 .github/scripts/iii_mark.py check
       - name: Validate GitHub Actions workflows
         run: |
           set -euo pipefail
