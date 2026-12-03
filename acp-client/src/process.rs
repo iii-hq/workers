@@ -1,0 +1,423 @@
+//! The agent process: its environment, its spawn in its own session (a job
+//! object on Windows), the ring that keeps the end of its stderr, and its stop.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::io::ErrorKind;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[cfg(windows)]
+use process_wrap::tokio::JobObject;
+#[cfg(unix)]
+use process_wrap::tokio::ProcessSession;
+use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+
+use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
+
+/// The only names an agent inherits from the worker's environment. Agent
+/// CLIs keep their sign-in under the XDG folders, and a keyring is reached
+/// over D-Bus; anything one agent needs beyond this goes in its entry's `env`.
+#[cfg(unix)]
+pub const BASE_ENV: &[&str] = &[
+    "HOME",
+    "LOGNAME",
+    "PATH",
+    "SHELL",
+    "TERM",
+    "USER",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+/// Copied from `mcp-client/src/stdio.rs`.
+#[cfg(windows)]
+pub const BASE_ENV: &[&str] = &[
+    "APPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LOCALAPPDATA",
+    "PATH",
+    "PROCESSOR_ARCHITECTURE",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "TEMP",
+    "USERNAME",
+    "USERPROFILE",
+];
+
+pub const STOP_GRACE: Duration = Duration::from_secs(3);
+
+/// How long `wait` lets the stderr reader reach EOF after the agent exits,
+/// so the tail holds the agent's last words. Bounded: a process outside the
+/// group may still hold the pipe.
+const STDERR_DRAIN: Duration = Duration::from_secs(1);
+
+/// An entry `env` value at least this long is redacted from the stderr tail.
+const SECRET_MIN_CHARS: usize = 8;
+const REDACTED: &str = "[redacted]";
+
+/// The agent's whole environment, sorted by name: the `BASE_ENV` names the
+/// parent has, then the entry's own `env` over them. Copied from
+/// `mcp-client/src/stdio.rs`.
+pub fn child_env(
+    parent: &dyn Fn(&str) -> Option<String>,
+    entry_env: &BTreeMap<String, String>,
+) -> Vec<(String, String)> {
+    let mut env: BTreeMap<String, String> = BASE_ENV
+        .iter()
+        .filter_map(|k| parent(k).map(|v| (k.to_string(), v)))
+        .collect();
+    env.extend(entry_env.iter().map(|(k, v)| (k.clone(), v.clone())));
+    env.into_iter().collect()
+}
+
+pub struct SpawnSpec<'a> {
+    pub command: &'a str,
+    pub args: &'a [String],
+    pub env: &'a BTreeMap<String, String>,
+    pub cwd: &'a Path,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpawnError {
+    /// The command is not on the child's PATH.
+    NotFound(String),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExitInfo {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+pub struct AgentProcess {
+    pub rpc: RpcClient,
+    child: ChildGuard,
+    stderr: Arc<Mutex<StderrRing>>,
+    /// `None` once `wait` has drained it.
+    stderr_task: Option<JoinHandle<()>>,
+    pid: Option<u32>,
+}
+
+/// Runs the command directly, no shell, with `child_env` as its whole
+/// environment. On unix it runs in its own session (setsid): with no
+/// controlling terminal a lost login fails fast instead of waiting on a TTY
+/// (`provider-antigravity/src/acp.rs`), and signals reach its whole group.
+pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
+    // Checked first: a missing directory is `NotFound` too, like a missing command.
+    if !spec.cwd.is_dir() {
+        let cwd = spec.cwd.display();
+        return Err(SpawnError::Failed(format!(
+            "working directory `{cwd}` does not exist"
+        )));
+    }
+    let env = child_env(&|k| std::env::var(k).ok(), spec.env);
+    let mut command = CommandWrap::with_new(spec.command, |c| {
+        c.args(spec.args)
+            .env_clear()
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .current_dir(spec.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+    });
+    command.wrap(KillOnDrop);
+    #[cfg(unix)]
+    command.wrap(ProcessSession);
+    #[cfg(windows)]
+    command.wrap(JobObject);
+    let name = spec.command;
+    let mut child = command.spawn().map_err(|e| match e.kind() {
+        // With `env_clear`, the program is looked up on the child's PATH.
+        ErrorKind::NotFound => {
+            let path = env
+                .iter()
+                .find(|(k, _)| k == "PATH")
+                .map(|(_, v)| v.as_str());
+            let path = path.unwrap_or_default();
+            SpawnError::NotFound(format!("command `{name}` not found on PATH `{path}`"))
+        }
+        _ => SpawnError::Failed(format!("could not start `{name}`: {e}")),
+    })?;
+    let pipes = (
+        child.stdin().take(),
+        child.stdout().take(),
+        child.stderr().take(),
+    );
+    let (Some(stdin), Some(stdout), Some(stderr)) = pipes else {
+        unreachable!("all three pipes are piped");
+    };
+    let pid = child.id();
+    let mut secrets: Vec<String> = spec
+        .env
+        .values()
+        .filter(|v| v.chars().count() >= SECRET_MIN_CHARS)
+        .cloned()
+        .collect();
+    // Longest first, so a value that contains another is replaced whole.
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let ring = Arc::new(Mutex::new(StderrRing::default()));
+    let stderr_task = tokio::spawn(read_stderr(stderr, ring.clone(), secrets));
+    let (rpc, inbound) = RpcClient::start(stdout, stdin, MAX_FRAME_BYTES);
+    let process = AgentProcess {
+        rpc,
+        child: ChildGuard {
+            child,
+            exited: false,
+        },
+        stderr: ring,
+        stderr_task: Some(stderr_task),
+        pid,
+    };
+    Ok((process, inbound))
+}
+
+impl AgentProcess {
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    /// The last `lines` lines of stderr, `\n`-joined, entry `env` values redacted.
+    pub fn stderr_tail(&self, lines: usize) -> String {
+        self.stderr.lock().unwrap().tail(lines)
+    }
+
+    /// Waits for the agent to exit, then kills what is left of its group.
+    pub async fn wait(&mut self) -> ExitInfo {
+        let exit = self.child.wait().await;
+        if let Some(task) = self.stderr_task.as_mut() {
+            let _ = timeout(STDERR_DRAIN, task).await;
+            // Cleared at once: a finished handle must not be polled again.
+            self.stderr_task = None;
+        }
+        exit
+    }
+
+    /// Closes stdin, then SIGTERM to the group, `grace` to exit, then SIGKILL
+    /// to the group: the order of `provider-antigravity/src/acp.rs`.
+    pub async fn stop(self, grace: Duration) -> ExitInfo {
+        self.rpc.close_input();
+        self.child.stop(grace).await
+    }
+}
+
+/// Owns a started child; dropping it kills the child's whole group. Copied
+/// from `mcp-client/src/stdio.rs`.
+struct ChildGuard {
+    child: Box<dyn ChildWrapper>,
+    exited: bool,
+}
+
+impl ChildGuard {
+    /// Waits for the child to exit, then kills what is left of its group.
+    async fn wait(&mut self) -> ExitInfo {
+        let status = self.child.wait().await;
+        if !self.exited {
+            // A group kill on Unix: a wrapper that dies takes what it started with it.
+            let _ = self.child.start_kill();
+            self.exited = true;
+        }
+        match status {
+            Ok(status) => ExitInfo {
+                code: status.code(),
+                #[cfg(unix)]
+                signal: std::os::unix::process::ExitStatusExt::signal(&status),
+                #[cfg(not(unix))]
+                signal: None,
+            },
+            Err(_) => ExitInfo {
+                code: None,
+                signal: None,
+            },
+        }
+    }
+
+    /// SIGTERM to the group, `grace` to exit, then SIGKILL to the group. On
+    /// Windows, `grace` to exit, then the job is terminated.
+    async fn stop(mut self, grace: Duration) -> ExitInfo {
+        #[cfg(unix)]
+        if !self.exited {
+            let _ = self.child.signal(libc::SIGTERM);
+        }
+        if let Ok(exit) = timeout(grace, self.wait()).await {
+            return exit;
+        }
+        let _ = self.child.start_kill();
+        self.wait().await
+    }
+}
+
+impl Drop for ChildGuard {
+    /// `KillOnDrop` reaches the one child pid only; the group needs this.
+    fn drop(&mut self) {
+        if !self.exited {
+            let _ = self.child.start_kill();
+        }
+    }
+}
+
+const RING_LINES: usize = 500;
+const LINE_BYTES: usize = 4096;
+const READ_BOUND: usize = 16 * LINE_BYTES;
+
+/// Copied from `mcp-client/src/stdio.rs`, without timestamps or counts.
+#[derive(Default)]
+struct StderrRing {
+    lines: VecDeque<String>,
+}
+
+impl StderrRing {
+    /// Redacts first: a cut can leave the head of a secret that no longer matches.
+    fn push(&mut self, line: &str, secrets: &[String]) {
+        let mut text = secrets.iter().fold(line.to_string(), |text, secret| {
+            text.replace(secret, REDACTED)
+        });
+        text.truncate(text.floor_char_boundary(LINE_BYTES));
+        if self.lines.len() == RING_LINES {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(text);
+    }
+
+    fn tail(&self, lines: usize) -> String {
+        let skip = self.lines.len().saturating_sub(lines);
+        let tail: Vec<&str> = self.lines.iter().skip(skip).map(String::as_str).collect();
+        tail.join("\n")
+    }
+}
+
+/// Feeds the ring until EOF; copied from `mcp-client/src/stdio.rs`. A line is
+/// read in chunks of at most `READ_BOUND`, and a longer one keeps only its
+/// first chunk: a later chunk pushed on its own could start with the tail of
+/// a secret that no longer matches.
+async fn read_stderr(
+    stderr: impl AsyncRead + Unpin,
+    ring: Arc<Mutex<StderrRing>>,
+    secrets: Vec<String>,
+) {
+    let mut reader = BufReader::new(stderr);
+    let mut buf = Vec::new();
+    // Set while the line being read is longer than the chunk already pushed.
+    let mut rest_of_line = false;
+    loop {
+        buf.clear();
+        let mut chunk = (&mut reader).take(READ_BOUND as u64);
+        match chunk.read_until(b'\n', &mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        if std::mem::replace(&mut rest_of_line, !buf.ends_with(b"\n")) {
+            continue;
+        }
+        // Lossy: one invalid byte must not end the reader.
+        let line = String::from_utf8_lossy(&buf);
+        let line = line.strip_suffix('\n').unwrap_or(&line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        ring.lock().unwrap().push(line, &secrets);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn child_env_is_the_base_names_then_the_entry_and_nothing_else() {
+        let parent = map(&[
+            ("HOME", "/home/me"),
+            ("PATH", "/usr/bin"),
+            ("XDG_CONFIG_HOME", "/home/me/.config"),
+            ("III_URL", "ws://localhost:49134"),
+            ("SECRET", "s3cr3t-value"),
+        ]);
+        let entry = map(&[("PATH", "/opt/agent/bin"), ("AGENT_KEY", "k")]);
+        let env = child_env(&|k| parent.get(k).cloned(), &entry);
+        let expected = map(&[
+            ("AGENT_KEY", "k"),
+            ("HOME", "/home/me"),
+            ("PATH", "/opt/agent/bin"),
+            ("XDG_CONFIG_HOME", "/home/me/.config"),
+        ]);
+        assert_eq!(env, expected.into_iter().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_ring_redacts_before_it_cuts_and_keeps_the_last_lines() {
+        let mut ring = StderrRing::default();
+        let secrets = vec!["abcdefgh123".to_string()];
+        let long = format!("{}abcdefgh123", "x".repeat(LINE_BYTES - 4));
+        ring.push(&long, &secrets);
+        assert_eq!(ring.tail(1), "x".repeat(LINE_BYTES - 4) + "[red");
+        for n in 0..RING_LINES {
+            ring.push(&n.to_string(), &secrets);
+        }
+        assert_eq!(ring.lines.len(), RING_LINES);
+        assert_eq!(
+            ring.tail(2),
+            format!("{}\n{}", RING_LINES - 2, RING_LINES - 1)
+        );
+    }
+
+    /// A shell that ignores SIGTERM, as does the `sleep` it leaves in its group.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_sends_sigkill_to_the_group_after_the_grace() {
+        let args = [
+            "-c".to_string(),
+            "trap '' TERM; echo ready >&2; sleep 30".to_string(),
+        ];
+        let env = BTreeMap::new();
+        let cwd = std::env::temp_dir();
+        let spec = SpawnSpec {
+            command: "sh",
+            args: &args,
+            env: &env,
+            cwd: &cwd,
+        };
+        let (process, _inbound) = spawn(&spec).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while process.stderr_tail(1) != "ready" {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the shell never started"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let pid = process.pid().unwrap() as libc::pid_t;
+        let grace = Duration::from_millis(200);
+        let started = std::time::Instant::now();
+        let exit = timeout(Duration::from_secs(5), process.stop(grace))
+            .await
+            .unwrap();
+        assert!(started.elapsed() >= grace);
+        assert_eq!(exit.signal, Some(libc::SIGKILL));
+        // SAFETY: signal 0 sends nothing; it only asks whether the group has a member.
+        assert_eq!(
+            unsafe { libc::kill(-pid, 0) },
+            -1,
+            "the group outlived stop"
+        );
+    }
+}
