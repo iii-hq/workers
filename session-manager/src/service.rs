@@ -59,7 +59,7 @@ use crate::search::{self as text_search, SearchDoc, Tier};
 use crate::store::SessionStore;
 use crate::types::{
     AgentMessage, AttachmentMeta, ContentBlock, CustomPayload, SessionEntry, SessionKind,
-    SessionMeta, SessionStatus, metadata_matches,
+    SessionMeta, SessionStatus, metadata_matches, validate_harness_id,
 };
 
 /// Id generation, injected for deterministic tests.
@@ -233,6 +233,7 @@ impl SessionService {
     // -----------------------------------------------------------------
 
     pub async fn create(&self, req: CreateRequest) -> ServiceResult<CreateResponse> {
+        let harness = checked_harness(req.harness)?;
         let now = self.clock.now_ms();
         let meta = SessionMeta {
             session_id: self.ids.session_id(),
@@ -241,6 +242,7 @@ impl SessionService {
             status: SessionStatus::Idle,
             status_reason: None,
             kind: req.kind.unwrap_or_default(),
+            harness,
             metadata: req.metadata,
             forked_from: None,
             draft: None,
@@ -266,6 +268,9 @@ impl SessionService {
                 "session_id must not be empty".into(),
             ));
         }
+        // Checked before the lookup, so a malformed id fails the same way
+        // whether or not the session exists.
+        let harness = checked_harness(req.harness)?;
         let _guard = self.lock_session(&req.session_id).await;
 
         if let Some(meta) = self.store.get_meta(&req.session_id).await? {
@@ -287,6 +292,7 @@ impl SessionService {
             status: SessionStatus::Idle,
             status_reason: None,
             kind: req.kind.unwrap_or_default(),
+            harness,
             metadata: req.metadata,
             forked_from: None,
             draft: None,
@@ -457,6 +463,9 @@ impl SessionService {
         }
         if let Some(kinds) = &req.kinds {
             metas.retain(|m| kinds.contains(&m.kind));
+        }
+        if let Some(harnesses) = &req.harnesses {
+            metas.retain(|m| harnesses.iter().any(|h| h == m.harness_id()));
         }
         if req.roots == Some(true) {
             metas.retain(|m| {
@@ -1757,6 +1766,8 @@ impl SessionService {
             status_reason: None,
             // A fork of an automation/e2e run is still that kind of run.
             kind: source.kind,
+            // A fork continues the same transcript, so the same harness runs it.
+            harness: source.harness.clone(),
             // Tenancy propagates: the fork belongs to the same owner.
             metadata: source.metadata.clone(),
             forked_from: Some(req.session_id.clone()),
@@ -1945,6 +1956,18 @@ fn referenced_attachment_ids(path: &[&SessionEntry]) -> Vec<String> {
     ids
 }
 
+/// A `harness` given to create or ensure, checked: `None` stays unrecorded
+/// (read as `metadata.agent`, then `iii`; see [`SessionMeta::harness_id`]).
+fn checked_harness(harness: Option<String>) -> Result<Option<String>, SessionError> {
+    match harness {
+        None => Ok(None),
+        Some(id) => match validate_harness_id(&id) {
+            Ok(()) => Ok(Some(id)),
+            Err(message) => Err(SessionError::InvalidRequest(message)),
+        },
+    }
+}
+
 /// The `session::on-created` event for a session's metadata. Shared with the
 /// post-reload [`resync`](crate::resync) replay so a swap re-announces sessions
 /// through the exact event shape a real create fires.
@@ -1956,6 +1979,7 @@ pub(crate) fn created_event(meta: &SessionMeta) -> EmittableEvent {
             description: meta.description.clone(),
             status: meta.status,
             forked_from: meta.forked_from.clone(),
+            harness: meta.harness.clone(),
             created_at: meta.created_at,
         }),
         session_metadata: meta.metadata.clone(),
@@ -2104,6 +2128,7 @@ mod tests {
                 title: Some("notes".into()),
                 description: None,
                 kind: None,
+                harness: None,
                 metadata: None,
             })
             .await
@@ -2165,6 +2190,7 @@ mod tests {
                 title: None,
                 description: None,
                 kind: None,
+                harness: None,
                 metadata: None,
             })
             .await
@@ -2305,6 +2331,7 @@ mod tests {
                 title: Some(title.into()),
                 description: None,
                 kind: None,
+                harness: None,
                 metadata: None,
             })
             .await
@@ -2324,6 +2351,7 @@ mod tests {
                 warnings: None,
                 usage: None,
                 agent: None,
+                streaming: false,
                 model: "m".into(),
                 provider: "p".into(),
                 timestamp: 1_000,

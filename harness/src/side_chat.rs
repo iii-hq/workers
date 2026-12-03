@@ -1123,6 +1123,7 @@ pub async fn summarize(
                 metadata: Some(json!({ SUMMARY_TURN_KEY: true })),
                 ..SendOptions::default()
             }),
+            harness: None,
         },
     )
     .await?;

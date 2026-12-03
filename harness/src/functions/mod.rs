@@ -13,6 +13,7 @@ pub mod filesystem;
 pub mod folders;
 pub mod function_call;
 pub mod function_resolve;
+pub mod harnesses;
 pub mod link_card;
 pub mod metrics;
 pub mod observe;
@@ -687,6 +688,32 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { budget::delete(&d, r).await },
     );
 
+    // Chat harnesses (tech-specs/2026-12-chat-harnesses): the harnesses a
+    // conversation can run in, for the selector — console and app
+    // control-plane, off the default catalog.
+    register_internal(
+        iii,
+        deps,
+        harnesses::LIST_ID,
+        harnesses::LIST_DESC,
+        |d, r| async move { harnesses::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        harnesses::MODELS_ID,
+        harnesses::MODELS_DESC,
+        |d, r| async move { harnesses::models(&d, r).await },
+    );
+    // Internal llm-router change observer — registered, kept off the catalog.
+    register_internal(
+        iii,
+        deps,
+        harnesses::ON_ROUTER_CHANGED_ID,
+        harnesses::ON_ROUTER_CHANGED_DESC,
+        |d, r| async move { harnesses::on_router_changed(&d, r).await },
+    );
+
     // Internal cron target — registered, but kept off the public catalog.
     register_internal(
         iii,
@@ -776,6 +803,7 @@ mod tests {
             crate::accounts::ACCOUNT_SPLIT_ID,
             "harness::projects::on-changed",
             "harness::chat-settings::on-changed",
+            "harness::harnesses::on-models-changed",
         ];
         let mut record = |frame: serde_json::Value| {
             let id = frame["id"].as_str().unwrap_or_default().to_string();
@@ -834,6 +862,10 @@ mod tests {
             "harness::side-chat::summarize",
             "harness::retry",
             "harness::metrics::account-split",
+            "harness::harnesses::list",
+            "harness::harnesses::models",
+            "harness::harnesses::on-router-changed",
+            "harness::harnesses::on-models-changed",
         ] {
             assert_eq!(
                 seen.get(id),

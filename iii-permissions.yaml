@@ -263,6 +263,9 @@ rules:
   - '!harness::folders::delete'
   - '!harness::chat-settings::set'
   - '!harness::chat-settings::on-changed'
+  # Chat harnesses: the change event of a harness's model list is delivered
+  # by iii to the apps and the console, never called by agents.
+  - '!harness::harnesses::on-models-changed'
   # Side chats (chat-projects phase 2): the person opens, closes, keeps and
   # summarizes them from the apps and the console; agents never do.
   - '!harness::side-chat::open'

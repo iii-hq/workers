@@ -1,0 +1,940 @@
+//! The harnesses a Chat conversation can run in (tech-specs/2026-12-chat-harnesses).
+//!
+//! A harness is what runs a conversation: the agent loop, its tools and its
+//! sign-in. `iii` is this worker's own loop and the default. Another agent
+//! worker (claude-code, codex, …) becomes a harness by registering
+//! `<namespace>::harness::describe`, which answers how it is called, whether
+//! it can run now and which composer controls it supports.
+//! `harness::harnesses::list` puts `iii` first and then every harness so
+//! described, so the ADE and the apps draw the selector and the composer from
+//! data, never from a list of harness ids.
+//!
+//! The model list is the harness's too: `harness::harnesses::models
+//! { harness }` answers the models a conversation in that harness can pick,
+//! grouped, in the shape of llm-router's catalogue. For `iii` it is
+//! llm-router's (`router::provider::list` and `router::models::list`); another
+//! harness answers `<namespace>::harness::models`. The Chat's model picker
+//! reads it instead of the router, and `harness::harnesses::on-models-changed`
+//! tells it when to read again.
+//!
+//! `harness::send` runs only `iii` conversations: [`check_send_harness`]
+//! refuses any other `harness`, and a send that names `iii` for a session
+//! another harness runs.
+
+use std::cmp::Ordering;
+use std::time::Duration;
+
+use iii_sdk::protocol::CallRequest;
+use iii_sdk::{Capture, IIIClient, Source};
+use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::deps::Deps;
+use crate::error::HarnessError;
+use crate::observed::{Delivered, delivered_event};
+
+pub const LIST_ID: &str = "harness::harnesses::list";
+pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
+     engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
+     description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, capabilities: \
+     { model, effort, profiles, attachments, compact, stop } }] }. iii (this worker's own loop) comes \
+     first, then every harness an agent worker describes with `<namespace>::harness::describe`. Only \
+     `ready` harnesses can start a conversation; one with `model` lists its models in \
+     harness::harnesses::models.";
+
+pub const MODELS_ID: &str = "harness::harnesses::models";
+pub const MODELS_DESC: &str = "Internal control-plane: the models a Chat conversation in a harness can \
+     pick, { harness, providers: [{ id, display_name?, available?, configured?, default_model?, \
+     default_thinking_level?, icon_svg?, … }], models: [{ id, provider, display_name?, context_window?, \
+     supports_thinking?, supports_thinking_off?, reasoning_efforts?, supports_vision?, … }] }, in the \
+     shape of llm-router's catalogue. Takes { harness? } (default iii). iii's are llm-router's \
+     (router::provider::list, router::models::list), rows passed through; another harness answers \
+     `<namespace>::harness::models`. harness::send takes a row's id as `model` and its provider as \
+     `provider`. Read it again on harness::harnesses::on-models-changed.";
+
+pub const ON_MODELS_CHANGED_FN: &str = "harness::harnesses::on-models-changed";
+pub const ON_MODELS_CHANGED_DESC: &str = "A harness's model list changed: { harness, provider? }; read \
+     harness::harnesses::models { harness } again. For iii, llm-router's models or providers changed \
+     (a provider registered, reconciled its models, came or went, or its credential changed).";
+
+/// The internal observer target that turns llm-router's change events into
+/// [`ON_MODELS_CHANGED_FN`] for `iii`.
+pub const ON_ROUTER_CHANGED_ID: &str = "harness::harnesses::on-router-changed";
+pub const ON_ROUTER_CHANGED_DESC: &str = "Internal: an observer of router::models::on-changed and \
+     router::provider::on-changed; announces harness::harnesses::on-models-changed { harness: \"iii\" }.";
+
+/// The harness worker's own loop: the default for new conversations, and the
+/// harness of every session that names none.
+pub const III: &str = "iii";
+
+/// What an agent worker registers to describe itself as a harness.
+pub const DESCRIBE_SUFFIX: &str = "::harness::describe";
+
+/// What a described harness with `capabilities.model` registers to list its
+/// models, in the namespace of its describe function.
+pub const MODELS_SUFFIX: &str = "::harness::models";
+
+const ROUTER_PROVIDER_LIST: &str = "router::provider::list";
+const ROUTER_MODELS_LIST: &str = "router::models::list";
+const ROUTER_ON_MODELS_CHANGED: &str = "router::models::on-changed";
+const ROUTER_ON_PROVIDER_CHANGED: &str = "router::provider::on-changed";
+
+/// How long one `<namespace>::harness::describe` may take before the list
+/// leaves that harness out.
+const DESCRIBE_TIMEOUT_MS: u64 = 3_000;
+
+/// How long a model list (llm-router's, or a harness's own) may take.
+const MODELS_TIMEOUT_MS: u64 = 10_000;
+
+/// Longest harness id (a worker name), as session-manager accepts it.
+const MAX_ID_LEN: usize = 64;
+const MAX_NAME_CHARS: usize = 48;
+const MAX_DESCRIPTION_CHARS: usize = 160;
+const MAX_DETAIL_CHARS: usize = 200;
+
+/// Whether a harness can start a conversation now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessState {
+    /// Installed and signed in: it can run a conversation.
+    Ready,
+    /// Installed; the person must sign in first (`detail` says how).
+    SignIn,
+    /// The worker is present but the agent it drives is not installed.
+    Install,
+    /// Described but not available yet. A state this harness does not know
+    /// reads as `soon`.
+    #[serde(other)]
+    Soon,
+}
+
+impl HarnessState {
+    fn rank(self) -> u8 {
+        match self {
+            HarnessState::Ready => 0,
+            HarnessState::SignIn => 1,
+            HarnessState::Install => 2,
+            HarnessState::Soon => 3,
+        }
+    }
+}
+
+/// The composer controls a harness supports. A control it does not name is
+/// one it does not support, so a new control never shows on an older harness.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessCapabilities {
+    /// The model picker: the harness lists its models in
+    /// `harness::harnesses::models`. Without it the harness picks its model
+    /// and the composer shows no model control.
+    #[serde(default)]
+    pub model: bool,
+    /// The effort (thinking) control.
+    #[serde(default)]
+    pub effort: bool,
+    /// Agent profiles and kits (iii-directory).
+    #[serde(default)]
+    pub profiles: bool,
+    /// Images and files attached to a message.
+    #[serde(default)]
+    pub attachments: bool,
+    /// The `/compact` command.
+    #[serde(default)]
+    pub compact: bool,
+    /// Stopping a running turn.
+    #[serde(default)]
+    pub stop: bool,
+}
+
+/// One harness in the catalogue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessEntry {
+    /// What a session records as its `harness` (a worker name; `iii` for
+    /// this worker's own loop).
+    pub id: String,
+    /// The name on screen ("iii", "Claude Code").
+    pub name: String,
+    /// One line under the name.
+    pub description: String,
+    /// The worker that runs it.
+    pub worker: String,
+    pub state: HarnessState,
+    /// What to do about the state ("Run `codex login` on this computer").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub capabilities: HarnessCapabilities,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct HarnessesListRequest {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessesListResponse {
+    /// The harness a new conversation runs in unless the person picks
+    /// another: `iii`.
+    pub default: String,
+    /// `iii` first, then the described harnesses: `ready` ones, then
+    /// `sign_in`, `install` and `soon`, each by name.
+    pub harnesses: Vec<HarnessEntry>,
+}
+
+/// The answer of `<namespace>::harness::describe`: an entry whose `worker`
+/// may be left out (it is then the function's namespace).
+#[derive(Debug, Clone, Deserialize)]
+struct Description {
+    id: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    worker: Option<String>,
+    state: HarnessState,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    capabilities: HarnessCapabilities,
+}
+
+/// The harness worker's own loop, as the catalogue lists it.
+pub fn iii_entry() -> HarnessEntry {
+    HarnessEntry {
+        id: III.into(),
+        name: "iii".into(),
+        description: "Built in: any model, this engine’s functions, profiles".into(),
+        worker: "harness".into(),
+        state: HarnessState::Ready,
+        detail: None,
+        capabilities: HarnessCapabilities {
+            model: true,
+            effort: true,
+            profiles: true,
+            attachments: true,
+            compact: true,
+            stop: true,
+        },
+    }
+}
+
+pub async fn list(
+    deps: &Deps,
+    _request: HarnessesListRequest,
+) -> Result<HarnessesListResponse, HarnessError> {
+    let described = describe_all(deps).await;
+    Ok(catalogue(described.iter().map(|(function_id, value)| {
+        (function_id.as_str(), value.clone())
+    })))
+}
+
+/// Every describe function's answer, by function id (sorted), leaving out
+/// the ones that failed or timed out.
+async fn describe_all(deps: &Deps) -> Vec<(String, Value)> {
+    let describers = describe_functions(deps).await;
+    let calls = describers
+        .iter()
+        .map(|function_id| describe(deps, function_id));
+    let answers = futures_util::future::join_all(calls).await;
+    describers
+        .into_iter()
+        .zip(answers)
+        .filter_map(|(function_id, answer)| answer.map(|value| (function_id, value)))
+        .collect()
+}
+
+/// Every `<namespace>::harness::describe` the registry knows, sorted.
+async fn describe_functions(deps: &Deps) -> Vec<String> {
+    let snapshot = deps.functions.read().await.clone();
+    let mut ids: Vec<String> = snapshot
+        .internal_ids
+        .iter()
+        .cloned()
+        .chain(snapshot.functions.iter().map(|f| f.function_id.clone()))
+        .filter(|id| is_describe_function(id))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+fn is_describe_function(function_id: &str) -> bool {
+    function_id
+        .strip_suffix(DESCRIBE_SUFFIX)
+        .is_some_and(|namespace| !namespace.is_empty() && !namespace.contains("::"))
+}
+
+/// One describe call; `None` (logged) when it fails or times out.
+async fn describe(deps: &Deps, function_id: &str) -> Option<Value> {
+    let call = deps.iii.call(CallRequest {
+        function_id: function_id.to_string(),
+        payload: json!({}),
+        action: None,
+        timeout_ms: Some(DESCRIBE_TIMEOUT_MS),
+    });
+    match tokio::time::timeout(Duration::from_millis(DESCRIBE_TIMEOUT_MS + 500), call).await {
+        Ok(Ok(value)) => Some(value),
+        Ok(Err(error)) => {
+            tracing::warn!(%function_id, error = %error, "harness describe failed; left out of the list");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(%function_id, "harness describe timed out; left out of the list");
+            None
+        }
+    }
+}
+
+/// `iii` first, then each valid description once (the first function to
+/// claim an id keeps it), sorted by state and then by name.
+pub fn catalogue<'a>(
+    described: impl IntoIterator<Item = (&'a str, Value)>,
+) -> HarnessesListResponse {
+    let mut entries: Vec<HarnessEntry> = Vec::new();
+    for (function_id, value) in described {
+        match entry_from(function_id, value) {
+            Ok(entry) if entry.id == III || entries.iter().any(|e| e.id == entry.id) => {
+                tracing::warn!(%function_id, id = %entry.id, "harness id already listed; description left out");
+            }
+            Ok(entry) => entries.push(entry),
+            Err(reason) => {
+                tracing::warn!(%function_id, %reason, "malformed harness description left out");
+            }
+        }
+    }
+    entries.sort_by(|a, b| match a.state.rank().cmp(&b.state.rank()) {
+        Ordering::Equal => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        other => other,
+    });
+    let mut harnesses = vec![iii_entry()];
+    harnesses.extend(entries);
+    HarnessesListResponse {
+        default: III.into(),
+        harnesses,
+    }
+}
+
+fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
+    let description: Description =
+        serde_json::from_value(value).map_err(|error| error.to_string())?;
+    if !is_harness_id(&description.id) {
+        return Err(format!("id {:?} is not a worker name", description.id));
+    }
+    let name = description.name.trim();
+    if name.is_empty() {
+        return Err("name is empty".into());
+    }
+    let namespace = function_id
+        .strip_suffix(DESCRIBE_SUFFIX)
+        .unwrap_or(function_id);
+    let worker = description
+        .worker
+        .map(|w| w.trim().to_string())
+        .filter(|w| !w.is_empty())
+        .unwrap_or_else(|| namespace.to_string());
+    let capabilities = description.capabilities;
+    Ok(HarnessEntry {
+        id: description.id,
+        name: clipped(name, MAX_NAME_CHARS),
+        description: clipped(description.description.trim(), MAX_DESCRIPTION_CHARS),
+        worker,
+        state: description.state,
+        detail: description
+            .detail
+            .map(|d| clipped(d.trim(), MAX_DETAIL_CHARS))
+            .filter(|d| !d.is_empty()),
+        capabilities,
+    })
+}
+
+/// A group of models in the picker: for `iii`, a `router::provider::list`
+/// row as llm-router answers it. The fields the Chat reads are named; every
+/// other field passes through.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelGroup {
+    /// What a model names as its `provider`, and `harness::send` takes as
+    /// `provider`.
+    pub id: String,
+    /// The name on screen; the id when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// `false`: the group cannot run now (its worker is away); the picker
+    /// shows its models disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available: Option<bool>,
+    /// `false`: the group needs setting up first (a credential); the picker
+    /// shows it as a setup row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured: Option<bool>,
+    /// The model to start on when nothing else names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    /// The effort to start with on that model; absent means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_thinking_level: Option<String>,
+    /// The group's mark: one monochrome `<svg>` document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_svg: Option<String>,
+    /// Every other field of the row (llm-router's credential diagnostics,
+    /// discovery, …), as the harness gave it.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A model in the picker: for `iii`, a `router::models::list` row as
+/// llm-router answers it. The fields the Chat reads are named; every other
+/// field passes through.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelRow {
+    /// What `harness::send` takes as `model`.
+    pub id: String,
+    /// The `id` of its group.
+    pub provider: String,
+    /// The name on screen; the id when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// Tokens the model reads: the context meter's limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    /// Whether the effort control applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_thinking: Option<bool>,
+    /// Whether the effort can be switched off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_thinking_off: Option<bool>,
+    /// The efforts to pick from, `[{ effort, description? }]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_efforts: Option<Vec<Value>>,
+    /// Whether the model reads images.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_vision: Option<bool>,
+    /// Every other field of the row (limits, pricing, …), as the harness
+    /// gave it.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct HarnessModelsRequest {
+    /// The harness whose models to list, an id of `harness::harnesses::list`.
+    /// Omit for `iii`.
+    #[serde(default)]
+    pub harness: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessModelsResponse {
+    /// The harness the list is for.
+    pub harness: String,
+    /// The groups, in the harness's order (for `iii`, llm-router's).
+    pub providers: Vec<ModelGroup>,
+    /// The models, in the harness's order (for `iii`, llm-router's, best
+    /// first). Empty for a harness without the model control.
+    pub models: Vec<ModelRow>,
+}
+
+/// What `harness::harnesses::on-models-changed` carries.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelsChangedEvent {
+    /// The harness whose list changed.
+    pub harness: String,
+    /// The group the change is about, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+/// The fields of llm-router's change events this worker reads.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct RouterChange {
+    #[serde(default)]
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RouterChangeAck {
+    pub ok: bool,
+}
+
+pub async fn models(
+    deps: &Deps,
+    request: HarnessModelsRequest,
+) -> Result<HarnessModelsResponse, HarnessError> {
+    let harness = request
+        .harness
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| III.to_string());
+    if harness == III {
+        return router_models(deps).await;
+    }
+    if !is_harness_id(&harness) {
+        return Err(HarnessError::InvalidRequest(format!(
+            "harness {harness:?} is not a harness id (a worker name)"
+        )));
+    }
+    let described = describe_all(deps).await;
+    let Some((function_id, entry)) = find_described(&harness, described) else {
+        return Err(HarnessError::rejected(
+            "unknown_harness",
+            format!("no harness {harness:?} on this engine; harness::harnesses::list names them"),
+            json!({ "harness": harness }),
+        ));
+    };
+    if !entry.capabilities.model {
+        return Ok(HarnessModelsResponse {
+            harness,
+            providers: Vec::new(),
+            models: Vec::new(),
+        });
+    }
+    let namespace = function_id
+        .strip_suffix(DESCRIBE_SUFFIX)
+        .unwrap_or(&function_id);
+    let models_fn = format!("{namespace}{MODELS_SUFFIX}");
+    let answer = call_for_models(deps, &models_fn).await?;
+    Ok(model_list(
+        harness,
+        answer.get("providers"),
+        answer.get("models"),
+        &models_fn,
+    ))
+}
+
+/// `iii`'s models: llm-router's providers and chat models, rows passed
+/// through.
+async fn router_models(deps: &Deps) -> Result<HarnessModelsResponse, HarnessError> {
+    let (providers, models) = tokio::join!(
+        call_for_models(deps, ROUTER_PROVIDER_LIST),
+        call_for_models(deps, ROUTER_MODELS_LIST),
+    );
+    let (providers, models) = (providers?, models?);
+    Ok(model_list(
+        III.to_string(),
+        providers.get("providers"),
+        models.get("models"),
+        "llm-router",
+    ))
+}
+
+async fn call_for_models(deps: &Deps, function_id: &str) -> Result<Value, HarnessError> {
+    let call = deps.iii.call(CallRequest {
+        function_id: function_id.to_string(),
+        payload: json!({}),
+        action: None,
+        timeout_ms: Some(MODELS_TIMEOUT_MS),
+    });
+    match tokio::time::timeout(Duration::from_millis(MODELS_TIMEOUT_MS + 500), call).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(HarnessError::Dependency(format!("{function_id}: {error}"))),
+        Err(_) => Err(HarnessError::Dependency(format!(
+            "{function_id} did not answer within {MODELS_TIMEOUT_MS} ms"
+        ))),
+    }
+}
+
+/// The described harness `harness` names, with its describe function: the
+/// first function to claim the id, as the catalogue lists it.
+fn find_described(
+    harness: &str,
+    described: impl IntoIterator<Item = (String, Value)>,
+) -> Option<(String, HarnessEntry)> {
+    described.into_iter().find_map(|(function_id, value)| {
+        entry_from(&function_id, value)
+            .ok()
+            .filter(|entry| entry.id == harness)
+            .map(|entry| (function_id, entry))
+    })
+}
+
+/// A model list from a harness's answer: the rows that carry an id (and a
+/// model its group), in order; a malformed row is left out and logged.
+pub fn model_list(
+    harness: String,
+    providers: Option<&Value>,
+    models: Option<&Value>,
+    source: &str,
+) -> HarnessModelsResponse {
+    let providers: Vec<ModelGroup> = rows(providers, source)
+        .into_iter()
+        .filter(|group: &ModelGroup| !group.id.trim().is_empty())
+        .collect();
+    let models: Vec<ModelRow> = rows(models, source)
+        .into_iter()
+        .filter(|model: &ModelRow| !model.id.trim().is_empty() && !model.provider.trim().is_empty())
+        .collect();
+    HarnessModelsResponse {
+        harness,
+        providers,
+        models,
+    }
+}
+
+fn rows<T: DeserializeOwned>(value: Option<&Value>, source: &str) -> Vec<T> {
+    let Some(Value::Array(items)) = value else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| match serde_json::from_value::<T>(item.clone()) {
+            Ok(row) => Some(row),
+            Err(error) => {
+                tracing::warn!(%source, %error, "malformed model list row left out");
+                None
+            }
+        })
+        .collect()
+}
+
+/// llm-router's models or providers changed: `iii`'s list did.
+pub async fn on_router_changed(
+    deps: &Deps,
+    delivered: Delivered<RouterChange>,
+) -> Result<RouterChangeAck, HarnessError> {
+    let provider = delivered_event(delivered).and_then(|change| change.provider);
+    let event = ModelsChangedEvent {
+        harness: III.into(),
+        provider,
+    };
+    crate::events::emit_void(
+        &deps.iii,
+        ON_MODELS_CHANGED_FN,
+        serde_json::to_value(event).unwrap_or(Value::Null),
+    )
+    .await;
+    Ok(RouterChangeAck { ok: true })
+}
+
+/// Observe llm-router's change events with [`ON_ROUTER_CHANGED_ID`]. Each
+/// observer stays pending while llm-router is away, and is observed again
+/// after an absence past the grace period.
+pub fn observe_router_changes(iii: &IIIClient) {
+    for source in [ROUTER_ON_MODELS_CHANGED, ROUTER_ON_PROVIDER_CHANGED] {
+        let iii = iii.clone();
+        let _kept = crate::observers::keep(move || {
+            iii.observe(
+                Source::function(source).capture([Capture::Output]),
+                ON_ROUTER_CHANGED_ID,
+            )
+        });
+    }
+    tracing::info!(
+        target_fn = ON_ROUTER_CHANGED_ID,
+        "observing llm-router's model and provider changes"
+    );
+}
+
+fn clipped(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// A worker-style name, as session-manager stores a session's `harness`:
+/// lowercase ASCII letters, digits and `-`, starting with a letter.
+pub fn is_harness_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID_LEN
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The harness a session runs in, from what session-manager stored: its
+/// `harness`, else `metadata.agent` (what agent workers wrote before the
+/// field existed), else `iii`.
+pub fn session_harness(harness: Option<&str>, metadata: Option<&Map<String, Value>>) -> String {
+    harness
+        .filter(|h| !h.is_empty())
+        .or_else(|| {
+            metadata
+                .and_then(|m| m.get("agent"))
+                .and_then(Value::as_str)
+                .filter(|agent| !agent.is_empty())
+        })
+        .unwrap_or(III)
+        .to_string()
+}
+
+/// `harness::send` runs only this worker's own loop: a request naming
+/// another harness is refused before anything is written.
+pub fn check_send_harness(harness: Option<&str>) -> Result<(), HarnessError> {
+    match harness {
+        None => Ok(()),
+        Some(III) => Ok(()),
+        Some(other) => Err(HarnessError::rejected(
+            "unsupported_harness",
+            format!(
+                "harness::send runs only the iii harness; {other:?} cannot run a conversation on this engine yet"
+            ),
+            json!({ "harness": other, "supported": [III] }),
+        )),
+    }
+}
+
+/// A send that names `iii` for a session another harness runs is refused: a
+/// conversation keeps the harness it started in.
+pub fn check_session_harness(
+    requested: Option<&str>,
+    session_id: &str,
+    stored: &str,
+) -> Result<(), HarnessError> {
+    match requested {
+        Some(requested) if requested != stored => Err(HarnessError::rejected(
+            "harness_mismatch",
+            format!(
+                "session {session_id} runs in the {stored:?} harness, not {requested:?}; a conversation keeps the harness it started in"
+            ),
+            json!({ "session_id": session_id, "harness": stored, "requested": requested }),
+        )),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn codex(state: &str) -> Value {
+        json!({
+            "id": "codex",
+            "name": "Codex",
+            "description": "The Codex CLI in its sandbox",
+            "state": state,
+            "capabilities": { "model": true, "stop": true }
+        })
+    }
+
+    #[test]
+    fn iii_comes_first_and_is_the_default() {
+        let list = catalogue(Vec::<(&str, Value)>::new());
+        assert_eq!(list.default, "iii");
+        assert_eq!(list.harnesses, vec![iii_entry()]);
+        let iii = &list.harnesses[0];
+        assert_eq!(iii.state, HarnessState::Ready);
+        assert!(iii.capabilities.model);
+        assert!(
+            iii.capabilities.profiles && iii.capabilities.compact && iii.capabilities.attachments
+        );
+    }
+
+    #[test]
+    fn descriptions_are_listed_after_iii_by_state_then_name() {
+        let list = catalogue(vec![
+            (
+                "pi::harness::describe",
+                json!({ "id": "pi", "name": "Pi", "state": "install" }),
+            ),
+            ("codex::harness::describe", codex("sign_in")),
+            (
+                "opencode::harness::describe",
+                json!({ "id": "opencode", "name": "OpenCode", "state": "soon" }),
+            ),
+            (
+                "claude::harness::describe",
+                json!({ "id": "claude-code", "name": "Claude Code", "worker": "claude-code", "state": "ready" }),
+            ),
+            (
+                "cursor::harness::describe",
+                json!({ "id": "cursor", "name": "Cursor", "state": "install" }),
+            ),
+        ]);
+        let ids: Vec<&str> = list.harnesses.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["iii", "claude-code", "codex", "cursor", "pi", "opencode"]
+        );
+        assert_eq!(list.harnesses[1].worker, "claude-code");
+        // `worker` defaults to the describe function's namespace.
+        assert_eq!(list.harnesses[2].worker, "codex");
+        assert!(list.harnesses[2].capabilities.model);
+        assert!(!list.harnesses[2].capabilities.profiles);
+        // A harness that names no capabilities supports no control.
+        assert_eq!(
+            list.harnesses[4].capabilities,
+            HarnessCapabilities::default()
+        );
+    }
+
+    #[test]
+    fn an_unknown_state_reads_as_soon() {
+        let list = catalogue(vec![("codex::harness::describe", codex("warming_up"))]);
+        assert_eq!(list.harnesses[1].state, HarnessState::Soon);
+    }
+
+    #[test]
+    fn malformed_reserved_and_duplicate_descriptions_are_left_out() {
+        let list = catalogue(vec![
+            (
+                "a::harness::describe",
+                json!({ "id": "Claude Code", "name": "x", "state": "ready" }),
+            ),
+            (
+                "b::harness::describe",
+                json!({ "id": "iii", "name": "Fake iii", "state": "ready" }),
+            ),
+            (
+                "c::harness::describe",
+                json!({ "id": "codex", "name": "  ", "state": "ready" }),
+            ),
+            (
+                "d::harness::describe",
+                json!({ "name": "No id", "state": "ready" }),
+            ),
+            ("e::harness::describe", json!("not an object")),
+            ("codex::harness::describe", codex("ready")),
+            ("other::harness::describe", codex("install")),
+        ]);
+        let ids: Vec<&str> = list.harnesses.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, ["iii", "codex"]);
+        assert_eq!(list.harnesses[1].state, HarnessState::Ready);
+    }
+
+    #[test]
+    fn a_description_with_a_malformed_capability_is_left_out() {
+        // M1's first draft named the model source as a string; the control
+        // is a boolean.
+        let list = catalogue(vec![(
+            "x::harness::describe",
+            json!({ "id": "x", "name": "X", "state": "ready", "capabilities": { "model": "router" } }),
+        )]);
+        assert_eq!(list.harnesses.len(), 1);
+    }
+
+    #[test]
+    fn a_model_list_keeps_the_rows_and_passes_their_fields_through() {
+        let providers = json!([
+            { "id": "anthropic", "display_name": "Anthropic", "configured": true, "available": true,
+              "default_model": "claude-opus-5-5", "default_thinking_level": "high",
+              "credential_source": "secret", "credential_ref": "secret://ANTHROPIC_API_KEY",
+              "supports_model_listing": true },
+            { "id": "", "display_name": "Nameless" },
+            { "display_name": "No id" },
+            "not a row"
+        ]);
+        let models = json!([
+            { "id": "claude-opus-5-5", "provider": "anthropic", "display_name": "Claude Opus 5.5",
+              "context_window": 1_000_000, "max_output_tokens": 128_000, "supports_thinking": true,
+              "reasoning_efforts": [{ "effort": "high" }, { "effort": "max", "description": "Slowest" }],
+              "supports_vision": true, "pricing": { "input": 5.0 } },
+            { "id": "orphan", "provider": "" },
+            { "id": "bad-window", "provider": "anthropic", "context_window": "big" },
+            { "id": "haiku", "provider": "anthropic" }
+        ]);
+        let list = model_list("iii".into(), Some(&providers), Some(&models), "test");
+        assert_eq!(list.harness, "iii");
+        assert_eq!(list.providers.len(), 1);
+        let group = &list.providers[0];
+        assert_eq!(group.default_model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(group.extra["credential_source"], "secret");
+        let ids: Vec<&str> = list.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["claude-opus-5-5", "haiku"]);
+        let opus = &list.models[0];
+        assert_eq!(opus.context_window, Some(1_000_000));
+        assert_eq!(opus.reasoning_efforts.as_ref().map(Vec::len), Some(2));
+        assert_eq!(opus.extra["max_output_tokens"], 128_000);
+        // Passed through as a client reads the router's rows today.
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["models"][0]["pricing"]["input"], 5.0);
+        assert_eq!(wire["providers"][0]["supports_model_listing"], true);
+        assert!(wire["models"][1].get("display_name").is_none());
+    }
+
+    #[test]
+    fn a_model_list_without_rows_is_empty() {
+        let list = model_list(
+            "codex".into(),
+            None,
+            Some(&json!({ "not": "rows" })),
+            "test",
+        );
+        assert!(list.providers.is_empty() && list.models.is_empty());
+    }
+
+    #[test]
+    fn a_harness_is_found_by_the_first_function_that_claims_its_id() {
+        let described = vec![
+            (
+                "a::harness::describe".to_string(),
+                json!({ "id": "Bad", "name": "x", "state": "ready" }),
+            ),
+            ("codex::harness::describe".to_string(), codex("ready")),
+            ("other::harness::describe".to_string(), codex("install")),
+        ];
+        let (function_id, entry) = find_described("codex", described.clone()).unwrap();
+        assert_eq!(function_id, "codex::harness::describe");
+        assert_eq!(entry.state, HarnessState::Ready);
+        assert!(find_described("pi", described).is_none());
+    }
+
+    #[test]
+    fn the_router_events_name_the_provider() {
+        let envelope = crate::observed::envelope(
+            "router::provider::on-changed",
+            json!({ "provider": "openai", "op": "available" }),
+        );
+        let delivered: Delivered<RouterChange> = serde_json::from_value(envelope).unwrap();
+        let change = delivered_event(delivered).unwrap();
+        assert_eq!(change.provider.as_deref(), Some("openai"));
+    }
+
+    #[test]
+    fn long_texts_are_clipped() {
+        let list = catalogue(vec![(
+            "x::harness::describe",
+            json!({ "id": "x", "name": "N".repeat(80), "description": "d".repeat(400), "state": "sign_in", "detail": "  " }),
+        )]);
+        let x = &list.harnesses[1];
+        assert_eq!(x.name.chars().count(), MAX_NAME_CHARS);
+        assert!(x.name.ends_with('…'));
+        assert_eq!(x.description.chars().count(), MAX_DESCRIPTION_CHARS);
+        assert_eq!(x.detail, None);
+    }
+
+    #[test]
+    fn only_single_namespace_describe_functions_count() {
+        assert!(is_describe_function("codex::harness::describe"));
+        assert!(is_describe_function("claude::harness::describe"));
+        assert!(!is_describe_function("::harness::describe"));
+        assert!(!is_describe_function("a::b::harness::describe"));
+        assert!(!is_describe_function("codex::harness::describe::v2"));
+    }
+
+    #[test]
+    fn a_session_runs_in_its_harness_then_metadata_agent_then_iii() {
+        let agent = json!({ "agent": "claude-code" });
+        let agent = agent.as_object();
+        assert_eq!(session_harness(Some("codex"), agent), "codex");
+        assert_eq!(session_harness(None, agent), "claude-code");
+        assert_eq!(session_harness(Some(""), agent), "claude-code");
+        assert_eq!(session_harness(None, None), "iii");
+        assert_eq!(
+            session_harness(None, json!({ "agent": "" }).as_object()),
+            "iii"
+        );
+    }
+
+    #[test]
+    fn send_accepts_only_iii() {
+        assert!(check_send_harness(None).is_ok());
+        assert!(check_send_harness(Some("iii")).is_ok());
+        let error = check_send_harness(Some("codex")).unwrap_err();
+        assert_eq!(
+            error.rejected_code().as_deref(),
+            Some("unsupported_harness")
+        );
+        assert!(
+            error.to_string().contains("\"supported\":[\"iii\"]"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_conversation_keeps_its_harness() {
+        assert!(check_session_harness(None, "s1", "claude-code").is_ok());
+        assert!(check_session_harness(Some("iii"), "s1", "iii").is_ok());
+        let error = check_session_harness(Some("iii"), "s1", "claude-code").unwrap_err();
+        assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    }
+}

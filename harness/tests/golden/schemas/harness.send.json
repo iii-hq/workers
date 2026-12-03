@@ -340,6 +340,13 @@
       }
     },
     "properties": {
+      "harness": {
+        "description": "The harness that runs the conversation (`harness::harnesses::list`). Only `iii`, this worker's own loop, runs here: another id is refused with `unsupported_harness`, and `iii` for a session another harness runs with `harness_mismatch`. Omit for `iii`. Every session this worker creates records `harness: \"iii\"`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "idempotency_key": {
         "description": "Webhook dedupe: a repeated key returns the original `{session_id, turn_id}` and appends nothing.",
         "type": [
@@ -352,7 +359,7 @@
         "type": "string"
       },
       "model": {
-        "description": "Required on a new session unless `options.agent` supplies a model; an existing session inherits its last turn's model when omitted.",
+        "description": "Required on a new session unless `options.agent` supplies a model; an existing session inherits its last turn's model when omitted. The `id` of a row of `harness::harnesses::models`.",
         "type": [
           "string",
           "null"
@@ -369,6 +376,7 @@
         ]
       },
       "provider": {
+        "description": "The model's group: the `provider` of its `harness::harnesses::models` row. Omit to let the model id pick it.",
         "type": [
           "string",
           "null"

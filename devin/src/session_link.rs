@@ -98,7 +98,12 @@ pub fn ensure_payload(session_id: &str, prompt: &str, parent_session_id: Option<
         "metadata": { "agent": "devin" },
     });
     match parent_session_id.filter(|p| !p.is_empty()) {
-        Some(parent) => payload["metadata"]["parent_session_id"] = json!(parent),
+        Some(parent) => {
+            payload["metadata"]["parent_session_id"] = json!(parent);
+            // A sub-agent: `session::list { roots: true }` leaves it out of
+            // the top-level conversations, as it does the harness's own.
+            payload["metadata"]["spawned_by"] = json!("agent");
+        }
         None => payload["kind"] = json!(AUTOMATION_KIND),
     }
     payload
@@ -364,6 +369,7 @@ mod tests {
         assert_eq!(with_parent["title"], "do X");
         assert_eq!(with_parent["metadata"]["agent"], "devin");
         assert_eq!(with_parent["metadata"]["parent_session_id"], "s_parent");
+        assert_eq!(with_parent["metadata"]["spawned_by"], "agent");
         assert!(with_parent.get("kind").is_none());
     }
 
@@ -375,6 +381,7 @@ mod tests {
             assert_eq!(bare["kind"], "automation");
             assert_eq!(bare["metadata"]["agent"], "devin");
             assert!(bare["metadata"].get("parent_session_id").is_none());
+            assert!(bare["metadata"].get("spawned_by").is_none());
         }
     }
 

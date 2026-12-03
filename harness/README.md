@@ -1279,6 +1279,87 @@ it starts now. When tmux cannot measure the outside, `outside_measured` is false
 and the Chat's segments share the whole week. With no tmux worker the answer
 is `[]`; a failing tmux is `tmux_unavailable`.
 
+## Harnesses
+
+A harness is what runs a Chat conversation: the agent loop, its tools and
+its sign-in. This worker's own loop is the harness `iii`, the default; an
+agent worker (claude-code, codex, …) becomes another one by describing itself
+(tech-specs/2026-12-chat-harnesses). Every session this worker creates
+(`harness::send`, `harness::spawn`, side chats) records `harness: "iii"`
+through `session::create` / `session::ensure` (session-manager 1.4.0; an
+older one ignores the field). A session created without it reads as its
+`metadata.agent`, else `iii`.
+
+`harness::harnesses::list {}` (internal, for the console and the apps)
+answers the harnesses a conversation can run in:
+
+```json
+{
+  "default": "iii",
+  "harnesses": [
+    {
+      "id": "iii", "name": "iii", "worker": "harness", "state": "ready",
+      "description": "Built in: any model, this engine’s functions, profiles",
+      "capabilities": { "model": true, "effort": true, "profiles": true,
+                        "attachments": true, "compact": true, "stop": true }
+    }
+  ]
+}
+```
+
+`iii` comes first; after it, every harness whose worker registers
+`<namespace>::harness::describe`, which answers `{ id, name, description?,
+worker?, state, detail?, capabilities? }` within 3 s (one that fails, times
+out, names a malformed id, `iii` or an id already listed is left out and
+logged). `state` is `ready`, `sign_in`, `install` or `soon` (an unknown state
+reads as `soon`); only `ready` can start a conversation. `capabilities` lists
+the composer controls the harness supports: `model` (the model picker),
+`effort`, `profiles`, `attachments`, `compact` and `stop`. A control it does
+not name is one it does not support. The others come ready first, then
+`sign_in`, `install` and `soon`, each by name.
+
+The model list belongs to the harness. `harness::harnesses::models { harness? }`
+(internal; `iii` when omitted) answers the models a conversation in that
+harness can pick, grouped, in the shape of llm-router's catalogue:
+
+```json
+{
+  "harness": "iii",
+  "providers": [{ "id": "anthropic", "display_name": "Anthropic", "available": true,
+                  "configured": true, "default_model": "claude-opus-5-5", "…": "…" }],
+  "models": [{ "id": "claude-opus-5-5", "provider": "anthropic",
+               "display_name": "Claude Opus 5.5", "context_window": 1000000,
+               "supports_thinking": true, "reasoning_efforts": [{ "effort": "high" }],
+               "supports_vision": true, "…": "…" }]
+}
+```
+
+For `iii` they are llm-router's `router::provider::list` and
+`router::models::list` (chat models), rows passed through in the router's
+order, so a client parses them as it parsed the router's. Another harness with
+`capabilities.model` answers `<namespace>::harness::models {}` (the namespace
+of its describe function) with the same `{ providers, models }`; one without
+it lists nothing. A row without an `id` (or a model without its `provider`) is
+left out. A harness the catalogue does not list is `unknown_harness`
+(`harness/rejected`); a list that fails or takes over 10 s is
+`harness/dependency`. `harness::send` takes a row's `id` as `model` and its
+`provider` as `provider`.
+
+`harness::harnesses::on-models-changed` announces `{ harness, provider? }`
+when a list changes: read `harness::harnesses::models { harness }` again. For
+`iii` the harness forwards llm-router's `router::models::on-changed` and
+`router::provider::on-changed`, which it observes with the internal
+`harness::harnesses::on-router-changed`.
+
+`harness::send { harness? }` runs only `iii`: another id is refused before
+anything is written, `harness/rejected` with `{ "code": "unsupported_harness",
+"harness", "supported": ["iii"] }`, and a send naming `iii` for a session
+another harness runs (its `harness`, else its `metadata.agent`) with
+`{ "code": "harness_mismatch", "session_id", "harness", "requested" }`. A
+send without `harness` runs as before. An answer's harness is its session's:
+the assistant message's `agent` names the agent worker that produced it, and
+is absent on this worker's turns.
+
 ## Observable functions
 
 The harness hosts these functions. Every one is private: observers observe it,
@@ -1300,6 +1381,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |
 | `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. |
 | `harness::chat-settings::on-changed` | none | — | `{ settings }`: the Chat settings changed, from a device or the configuration entry. |
+| `harness::harnesses::on-models-changed` | none | `input.harness` | `{ harness, provider? }`: a harness's model list changed (for `iii`, llm-router's models or providers); read `harness::harnesses::models { harness }` again. |
 | `harness::on-timer` | `{ at }` (epoch ms) | — | `{ scheduled_at, actual_at }`: called once at `at`; an observer receives the call for its own `at`. `at` more than 7 days out is refused (`CONFIG_ERROR`). An `at` already past (an observer added again after the harness was down) is called once, as soon as the observers of that instant added together are active. |
 
 An observer whose target is `harness::spawn` is refused (`FORBIDDEN`) on the

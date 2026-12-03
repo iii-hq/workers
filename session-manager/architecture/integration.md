@@ -100,6 +100,8 @@ type SessionMeta = {
   status: SessionStatus; status_reason?: string;
   kind: SessionKind;                      // who the session is for; fixed at creation
                                           // ("user" for records written before it existed)
+  harness?: string;                       // the harness that runs it ("iii", "claude-code"); fixed
+                                          // at creation; absent = metadata.agent, else "iii"
   metadata?: Record<string, unknown>;     // app-defined; THE tenancy hook
   forked_from?: string;                   // set on sessions created by fork
   draft?: string;                         // unsent composer input (set-draft only)
@@ -126,22 +128,24 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 
 ```typescript
 // session::create — new session at status "idle". Calls session::on-created.
-{ title?, description?, metadata?, kind? } -> { session_id, meta: SessionMeta }
+{ title?, description?, metadata?, kind?, harness? } -> { session_id, meta: SessionMeta }
 //   kind: "user" (default) | "automation" | "e2e"; unknown values are rejected
+//   harness: a worker name ("iii", "claude-code"); anything else is session/invalid_request
 
 // session::ensure — idempotently ensure a caller-chosen id exists.
 // Creates (and calls session::on-created) only when missing; otherwise a pure
-// read: created=false, title/description/metadata/kind are NOT applied.
-{ session_id, title?, description?, metadata?, kind? } -> { session_id, meta, created: boolean }
+// read: created=false, title/description/metadata/kind/harness are NOT applied.
+{ session_id, title?, description?, metadata?, kind?, harness? } -> { session_id, meta, created: boolean }
 
 // session::get — null when unknown.
 { session_id } -> { meta } | null
 
 // session::list — pagination + filters.
-{ limit?, cursor?, status?, metadata?, order?, kinds?, roots? } -> { sessions: SessionMeta[], next_cursor? }
+{ limit?, cursor?, status?, metadata?, order?, kinds?, harnesses?, roots? } -> { sessions: SessionMeta[], next_cursor? }
 //   order: "created_asc" | "created_desc" | "updated_desc" (default)
 //   metadata: subset-equality against SessionMeta.metadata (every given key must match)
 //   kinds: SessionKind[]; omit for every kind, [] matches nothing
+//   harnesses: string[]; a session's harness, else metadata.agent, else "iii"; [] matches nothing
 //   roots: true keeps sessions without a metadata.spawned_by key; omit/false includes sub-agents
 //   all filters apply before ordering and pagination
 

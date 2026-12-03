@@ -67,6 +67,10 @@ struct LoadedSessionMeta {
     /// Source session id when `session::fork` created this one.
     #[serde(default)]
     forked_from: Option<String>,
+    /// The harness recorded at creation; absent on older sessions and
+    /// older session-managers (see `harnesses::session_harness`).
+    #[serde(default)]
+    harness: Option<String>,
     /// Milliseconds since epoch.
     #[serde(default)]
     created_at: i64,
@@ -88,6 +92,9 @@ struct EnsureSessionResponse {
 pub struct EnsureSessionOutcome {
     pub created: bool,
     pub metadata: serde_json::Map<String, Value>,
+    /// The harness the session runs in: its recorded `harness`, else
+    /// `metadata.agent`, else `iii`.
+    pub harness: String,
 }
 
 fn parse_ensure_response(
@@ -105,9 +112,14 @@ fn parse_ensure_response(
             parsed.meta.session_id
         )));
     }
+    let harness = crate::functions::harnesses::session_harness(
+        parsed.meta.harness.as_deref(),
+        parsed.meta.metadata.as_ref(),
+    );
     Ok(EnsureSessionOutcome {
         created: parsed.created,
         metadata: parsed.meta.metadata.unwrap_or_default(),
+        harness,
     })
 }
 
@@ -923,12 +935,16 @@ impl SessionClient {
 /// options are OMITTED, never sent as null: session-manager's defaults —
 /// notably `kind: "user"` — must stand, and on `ensure` a null would still be
 /// a caller-supplied value the day the contract stops ignoring reuse.
+///
+/// Every session this worker creates runs in its own loop, so each records
+/// `harness: "iii"` (a session-manager before the field ignores it).
 fn init_payload(
     mut payload: Value,
     title: Option<&str>,
     metadata: Option<&Value>,
     kind: Option<&str>,
 ) -> Value {
+    payload["harness"] = json!(crate::functions::harnesses::III);
     if let Some(t) = title {
         payload["title"] = json!(t);
     }
@@ -1045,9 +1061,36 @@ mod tests {
         assert_eq!(ensure["title"], "child");
         assert_eq!(ensure["metadata"], metadata);
         assert_eq!(ensure["kind"], "e2e");
+        assert_eq!(ensure["harness"], "iii");
 
+        // Every session this worker creates runs in its own loop: the
+        // harness is always named, nothing else is invented.
         let bare = init_payload(json!({}), None, None, None);
-        assert_eq!(bare, json!({}));
+        assert_eq!(bare, json!({ "harness": "iii" }));
+    }
+
+    // Prevents: a send naming `iii` slipping into a session another harness
+    // runs, or a pre-`harness` session-manager's answer failing the send.
+    #[test]
+    fn ensure_response_reads_the_session_harness() {
+        let recorded = parse_ensure_response(
+            "s_1",
+            json!({ "created": true, "meta": { "session_id": "s_1", "harness": "iii" } }),
+        )
+        .unwrap();
+        assert_eq!(recorded.harness, "iii");
+        let agent_child = parse_ensure_response(
+            "s_1",
+            json!({ "created": false, "meta": { "session_id": "s_1", "metadata": { "agent": "claude-code" } } }),
+        )
+        .unwrap();
+        assert_eq!(agent_child.harness, "claude-code");
+        let legacy = parse_ensure_response(
+            "s_1",
+            json!({ "created": false, "meta": { "session_id": "s_1" } }),
+        )
+        .unwrap();
+        assert_eq!(legacy.harness, "iii");
     }
 
     // Prevents: a spawn under a pre-`kind` parent (no field on the stored
