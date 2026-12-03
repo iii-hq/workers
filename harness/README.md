@@ -435,11 +435,10 @@ level. For any effort pick other than Default, the ADE composer sends
 `thinking_level`, a native `reasoning_effort`, or `reasoning` (for Lowest),
 so that pick takes effect on a profile that sets an effort (it used to be
 overwritten by the profile) and sticks for later bare sends in the session.
-A new ADE conversation starts on the last level picked (else the pinned
-default model's effort), so it runs at that level, not the profile's, unless
-the picker is set to Default. When the send
-also omits
-`options.functions`, the dispatch policy defaults to the configured
+Picking a profile that sets an effort in the ADE (in the composer or the
+new-chat dialog) moves the picker to that effort, so the conversation runs
+at the profile's level unless the user changes the picker afterwards. When
+the send also omits `options.functions`, the dispatch policy defaults to the configured
 `default_functions` baseline instead of deny-all (an identity picked to DO
 something must be able to dispatch). When the profile declares (or
 inherits) `functions` — its PRELOADED functions, engine function ids it uses
