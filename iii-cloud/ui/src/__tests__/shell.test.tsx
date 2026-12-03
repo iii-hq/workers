@@ -3,7 +3,7 @@ import { act } from 'react'
 import { describe, expect, it } from 'vitest'
 import { CloudPage } from '../CloudPage'
 import { boards } from '../fixtures'
-import { apiPath, base, ENV, earlierReady, signedOut } from '../fixtures/base'
+import { agent, apiPath, base, ENV, earlierReady, signedOut } from '../fixtures/base'
 import { cloudDeploy } from '../fixtures/manage'
 import { DEV, FILE } from '../fixtures/setup'
 import { hubOf } from '../hub'
@@ -183,13 +183,21 @@ describe('Manage', () => {
   })
 
   it('the agent moving the selection to another environment says so on the page it lands on', async () => {
-    const h = await mount(live, ctx({ at: 'env', env: ENV.id }))
+    const h = await mount({ ...live, agent: agent('working') }, ctx({ at: 'env', env: ENV.id }))
     const project = { ...live.project!, environment: { ...dev, manifest: null, url: null } }
     await fire(h, { kind: 'project', id: 'p9', terminal: true, summary: '', record: project })
     expect(text()).toContain('Your agent selected dev.')
     // Said once (board Ov18's success note): Dismiss takes it away.
     await click(btn('Dismiss'))
     expect(text()).not.toContain('Your agent selected dev.')
+  })
+
+  it('with no agent at work, a selection moved elsewhere is put on another tab, not on an agent', async () => {
+    const h = await mount(live, ctx({ at: 'env', env: ENV.id }))
+    const project = { ...live.project!, environment: { ...dev, manifest: null, url: null } }
+    await fire(h, { kind: 'project', id: 'p9', terminal: true, summary: '', record: project })
+    expect(text()).toContain('dev was opened in another tab or window.')
+    expect(text()).not.toContain('Your agent')
   })
 
   it('the header description is who is signed in on setup; Home says it itself, a project the team menu', async () => {

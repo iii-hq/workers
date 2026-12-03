@@ -93,9 +93,12 @@ export function CloudPage({
       return
     }
     if (!navigated.current) {
-      // The agent moved the selection: the person lands on the selected environment, and is told.
+      // The selection moved, not by this tab: the person lands on the selected environment, and is told who
+      // likely did it. An agent at work here, else another tab or window (the worker keeps one selection).
       const now = status?.project?.environment?.name
-      setStored(now ? { at: 'env', env: '', note: `Your agent selected ${now}.` } : { at: 'env', env: '' })
+      const agent = status?.agent && !['stopped', 'done'].includes(status.agent.state)
+      const note = agent ? `Your agent selected ${now}.` : `${now} was opened in another tab or window.`
+      setStored(now ? { at: 'env', env: '', note } : { at: 'env', env: '' })
       return
     }
     const p = status?.project
