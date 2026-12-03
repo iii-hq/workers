@@ -115,7 +115,7 @@ describe('plain error messages', () => {
     // The row in evidence says it in plain words; the run's own stage says it again, with the way on.
     expect(text()).not.toContain('CLOUD_ERROR')
     await click(
-      [...el.querySelectorAll('button.iii-cloud-cs-stagebtn')].find((b) => b.textContent?.includes('Local run')),
+      [...el.querySelectorAll('button.iii-cloud-pipe-step')].find((b) => b.textContent?.includes('Local run')),
     )
     expect(text()).toContain('iii cloud had a problem')
     expect(text()).not.toContain('CLOUD_ERROR')
@@ -216,7 +216,7 @@ describe('check events', () => {
       ready: true,
       problems: [],
     }
-    const title = () => el.querySelector('h2.iii-cloud-h')?.textContent
+    const title = () => el.querySelector('.iii-cloud-cs-verdict > span')?.textContent
     expect(title()).toBe('4 problems before production · 2 are yours')
     await fire(older)
     expect(title()).toBe('4 problems before production · 2 are yours')
@@ -702,7 +702,9 @@ describe('Host without optional slots', () => {
       root.render(<CloudPage host={bare} panelSide="left" tabId="" {...ctx({ at: 'deploy', env: ENV.id })} />),
     )
     await flush()
-    expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe('4 problems before production · 2 are yours')
+    expect(el.querySelector('.iii-cloud-cs-verdict > span')?.textContent).toBe(
+      '4 problems before production · 2 are yours',
+    )
   })
 })
 

@@ -2,7 +2,8 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button, Chip, Skeleton } from '@iii-dev/console-ui'
 import { Braces, FileCode, RotateCw, Terminal } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
-import { AgentBar, AgentControls, type BarMark } from './AgentRow'
+import { AgentBar } from './AgentRow'
+import { failureBar } from './agentView'
 import { useCloud } from './api'
 import { clock, useLaunch } from './asked'
 import { type CheckLine, fixedDeploy, LineList, TextLink } from './CheckStage'
@@ -11,21 +12,16 @@ import { useLocked } from './hub'
 import {
   ANSI,
   activeSameKind,
-  agentAsks,
   diagnosed,
   failedStage,
   failureWords,
   fixingThis,
   lapse,
-  minutesLabel,
   missingVariable,
   type Origin,
   sendLabel,
   sha7,
   stageRows,
-  UNSENT,
-  unsent,
-  waitsFor,
   when,
 } from './model'
 import { ErrorPanel, Mono, SectionCard, StatePill, useNow } from './parts'
@@ -72,64 +68,6 @@ export function fromFirstError(lines: string[]): string[] {
 /** Log lines in the shared pre, from the top: they start at the error. */
 export function LogLines({ lines }: { lines: string[] }) {
   return <pre className="iii-cloud-log">{lines.join('\n').replace(ANSI, '')}</pre>
-}
-
-/** Your agent on this failure: its state, what it says or asks, its chat and Stop; null when it is not on it. */
-function fixBar(
-  host: Host,
-  status: Status,
-  now: number,
-): { mark: BarMark; title: string; sub?: ReactNode; acts: ReactNode } | null {
-  const a = status.agent
-  if (!a || (a.kind ?? status.handoff_brief?.kind) !== 'deploy_fix') return null
-  const acts = (chat: string) => (
-    <AgentControls host={host} agent={a} branch={status.project?.workspace?.branch} chat={chat} />
-  )
-  if (agentAsks(status))
-    return {
-      mark: 'warn',
-      title: 'Your agent is waiting for your answer',
-      sub: a.question ?? 'It has a question in its chat.',
-      acts: acts('Answer in the chat'),
-    }
-  switch (a.state) {
-    case 'starting':
-      if (lostDraft(status))
-        return {
-          mark: 'dashed',
-          title: "Your agent's message waits in a chat this tab lost",
-          sub: 'Open it again to send the message.',
-          acts: acts('Open it again'),
-        }
-      if (unsent(a))
-        return { mark: 'dashed', title: 'Send the message in the chat', sub: UNSENT, acts: acts('Open chat') }
-      return {
-        mark: 'ring',
-        title: 'Your agent is starting',
-        sub: 'Opening its chat with this failure.',
-        acts: acts('Open chat'),
-      }
-    case 'working':
-      return {
-        mark: 'live',
-        title: 'Your agent is fixing this failure',
-        sub: `working ${minutesLabel(now - Date.parse(a.started_at))}, in a separate copy${a.current ? ` · ${a.current}` : ''}`,
-        acts: acts('Open chat'),
-      }
-    case 'waiting':
-      return { mark: 'live', title: `Your agent waits${waitsFor(a)}`, acts: acts('Open chat') }
-    case 'waiting_for_you':
-      return { mark: 'ok', title: "Your agent's part is done", sub: a.question ?? undefined, acts: acts('Open chat') }
-    case 'stalled':
-      return {
-        mark: 'warn',
-        title: 'Your agent stopped making progress',
-        sub: a.question ?? 'It may be stuck: open its chat, or stop it.',
-        acts: acts('Open chat'),
-      }
-    default:
-      return null
-  }
 }
 
 const seconds = (e: DiagnosisEvidence) =>
@@ -355,7 +293,7 @@ export function FailureCard({
   const secrets = () => go?.({ at: 'secrets', env: deploy.environment_id })
   // The agent's bar only on the deployment it fixes: the page stays (it never jumps to an older check); another
   // failure keeps its own button.
-  const bar = fixedDeploy(status, deploy.environment_id)?.id === deploy.id ? fixBar(host, status, now) : null
+  const bar = fixedDeploy(status, deploy.environment_id)?.id === deploy.id ? failureBar(host, status, now) : null
   // One row of actions, the Next card's too: a missing variable is the person's alone, never the agent's.
   const act = (
     <span className="iii-cloud-fail-actions">

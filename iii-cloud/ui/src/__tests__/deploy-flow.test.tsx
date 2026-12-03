@@ -54,7 +54,7 @@ const cloudList = (current: typeof serving5 | null = serving5, more: Record<stri
       })),
     },
   })
-const title = () => el.querySelector('h2.iii-cloud-h')?.textContent
+const title = () => el.querySelector('.iii-cloud-cs-verdict > span, h2.iii-cloud-h')?.textContent
 const path = where
 const radio = (label: string) =>
   [...el.querySelectorAll('[role=radio]')].find((r) => r.textContent?.startsWith(label)) as HTMLElement | undefined
@@ -89,7 +89,7 @@ describe('one screen, no step rail', () => {
     expect(text()).toContain("6 commits dev doesn't have, 2 by your agent")
     // The plan's line opens in place: what it runs.
     await click(
-      [...el.querySelectorAll('button.iii-cloud-cs-stagebtn')].find((l) => l.textContent?.includes("iii cloud's plan")),
+      [...el.querySelectorAll('button.iii-cloud-pipe-step')].find((l) => l.textContent?.includes("iii cloud's plan")),
     )
     expect(el.querySelector('#iii-cloud-cs-detail')?.textContent).toContain('11 workers in 3 groups')
     expect(el.querySelector('input[type=checkbox]')).toBeNull()
@@ -266,10 +266,11 @@ describe('the canvas: Change and the deployment', () => {
     expect(el.querySelectorAll('button[data-variant=primary]')).toHaveLength(1)
   })
 
-  it('a phone: the bar names the place "Deploy to dev"', async () => {
+  it('a phone: the check place has one title row, its own (board Ov9)', async () => {
     ui.narrow = true
     await board('deploy-what')
-    expect(el.querySelector('[role=toolbar] h2')?.textContent).toBe('Deploy to dev')
+    expect([...el.querySelectorAll('h2')].map((h) => h.textContent)).toContain('Check')
+    expect(el.querySelector('.iii-cloud-placehead')).toBeNull()
   })
 })
 

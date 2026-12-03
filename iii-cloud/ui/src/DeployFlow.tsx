@@ -166,6 +166,8 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
     (state === 'selected' ? status.problems?.find((p) => p.code === 'ENVIRONMENT_DELETED') : undefined)
 
   let body: ReactNode
+  // The check is a place of its own (board Ov9): its head is its title, full width.
+  let checkPlace = false
   if (gone) {
     body = <Deleted host={host} status={status} problem={gone} />
   } else if (state === 'unknown') {
@@ -221,6 +223,7 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
       />
     )
   } else {
+    checkPlace = true
     body = (
       <CheckStage
         host={host}
@@ -250,17 +253,19 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
 
   return (
     <PageMain className="iii-cloud-main">
-      <PathBar
-        path={pathOf(route, status, narrow)}
-        host={host}
-        status={status}
-        route={route}
-        go={go}
-        narrow={narrow}
-        rule
-        end={inShell ? undefined : <Fresh host={host} status={status} narrow={narrow} />}
-      />
-      <div className="iii-cloud-body iii-cloud-scroll">
+      {inShell && checkPlace ? null : (
+        <PathBar
+          path={pathOf(route, status, narrow)}
+          host={host}
+          status={status}
+          route={route}
+          go={go}
+          narrow={narrow}
+          rule
+          end={inShell ? undefined : <Fresh host={host} status={status} narrow={narrow} />}
+        />
+      )}
+      <div className={`iii-cloud-body iii-cloud-scroll${checkPlace ? ' iii-cloud-checkplace' : ''}`}>
         <div className="iii-cloud-depcol">
           {/* One polite live region that stays mounted: the deployment's Live and Failed are announced here. */}
           <div className="iii-cloud-sr" role="status" aria-live="polite">

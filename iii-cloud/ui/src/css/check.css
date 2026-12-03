@@ -83,6 +83,9 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-mark[data-mark='wait'] {
   color: var(--color-ink-ghost);
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-mark[data-mark='warn'] {
+  color: var(--color-warn);
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-mark[data-mark='note'] {
   color: var(--color-ink-faint);
 }
@@ -438,6 +441,19 @@
   font-size: 12px;
 }
 
+/* In the Check place the values card reads as Ov9 draws it: 20 in, the fact in 14/600, its sentence 13 faint. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-cs-vals {
+  gap: 12px;
+  padding: 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-cs-vline {
+  font-size: 14px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-cs-vals .iii-cloud-cs-sub {
+  font-size: 13px;
+}
+
 /* A phone: the Change panel's label sits over its choices, and a compose file's path wraps instead of being cut. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-crow {
   grid-template-columns: minmax(0, 1fr);
@@ -726,29 +742,178 @@
   margin: 0;
 }
 
-/* The facts strip: Code, Compose file and Checked, three cells under the header. */
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-facts {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+/* The Check place as canvas Ov9 draws it: full width like the other places, its own title row (the top bar has no
+   second one), the way it ran as one quiet line, then the cards. */
+[data-iii-ui='iii-cloud'] .iii-cloud-body.iii-cloud-checkplace {
+  display: flex;
+  flex-direction: column;
+  padding: 32px 40px 40px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body.iii-cloud-checkplace {
+  padding: 16px 12px 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-checkplace > .iii-cloud-depcol {
+  flex: 1;
+  max-width: none;
   margin: 0;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fact {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] {
+  flex: 1;
+  gap: 24px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-head > .iii-cloud-ovhead-text {
+  min-width: 240px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-head {
+  flex-wrap: wrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-verdict {
   gap: 8px;
-  min-width: 0;
-  padding: 10px 14px;
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-head .iii-cloud-cs-sub {
   font-size: 13px;
   line-height: 20px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fact:not([data-with-act]) {
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-head .iii-cloud-cs-reason {
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-head > .iii-cloud-row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* The way it ran: a step, a short rule, a step; done ones ticked, the next one an empty ring. */
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe > li {
+  display: inline-flex;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-rule {
+  width: 24px;
+  height: 1px;
+  background: var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-ink-faint);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-name {
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-step:hover,
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-step[aria-pressed='true'] {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-step:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 1px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-say {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-time {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-mark {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-mark[data-mark='ok'] {
+  color: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-mark[data-mark='bad'] {
+  color: var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-ring {
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--color-ink-ghost);
+  border-radius: var(--radius-full);
+  flex-shrink: 0;
+}
+
+/* The cards of the place: 14 round on the card colour, a 52 header 20 in at 15/600 over a hairline. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] > .iii-cloud-panel {
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-panel-head {
+  box-sizing: border-box;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-height: 52px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--color-edge);
+  background: none;
+  font-size: 15px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-panel-head h2 {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-panel-head > a {
+  font-size: 13px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-panel-head > .iii-cloud-desc {
+  font-size: 13px;
+  font-weight: 400;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-place] .iii-cloud-count {
+  background: var(--color-surface-selected);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-ftools {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-weight: 400;
+}
+
+/* What it checked: four cells that wrap. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px 24px;
+  margin: 0;
+  padding: 20px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fact {
+  display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 20px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fact dt {
   font-size: 12px;
@@ -759,104 +924,47 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fact > div {
-  min-width: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-facts {
-  grid-template-columns: minmax(0, 1fr);
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-factfile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-fact button {
   min-height: 44px;
 }
 
-/* The pipeline: three stage cards in a row with an arrow between, each a button that shows the stage below. */
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-pipe {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr) 20px minmax(0, 1fr);
-  align-items: stretch;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-pipe {
-  grid-template-columns: minmax(0, 1fr);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-pipe > li {
-  display: flex;
-  min-width: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-arrow {
-  align-items: center;
-  justify-content: center;
-  color: var(--color-ink-ghost);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-arrow svg {
-  width: 16px;
-  height: 16px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-stagebtn {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  width: 100%;
-  min-height: 44px;
-  box-sizing: border-box;
-  padding: 12px 14px;
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
-  color: var(--color-ink);
-  font: inherit;
-  font-size: 13px;
-  line-height: 20px;
-  text-align: left;
-  cursor: pointer;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-stagebtn:hover {
-  background: var(--color-surface-hover);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-stagebtn[aria-pressed='true'],
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-stagebtn[data-linked] {
-  background: var(--color-surface-selected);
-  box-shadow: inset 0 0 0 1px var(--color-edge);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-stagebtn:focus-visible {
-  outline: 2px solid var(--color-rule-focus);
-  outline-offset: 2px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-stagebtn[data-mark='wait'] {
-  border: 1px dashed var(--color-edge);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-stagebtn b {
-  font-weight: 600;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-stagestatus {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-stagewhat,
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-stagemeta {
-  font-size: 12px;
-  color: var(--color-ink-faint);
-}
-
-/* What the check found: the list (about 340 px) beside the detail of the one in evidence; stacked on a phone. */
+/* What the check found: the list (300 to 380 px) beside the detail of the one in evidence; stacked on a phone. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-split {
   display: grid;
-  grid-template-columns: minmax(0, 340px) minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
   align-items: start;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-split {
   grid-template-columns: minmax(0, 1fr);
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-flist {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-right: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-flist {
+  border-right: 0;
+  border-bottom: 1px solid var(--color-edge);
+}
+/* The list scrolls past 450 px with its group heads pinned. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fscroll {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 452px;
+  padding: 6px 12px 12px;
+  overflow-y: auto;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fixall {
   display: flex;
-  padding: 10px 12px 2px;
+  padding: 12px 12px 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fixall > button {
   flex: 1 1 auto;
@@ -864,14 +972,47 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fgroup {
   display: flex;
   flex-direction: column;
-  padding: 8px 6px 4px;
+  gap: 2px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-fgroup h3 {
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fgroup h3,
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 32px;
   margin: 0;
-  padding: 2px 8px 6px;
+  padding: 0 10px;
+  border: 0;
+  background: var(--color-panel-raised);
+  color: var(--color-ink-faint);
+  font: inherit;
   font-size: 12px;
   font-weight: 500;
-  color: var(--color-ink-faint);
+  text-align: left;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead {
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead > span {
+  font-weight: 400;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead > svg {
+  width: 14px;
+  height: 14px;
+  transition: transform var(--duration-fast, 0.12s);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead[aria-expanded='false'] > svg {
+  transform: rotate(-90deg);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fhead:focus-visible,
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fmore:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fgroup ul {
   display: flex;
@@ -881,6 +1022,19 @@
   padding: 0;
   list-style: none;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-fmore {
+  align-self: flex-start;
+  min-height: 28px;
+  margin-left: 30px;
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-found {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);
@@ -889,8 +1043,8 @@
   width: 100%;
   min-height: 44px;
   box-sizing: border-box;
-  padding: 8px 10px;
-  border-radius: var(--radius-lg);
+  padding: 7px 10px 7px 12px;
+  border-radius: var(--radius-field);
   background: transparent;
   color: var(--color-ink);
   font: inherit;
@@ -915,7 +1069,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-fname {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
   font-weight: 500;
   overflow-wrap: anywhere;
@@ -931,13 +1085,13 @@
 
 /* The detail pane: the tag, the title, the plain words, where it is; then how to fix it, then what the machine said. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-detailpane {
+  position: sticky;
+  top: 0;
   display: flex;
   flex-direction: column;
   gap: 16px;
   min-width: 0;
-  padding: 16px;
-  border-radius: var(--radius-xl);
-  background: var(--color-surface);
+  padding: 20px;
   font-size: 13px;
   line-height: 20px;
 }
@@ -966,12 +1120,14 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-excerpt {
   margin: 0;
-  padding: 8px 10px;
-  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+  overflow-x: auto;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-sm);
   background: var(--color-panel);
   font-family: var(--font-mono);
   font-size: 12px;
-  line-height: 18px;
+  line-height: 1.7;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1060,10 +1216,204 @@
   min-height: 44px;
 }
 
-/* The check's two parts, the stages and what was found, one under the other. */
-[data-iii-ui='iii-cloud'] .iii-cloud-cs-check {
+
+/* Your agent doing it for you (canvas Ov11): a window over the lower right of the pane, 380 wide, that moves with
+   the pane and not the page; made small it is a pill. Its slot is as tall as nothing and pinned to the pane's foot. */
+[data-iii-ui='iii-cloud'] .iii-cloud-float-slot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  height: 0;
+  margin-top: auto;
+  overflow: visible;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float,
+[data-iii-ui='iii-cloud'] .iii-cloud-float-pill {
+  position: absolute;
+  right: -16px;
+  bottom: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--color-edge);
+  background: var(--color-panel-raised);
+  box-shadow: var(--shadow-floating);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float {
+  width: min(380px, calc(100vw - 24px));
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 52px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-bot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  background: var(--color-ink);
+  color: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-bot > svg {
+  width: 15px;
+  height: 15px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-title {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-title > b {
+  font-size: 14px;
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--radius-field);
+  background: none;
+  color: var(--color-ink-faint);
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-btn:hover {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-btn:focus-visible,
+[data-iii-ui='iii-cloud'] .iii-cloud-float-pill:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-btn > svg {
+  width: 16px;
+  height: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-steps {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
+  margin: 0;
+  padding: 16px;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-text > .iii-cloud-desc {
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-step[data-state='now'] .iii-cloud-float-text > span:first-child {
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-mark,
+[data-iii-ui='iii-cloud'] .iii-cloud-float-ring {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  margin-top: 1px;
+  border: 1.5px solid var(--color-ink-ghost);
+  border-radius: var(--radius-full);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-mark[data-state='done'] {
+  border: 0;
+  color: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-step[data-state='now'] .iii-cloud-float-mark,
+[data-iii-ui='iii-cloud'] .iii-cloud-float-ring {
+  border: 2px solid var(--color-ink);
+  border-right-color: var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-last {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 16px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-panel);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-last > .iii-cloud-mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-ask {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 16px 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-ask > input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+/* Stop on the left, the way into the chat on the right as a plain link. */
+[data-iii-ui='iii-cloud'] .iii-cloud-float-foot {
+  padding: 14px 16px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-foot .iii-cloud-agent-acts {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-foot .iii-cloud-agent-acts > button:not(:last-child) {
+  border: 0;
+  background: none;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-float-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 14px 0 6px;
+  border-radius: var(--radius-full);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-onit {
+  gap: 8px;
+  border-color: var(--color-ink);
+}
+
+/* On a phone the window spans the pane, above the bar with the page's action. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-float {
+  right: -4px;
+  bottom: 92px;
+  width: calc(100% + 8px);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-float-pill {
+  right: 0;
+  bottom: 92px;
 }

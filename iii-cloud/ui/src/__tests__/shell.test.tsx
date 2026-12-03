@@ -187,6 +187,9 @@ describe('Manage', () => {
     const project = { ...live.project!, environment: { ...dev, manifest: null, url: null } }
     await fire(h, { kind: 'project', id: 'p9', terminal: true, summary: '', record: project })
     expect(text()).toContain('Your agent selected dev.')
+    // Said once (board Ov18's success note): Dismiss takes it away.
+    await click(btn('Dismiss'))
+    expect(text()).not.toContain('Your agent selected dev.')
   })
 
   it('the header description is who is signed in on setup; Home says it itself, a project the team menu', async () => {
@@ -262,17 +265,17 @@ describe('Manage', () => {
     expect(path()).toBe('Home / registry · production / Check')
     // One screen, no step rail: the header says the next thing to do.
     expect(rail('Deploy steps')).toEqual([])
-    expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe('Check main for production')
+    expect(el.querySelector('.iii-cloud-cs-verdict > span')?.textContent).toBe('Check main for production')
   })
 
   it('Add a project opens the confirmation in add mode, at the folder; Cancel comes back to Start', async () => {
     const h = await mount(live, ctx({ at: 'start' }))
     await click(btn('Add a project'))
     expect(el.querySelector('aside[aria-label="Setup steps"]')).toBeNull()
-    expect(path()).toBe('Home / Add a project')
-    expect(el.querySelector('.iii-cloud-setup-title')?.textContent).toBe("Choose your project's folder")
+    expect(el.querySelector('.iii-cloud-add-title')?.textContent).toBe('Add a project')
+    expect(el.querySelector('.iii-cloud-add-steps')).not.toBeNull()
     expect(text()).not.toContain('Choose how to start')
-    await click(btn('Cancel'))
+    await click(btn('Back to Projects'))
     expect(path()).toBe('Projects')
     expect(uses(h)).toEqual([])
   })
@@ -505,7 +508,8 @@ describe('the hand-over between places, end to end', () => {
       String(
         Number(
           /You (\d+)/.exec(el.querySelector('[role=region][aria-label="Problems"]')?.textContent ?? '')?.[1] ?? 0,
-        ) + (/values? iii cloud needs/.test(el.querySelector('h2.iii-cloud-h')?.textContent ?? '') ? 1 : 0),
+        ) +
+          (/values? iii cloud needs/.test(el.querySelector('.iii-cloud-cs-verdict > span')?.textContent ?? '') ? 1 : 0),
       )
     const ws = b.status.project!.workspace!
     const status = {

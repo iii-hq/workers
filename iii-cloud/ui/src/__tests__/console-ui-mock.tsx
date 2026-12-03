@@ -458,3 +458,5 @@ export const DirectoryPicker = ({ value, onChange, emptyLabel, triggerAppearance
     onChange={(e) => cb(onChange)(e.target.value)}
   />
 )
+export const Switch = ({ className: _c, ...p }: P) => <input type="checkbox" {...(strip(p).rest as object)} />
+export const TerminalCommandLine = ({ command }: P) => <code data-command>{command as string}</code>
