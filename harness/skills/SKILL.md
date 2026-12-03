@@ -287,7 +287,7 @@ target, scoped to the calling session or the children it names under the
 Watch what the work writes instead. A sub-agent reports back by itself: when a
 child spawned in your turn ends, its final reply wakes you as
 `[notification] child <name> finished: …`. If you armed another wake (not a
-timer) earlier in that turn, only a `failed` or `max_turns` end wakes you, as
+timer) in that turn, only a `failed` or `max_turns` end wakes you, as
 `[notification] child ended: …`. A cancelled child never does. No report within
 6 h wakes you with an expiry notice. When the result must land in shared state,
 name a state key in its brief, have it write its result there, and observe that
