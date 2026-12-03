@@ -3,6 +3,7 @@ import { Button, Chip, Skeleton } from '@iii-dev/console-ui'
 import { Braces, FileCode, RotateCw, Terminal } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { AgentBar } from './AgentRow'
+import { AutoButton } from './AutoButton'
 import { failureBar } from './agentView'
 import { useCloud } from './api'
 import { clock, useLaunch } from './asked'
@@ -12,6 +13,7 @@ import { useLocked } from './hub'
 import {
   ANSI,
   activeSameKind,
+  agentOn,
   diagnosed,
   failedStage,
   failureWords,
@@ -209,6 +211,8 @@ export function FailedActions({
       {`Retry #${deploy.number}`}
     </Button>
   )
+  // "Fix with your agent" fixes this deployment with iii cloud's diagnosis; "Do it for me" is the whole way.
+  const auto = hideAgent || agentOn(status) ? null : <AutoButton host={host} status={status} />
   if (missing) {
     return (
       <>
@@ -216,6 +220,7 @@ export function FailedActions({
           {`Set ${missing} in ${env}`}
         </Button>
         {retry('secondary')}
+        {auto}
       </>
     )
   }
@@ -235,12 +240,14 @@ export function FailedActions({
       <>
         {retry('primary')}
         {agent}
+        {auto}
       </>
     )
   }
   return (
     <>
       {agent}
+      {auto}
       {fix ? (
         <Button variant="secondary" onClick={() => go?.({ at: 'deploy', env: deploy.environment_id })}>
           Open the check

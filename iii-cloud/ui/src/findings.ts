@@ -2,8 +2,8 @@
 // split by owner. Rows that say the same thing (`groupSame`: same title and words) are one row with a count.
 
 import {
-  ACTIVE_AGENT,
   agentAsks,
+  agentOn,
   checklist,
   deployableCheck,
   hiddenPerson,
@@ -379,7 +379,7 @@ export function blockingCount(s: Status, envId: string): number {
   const failed = s.deploys.find((d) => d.environment_id === envId && isFailedDeploy(d))
   const named = s.handoff_brief?.kind === 'deploy_fix' ? s.handoff_brief.deploy?.id : undefined
   const fixed =
-    s.agent && ACTIVE_AGENT.includes(s.agent.state) && (s.agent.kind ?? s.handoff_brief?.kind) === 'deploy_fix'
+    agentOn(s) && (s.agent?.kind ?? s.handoff_brief?.kind) === 'deploy_fix'
       ? named
         ? s.deploys.find((d) => d.id === named && isFailedDeploy(d))
         : failed

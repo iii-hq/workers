@@ -38,19 +38,19 @@ describe('one row of actions for a failed deployment', () => {
     await board('next-diagnosis', { ...ctx(diag.context) })
     await settle()
     const head = el.querySelector('.iii-cloud-rec-head')
-    expect(row(head)).toEqual(['Set REDIS_URL in dev', 'Retry #8'])
+    expect(row(head)).toEqual(['Set REDIS_URL in dev', 'Retry #8', 'Do it for me'])
     expect(btn('Set REDIS_URL in dev')?.getAttribute('data-variant')).toBe('primary')
     expect(btn('Retry #8')?.getAttribute('data-variant')).toBe('secondary')
     await mount(diag.status, ctx({ at: 'env', env: DEV.id }, 2), withCloud({}))
     await settle()
-    expect(row(card())).toEqual(['Set REDIS_URL in dev', 'Retry #8'])
+    expect(row(card())).toEqual(['Set REDIS_URL in dev', 'Retry #8', 'Do it for me'])
   })
 
   it('once the variable is set the retry leads and the agent is secondary; its Retry opens the dialog', async () => {
     await board('next-diagnosis', {}, withCloud(names('REDIS_URL')))
     await settle()
     const head = el.querySelector('.iii-cloud-rec-head')
-    expect(row(head)).toEqual(['Retry #8', 'Ask your agent to fix it'])
+    expect(row(head)).toEqual(['Retry #8', 'Ask your agent to fix it', 'Do it for me'])
     expect(btn('Retry #8')?.getAttribute('data-variant')).toBe('primary')
     expect(btn('Ask your agent to fix it')?.getAttribute('data-variant')).toBe('secondary')
     expect(dialog()).toBeNull()
@@ -64,6 +64,7 @@ describe('one row of actions for a failed deployment', () => {
     await settle()
     expect(row(el.querySelector('.iii-cloud-rec-head'))).toEqual([
       'Ask your agent to fix it',
+      'Do it for me',
       "Read #8's logs",
       'Retry #8',
     ])

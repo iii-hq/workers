@@ -408,6 +408,7 @@ describe('on a narrow pane (Phone-Failed)', () => {
     const bar = el.querySelector('.iii-cloud-recbar')
     expect([...(bar?.querySelectorAll('button') ?? [])].map((b) => b.textContent)).toEqual([
       'Ask your agent to fix it',
+      'Do it for me',
       "Read #2's logs",
       'Retry #2',
     ])

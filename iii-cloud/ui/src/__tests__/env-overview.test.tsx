@@ -967,3 +967,50 @@ describe('Activity (canvas Ov5)', () => {
     expect(panel()?.textContent).toContain('Nothing here yet')
   })
 })
+
+describe('"Do it for me" on the Next card: every state, while no agent is at work', () => {
+  const page = boards['env-page']
+  const here = (s: Status) => mount(s, ctx(page.context), cloudAnswers(page.cloud ?? {}))
+  const states = async (s: Status) => {
+    await here(s)
+    await settle()
+    return [card()?.getAttribute('data-state'), !!btn('Do it for me')] as const
+  }
+
+  it('beside the deploy action, and the only action of a state with none (current)', async () => {
+    expect(await states(dev())).toEqual(['deploy', true])
+    expect(card()?.querySelector('.iii-cloud-next-actions')?.textContent).toContain('Deploy to dev')
+    expect(await states(dev({}, clean))).toEqual(['current', true])
+    expect(card()?.querySelectorAll('button')).toHaveLength(1)
+  })
+
+  it('beside the link of a pull request, and on a state with no deployment', async () => {
+    const s: Status = { ...base, deploys: [], check: null, pr: { ...pr, number: 170 } }
+    await mount(s, ctx({ at: 'env', env: ENV.id }), cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }))
+    await settle()
+    expect(card()?.getAttribute('data-state')).toBe('pull-request')
+    expect(card()?.querySelector('a')?.textContent).toContain('Open pull request #170')
+    expect(btn('Do it for me')).toBeTruthy()
+  })
+
+  it('on a blocked branch, but not on the "Also" card of another state', async () => {
+    await board('env-blocked')
+    await settle()
+    expect(card()?.getAttribute('data-state')).toBe('blocked')
+    expect(btn('Do it for me')).toBeTruthy()
+  })
+
+  it('not while an agent is at work, asks or waits: the card already leads to it', async () => {
+    for (const a of ['working', 'waiting_for_you', 'waiting', 'stalled'] as const)
+      expect((await states(dev({ agent: agent(a) })))[1]).toBe(false)
+  })
+
+  it('on a failed deployment too, once, beside "Ask your agent to fix it"', async () => {
+    await board('env-failed')
+    await settle()
+    expect(card()?.getAttribute('data-state')).toBe('failed')
+    expect(card()?.querySelectorAll('button')).toHaveLength(4)
+    expect(btn('Do it for me')).toBeTruthy()
+    expect(btn('Ask your agent to fix it')).toBeTruthy()
+  })
+})

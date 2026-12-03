@@ -136,6 +136,13 @@ describe('opening the screen', () => {
     expect(text()).not.toContain('never deployed')
   })
 
+  it('"Do it for me" is in the head with no check; an agent at work hides it', async () => {
+    await stage({ ...B('deploy-checking'), check: null, checks: [] })
+    expect(btn('Do it for me')).toBeTruthy()
+    await stage({ ...B('deploy-fixing'), check: null, checks: [] })
+    expect(btn('Do it for me')).toBeNull()
+  })
+
   it('with no check it starts nothing: the header line, what goes, Check; Check starts the check', async () => {
     const h = await stage({ ...B('deploy-checking'), check: null, checks: [] })
     expect(title()).toBe('Check billing for dev')

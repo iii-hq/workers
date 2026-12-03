@@ -947,6 +947,8 @@ export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 /** The agent states that count as the agent being at work. */
 export const ACTIVE_AGENT: AgentState[] = ['starting', 'working', 'waiting_for_you', 'waiting', 'stalled']
+/** An agent is at work for this environment (the one test "Do it for me" and the cards share). */
+export const agentOn = (s: Status) => !!s.agent && ACTIVE_AGENT.includes(s.agent.state)
 
 /** "2 min 50 s", "3 min", "11 s": a length of time to the second, as the canvas writes it. */
 export function lapse(ms: number): string {

@@ -57,7 +57,7 @@ describe('Env7: #20 failed at Build while dev still serves #17', () => {
     expect(card()).toContain('iii cloud stopped it after 10 min: pulling the base image rust:1.91 timed out.')
     expect(card()).toContain('took 1 to 3 min in all.')
     const buttons = [...el.querySelectorAll('.iii-cloud-next-actions button')].map((b) => b.textContent)
-    expect(buttons).toEqual(['Ask your agent to fix it', "Read #20's logs", 'Retry #20'])
+    expect(buttons).toEqual(['Ask your agent to fix it', 'Do it for me', "Read #20's logs", 'Retry #20'])
     expect(btn('Ask your agent to fix it')?.getAttribute('data-variant')).toBe('primary')
     expect(btn('Retry #20')?.getAttribute('data-variant')).toBe('ghost')
     // The list is not Retry's: no row of Deployments offers it.
