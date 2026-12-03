@@ -2884,4 +2884,46 @@ mod tests {
             Vec::<String>::new()
         );
     }
+
+    // `when` on a node with `effort` keeps both: a false gate never sends, a true
+    // one sends the level.
+    #[test]
+    fn when_on_a_node_with_effort() {
+        let req: crate::functions::start::StartRequest = serde_json::from_value(json!({"nodes": {
+            "triage": {"task": "t", "schema": {"type": "object",
+                "properties": {"risk": {"type": "string", "enum": ["low", "high"]}},
+                "required": ["risk"]}},
+            "review": {"task": "Review.", "effort": "high", "provider": "claude-code", "model": "m",
+                       "when": {"field": "triage.risk", "equals": "high"}}
+        }}))
+        .expect("parses");
+        let def = req.definition;
+        crate::functions::start::validate_def(&def).expect("valid");
+
+        let run = |risk: &str| {
+            let mut record = fresh_record();
+            record.nodes.insert("triage".into(), done_cp());
+            let results = BTreeMap::from([("triage".to_string(), json!({ "risk": risk }))]);
+            dag::materialize(&def, &mut record, &results);
+            (decide(&def, &record), record)
+        };
+        let (decision, record) = run("low");
+        assert!(matches!(
+            decision,
+            TickDecision::Finalize(RunStatus::Completed)
+        ));
+        assert_eq!(record.nodes["review"].state, NodeState::Skipped);
+
+        let (decision, record) = run("high");
+        assert!(matches!(&decision, TickDecision::Fire(u) if u == &["review".to_string()]));
+        let payload = node_send_payload(
+            &def.nodes["review"],
+            &def,
+            &record,
+            "review",
+            "sid",
+            "go".into(),
+        );
+        assert_eq!(payload["options"]["thinking_level"], json!("high"));
+    }
 }

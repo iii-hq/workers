@@ -214,7 +214,8 @@ struct Node {
     /// `true`: this node is skipped too when a node it reads (or gates on) was
     /// skipped, so a skip passes down a chain. Default `false`: the node runs
     /// and receives `null` for the skipped node. A fanout over a skipped node is
-    /// always skipped. Not allowed on a node of a loop.
+    /// always skipped, and so is a `call` node outside a loop that reads one. Not
+    /// allowed on a node of a loop.
     skip_if_read_skipped: Option<bool>,
     /// A function node, in place of `task`: `{"function_id": "fp::uniqBy",
     /// "args": {"path": "/id"}}` calls an fp value transform with `args` plus
@@ -223,7 +224,8 @@ struct Node {
     /// it settles in the tick. It takes no `task`, `model`, `profile`,
     /// `provider`, `system_prompt`, `functions`, `filesystem_root`,
     /// `timeout_ms`, `retries`, `read_only` or `effort`. From an agent turn the function
-    /// must be one your session may call.
+    /// must be one your session may call. Outside a loop it is skipped when a node
+    /// it reads was skipped, since a transform cannot take `null`.
     call: Option<CallSpec>,
     /// Reasoning effort of the node's session: `off`, `minimal`, `low`, `medium`,
     /// `high` or `xhigh` (the provider maps a level the model lacks), or a

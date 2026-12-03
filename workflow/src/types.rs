@@ -249,7 +249,7 @@ pub struct NodeDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<LoopCondition>,
     /// The node is skipped too when a node it depends on was skipped; otherwise
-    /// it runs and reads `null` there.
+    /// it runs and reads `null` there. Implied on a `call` node outside a loop.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_if_read_skipped: bool,
     /// A function node: the tick calls this function with the node's input

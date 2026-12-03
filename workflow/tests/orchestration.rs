@@ -1570,3 +1570,310 @@ fn a_failed_function_node_follows_on_error() {
         Value::Null
     );
 }
+
+// ---------------------------------------------------------------------------
+// Function nodes and conditional nodes together
+// ---------------------------------------------------------------------------
+
+/// A JSON schema with a `risk` field to gate on.
+fn risk_schema() -> Value {
+    json!({"type": "object",
+        "properties": {"risk": {"type": "string", "enum": ["low", "high"]}},
+        "required": ["risk"]})
+}
+
+/// A function node with `when`: false settles Skipped and never calls; true runs.
+#[test]
+fn a_function_node_gated_by_when() {
+    let def = start_def(json!({"nodes": {
+        "triage": {"task": "Rate the risk.", "schema": risk_schema()},
+        "count": {"reads": "triage", "call": {"function_id": "fp::size"},
+                  "when": {"field": "triage.risk", "equals": "high"}}
+    }}));
+    assert_eq!(def.nodes["count"].depends_on, vec!["triage".to_string()]);
+
+    let mut record = new_record(json!({}));
+    let mut results = BTreeMap::new();
+    assert_eq!(
+        fired(drive_calls(&def, &mut record, &mut results)),
+        ["triage"]
+    );
+    complete(&mut record, &mut results, "triage", json!({"risk": "low"}));
+    assert!(matches!(
+        drive_calls(&def, &mut record, &mut results),
+        TickDecision::Finalize(RunStatus::Completed)
+    ));
+    assert_eq!(record.nodes["count"].state, NodeState::Skipped);
+    assert!(!results.contains_key("count"), "never called");
+    assert_eq!(dag::gather_output(&def, &record, &results), Value::Null);
+
+    let mut record = new_record(json!({}));
+    let mut results = BTreeMap::new();
+    drive_calls(&def, &mut record, &mut results);
+    complete(&mut record, &mut results, "triage", json!({"risk": "high"}));
+    assert_eq!(
+        fired(drive_calls(&def, &mut record, &mut results)),
+        ["count"]
+    );
+    assert_eq!(record.nodes["count"].state, NodeState::Done);
+    assert_eq!(results["count"], json!({"value": 1}));
+}
+
+/// A function node reading a skipped node is skipped, never called (no transform
+/// but fp::getOr takes `null`), and the run completes.
+#[test]
+fn a_function_node_reading_a_skipped_node_is_skipped() {
+    let def = start_def(json!({"nodes": {
+        "triage": {"task": "t", "schema": risk_schema()},
+        "src": {"task": "t", "when": {"field": "triage.risk", "equals": "high"}},
+        "fn": {"reads": "src", "call": {"function_id": "fp::size"}}
+    }}));
+    assert!(!def.nodes["fn"].skip_if_read_skipped, "implied, not stored");
+    let mut record = new_record(json!({}));
+    let mut results = BTreeMap::new();
+    drive_calls(&def, &mut record, &mut results);
+    complete(&mut record, &mut results, "triage", json!({"risk": "low"}));
+    assert!(matches!(
+        drive_calls(&def, &mut record, &mut results),
+        TickDecision::Finalize(RunStatus::Completed)
+    ));
+    for id in ["src", "fn"] {
+        assert_eq!(record.nodes[id].state, NodeState::Skipped, "{id}");
+        assert!(!results.contains_key(id), "{id} never ran");
+    }
+}
+
+/// session (`when` false) -> function -> function, a fanout over the function's
+/// value, and session readers: the skip passes down the chain to every function
+/// node and to the reader with `skip_if_read_skipped`; a reader without it runs
+/// on `null`. With the gate open the whole chain runs.
+#[test]
+fn a_skip_passes_through_function_nodes_to_their_readers() {
+    let def = start_def(json!({"nodes": {
+        "triage": {"task": "t", "schema": risk_schema()},
+        "find": {"task": "t", "schema": {"type": "array"},
+                 "when": {"field": "triage.risk", "equals": "high"}},
+        "dedupe": {"reads": "find", "call": {"function_id": "fp::uniqBy", "args": {"path": "/id"}}},
+        "count": {"reads": "dedupe.value", "call": {"function_id": "fp::size"}},
+        "each": {"task": "t", "fanout": "dedupe.value"},
+        "report": {"task": "t", "reads": "count", "skip_if_read_skipped": true},
+        "note": {"task": "t", "reads": "dedupe"}
+    }}));
+    let mut record = new_record(json!({}));
+    let mut results = BTreeMap::new();
+    drive_calls(&def, &mut record, &mut results);
+    complete(&mut record, &mut results, "triage", json!({"risk": "low"}));
+    assert_eq!(
+        fired(drive_calls(&def, &mut record, &mut results)),
+        ["note"]
+    );
+    for id in ["find", "dedupe", "count", "each", "report"] {
+        assert_eq!(record.nodes[id].state, NodeState::Skipped, "{id}");
+        assert!(!results.contains_key(id), "{id} never ran");
+    }
+    assert_eq!(
+        dag::gather_input(&def, &record, "note", &results),
+        Value::Null
+    );
+    complete(&mut record, &mut results, "note", json!("none"));
+    assert!(matches!(
+        drive_calls(&def, &mut record, &mut results),
+        TickDecision::Finalize(RunStatus::Completed)
+    ));
+
+    let mut record = new_record(json!({}));
+    let mut results = BTreeMap::new();
+    drive_calls(&def, &mut record, &mut results);
+    complete(&mut record, &mut results, "triage", json!({"risk": "high"}));
+    assert_eq!(
+        fired(drive_calls(&def, &mut record, &mut results)),
+        ["find"]
+    );
+    complete(
+        &mut record,
+        &mut results,
+        "find",
+        json!([{"id": 1}, {"id": 1}, {"id": 2}]),
+    );
+    assert_eq!(
+        fired(drive_calls(&def, &mut record, &mut results)),
+        ["dedupe"]
+    );
+    assert_eq!(
+        fired(drive_calls(&def, &mut record, &mut results)),
+        ["count", "each#0", "each#1", "note"]
+    );
+    assert_eq!(results["count"], json!({"value": 2}));
+    assert_eq!(
+        fired(drive_calls(&def, &mut record, &mut results)),
+        ["report"]
+    );
+}
+
+/// A function node of a loop is not skipped (a pass is all or none): it receives
+/// the skipped read's `null`, and its transform fails.
+#[test]
+fn a_function_node_of_a_loop_is_not_skipped() {
+    let def = start_def(json!({"nodes": {
+        "triage": {"task": "t", "schema": risk_schema()},
+        "src": {"task": "t", "schema": {"type": "array"},
+                "when": {"field": "triage.risk", "equals": "high"}},
+        "trim": {"reads": "src", "call": {"function_id": "fp::compact"}},
+        "check": {"task": "t", "reads": "trim",
+                  "schema": {"type": "object", "properties": {"verdict": {"type": "string"}},
+                             "required": ["verdict"]},
+                  "loop": {"body": ["trim"], "while": {"field": "verdict", "equals": "fail"},
+                           "max_repeats": 2}}
+    }}));
+    let mut record = new_record(json!({}));
+    let mut results = BTreeMap::new();
+    drive_calls(&def, &mut record, &mut results);
+    complete(&mut record, &mut results, "triage", json!({"risk": "low"}));
+    assert_eq!(
+        fired(drive_calls(&def, &mut record, &mut results)),
+        ["trim"]
+    );
+    assert_eq!(record.nodes["src"].state, NodeState::Skipped);
+    assert_eq!(record.nodes["trim"].state, NodeState::Failed);
+    assert!(matches!(
+        drive_calls(&def, &mut record, &mut results),
+        TickDecision::Finalize(RunStatus::Failed)
+    ));
+}
+
+/// Ordering: a session node gated on a function node's `{value}`, and a function
+/// node gated on another function node's value. The gated node is decided on the
+/// tick after the call settles, never in the call's own Fire.
+#[test]
+fn a_when_on_a_function_nodes_value() {
+    let request = |count_schema: Option<Value>| {
+        let mut count = json!({"reads": "scan", "call": {"function_id": "fp::size"}});
+        if let Some(schema) = count_schema {
+            count["schema"] = schema;
+        }
+        json!({"nodes": {
+            "scan": {"task": "t", "schema": {"type": "array"}},
+            "count": count,
+            "first": {"reads": "scan", "call": {"function_id": "fp::take", "args": {"n": 1}},
+                      "when": {"field": "count.value", "gt": 1}},
+            "report": {"task": "Report.", "reads": "first",
+                       "when": {"field": "count.value", "gt": 0}}
+        }})
+    };
+    let typed = json!({"type": "object",
+        "properties": {"value": {"type": "integer"}}, "required": ["value"]});
+    for schema in [None, Some(typed)] {
+        let def = start_def(request(schema.clone()));
+        let mut deps = def.nodes["report"].depends_on.clone();
+        deps.sort();
+        assert_eq!(deps, ["count", "first"]);
+
+        // Empty scan: count is 0, so both gated nodes skip and the run completes.
+        let mut record = new_record(json!({}));
+        let mut results = BTreeMap::new();
+        drive_calls(&def, &mut record, &mut results);
+        complete(&mut record, &mut results, "scan", json!([]));
+        assert_eq!(
+            fired(drive_calls(&def, &mut record, &mut results)),
+            ["count"]
+        );
+        assert_eq!(results["count"], json!({"value": 0}));
+        assert!(matches!(
+            drive_calls(&def, &mut record, &mut results),
+            TickDecision::Finalize(RunStatus::Completed)
+        ));
+        assert_eq!(record.nodes["first"].state, NodeState::Skipped);
+        assert_eq!(record.nodes["report"].state, NodeState::Skipped);
+
+        // One item: first skips (gt 1), report runs and reads first's null.
+        let mut record = new_record(json!({}));
+        let mut results = BTreeMap::new();
+        drive_calls(&def, &mut record, &mut results);
+        complete(&mut record, &mut results, "scan", json!(["a"]));
+        assert_eq!(
+            fired(drive_calls(&def, &mut record, &mut results)),
+            ["count"]
+        );
+        assert_eq!(
+            fired(drive_calls(&def, &mut record, &mut results)),
+            ["report"]
+        );
+        assert_eq!(record.nodes["first"].state, NodeState::Skipped);
+        assert_eq!(
+            dag::gather_input(&def, &record, "report", &results),
+            Value::Null
+        );
+
+        // Two items: first runs on the tick after count, report after first.
+        let mut record = new_record(json!({}));
+        let mut results = BTreeMap::new();
+        drive_calls(&def, &mut record, &mut results);
+        complete(&mut record, &mut results, "scan", json!(["a", "b"]));
+        assert_eq!(
+            fired(drive_calls(&def, &mut record, &mut results)),
+            ["count"]
+        );
+        assert_eq!(
+            fired(drive_calls(&def, &mut record, &mut results)),
+            ["first"]
+        );
+        assert_eq!(results["first"], json!({"value": ["a"]}));
+        assert_eq!(
+            fired(drive_calls(&def, &mut record, &mut results)),
+            ["report"]
+        );
+        assert_eq!(
+            dag::gather_input(&def, &record, "report", &results),
+            json!({"value": ["a"]})
+        );
+    }
+}
+
+/// A function node gated on a session node's field, read by a session node that
+/// passes the skip on.
+#[test]
+fn a_function_node_gated_on_a_session_node() {
+    let def = start_def(json!({"nodes": {
+        "triage": {"task": "t", "schema": {"type": "object",
+            "properties": {"risk": {"type": "string", "enum": ["low", "high"]},
+                           "items": {"type": "array"}},
+            "required": ["risk", "items"]}},
+        "dedupe": {"reads": "triage.items", "call": {"function_id": "fp::uniq"},
+                   "when": {"field": "triage.risk", "equals": "high"}},
+        "report": {"task": "t", "reads": "dedupe", "skip_if_read_skipped": true}
+    }}));
+    let mut record = new_record(json!({}));
+    let mut results = BTreeMap::new();
+    drive_calls(&def, &mut record, &mut results);
+    complete(
+        &mut record,
+        &mut results,
+        "triage",
+        json!({"risk": "high", "items": [1, 1, 2]}),
+    );
+    assert_eq!(
+        fired(drive_calls(&def, &mut record, &mut results)),
+        ["dedupe"]
+    );
+    assert_eq!(results["dedupe"], json!({"value": [1, 2]}));
+    assert_eq!(
+        fired(drive_calls(&def, &mut record, &mut results)),
+        ["report"]
+    );
+
+    let mut record = new_record(json!({}));
+    let mut results = BTreeMap::new();
+    drive_calls(&def, &mut record, &mut results);
+    complete(
+        &mut record,
+        &mut results,
+        "triage",
+        json!({"risk": "low", "items": [1]}),
+    );
+    assert!(matches!(
+        drive_calls(&def, &mut record, &mut results),
+        TickDecision::Finalize(RunStatus::Completed)
+    ));
+    assert_eq!(record.nodes["dedupe"].state, NodeState::Skipped);
+    assert_eq!(record.nodes["report"].state, NodeState::Skipped);
+}

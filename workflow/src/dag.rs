@@ -435,7 +435,9 @@ pub fn expand_ready_fanouts(
 
 /// The node `id`, whose dependencies are settled, does not run: its `when` does
 /// not hold on the producer's result (none counts as not holding), its fanout
-/// walks a skipped node, or it passes on the skip of a node it depends on. Pure.
+/// walks a skipped node, or it passes on the skip of a node it depends on
+/// (`skip_if_read_skipped`, implied on a function node: a transform cannot take
+/// `null`). Pure.
 fn skips(
     def: &WorkflowDef,
     record: &WorkflowRunRecord,
@@ -463,11 +465,13 @@ fn skips(
         .is_some_and(|over| skipped(over.split('.').next().unwrap_or(over)));
     when_fails
         || over_skipped
-        || (node.skip_if_read_skipped && node.depends_on.iter().any(|d| skipped(d)))
+        || ((node.skip_if_read_skipped || node.call.is_some())
+            && node.depends_on.iter().any(|d| skipped(d)))
 }
 
-/// Settle as `Skipped` every unstarted plain node with `when` or
-/// `skip_if_read_skipped` whose dependencies are settled and that `skips`.
+/// Settle as `Skipped` every unstarted plain node with `when`,
+/// `skip_if_read_skipped` or `call` (outside a loop) whose dependencies are
+/// settled and that `skips`.
 /// Fanout nodes are gated in `expand_ready_fanouts`. Returns the skipped ids; the
 /// caller persists the record.
 pub fn skip_unmet(
@@ -478,7 +482,11 @@ pub fn skip_unmet(
     let mut skipped = Vec::new();
     let groups = loop_groups(def);
     for (id, node) in &def.nodes {
-        if (node.when.is_none() && !node.skip_if_read_skipped)
+        // A function node in a loop is not skipped: a pass is all or none, so it
+        // gets `null` there as before (start refuses the flag on a loop node).
+        let passes_skip =
+            node.skip_if_read_skipped || (node.call.is_some() && !groups.contains_key(id.as_str()));
+        if (node.when.is_none() && !passes_skip)
             || node.fanout.is_some()
             || record.nodes.contains_key(id)
             || !deps_settled(def, record, id, &groups)

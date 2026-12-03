@@ -154,8 +154,8 @@ for each moved key.
 | `phase` | none | Group counted in `workflow::status` `phases`. 1 to 80 characters. |
 | `loop` | none | Repeat this node and its `body` while a condition on a field of its result holds; see [Loops](#loops). |
 | `when` | none | Run the node only when a condition on another node's result holds, in `loop.while`'s shape with the node id first: `{"field": "triage.risk", "equals": "high"}`. Otherwise the node is `skipped`; see [Conditional nodes](#conditional-nodes). |
-| `skip_if_read_skipped` | `false` | `true`: the node is skipped too when a node it reads or gates on was skipped, so a skip passes down a chain. |
-| `call` | none | `{"function_id": "fp::…", "args": {…}}` in place of `task`: the node runs an fp transform on its input instead of a session; see [Function nodes](#function-nodes). |
+| `skip_if_read_skipped` | `false` (implied on a `call` node outside a loop) | `true`: the node is skipped too when a node it reads or gates on was skipped, so a skip passes down a chain. |
+| `call` | none | `{"function_id": "fp::…", "args": {…}}` in place of `task`: the node runs an fp transform on its input instead of a session, and is skipped when a node it reads was skipped; see [Function nodes](#function-nodes). |
 
 **The model.** A node that omits `model` and `provider` runs on the caller's
 model, read once at start from the caller session's `harness::status`
@@ -304,9 +304,13 @@ between agents: drop nulls, dedupe, flatten, count votes.
   start refuses a top-level `type` other than `"object"`. A null response, one
   that fails `schema`, or one over the 1 MiB result cap fails the node.
 - **Keys.** Beside `call`: `reads`, `fanout`, `schema`, `loop`, `on_error`,
-  `label`, `phase`. `task`, `model`, `profile`, `provider`, `system_prompt`,
-  `functions`, `filesystem_root`, `timeout_ms`, `retries`, `read_only` and
-  `effort` are refused.
+  `when`, `skip_if_read_skipped`, `label`, `phase`. `task`, `model`,
+  `profile`, `provider`, `system_prompt`, `functions`, `filesystem_root`,
+  `timeout_ms`, `retries`, `read_only` and `effort` are refused.
+- **Skips.** A function node is skipped when a node it reads or gates on was
+  skipped, as if it set `skip_if_read_skipped: true`, since a transform cannot
+  take the `null` that node delivers. In a loop it is not: it receives `null`
+  and its transform fails, as a node of a loop cannot be skipped.
 - **Which functions.** fp value transforms only, the ones that answer
   `{"value": …}` (`fp::compact`, `fp::flatten`, `fp::uniqBy`, `fp::countBy`,
   …), since the call skips the approval gate and every pre-call hook.
@@ -429,8 +433,9 @@ without repeating calls that already returned, and to deliver its result.
   `output`, under its key). With `skip_if_read_skipped: true` a reader is
   skipped instead, so `"discover"` → `"plan"` (`when count gt 0`) →
   `"apply"` (`skip_if_read_skipped`) ends the run at once when `discover`
-  finds nothing. A fanout over a skipped node is always skipped: `null` has no
-  elements.
+  finds nothing. A fanout over a skipped node is always skipped, and so is a
+  function node outside a loop that reads one: `null` has no elements, and a
+  transform cannot take it.
 - A skipped output node makes a completed run's `result` `null`, as a failed
   one under `on_error: "continue"` does; `workflow::status` tells them apart.
   A node only a `when` reads is not unread, so name it in `output` to keep its
