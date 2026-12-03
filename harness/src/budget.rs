@@ -27,6 +27,8 @@ const LEDGER_SCOPE: &str = "harness_budget_ledger";
 const LEDGER_WORKER: &str = "workflow";
 const MAX_LEDGER_ID_CHARS: usize = 128;
 const MICRO_USD_PER_USD: f64 = 1_000_000.0;
+/// How often a generation waiting on a run ledger re-reads it.
+const RESERVE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct BudgetState {
@@ -115,6 +117,18 @@ impl BudgetState {
         Ok(())
     }
 
+    /// True when the request fits beside what is already used: only other
+    /// holders' reservations stand in its way.
+    fn fits_once_settled(&self, requested_tokens: u64, requested_cost_microusd: u64) -> bool {
+        self.max_total_tokens
+            .is_none_or(|limit| self.used_tokens.saturating_add(requested_tokens) <= limit)
+            && self.max_cost_microusd.is_none_or(|limit| {
+                self.used_cost_microusd
+                    .saturating_add(requested_cost_microusd)
+                    <= limit
+            })
+    }
+
     fn reconcile(
         &mut self,
         reservation: &BudgetReservation,
@@ -193,6 +207,15 @@ impl BudgetRejection {
 pub enum ReserveOutcome {
     Unlimited,
     Reserved(BudgetReservation),
+    Rejected(BudgetRejection),
+    /// The turn was stopped while its generation waited for a run ledger.
+    Cancelled,
+}
+
+/// Why one ledger did not grant a reservation.
+enum Refusal {
+    /// A run ledger whose room other sessions' reservations hold: wait.
+    Busy,
     Rejected(BudgetRejection),
 }
 
@@ -350,7 +373,9 @@ fn pricing_unavailable(model: &str) -> String {
 
 /// Reserve one generation's maximum possible charge on the per-session
 /// ledger and the run ledger; both must have room. Cost budgets fail closed
-/// when the selected model lacks usable catalog pricing.
+/// when the selected model lacks usable catalog pricing. A run ledger whose
+/// room only other reservations hold is polled, holding nothing, until they
+/// settle or the turn is stopped.
 pub async fn reserve(
     deps: &Deps,
     record: &TurnRecord,
@@ -393,22 +418,34 @@ pub async fn reserve(
         reserved_tokens: requested_tokens,
         reserved_cost_microusd: requested_cost_microusd,
     };
-    for target in &targets {
-        let refused = match reserve_on(deps, target, &reservation).await {
-            Ok(None) => {
-                reservation
+    loop {
+        let mut refused = None;
+        for target in &targets {
+            match reserve_on(deps, target, &reservation).await {
+                Ok(None) => reservation
                     .held
-                    .push((target.scope, target.key.to_string()));
-                continue;
+                    .push((target.scope, target.key.to_string())),
+                outcome => {
+                    refused = Some(outcome);
+                    break;
+                }
             }
-            Ok(Some(rejection)) => Ok(ReserveOutcome::Rejected(rejection)),
-            Err(error) => Err(error),
+        }
+        let Some(refused) = refused else {
+            return Ok(ReserveOutcome::Reserved(reservation));
         };
-        // The other ledger must not keep what this one refused.
+        // The other ledger must not keep what this one refused, nor hold it
+        // while this one waits.
         release(deps, &reservation).await?;
-        return refused;
+        reservation.held.clear();
+        if let Some(Refusal::Rejected(rejection)) = refused? {
+            return Ok(ReserveOutcome::Rejected(rejection));
+        }
+        tokio::time::sleep(RESERVE_POLL).await;
+        if deps.cancels.is_fired(&record.turn_id) {
+            return Ok(ReserveOutcome::Cancelled);
+        }
     }
-    Ok(ReserveOutcome::Reserved(reservation))
 }
 
 /// Reserve on one ledger: `Some` when it has no room or no longer exists.
@@ -416,23 +453,32 @@ async fn reserve_on(
     deps: &Deps,
     target: &Target<'_>,
     reservation: &BudgetReservation,
-) -> Result<Option<BudgetRejection>, HarnessError> {
+) -> Result<Option<Refusal>, HarnessError> {
     let _guard = deps.locks.guard(&lock_key(target.scope, target.key)).await;
     let Some(mut state) = load_state(deps, target.scope, target.key).await? else {
         if target.scope == LEDGER_SCOPE {
-            return Ok(Some(BudgetRejection::Unavailable(format!(
-                "budget ledger {} no longer exists: the run it belonged to has ended",
-                target.key
+            return Ok(Some(Refusal::Rejected(BudgetRejection::Unavailable(
+                format!(
+                    "budget ledger {} no longer exists: the run it belonged to has ended",
+                    target.key
+                ),
             ))));
         }
         return Err(missing(target.key));
     };
     state.verify_limits(target)?;
-    if let Err(rejection) = state.reserve(
+    let (tokens, cost) = (
         reservation.reserved_tokens,
         reservation.reserved_cost_microusd,
-    ) {
-        return Ok(Some(rejection));
+    );
+    if let Err(rejection) = state.reserve(tokens, cost) {
+        // shortcut: a session's own ledger still fails at once (a crash-leaked
+        // reservation would hang its every later turn); wait there too if
+        // parallel sub-agents need it.
+        if target.scope == LEDGER_SCOPE && state.fits_once_settled(tokens, cost) {
+            return Ok(Some(Refusal::Busy));
+        }
+        return Ok(Some(Refusal::Rejected(rejection)));
     }
     save_state(deps, target.scope, &state).await?;
     Ok(None)

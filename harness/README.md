@@ -638,7 +638,10 @@ does a workflow run joins no ledger. The request shape:
   charges another ledger or none, and a spawn that re-tasks a session keeps
   that session's ledger.
 - Each generation reserves its worst case on the session's own budget (if
-  any) and on the run ledger; both must have room. A refused generation fails
+  any) and on the run ledger; both must have room. A generation that does
+  not fit the run ledger only because of other sessions' reservations waits
+  for them to settle (a stop ends the wait), and is refused only when the
+  ledger's used amount leaves no room for it. A refused generation fails
   the turn as any budget does: `harness::status` reports `status: "failed"`,
   `failure.code: "harness.budget_exceeded"` and a `result_error` naming the
   limit. A deleted ledger fails the next generation with
@@ -654,10 +657,12 @@ workflow worker may call it, since deleting a ledger resets its meter.
 `state::list` on the ledger's state scope (`harness_budget_ledger`).
 
 Risks: every generation reserves its context plus the model's maximum output,
-so parallel sessions can fill a ledger with reservations while `used` is
-still low, and the run stops as exceeded. A failed provider call charges its
-full reservation. A deployment whose workflow worker runs under another name
-than `workflow` cannot join ledgers.
+so parallel sessions take turns once their reservations fill a ledger. A
+reservation left by a process killed mid-generation holds its room until the
+run ends, and its waiters wait for their node's timeout. A session's own
+budget does not wait: a generation it cannot fit fails at once. A failed
+provider call charges its full reservation. A deployment whose workflow
+worker runs under another name than `workflow` cannot join ledgers.
 
 ## Compacting a conversation (`/compact`)
 

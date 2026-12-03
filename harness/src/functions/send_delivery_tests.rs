@@ -1342,10 +1342,15 @@ async fn sessions_on_one_ledger_share_its_cap_and_both_budgets_must_hold() {
     let ReserveOutcome::Reserved(first) = reserve(&stack.deps, &a, 50, 10).await.unwrap() else {
         panic!("the first send has room");
     };
-    assert!(matches!(
-        reserve(&stack.deps, &b, 50, 10).await.unwrap(),
-        ReserveOutcome::Rejected(BudgetRejection::Exceeded(_))
-    ));
+    // Only a's reservation is in the way: b waits instead of failing.
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            reserve(&stack.deps, &b, 50, 10)
+        )
+        .await
+        .is_err()
+    );
     let usage = crate::types::event::Usage {
         input: Some(20),
         output: Some(5),
@@ -1427,6 +1432,115 @@ async fn sessions_on_one_ledger_share_its_cap_and_both_budgets_must_hold() {
     );
 }
 
+/// Two 140-token holders on a 300-token run ledger, and a third session
+/// with a budget of its own.
+async fn a_full_run_ledger(
+    stack: &Stack,
+) -> (
+    crate::budget::BudgetReservation,
+    crate::budget::BudgetReservation,
+    TurnRecord,
+) {
+    use crate::budget::{ReserveOutcome, reserve};
+    let ledger = tokens_ledger("wf:r1", 300);
+    let mut holds = Vec::new();
+    for session in ["a", "b"] {
+        let turn = ledger_turn(stack, session, None, &ledger).await;
+        let ReserveOutcome::Reserved(hold) = reserve(&stack.deps, &turn, 100, 40).await.unwrap()
+        else {
+            panic!("280 of 300 fit");
+        };
+        holds.push(hold);
+    }
+    let mut third = ledger_turn(stack, "c", Some(1_000), &ledger).await;
+    third.turn_id = "t_c".into();
+    let second = holds.pop().unwrap();
+    (holds.pop().unwrap(), second, third)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_generation_waits_for_other_reservations_on_its_run_ledger() {
+    use crate::budget::{ReserveOutcome, reconcile, reserve};
+    let stack = Stack::new().await;
+    let (first, _second, third) = a_full_run_ledger(&stack).await;
+    let deps = stack.deps.clone();
+    let waiting = tokio::spawn(async move { reserve(&deps, &third, 100, 40).await });
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert!(!waiting.is_finished(), "only reservations hold the room");
+
+    let usage = crate::types::event::Usage {
+        input: Some(8),
+        output: Some(2),
+        ..Default::default()
+    };
+    reconcile(&stack.deps, &first, Some(&usage)).await.unwrap();
+    let granted = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        .await
+        .expect("granted once a holder settles")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(granted, ReserveOutcome::Reserved(_)));
+    let tokens = crate::budget::report(&stack.deps, "wf:r1")
+        .await
+        .unwrap()
+        .unwrap()
+        .tokens;
+    assert_eq!((tokens.used, tokens.reserved), (10, 280));
+    let own = stack.data.lock().unwrap().get("harness_budget", "c");
+    assert_eq!(own["reserved_tokens"].as_u64(), Some(140));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_generation_the_used_amount_leaves_no_room_for_fails_at_once() {
+    use crate::budget::{BudgetRejection, ReserveOutcome, reconcile, reserve};
+    let stack = Stack::new().await;
+    let (first, _second, third) = a_full_run_ledger(&stack).await;
+    let usage = crate::types::event::Usage {
+        input: Some(150),
+        output: Some(50),
+        ..Default::default()
+    };
+    reconcile(&stack.deps, &first, Some(&usage)).await.unwrap();
+    // 200 used + 140 > 300: no settlement can make room.
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        reserve(&stack.deps, &third, 100, 40),
+    )
+    .await
+    .expect("refused without waiting")
+    .unwrap();
+    assert!(matches!(
+        refused,
+        ReserveOutcome::Rejected(BudgetRejection::Exceeded(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_a_generations_wait_for_its_run_ledger() {
+    use crate::budget::{ReserveOutcome, reserve};
+    let stack = Stack::new().await;
+    let (_first, _second, third) = a_full_run_ledger(&stack).await;
+    let deps = stack.deps.clone();
+    let waiting = tokio::spawn(async move { reserve(&deps, &third, 100, 40).await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    stack.deps.cancels.fire("t_c");
+    let stopped = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+        .await
+        .expect("a stop ends the wait")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(stopped, ReserveOutcome::Cancelled));
+    // Nothing is held for the stopped generation on either ledger.
+    let own = stack.data.lock().unwrap().get("harness_budget", "c");
+    assert_eq!(own["reserved_tokens"].as_u64(), Some(0));
+    let tokens = crate::budget::report(&stack.deps, "wf:r1")
+        .await
+        .unwrap()
+        .unwrap()
+        .tokens;
+    assert_eq!(tokens.reserved, 280);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn budget_get_reads_a_ledger_and_only_the_workflow_worker_deletes_it() {
     use super::super::budget::{BudgetLedgerRequest, delete, get};
@@ -1491,7 +1605,7 @@ async fn a_spawned_child_charges_its_parents_run_ledger() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cost_only_ledger_needs_pricing_and_caps_spend_by_itself() {
-    use crate::budget::{BudgetRejection, ReserveOutcome, reconcile, reserve};
+    use crate::budget::{ReserveOutcome, reconcile, reserve};
     let stack = Stack::new().await;
     let ledger = crate::types::turn::BudgetLedger {
         id: "wf:usd".into(),
@@ -1536,10 +1650,15 @@ async fn a_cost_only_ledger_needs_pricing_and_caps_spend_by_itself() {
     else {
         panic!("$0.2 fits in $0.25");
     };
-    assert!(matches!(
-        reserve(&stack.deps, &a, 1_000, 100).await.unwrap(),
-        ReserveOutcome::Rejected(BudgetRejection::Exceeded(_))
-    ));
+    // $0.2 more fits beside what is used, not beside what is reserved: it waits.
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            reserve(&stack.deps, &a, 1_000, 100)
+        )
+        .await
+        .is_err()
+    );
     let usage = crate::types::event::Usage {
         input: Some(500),
         output: Some(50),
