@@ -3225,6 +3225,12 @@ async fn settle_unreseeded(
             record.account.as_ref(),
         )
         .await;
+    crate::child_report::on_completed(
+        deps,
+        record,
+        terminal,
+        if failed { "failed" } else { "completed" },
+    );
     // A failed write leaves the marker: the completion can repeat, never be lost.
     record.owes_completion = false;
     crate::state::put_turn(&deps.iii, record, timeout_ms).await
@@ -3555,6 +3561,7 @@ async fn finalize_completed(
             record.account.as_ref(),
         )
         .await;
+    crate::child_report::on_completed(deps, record, terminal, "completed");
     // An exhausted step cap is reported as its own outcome: `completed` alone
     // would hide the one ending that looks like success and is not.
     let outcome = match record.stop_reason.as_deref() {
@@ -3934,15 +3941,12 @@ async fn finalize_failed(
             record.account.as_ref(),
         )
         .await;
+    crate::child_report::on_completed(deps, record, terminal, "failed");
     crate::usage_report::report(deps, record, "failed", Some(failure_class(failure))).await;
     if let Some(parent) = record.parent.clone() {
-        // Settle any parked parent call. Fire-and-forget spawns settled `Done`
-        // at spawn time, so this usually no-ops — and that is the whole story:
-        // a child's failure reaches its parent only through the medium the
-        // child was told to write (an `error` status it managed to record) or
-        // through the parent's own deadlines (a `timer` wake, a binding
-        // `lifecycle`, a `harness::status` poll). Nothing is injected into the
-        // parent session on a child's behalf.
+        // Settle any parked parent call. Spawns from a turn settled `Done` at spawn
+        // time, so this usually no-ops; the child's end reaches its parent through
+        // its child report (`child_report`), not here.
         crate::deferred::resolve_parent(
             deps,
             &parent,
@@ -4283,6 +4287,12 @@ pub(crate) async fn finalize_cancelled(
     // send rather than auto-waking a turn they just cancelled.
     let _ = drain_queued_best_effort(deps, session, record).await;
     let cfg = deps.cfg().await;
+    // A stopped session's children are cancelled with it: no report is coming.
+    Box::pin(crate::child_report::drop_own_reports(
+        deps,
+        &record.session_id,
+    ))
+    .await;
     let terminal = turn_is_terminal(deps, record).await;
     record.status = TurnStatus::Cancelled;
     record.exchange_finished = terminal;
@@ -4309,6 +4319,7 @@ pub(crate) async fn finalize_cancelled(
             record.account.as_ref(),
         )
         .await;
+    crate::child_report::on_completed(deps, record, terminal, "cancelled");
     crate::usage_report::report(deps, record, "cancelled", None).await;
     if let Some(parent) = record.parent.clone() {
         crate::deferred::resolve_parent(deps, &parent, "cancelled", None, Some(reason)).await;
@@ -4452,6 +4463,7 @@ pub(crate) async fn end_stopped_exchange(
             record.account.as_ref(),
         )
         .await;
+    crate::child_report::on_completed(deps, record, true, status);
     record.exchange_finished = true;
     record.owes_completion = false;
     crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;

@@ -378,7 +378,7 @@ pub async fn report_wake_removed(deps: &Deps, binding: &Binding, by: &str) {
 /// flagged while parked (`harness::stop`'s `quiet_deadlines`). A failed read is tried
 /// again, because a wrong answer starts the turn the stop ruled out. Past that it
 /// counts as not stopped: better one notice than a stranded session.
-async fn stopped_turn(deps: &Deps, session_id: &str) -> Option<String> {
+pub(crate) async fn stopped_turn(deps: &Deps, session_id: &str) -> Option<String> {
     const RETRY_DELAYS_MS: [u64; 2] = [1_000, 2_000];
     let timeout_ms = deps.cfg().await.session_timeout_ms;
     let mut record = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await;

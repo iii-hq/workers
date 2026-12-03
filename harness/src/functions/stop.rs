@@ -44,6 +44,14 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
             "incomplete cancellation tree".into(),
         ));
     }
+    // A stopped tree waits on no child report. Drop them before any child is signalled:
+    // a child that completes during the stop must find none, and a parked node must not
+    // wait on a child that is itself parked. Lock-free, as a running turn holds its lock.
+    let mut dropped = Vec::new();
+    for node in &tree.sessions {
+        let reports = crate::child_report::drop_own_reports(deps, &node.session_id).await;
+        dropped.push((node.session_id.clone(), reports));
+    }
     // Signal all descendants before waiting for a single busy session lock.
     for node in &tree.sessions {
         if let Some(record) =
@@ -77,6 +85,9 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
             }
             Err(error) => errors.push(error.to_string()),
         }
+    }
+    for (session_id, reports) in &dropped {
+        crate::child_report::close_parked(deps, session_id, reports).await;
     }
     kill_session_jobs(deps, session_ids).await;
     if !errors.is_empty() {

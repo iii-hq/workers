@@ -5,9 +5,11 @@
 //! (`subscriptions::is_forbidden_source`).
 
 use crate::bindings::Binding;
-use crate::functions::observer_deliver::{WAKE_TEXT_MAX, truncate_chars};
+use crate::deps::Deps;
+use crate::error::HarnessError;
+use crate::functions::observer_deliver::{self, WAKE_TEXT_MAX, truncate_chars};
 use crate::types::turn::TurnRecord;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub const SOURCE_ID: &str = "harness::child-report";
 pub const EXPIRY_MS: i64 = 6 * 60 * 60 * 1000;
@@ -121,6 +123,245 @@ pub fn text(b: &Binding, child: &str, e: &Ending) -> String {
         ));
     }
     out
+}
+
+/// Beside every `emit_completed`. Detached: the caller holds the child's lock, and
+/// delivery takes the parent's (AB-BA, see `deferred::resolve_parent`).
+pub(crate) fn on_completed(deps: &Deps, record: &TurnRecord, terminal: bool, status: &'static str) {
+    use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
+    let Some(parent) = record.parent.as_ref().filter(|_| terminal) else {
+        return;
+    };
+    let ending = (status != "cancelled").then(|| Ending::of(record, status));
+    let (deps, parent, child) = (
+        deps.clone(),
+        parent.session_id.clone(),
+        record.session_id.clone(),
+    );
+    tokio::spawn(
+        async move { settle(&deps, &parent, &child, ending).await }
+            .with_context(Context::current()),
+    );
+}
+
+/// The parent's unfired reports for `child`: one that reports everything first, then oldest.
+async fn reports_for(deps: &Deps, owner: &str, child: &str) -> Result<Vec<Binding>, HarnessError> {
+    let mut reports: Vec<Binding> = deps
+        .bindings()
+        .await
+        .list_for_owner(owner)
+        .await?
+        .into_iter()
+        .filter(|b| is_report_on(b, child))
+        .collect();
+    reports.sort_by_key(|b| (mode(b) == Some(Mode::Failures), b.created_at));
+    Ok(reports)
+}
+
+fn is_report_on(b: &Binding, child: &str) -> bool {
+    mode(b).is_some()
+        && b.fires == 0
+        && b.source
+            .as_ref()
+            .and_then(|s| s.args.as_ref())
+            .is_some_and(|a| a["session_id"] == child)
+}
+
+const RETRY_DELAYS_S: [u64; 3] = [1, 2, 4];
+
+/// Deliver one of the parent's reports on `child`, or retire them all quietly.
+/// `ending` is `None` for a cancelled child.
+pub(crate) async fn settle(deps: &Deps, parent: &str, child: &str, ending: Option<Ending>) {
+    let mut found = reports_for(deps, parent, child).await;
+    for delay in RETRY_DELAYS_S {
+        let Err(error) = &found else { break };
+        // A transient store error must not strand the parent until the 6 h deadline.
+        tracing::warn!(parent, child, %error, "child report lookup failed; retrying");
+        tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+        found = reports_for(deps, parent, child).await;
+    }
+    let reports = match found {
+        Ok(reports) if reports.is_empty() => return,
+        Ok(reports) => reports,
+        Err(error) => {
+            tracing::warn!(parent, child, %error, "child report lookup failed; its 6 h deadline tells the parent");
+            return;
+        }
+    };
+    // A cancelled child never speaks: nearly every cancel is a stop or a deletion.
+    let Some(ending) = ending else {
+        return retire_quietly(deps, parent, &reports).await;
+    };
+    if crate::bindings::expiry::stopped_turn(deps, parent)
+        .await
+        .is_some()
+    {
+        return retire_quietly(deps, parent, &reports).await;
+    }
+    let (first, rest) = reports.split_first().expect("non-empty");
+    // Before the fire, so `first` keeps the parent parked meanwhile.
+    retire(deps, rest).await;
+    if mode(first) == Some(Mode::Failures)
+        && (!ending.failure() || !parent_waits(deps, parent).await)
+    {
+        retire(deps, std::slice::from_ref(first)).await;
+        return;
+    }
+    let event = Value::String(text(first, child, &ending));
+    for delay in std::iter::once(0).chain(RETRY_DELAYS_S) {
+        tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+        match observer_deliver::handle(
+            deps,
+            event.clone(),
+            Some(json!({ "__binding": first.id })),
+            None,
+        )
+        .await
+        {
+            Ok(r) if !r.delivered => {
+                tracing::info!(binding = %first.id, gate = ?r.gate, note = ?r.note, "child report not delivered");
+                return;
+            }
+            Ok(_) => return,
+            Err(error) => {
+                tracing::warn!(binding = %first.id, %error, "child report delivery failed");
+                // Retry only before the claim: `handle` retires a claimed report whatever its dispatch did.
+                if !matches!(deps.bindings().await.get(&first.id).await, Ok(Some(b)) if b.fires == 0)
+                {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// A failures-only report speaks only to a parent still waiting: running, or parked on its own wake.
+async fn parent_waits(deps: &Deps, parent: &str) -> bool {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    match crate::state::get_turn_unhydrated(&deps.iii, parent, timeout).await {
+        Ok(Some(p)) => {
+            !p.status.is_terminal() || crate::bindings::session_expects_wake(deps, &p).await
+        }
+        Ok(None) => false,
+        // One notice beats a stall.
+        Err(_) => true,
+    }
+}
+
+/// Delete with no message and no record. True when this caller deleted one.
+async fn retire(deps: &Deps, reports: &[Binding]) -> bool {
+    let store = deps.bindings().await;
+    let mut any = false;
+    for b in reports {
+        match store.delete_if_unchanged(b).await {
+            Ok(deleted) => any |= deleted,
+            Err(error) => tracing::warn!(binding = %b.id, %error, "child report retirement failed"),
+        }
+    }
+    any
+}
+
+/// Retire under the parent's lock, so the parent's own finalize either ran first (parked:
+/// end its exchange here) or runs after (it finds no wake and ends terminal).
+async fn retire_quietly(deps: &Deps, parent: &str, reports: &[Binding]) {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let guard = deps.locks.guard(parent).await;
+    let Ok(Some(record)) = crate::state::get_turn_unhydrated(&deps.iii, parent, timeout).await
+    else {
+        retire(deps, reports).await;
+        return;
+    };
+    if !retire(deps, reports).await {
+        return;
+    }
+    close_if_parked(deps, parent, &record, reports, guard).await;
+}
+
+/// End the exchange `record` left open when `dropped` parked it and nothing else is
+/// left to end it. Takes the held session guard: the closer takes the lock itself.
+async fn close_if_parked(
+    deps: &Deps,
+    session_id: &str,
+    record: &TurnRecord,
+    dropped: &[Binding],
+    guard: tokio::sync::OwnedMutexGuard<()>,
+) {
+    // Only a report that parked the last turn leaves an exchange to end.
+    let parked = dropped
+        .iter()
+        .any(|b| crate::bindings::parks_turn(b, record.created_at, &record.took_wakes));
+    if !parked || !record.status.is_terminal() || record.exchange_finished || record.continues {
+        return;
+    }
+    if matches!(
+        crate::functions::delete_session_tree::guard_owner(deps, session_id).await,
+        Ok(Some(_))
+    ) {
+        return;
+    }
+    // The closer's turn_id filter guards the gap.
+    drop(guard);
+    crate::turn_loop::finish_stopped_exchange(deps, session_id, &record.turn_id).await;
+}
+
+/// A stopped or deleted session waits on no child: they are cancelled with it.
+/// Lock-free: `finalize_cancelled` calls it under the session lock, and `stop::handle`
+/// before its cancel fan-out, where a running turn still holds the lock.
+pub(crate) async fn drop_own_reports(deps: &Deps, session_id: &str) -> Vec<Binding> {
+    let store = deps.bindings().await;
+    let owned = match store.list_for_owner(session_id).await {
+        Ok(owned) => owned,
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not list a stopped session's child reports");
+            return Vec::new();
+        }
+    };
+    let mut dropped = Vec::new();
+    for b in owned
+        .into_iter()
+        .filter(|b| mode(b).is_some() && b.fires == 0)
+    {
+        if matches!(store.delete_if_unchanged(&b).await, Ok(true)) {
+            dropped.push(b);
+        }
+    }
+    dropped
+}
+
+/// End the exchange of a session whose last turn `dropped` reports had parked, once no
+/// other wake is left.
+pub(crate) async fn close_parked(deps: &Deps, session_id: &str, dropped: &[Binding]) {
+    if dropped.is_empty() {
+        return;
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let guard = deps.locks.guard(session_id).await;
+    if let Ok(Some(record)) =
+        crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await
+    {
+        close_if_parked(deps, session_id, &record, dropped, guard).await;
+    }
+}
+
+/// A deleted child sends no completion when it was parked: release whoever waits on it.
+pub(crate) async fn child_gone(deps: &Deps, child: &str) {
+    let all = match deps.bindings().await.list().await {
+        Ok(all) => all,
+        Err(error) => {
+            tracing::warn!(child, %error, "could not list a deleted child's reports");
+            return;
+        }
+    };
+    let mut by_owner: std::collections::BTreeMap<String, Vec<Binding>> = Default::default();
+    for b in all.into_iter().filter(|b| is_report_on(b, child)) {
+        by_owner
+            .entry(b.owner.session_id.clone())
+            .or_default()
+            .push(b);
+    }
+    for (owner, reports) in by_owner {
+        retire_quietly(deps, &owner, &reports).await;
+    }
 }
 
 #[cfg(test)]
