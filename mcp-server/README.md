@@ -313,19 +313,12 @@ The `initialize` instructions tell the agent, in this order, to:
 
 1. load the default profile with `iii_get_agent { activate: true }` (no id; it reads
    `directory::agents::get {"id": "default"}` from iii-directory) and
-   follow it. `default` is written for the iii harness, so the instructions
-   say what to substitute: `iii_call` (or the `iii call` CLI) for
-   `agent_call`, `iii_observe` and `iii_observations_poll` for
-   `harness::observe`, `iii_unobserve` and `iii_observers` for
-   `harness::unobserve` and `harness::observers::list`, and the client's own
-   question tool for `harness::ask`; no other `harness::*` function is
-   available, and the profile's rule against the `iii` CLI does not apply;
-2. reach the engine one of two ways: `iii_call`, or, from a shell, the
-   `iii call` CLI. Use whichever is available, then whichever fits the task
-   (`iii_call` to observe, store a secret or load a profile; the CLI for
-   streamed output, long-running calls and shell pipelines). The CLI connects
-   to the engine directly, not through rbac-proxy, so a call refused as
-   `FORBIDDEN` is never retried through it;
+   follow it, reading its harness tools as the MCP ones (`agent_call` as
+   `iii_call`, `harness::observe` as `iii_observe`, …) and ignoring its ban
+   on the `iii` CLI;
+2. call functions with `iii_call` or, from a shell, `iii call`: whichever is
+   available, then whichever fits. The CLI bypasses rbac-proxy, so a
+   `FORBIDDEN` call is never retried through it;
 3. discover the system with `iii_call`: `directory::search_functions` for
    candidate ids by capability, `engine::functions::list`,
    `engine::workers::list`, and `engine::functions::info` for a contract

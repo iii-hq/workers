@@ -51,7 +51,7 @@ instead of bolting anything onto this one.
   CLI (engine::functions::list, `iii call <fn> --help`) with the
   matching Bash allow rule pre-set; disable per turn with
   `iii_context: false`. With mcp-server on the engine, turns get the
-  `default-mcp` profile and the `iii` MCP tools in place of that CLI context.
+  `default` profile and the `iii` MCP tools in place of that CLI context.
 - Plan before touching anything: `permission_mode: "plan"` runs Claude
   Code's native plan mode (read-only, returns the plan as the result);
   then send "implement the plan" on the same `session_id` with

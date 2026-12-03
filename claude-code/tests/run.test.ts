@@ -349,7 +349,7 @@ describe('executeRun', () => {
     const sp = capture.options?.systemPrompt as { append?: string };
     // The profile as the plugin renders it (its engine guide, the prompt,
     // the skills to read), then the user's append last.
-    expect(sp.append).toContain('There are two ways to reach the iii engine');
+    expect(sp.append).toContain('You are outside the iii harness');
     expect(sp.append).toContain('You are an iii agent. Call the engine with iii_call.');
     expect(sp.append).not.toContain('# iii runtime');
     expect(sp.append?.endsWith('\n\nhouse rules')).toBe(true);
