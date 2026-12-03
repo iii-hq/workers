@@ -27,6 +27,7 @@ import {
 } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useCloud } from './api'
+import { blockingCount } from './findings'
 import { ago, cap, deployOrigin, plural, sha7, type Tone } from './model'
 import { Dot, Mono, monoShas, NewTabHint, SectionCard, StatePill } from './parts'
 import type { Route } from './route'
@@ -297,10 +298,10 @@ const actKind = (type: string): [LucideIcon, Mark?] => {
 }
 
 /** This machine's check of the environment, as an Activity row: what it found, and how it ran. */
-function checkRow(c: NonNullable<Status['check']>) {
+/** `n`: what locks Deploy (`blockingCount`), the number the Check row and the check's title say. */
+function checkRow(c: NonNullable<Status['check']>, n: number) {
   const sha = sha7(c.commit)
   const running = c.run?.status === 'running'
-  const n = c.problems.length
   return {
     id: `check-${c.id}`,
     at: c.checked_at,
@@ -362,7 +363,7 @@ export function ActivityPanel({
     return true
   })
   const rows = [
-    ...(c ? [checkRow(c)] : []),
+    ...(c ? [checkRow(c, blockingCount(status, envId))] : []),
     ...mine.map((e) => {
       const n = e.type.startsWith('deployment.') ? Number(e.summary.match(/#(\d+)/)?.[1]) : 0
       const local = n ? status.deploys.find((d) => d.environment_id === envId && d.number === n) : undefined
