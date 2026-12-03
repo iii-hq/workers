@@ -224,11 +224,6 @@ mod tests {
         assert_eq!(agent_body, prompt_body);
     }
 
-    fn body(id: &str) -> String {
-        let (_, body) = fs_source::split_frontmatter(bundled_agent_raw(id).unwrap());
-        body.to_string()
-    }
-
     /// The general MCP rules: frontmatter like the other shipped skills, and
     /// each rule with the functions it points to.
     #[test]
