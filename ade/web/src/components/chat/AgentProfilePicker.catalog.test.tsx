@@ -91,7 +91,7 @@ afterEach(async () => {
 
 const flush = () => act(async () => {})
 
-async function mount() {
+async function mount({ selectionLocked = false } = {}) {
   const onAgentProfileChange = vi.fn()
   root = createRoot(document.body.appendChild(document.createElement('div')))
   await act(async () =>
@@ -100,6 +100,7 @@ async function mount() {
         systemPrompt={DEFAULT_SYSTEM_PROMPT_STATE}
         onSystemPromptChange={vi.fn()}
         onAgentProfileChange={onAgentProfileChange}
+        selectionLocked={selectionLocked}
       />,
     ),
   )
@@ -207,7 +208,9 @@ describe('AgentProfilePicker catalog', () => {
   it('always offers Deepwork, and installs and selects it on click', async () => {
     const onAgentProfileChange = await mount()
     await act(async () => trigger()?.click())
-    expect(kitRow()?.textContent).toContain('Install')
+    expect(kitRow()?.getAttribute('aria-label')).toBe(
+      'Install the Deepwork agent',
+    )
 
     await act(async () => kitRow()?.click())
     await flush()
@@ -255,7 +258,9 @@ describe('AgentProfilePicker catalog', () => {
     // The served profile sorts ahead of Zeta, so the hidden row's slot moved.
     expect(harness.downloads).toEqual(['iii/workflow'])
     expect(kitRow('Workflow')).toBeNull()
-    expect(kitRow()?.textContent).toContain('Install')
+    expect(kitRow()?.getAttribute('aria-label')).toBe(
+      'Install the Deepwork agent',
+    )
     expect(profileNames()).toContain('Use Workflow agent profile')
     expect(onAgentProfileChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ id: 'workflow' }),
@@ -284,5 +289,19 @@ describe('AgentProfilePicker catalog', () => {
       expect.objectContaining({ id: 'deepwork' }),
       undefined,
     )
+  })
+
+  it('installs a kit in a chat whose agent is fixed, without selecting it', async () => {
+    const onAgentProfileChange = await mount({ selectionLocked: true })
+    await act(async () => trigger()?.click())
+    expect(kitRow('Workflow')?.disabled).toBe(false)
+
+    await act(async () => kitRow('Workflow')?.click())
+    await flush()
+    await flush()
+
+    expect(harness.downloads).toEqual(['iii/workflow'])
+    expect(profileNames()).toContain('Use Workflow agent profile')
+    expect(onAgentProfileChange).not.toHaveBeenCalled()
   })
 })

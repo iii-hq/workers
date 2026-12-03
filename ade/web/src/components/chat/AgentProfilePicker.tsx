@@ -4,9 +4,12 @@ import {
   ChevronDown,
   ChevronRight,
   CircleArrowUp,
+  Download,
+  Eye,
   Loader2,
   Lock,
   Plus,
+  RotateCcw,
   Settings2,
   SlidersHorizontal,
 } from 'lucide-react'
@@ -354,8 +357,10 @@ function KitAgentRow({
     <button
       type="button"
       aria-label={label}
-      title={state === 'failed' ? install?.message : undefined}
-      disabled={disabled || installing}
+      title={state === 'failed' ? install?.message : label}
+      // A chat whose agent is fixed may still install the kit: only the
+      // select-when-installed step above waits for an unlocked picker.
+      disabled={installing}
       className="group/kit flex w-full items-start gap-3 rounded-md px-2.5 py-2 text-left transition-colors duration-100 hover:bg-surface-hover/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-default disabled:hover:bg-transparent"
       onClick={state === 'review' ? review : onInstall}
     >
@@ -375,8 +380,14 @@ function KitAgentRow({
             <span role="status">Installing…</span>
           </>
         ) : (
-          <span className="rounded-md px-1.5 text-ink transition-colors duration-100 group-hover/kit:bg-surface-hover">
-            {action}
+          <span className="flex size-6 items-center justify-center rounded-md text-ink transition-colors duration-100 group-hover/kit:bg-surface-hover">
+            {action === 'Review' ? (
+              <Eye aria-hidden className="size-4" />
+            ) : action === 'Try again' ? (
+              <RotateCcw aria-hidden className="size-4" />
+            ) : (
+              <Download aria-hidden className="size-4" />
+            )}
           </span>
         )}
       </span>
@@ -462,7 +473,6 @@ export function AgentProfilePicker({
 
   const activeId = selectedId ?? preselect?.id
   const selected = agents.find((entry) => entry.id === activeId)
-  // A kit with several profiles offers one action: on the chosen profile.
   const selectedUpdate = updateFor(selected)
   const name =
     agentProfile?.name ||
@@ -573,110 +583,95 @@ export function AgentProfilePicker({
             {agents
               .flatMap((entry, index) => {
                 const active = entry.id === activeId
-                const update = active ? undefined : updateFor(entry)
+                const update = updateFor(entry)
                 const markerId = `${markerBase}-${entry.id}`
                 const description = entry.description.trim()
                 return [
                   ...kitRowsAt(index),
-                  <button
-                    key={entry.id}
-                    type="button"
-                    aria-label={`Use ${entry.name.trim() || entry.id} agent profile`}
-                    aria-pressed={active}
-                    aria-describedby={update ? markerId : undefined}
-                    disabled={selectionLocked}
-                    className={cn(
-                      'flex w-full items-start gap-3 rounded-md px-2.5 py-2 text-left transition-colors duration-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-default',
-                      active
-                        ? 'bg-surface-hover'
-                        : 'hover:bg-surface-hover/60 disabled:hover:bg-transparent',
-                    )}
-                    onClick={() => {
-                      select(entry)
-                      setOpen(false)
-                    }}
-                  >
-                    <AgentGlyph icon={entry.icon} active={active} />
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate text-sm leading-5 font-medium text-ink">
-                        {entry.name.trim() || entry.id}
-                      </span>
-                      {description ? (
-                        <span className="line-clamp-2 text-sm leading-5 text-pretty text-ink-faint">
-                          {description}
+                  // The Update action sits beside the row: a button cannot hold one.
+                  <div key={entry.id} className="relative">
+                    <button
+                      type="button"
+                      aria-label={`Use ${entry.name.trim() || entry.id} agent profile`}
+                      aria-pressed={active}
+                      aria-describedby={update ? markerId : undefined}
+                      disabled={selectionLocked}
+                      className={cn(
+                        'flex w-full items-start gap-3 rounded-md px-2.5 py-2 text-left transition-colors duration-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-default',
+                        update && (active ? 'pr-12' : 'pr-10'),
+                        active
+                          ? 'bg-surface-hover'
+                          : 'hover:bg-surface-hover/60 disabled:hover:bg-transparent',
+                      )}
+                      onClick={() => {
+                        select(entry)
+                        setOpen(false)
+                      }}
+                    >
+                      <AgentGlyph icon={entry.icon} active={active} />
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="truncate text-sm leading-5 font-medium text-ink">
+                          {entry.name.trim() || entry.id}
                         </span>
-                      ) : null}
-                      {update ? (
-                        <span
-                          id={markerId}
-                          className="flex items-center gap-1.5 text-xs text-ink-faint"
-                        >
-                          <CircleArrowUp
-                            aria-hidden
-                            className={cn(
-                              'size-4 shrink-0',
-                              update.major ? 'text-warn' : 'text-accent',
-                            )}
-                          />
-                          <span>
-                            {update.major ? 'Major update' : 'Update'}{' '}
-                            <span className="tabular-nums">
-                              {update.available}
-                            </span>
-                            <span className="sr-only"> available</span>
+                        {description ? (
+                          <span className="line-clamp-2 text-sm leading-5 text-pretty text-ink-faint">
+                            {description}
                           </span>
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="flex h-5 shrink-0 items-center">
-                      <Check
-                        aria-hidden
-                        className={cn(
-                          'size-4 text-ink transition-opacity duration-100',
-                          active ? 'opacity-100' : 'opacity-0',
-                        )}
-                      />
-                    </span>
-                  </button>,
+                        ) : null}
+                        {update ? (
+                          <span
+                            id={markerId}
+                            className="flex items-center gap-1.5 text-xs text-ink-faint"
+                          >
+                            <span>
+                              {update.major ? 'Major update' : 'Update'}{' '}
+                              <span className="tabular-nums">
+                                {update.available}
+                              </span>
+                              <span className="sr-only"> available</span>
+                            </span>
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="flex h-5 shrink-0 items-center">
+                        <Check
+                          aria-hidden
+                          className={cn(
+                            'size-4 text-ink transition-opacity duration-100',
+                            active ? 'opacity-100' : 'opacity-0',
+                          )}
+                        />
+                      </span>
+                    </button>
+                    {update ? (
+                      <button
+                        type="button"
+                        aria-label={`Update the ${update.kit} kit to ${update.available}`}
+                        title={`${update.kit} ${update.current} → ${update.available} · opens in Directory`}
+                        // The install icon's column; the chosen row's check moves left of it.
+                        className="absolute top-1.5 right-2.5 flex size-6 items-center justify-center rounded-md transition-colors duration-100 hover:bg-surface-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                        onClick={() => {
+                          setOpen(false)
+                          requestPanelOpen({
+                            pageId: 'directory',
+                            context: { collection: 'kits', kit: update.kit },
+                          })
+                        }}
+                      >
+                        <CircleArrowUp
+                          aria-hidden
+                          className={cn(
+                            'size-4',
+                            update.major ? 'text-warn' : 'text-accent',
+                          )}
+                        />
+                      </button>
+                    ) : null}
+                  </div>,
                 ]
               })
               .concat(kitRowsAt(-1))}
           </fieldset>
-          {selectedUpdate ? (
-            <button
-              type="button"
-              title={`${selectedUpdate.kit} ${selectedUpdate.current} → ${selectedUpdate.available} · opens in Directory`}
-              className="mt-0.5 flex h-9 w-full shrink-0 items-center gap-3 rounded-md px-2.5 text-left text-sm text-ink transition-colors duration-100 hover:bg-surface-hover/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-              onClick={() => {
-                setOpen(false)
-                requestPanelOpen({
-                  pageId: 'directory',
-                  context: { collection: 'kits', kit: selectedUpdate.kit },
-                })
-              }}
-            >
-              <CircleArrowUp
-                aria-hidden
-                className={cn(
-                  'size-4 shrink-0',
-                  selectedUpdate.major ? 'text-warn' : 'text-accent',
-                )}
-              />
-              <span className="min-w-0 flex-1 truncate">
-                {selectedUpdate.major ? (
-                  'Review major update'
-                ) : (
-                  <>
-                    Review update{' '}
-                    <span className="tabular-nums">
-                      {selectedUpdate.available}
-                    </span>
-                  </>
-                )}
-                <span className="sr-only">, {selectedUpdate.kit} kit</span>
-              </span>
-            </button>
-          ) : null}
           {details ? (
             <details className="group/details mt-0.5 shrink-0">
               <summary className="flex h-9 cursor-pointer list-none items-center gap-3 rounded-md px-2.5 text-sm text-ink transition-colors duration-100 hover:bg-surface-hover/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
