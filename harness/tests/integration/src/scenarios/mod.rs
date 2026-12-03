@@ -22,6 +22,7 @@ mod console_account_usage_limit;
 mod console_set_description;
 mod console_side_chat;
 mod console_streamed_text;
+mod cross_session_isolation;
 mod database_row_wake;
 mod direct_spawn_leaf_pipeline;
 mod dsl;
@@ -88,6 +89,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         console_set_description::scenario(),
         console_side_chat::scenario(),
         console_streamed_text::scenario(),
+        cross_session_isolation::scenario(),
         database_row_wake::scenario(),
         direct_spawn_leaf_pipeline::scenario(),
         engine_restart_recovery::scenario(),
@@ -133,7 +135,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 55);
+        assert_eq!(fixtures.len(), 56);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

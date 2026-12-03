@@ -297,6 +297,8 @@ pub async fn invoke(
     if agent_call_forbidden(function_id) {
         return call::denied_result(function_id);
     }
+    // Every dispatch below is made for this session and says so.
+    let engine = &engine.for_session(session_id);
     // A control this harness answers itself, named in another namespace, would
     // reach that namespace's harness without this one's guards (a spawn there
     // seeds a parentless child): refuse it. The ones answered past here then
@@ -842,12 +844,19 @@ async fn handle(
         return observe_post_turn(deps, req, session_id, policy).await;
     }
     reject_forbidden_source(&req.function_id)?;
-    // An observer reads every call of its source, other sessions' included:
-    // what no agent may call (credential and private state accessors), no
-    // agent observes, and an agent observes only what its policy allows.
+    // An observer reads the calls of its source that other workers make, and
+    // its own session's and descendants': what no agent may call (credential
+    // and private state accessors), no agent observes, and an agent observes
+    // only what its policy allows.
     if agent_call_forbidden(&req.function_id) {
         return Err(HarnessError::InvalidRequest(format!(
             "`{}` is not available to agents, including as an observed function",
+            req.function_id
+        )));
+    }
+    if crate::bindings::is_unobservable_source(&req.function_id) {
+        return Err(HarnessError::InvalidRequest(format!(
+            "`{}` is not observable: the router relays every session's model call to it",
             req.function_id
         )));
     }
@@ -1835,7 +1844,7 @@ fn authorize_source(
     }
     Err(HarnessError::InvalidRequest(format!(
         "observing `{function_id}` is not permitted by this session's dispatch policy: an \
-         observer reads every call of the function it observes, so the policy must allow \
+         observer reads the calls of the function it observes, so the policy must allow \
          `{function_id}`"
     )))
 }
@@ -3145,8 +3154,37 @@ pub(crate) mod tests {
         }
     }
 
+    /// No agent observes a provider, even under `allow: ["*"]`: the router
+    /// relays every session's model call to it unstamped.
+    #[tokio::test]
+    async fn a_provider_is_never_observed() {
+        let deps = disconnected_deps();
+        let engine = deps.engine().await;
+        for id in ["provider::anthropic::stream", "provider::openai::embed"] {
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                invoke(
+                    &deps,
+                    &engine,
+                    &policy_allowing(&["*"]),
+                    OBSERVE_ID,
+                    None,
+                    &json!({ "function_id": id }),
+                    "owner",
+                    false,
+                    None,
+                ),
+            )
+            .await
+            .expect("the refusal completes locally");
+            assert!(result.is_error);
+            let error = result.details["error"].as_str().unwrap();
+            assert!(error.contains("not observable"), "{error}");
+        }
+    }
+
     /// An agent observes only functions its policy allows: an observer reads
-    /// every call of its source, other sessions' included.
+    /// the calls of its source.
     #[tokio::test]
     async fn an_observed_function_must_be_allowed_by_the_policy() {
         let deps = disconnected_deps();

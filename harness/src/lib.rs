@@ -67,3 +67,15 @@ pub mod turn_loop;
 pub mod types;
 pub mod usage_report;
 pub mod window;
+
+/// The name this worker registers under.
+pub const WORKER_NAME: &str = "harness";
+
+/// The name the engine stamps as `caller.worker_name` on this worker's calls:
+/// the SDK swaps [`WORKER_NAME`] for a supervisor-managed `III_WORKER_NAME`.
+pub fn engine_worker_name() -> String {
+    std::env::var("III_WORKER_NAME")
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| WORKER_NAME.to_string())
+}

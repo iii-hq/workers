@@ -11,12 +11,16 @@
 //! single key, `__binding`: the binding id, which is also the observer id an
 //! envelope carries. Everything else — owner, target, conditions, lifecycle,
 //! frozen capability — is read from the durable record, so nothing an agent
-//! can write into metadata is ever trusted or even read.
+//! can write into metadata is ever trusted or even read. An envelope also
+//! carries the observed call's own metadata, where every call the harness
+//! makes for a session names it (`__harness_session`, which agents cannot
+//! set): the caller check ([`admits`]) keeps one session's calls from another
+//! session's observers.
 //!
 //! Order is load-bearing:
 //!
 //! ```text
-//! resolve → stale-target check → declared conditions → claim → project → dispatch → record
+//! resolve → caller check → stale-target check → declared conditions → claim → project → dispatch → record
 //! ```
 //!
 //! The claim (the persisted fire count) lands BEFORE dispatch: a redelivered
@@ -34,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::bindings::Binding;
+use crate::clients::engine::{SESSION_STAMP, session_stamp};
 use crate::conditions::{self, Skip};
 use crate::deps::Deps;
 use crate::policy::CompiledPolicy;
@@ -109,11 +114,14 @@ impl JsonSchema for DeliverInput {
 /// observer id too, the same id; it names the binding only when the call has
 /// no sidecar. The value is an envelope when it decodes as one that names
 /// this binding's observer, and its event is then the envelope's
-/// [`observed_event`]; any other value is a payload sent through the
-/// observer, and is the event as the source sent it: the top-level
-/// `_caller_worker_id` the engine stamps on every call through an observer
-/// (the host's connection id) is removed.
-pub fn delivered(input: Value, metadata: Option<&Value>) -> (Option<String>, Value) {
+/// [`observed_event`], and its [`Origin`] is who made the call; any other
+/// value is a payload sent through the observer, and is the event as the
+/// source sent it: the top-level `_caller_worker_id` the engine stamps on
+/// every call through an observer (the host's connection id) is removed.
+pub fn delivered(
+    input: Value,
+    metadata: Option<&Value>,
+) -> (Option<String>, Value, Option<Origin>) {
     let sidecar = metadata
         .and_then(|metadata| metadata.get("__binding"))
         .and_then(Value::as_str);
@@ -123,15 +131,115 @@ pub fn delivered(input: Value, metadata: Option<&Value>) -> (Option<String>, Val
     match envelope {
         Some(envelope) => {
             let binding = sidecar.map_or_else(|| envelope.observer_id.clone(), str::to_string);
-            (Some(binding), observed_event(&envelope))
+            let origin = Origin {
+                function_id: envelope.function_id.clone(),
+                worker_name: envelope
+                    .caller
+                    .as_ref()
+                    .and_then(|caller| caller.worker_name.clone()),
+                session: envelope
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.get(SESSION_STAMP))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            };
+            (Some(binding), observed_event(&envelope), Some(origin))
         }
         None => {
             let mut event = input;
             if let Some(object) = event.as_object_mut() {
                 object.remove(CALLER_STAMP);
             }
-            (sidecar.map(str::to_string), event)
+            (sidecar.map(str::to_string), event, None)
         }
+    }
+}
+
+/// Who made an observed call: what [`admits`] decides delivery on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// The observed function.
+    pub function_id: String,
+    /// The calling worker's name, as the engine stamped it.
+    pub worker_name: Option<String>,
+    /// The harness session the call was made for, from its call metadata.
+    pub session: Option<String>,
+}
+
+/// pub/sub's function: a topic crosses sessions by design.
+const PUBLISH_FN: &str = "publish";
+
+/// How many parents [`admits`] walks up from a calling session.
+const MAX_LINEAGE: usize = 64;
+
+/// Whether an observed call of `origin` may reach a binding `owner` holds.
+/// Every session's calls leave on this harness's one connection, so the call
+/// may be another session's, and its payload is that session's data. First
+/// match wins:
+///
+/// 1. `publish` delivers: a topic crosses sessions by design.
+/// 2. A call stamped for a session delivers to that session and its
+///    ancestors (`parent_of` walks up; an unreadable or missing record stops).
+/// 3. An unstamped call this harness made (`own_worker_name`) never delivers,
+///    the timer's excepted.
+/// 4. Any other call (another worker's, the engine's, none's) delivers.
+///
+/// A payload sent through the observer (a source's deliver hook) has no
+/// origin and is not checked. Rules 2 and 3 fail closed.
+async fn admits<F, Fut>(
+    origin: &Origin,
+    owner: &str,
+    own_worker_name: &str,
+    parent_of: F,
+) -> Result<(), DeliverResult>
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Result<Option<String>, String>>,
+{
+    let refused = || {
+        DeliverResult::stopped(
+            "caller",
+            "the observed call was made for another session, which this binding's owner does not \
+             observe",
+        )
+    };
+    if origin.function_id == PUBLISH_FN {
+        return Ok(());
+    }
+    if let Some(session) = &origin.session {
+        let mut current = session.clone();
+        for _ in 0..=MAX_LINEAGE {
+            if current == owner {
+                return Ok(());
+            }
+            current = match parent_of(current).await {
+                Ok(Some(parent)) => parent,
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::warn!(%error, "observed call's session lineage unreadable; dropping");
+                    break;
+                }
+            };
+        }
+        return Err(refused());
+    }
+    if origin.worker_name.as_deref() == Some(own_worker_name)
+        && origin.function_id != crate::timer::ON_TIMER_FN
+    {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+/// The parent session of `session_id`, from its turn record; an error when
+/// the record is missing or unreadable.
+async fn parent_session(deps: &Deps, session_id: String) -> Result<Option<String>, String> {
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    match crate::state::get_turn_unhydrated(&deps.iii, &session_id, timeout_ms).await {
+        Ok(Some(record)) => Ok(record.parent.map(|parent| parent.session_id)),
+        Ok(None) => Err(format!("no turn record for session {session_id}")),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -145,11 +253,12 @@ pub async fn deliver(
     input: DeliverInput,
     metadata: Option<Value>,
 ) -> Result<DeliverResult, crate::error::HarnessError> {
-    let (binding, event) = delivered(input.0, metadata.as_ref());
+    let (binding, event, origin) = delivered(input.0, metadata.as_ref());
     handle(
         deps,
         event,
         binding.map(|binding| json!({ "__binding": binding })),
+        origin.as_ref(),
     )
     .await
 }
@@ -185,11 +294,13 @@ impl DeliverResult {
 
 /// An observed call reached a binding. Never errors: an erroring observer
 /// target only fills the engine's activation failures, so every failure
-/// becomes a recorded non-delivery.
+/// becomes a recorded non-delivery. `origin` is who made the call ([`admits`]);
+/// `None` for an event sent as itself.
 pub async fn handle(
     deps: &Deps,
     event: Value,
     metadata: Option<Value>,
+    origin: Option<&Origin>,
 ) -> Result<DeliverResult, crate::error::HarnessError> {
     let Some(meta) = metadata.and_then(|m| serde_json::from_value::<DeliverMetadata>(m).ok())
     else {
@@ -232,16 +343,35 @@ pub async fn handle(
         ));
     }
 
-    // A record that predates the spawn-target removal must never dispatch:
-    // retire it on both sides and tell the owner what to observe instead.
-    // The startup sweep mass-retires these; this is the race backstop for a
+    // Before conditions and the claim: another session's call leaves no trace.
+    if let Some(origin) = origin
+        && let Err(stopped) = admits(
+            origin,
+            &binding.owner.session_id,
+            &crate::engine_worker_name(),
+            |session| parent_session(deps, session),
+        )
+        .await
+    {
+        return Ok(stopped);
+    }
+
+    // A record that may no longer run (a spawn target, a provider source) must
+    // never dispatch: retire it on both sides and tell the owner why. The
+    // startup sweep mass-retires these; this is the race backstop for a
     // delivery already in flight.
-    if binding.target.function_id == crate::functions::SPAWN_ID {
-        crate::bindings::gc::retire_stale_spawn_binding(deps, &binding).await;
-        return Ok(DeliverResult::stopped(
-            "stale-spawn-target",
-            "spawn bindings were removed; the binding was retired and its owner notified",
-        ));
+    if let Some(why) = crate::bindings::gc::Retirement::of(&binding) {
+        crate::bindings::gc::retire_binding(deps, &binding, why).await;
+        return Ok(match why {
+            crate::bindings::gc::Retirement::SpawnTarget => DeliverResult::stopped(
+                "stale-spawn-target",
+                "spawn bindings were removed; the binding was retired and its owner notified",
+            ),
+            crate::bindings::gc::Retirement::ProviderSource => DeliverResult::stopped(
+                "provider-source",
+                "a provider is not observable; the binding was retired and its owner notified",
+            ),
+        });
     }
 
     let now = AgentMessage::now_ms();
@@ -552,12 +682,15 @@ async fn call_target(
     let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
     let outcome = deps
         .iii
-        .call(CallRequest {
-            function_id: target.to_string(),
-            payload: payload.clone(),
-            action: None,
-            timeout_ms: Some(timeout_ms),
-        })
+        .call(
+            CallRequest {
+                function_id: target.to_string(),
+                payload: payload.clone(),
+                action: None,
+                timeout_ms: Some(timeout_ms),
+            }
+            .metadata(session_stamp(&binding.owner.session_id)),
+        )
         .await
         .map(|_| ());
     // Classify the structured SDK error before it becomes text: a timeout or
@@ -1552,7 +1685,7 @@ mod tests {
     #[test]
     fn an_envelope_delivers_its_output_to_the_sidecar_binding() {
         let output = json!({ "scope": "run", "key": "go", "new_value": 1 });
-        let (binding, event) = delivered(
+        let (binding, event, _) = delivered(
             envelope_of("sub_1", output.clone()),
             Some(&json!({ "__binding": "sub_1" })),
         );
@@ -1564,7 +1697,7 @@ mod tests {
     /// carries (a binding's observer id is its binding id).
     #[test]
     fn an_envelope_without_a_sidecar_names_its_binding_by_observer_id() {
-        let (binding, event) = delivered(envelope_of("sub_2", json!({ "n": 2 })), None);
+        let (binding, event, _) = delivered(envelope_of("sub_2", json!({ "n": 2 })), None);
         assert_eq!(binding.as_deref(), Some("sub_2"));
         assert_eq!(event, json!({ "n": 2 }));
     }
@@ -1581,14 +1714,15 @@ mod tests {
             json!([1, 2, 3]),
             Value::Null,
         ] {
-            let (binding, event) = delivered(payload.clone(), Some(&sidecar));
+            let (binding, event, origin) = delivered(payload.clone(), Some(&sidecar));
             assert_eq!(binding.as_deref(), Some("sub_3"));
+            assert_eq!(origin, None, "a payload has no caller to check");
             assert_eq!(event, payload);
         }
         // Without a sidecar a payload names no binding.
         assert_eq!(delivered(json!({ "k": 1 }), None).0, None);
         // The engine's caller stamp on the call is not part of the event.
-        let (_, event) = delivered(
+        let (_, event, _) = delivered(
             json!({ "ticket_id": "T-1", "_caller_worker_id": "conn-1" }),
             Some(&sidecar),
         );
@@ -1601,9 +1735,141 @@ mod tests {
     #[test]
     fn an_envelope_of_another_observer_is_a_payload() {
         let forwarded = envelope_of("someone_else", json!({ "n": 4 }));
-        let (binding, event) = delivered(forwarded.clone(), Some(&json!({ "__binding": "sub_4" })));
+        let (binding, event, _) =
+            delivered(forwarded.clone(), Some(&json!({ "__binding": "sub_4" })));
         assert_eq!(binding.as_deref(), Some("sub_4"));
         assert_eq!(event, forwarded);
+    }
+
+    /// An envelope's origin is the observed function, the caller's
+    /// engine-stamped worker name and the session its call metadata names.
+    #[test]
+    fn an_envelope_names_its_origin() {
+        let mut envelope = envelope_of("sub_6", json!({ "n": 6 }));
+        envelope["function_id"] = json!("coder::read-file");
+        envelope["caller"] = json!({ "worker_id": "w-1", "worker_name": "harness" });
+        envelope["metadata"] = json!({ SESSION_STAMP: "s_a" });
+        let (_, _, origin) = delivered(envelope.clone(), Some(&json!({ "__binding": "sub_6" })));
+        assert_eq!(
+            origin,
+            Some(Origin {
+                function_id: "coder::read-file".into(),
+                worker_name: Some("harness".into()),
+                session: Some("s_a".into()),
+            })
+        );
+        envelope.as_object_mut().unwrap().remove("caller");
+        envelope.as_object_mut().unwrap().remove("metadata");
+        let (_, _, origin) = delivered(envelope, None);
+        assert_eq!(
+            origin,
+            Some(Origin {
+                function_id: "coder::read-file".into(),
+                worker_name: None,
+                session: None,
+            })
+        );
+    }
+
+    /// Session lineage for [`admits`]: `s_root` → `s_child` → `s_grand`, a
+    /// sibling `s_sib` under `s_root`, and a stranger `s_other` with no
+    /// parent. Any other session has no record; `s_broken`'s read fails.
+    async fn parent_of(session: String) -> Result<Option<String>, String> {
+        match session.as_str() {
+            "s_root" | "s_other" => Ok(None),
+            "s_child" | "s_sib" => Ok(Some("s_root".into())),
+            "s_grand" => Ok(Some("s_child".into())),
+            "s_broken" => Err("state::get timed out".into()),
+            other => Err(format!("no turn record for session {other}")),
+        }
+    }
+
+    fn origin(function_id: &str, worker_name: Option<&str>, session: Option<&str>) -> Origin {
+        Origin {
+            function_id: function_id.into(),
+            worker_name: worker_name.map(str::to_string),
+            session: session.map(str::to_string),
+        }
+    }
+
+    /// Whether a call of `origin` reaches a binding `owner` holds, in a
+    /// harness named `harness`.
+    fn admitted(origin: &Origin, owner: &str) -> bool {
+        let admitted =
+            futures_util::FutureExt::now_or_never(admits(origin, owner, "harness", parent_of))
+                .expect("the lineage stub never waits");
+        if let Err(stopped) = &admitted {
+            assert!(!stopped.delivered);
+            assert_eq!(stopped.gate.as_deref(), Some("caller"));
+        }
+        admitted.is_ok()
+    }
+
+    /// A call stamped for a session reaches that session's observers and its
+    /// ancestors', never a sibling's, a stranger's or a descendant's.
+    #[test]
+    fn a_stamped_call_reaches_its_session_and_its_ancestors_only() {
+        let call = |session| origin("coder::read-file", Some("harness"), Some(session));
+        assert!(admitted(&call("s_root"), "s_root"), "own call");
+        assert!(admitted(&call("s_child"), "s_root"), "child's call");
+        assert!(admitted(&call("s_grand"), "s_root"), "grandchild's call");
+        assert!(admitted(&call("s_grand"), "s_child"), "child's child");
+        assert!(!admitted(&call("s_sib"), "s_child"), "sibling's call");
+        assert!(!admitted(&call("s_other"), "s_root"), "stranger's call");
+        assert!(!admitted(&call("s_root"), "s_child"), "parent's call");
+    }
+
+    /// A session no record names (one of a same-name harness in another
+    /// namespace, or a forged stamp) and an unreadable lineage both drop.
+    #[test]
+    fn an_unknown_or_unreadable_lineage_drops() {
+        let call = |session| origin("coder::read-file", Some("harness"), Some(session));
+        assert!(!admitted(&call("s_elsewhere"), "s_root"));
+        assert!(!admitted(&call("s_broken"), "s_root"));
+        // Another worker's stamp is read the same way: it only narrows.
+        assert!(!admitted(
+            &origin("kanban::move", Some("kanban"), Some("s_elsewhere")),
+            "s_root"
+        ));
+    }
+
+    /// pub/sub crosses sessions: a topic published for one session reaches
+    /// another's subscriber.
+    #[test]
+    fn a_publish_crosses_sessions() {
+        assert!(admitted(
+            &origin("publish", Some("harness"), Some("s_other")),
+            "s_root"
+        ));
+        assert!(admitted(
+            &origin("publish", Some("harness"), None),
+            "s_root"
+        ));
+    }
+
+    /// An unstamped call this harness made may be any session's: it never
+    /// delivers, the timer's excepted. Another worker's call, the engine's
+    /// and one with no caller deliver.
+    #[test]
+    fn an_unstamped_call_delivers_unless_this_harness_made_it() {
+        assert!(!admitted(
+            &origin("coder::read-file", Some("harness"), None),
+            "s_root"
+        ));
+        assert!(admitted(
+            &origin(crate::timer::ON_TIMER_FN, Some("harness"), None),
+            "s_root"
+        ));
+        assert!(admitted(
+            &origin("state::on-changed", Some("state"), None),
+            "s_root"
+        ));
+        assert!(admitted(&origin("cron::on-tick", None, None), "s_root"));
+        // A harness under another name is another worker.
+        assert!(admitted(
+            &origin("coder::read-file", Some("harness-2"), None),
+            "s_root"
+        ));
     }
 
     /// The input format documents both shapes.
