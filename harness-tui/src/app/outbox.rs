@@ -19,6 +19,18 @@ pub(crate) const HELD_PREFIX: &str = "held-";
 pub(crate) struct Held {
     pub id: String,
     pub text: String,
+    /// The `msg-` id (the `idempotency_key`) of an earlier try of this very
+    /// text: a retry reuses it, so the engine can tell it is the same message.
+    pub message_id: Option<String>,
+}
+
+/// The key a submission of `text` sends with: the one `saved` with the same
+/// text after a failed send, else `None` (a new one is minted). Text the
+/// person changed is a new message.
+pub(crate) fn retry_key(saved: Option<(String, String)>, text: &str) -> Option<String> {
+    saved
+        .filter(|(saved_text, _)| saved_text == text)
+        .map(|(_, message_id)| message_id)
 }
 
 #[derive(Debug, Default)]
@@ -59,11 +71,20 @@ impl Outbox {
 
     /// Hold a message at the end of the session's queue; returns how many
     /// wait.
-    pub(crate) fn hold(&mut self, session_id: &str, text: String) -> usize {
+    pub(crate) fn hold(
+        &mut self,
+        session_id: &str,
+        text: String,
+        message_id: Option<String>,
+    ) -> usize {
         self.next_id += 1;
         let id = format!("{HELD_PREFIX}{}", self.next_id);
         let queue = self.held.entry(session_id.to_string()).or_default();
-        queue.push(Held { id, text });
+        queue.push(Held {
+            id,
+            text,
+            message_id,
+        });
         queue.len()
     }
 
@@ -85,13 +106,22 @@ impl Outbox {
 
     /// Put a message that did not go out back at the head of the queue, so
     /// the order holds.
-    pub(crate) fn requeue_front(&mut self, session_id: &str, text: String) {
+    pub(crate) fn requeue_front(
+        &mut self,
+        session_id: &str,
+        text: String,
+        message_id: Option<String>,
+    ) {
         self.next_id += 1;
         let id = format!("{HELD_PREFIX}{}", self.next_id);
-        self.held
-            .entry(session_id.to_string())
-            .or_default()
-            .insert(0, Held { id, text });
+        self.held.entry(session_id.to_string()).or_default().insert(
+            0,
+            Held {
+                id,
+                text,
+                message_id,
+            },
+        );
     }
 
     /// Nothing goes out on its own until the person acts.
@@ -154,6 +184,10 @@ impl Outbox {
             .find(|h| h.id == id);
         match held {
             Some(held) => {
+                // Changed text is a new message: it gets a new key.
+                if held.text != text {
+                    held.message_id = None;
+                }
                 held.text = text;
                 true
             }
@@ -182,7 +216,7 @@ impl Outbox {
 
 #[cfg(test)]
 mod tests {
-    use super::Outbox;
+    use super::{Outbox, retry_key};
 
     fn texts(outbox: &Outbox) -> Vec<&str> {
         outbox.held("s").iter().map(|h| h.text.as_str()).collect()
@@ -197,7 +231,7 @@ mod tests {
         assert!(!outbox.must_hold("s", false));
         outbox.sending("s", "one");
         assert!(outbox.must_hold("s", true));
-        outbox.hold("s", "two".to_string());
+        outbox.hold("s", "two".to_string(), None);
         assert_eq!(outbox.next("s", true), None);
         // The mode is set and the first message went out.
         outbox.sent("s", "one", true);
@@ -210,11 +244,11 @@ mod tests {
         let mut outbox = Outbox::default();
         outbox.created("s");
         outbox.sending("s", "one");
-        outbox.hold("s", "two".to_string());
+        outbox.hold("s", "two".to_string(), None);
         // The mode could not be set and no newer choice waits: the first
         // message goes back to the head and nothing goes out on its own.
         outbox.sent("s", "one", false);
-        outbox.requeue_front("s", "one".to_string());
+        outbox.requeue_front("s", "one".to_string(), None);
         outbox.stall("s");
         assert_eq!(outbox.next("s", false), None);
         let first = outbox.held("s")[0].id.clone();
@@ -228,8 +262,8 @@ mod tests {
     #[test]
     fn a_held_message_being_edited_waits_and_so_does_what_follows_it() {
         let mut outbox = Outbox::default();
-        outbox.hold("s", "one".to_string());
-        outbox.hold("s", "two".to_string());
+        outbox.hold("s", "one".to_string(), None);
+        outbox.hold("s", "two".to_string(), None);
         let first = outbox.held("s")[0].id.clone();
         outbox.begin_edit(&first);
         let while_editing = outbox.next("s", false);
@@ -246,8 +280,8 @@ mod tests {
     #[test]
     fn messages_before_the_edited_one_still_go_out() {
         let mut outbox = Outbox::default();
-        outbox.hold("s", "one".to_string());
-        outbox.hold("s", "two".to_string());
+        outbox.hold("s", "one".to_string(), None);
+        outbox.hold("s", "two".to_string(), None);
         let second = outbox.held("s")[1].id.clone();
         outbox.begin_edit(&second);
         let first = outbox.next("s", false).map(|h| h.text);
@@ -262,7 +296,7 @@ mod tests {
     #[test]
     fn an_abandoned_edit_leaves_the_held_text_and_resumes() {
         let mut outbox = Outbox::default();
-        outbox.hold("s", "one".to_string());
+        outbox.hold("s", "one".to_string(), None);
         let id = outbox.held("s")[0].id.clone();
         outbox.begin_edit(&id);
         // The person leaves the conversation without saving.
@@ -272,12 +306,42 @@ mod tests {
     }
 
     #[test]
+    fn a_retry_of_the_same_text_reuses_its_key_and_an_edited_one_does_not() {
+        // A send of "hi" as msg-1 failed and "hi" came back as the draft.
+        let saved = || Some(("hi".to_string(), "msg-1".to_string()));
+        assert_eq!(
+            (retry_key(saved(), "hi"), retry_key(saved(), "hi!")),
+            (Some("msg-1".to_string()), None)
+        );
+    }
+
+    #[test]
+    fn a_held_message_keeps_its_key_until_its_text_changes() {
+        let mut outbox = Outbox::default();
+        // A failed send went back to the head of the held messages.
+        outbox.requeue_front("s", "one".to_string(), Some("msg-1".to_string()));
+        outbox.hold("s", "two".to_string(), Some("msg-2".to_string()));
+        let (first, second) = (
+            outbox.held("s")[0].id.clone(),
+            outbox.held("s")[1].id.clone(),
+        );
+        outbox.edit(&first, "one".to_string());
+        outbox.edit(&second, "two, edited".to_string());
+        let keys: Vec<Option<&str>> = outbox
+            .held("s")
+            .iter()
+            .map(|h| h.message_id.as_deref())
+            .collect();
+        assert_eq!(keys, vec![Some("msg-1"), None]);
+    }
+
+    #[test]
     fn held_messages_go_out_one_at_a_time_in_order() {
         let mut outbox = Outbox::default();
         outbox.created("s");
         outbox.sending("s", "one");
-        outbox.hold("s", "two".to_string());
-        outbox.hold("s", "three".to_string());
+        outbox.hold("s", "two".to_string(), None);
+        outbox.hold("s", "three".to_string(), None);
         outbox.sent("s", "one", true);
         let second = outbox.next("s", false).map(|h| h.text);
         outbox.sending("s", "two");

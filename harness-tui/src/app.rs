@@ -17,7 +17,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
 use self::modes::ModeWrites;
-use self::outbox::{HELD_PREFIX, Held, Outbox};
+use self::outbox::{HELD_PREFIX, Held, Outbox, retry_key};
 use self::sessions::SessionBook;
 use crate::composer::Composer;
 use crate::engine::{Engine, SLOW_CALL_TIMEOUT_MS, Subscription, session_filter};
@@ -354,6 +354,8 @@ pub struct App {
     pub editing_queued: Option<String>,
     /// The draft the composer held when that edit began.
     edit_draft: String,
+    /// The text and `msg-` id of a draft given back after a failed send.
+    draft_key: Option<(String, String)>,
     pub approval_sel: usize,
     /// The approval the card showed in the last frame: an inline decision
     /// key resolves it only, never one that took its place since.
@@ -528,6 +530,7 @@ impl App {
             observer_count: 0,
             editing_queued: None,
             edit_draft: String::new(),
+            draft_key: None,
             approval_sel: 0,
             approval_card: None,
             approval_detail_scroll: 0,
@@ -1435,6 +1438,8 @@ impl App {
     }
 
     fn send_text(&mut self, text: String) {
+        // The draft of a failed send, sent again unchanged, keeps its key.
+        let key = retry_key(self.draft_key.take(), &text);
         let session_id = match &self.current {
             Some(id) => id.clone(),
             None => {
@@ -1462,7 +1467,7 @@ impl App {
             .outbox
             .must_hold(&session_id, self.mode_writes.busy(&session_id))
         {
-            self.outbox.hold(&session_id, text);
+            self.outbox.hold(&session_id, text, key);
             // Submitting is the person acting on a stalled queue: try again.
             self.outbox.resume(&session_id);
             self.drain(&session_id);
@@ -1475,7 +1480,7 @@ impl App {
             }
             return;
         }
-        self.dispatch(session_id, text, false);
+        self.dispatch(session_id, text, false, key);
     }
 
     /// Start rewriting queued or held message `entry_id` in the composer.
@@ -1532,19 +1537,21 @@ impl App {
             .outbox
             .next(session_id, self.mode_writes.busy(session_id))
         {
-            self.dispatch(session_id.to_string(), held.text, true);
+            self.dispatch(session_id.to_string(), held.text, true, held.message_id);
         }
     }
 
     /// Hand one message to `harness::send`; the first message of a new
     /// conversation sets its chosen mode first. With `gate`, or when it sets
     /// that mode, later messages of the session wait for its answer.
-    fn dispatch(&mut self, session_id: String, text: String, gate: bool) {
+    fn dispatch(&mut self, session_id: String, text: String, gate: bool, key: Option<String>) {
         let is_current = self.current.as_deref() == Some(session_id.as_str());
         // The agent profile and default model still apply to a conversation
         // whose first message has not gone out.
         let fresh = self.outbox.is_unsent(&session_id) || (is_current && self.fresh);
-        let message_id = format!("msg-{}", Uuid::new_v4());
+        // A retry of a failed message keeps its key, so the engine can tell
+        // it is the same message if the first try did reach it.
+        let message_id = key.unwrap_or_else(|| format!("msg-{}", Uuid::new_v4()));
         if is_current {
             self.pending_user = Some((format!("e_idem_{message_id}"), text.clone()));
             self.scroll = 0;
@@ -2634,7 +2641,8 @@ impl App {
             return;
         }
         self.drop_echo(message_id);
-        self.outbox.requeue_front(session_id, text);
+        self.outbox
+            .requeue_front(session_id, text, Some(message_id.to_string()));
         let held = self.outbox.held(session_id).len();
         if newer_mode {
             self.notify(
@@ -2696,6 +2704,8 @@ impl App {
                     && !self.ask.as_ref().is_some_and(|a| a.typing_other);
                 if same_session && self.composer.is_empty() && ordinary_draft {
                     self.composer.set(&text);
+                    // Sent again unchanged, it reuses this key.
+                    self.draft_key = Some((text.clone(), message_id.to_string()));
                     self.notify(format!("Send failed: {e}"), Tone::Error);
                 } else {
                     self.remember(text);
