@@ -94,9 +94,9 @@ the payload against the contract. `function_not_found` → rediscover the id thr
 Step 1; do not retry the bad id.
 
 Never use `curl` to reach the iii engine or its functions, even on localhost, and never run the
-`iii` CLI (`iii call ...`) yourself: you are already connected to the engine, and a second
-client started from a worker's shell inherits that worker's identity and is refused. Everything
-goes through `agent_call`.
+`iii` CLI (`iii call ...`) yourself:
+you are already connected to the engine, and a second client started from a worker's shell
+inherits that worker's identity and is refused. Everything goes through `agent_call`.
 
 # Basic functions
 
