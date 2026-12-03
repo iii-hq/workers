@@ -714,14 +714,16 @@ async fn seed_child(
     let mut reused = false;
     let child_session_id = match &req.session_id {
         Some(id) if reuse_only => {
-            let metadata = session.metadata_of(id).await?.ok_or_else(|| {
+            let stored = session.stored(id).await?.ok_or_else(|| {
                 HarnessError::InvalidRequest(format!(
                     "spawn session_id `{id}` no longer exists: the turn is already at its \
                      max_children creation cap, so this call may reuse an existing session but \
                      cannot recreate one — retry after the session exists again"
                 ))
             })?;
+            let metadata = stored.metadata;
             send::ensure_writable(&metadata, id)?;
+            crate::functions::harnesses::refuse_iii_turn(id, stored.harness.as_deref())?;
             if let Some(p) = parent {
                 validate_turn_reuse(
                     &p.session_id,
@@ -735,11 +737,21 @@ async fn seed_child(
         Some(id) => {
             let kind = parent_session_kind(&session, parent).await?;
             let ensured = session
-                .ensure(id, title, linkage.as_ref(), kind.as_deref())
+                .ensure(
+                    id,
+                    crate::functions::harnesses::III,
+                    title,
+                    linkage.as_ref(),
+                    kind.as_deref(),
+                )
                 .await?;
             if !ensured.created {
                 // A reused session takes the child's task as a new message: it must be writable.
                 send::ensure_writable(&ensured.metadata, id)?;
+                crate::functions::harnesses::refuse_iii_turn(
+                    id,
+                    ensured.stored_harness.as_deref(),
+                )?;
                 // Reuse is legitimate for a parentless caller (a fork, or
                 // delivering a reaction into an existing chat). From a live
                 // turn it is almost always a cross-run id collision — models
@@ -766,7 +778,12 @@ async fn seed_child(
         None => {
             let kind = parent_session_kind(&session, parent).await?;
             session
-                .create(title, linkage.as_ref(), kind.as_deref())
+                .create(
+                    crate::functions::harnesses::III,
+                    title,
+                    linkage.as_ref(),
+                    kind.as_deref(),
+                )
                 .await?
         }
     };

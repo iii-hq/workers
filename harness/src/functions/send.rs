@@ -765,7 +765,13 @@ async fn start_with_delivery_lock(
         Some(id) if require_existing => id.clone(),
         Some(id) => {
             let ensured = session
-                .ensure(id, title.as_deref(), metadata.as_ref(), kind.as_deref())
+                .ensure(
+                    id,
+                    super::harnesses::III,
+                    title.as_deref(),
+                    metadata.as_ref(),
+                    kind.as_deref(),
+                )
                 .await?;
             super::harnesses::check_session_harness(req.harness.as_deref(), id, &ensured.harness)?;
             // Console materialises its draft before calling harness::send, so
@@ -806,7 +812,12 @@ async fn start_with_delivery_lock(
         }
         None => {
             session
-                .create(title.as_deref(), metadata.as_ref(), kind.as_deref())
+                .create(
+                    super::harnesses::III,
+                    title.as_deref(),
+                    metadata.as_ref(),
+                    kind.as_deref(),
+                )
                 .await?
         }
     };
@@ -975,8 +986,10 @@ pub async fn inject(
     entry_id: Option<&str>,
     origin: Option<&Value>,
 ) -> Result<StartOutcome, HarnessError> {
-    let session = deps.session().await;
-    writable_session_metadata(&session, session_id).await?;
+    if let Some(stored) = deps.session().await.stored(session_id).await? {
+        ensure_writable(&stored.metadata, session_id)?;
+        super::harnesses::refuse_iii_turn(session_id, stored.harness.as_deref())?;
+    }
     let cfg = deps.cfg().await;
 
     let options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
