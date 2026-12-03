@@ -20,7 +20,10 @@ and the `# Memory` header says which case applies to yours:
   own. Past `learned_max_chars` its oldest lines move back to memories tagged
   `demoted-rule`; a line still in `learned` that the user states again moves
   to the newest position. When the user asks you to remember something,
-  acknowledge it — no save call is needed.
+  acknowledge it — no save call is needed. With `agent_notes_in_captured` on,
+  the header also asks you to save, with `memory::save`, a verified finding a
+  later session needs that your messages do not state (extraction reads your
+  messages, not tool output); most turns need no note.
 - **Not captured** (a sub-agent's turn: its session has a parent, or the
   harness reports a parent for the turn; or extraction off): nothing is saved
   automatically. If `memory::save` is available to you, save short notes of
@@ -32,6 +35,10 @@ and the `# Memory` header says which case applies to yours:
   or a sub-agent of one) is given the rules and pinned memories only, nothing
   recalled, unless `recall_in_automation` is on; its header says so. Call
   `memory::recall` when the task needs a memory.
+
+The memories you are given are only the closest matches to the latest message,
+not the whole bank: if the task needs something they miss, call
+`memory::recall` with a sharper query.
 
 **Rules** are markdown documents injected whole into the system prompt on every
 turn (`memory::rule::*`, on disk under the bank's `rules/` folder). **Memories**

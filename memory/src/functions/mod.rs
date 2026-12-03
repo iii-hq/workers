@@ -50,7 +50,9 @@ pub const SAVE_DESC: &str = "Save one memory explicitly. Content-fingerprinted: 
      `user` entity and the `demoted-rule` tag are refused there, and so is a save from an \
      automation or test session. From a turn a repeat adds no corroboration: it restates the \
      turn's own note and leaves any other memory as it is. Needed where the `# Memory` header asks for it (a \
-     sub-agent, extraction off): save what a later session would need.";
+     sub-agent, extraction off): save what a later session would need. With \
+     `agent_notes_in_captured` on, the user's own captured session is asked too, for a verified \
+     finding its messages do not state.";
 
 pub const GET_ID: &str = "memory::get";
 pub const GET_DESC: &str = "Fetch one memory by id, including superseded/tombstoned records.";

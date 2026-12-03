@@ -90,10 +90,12 @@ pub async fn preview(deps: &Deps, req: PreviewRequest) -> Result<PreviewResponse
             bank_name,
             &layers,
             true,
-            if cfg.extraction_enabled {
-                hooks::Capture::Extracted
-            } else {
+            if !cfg.extraction_enabled {
                 hooks::Capture::Save
+            } else if cfg.agent_notes_in_captured {
+                hooks::Capture::Noted
+            } else {
+                hooks::Capture::Extracted
             },
             Some(&req.query),
             &seen,
