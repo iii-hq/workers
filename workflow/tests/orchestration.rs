@@ -782,6 +782,72 @@ fn sweep_refires_then_fails_after_budget() {
 }
 
 // ---------------------------------------------------------------------------
+// Test 7a: sweep_does_not_refire_a_held_node
+// ---------------------------------------------------------------------------
+
+/// One sweep pass over `cp`, as `sweep_one_run` does it: the hold of its session
+/// from the pass's `approval::list-pending` read (`None`: the read failed), then
+/// the timeout decision.
+fn sweep_pass(
+    cp: &mut NodeCheckpoint,
+    holds: Option<&workflow::holds::Holds>,
+    now: i64,
+) -> workflow::timeout::TimeoutAction {
+    let held_from = holds
+        .and_then(|h| h.get(cp.session_id.as_deref()?))
+        .and_then(|calls| calls.iter().map(|p| p.pending_at).min());
+    workflow::timeout::track_hold(cp, held_from, now);
+    workflow::timeout::timeout_action(cp, 1_000, 1, now)
+}
+
+#[test]
+fn sweep_does_not_refire_a_held_node() {
+    use workflow::holds::index;
+    use workflow::timeout::TimeoutAction;
+    let running = || NodeCheckpoint {
+        state: NodeState::Running,
+        session_id: Some("wf_r_plan@r0".into()),
+        turn_id: Some("t0".into()),
+        pending_at: Some(0),
+        ..Default::default()
+    };
+    // approval-gate's record shape: the node's sub-agent holds a call at 600.
+    let page = json!({"pending": [{
+        "session_id": "sub_1", "turn_id": "t9", "function_call_id": "fc_1",
+        "function_id": "shell::run", "kind": "function", "pending_at": 600, "depth": 1,
+        "arguments_excerpt": {}, "session_metadata": {"parent_session_id": "wf_r_plan@r0"}
+    }]});
+    let held = index(page["pending"].as_array().unwrap());
+    let none = index(&[]);
+
+    // Past its 1 s deadline for a whole minute of sweeps: never refired while held.
+    let mut cp = running();
+    for now in [10_000, 30_000, 70_000] {
+        assert_eq!(
+            sweep_pass(&mut cp, Some(&held), now),
+            TimeoutAction::StillWaiting
+        );
+    }
+    assert_eq!((cp.held_since, cp.retries), (Some(600), 0));
+    // Released at 80 s: the 400 ms it had left when the hold started remain.
+    assert_eq!(
+        sweep_pass(&mut cp, Some(&none), 80_000),
+        TimeoutAction::StillWaiting
+    );
+    assert_eq!(
+        sweep_pass(&mut cp, Some(&none), 80_400),
+        TimeoutAction::Refire { attempt: 1 }
+    );
+
+    // list-pending missing: timeouts work as today.
+    let mut cp = running();
+    assert_eq!(
+        sweep_pass(&mut cp, None, 10_000),
+        TimeoutAction::Refire { attempt: 1 }
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Test 7b: max_concurrency_drains_fanout_in_waves
 // ---------------------------------------------------------------------------
 

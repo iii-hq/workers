@@ -31,14 +31,17 @@ pub fn timeout_action(
     max_retries: u32,
     now: i64,
 ) -> TimeoutAction {
-    if cp.state != NodeState::Running {
+    // A held call waits for a person: no refire (it would repeat side effects),
+    // fail-out or settle while the hold lasts.
+    if cp.state != NodeState::Running || cp.held_since.is_some() {
         return TimeoutAction::StillWaiting;
     }
     let pending_at = cp.pending_at.unwrap_or(now);
     // Clamp to 0 before the unsigned cast: a backward wall-clock/NTP step can make
     // `now < pending_at`, and a negative i64 cast straight to u64 wraps to ~1.8e19,
     // which reads as instantly expired. Matches the `.max(0)` clamp in reconcile/sweep.
-    let expired = now.saturating_sub(pending_at).max(0) as u64 >= timeout_ms;
+    let expired =
+        now.saturating_sub(pending_at).max(0) as u64 >= timeout_ms.saturating_add(cp.held_ms);
     if !expired {
         return TimeoutAction::StillWaiting;
     }
@@ -52,6 +55,26 @@ pub fn timeout_action(
         }
     } else {
         TimeoutAction::FailOut
+    }
+}
+
+/// Track an approval-gate hold on a Running node's attempt: `held_from` is the
+/// earliest held call's `pending_at`, `None` when none is held or the holds could
+/// not be read. A hold that ends adds its length to `held_ms`. Pure.
+// shortcut: a failed read ends the hold, and the same hold seen again counts the
+// time before that read twice (more time, never less); keep the end time if it matters.
+pub fn track_hold(cp: &mut NodeCheckpoint, held_from: Option<i64>, now: i64) {
+    match held_from.filter(|_| cp.state == NodeState::Running) {
+        // Not before the attempt's send nor after now; max/min, as clamp panics on skew.
+        Some(at) => {
+            cp.held_since
+                .get_or_insert(at.max(cp.pending_at.unwrap_or(now)).min(now));
+        }
+        None => {
+            if let Some(since) = cp.held_since.take() {
+                cp.held_ms += now.saturating_sub(since).max(0) as u64;
+            }
+        }
     }
 }
 
@@ -263,6 +286,74 @@ mod tests {
         apply_send_failure(&mut cp, "invocation timed out", 60_000, 1_000);
         apply_send_failure(&mut cp, "invocation timed out", 60_000, 30_000);
         assert_eq!(cp.send_failed_at, Some(1_000));
+    }
+
+    #[test]
+    fn held_node_past_its_deadline_waits() {
+        // Under the retry budget (a refire today), at it (a fail-out) and submitted (a settle).
+        for (retries, submitted) in [(0, false), (1, false), (0, true)] {
+            let mut cp = running_at(0, retries);
+            cp.submitted = submitted;
+            track_hold(&mut cp, Some(500), 10_000);
+            assert_eq!(cp.held_since, Some(500));
+            assert_eq!(
+                timeout_action(&cp, 1_000, 1, 10_000),
+                TimeoutAction::StillWaiting
+            );
+        }
+    }
+
+    #[test]
+    fn released_hold_extends_deadline_by_its_length() {
+        let mut cp = running_at(0, 0);
+        track_hold(&mut cp, Some(8_000), 12_000);
+        // Still held at the next sweep: the start stays.
+        track_hold(&mut cp, Some(9_000), 70_000);
+        assert_eq!(cp.held_since, Some(8_000));
+        track_hold(&mut cp, None, 100_000);
+        assert_eq!((cp.held_since, cp.held_ms), (None, 92_000));
+        assert_eq!(
+            timeout_action(&cp, 10_000, 1, 101_999),
+            TimeoutAction::StillWaiting
+        );
+        assert_eq!(
+            timeout_action(&cp, 10_000, 1, 102_000),
+            TimeoutAction::Refire { attempt: 1 }
+        );
+    }
+
+    #[test]
+    fn no_hold_reading_keeps_todays_timeout() {
+        let mut cp = running_at(0, 0);
+        let before = cp.clone();
+        track_hold(&mut cp, None, 5_000);
+        assert_eq!(cp, before);
+        assert_eq!(
+            timeout_action(&cp, 1_000, 1, 5_000),
+            TimeoutAction::Refire { attempt: 1 }
+        );
+    }
+
+    #[test]
+    fn hold_start_is_clamped_and_skew_safe() {
+        // A hold read from before the attempt's send counts from the send.
+        let mut cp = running_at(1_000, 0);
+        track_hold(&mut cp, Some(10), 5_000);
+        assert_eq!(cp.held_since, Some(1_000));
+        // Clock stepped back: pending_at > now must not panic, and starts at now.
+        let mut cp = running_at(10_000, 0);
+        track_hold(&mut cp, Some(9_000), 5_000);
+        assert_eq!(cp.held_since, Some(5_000));
+        track_hold(&mut cp, None, 4_000);
+        assert_eq!(cp.held_ms, 0);
+    }
+
+    #[test]
+    fn hold_on_a_node_not_running_is_ignored() {
+        let mut cp = running_at(0, 0);
+        cp.state = NodeState::Pending;
+        track_hold(&mut cp, Some(500), 10_000);
+        assert_eq!((cp.held_since, cp.held_ms), (None, 0));
     }
 
     #[test]

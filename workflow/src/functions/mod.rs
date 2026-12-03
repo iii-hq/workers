@@ -300,7 +300,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             "Return a snapshot of a workflow run (status, per-node state with unstarted nodes as \
              pending, node_errors, node_results, phases, result, result_error), or null if not \
              found. `details: true` adds node_details: label, phase, model, session, timings, live \
-             usage and harness status per node (at most 100 nodes). Each call costs a turn: do not \
+             usage, harness status and approval holds (waiting_approval) per node (at most 100 \
+             nodes). Each call costs a turn: do not \
              poll in a loop; observe `workflow::on-run-completed` with args `{run_id}` (workers: \
              pass `notify` to workflow::start) to be pushed the outcome.",
         ),

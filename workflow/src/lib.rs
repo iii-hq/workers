@@ -4,6 +4,7 @@ pub mod dag;
 pub mod error;
 pub mod events;
 pub mod functions;
+pub mod holds;
 pub mod ids;
 pub mod locks;
 pub mod manifest;

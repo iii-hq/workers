@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::{
     error::WorkflowError,
+    holds::{self, PendingCall},
     ids::split_iteration,
     state,
     types::{NodeDef, NodeState, RunStatus, Usage, WorkflowDef, WorkflowRunRecord},
@@ -31,7 +32,7 @@ pub struct StatusRequest {
     pub run_id: String,
     /// Also return `node_details` (at most 100 nodes: running first, then pending,
     /// failed, cancelled, done, skipped). Reads each node's usage and harness status live,
-    /// and adds the running attempts' usage to `usage`.
+    /// and the running nodes' approval holds, and adds the running attempts' usage to `usage`.
     #[serde(default)]
     pub details: bool,
 }
@@ -151,9 +152,16 @@ pub struct NodeDetail {
     /// 0 for a node with no dependencies, and without the definition.
     #[serde(default)]
     pub depth: u32,
+    /// A call of the node's session, or of a direct sub-agent, waits for a
+    /// person in an approval-gate hold; running nodes only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting_approval: bool,
+    /// The held calls, from `approval::list-pending`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_calls: Vec<PendingCall>,
 }
 
-/// What the live harness reads gave for one node session.
+/// What the live harness and approval-gate reads gave for one node session.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LiveNode {
     pub model: Option<String>,
@@ -161,6 +169,7 @@ pub struct LiveNode {
     pub usage: Option<Value>,
     pub harness_status: Option<String>,
     pub expects_wake: Option<bool>,
+    pub pending_calls: Vec<PendingCall>,
 }
 
 // ---------------------------------------------------------------------------
@@ -290,6 +299,12 @@ fn node_detail(
     let cp = record.nodes.get(uid);
     let session_id = cp.and_then(|cp| cp.session_id.clone());
     let live = live.cloned().unwrap_or_default();
+    let running = state == NodeState::Running;
+    let pending_calls = if running {
+        live.pending_calls
+    } else {
+        Vec::new()
+    };
     // A profile may pin another model, so its definition model is not shown as fact.
     let def_model = node
         .filter(|n| n.agent.profile.is_none() && !n.agent.model.is_empty())
@@ -309,13 +324,13 @@ fn node_detail(
             .filter(|_| state != NodeState::Pending)
             .and_then(|cp| Some((cp.finished_at.unwrap_or(now) - cp.pending_at?).max(0))),
         harness_status: live.harness_status,
-        retry_at: cp
-            .filter(|_| state == NodeState::Running)
-            .and_then(|cp| cp.retry_at),
+        retry_at: cp.filter(|_| running).and_then(|cp| cp.retry_at),
         expects_wake: live.expects_wake,
         last_generate_at: live.last_generate_at,
         usage: live.usage,
         depth,
+        waiting_approval: !pending_calls.is_empty(),
+        pending_calls,
     }
 }
 
@@ -543,7 +558,27 @@ pub async fn handle(
     // back to the checkpoints; a read error propagates, as for `get_run`.
     let def = state::get_def(&deps.iii, &req.run_id).await?;
     let live = if req.details {
-        fetch_live(deps, live_targets(&record, def.as_ref())).await
+        let targets = live_targets(&record, def.as_ref());
+        let running: Vec<(String, String)> = targets
+            .iter()
+            .filter(|(.., running)| *running)
+            .map(|(uid, sid, _)| (uid.clone(), sid.clone()))
+            .collect();
+        // One approval-hold read per request, alongside the harness reads.
+        let holds = async {
+            if running.is_empty() {
+                None
+            } else {
+                holds::fetch(&deps.iii, LIVE_TIMEOUT_MS).await
+            }
+        };
+        let (mut live, holds) = tokio::join!(fetch_live(deps, targets), holds);
+        for (uid, sid) in running {
+            if let Some(calls) = holds.as_ref().and_then(|h| h.get(&sid)) {
+                live.entry(uid).or_default().pending_calls = calls.clone();
+            }
+        }
+        live
     } else {
         BTreeMap::new()
     };
@@ -878,6 +913,39 @@ mod tests {
         assert_eq!(sum.state, NodeState::Pending);
         assert_eq!((sum.session_id.as_ref(), sum.attempt), (None, None));
         assert!(!resp.details_truncated);
+    }
+
+    #[test]
+    fn a_running_node_with_held_calls_is_waiting_approval() {
+        let rec = record(json!({
+            "plan": {"state": "running", "session_id": "wf_r_1_plan@r0", "pending_at": 5},
+            "read#0": {"state": "done", "session_id": "wf_r_1_read#0@r0", "pending_at": 5},
+            "read#1": {"state": "running", "session_id": "wf_r_1_read#1@r0", "pending_at": 5}
+        }));
+        let call = PendingCall {
+            session_id: "sub".into(),
+            function_call_id: "c1".into(),
+            function_id: "shell::run".into(),
+            pending_at: 7,
+        };
+        let held = LiveNode {
+            pending_calls: vec![call],
+            ..Default::default()
+        };
+        // A stale hold on a node that is no longer running is not shown.
+        let live = BTreeMap::from([("plan".into(), held.clone()), ("read#0".into(), held)]);
+        let resp = serde_json::to_value(build_status(rec, Some(&def()), &live, true, 9)).unwrap();
+        let details = &resp["node_details"];
+        assert_eq!(details["plan"]["waiting_approval"], true);
+        assert_eq!(
+            details["plan"]["pending_calls"],
+            json!([{"session_id": "sub", "function_call_id": "c1",
+                    "function_id": "shell::run", "pending_at": 7}])
+        );
+        for uid in ["read#0", "read#1"] {
+            assert!(details[uid].get("waiting_approval").is_none(), "{uid}");
+            assert!(details[uid].get("pending_calls").is_none(), "{uid}");
+        }
     }
 
     #[test]
