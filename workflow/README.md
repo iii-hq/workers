@@ -646,7 +646,8 @@ only its own runs. The console's Workflow section calls it.
   is paused its tick starts no new node: no agent node, no function node, no
   refire. Running nodes finish and settle as usual, and their timeouts keep
   counting: a node that times out with a retry left has its session stopped
-  at once and its refire waits for `workflow::resume`. An attempt whose session the tick already reserved still goes
+  at once and its refire waits for `workflow::resume` (the pause stops the
+  session of a refire marked just before it). An attempt whose session the tick already reserved still goes
   out (its probe or send retry). A paused run still ends: it completes or
   fails once its nodes settle, and `workflow::stop` still cancels it.
 - `workflow::resume { run_id }` returns `{ run_id, paused: false }` and ticks
@@ -831,7 +832,7 @@ the chat cards for `workflow::start`, `workflow::status`, `workflow::stop` and
 `workflow::node-result`. A running run's row has a Pause button (Resume while it
 is paused, marked `paused`), and each running or pending node row of it a Skip
 button; they call `workflow::pause`, `workflow::resume` and `workflow::skip`,
-and a refused call shows on the run's row. A run of one node gets no buttons. It also renders the `<workflow_input>` block a node
+and a refused call shows on the run's row and is announced to a screen reader. A run of one node gets no buttons. It also renders the `<workflow_input>` block a node
 session opens with as a card (readable rows, the JSON one click away) through
 the console's message-block slot; a console without that slot shows the raw
 tag. It is built from `ui/` (`build.rs` runs `pnpm install

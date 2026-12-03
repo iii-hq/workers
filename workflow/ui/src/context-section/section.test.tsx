@@ -673,6 +673,33 @@ describe('the Workflow section', () => {
     expect(controlCalls().at(-1)).toEqual(['workflow::resume', { run_id: 'r_kit' }])
   })
 
+  it('keeps each control busy until its own call ends', async () => {
+    LIST = ['r_kit']
+    TITLES.r_kit = 'Kit design'
+    RUNS.r_kit = KIT
+    const settle: Record<string, () => void> = {}
+    mocks.call.mockImplementation((fn: string, payload: Record<string, unknown>) =>
+      fn === 'workflow::pause' || fn === 'workflow::skip'
+        ? new Promise((resolve) => (settle[fn] = () => resolve({})))
+        : respond(fn, payload),
+    )
+    await render()
+    const skip = inSection('button[aria-label="Skip design:minimal"]')
+    const pause = inSection('button[aria-label="Pause Kit design"]')
+    act(() => skip?.click())
+    act(() => pause?.click())
+    // A Pause while the Skip is in flight leaves the Skip busy.
+    expect(skip?.getAttribute('aria-disabled')).toBe('true')
+    expect(pause?.getAttribute('aria-disabled')).toBe('true')
+    act(() => skip?.click())
+    expect(controlCalls()).toHaveLength(2)
+    await act(async () => settle['workflow::pause']())
+    expect(pause?.hasAttribute('aria-disabled')).toBe(false)
+    expect(skip?.getAttribute('aria-disabled')).toBe('true')
+    await act(async () => settle['workflow::skip']())
+    expect(skip?.hasAttribute('aria-disabled')).toBe(false)
+  })
+
   it('skips a running or waiting node, and shows a refusal on the run', async () => {
     LIST = ['r_kit']
     RUNS.r_kit = KIT
@@ -689,18 +716,22 @@ describe('the Workflow section', () => {
     expect(skips).toEqual(['Skip design:minimal', 'Skip plan'])
     const skip = inSection('button[aria-label="Skip design:minimal"]')
     expect(treeRow(skip)).toBe(treeRow(inSection('button[aria-label^="Open design:minimal"]')))
+    // The live region is there before any refusal, and polled facts stay out of it.
+    const announced = () => container?.querySelector('[role="status"]')?.textContent
+    expect(announced()).toBe('')
     await act(async () => skip?.click())
     expect(controlCalls()).toEqual([['workflow::skip', { run_id: 'r_kit', node: 'design-minimal' }]])
     await flush()
-    expect(runRow('r_kit')?.querySelector('.wf-ctx-alert')?.textContent).toBe(
-      "workflow::skip: node 'design-minimal' has already finished (done)",
-    )
+    const refusal = "workflow::skip: node 'design-minimal' has already finished (done)"
+    expect(runRow('r_kit')?.querySelector('.wf-ctx-alert')?.textContent).toBe(refusal)
+    expect(announced()).toBe(refusal)
 
-    // The run then fails: its own error replaces the stale refusal.
+    // The run then fails: its own error replaces the stale refusal, and is not announced.
     RUNS.r_kit = { ...KIT, status: 'failed', result_error: 'node plan failed' }
     await render({ open: false })
     await render({ open: true })
     expect(runRow('r_kit')?.querySelector('.wf-ctx-alert')?.textContent).toBe('node plan failed')
+    expect(announced()).toBe('')
   })
 
   it('offers no control on a finished run or a run of one node', async () => {

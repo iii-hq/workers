@@ -85,6 +85,20 @@ async fn follow_up_tick(deps: &Deps, record: &WorkflowRunRecord) {
     }
 }
 
+/// The old sessions of refires not yet fired: each Pending node whose stored
+/// session is not its current attempt's. Pure.
+pub fn refired_sessions(record: &WorkflowRunRecord) -> Vec<String> {
+    record
+        .nodes
+        .iter()
+        .filter(|(_, cp)| cp.state == NodeState::Pending)
+        .filter_map(|(uid, cp)| {
+            let current = ids::attempt_session_id(&record.run_id, uid, cp.retries);
+            cp.session_id.clone().filter(|sid| *sid != current)
+        })
+        .collect()
+}
+
 /// `workflow::pause` (`paused: true`) or `workflow::resume`; a repeat is a
 /// no-op. A resume enqueues a tick to start the held nodes.
 pub async fn set_paused(
@@ -99,7 +113,14 @@ pub async fn set_paused(
         record.paused = paused;
         record.updated_at = deps.now_ms();
         state::put_run(&deps.iii, &record).await?;
-        if !paused {
+        if paused {
+            // A paused tick holds a refire the sweep marked before the pause, so it never
+            // stops the old session: stop it here, after the write, as the sweep does.
+            let dispatch_timeout_ms = deps.cfg().await.dispatch_timeout_ms;
+            for sid in refired_sessions(&record) {
+                super::harness_stop_session(deps, &sid, dispatch_timeout_ms).await;
+            }
+        } else {
             follow_up_tick(deps, &record).await;
         }
     }
@@ -187,6 +208,7 @@ pub fn apply_skip(
             live.extend(cp.session_id.clone());
         }
         cp.state = NodeState::Skipped;
+        cp.manual_skip = true;
         cp.result_ref = None;
         cp.result_error = None;
         cp.submitted = false;
@@ -277,6 +299,7 @@ mod tests {
         assert_eq!(apply_skip(&def, &mut r, &uids), ["wf_r_j@r0"]);
         let cp = &r.nodes["j"];
         assert_eq!(cp.state, NodeState::Skipped);
+        assert!(cp.manual_skip, "a person's skip, not a `when` skip");
         // A value submitted before the skip is not read: only Done nodes load results.
         assert!(!cp.submitted && cp.result_ref.is_none());
         assert_eq!(cp.session_id.as_deref(), Some("wf_r_j@r0"));
@@ -288,5 +311,34 @@ mod tests {
             skip_targets(&def, &r, "j").unwrap_err(),
             "node 'j' has already finished (skipped)"
         );
+    }
+
+    #[test]
+    fn a_pause_stops_only_the_old_session_of_an_unfired_refire() {
+        let reserved = |state, sid: &str| NodeCheckpoint {
+            state,
+            session_id: Some(sid.into()),
+            ..Default::default()
+        };
+        let mut r = record();
+        // Timed out and marked for refire by the sweep before the pause.
+        let mut refired = reserved(NodeState::Running, "wf_r_a@r0");
+        crate::timeout::mark_refire(&mut refired, 1);
+        r.nodes.insert("a".into(), refired);
+        // Its attempt's own reservation (a probe or send retry), a running node,
+        // and a node never reserved: none is stale.
+        r.nodes
+            .insert("b".into(), reserved(NodeState::Pending, "wf_r_b@r0"));
+        r.nodes
+            .insert("c".into(), reserved(NodeState::Running, "wf_r_c@r0"));
+        r.nodes.insert("d".into(), NodeCheckpoint::default());
+        assert_eq!(refired_sessions(&r), ["wf_r_a@r0"]);
+
+        // Once the resumed tick reserves attempt 1, nothing is stale.
+        assert_eq!(
+            super::super::tick::reserve(&mut r, "a"),
+            super::super::tick::Reserve::Replaces("wf_r_a@r0".into())
+        );
+        assert!(refired_sessions(&r).is_empty());
     }
 }

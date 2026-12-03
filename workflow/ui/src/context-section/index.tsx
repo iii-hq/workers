@@ -142,21 +142,24 @@ function Line({ error, text }: { error?: string; text?: string }) {
   return text ? <span className="wf-ctx-truncate">{text}</span> : null
 }
 
-/** A run's control calls (`workflow::pause`, `resume`, `skip`): the one in flight, and the last refusal. */
+/** A run's control calls (`workflow::pause`, `resume`, `skip`): the keys in flight, and the last refusal. */
 function useRunControl(iii: SectionHost['iii'], runId: string) {
-  const [busy, setBusy] = useState<string>()
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
   const [refused, setRefused] = useState<string>()
   const control = (key: string, functionId: string, payload: Record<string, unknown> = {}) => {
-    setBusy(key)
+    setBusy((keys) => new Set(keys).add(key))
     setRefused(undefined)
+    const done = () =>
+      setBusy((keys) => {
+        const rest = new Set(keys)
+        rest.delete(key)
+        return rest
+      })
     // The live poll shows the new state.
-    iii.call(functionId, { run_id: runId, ...payload }).then(
-      () => setBusy(undefined),
-      (error: unknown) => {
-        setBusy(undefined)
-        setRefused(error instanceof Error ? error.message : String(error))
-      },
-    )
+    iii.call(functionId, { run_id: runId, ...payload }).then(done, (error: unknown) => {
+      done()
+      setRefused(error instanceof Error ? error.message : String(error))
+    })
   }
   return { busy, refused, control }
 }
@@ -239,6 +242,8 @@ function WorkflowRunItem({
       </>
     )
   }
+  // A refusal is about the live run; the run's own error wins once it ends.
+  const refused = run.live ? runControl.refused : undefined
   return (
     <>
       <Row
@@ -248,14 +253,13 @@ function WorkflowRunItem({
         ariaLabel={`${run.title} (${run.status})`}
         aria-expanded={open}
         onActivate={onToggle}
-        // A refusal is about the live run; the run's own error wins once it ends.
-        description={<Line error={run.error ?? (run.live ? runControl.refused : undefined)} text={runFacts(run)} />}
+        description={<Line error={run.error ?? refused} text={runFacts(run)} />}
         meta={<WorkflowStatus mark={runMark(run, now)} />}
         actions={
           run.live ? (
             <RowAction
               label={`${run.paused ? 'Resume' : 'Pause'} ${run.title}`}
-              busy={runControl.busy === RUN_CONTROL}
+              busy={runControl.busy.has(RUN_CONTROL)}
               onClick={() => runControl.control(RUN_CONTROL, run.paused ? 'workflow::resume' : 'workflow::pause')}
             >
               {run.paused ? <Play aria-hidden /> : <Pause aria-hidden />}
@@ -263,6 +267,11 @@ function WorkflowRunItem({
           ) : undefined
         }
       />
+      {/* The row's text sits in its button, which a screen reader does not read: announce
+          only the refusal, so polled facts and the run's error stay quiet. */}
+      <span role="status" className="wf-sr-only">
+        {refused}
+      </span>
       {open ? (
         <>
           {!grouped
@@ -432,7 +441,7 @@ function WorkflowNodeRow({
         skippable ? (
           <RowAction
             label={`Skip ${name}`}
-            busy={runControl.busy === node.uid}
+            busy={runControl.busy.has(node.uid)}
             onClick={() => runControl.control(node.uid, 'workflow::skip', { node: node.uid })}
           >
             <SkipForward aria-hidden />
