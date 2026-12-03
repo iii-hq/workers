@@ -1280,7 +1280,6 @@ mod tests {
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,
-            description_failed_step: None,
             created_at: 1,
             updated_at: 1,
         }

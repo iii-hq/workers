@@ -1064,7 +1064,7 @@ Claude Code account its conversations run on (see
 `{ mode: "inherit" }` (the default), `{ mode: "off", tokens? }` (the size
 kept, inert) or `{ mode: "tokens", tokens }` (see [Autocompact](#autocompact)).
 
-**Descriptions.** `harness::set-description { description, title? }` is a
+**Descriptions.** `harness::set-description { description, title?, work_remains }` is a
 tool the model gets in every turn (with its own description, in the cached
 tools block) while `descriptions.agent_writes` is on and the dispatch policy
 allows it. The turn loop answers it for the turn's own session, next to
@@ -1077,10 +1077,14 @@ named the conversation (`title_by: "agent"`), else the result carries
 `title_ignored: true`. A description the user wrote (`description_manual`)
 is refused with `The user wrote this description; leave it.`, an empty one
 with `empty`, and the same text is a no-op. A step whose only calls are
-`harness::set-description`, in a reply that already has text, never ends the
-turn: the result adds a `next` note and the model is asked again; when that
-step ends with no text, the reply beside the description is the turn's
-answer.
+`harness::set-description`, beside reply text, ends the turn on that text
+when every call says `work_remains: false` (a waiting user message still
+goes to the model; under a `submit_result` contract the step never ends
+there); otherwise the model is asked again as after any call. If that next
+step ends with no text (or the step cap ends the turn), the earlier reply is
+the turn's result; a next step that is only descriptions with no text keeps
+that reply and ends on it when they all say `work_remains: false`. A user
+message read after that reply drops it.
 
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? } }`;

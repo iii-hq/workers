@@ -605,23 +605,13 @@ pub struct TurnRecord {
     /// step), also when the step is redelivered after a crash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_seen_step: Option<u64>,
-    /// The reply of the latest step whose only calls were
-    /// `harness::set-description`, beside its text. Cleared when the turn makes
-    /// another call or reads a new user message; an empty end then completes
-    /// with it as the result (the go-on note asked for that empty end).
-    #[serde(
-        default,
-        alias = "opening_reply",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub kept_reply: Option<String>,
-    /// The last step whose description write failed or was refused. That
-    /// step and the next one go on to the model instead of ending on the kept
-    /// reply, which can be an announcement of work not yet done. A step
-    /// number, not a flag, so a later successful write or a redelivered step
-    /// never erases it.
+    /// Under the text contract, the reply text of the last step whose only
+    /// calls were descriptions and that went on to the model. If the step
+    /// after it ends with no text, the turn completes with this reply instead
+    /// of an empty result. Reset by every step with calls, except
+    /// description-only steps with no text, and by a newly read user message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description_failed_step: Option<u64>,
+    pub kept_reply: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -802,7 +792,6 @@ pub(crate) mod tests {
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,
-            description_failed_step: None,
             created_at: 1,
             updated_at: 1,
         }
@@ -867,22 +856,12 @@ pub(crate) mod tests {
 
         let seen = TurnRecord {
             ask_seen_step: Some(4),
-            kept_reply: None,
-            description_failed_step: None,
             ..record()
         };
         let wire = serde_json::to_value(&seen).unwrap();
         assert_eq!(wire["ask_seen_step"], json!(4));
         let decoded: TurnRecord = serde_json::from_value(wire).unwrap();
         assert_eq!(decoded.ask_seen_step, Some(4));
-    }
-
-    #[test]
-    fn kept_reply_reads_records_that_named_it_opening_reply() {
-        let mut legacy = serde_json::to_value(record()).unwrap();
-        legacy["opening_reply"] = json!("Paris.");
-        let decoded: TurnRecord = serde_json::from_value(legacy).unwrap();
-        assert_eq!(decoded.kept_reply.as_deref(), Some("Paris."));
     }
 
     #[test]
