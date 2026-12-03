@@ -141,6 +141,19 @@ longer is `session/invalid_request`. The per-session text is cached and
 rebuilt when the session's `updated_at` or `message_count` moves or this
 instance writes to its transcript.
 
+`origin` (for example `{"memory_bank": "notes"}`) narrows the search to
+the messages a stamp covers, before ranking and `limit`: an assistant
+message whose entry `origin` holds every given key with an equal value,
+and each person's message (a user message with no `origin`) it answers,
+found by walking its `parent_id` chain back through every non-assistant
+entry to the previous assistant message. The first answer in entry order
+claims a message, an unanswered message is in no scope, and a user message
+carrying its own `origin` (a harness notice) never is. Titles are not
+searched under a filter, so every hit has a snippet, and the snippet's
+`origin` holds the filter's keys with the stamp's values: the caller's
+proof the filter was applied (an older worker ignores the field and
+returns none). `{}` or no `origin` searches as before.
+
 Sessions can be mentioned in a chat as `@session(id="<session_id>")`
 (see [`crates/mention-contract`](../crates/mention-contract/README.md)).
 Two internal functions provide it: `session::mention::search` ranks

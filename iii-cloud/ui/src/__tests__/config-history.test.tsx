@@ -7,12 +7,14 @@ import { byText, click, el, flush, board as mountBoard, text, ui, usePage } from
 
 usePage()
 
-/** The board, with the reads it makes settled. */
+/** The board, with the reads it makes settled, and the history unfolded (it is folded until the person asks). */
 const board = async (...a: Parameters<typeof mountBoard>) => {
   const h = await mountBoard(...a)
   for (let i = 0; i < 5; i++) await flush()
+  if (fold()) await click(fold())
   return h
 }
+const fold = () => el.querySelector('[aria-label="Configuration history"] button[aria-expanded]')
 
 const section = () => el.querySelector('[aria-label="Configuration history"]') as HTMLElement
 const reads = (h: { calls: { id: string; payload?: Record<string, unknown> }[] }) =>
@@ -33,11 +35,25 @@ const changeSelect = async (label: string, value: string) => {
 }
 const links = () => [...section().querySelectorAll('a')].map((a) => a.textContent?.replace(' (opens in a new tab)', ''))
 
+describe('folded', () => {
+  it('is one line until the person asks: what runs now, the link to iii cloud and Show', async () => {
+    await mountBoard('config-history')
+    for (let i = 0; i < 5; i++) await flush()
+    expect(section().textContent).toContain('v2 is in production · applied')
+    expect(section().textContent).toContain('by you')
+    expect(links()).toEqual(['In iii cloud'])
+    expect(section().querySelector('.iii-cloud-vrow')).toBeNull()
+    expect(fold()?.textContent).toBe('Show')
+    await click(fold())
+    expect(fold()?.textContent).toBe('Hide')
+    expect(section().querySelector('.iii-cloud-vrow')).not.toBeNull()
+  })
+})
+
 describe('the list', () => {
   it('shows each version with its status, deploy, who, when and the groups it restarted, newest first', async () => {
     await board('config-history')
     expect(section().textContent).toContain('production')
-    expect(section().textContent).toContain('newest first')
     const [v2, v1] = [rowOf('v2').textContent ?? '', rowOf('v1').textContent ?? '']
     expect(el.textContent?.indexOf('v2')).toBeLessThan(el.textContent?.lastIndexOf('v1') ?? 0)
     expect(v2).toMatch(/v2.*Good.*#53.*You.*19 Nov 14:23.*app.*Now in production/)
@@ -111,7 +127,7 @@ describe('restore', () => {
     const a = byText('a', 'Restore in iii cloud') as HTMLAnchorElement
     expect(rowOf('v1').contains(a)).toBe(true)
     expect(a.href).toBe('https://cloud.iii.dev/iii/activity-report/production/config')
-    expect(links()).toContain('Configuration in iii cloud')
+    expect(links()).toContain('In iii cloud')
     expect(section().textContent).toContain("A failed version can't be restored.")
   })
 
@@ -141,7 +157,7 @@ describe('a failed read', () => {
       },
     )
     expect(text()).toContain("Couldn't read the configuration history from iii cloud")
-    expect(text()).toContain('Secrets and variables')
+    expect(text()).toContain('Secrets & variables')
   })
 })
 
@@ -149,7 +165,6 @@ describe('on a phone', () => {
   it('is a card per version with the count, "Against", and the phone footer', async () => {
     ui.narrow = true
     await board('config-history-phone')
-    expect(section().textContent).toContain('2 versions')
     expect(rowOf('v2').textContent).toMatch(/Now in production.*#53 · You · 19 Nov 14:23 · restarted app.*Against/)
     expect(rowOf('v1').textContent).toContain('Restore in iii cloud')
     expect(section().textContent).toContain(

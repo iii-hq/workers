@@ -669,9 +669,13 @@ impl SessionClient {
     }
 
     /// Replace a message entry's content (streaming + final write). Returns
-    /// the new revision. `timestamp` sets the message's own time; only the
-    /// final write of a reply passes it, so the reply ends when it finished,
-    /// not when its placeholder was appended.
+    /// the new revision. `stop_reason` belongs on the final write of a
+    /// streamed reply only: it records the real one and ends the stream.
+    /// `streaming` marks every other write of a reply, so a regeneration
+    /// over a finished reply reads as streaming again.
+    /// `timestamp` sets the message's own time; only the final write of a
+    /// reply passes it, so the reply ends when it finished, not when its
+    /// placeholder was appended.
     ///
     /// Fires once per stream batch — dozens of calls per turn — so the call
     /// site is tagged `iii.tag.hidden`: its spans (and the session-manager
@@ -684,7 +688,8 @@ impl SessionClient {
         entry_id: &str,
         content: &[ContentBlock],
         usage: Option<&crate::types::event::Usage>,
-        details: Option<&Value>,
+        stop_reason: Option<crate::types::event::StopReason>,
+        streaming: bool,
         timestamp: Option<i64>,
         origin: Option<&Value>,
     ) -> Result<u64, HarnessError> {
@@ -696,8 +701,11 @@ impl SessionClient {
         if let Some(t) = timestamp {
             payload["timestamp"] = json!(t);
         }
-        if let Some(d) = details {
-            payload["details"] = d.clone();
+        if let Some(reason) = stop_reason {
+            payload["stop_reason"] = json!(reason);
+        }
+        if streaming {
+            payload["streaming"] = json!(true);
         }
         if let Some(u) = usage {
             payload["usage"] = serde_json::to_value(u).map_err(|error| {

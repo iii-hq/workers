@@ -31,6 +31,7 @@ import {
   activityFromObserverRecord,
   isConditionWait,
   type ObserverRegistration,
+  observerDisplayName,
   parseNotification,
 } from './model'
 import {
@@ -522,13 +523,10 @@ function ObserverTarget({
 }
 
 /** Human-readable event copy: the `action` the observer was armed with,
- * which says what it waits for in the caller's own words. The host knows no
- * observed function or condition, so without one it falls back to the
- * `label`, then the observed function id. */
+ * which says what it waits for in the caller's own words (see
+ * `observerDisplayName` for the fallbacks). */
 export function activityEventText(activity: ObserverActivityMessage): string {
-  return (
-    activity.action?.trim() || activity.label?.trim() || activity.functionId
-  )
+  return observerDisplayName(activity)
 }
 
 function activityTitle(activity: ObserverActivityMessage): string {

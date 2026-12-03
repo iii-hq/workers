@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::Duration;
 
-use llm_router::types::events::{ErrorKind, Usage};
+use llm_router::types::events::{ErrorDetails, ErrorKind, Usage, UsageWindow};
 use llm_router::types::model::AgentFunction;
 use regex::Regex;
 use schemars::JsonSchema;
@@ -30,6 +30,8 @@ pub const DEFAULT_MODEL: &str = "default";
 pub const INSTALL_COMMAND: &str = "curl -fsSL https://antigravity.google/cli/install.sh | bash";
 const MODELS_TIMEOUT: Duration = Duration::from_millis(30_000);
 const VERSION_TIMEOUT: Duration = Duration::from_millis(5_000);
+/// `agy usage` takes about 3 s: it asks Google's servers.
+const USAGE_TIMEOUT: Duration = Duration::from_millis(15_000);
 const STDERR_TAIL_BYTES: usize = 4_096;
 /// Tokens agy adds to every prompt: its own system prompt and tool schemas,
 /// 10.7k to 19k measured on a one-word prompt.
@@ -169,6 +171,30 @@ pub enum TurnResult {
         message: String,
         kind: ErrorKind,
     },
+    /// agy's quota is spent; `message` is agy's own text. The provider adds what
+    /// its last quota reading knows ([`usage_limit_error`]).
+    UsageLimit {
+        message: String,
+    },
+}
+
+/// One limit of a model group, from `agy usage --json`.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct QuotaBucket {
+    /// agy's id (`gemini-5h`, `3p-weekly`): its prefix names the model group.
+    pub id: String,
+    pub window: UsageWindow,
+    /// What is left of the limit, 0 to 1.
+    pub remaining_fraction: f64,
+    /// When the window resets; `null` while it is idle.
+    pub resets_at_ms: Option<u64>,
+}
+
+/// Models that share their limits, as agy groups them ("Gemini Models").
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct QuotaGroup {
+    pub name: String,
+    pub buckets: Vec<QuotaBucket>,
 }
 
 /// The agy binary and where it came from: the saved setting wins over
@@ -376,8 +402,10 @@ pub fn agy_model_id(model: &str, effort: Option<&str>, families: &[AgentModel]) 
     format!("{model}-{fallback}")
 }
 
+/// agy's texts for a spent quota (agy 1.5.22). Not "quota exceeded": Google
+/// also says that for the per-minute 429s agy retries itself.
 static QUOTA: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)quota reached|individual quota|upgrade your subscription")
+    Regex::new(r"(?i)quota reached|individual quota|upgrade your subscription|exhausted your quota|quota exhausted|usage limit reached")
         .expect("valid regex")
 });
 static RATE_LIMITED: LazyLock<Regex> = LazyLock::new(|| {
@@ -434,7 +462,12 @@ pub fn agy_turn_result(result: AcpTurnResult, bin: &str, host: &str) -> TurnResu
             stderr,
             ..
         } => {
-            let kind = classify_agy_error(&format!("{message}\n{stderr}"), !rpc_error);
+            let text = format!("{message}\n{stderr}");
+            // Ahead of classify_agy_error: a quota text often carries a 429 too.
+            if QUOTA.is_match(&text) {
+                return TurnResult::UsageLimit { message };
+            }
+            let kind = classify_agy_error(&text, !rpc_error);
             let message = if kind == ErrorKind::AuthExpired {
                 signed_out_error(bin, &message, host)
             } else {
@@ -469,11 +502,190 @@ pub fn agy_turn_result(result: AcpTurnResult, bin: &str, host: &str) -> TurnResu
             message: "agy refused the request".into(),
             kind: ErrorKind::Permanent,
         },
+        other if other.to_ascii_lowercase().contains("quota") => TurnResult::UsageLimit {
+            message: format!("stopReason {other}"),
+        },
         other => TurnResult::Failed {
             message: format!("agy ended the turn unexpectedly ({other})"),
             kind: ErrorKind::Transient,
         },
     }
+}
+
+/// What a turn that hit agy's quota reports: the chat user's text, and the
+/// usage-limit details that keep the router from retrying it. The window and
+/// reset are those of the spent bucket of the model's group in `groups` (the
+/// last quota reading), when it shows one.
+pub fn usage_limit_error(
+    model: &str,
+    agy_text: &str,
+    groups: &[QuotaGroup],
+    now_ms: i64,
+) -> (String, ErrorDetails) {
+    // shortcut: `default` counts as Gemini, agy's own default (see default_model); a user who set
+    // agy's default to Claude gets no window here.
+    let (prefix, fallback) = if model == DEFAULT_MODEL || model.starts_with("gemini") {
+        ("gemini-", "Gemini Models")
+    } else {
+        ("3p-", "Claude and GPT models")
+    };
+    let group = groups.iter().find(|group| {
+        group
+            .buckets
+            .iter()
+            .any(|bucket| bucket.id.starts_with(prefix))
+    });
+    // A bucket whose reset has passed is from an older window: it says nothing about this one.
+    let spent = group
+        .into_iter()
+        .flat_map(|group| &group.buckets)
+        .filter(|bucket| {
+            bucket.remaining_fraction <= 0.0
+                && bucket
+                    .resets_at_ms
+                    .is_none_or(|at| i64::try_from(at).is_ok_and(|at| at > now_ms))
+        })
+        .max_by_key(|bucket| bucket.resets_at_ms);
+    let details = ErrorDetails::usage_limit(
+        spent.map(|bucket| bucket.window),
+        spent.and_then(|bucket| bucket.resets_at_ms),
+    );
+    let name = group
+        .map(|group| group.name.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(fallback);
+    let mut message = format!("Antigravity usage limit reached ({name}).");
+    if let Some(at) = details.resets_at_ms {
+        message.push_str(&format!(" Resets at {}.", rfc3339(at)));
+    }
+    message.push_str(&format!(" (agy: {})", agy_text.trim()));
+    (message, details)
+}
+
+/// The groups of `agy usage --json` (agy 1.5.22: `command.data.groups[].buckets[]`);
+/// `None` when none has a bucket. A bucket without an id or fraction, or with a
+/// window other than `5h` and `weekly`, is skipped, and so is a group left with none.
+pub fn parse_usage(stdout: &str) -> Option<Vec<QuotaGroup>> {
+    let value: Value = serde_json::from_str(stdout.trim()).ok()?;
+    let groups = value.pointer("/command/data/groups")?.as_array()?;
+    let bucket = |bucket: &Value| {
+        let window = match bucket["window"].as_str()? {
+            "5h" => UsageWindow::FiveHour,
+            "weekly" => UsageWindow::Week,
+            _ => return None,
+        };
+        Some(QuotaBucket {
+            id: bucket["id"].as_str()?.to_string(),
+            window,
+            remaining_fraction: bucket["remaining_fraction"].as_f64()?.clamp(0.0, 1.0),
+            // agy sends 1970-01-01T00:00:00Z for a window that is idle.
+            resets_at_ms: bucket["reset_time"]
+                .as_str()
+                .and_then(rfc3339_ms)
+                .filter(|at| *at > 0),
+        })
+    };
+    let groups: Vec<QuotaGroup> = groups
+        .iter()
+        .map(|group| QuotaGroup {
+            name: group["name"].as_str().unwrap_or_default().to_string(),
+            buckets: group["buckets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(bucket)
+                .collect(),
+        })
+        .filter(|group| !group.buckets.is_empty())
+        .collect();
+    (!groups.is_empty()).then_some(groups)
+}
+
+/// Milliseconds since the epoch of an RFC 3339 time (`2026-12-09T12:40:53Z`,
+/// with or without a fraction, `Z` or an offset); `None` for anything else
+/// or a time before 1970.
+pub fn rfc3339_ms(text: &str) -> Option<u64> {
+    fn number(digits: &[u8]) -> Option<i64> {
+        (!digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
+            .then(|| digits.iter().fold(0, |n, d| n * 10 + i64::from(d - b'0')))
+    }
+    let text = text.trim().as_bytes();
+    let at = |index: usize, allowed: &[u8]| text.get(index).is_some_and(|c| allowed.contains(c));
+    if text.len() < 20
+        || !(at(4, b"-") && at(7, b"-") && at(10, b"Tt ") && at(13, b":") && at(16, b":"))
+    {
+        return None;
+    }
+    let (year, month, day) = (
+        number(&text[..4])?,
+        number(&text[5..7])?,
+        number(&text[8..10])?,
+    );
+    let (hour, minute, second) = (
+        number(&text[11..13])?,
+        number(&text[14..16])?,
+        number(&text[17..19])?,
+    );
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let mut rest = &text[19..];
+    let mut millis = 0;
+    if let Some(fraction) = rest.strip_prefix(b".") {
+        let len = fraction.iter().take_while(|c| c.is_ascii_digit()).count();
+        let mut digits = fraction[..len].to_vec();
+        digits.resize(3, b'0');
+        millis = number(&digits[..3])?;
+        rest = &fraction[len..];
+    }
+    let offset_minutes = match rest {
+        [b'Z' | b'z'] => 0,
+        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] => {
+            let minutes = number(&[*h1, *h2])? * 60 + number(&[*m1, *m2])?;
+            if *sign == b'-' { -minutes } else { minutes }
+        }
+        _ => return None,
+    };
+    let seconds = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second
+        - offset_minutes * 60;
+    u64::try_from(seconds * 1_000 + millis).ok()
+}
+
+/// `2026-12-09T12:40:53Z` for milliseconds since the epoch.
+pub fn rfc3339(ms: u64) -> String {
+    let seconds = i64::try_from(ms / 1_000).unwrap_or(i64::MAX);
+    let (days, time) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        time / 3_600,
+        time / 60 % 60,
+        time % 60
+    )
+}
+
+/// Days from 1970-01-01 to a Gregorian date (Howard Hinnant's days_from_civil).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 /// agy's session ids are uuids (8-4-4-4-12 hex); anything else never becomes a path.
@@ -560,12 +772,28 @@ impl Antigravity {
 
     /// Lists and groups the models of agy at `bin` (from [`Self::binary`]).
     pub async fn list_models(&self, bin: &str) -> Result<Vec<AgentModel>, AgyError> {
-        let families = group_models(&list_agy_models(bin, MODELS_TIMEOUT).await?);
+        let stdout = run_agy(bin, &["models"], MODELS_TIMEOUT).await?;
+        let families = group_models(&parse_model_list(&stdout));
         // A listing of a binary replaced meanwhile must not become the new one's catalog.
         if self.binary().path == bin {
             *lock(&self.families) = Some((bin.to_string(), families.clone()));
         }
         Ok(families)
+    }
+
+    /// The account's quota per model group: `agy usage --json` at `bin` (read-only, needs the network).
+    pub async fn usage(&self, bin: &str) -> Result<Vec<QuotaGroup>, AgyError> {
+        let stdout = run_agy(bin, &["usage", "--json"], USAGE_TIMEOUT).await?;
+        parse_usage(&stdout).ok_or_else(|| {
+            // agy's JSON answer says why in `response`.
+            let mut said = serde_json::from_str::<Value>(stdout.trim())
+                .ok()
+                .and_then(|answer| answer["response"].as_str().map(String::from))
+                .unwrap_or(stdout);
+            keep_tail(&mut said, STDERR_TAIL_BYTES);
+            let detail = format!("agy usage --json gave no quota: {}", said.trim());
+            agy_failure(bin, detail, &said)
+        })
     }
 
     /// Cheap setup check: no model listing, no prompt.
@@ -745,12 +973,14 @@ async fn agy_version(bin: &str) -> (Option<String>, Option<String>) {
     }
 }
 
-/// `agy models` rows, killed after `timeout`; the error carries the kind the
-/// settings screen needs to tell a signed-out agy from any other failure.
-async fn list_agy_models(bin: &str, timeout: Duration) -> Result<Vec<(String, String)>, AgyError> {
+/// The stdout of `agy <args>` (`models`, `usage --json`), killed after
+/// `timeout`; the error carries the kind the settings screen needs to tell a
+/// signed-out agy from any other failure.
+async fn run_agy(bin: &str, args: &[&str], timeout: Duration) -> Result<String, AgyError> {
+    let what = format!("agy {}", args.join(" "));
     let mut command = Command::new(bin);
     command
-        .arg("models")
+        .args(args)
         .env_clear()
         .envs(worker_env())
         .stdin(Stdio::null())
@@ -779,37 +1009,48 @@ async fn list_agy_models(bin: &str, timeout: Duration) -> Result<Vec<(String, St
     listing.ended = true;
     drop(listing);
     let output = output.map_err(|error| AgyError {
-        message: format!("agy models failed: {error}"),
+        message: format!("{what} failed: {error}"),
         kind: ErrorKind::Transient,
     })?;
     if output.status.success() {
-        return Ok(parse_model_list(&String::from_utf8_lossy(&output.stdout)));
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     // Killed by the timer: a stall, not a verdict on the request.
     if timed_out.load(Ordering::SeqCst) {
         return Err(AgyError {
-            message: format!("agy models timed out after {timeout:?}"),
+            message: format!("{what} timed out after {timeout:?}"),
             kind: ErrorKind::Transient,
         });
     }
-    let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    keep_tail(&mut stderr, STDERR_TAIL_BYTES);
+    // An agy that explains itself on stdout (a JSON answer) and not on stderr is still read.
+    let said = if output.stderr.is_empty() {
+        &output.stdout
+    } else {
+        &output.stderr
+    };
+    let mut said = String::from_utf8_lossy(said).into_owned();
+    keep_tail(&mut said, STDERR_TAIL_BYTES);
     let code = output
         .status
         .code()
         .map_or_else(|| "null".into(), |code| code.to_string());
-    let detail = format!("agy models exited with {code}: {}", stderr.trim());
-    let kind = classify_agy_error(&stderr, false);
+    let detail = format!("{what} exited with {code}: {}", said.trim());
+    Err(agy_failure(bin, detail, &said))
+}
+
+/// A failure agy explained in `said`: classified, and a signed-out one says how to sign in.
+fn agy_failure(bin: &str, detail: String, said: &str) -> AgyError {
+    let kind = classify_agy_error(said, false);
     let message = if kind == ErrorKind::AuthExpired {
         signed_out_error(bin, &detail, &host())
     } else {
         detail
     };
-    Err(AgyError { message, kind })
+    AgyError { message, kind }
 }
 
-/// An `agy models` run (its own process group). Dropped before it ended (a
-/// cancelled turn, the worker shutting down), the group is killed.
+/// An agy run of [`run_agy`] (its own process group). Dropped before it ended
+/// (a cancelled turn, the worker shutting down), the group is killed.
 struct Listing {
     pid: Option<u32>,
     timer: tokio::task::JoinHandle<()>,
@@ -966,10 +1207,221 @@ mod tests {
         assert_eq!(kind("stream reset", true), ErrorKind::Transient);
     }
 
+    fn failed(message: &str, rpc_error: bool) -> AcpTurnResult {
+        AcpTurnResult::Failed {
+            message: message.into(),
+            rpc_error,
+            stderr: String::new(),
+            spawn_error: None,
+        }
+    }
+
+    #[test]
+    fn every_quota_text_of_agy_is_a_usage_limit_and_never_a_plain_rate_limit() {
+        for text in [
+            "Individual quota reached. Resets in 0s.",
+            "You have exhausted your quota on this model.",
+            "USAGE LIMIT REACHED",
+            "Quota exhausted",
+            "RESOURCE_EXHAUSTED (code 429): You have exhausted your quota on this model.",
+        ] {
+            assert_ne!(
+                classify_agy_error(text, true),
+                ErrorKind::RateLimited,
+                "{text}"
+            );
+            assert_eq!(
+                agy_turn_result(failed(text, true), "agy", "build-box"),
+                TurnResult::UsageLimit {
+                    message: text.into()
+                },
+                "{text}"
+            );
+        }
+        // Google's per-minute limit, which agy retries itself, stays a plain rate limit.
+        let per_minute = "RESOURCE_EXHAUSTED (code 429): Quota exceeded for requests per minute";
+        assert!(matches!(
+            agy_turn_result(failed(per_minute, true), "agy", "build-box"),
+            TurnResult::Failed {
+                kind: ErrorKind::RateLimited,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_stop_reason_naming_the_quota_is_the_usage_limit_not_an_unexpected_end() {
+        let done = |stop_reason: &str| AcpTurnResult::Done {
+            stop_reason: stop_reason.into(),
+            usage: None,
+            calls: 0,
+        };
+        assert_eq!(
+            agy_turn_result(done("quota_exhausted"), "agy", "build-box"),
+            TurnResult::UsageLimit {
+                message: "stopReason quota_exhausted".into()
+            }
+        );
+        assert!(matches!(
+            agy_turn_result(done("something_new"), "agy", "build-box"),
+            TurnResult::Failed {
+                kind: ErrorKind::Transient,
+                ..
+            }
+        ));
+    }
+
+    const USAGE_SAMPLE: &str = include_str!("../tests/fixtures/agy-usage.json");
+
+    #[test]
+    fn parse_usage_reads_a_real_agy_answer_and_an_idle_window_has_no_reset() {
+        // As serde_json reads it, which can differ from the literal in the last bit.
+        let fraction = |text: &str| serde_json::from_str::<f64>(text).unwrap();
+        let bucket = |id: &str, window, remaining_fraction, resets_at_ms| QuotaBucket {
+            id: id.into(),
+            window,
+            remaining_fraction,
+            resets_at_ms,
+        };
+        assert_eq!(
+            parse_usage(USAGE_SAMPLE),
+            Some(vec![
+                QuotaGroup {
+                    name: "Gemini Models".into(),
+                    buckets: vec![
+                        bucket(
+                            "gemini-weekly",
+                            UsageWindow::Week,
+                            fraction("0.9955401420593262"),
+                            rfc3339_ms("2026-12-09T12:40:53Z")
+                        ),
+                        bucket(
+                            "gemini-5h",
+                            UsageWindow::FiveHour,
+                            1.0,
+                            Some(1_796_251_253_000)
+                        ),
+                    ],
+                },
+                QuotaGroup {
+                    name: "Claude and GPT models".into(),
+                    buckets: vec![
+                        bucket(
+                            "3p-weekly",
+                            UsageWindow::Week,
+                            fraction("0.9824401140213013"),
+                            rfc3339_ms("2026-12-04T17:32:25Z")
+                        ),
+                        // reset_time 1970-01-01T00:00:00Z: the window is idle.
+                        bucket("3p-5h", UsageWindow::FiveHour, 1.0, None),
+                    ],
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_usage_skips_what_it_does_not_know_and_clamps_the_fraction() {
+        let answer = json!({ "command": { "data": { "groups": [{ "name": "G", "buckets": [
+            { "id": "g-day", "window": "daily", "remaining_fraction": 0.5 },
+            { "id": "g-5h", "window": "5h", "remaining_fraction": 1.5, "reset_time": "soon" },
+            { "id": "g-weekly", "window": "weekly", "remaining_fraction": -1 },
+            { "window": "weekly", "remaining_fraction": 1 },
+        ] }] } } });
+        let groups = parse_usage(&answer.to_string()).unwrap();
+        let buckets: Vec<(&str, f64, Option<u64>)> = groups[0]
+            .buckets
+            .iter()
+            .map(|bucket| {
+                (
+                    bucket.id.as_str(),
+                    bucket.remaining_fraction,
+                    bucket.resets_at_ms,
+                )
+            })
+            .collect();
+        assert_eq!(buckets, [("g-5h", 1.0, None), ("g-weekly", 0.0, None)]);
+        // No limit it knows: no quota, so usage() reports agy's answer as the error.
+        let unknown = json!({ "command": { "data": { "groups": [
+            { "name": "H", "buckets": [{ "id": "h-day", "window": "daily", "remaining_fraction": 1 }] },
+        ] } } });
+        assert_eq!(parse_usage(&unknown.to_string()), None);
+        assert_eq!(parse_usage(r#"{"command":{"data":{"groups":[]}}}"#), None);
+        assert_eq!(parse_usage("Please sign in to view account usage."), None);
+        assert_eq!(parse_usage(r#"{"status":"ERROR","response":"x"}"#), None);
+    }
+
+    #[test]
+    fn rfc3339_times_parse_to_epoch_milliseconds_and_format_back() {
+        assert_eq!(rfc3339_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(rfc3339_ms("2026-12-02T22:40:53Z"), Some(1_796_251_253_000));
+        assert_eq!(
+            rfc3339_ms("2026-12-02T22:40:53.5Z"),
+            Some(1_796_251_253_500)
+        );
+        assert_eq!(
+            rfc3339_ms("2026-12-03T00:10:53+01:30"),
+            Some(1_796_251_253_000)
+        );
+        assert_eq!(rfc3339_ms("2024-02-29T00:00:00Z"), Some(1_709_164_800_000));
+        for bad in [
+            "",
+            "2026-12-02",
+            "2026-13-02T00:00:00Z",
+            "2026-12-02T22:40:53",
+            "soon",
+        ] {
+            assert_eq!(rfc3339_ms(bad), None, "{bad}");
+        }
+        assert_eq!(rfc3339(1_796_251_253_000), "2026-12-02T22:40:53Z");
+        assert_eq!(rfc3339(1_709_164_800_000), "2024-02-29T00:00:00Z");
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn usage_limit_error_takes_the_window_and_reset_of_the_models_spent_bucket() {
+        let mut groups = parse_usage(USAGE_SAMPLE).unwrap();
+        let now = 1_796_240_000_000; // before every reset in the sample
+        // Nothing spent in the reading: a usage limit all the same, with nothing more to say.
+        let (message, details) =
+            usage_limit_error("gemini-4-neon", "Quota exhausted", &groups, now);
+        assert_eq!(details, ErrorDetails::usage_limit(None, None));
+        assert_eq!(
+            message,
+            "Antigravity usage limit reached (Gemini Models). (agy: Quota exhausted)"
+        );
+        groups[1].buckets[0].remaining_fraction = 0.0; // 3p-weekly
+        groups[0].buckets[1].remaining_fraction = 0.0; // gemini-5h
+        let (message, details) =
+            usage_limit_error("claude-opus-5-5", "Quota exhausted", &groups, now);
+        assert_eq!(
+            details,
+            ErrorDetails::usage_limit(Some(UsageWindow::Week), rfc3339_ms("2026-12-04T17:32:25Z"))
+        );
+        assert_eq!(
+            message,
+            "Antigravity usage limit reached (Claude and GPT models). Resets at 2026-12-04T17:32:25Z. (agy: Quota exhausted)"
+        );
+        for model in ["gemini-4-neon", DEFAULT_MODEL] {
+            let (_, details) = usage_limit_error(model, "x", &groups, now);
+            assert_eq!(details.window, Some(UsageWindow::FiveHour), "{model}");
+        }
+        // A reading from before that window reset says nothing about this limit.
+        let later = 1_796_251_253_001;
+        let (_, details) = usage_limit_error("gemini-4-neon", "x", &groups, later);
+        assert_eq!(details, ErrorDetails::usage_limit(None, None));
+        // No reading at all.
+        let (message, details) = usage_limit_error("gpt-oss-120b", "x", &[], now);
+        assert_eq!(details, ErrorDetails::usage_limit(None, None));
+        assert!(message.contains("(Claude and GPT models)"), "{message}");
+    }
+
     #[test]
     fn classify_agy_error_a_signed_out_agy_models_is_an_auth_failure() {
         let stderr = "agy models exited with 1: Error: Please sign in to view available models. Launch the CLI without arguments to sign in.";
         assert_eq!(classify_agy_error(stderr, false), ErrorKind::AuthExpired);
+        let usage = "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.";
+        assert_eq!(classify_agy_error(usage, false), ErrorKind::AuthExpired);
     }
 
     #[test]
@@ -1099,7 +1551,12 @@ mod tests {
         let bin = dir.join("agy");
         std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let listed = list_agy_models(&bin.to_string_lossy(), Duration::from_millis(200)).await;
+        let listed = run_agy(
+            &bin.to_string_lossy(),
+            &["models"],
+            Duration::from_millis(200),
+        )
+        .await;
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             listed,

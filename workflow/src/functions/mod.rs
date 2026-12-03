@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::config::WorkerConfig;
 use crate::locks::WorkflowLocks;
 
+pub mod control;
 pub mod inject_guidance;
 pub mod inject_result_contract;
 pub mod list;
@@ -328,6 +329,41 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             async move { stop::handle(&d, req).await.map_err(Error::from) }
         })
         .description("Cancel a workflow run, cascading harness::stop to each live node session."),
+    );
+    let d = deps.clone();
+    iii.register_function(
+        control::PAUSE_ID,
+        RegisterFunction::new_async(move |req: control::PauseRequest| {
+            let d = d.clone();
+            async move { control::set_paused(&d, control::PAUSE_ID, req.run_id, true).await }
+        })
+        .description(
+            "Pause a workflow run: no new node starts until workflow::resume; running nodes \
+             finish and settle. Returns {run_id, paused}.",
+        ),
+    );
+    let d = deps.clone();
+    iii.register_function(
+        control::RESUME_ID,
+        RegisterFunction::new_async(move |req: control::PauseRequest| {
+            let d = d.clone();
+            async move { control::set_paused(&d, control::RESUME_ID, req.run_id, false).await }
+        })
+        .description("Resume a paused workflow run: its ready nodes start again."),
+    );
+    let d = deps.clone();
+    iii.register_function(
+        control::SKIP_ID,
+        RegisterFunction::new_async(move |req: control::SkipRequest| {
+            let d = d.clone();
+            async move { control::skip(&d, req).await }
+        })
+        .description(
+            "Skip one node of a running workflow run: stops its session and settles it as \
+             skipped whatever its on_error, so its readers get null. `node` is a node id, a \
+             fanout copy '<id>#<i>' (a bare fanout id skips every unfinished copy) or a loop \
+             pass '<id>#it<k>' (a bare id is the last pass). Returns {run_id, skipped}.",
+        ),
     );
     let d = deps.clone();
     iii.register_function(

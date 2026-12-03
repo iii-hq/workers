@@ -691,8 +691,41 @@ const envPromote: Board = {
   },
 }
 
+/** The environment page with its workers in `sizes.length` machine groups, one of `sizes[i]` workers each. */
+const groupsBoard = (sizes: number[]): Board => {
+  const names = ['app', 'iii', 'jobs', 'search']
+  const ws = sizes.flatMap((n, g) =>
+    Array.from({ length: n }, (_, i) => ({
+      group: names[g],
+      worker: `${names[g]}-${String(i).padStart(2, '0')}`,
+      ready: true,
+      restarts: 0,
+      crashloop: false,
+    })),
+  )
+  const groups = sizes.map((_, g) => ({
+    ...machines.groups[0],
+    name: names[g],
+    workers: [],
+    current_workers: [],
+    replicas: { min: 1, max: 1, current: 1 },
+  }))
+  return {
+    ...envPage,
+    cloud: {
+      ...envPage.cloud,
+      ...envReads(DEV_DEPLOYS.id),
+      [apiPath('/machines', DEV_DEPLOYS.id)]: { ...machines, groups },
+      [apiPath('/health', DEV_DEPLOYS.id)]: { ...health, workers: ws },
+    },
+  }
+}
+
 // Keyed by literal ids so `board('manage-overview')` type-checks.
 export const boards = {
+  'workers-1-group': groupsBoard([6]),
+  'workers-2-groups': groupsBoard([3, 4]),
+  'workers-4-groups': groupsBoard([4, 3, 5, 25]),
   'manage-overview': manageOverview,
   'env-page': { ...envPage, cloud: { ...envPage.cloud, ...envReads(DEV_DEPLOYS.id) } },
   'env-blocked': envBlocked,

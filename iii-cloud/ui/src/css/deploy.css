@@ -380,12 +380,3 @@
   overflow-wrap: anywhere;
 }
 
-/* Announced, never seen: the deploy's Live / Failed. */
-[data-iii-ui='iii-cloud'] .iii-cloud-sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}

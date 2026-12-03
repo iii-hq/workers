@@ -44,6 +44,7 @@ import {
   useMemo,
   useState,
 } from 'react'
+import { observerDisplayName } from '@/components/observer-activity/model'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import {
@@ -1526,8 +1527,7 @@ export function ChatContextPanel({
           }
         >
           {observerRows.shown.map((observer) => {
-            const label =
-              observer.label ?? observer.action ?? observer.functionId
+            const label = observerDisplayName(observer)
             const ended = observerListing.ended.has(observer.id)
             const removable = observerListing.live.has(observer.id)
             const events =

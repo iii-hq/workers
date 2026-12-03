@@ -146,6 +146,19 @@ describe('limitCardModel', () => {
       limitCardModel({ ...base, failure: failure({ summary: 'billing' }) }),
     ).toBeNull()
   })
+
+  it("ignores another provider's usage limit after a switch to Claude Code", () => {
+    const on = (provider: string): SystemMessage => ({
+      ...failure({
+        usageLimit: { window: null, resetsAtMs: NOW + HOUR, account: null },
+      }),
+      technicalDetails: { code: 'llm.usage_limit', provider },
+    })
+    expect(limitCardModel({ ...base, failure: on('antigravity') })).toBeNull()
+    expect(
+      limitCardModel({ ...base, failure: on('claude-code') }),
+    ).toMatchObject({ kind: 'failed', account: 'default' })
+  })
 })
 
 describe('dismissal', () => {

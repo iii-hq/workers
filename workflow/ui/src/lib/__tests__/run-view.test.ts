@@ -164,6 +164,11 @@ describe('buildRunView', () => {
       pulse: true,
       text: 'running',
     })
+    expect(view.paused).toBe(false)
+    // Paused: its nodes may still run, but the run waits on a person.
+    const paused = buildRunView({ runId: 'r_live', at: 1 }, parsed({ ...LIVE, paused: true }))
+    expect(paused.paused).toBe(true)
+    expect(runMark(paused, T)).toEqual({ tone: 'warn', text: 'paused' })
   })
 
   it('without depths, lists waiting nodes by uid', () => {
@@ -490,6 +495,33 @@ describe('phase rows', () => {
     // Between two of its nodes, a phase stays current.
     const between = { ...phaseOf(live, 'plan'), done: 1, total: 3 }
     expect([phaseState(between), phaseCurrent(live, between)]).toEqual(['pending', true])
+  })
+
+  it('settles a phase and a run whose nodes ran or were skipped', () => {
+    const gated = view({
+      status: 'awaiting_nodes',
+      nodes: { triage: 'done', review: 'skipped', report: 'running' },
+      phases: {
+        check: { total: 2, done: 1, failed: 0, cancelled: 0, running: 0, skipped: 1 },
+        write: { total: 1, done: 0, failed: 0, cancelled: 0, running: 1, skipped: 0 },
+      },
+      node_details: {
+        triage: { state: 'done', phase: 'check' },
+        review: { state: 'skipped', phase: 'check' },
+        report: { state: 'running', phase: 'write' },
+      },
+    })
+    expect(read(gated, 'check')).toEqual(['done', false, false, '1 skipped · 1/2'])
+    const review = phaseOf(gated, 'check').nodes.find((node) => node.uid === 'review')
+    if (!review) throw new Error('review')
+    expect(nodeMark(review, T)).toEqual({ tone: 'ghost', text: 'skipped' })
+    const done = view({
+      status: 'completed',
+      nodes: { triage: 'done', review: 'skipped' },
+      node_details: { triage: { state: 'done' }, review: { state: 'skipped' } },
+    })
+    expect(phaseState(phaseOf(done, ''))).toBe('done')
+    expect(runFacts(done)).toBe('2 nodes · 1 skipped')
   })
 
   it('moves the current phase on, a failed one still open', () => {

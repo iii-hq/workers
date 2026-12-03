@@ -1,14 +1,13 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, EmptyState, PageMain, Skeleton } from '@iii-dev/console-ui'
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { useCloud } from './api'
 import { CommitList } from './CommitList'
 import { compareUrl } from './commits'
 import { DeploymentRecord, Deployments, useMembers } from './EnvDeploys'
 import {
   blockedNext,
-  deploysFrom,
-  LiveNow,
+  crashLoopOf,
   liveOf,
   NextCard,
   nextAction,
@@ -17,44 +16,63 @@ import {
   useDeployments,
   useEnvReads,
   useWatch,
-  WatchPanel,
+  WatchStrip,
   WatchWarn,
 } from './EnvOverview'
 import { EnvSettings } from './EnvSettings'
-import { ActivityPanel, AddressPanel, DataPanel, PlanIssues, usePlanBlock, WorkersPanel } from './EnvSide'
+import { ActivityPanel, DataPanel, PlanIssues, usePlanBlock, WorkersPanel } from './EnvSide'
 import { useActions, useLocked, useStale } from './hub'
 import { LogsPage } from './Logs'
 import {
   deletionsUrl,
   deployState,
   envPageUrl,
-  LIST_SHOWN,
+  isFailedDeploy,
   plural,
   rollbackTarget,
   servingId,
   shortDate,
   signInRequired,
   wayOf,
-  when,
 } from './model'
 import { FailedActions, PromoteAction, useMissing, usePromote } from './NextActions'
+import { DeploymentCard, NotDeployedCard, NoWorkersCard, OtherEnvironments, OverviewHead } from './Overview'
 import { ProposedDialog } from './ProposedDialog'
-import { ErrorPanel, Fresh, Guard, NewTabHint, Notice, PathBar, StaleNotice, useSwitch } from './parts'
+import { ErrorPanel, Fresh, Guard, InShell, NewTabHint, Notice, PathBar, StaleNotice, useSwitch } from './parts'
 import { RetryDialog } from './RetryDialog'
 import { RollbackDialog } from './RollbackDialog'
 import { type AreaProps, envState, type Proposed, pathOf, type Route, type RouteAt } from './route'
-import { useEnvTabs } from './Sidebar'
+import { useEnvLines } from './Sidebar'
 import type { CloudDeployment, Deploy, Status, WorkerError } from './types'
 import { useValues } from './ValuesEditor'
 import { setRestarting } from './watched'
 
-type ManageProps = AreaProps<RouteAt<'env' | 'secrets' | 'logs'>>
+type ManageProps = AreaProps<RouteAt<'env' | 'secrets' | 'logs' | 'deployments'>>
 
 /** An environment of the project in use (its sidebar and tabs are the shell's, CloudPage) or its secrets and variables. */
+/** What was just done, said on arrival (board Ov18): its first sentence leads, the rest is the detail. */
+function ArrivalNote({ note, onDismiss }: { note: string; onDismiss: () => void }) {
+  const [headline, ...rest] = note.split(/(?<=\.) /)
+  return (
+    <Notice
+      variant="success"
+      headline={headline}
+      detail={rest.join(' ') || undefined}
+      action={
+        <Button size="sm" variant="ghost" onClick={onDismiss}>
+          Dismiss
+        </Button>
+      }
+    />
+  )
+}
+
 export function ManageArea(props: ManageProps) {
   const { host, status, route } = props
   const { error, call } = useActions(host)
   const stale = useStale(host)
+  // The arrival note (a project just added, an environment the agent selected), until dismissed.
+  const [noteGone, setNoteGone] = useState<string | null>(null)
   const project = status.project
   if (!project) return null
   const deleted = status.problems?.find((p) => p.code === 'PROJECT_DELETED')
@@ -66,7 +84,9 @@ export function ManageArea(props: ManageProps) {
     <EnvPage {...props} />
   )
   const notes = [
-    route.at === 'env' && route.note ? <Notice key="note" variant="info" headline={route.note} /> : null,
+    route.at === 'env' && route.note && route.note !== noteGone ? (
+      <ArrivalNote key="note" note={route.note} onDismiss={() => setNoteGone(route.note ?? null)} />
+    ) : null,
     stale ? <StaleNotice key="stale" host={host} status={status} /> : null,
     signInRequired(status) ? (
       <Notice
@@ -200,13 +220,6 @@ function ElsewhereEnv({ host, status, route, go }: ManageProps) {
   )
 }
 
-/** Under the list: how many deployments it doesn't show, since when. */
-function moreLine(s: Status, envId: string): string {
-  const mine = s.deploys.filter((d) => d.environment_id === envId)
-  const more = mine.length - LIST_SHOWN
-  return more > 0 ? `${more} more, since ${when(mine[mine.length - 1].created_at)}` : ''
-}
-
 /** An environment: what to do next, what is live, its deployments, and the way to its secrets and variables. */
 function EnvHome({
   host,
@@ -251,28 +264,59 @@ function EnvHome({
   // The first 10 minutes of what went live are watched: the panel stands in for Live now, and a worker that keeps
   // restarting takes the Next card's place with the two ways out.
   const watch = useWatch(host, status, envId, live)
+  // Nothing live (canvas Ov18): the cards say what comes, none shows an empty reading.
+  const fresh = !live && !!env && !!(cloud || feed.error)
   // While the watch is open it reads the health and the machines itself, every 15 s: the side uses those.
-  const reads = useEnvReads(host, status, envId, !!live && !watch.open)
+  const reads = useEnvReads(host, status, envId, !!live && !watch.open, !!live)
   const health = watch.open ? watch.health : reads.health.data
   const machines = watch.open ? watch.machines : reads.machines
+  const lines = useEnvLines()
   const [rollingBack, setRollingBack] = useState<CloudDeployment | null>(null)
   const [retrying, setRetrying] = useState<Deploy | null>(null)
   const failed = next.state === 'failed' ? (status.deploys.find((d) => d.id === next.deployId) ?? null) : null
   const missing = useMissing(host, status, envId, failed, live)
   const target = rollbackTarget(cloud?.deployments)
-  const restarting = !!watch.open && !!watch.seen?.names.length
-  const names = restarting ? (watch.seen?.names ?? []) : []
+  // The warning card shows whenever iii cloud says a worker keeps restarting, in the window or after it; the quiet
+  // watch strip is the window's only.
+  const seen = watch.open ? watch.seen : live ? crashLoopOf(health, live.since) : null
+  const restarting = !!seen?.names.length
+  const names = restarting ? (seen?.names ?? []) : []
   useEffect(() => setRestarting(envId, names), [envId, names.join()])
   useEffect(() => () => setRestarting(envId, []), [envId])
+  const activity = (
+    <Guard what="Activity">
+      <ActivityPanel
+        host={host}
+        status={status}
+        envId={envId}
+        go={go}
+        foot={
+          <>
+            <span className="iii-cloud-grow">{`The newest entries of ${env?.name ?? 'this environment'}: checks here and deployments.`}</span>
+            <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'secrets', env: envId })}>
+              {`Secrets & variables${ownVars ? ` · ${ownVars}` : ''}`}
+            </button>
+          </>
+        }
+      />
+    </Guard>
+  )
   return (
     <>
+      <OverviewHead
+        status={status}
+        envId={envId}
+        live={liveOf(cloud?.deployments, cloud?.next_cursor)}
+        first={fresh}
+        serving={!!live}
+      />
       <Guard what="The environment's status">
         {restarting ? (
           <WatchWarn
             host={host}
             status={status}
             envId={envId}
-            watch={watch}
+            watch={{ ...watch, health, seen }}
             target={target}
             onRollback={setRollingBack}
             go={go}
@@ -284,16 +328,6 @@ function EnvHome({
             envId={envId}
             next={next}
             go={go}
-            aside={
-              live && env && !narrow && !next.deployId && !next.promote
-                ? deploysFrom(status, env).aside.map((l) => (
-                    <span key={l} className="iii-cloud-line">
-                      {l}
-                    </span>
-                  ))
-                : undefined
-            }
-            again={next.state === 'blocked' ? plan.again : undefined}
             buttons={
               failed ? (
                 <FailedActions host={host} status={status} deploy={failed} go={go} onRetry={setRetrying} />
@@ -341,54 +375,57 @@ function EnvHome({
         </NextCard>
       ) : null}
       <Guard what="Live now">
-        {watch.open && !narrow ? (
-          <WatchPanel watch={watch} />
-        ) : (
-          <LiveNow host={host} status={status} envId={envId} feed={feed} narrow={narrow} reads={reads} go={go} />
-        )}
+        {fresh && env ? (
+          <NotDeployedCard env={env} />
+        ) : live && env ? (
+          <DeploymentCard
+            host={host}
+            status={status}
+            envId={envId}
+            envName={env.name}
+            feed={cloud ?? null}
+            members={members}
+            go={go}
+            rollback={target}
+            onRollback={setRollingBack}
+            histogram={reads.histogram}
+            watch={watch.open ? <WatchStrip watch={watch} /> : null}
+          />
+        ) : !live && env ? (
+          <Skeleton className="iii-cloud-skeleton" />
+        ) : null}
       </Guard>
-      <div className="iii-cloud-envcols">
-        <Deployments
-          host={host}
-          status={status}
-          envId={envId}
-          cloud={cloud}
-          go={go}
-          onRollback={setRollingBack}
-          foot={
-            <>
-              <span className="iii-cloud-grow">{moreLine(status, envId)}</span>
-              <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'secrets', env: envId })}>
-                {`Secrets and variables${ownVars ? ` · ${ownVars}` : ''}`}
-              </button>
-            </>
-          }
-        />
-        <div className="iii-cloud-envside">
-          {live ? (
-            <Guard what="The workers">
-              <WorkersPanel
-                health={health}
-                machines={machines}
-                restartUrl={env ? envPageUrl(status, '', env.name) : null}
-              />
-            </Guard>
-          ) : null}
-          <Guard what="Data">
-            <DataPanel host={host} status={status} envId={envId} />
-          </Guard>
-          {live && env ? (
-            <Guard what="The address">
-              <AddressPanel host={host} status={status} envId={envId} envName={env.name} />
-            </Guard>
-          ) : null}
-          {live ? null : (
-            <Guard what="Activity">
-              <ActivityPanel host={host} status={status} envId={envId} />
-            </Guard>
-          )}
-        </div>
-      </div>
+      {live ? (
+        <Guard what="The workers">
+          <WorkersPanel
+            health={health}
+            machines={machines}
+            narrow={narrow}
+            restartUrl={env ? envPageUrl(status, '', env.name) : null}
+          />
+        </Guard>
+      ) : null}
+      {fresh ? (
+        <>
+          <div className="iii-cloud-ovcols">
+            <NoWorkersCard envName={env?.name ?? 'it'} />
+            {activity}
+          </div>
+          <OtherEnvironments status={status} envId={envId} lines={lines} go={go} />
+        </>
+      ) : (
+        <>
+          <div className="iii-cloud-ovcols">
+            <div className="iii-cloud-envside">
+              <Guard what="Data">
+                <DataPanel host={host} status={status} envId={envId} />
+              </Guard>
+            </div>
+            <OtherEnvironments status={status} envId={envId} lines={lines} go={go} />
+          </div>
+          {activity}
+        </>
+      )}
       {propose ? (
         <ProposedDialog
           host={host}
@@ -420,7 +457,53 @@ function EnvHome({
           envId={envId}
           target={rollingBack}
           cloud={cloud}
-          restarting={watch.seen?.names ?? []}
+          restarting={seen?.names ?? []}
+          onClose={() => setRollingBack(null)}
+          onDone={() => {
+            setRollingBack(null)
+            feed.refetch()
+          }}
+        />
+      ) : null}
+    </>
+  )
+}
+
+/** The Deployments place: every deployment of the environment, newest first, and the rollback from its row. */
+function DeploymentsPlace({
+  host,
+  status,
+  envId,
+  go,
+  feed,
+}: {
+  host: Host
+  status: Status
+  envId: string
+  go: (r: Route) => void
+  feed: ReturnType<typeof useDeployments>
+}) {
+  const [rollingBack, setRollingBack] = useState<CloudDeployment | null>(null)
+  const cloud = feed.data
+  return (
+    <>
+      <Deployments
+        host={host}
+        status={status}
+        envId={envId}
+        cloud={cloud}
+        failed={!!feed.error}
+        go={go}
+        onRollback={setRollingBack}
+      />
+      {rollingBack ? (
+        <RollbackDialog
+          host={host}
+          status={status}
+          envId={envId}
+          target={rollingBack}
+          cloud={cloud}
+          restarting={[]}
           onClose={() => setRollingBack(null)}
           onDone={() => {
             setRollingBack(null)
@@ -439,14 +522,13 @@ function EnvPage(props: ManageProps) {
   const state = envState(status, route.env)
   const env = project?.environments.find((e) => e.id === route.env)
   const feed = useDeployments(host, status, route.env)
-  const tabs = useEnvTabs()
+  const inShell = useContext(InShell)
   if (state === 'unknown' || !project || !env) return <ElsewhereEnv {...props} />
   const selected = state === 'selected'
   const home = route.at === 'env' && !route.deploy
   const live = liveOf(feed.data?.deployments, feed.data?.next_cursor)
   const record =
     route.at === 'env' ? status.deploys.find((d) => d.id === route.deploy && d.environment_id === route.env) : undefined
-  const url = selected ? project.environment?.url : null
   const gone = selected ? status.problems?.find((p) => p.code === 'ENVIRONMENT_DELETED') : undefined
   // Until the environment is the selected one (or when it is deleted) a page shows this instead of itself.
   const blocked = !selected ? (
@@ -459,6 +541,8 @@ function EnvPage(props: ManageProps) {
     blocked ??
     (route.at === 'secrets' ? (
       <EnvSettings {...props} route={route} envId={route.env} />
+    ) : route.at === 'deployments' ? (
+      <DeploymentsPlace host={host} status={status} envId={route.env} go={go} feed={feed} />
     ) : route.deploy ? (
       <DeploymentRecord host={host} status={status} envId={route.env} deployId={route.deploy} narrow={narrow} go={go} />
     ) : (
@@ -474,28 +558,24 @@ function EnvPage(props: ManageProps) {
   const chip = record ? deployState(record, servingId(status, route.env, feed.data?.deployments)) : home ? live : null
   return (
     <>
-      <PathBar
-        path={pathOf(route, status)}
-        status={status}
-        route={route}
-        go={go}
-        narrow={narrow}
-        rule={!tabs}
-        end={<Fresh host={host} status={status} narrow={narrow} />}
-      >
-        {/* A phone's home carries the chip and the address in its Live now card. */}
-        {chip && !(narrow && home) ? <StateChip live={chip} /> : null}
-        {url && home && !narrow ? (
-          <a className="iii-cloud-mono iii-cloud-url iii-cloud-link" href={url} target="_blank" rel="noreferrer">
-            {url.replace(/^https?:\/\//, '')}
-            <NewTabHint />
-          </a>
-        ) : null}
-      </PathBar>
-      {home ? tabs : null}
+      {/* The overview's head and the Deployments title row are their own titles (the top bar says where it is). */}
+      {(home || route.at === 'deployments' || route.at === 'secrets') && inShell ? null : (
+        <PathBar
+          path={pathOf(route, status)}
+          status={status}
+          route={route}
+          go={go}
+          narrow={narrow}
+          rule
+          end={inShell ? undefined : <Fresh host={host} status={status} narrow={narrow} />}
+        >
+          {/* The overview says its state and address under the bar (the head; a phone's Live now card). */}
+          {chip && !home && !(record && isFailedDeploy(record)) ? <StateChip live={chip} /> : null}
+        </PathBar>
+      )}
       <div
-        className="iii-cloud-body iii-cloud-mng iii-cloud-scroll"
-        data-page={route.at === 'secrets' ? 'secrets' : route.deploy ? 'record' : 'env'}
+        className="iii-cloud-body iii-cloud-mng iii-cloud-scroll iii-cloud-place"
+        data-page={route.at === 'env' ? (route.deploy ? 'record' : 'env') : route.at}
       >
         {body}
       </div>

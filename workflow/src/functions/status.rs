@@ -30,7 +30,7 @@ pub struct StatusRequest {
     /// The `run_id` returned by `workflow::start`.
     pub run_id: String,
     /// Also return `node_details` (at most 100 nodes: running first, then pending,
-    /// failed, cancelled, done). Reads each node's usage and harness status live,
+    /// failed, cancelled, done, skipped). Reads each node's usage and harness status live,
     /// and adds the running attempts' usage to `usage`.
     #[serde(default)]
     pub details: bool,
@@ -40,11 +40,19 @@ pub struct StatusRequest {
 pub struct StatusResponse {
     pub run_id: String,
     pub status: RunStatus,
+    /// `workflow::pause` holds the run: no new node starts until `workflow::resume`.
+    /// Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
     /// The run's display title, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Per-node state keyed by node uid. Definition nodes that have not started
-    /// are `pending`; an unexpanded fanout is listed once under its node id.
+    /// are `pending`; an unexpanded fanout is listed once under its node id, and so
+    /// is a skipped one. `skipped`: the node's `when` did not hold (or it passed on
+    /// a skip, as a function node does when a node it reads was skipped), or
+    /// `workflow::skip` settled it, maybe partway through its run; it is neither
+    /// failed nor cancelled, and its readers get `null`.
     pub nodes: BTreeMap<String, NodeState>,
     /// Errors for nodes that failed, keyed by node uid — e.g. "no provider
     /// registered for model …". Present so a caller can diagnose a `failed` run
@@ -64,8 +72,8 @@ pub struct StatusResponse {
     pub result_error: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
-    /// Node uid counts per definition `phase` (`failed` includes `cancelled`);
-    /// nodes without a phase are left out. Omitted when empty.
+    /// Node uid counts per definition `phase` (`failed` includes `cancelled`, and
+    /// never `skipped`); nodes without a phase are left out. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub phases: BTreeMap<String, PhaseCounts>,
     /// Usage summed over every node and attempt: the stored total of the ended
@@ -79,6 +87,11 @@ pub struct StatusResponse {
     /// `node_details` was cut at 100 nodes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub details_truncated: bool,
+    /// Only for a run started with `max_total_tokens` or `max_cost_usd`: the
+    /// limits and, once a node was sent, the run ledger's `total`, `used`,
+    /// `reserved` and `remaining` tokens and US dollars, read live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<crate::budget::BudgetStatus>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -90,6 +103,9 @@ pub struct PhaseCounts {
     /// The cancelled ones among `failed`.
     pub cancelled: u32,
     pub running: u32,
+    /// Nodes that never ran because their `when` did not hold.
+    #[serde(default)]
+    pub skipped: u32,
 }
 
 /// One node in `node_details`. Definition fields come from the run's definition;
@@ -245,6 +261,7 @@ fn phase_counts(
                 c.cancelled += 1;
             }
             NodeState::Running => c.running += 1,
+            NodeState::Skipped => c.skipped += 1,
             NodeState::Pending => {}
         }
     }
@@ -259,6 +276,7 @@ fn detail_uids(nodes: &BTreeMap<String, NodeState>) -> (Vec<&String>, bool) {
         NodeState::Failed => 2,
         NodeState::Cancelled => 3,
         NodeState::Done => 4,
+        NodeState::Skipped => 5,
     };
     let mut uids: Vec<&String> = nodes.keys().collect();
     // Within a state: by uid, a loop's passes by number (`v#it2` before `v#it10`);
@@ -354,6 +372,8 @@ pub(crate) fn build_status(
     StatusResponse {
         run_id: record.run_id,
         status: record.status,
+        // The flag stays stored when a paused run ends; a finished run is not held.
+        paused: record.paused && !record.status.is_terminal(),
         title: record.title,
         nodes,
         node_errors,
@@ -366,6 +386,7 @@ pub(crate) fn build_status(
         usage,
         node_details,
         details_truncated,
+        budget: None,
     }
 }
 
@@ -539,14 +560,17 @@ pub async fn handle(
     } else {
         BTreeMap::new()
     };
+    let budget = match &record.budget {
+        Some(budget) => Some(crate::budget::status(
+            budget,
+            crate::budget::read(deps, &record.run_id).await,
+        )),
+        None => None,
+    };
     // Read after the live reads, so elapsed is as of the reply.
-    Ok(Some(build_status(
-        record,
-        def.as_ref(),
-        &live,
-        req.details,
-        deps.now_ms(),
-    )))
+    let mut status = build_status(record, def.as_ref(), &live, req.details, deps.now_ms());
+    status.budget = budget;
+    Ok(Some(status))
 }
 
 // ---------------------------------------------------------------------------
@@ -563,6 +587,7 @@ mod tests {
         StatusResponse {
             run_id: "r_xyz".to_string(),
             status: RunStatus::Running,
+            paused: false,
             title: Some("Writing tests".to_string()),
             nodes,
             node_errors: BTreeMap::new(),
@@ -575,6 +600,7 @@ mod tests {
             usage: Usage::default(),
             node_details: BTreeMap::new(),
             details_truncated: false,
+            budget: None,
         }
     }
 
@@ -602,6 +628,7 @@ mod tests {
                 failed: 0,
                 cancelled: 0,
                 running: 1,
+                skipped: 0,
             },
         );
         resp.node_details.insert(
@@ -614,6 +641,13 @@ mod tests {
             },
         );
         resp.details_truncated = true;
+        resp.paused = true;
+        resp.budget = Some(crate::budget::BudgetStatus {
+            max_total_tokens: Some(1000),
+            max_cost_usd: None,
+            tokens: None,
+            cost_usd: None,
+        });
 
         let serialized = serde_json::to_string(&resp).expect("serialize StatusResponse");
         let decoded: StatusResponse =
@@ -630,6 +664,8 @@ mod tests {
         assert_eq!(decoded.phases, resp.phases);
         assert_eq!(decoded.node_details, resp.node_details);
         assert!(decoded.details_truncated);
+        assert_eq!(decoded.budget, resp.budget);
+        assert!(decoded.paused, "paused serializes beside budget");
     }
 
     #[test]
@@ -643,6 +679,8 @@ mod tests {
             "phases",
             "node_details",
             "details_truncated",
+            "budget",
+            "paused",
         ] {
             assert!(serialized.get(key).is_none(), "{key} omitted when empty");
         }
@@ -692,6 +730,16 @@ mod tests {
             ]
         );
         assert_eq!((resp.created_at, resp.updated_at), (1, 2));
+        assert!(!resp.paused);
+
+        let mut rec = record(json!({}));
+        rec.paused = true;
+        let resp = build_status(rec.clone(), Some(&def()), &BTreeMap::new(), false, 100);
+        assert_eq!(serde_json::to_value(&resp).unwrap()["paused"], json!(true));
+
+        rec.status = RunStatus::Completed;
+        let resp = build_status(rec, Some(&def()), &BTreeMap::new(), false, 100);
+        assert!(!resp.paused, "a run that ended while paused is not held");
     }
 
     #[test]
@@ -733,9 +781,57 @@ mod tests {
                 done: 1,
                 failed: 1,
                 cancelled: 1,
-                running: 1
+                running: 1,
+                skipped: 0
             }
         );
+    }
+
+    #[test]
+    fn a_skipped_node_is_its_own_state_and_ranks_last_in_details() {
+        let mut rec = record(json!({
+            "plan": {"state": "done", "result_ref": "r_1/plan"},
+            "read": {"state": "skipped"},
+            "sum": {"state": "skipped"}
+        }));
+        rec.fanout_src.insert("read".into(), vec![]);
+        let resp = build_status(rec, Some(&def()), &BTreeMap::new(), true, 100);
+        assert_eq!(
+            states(&resp),
+            vec![
+                ("plan", NodeState::Done),
+                ("read", NodeState::Skipped),
+                ("sum", NodeState::Skipped)
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&resp).unwrap()["nodes"]["sum"],
+            "skipped"
+        );
+        assert_eq!(
+            resp.phases["code"],
+            PhaseCounts {
+                total: 2,
+                done: 1,
+                skipped: 1,
+                ..Default::default()
+            }
+        );
+        assert!(resp.node_errors.is_empty(), "{:?}", resp.node_errors);
+        assert_eq!(resp.node_details["sum"].state, NodeState::Skipped);
+        // A stored phase count from before `skipped` still reads.
+        let old: PhaseCounts = serde_json::from_value(
+            json!({"total": 1, "done": 1, "failed": 0, "cancelled": 0, "running": 0}),
+        )
+        .unwrap();
+        assert_eq!(old.skipped, 0);
+
+        let nodes = BTreeMap::from([
+            ("a".to_string(), NodeState::Skipped),
+            ("b".to_string(), NodeState::Done),
+            ("c".to_string(), NodeState::Pending),
+        ]);
+        assert_eq!(detail_uids(&nodes).0, ["c", "b", "a"]);
     }
 
     #[test]
@@ -763,7 +859,8 @@ mod tests {
                 done: 1,
                 failed: 1,
                 cancelled: 0,
-                running: 1
+                running: 1,
+                skipped: 0
             }
         );
         assert_eq!(resp.node_errors["plan#it1"], "boom");

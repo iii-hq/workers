@@ -204,3 +204,21 @@ pub fn harness(cloud_url: &str, fake: Arc<Fake>) -> Harness {
     let ctx = Ctx::with_tick(cell, store, fake.clone(), Some(Duration::from_millis(10)));
     Harness { ctx, fake, dir }
 }
+
+/// A run for a stored check, on the selected environment's workspace.
+pub async fn start(ctx: &Arc<Ctx>, check_id: String) -> Res<iii_cloud::types::Run> {
+    let sel = iii_cloud::check::selected(ctx)?;
+    let until = std::time::Instant::now() + iii_cloud::run::call_wait(ctx);
+    iii_cloud::run::start_with(ctx, check_id, sel, None, until).await
+}
+
+/// Stop the run going for the selected environment.
+pub async fn cancel(ctx: &Arc<Ctx>) -> Res<iii_cloud::types::Run> {
+    iii_cloud::run::cancel_run(ctx, None).await
+}
+
+/// What a worker start does with earlier runs: record them, then clean what they left.
+pub async fn recover(ctx: &Arc<Ctx>) {
+    let stale = iii_cloud::run::recover_runs(ctx).await;
+    iii_cloud::run::clean_stale(stale).await;
+}

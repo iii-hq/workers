@@ -343,6 +343,7 @@ impl SessionService {
             .clamp(1, crate::functions::search::MAX_LIMIT);
         let kinds = req.kinds.unwrap_or_else(|| vec![SessionKind::User]);
         let roots = req.roots == Some(true);
+        let origin = req.origin.filter(|want| !want.is_empty());
 
         let all = self.store.list_metas().await?;
         let all_ids: HashSet<&str> = all.iter().map(|m| m.session_id.as_str()).collect();
@@ -358,7 +359,11 @@ impl SessionService {
         let mut hits: Vec<(Tier, SearchHit)> = Vec::new();
         for meta in metas {
             let doc = self.search_doc(meta).await?;
-            let Some(found) = text_search::match_doc(&query, &meta.title, &doc) else {
+            let found = match &origin {
+                Some(want) => text_search::match_scoped(&query, &doc, want),
+                None => text_search::match_doc(&query, &meta.title, &doc),
+            };
+            let Some(found) = found else {
                 continue;
             };
             let matched_in = if found.snippet.is_some() {
@@ -1020,6 +1025,22 @@ impl SessionService {
         {
             return Err(SessionError::InvalidEntryKind(format!(
                 "entry {} has role {:?}; `usage` applies only to assistant messages",
+                req.entry_id,
+                message.role()
+            )));
+        }
+        if req.streaming && !message.mark_streaming() {
+            return Err(SessionError::InvalidEntryKind(format!(
+                "entry {} has role {:?}; `streaming` applies only to assistant messages",
+                req.entry_id,
+                message.role()
+            )));
+        }
+        if let Some(reason) = req.stop_reason
+            && !message.set_stop_reason(reason)
+        {
+            return Err(SessionError::InvalidEntryKind(format!(
+                "entry {} has role {:?}; `stop_reason` applies only to assistant messages",
                 req.entry_id,
                 message.role()
             )));
@@ -2004,6 +2025,7 @@ fn cmp_in_order<A: AsRef<str>, B: AsRef<str>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::JsonMap;
 
     #[test]
     fn cursor_roundtrip() {
@@ -2054,6 +2076,7 @@ mod tests {
                 limit: None,
                 kinds: None,
                 roots: None,
+                origin: None,
             })
             .await
             .expect("search")
@@ -2115,6 +2138,8 @@ mod tests {
                     }],
                     details: None,
                     usage: None,
+                    stop_reason: None,
+                    streaming: false,
                     timestamp: None,
                     expected_revision: None,
                     origin: None,
@@ -2125,6 +2150,103 @@ mod tests {
             .expect("update");
         assert_eq!(search_ids(&service, "narwhal").await, [id]);
         assert!(search_ids(&service, "walrus").await.is_empty());
+    }
+
+    /// The final write records the real stop reason and ends the stream,
+    /// in the store and on the event; `streaming: true` reopens it; both
+    /// fields refuse a non-assistant entry.
+    #[tokio::test]
+    async fn update_message_ends_and_reopens_a_stream() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let service = SessionService::new(store, &WorkerConfig::default());
+        let (created, _) = service
+            .create(CreateRequest {
+                title: None,
+                description: None,
+                kind: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let id = created.session_id;
+        let assistant: AgentMessage = serde_json::from_value(serde_json::json!({
+            "role": "assistant", "content": [], "stop_reason": "end",
+            "streaming": true, "model": "m", "provider": "p", "timestamp": 1
+        }))
+        .unwrap();
+        let mut entry_ids = vec![];
+        for message in [assistant, user_text("hi")] {
+            let (appended, _) = service
+                .append(
+                    AppendRequest {
+                        session_id: id.clone(),
+                        message: Some(message),
+                        custom: None,
+                        parent_id: None,
+                        entry_id: None,
+                        origin: None,
+                    },
+                    false,
+                )
+                .await
+                .expect("append");
+            entry_ids.push(appended.entry_id);
+        }
+        let update = |entry_id: &str, stop_reason, streaming| UpdateMessageRequest {
+            session_id: id.clone(),
+            entry_id: entry_id.into(),
+            content: vec![],
+            details: None,
+            usage: None,
+            stop_reason,
+            streaming,
+            timestamp: None,
+            expected_revision: None,
+            origin: None,
+        };
+        let stored = |entry: SessionEntry| match entry {
+            SessionEntry::Message { message, .. } => serde_json::to_value(*message).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let get = || GetMessageRequest {
+            session_id: id.clone(),
+            entry_id: entry_ids[0].clone(),
+            include_image_data: None,
+        };
+
+        let (_, events) = service
+            .update_message(
+                update(&entry_ids[0], Some(crate::types::StopReason::Length), false),
+                true,
+            )
+            .await
+            .expect("final write");
+        let SessionEvent::MessageUpdated(event) = &events[0].event else {
+            panic!("{:?}", events[0].event);
+        };
+        let on_event = serde_json::to_value(&event.message).unwrap();
+        assert_eq!(on_event["stop_reason"], "length");
+        assert!(on_event.get("streaming").is_none());
+        let message = stored(service.get_message(get()).await.unwrap().unwrap().entry);
+        assert_eq!(message["stop_reason"], "length");
+        assert!(message.get("streaming").is_none());
+
+        service
+            .update_message(update(&entry_ids[0], None, true), false)
+            .await
+            .expect("reopen");
+        let message = stored(service.get_message(get()).await.unwrap().unwrap().entry);
+        assert_eq!(message["streaming"], true);
+
+        for (stop_reason, streaming) in [(Some(crate::types::StopReason::End), false), (None, true)]
+        {
+            let err = service
+                .update_message(update(&entry_ids[1], stop_reason, streaming), false)
+                .await
+                .expect_err("a user entry has no stream");
+            assert!(matches!(err, SessionError::InvalidEntryKind(_)), "{err}");
+        }
     }
 
     #[tokio::test]
@@ -2138,10 +2260,182 @@ mod tests {
                 limit: None,
                 kinds: None,
                 roots: None,
+                origin: None,
             })
             .await
             .expect_err("17+ words are refused");
         assert!(matches!(err, SessionError::InvalidRequest(_)), "{err}");
+    }
+
+    /// A clock one millisecond further on every read, so later sessions are
+    /// newer.
+    struct TickClock(std::sync::atomic::AtomicI64);
+    impl Clock for TickClock {
+        fn now_ms(&self) -> i64 {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    fn ticking_service(dir: &tempfile::TempDir) -> SessionService {
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        SessionService::with_parts(
+            store,
+            Arc::new(UuidIds),
+            Arc::new(TickClock(std::sync::atomic::AtomicI64::new(1_000))),
+            &WorkerConfig::default(),
+        )
+    }
+
+    fn bank(name: &str) -> JsonMap {
+        serde_json::json!({ "memory_bank": name })
+            .as_object()
+            .expect("object")
+            .clone()
+    }
+
+    /// A session titled `title` holding one `(person, answer, bank)`
+    /// exchange per row, each answer stamped `{memory_bank, turn_id}`.
+    async fn stamped_session(
+        service: &SessionService,
+        title: &str,
+        exchanges: &[(&str, &str, &str)],
+    ) -> String {
+        let (created, _) = service
+            .create(CreateRequest {
+                title: Some(title.into()),
+                description: None,
+                kind: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let id = created.session_id;
+        for (turn, &(person, answer, name)) in exchanges.iter().enumerate() {
+            let mut origin = bank(name);
+            origin.insert("turn_id".into(), format!("t{turn}").into());
+            let answer = AgentMessage::Assistant {
+                content: vec![ContentBlock::Text {
+                    text: answer.into(),
+                }],
+                stop_reason: crate::types::StopReason::End,
+                native_stop_reason: None,
+                error_message: None,
+                error_kind: None,
+                warnings: None,
+                usage: None,
+                agent: None,
+                model: "m".into(),
+                provider: "p".into(),
+                timestamp: 1_000,
+                streaming: false,
+            };
+            for (message, origin) in [(user_text(person), None), (answer, Some(origin))] {
+                service
+                    .append(
+                        AppendRequest {
+                            session_id: id.clone(),
+                            message: Some(message),
+                            custom: None,
+                            parent_id: None,
+                            entry_id: None,
+                            origin,
+                        },
+                        false,
+                    )
+                    .await
+                    .expect("append");
+            }
+        }
+        id
+    }
+
+    async fn search_in(
+        service: &SessionService,
+        query: &str,
+        limit: Option<usize>,
+        origin: Option<JsonMap>,
+    ) -> Vec<SearchHit> {
+        service
+            .search(SearchRequest {
+                query: query.into(),
+                limit,
+                kinds: None,
+                roots: None,
+                origin,
+            })
+            .await
+            .expect("search")
+            .results
+    }
+
+    #[tokio::test]
+    async fn an_origin_filter_returns_only_its_messages_with_proof() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let mixed = stamped_session(
+            &service,
+            "notes",
+            &[
+                ("the walrus plan", "noted", "a"),
+                ("the walrus budget", "noted", "b"),
+            ],
+        )
+        .await;
+        stamped_session(&service, "other", &[("a walrus elsewhere", "ok", "c")]).await;
+
+        let hits = search_in(&service, "walrus", None, Some(bank("b"))).await;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, mixed);
+        assert_eq!(hits[0].matched_in, MatchedIn::Content);
+        let snippet = hits[0].snippet.as_ref().expect("snippet");
+        assert_eq!(snippet.text, "the walrus budget");
+        assert_eq!(snippet.origin, Some(bank("b")), "only the filter's keys");
+
+        assert!(
+            search_in(&service, "walrus", None, Some(bank("z")))
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_title_only_match_is_excluded_under_a_filter() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        stamped_session(&service, "walrus", &[("hello", "hi", "a")]).await;
+        assert_eq!(search_in(&service, "walrus", None, None).await.len(), 1);
+        assert!(
+            search_in(&service, "walrus", None, Some(bank("a")))
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_filter_applies_before_the_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let old = stamped_session(&service, "s", &[("the walrus plan", "ok", "a")]).await;
+        for _ in 0..3 {
+            stamped_session(&service, "s", &[("the walrus plan", "ok", "b")]).await;
+        }
+        let hits = search_in(&service, "walrus", Some(1), Some(bank("a"))).await;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, old);
+    }
+
+    #[tokio::test]
+    async fn an_empty_or_absent_filter_is_no_filter() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        stamped_session(&service, "walrus", &[("hello", "hi", "a")]).await;
+        stamped_session(&service, "notes", &[("the walrus plan", "ok", "b")]).await;
+        let json = |hits: Vec<SearchHit>| serde_json::to_value(hits).expect("serialize");
+        let none = json(search_in(&service, "walrus", None, None).await);
+        let empty = json(search_in(&service, "walrus", None, Some(JsonMap::new())).await);
+        assert_eq!(none, empty);
+        assert_eq!(none.as_array().map(Vec::len), Some(2));
+        assert!(!none.to_string().contains("\"origin\""), "{none}");
     }
 
     #[test]

@@ -26,6 +26,7 @@
 //! Events remain best-effort, not guaranteed exactly-once delivery.
 
 mod history;
+pub mod past;
 pub mod source;
 
 use std::borrow::Cow;

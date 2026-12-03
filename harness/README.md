@@ -347,7 +347,9 @@ closed semantic tokens recorded with the child linkage in
 and reusing an existing `session_id` retains that session's original title and
 metadata. Icons are `agent`, `code`, `search`, `terminal`, `database`, `test`,
 `review`, `docs`, or `design`; colors are `neutral`, `blue`, `purple`, `teal`,
-`green`, `amber`, or `rose`.
+`green`, `amber`, or `rose`. An icon outside this set is dropped (the
+profile's icon or the UI default applies) and a color outside it becomes
+`neutral`; neither fails the spawn.
 
 No prompt prescribes an orchestration process — identity prompts carry tool
 guidance only, enforced repo-wide by [`tests/prompts.rs`](tests/prompts.rs).
@@ -383,7 +385,7 @@ the first entry other than `none` in the model's `reasoning_efforts`, else
 `provider_options`, fails the send when the router has no catalog row for
 the model, and the send response reports the choice as `reasoning`
 (`thinking_level` and the native `reasoning_effort`). Later sends inherit it
-like any explicit effort.
+like any explicit effort, and it beats an agent profile's `reasoning_effort`.
 
 The prompt reaches `router::chat` in two forms: the flat `system_prompt`,
 and `system_sections` — the STABLE prefix (the frozen profile or identity
@@ -424,9 +426,21 @@ through `extends`) starts its sessions, and children running as it, with no
 skills index at all; such a session ignores `options.skills` on its opening
 send and refuses it later. Its preloaded skills still render, and
 `directory::skills::get` stays callable when the policy allows it. Its
-`model` and optional provider-native `reasoning_effort` are authoritative for
-the session, and — when the send also omits
-`options.functions` — the dispatch policy defaults to the configured
+`model` is authoritative for the session. Its optional provider-native
+`reasoning_effort` is the default for an opening send that names no level of
+its own: a send that sets `thinking_level`, a native `reasoning_effort` or
+`thinking` under the session's provider in `provider_options` (under any
+provider when routing is automatic), or `reasoning` runs at that level
+instead, and later bare sends inherit whatever the opening send resolved. A
+`provider_options` that carries only an account or unrelated keys names no
+level. For any effort pick other than Default, the ADE composer sends
+`thinking_level`, a native `reasoning_effort`, or `reasoning` (for Lowest),
+so that pick takes effect on a profile that sets an effort (it used to be
+overwritten by the profile) and sticks for later bare sends in the session.
+Picking a profile that sets an effort in the ADE (in the composer or the
+new-chat dialog) moves the picker to that effort, so the conversation runs
+at the profile's level unless the user changes the picker afterwards. When
+the send also omits `options.functions`, the dispatch policy defaults to the configured
 `default_functions` baseline instead of deny-all (an identity picked to DO
 something must be able to dispatch). When the profile declares (or
 inherits) `functions` — its PRELOADED functions, engine function ids it uses
@@ -448,9 +462,10 @@ session or combined with either prompt field. Directory edits after
 resolution never reach a live session — start a new one to pick them up.
 
 `harness::spawn` takes the same id as a top-level `agent` field: the profile's
-resolved prompt (preloaded functions and skills included) is the child's whole identity, its model/effort slot in the same way
+resolved prompt (preloaded functions and skills included) is the child's whole identity, its model slots in the same way
 (model precedence profile → explicit `model` → parent, without dragging the parent's
-provider onto a foreign model), and its name and icon become the display
+provider onto a foreign model); its effort precedence is the spawn's
+`options.thinking_level` → profile `reasoning_effort` → parent's effort; and its name and icon become the display
 defaults. A spawn that names NO profile continues the parent turn's: an agent
 running under a profile fans work out to itself, not to a stranger wearing the
 built-in identity, and the child re-resolves that same id so its own preloaded
@@ -595,6 +610,65 @@ purged through `approval::on-session-deleted`, called with a payload both
 the Observe v2 gate (the `Observed` envelope of `session::on-deleted`) and an
 older one (the bare `{ session_id }`) read. Unconfirmed work fails
 closed with data retained. See [recovery, safety boundaries and tests](architecture/session-tree-deletion.md).
+
+## Run budget ledgers (workflow runs)
+
+`options.max_total_tokens` and `options.max_cost_usd` on `harness::send` cap
+one root session and the sub-agents it spawns. A workflow run spans many root
+sessions, so the harness lets the workflow worker join each node session to
+one shared **run ledger** instead. This is the harness side only: the
+workflow worker's side ships separately (iii-hq/workers#2043), and until it
+does a workflow run joins no ledger. The request shape:
+
+```json
+"options": { "budget_ledger": { "id": "wf:r_abc", "max_total_tokens": 200000, "max_cost_usd": 1.5 } }
+```
+
+- Only the workflow worker may pass it: the harness reads the engine-stamped
+  caller of the invocation (worker name `workflow`, not an observer
+  activation). Any other caller, including an agent's own `harness::send`, is
+  refused with `harness/invalid_request: options.budget_ledger is reserved for
+  the workflow worker (caller: <name>)`.
+- `id` is opaque, 1 to 128 characters. At least one limit is required; the
+  limit rules are those of `max_total_tokens` and `max_cost_usd`.
+- The first send that names an id creates the ledger with its limits; a later
+  send naming the same id with other limits is refused. A session's ledger is
+  fixed by the first send that names one: later sends omit it (or repeat it)
+  and inherit it, and a sub-agent charges its parent's. A side chat does not.
+  A session whose finished turn charged no ledger joins one with its next
+  send: that turn was never part of the run. A send naming a ledger is
+  refused before its message lands if the session's turn charges another
+  ledger, or none while it runs, and a spawn that re-tasks a session keeps
+  that session's ledger.
+- Each generation reserves its worst case on the session's own budget (if
+  any) and on the run ledger; both must have room. A generation that does
+  not fit the run ledger only because of other sessions' reservations waits
+  for them to settle (a stop ends the wait), and is refused only when the
+  ledger's used amount leaves no room for it. A refused generation fails
+  the turn as any budget does: `harness::status` reports `status: "failed"`,
+  `failure.code: "harness.budget_exceeded"` and a `result_error` naming the
+  limit. A deleted ledger fails the next generation with
+  `harness.budget_unavailable`; a generation already in flight still settles
+  on the session's own budget.
+
+`harness::budget::get { id }` returns `{ id, tokens: { total, used, reserved,
+remaining }, cost_usd: { … } }` (USD; `total` and `remaining` are null for a
+dimension without a cap), or `null` when the ledger does not exist. Any worker
+may read it. `harness::budget::delete { id }` returns `{ deleted }`; only the
+workflow worker may call it, since deleting a ledger resets its meter.
+`iii-permissions.yaml` denies both to agents. Its counters stay readable
+through `state::get` on scope `harness_budget_ledger`, like a session's
+`harness_budget` row: they are usage numbers, not secrets.
+
+Risks: every generation reserves its context plus the model's maximum output,
+so parallel sessions take turns once their reservations fill a ledger. A
+reservation left by a process killed mid-generation holds its room until the
+run ends, and its waiters wait for their node's timeout. A session's own
+budget does not wait: a generation it cannot fit fails at once. A provider
+call that fails in transport, or whose failed response reports no complete
+usage, charges its full reservation; a failed response that reports complete
+usage is charged that usage. A deployment whose workflow worker runs under
+another name than `workflow` cannot join ledgers.
 
 ## Compacting a conversation (`/compact`)
 

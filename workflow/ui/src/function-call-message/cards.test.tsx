@@ -90,6 +90,19 @@ describe('workflow cards', () => {
     expect(container.querySelector('[data-node-state="failed"]')).not.toBeNull()
   })
 
+  it('status counts skipped nodes apart and fills the bar', async () => {
+    await render({
+      functionId: 'workflow::status',
+      input: { run_id: 'run-42' },
+      output: { run_id: 'run-42', status: 'completed', nodes: { triage: 'done', review: 'skipped' } },
+    })
+    expect(container.textContent).toContain('1/2 done')
+    expect(container.textContent).toContain('1Skipped')
+    expect(container.textContent).not.toContain('Failed')
+    const width = (part: string) => container.querySelector<HTMLElement>(`[data-part="${part}"]`)?.style.width
+    expect([width('done'), width('skipped')]).toEqual(['50%', '50%'])
+  })
+
   it('node-result shows the stored result', async () => {
     await render({
       functionId: 'workflow::node-result',

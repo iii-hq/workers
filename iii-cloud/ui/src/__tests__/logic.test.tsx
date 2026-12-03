@@ -9,8 +9,8 @@ import { clock } from '../asked'
 import { fixedDeploy } from '../CheckStage'
 import { CloudPage } from '../CloudPage'
 import { cardRecords } from '../fixtures'
-import { agent, base, ENV, following, problems, ready, secretRequests } from '../fixtures/base'
-import { forgetHubMemory, hubOf, useActions } from '../hub'
+import { agent, base, ENV, following, ready, secretRequests } from '../fixtures/base'
+import { applyChange, forgetHubMemory, hubOf, useActions } from '../hub'
 import {
   configDir,
   deployableCheck,
@@ -29,7 +29,7 @@ import {
   whoLine,
   workerError,
 } from '../model'
-import type { ChangeEvent, CloudDeployment, Deploy, Status } from '../types'
+import type { ChangeEvent, CloudDeployment, Deploy, Run, Status } from '../types'
 import { fakeHost } from './host'
 import { btn, click, ctx, el, flush, mount, root, text, ui, usePage } from './util'
 
@@ -49,25 +49,23 @@ describe('how an environment deploys', () => {
 })
 
 describe("what Deploy needs (the worker's check::is_deployable)", () => {
-  it("iii cloud's plan and no blocking check here; the local run and the run-only checks inform", () => {
-    const here = (code: string) => ({ ...problems[0], source: 'check_here' as const, severity: 'block' as const, code })
+  it("is the worker's answer on the check; a ready check always can", () => {
     const notRun = { ...ready, ready: false, run: null, problems: [] }
-    expect(deployableCheck(notRun)).toBe(true)
-    for (const code of ['LOCAL_ENGINE_VERSION', 'LOCAL_VARIABLE_UNSET', 'UNCOMMITTED_CHANGES'])
-      expect(deployableCheck({ ...notRun, problems: [here(code)] }), code).toBe(true)
-    expect(deployableCheck({ ...notRun, problems: [here('COMMAND_PRINTS_ENVIRONMENT')] })).toBe(false)
-    expect(deployableCheck({ ...notRun, plan: { ...notRun.plan, status: 'blocked' } })).toBe(false)
+    expect(deployableCheck({ ...notRun, deployable: true })).toBe(true)
+    expect(deployableCheck({ ...notRun, deployable: false })).toBe(false)
+    expect(deployableCheck({ ...ready, deployable: undefined })).toBe(true)
+    expect(deployableCheck({ ...notRun, deployable: undefined })).toBe(false)
   })
 })
-
 describe('the header who-line (P5)', () => {
   it('names the person (name, else email) and the team with its role; an API key and signed out say so; never "as you"', () => {
-    expect(whoLine(base)).toBe('you@example.com · team iii (Owner)')
+    expect(whoLine(base)).toBe('you@example.com · team iii')
     const named = { ...base, connection: { ...base.connection, user: { id: 'u1', email: 'a@b.c', name: 'Ana' } } }
-    expect(whoLine(named)).toBe('Ana · team iii (Owner)')
+    expect(whoLine(named)).toBe('Ana · team iii')
     const key = { secret: 'K', team_id: base.connection.teams[0].id, environment_id: 'e' }
     expect(whoLine({ ...base, connection: { ...base.connection, api_key: key } })).toBe('API key · iii')
     expect(whoLine({ ...base, connection: { ...base.connection, status: 'signed_out' } })).toBe('Not connected')
+    expect(whoLine({ ...base, connection: { ...base.connection, status: 'expired' } })).toBe('Sign-in expired')
   })
 })
 
@@ -118,7 +116,7 @@ describe('plain error messages', () => {
     // The row in evidence says it in plain words; the run's own stage says it again, with the way on.
     expect(text()).not.toContain('CLOUD_ERROR')
     await click(
-      [...el.querySelectorAll('button.iii-cloud-cs-stagebtn')].find((b) => b.textContent?.includes('Local run')),
+      [...el.querySelectorAll('button.iii-cloud-pipe-step')].find((b) => b.textContent?.includes('Local run')),
     )
     expect(text()).toContain('iii cloud had a problem')
     expect(text()).not.toContain('CLOUD_ERROR')
@@ -219,7 +217,7 @@ describe('check events', () => {
       ready: true,
       problems: [],
     }
-    const title = () => el.querySelector('h2.iii-cloud-h')?.textContent
+    const title = () => el.querySelector('.iii-cloud-cs-verdict > span')?.textContent
     expect(title()).toBe('4 problems before production · 2 are yours')
     await fire(older)
     expect(title()).toBe('4 problems before production · 2 are yours')
@@ -553,112 +551,15 @@ describe('the hub keeps what a page that is gone cannot', () => {
     expect(hub.checkError('e-staging')).toBeNull()
   })
 
-  const useCall = (a: Awaited<ReturnType<typeof grab>>, env: string, changes: boolean) =>
-    act(async () => {
-      await a.current.call('use', 'iii-cloud::project::use', { environment_id: env }, { changesSource: changes })
-    })
-
-  it('a plain re-selection (CloudPage for a route) marks nothing, and never erases a recorded move', async () => {
-    const h = fakeHost(base, { 'iii-cloud::project::use': {} })
-    const hub = hubOf(h.host)
-    await act(async () => hub.refresh(false))
-    const a = await grab(h.host)
-    await useCall(a, ENV.id, false)
-    expect(hub.movedFrom(ENV.id)).toBeNull()
-    await useCall(a, ENV.id, true)
-    await useCall(a, ENV.id, false)
-    expect(hub.movedFrom(ENV.id)).toBe(base.check?.id)
-    // A use that changes the source marks only that environment: any other one's check is not stale.
-    expect(hub.movedFrom('e-other')).toBeNull()
-  })
-
-  it("the move is of that environment's latest check (not the selected one's), under the environment the Project says", async () => {
-    const devCheck = {
-      id: 'chk-dev-1',
-      environment_id: 'e-dev',
-      commit: 'a',
-      checked_at: '',
-      duration_ms: 1,
-      ready: true,
-      problems: 0,
-      handoff_id: null,
-      manifest: null,
-    }
-    // staging is selected (status.check is its check); dev's is in the list. The use returns dev (the payload names none).
-    const status: Status = {
-      ...staging,
-      check: { ...base.check!, id: 'chk-stg', environment_id: 'e-staging' },
-      checks: [devCheck],
-    }
-    const h = fakeHost(status, { 'iii-cloud::project::use': { environment: { id: 'e-dev' } } })
-    const hub = hubOf(h.host)
-    await act(async () => hub.refresh(false))
-    const a = await grab(h.host)
-    await act(async () => {
-      await a.current.call('use', 'iii-cloud::project::use', { path: '/p' }, { changesSource: true })
-    })
-    expect(hub.movedFrom('e-dev')).toBe('chk-dev-1')
-    expect(hub.movedFrom('e-staging')).toBeNull()
-  })
-
   it('the environment a use selected lasts only until the next status, whatever it reports', async () => {
     const h = fakeHost(base)
     const hub = hubOf(h.host)
     await act(async () => hub.refresh(false))
     // A use selected e-x (its call named it); the status that follows reports another one (the worker fell back).
-    hub.used('e-x', false)
+    hub.used('e-x')
     expect(hub.selectedEnv()).toBe('e-x')
     await act(async () => hub.refresh(true))
     expect(hub.selectedEnv()).toBe(ENV.id)
-  })
-
-  it("a status read ends a recorded move once the environment's latest check is another one", async () => {
-    let status: Status = base
-    const h = fakeHost(() => status, { 'iii-cloud::project::use': {} })
-    const hub = hubOf(h.host)
-    await act(async () => hub.refresh(false))
-    const a = await grab(h.host)
-    await useCall(a, ENV.id, true)
-    await act(async () => hub.refresh(true))
-    expect(hub.movedFrom(ENV.id)).toBe(base.check?.id)
-    status = { ...base, check: { ...base.check!, id: 'chk-after-read' } }
-    await act(async () => hub.refresh(true))
-    expect(hub.movedFrom(ENV.id)).toBeNull()
-  })
-
-  it('a use that changes the source is marked before it is sent: a timeout keeps the mark, a refusal takes it back', async () => {
-    let answer: (v?: unknown) => void = () => undefined
-    let fail: (e: Error) => void = () => undefined
-    const h = fakeHost(base, {
-      'iii-cloud::project::use': () =>
-        new Promise((res, rej) => {
-          answer = res
-          fail = rej
-        }),
-    })
-    const hub = hubOf(h.host)
-    await act(async () => hub.refresh(false))
-    const a = await grab(h.host)
-    let sent: Promise<unknown> = Promise.resolve()
-    await act(async () => {
-      sent = a.current.call('use', 'iii-cloud::project::use', { environment_id: ENV.id }, { changesSource: true })
-    })
-    expect(hub.movedFrom(ENV.id)).toBe(base.check?.id) // marked while the worker is still at it
-    await act(async () => {
-      fail(Object.assign(new Error('timed out'), { code: 'TIMEOUT' }))
-      await sent
-    })
-    expect(hub.movedFrom(ENV.id)).toBe(base.check?.id) // the page gave up; the worker may have finished it
-    hub.restoreMove(ENV.id, null)
-    await act(async () => {
-      sent = a.current.call('use', 'iii-cloud::project::use', { environment_id: ENV.id }, { changesSource: true })
-    })
-    await act(async () => {
-      fail(Object.assign(new Error('no'), { code: 'ENVIRONMENT_DELETED' }))
-      await sent
-    })
-    expect(hub.movedFrom(ENV.id)).toBeNull() // the worker answered that it refused
-    answer()
   })
 
   it('the hub takes its storage listener off when the last subscriber leaves, not before', () => {
@@ -681,7 +582,7 @@ describe('the hub keeps what a page that is gone cannot', () => {
     const hub = hubOf(fakeHost(base).host)
     const seen = vi.fn()
     hub.subscribe(seen)
-    window.dispatchEvent(new StorageEvent('storage', { key: 'iii-cloud:moved:e1' }))
+    window.dispatchEvent(new StorageEvent('storage', { key: 'iii-cloud:picked:e1' }))
     expect(seen).toHaveBeenCalled()
     seen.mockClear()
     window.dispatchEvent(new StorageEvent('storage', { key: 'someone-else' }))
@@ -712,7 +613,7 @@ describe('the hub keeps what a page that is gone cannot', () => {
     expect(listMayHideServing({ deployments: page, next_cursor: null })).toBe(false)
   })
 
-  it('a newer check ends the move; the move and the stop survive a reload (only storage carries them)', async () => {
+  it('the pick and the stop survive a reload (only storage carries them); a check call that is answered drops the pick', async () => {
     // A working storage (this test environment's is absent) and a reload that forgets everything but it.
     const store = new Map<string, string>()
     vi.stubGlobal('localStorage', {
@@ -720,30 +621,67 @@ describe('the hub keeps what a page that is gone cannot', () => {
       setItem: (k: string, v: string) => void store.set(k, v),
       removeItem: (k: string) => void store.delete(k),
     })
-    const h = fakeHost(base, { 'iii-cloud::project::use': {} })
+    const h = fakeHost(base, { 'iii-cloud::check': base.check })
     const hub = hubOf(h.host)
     hub.subscribe(() => undefined)
     await act(async () => hub.refresh(false))
     const a = await grab(h.host)
-    await useCall(a, ENV.id, true)
+    hub.setPickedManifest(ENV.id, 'api/pick.yaml')
     hub.markStopped(ENV.id, true)
     forgetHubMemory()
     const fresh = hubOf(fakeHost(base).host)
-    expect(fresh.movedFrom(ENV.id)).toBe(base.check?.id)
+    expect(fresh.pickedManifest(ENV.id)).toBe('api/pick.yaml')
     expect(fresh.stopped(ENV.id)).toBe(true)
-    h.handlers.get('iii::iii-cloud-ui::events::console-test')?.({
-      kind: 'check',
-      id: 'chk-newer',
-      terminal: true,
-      summary: '',
-      record: { ...base.check!, id: 'chk-newer', environment_id: ENV.id },
+    await act(async () => {
+      await a.current.call('check', 'iii-cloud::check', {})
     })
-    expect(hub.movedFrom(ENV.id)).toBeNull()
+    expect(hub.pickedManifest(ENV.id)).toBeNull()
     fresh.markStopped(ENV.id, false)
     forgetHubMemory()
     expect(hubOf(fakeHost(base).host).stopped(ENV.id)).toBe(false)
     expect(store.size).toBe(0)
     vi.unstubAllGlobals()
+  })
+
+  it('a refused check keeps the pick for the retry', async () => {
+    const h = fakeHost(base, {
+      'iii-cloud::check': () => Promise.reject(Object.assign(new Error('x'), { code: 'MERGE_CONFLICT' })),
+    })
+    const hub = hubOf(h.host)
+    await act(async () => hub.refresh(false))
+    const a = await grab(h.host)
+    hub.setPickedManifest(ENV.id, 'api/pick.yaml')
+    await act(async () => {
+      await a.current.call('check', 'iii-cloud::check', {})
+    })
+    expect(hub.pickedManifest(ENV.id)).toBe('api/pick.yaml')
+  })
+
+  it('checking is counted per environment: another one is not checking, an unnamed one counts for all', () => {
+    const hub = hubOf(fakeHost(base).host)
+    hub.checking(1, 'e-a')
+    expect(hub.get().checking).toEqual({ 'e-a': 1 })
+    hub.checking(1, 'e-a')
+    hub.checking(-1, 'e-a')
+    expect(hub.get().checking).toEqual({ 'e-a': 1 })
+    hub.checking(-1, 'e-a')
+    expect(hub.get().checking).toEqual({})
+    hub.checking(1)
+    expect(hub.get().checking).toEqual({ '': 1 })
+    hub.checking(-1)
+    expect(hub.get().checking).toEqual({})
+  })
+
+  it("a run event is matched by the run id: a check that carries an earlier check's run still gets its updates", () => {
+    const run = { ...base.check!.run!, id: 'run-old', check_id: 'chk-old', status: 'running' as const }
+    const shown = { ...base.check!, id: 'chk-new', run }
+    const s: Status = { ...base, check: shown }
+    const ended = { ...run, status: 'passed' as const }
+    const ev = (r: Run) => ({ kind: 'run', id: r.id, terminal: false, summary: '', record: r }) as ChangeEvent
+    expect(applyChange(s, ev(ended)).check?.run?.status).toBe('passed')
+    // another check's run, not the shown one: left alone
+    const other = { ...ended, id: 'run-other', check_id: 'chk-other' }
+    expect(applyChange(s, ev(other)).check?.run?.id).toBe('run-old')
   })
 
   it("with iii cloud's list read and no current row, no deployment is named as serving", () => {
@@ -765,7 +703,9 @@ describe('Host without optional slots', () => {
       root.render(<CloudPage host={bare} panelSide="left" tabId="" {...ctx({ at: 'deploy', env: ENV.id })} />),
     )
     await flush()
-    expect(el.querySelector('h2.iii-cloud-h')?.textContent).toBe('4 problems before production · 2 are yours')
+    expect(el.querySelector('.iii-cloud-cs-verdict > span')?.textContent).toBe(
+      '4 problems before production · 2 are yours',
+    )
   })
 })
 

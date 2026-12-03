@@ -1,7 +1,8 @@
 # workflow worker
 
 A deterministic DAG orchestrator running over the iii harness. Accepts
-`workflow::start` / `workflow::tick` / `workflow::stop` calls; persists run
+`workflow::start` / `workflow::tick` / `workflow::stop` / `workflow::pause` /
+`workflow::resume` / `workflow::skip` calls; persists run
 state in state; fans out nodes as child harness sessions with deterministic
 ids so duplicate deliveries are idempotent.
 
@@ -45,6 +46,7 @@ the outcome; prefer push over polling `workflow::status` in a loop.
          "function_id": "workflow::on-run-completed",
          "args": { "run_id": "r_…" },
          "label": "workflow r_…",
+         "action": "Workflow finished: <title>",
          "lifecycle": { "expires_in_ms": 82800000 }
        },
        "then": "END YOUR TURN after this call; …"
@@ -124,20 +126,21 @@ for each moved key.
 
 | Top-level key | Default | Meaning |
 |---|---|---|
-| `nodes` | required | One sub-agent session per node, keyed by node id. An id has no `#`, `.` or `/`. |
+| `nodes` | required | One sub-agent session per node (a [function node](#function-nodes) runs a function instead), keyed by node id. An id has no `#`, `.` or `/`. |
 | `input` | `null` | Any JSON. Every node without `reads` or `fanout` receives it. |
-| `output` | every unread node | A node id returns that result as is; an array of ids returns an object keyed by id. An unread node is one no other node names in `reads` or `fanout`: one returns its result as is, several an object keyed by id. A loop node or a loop body node returns its last pass; see [Loops](#loops). |
+| `output` | every unread node | A node id returns that result as is; an array of ids returns an object keyed by id. An unread node is one no other node names in `reads`, `fanout` or `when`: one returns its result as is, several an object keyed by id. A loop node or a loop body node returns its last pass; see [Loops](#loops). |
 | `max_concurrency` | `default_max_concurrency` in the `workflow` configuration entry; unset, the worker host's parallelism minus 2 (1 to 16) | Live node sessions at once (running, or reserved for a send); further ready nodes queue for a slot. At least 1. Start writes the value into the run's stored definition, so a change to the configuration key reaches new runs only, and a run stored before this default keeps no cap. A sub-run a node starts gets its own cap, not a share of its parent's. |
 | `default_functions` | everything except `workflow::*`, `configuration::*`, `approval::*`, `harness::hook::*` and `harness::send` | Dispatch policy of every node without `functions`. From an agent turn it is narrowed to what the caller session may call; see **The node policy** below. |
 | `idempotency_key`, `notify` | none | See [Getting the result back](#getting-the-result-back-dont-poll). |
 | `title` | the call's description | Display title of the run, returned by `workflow::list` and `workflow::status`. Trimmed and cut to 80 characters; blank counts as omitted. When an agent omits it, the pre-call hook fills it from the description the agent gave its `workflow::start` call. A repeated `idempotency_key` returns the original run with its original title. |
+| `max_total_tokens`, `max_cost_usd` | none | A ceiling on the tokens (an integer, at least 1) or the US dollars (a number above 0) that every node session of the run and its sub-agents may spend; see [Run budget](#run-budget). |
 
 | Node key | Default | Meaning |
 |---|---|---|
-| `task` | required | The node's opening message. Its input follows as JSON, fenced as untrusted data. |
+| `task` | required unless `call` | The node's opening message. Its input follows as JSON, fenced as untrusted data. |
 | `reads` | the run `input` | A node id delivers that result as is (a text node as a JSON string, a fanout node as the array of its copies' results); `"<id>.<path>"` delivers one field of that node's JSON result, see [Reading one field](#reading-one-field); an array delivers an object keyed by each entry as written. The node runs after them. |
 | `fanout` | none | One copy per element of an array; see [Fanout](#fanout). |
-| `schema` | text node | JSON Schema, with a top-level `type`, of the JSON value the node delivers. Required on a node a `fanout` or `reads` path points at and on a loop node. |
+| `schema` | text node (a function node: unchecked JSON) | JSON Schema, with a top-level `type`, of the JSON value the node delivers. Required on a session node a `fanout` or `reads` path points at and on a loop node. On a function node it describes the `{"value": …}` object, so its `type` must be `"object"`. |
 | `model` | the caller's model | A model id from `router::models::list`; an unregistered id is refused at start. |
 | `provider` | the routed provider | Only with `model` or `profile`. |
 | `profile` | none | Agent profile id (lowercase letters, digits, `-` and `_`, at most 64 characters) sent as the harness `options.agent`. It excludes `system_prompt`, and a model it pins wins over `model`. |
@@ -148,9 +151,13 @@ for each moved key.
 | `retries` | `max_node_retries` (1) | Refires after a timeout, each in a new `@r<n>` session. At most 10. A failed turn is not refired; see `read_only`. |
 | `read_only` | `false` | `true` states that the node has no side effects, so a turn that fails on a transient provider failure is continued once in its own session; see [Transient provider failures](#transient-provider-failures). The worker does not check it. |
 | `on_error` | `"fail"` | `"continue"`: a failed or cancelled node counts as finished with a `null` result, so its readers run and the run can complete. The error stays in `node_errors`. |
+| `effort` | the profile's `reasoning_effort`, else the provider default | Reasoning effort of the node's session, 1 to 80 characters, trimmed. `default` (any case) means unset, as in a profile. `off`, `minimal`, `low`, `medium`, `high` and `xhigh` (any case) are sent as the harness `options.thinking_level`; the provider maps a level the model does not support (for example `off` only where the model can turn thinking off). Any other string (`max`, `ultra`, …) is provider-native and is sent as `options.provider_options.<provider>.reasoning_effort` under the node's provider: the written `provider`, or the caller's provider a node without `profile` inherits with the caller's model. When the node has none (a `profile` node, a written `model` without `provider`, or a caller whose provider is unknown), start refuses the run; set `provider`, and `model` on a node without `profile`. Fanout copies, loop passes and retries keep it. On a `profile` node it overrides the profile's `reasoning_effort` only on a harness with the MOT-6007 precedence change; on an older harness the profile's effort wins. A node without `profile`, or whose profile sets no `reasoning_effort`, gets it on any harness. |
 | `label` | none | Session title (fanout copies get ` #<i>`, loop passes ` #it<k>`) and `node_details.label`. 1 to 80 characters. |
 | `phase` | none | Group counted in `workflow::status` `phases`. 1 to 80 characters. |
 | `loop` | none | Repeat this node and its `body` while a condition on a field of its result holds; see [Loops](#loops). |
+| `when` | none | Run the node only when a condition on another node's result holds, in `loop.while`'s shape with the node id first: `{"field": "triage.risk", "equals": "high"}`. Otherwise the node is `skipped`; see [Conditional nodes](#conditional-nodes). |
+| `skip_if_read_skipped` | `false` (implied on a `call` node outside a loop, where `false` does not turn it off) | `true`: the node is skipped too when a node it reads or gates on was skipped, so a skip passes down a chain. |
+| `call` | none | `{"function_id": "fp::…", "args": {…}}` in place of `task`: the node runs an fp transform on its input instead of a session, and is skipped when a node it reads was skipped; see [Function nodes](#function-nodes). |
 
 **The model.** A node that omits `model` and `provider` runs on the caller's
 model, read once at start from the caller session's `harness::status`
@@ -194,8 +201,9 @@ A fanout node runs one copy per element of an array.
 receives the run `input`. The node's result, for its readers and `output`, is
 the array of its copies' results in element order (the order written, for a
 written array); a failed copy of an `on_error: "continue"` node reads as
-`null`. A fanout cannot iterate another fanout's result: read it with a join
-node that returns one array.
+`null`. A fanout cannot iterate another fanout's result: flatten it with a
+[function node](#function-nodes), or read it with a join node that returns one
+array.
 
 Several critics, each with an angle, over one draft:
 
@@ -221,8 +229,9 @@ the entry as written: `"reads": ["plan.summary", "brief"]` delivers
 `{"plan.summary": …, "brief": …}`.
 
 - **At start**: the node needs a `schema`, as for a fanout path (a text node
-  has no fields), must not be a fanout node (its result is an array), and its
-  schema must declare every segment under `properties`. A level without
+  has no fields; a function node without one is read unchecked), must not be
+  a fanout node (its result is an array), and a `schema` it has must declare
+  every segment under `properties`. A level without
   `properties`, or with `additionalProperties`, `anyOf`, `$ref` and the like,
   is not checked.
 - **At run time** a field the result lacks, or a value on the way that is not
@@ -274,6 +283,99 @@ schema with `required` fields a status line cannot satisfy. Under
 such as `{"status": "waiting on build"}` sent after a refused
 `harness::observe` becomes the node's result.
 
+### Function nodes
+
+A node with `call` in place of `task` runs an fp value transform on its input
+inside the tick: no session, no model, no tokens. It does the plain code
+between agents: drop nulls, dedupe, flatten, count votes.
+
+```jsonc
+"dedupe": {"reads": "find", "call": {"function_id": "fp::uniqBy", "args": {"path": "/id"}}}
+```
+
+- **Input.** The function receives `call.args` plus `"value": <the node's
+  input>`: what a session node with the same `reads`, `fanout` or `loop`
+  receives. fp's transforms take their input at `value`, so `call.args` must
+  not hold one.
+- **Result.** The function's response as is: `{"value": <the transformed
+  value>}` for a transform. Readers pick the field: `"reads": "dedupe.value"`,
+  `"fanout": "flat.value"`, a loop `while` on `"field": "value…"`. The result
+  counts as JSON without a `schema`; with one it is checked against it, with
+  the validator `workflow-result::submit` uses. The schema describes the whole
+  response, so it is an object schema with the value under `properties.value`,
+  for example `{"type": "object", "properties": {"value": {"type": "array"}}}`;
+  start refuses a top-level `type` other than `"object"`. A null response, one
+  that fails `schema`, or one over the 1 MiB result cap fails the node.
+- **Keys.** Beside `call`: `reads`, `fanout`, `schema`, `loop`, `on_error`,
+  `when`, `skip_if_read_skipped`, `label`, `phase`. `task`, `model`,
+  `profile`, `provider`, `system_prompt`, `functions`, `filesystem_root`,
+  `timeout_ms`, `retries`, `read_only` and `effort` are refused.
+- **Skips.** A function node is skipped when a node it reads or gates on was
+  skipped, as if it set `skip_if_read_skipped: true`, since a transform cannot
+  take the `null` that node delivers; `skip_if_read_skipped: false` does not
+  turn this off. In a loop it is not: it receives `null` and its transform
+  fails, as a node of a loop cannot be skipped, so the run fails unless the
+  node has `on_error: "continue"`.
+- **Which functions.** fp value transforms only, the ones that answer
+  `{"value": …}` (`fp::compact`, `fp::flatten`, `fp::uniqBy`, `fp::countBy`,
+  …), since the call skips the approval gate and every pre-call hook.
+  `fp::pipe`, `fp::batch`, `fp::when`, `fp::condition`, every other fp
+  function and other workers' functions are refused at start; chain function
+  nodes for several steps. From an agent turn the caller session must be
+  allowed to call the function (an allow entry matches and no deny does), or
+  the start is refused. A namespaced entry such as `laptop/fp::*` never
+  grants the call and, as a deny, always refuses it, since the run's
+  namespace is not known at start. A function no worker registered is refused at
+  start, as an unknown model is, so the fp worker must be installed.
+- **Failure.** A call that errors, or runs longer than `dispatch_timeout_ms`,
+  fails the node at once: there is no retry, and `on_error` applies as for any
+  node. A function node holds no `max_concurrency` slot and adds nothing to the
+  run's `usage`. It settles in the tick that finds it ready; its readers start
+  on the next tick.
+
+A vote tally over three refuters:
+
+```jsonc
+{"nodes": {
+   "claim":  {"task": "State the claim in the run input as one sentence."},
+   "refute": {"fanout": ["r1", "r2", "r3"], "reads": "claim",
+              "task": "Try to refute the claim in `input`; `fanout_item` names your attempt.",
+              "schema": {"type": "object", "properties": {"verdict": {"enum": ["refuted", "holds"]}},
+                         "required": ["verdict"]}},
+   "vote":   {"reads": "refute", "call": {"function_id": "fp::countBy", "args": {"path": "/verdict"}}}}}
+```
+
+`vote` delivers `{"value": {"refuted": 2, "holds": 1}}`. It counts and does
+not decide: no fp transform picks the top key, so the node that reads the
+counts (or the caller) takes the majority from them.
+
+Findings deduped by key before one node fixes them:
+
+```jsonc
+{"nodes": {
+   "find":   {"task": "List the problems, each {\"id\", \"text\"}.", "schema": {"type": "array"}},
+   "dedupe": {"reads": "find", "call": {"function_id": "fp::uniqBy", "args": {"path": "/id"}}},
+   "fix":    {"reads": "dedupe.value", "task": "Fix every problem."}}}
+```
+
+`fp::uniqBy` keeps the first element per `id`; `"path": ""` compares whole
+elements, as `fp::uniq` does.
+
+A fanout over the files every copy of another fanout listed:
+
+```jsonc
+{"nodes": {
+   "scan": {"fanout": ["src", "docs"], "task": "List the files of this folder.",
+            "schema": {"type": "array", "items": {"type": "string"}}},
+   "flat": {"reads": "scan", "call": {"function_id": "fp::flatten"}},
+   "each": {"fanout": "flat.value", "task": "Review this file."}}}
+```
+
+`scan` delivers `[["a.rs", "b.rs"], ["README.md"]]`, `flat` delivers
+`{"value": ["a.rs", "b.rs", "README.md"]}`, and `each` runs one copy per file.
+On `on_error: "continue"` a failed `scan` copy reads as `null`; drop it first
+with `fp::compact`.
+
 ### Transient provider failures
 
 The harness resumes a turn whose provider fails temporarily (an outage, a rate
@@ -306,6 +408,93 @@ without repeating calls that already returned, and to deliver its result.
   too; with `on_error: "continue"` only that final failure reads as `null`.
 - An older harness, which reports no `failure` on `harness::status`, makes
   every failed turn fail the node.
+
+## Run budget
+
+`max_total_tokens` and `max_cost_usd` cap the whole run, every node session and
+its sub-agents, with one harness budget ledger, `wf:<run_id>`. Without them a
+run behaves as before.
+
+- Every opening send of a node session joins the ledger with the run's limits
+  in `options.budget_ledger`: each fanout copy, loop pass and timeout refire,
+  and a probe that re-sends. A function node and a skipped node spend nothing.
+  A sub-agent inherits its parent's ledger, and a correction or continue
+  message goes into a session that already has it. The harness accepts that
+  option from the workflow worker only, so an agent cannot leave its cap.
+- The harness checks the ledger before each generation and reserves its worst
+  case, the context plus the model's maximum output, then charges what it
+  used. Parallel nodes reserve at once, so a run can stop well before `used`
+  reaches the limit: give it room for `max_concurrency` × (context + maximum
+  output), or lower `max_concurrency`. A failed provider call keeps its
+  reservation. With `max_cost_usd`, a node whose model has no pricing fails.
+- A node whose turn ends on the budget (`failure.code`
+  `harness.budget_exceeded` on `harness::status`) fails with
+  `run budget exceeded: <the harness's text>`, even with a wake armed or
+  `on_error: "continue"`. The run then stops its remaining nodes, as
+  `workflow::stop` does, and fails with a `result_error` that names the
+  limits, what the ledger used of each, and the node:
+  `run budget exceeded: max_total_tokens 200000 (used 187344); node
+  'review#2': generation requires up to 24000 tokens, but only 12656 remain in
+  the shared 200000-token budget`. `(used …)` is left out when the ledger
+  cannot be read. A node that delivered its result before its turn hit the
+  budget settles `done`; the next generation of any node stops the run.
+- In such a run no node may call `workflow::start` or `harness::send`: both
+  are added to every node's `deny`, whatever its `functions` allows, since a
+  nested run or a session it sends to would spend outside the ledger.
+- `workflow::start` asks the harness for budget ledgers first
+  (`harness::budget::delete` of `wf:probe`) and refuses a capped run when the
+  harness lacks them or does not take the join from this worker: an older
+  harness would ignore the option. The worker must run under the name
+  `workflow`.
+- `workflow::status` returns the limits and the ledger in `budget`. The ledger
+  stays until the sweep collects the run, 24 h after it ends, and is deleted
+  with it.
+- A repeated `idempotency_key` returns the original run with its original
+  limits.
+
+## Conditional nodes
+
+`when` runs a node only when a condition on another node's JSON result holds:
+
+```jsonc
+"triage": {"task": "Rate the change's risk.",
+           "schema": {"type": "object",
+             "properties": {"risk": {"type": "string", "enum": ["low", "high"]}},
+             "required": ["risk"]}},
+"review": {"task": "Review the change adversarially.", "reads": "triage",
+           "when": {"field": "triage.risk", "equals": "high"}},
+"report": {"task": "Write the report.", "reads": ["triage", "review"]}
+```
+
+- `when` takes a loop's `while` shape and operators (`equals`, `not_equals`,
+  `in`, `lt`, `lte`, `gt`, `gte`, `is`; see [Loops](#loops)). Its `field`
+  starts with the node it reads, `"<id>.<path>"`; the node runs after that
+  one. That node must not be a fanout node and must have a `schema`; the start
+  checks the field against it as it checks `while.field`: the schema must
+  declare it with a type the operator compares, and list it in `required`.
+- When the condition does not hold, the node settles as `skipped`: no
+  session, no retry, no error, no usage. A producer without a result (failed
+  under `on_error: "continue"`, or itself skipped) does not hold either.
+  `skipped` is not a failure: a run whose nodes are all `done` or `skipped`
+  completes.
+- A skipped node's readers receive `null` (in an array of reads and in
+  `output`, under its key). With `skip_if_read_skipped: true` a reader is
+  skipped instead, so `"discover"` → `"plan"` (`when count gt 0`) →
+  `"apply"` (`skip_if_read_skipped`) ends the run at once when `discover`
+  finds nothing. A fanout over a skipped node is always skipped, and so is a
+  function node outside a loop that reads one: `null` has no elements, and a
+  transform cannot take it.
+- A skipped output node makes a completed run's `result` `null`, as a failed
+  one under `on_error: "continue"` does; `workflow::status` tells them apart.
+  A node only a `when` reads is not unread, so name it in `output` to keep its
+  result (`["discover", "apply"]` above).
+- A fanout node with `when` is gated once as a whole: skipped, it has no
+  copies and its readers receive `null`, not `[]`.
+- If/else is two nodes with opposite conditions (`equals` / `not_equals`,
+  `is: true` / `is: false`); a join that reads both receives `null` for the
+  branch that did not run.
+- A node of a loop cannot declare `when` or `skip_if_read_skipped`. A node
+  outside the loop may gate on the loop node: it waits for the last pass.
 
 ## Loops
 
@@ -398,17 +587,21 @@ condition on a field of its JSON result holds, as a do-while:
 ## `workflow::status`
 
 `workflow::status { run_id, details? }` returns `run_id`, `status`, `title`
-(when the run has one), `nodes` (uid → state), `node_errors`, `node_results`, `result`, `result_error`,
-`created_at`, `updated_at`, `phases` and `usage`.
+(when the run has one), `paused: true` (while [paused](#workflowpause-workflowresume-and-workflowskip)), `nodes` (uid → state), `node_errors`, `node_results`, `result`, `result_error`,
+`created_at`, `updated_at`, `phases`, `usage` and, for a run with a
+[budget](#run-budget), `budget`.
 
 - `nodes` also lists the nodes that have not started as `pending`. An
   unexpanded fanout appears once under its node id; a fanout over an empty
-  array lists nothing. Each loop pass is listed under its own `<id>#it<k>` uid,
+  array lists nothing. A node whose `when` did not hold is `skipped` (a
+  skipped fanout once, under its node id), apart from `failed` and
+  `cancelled`; it has no entry in `node_errors`. So is a node a person
+  settled with `workflow::skip`, which may have run partway. Each loop pass is listed under its own `<id>#it<k>` uid,
   in `nodes`, `node_errors`, `node_results` and `node_details`. These maps are
   keyed in text order (`v#it10` before `v#it2`).
 - `phases` counts node uids per `phase`: `{"code": {"total": 2, "done": 0,
-  "failed": 0, "cancelled": 0, "running": 1}}`. `failed` includes the
-  `cancelled` ones. Nodes without a
+  "failed": 0, "cancelled": 0, "running": 1, "skipped": 0}}`. `failed` includes the
+  `cancelled` ones, never the `skipped` ones. Nodes without a
   phase are left out, and the map is omitted when empty. Each loop pass counts
   once, so `total` grows with every repeat.
 - `usage` is the run's total over every node and every attempt:
@@ -438,9 +631,21 @@ condition on a field of its JSON result holds, as a do-while:
   as `≥`; a running attempt whose turns have all settled can read as complete. A session tree that keeps generating after its attempt ended
   (a sub-agent still running, a stop that has not landed yet) is counted as it
   stood then.
+- `budget`, only for a run started with `max_total_tokens` or `max_cost_usd`:
+  the limits, and the run ledger read live from `harness::budget::get` (5 s
+  timeout), with or without `details`:
+  `{"max_total_tokens": 200000, "max_cost_usd": 1.5, "tokens": {"total":
+  200000, "used": 187344, "reserved": 0, "remaining": 12656}, "cost_usd":
+  {"total": 1.5, "used": 0.92, "reserved": 0.0, "remaining": 0.58}}`.
+  `reserved` is held by generations in flight, `remaining` is `total - used -
+  reserved` (at least 0), and `total` and `remaining` are `null` for a
+  dimension without a limit. `tokens` and `cost_usd` are left out before the
+  first node send and when the read fails. The ledger counts every generation
+  of the node sessions' trees, so it can differ from `usage`, which is read
+  when an attempt ends.
 
 With `details: true` it adds `node_details` for at most 100 uids (running
-first, then pending, failed, cancelled, done; within each, by uid with a
+first, then pending, failed, cancelled, done, skipped; within each, by uid with a
 loop's passes in number order) and `details_truncated: true` when it cut the
 list:
 
@@ -492,6 +697,50 @@ collected, 24 h after it ended. For an agent's call the pre-call hook
 overwrites `caller_session_id` with the agent's own session, so an agent lists
 only its own runs. The console's Workflow section calls it.
 
+## `workflow::pause`, `workflow::resume` and `workflow::skip`
+
+- `workflow::pause { run_id }` returns `{ run_id, paused: true }`. While a run
+  is paused its tick starts no new node: no agent node, no function node, no
+  refire. Running nodes finish and settle as usual, and their timeouts keep
+  counting: a node that times out with a retry left has its session stopped
+  at once and its refire waits for `workflow::resume` (the pause stops the
+  session of a refire marked just before it). An attempt whose session the tick already reserved still goes
+  out (its probe or send retry). A paused run still ends: it completes or
+  fails once its nodes settle, and `workflow::stop` still cancels it.
+- `workflow::resume { run_id }` returns `{ run_id, paused: false }` and ticks
+  the run, so the held nodes start. Pausing a paused run, or resuming a
+  running one, is a no-op success.
+- `workflow::skip { run_id, node }` returns `{ run_id, skipped: [uid…] }`. It
+  settles each named node as `skipped`, whatever its `on_error`, so its readers
+  get `null` exactly as for a node whose `when` did not hold
+  (`skip_if_read_skipped` and a function node's implied skip apply). A running
+  node's session is stopped the way `workflow::stop` stops it, which also
+  disposes the wakes of a parked node; a node that has not started is marked
+  at once. A result or failure the stopped turn delivers later is ignored,
+  also one it submitted before the skip.
+  - `node` is a node id, a fanout copy `<id>#<i>` or a loop pass `<id>#it<k>`.
+    A bare id is the node's last loop pass.
+  - A bare fanout id skips the whole fanout before it expands (readers get
+    `null`), and every copy that has not ended after it expanded. Skipping one
+    copy gives readers `null` at its position, and does not count as a
+    skipped fanout for `skip_if_read_skipped`.
+  - In a loop it skips that pass only. A pass repeats only when every node of
+    it is done, so the loop ends after that pass; the pass's other nodes still
+    run, and read `null` for the skipped one.
+  - A skipped node counts as settled, so its readers start even while the
+    skipped node's own dependencies still run. On a paused run they wait for
+    `workflow::resume`.
+- All three refuse an unknown run (`workflow::<fn>: no run '<id>'`), a run that
+  has finished (`… has finished (<status>)`) and a run `workflow::stop` is
+  ending (`… is stopping`). `workflow::skip` also refuses an unknown node (`run
+  '<id>' has no node '<node>'`), a node that has ended (`node '<uid>' has
+  already finished (<state>)`) and a fanout with every copy ended (`fanout
+  '<id>' has no unfinished copy`).
+- Like `workflow::stop`, they check no caller: whoever may call
+  `workflow::stop` on a run may call them, and node sessions are denied
+  `workflow::*` by default. `workflow::status` shows `paused` until the run
+  ends.
+
 ## Limits
 
 - **Parked nodes and stop.** A node whose session waits on an armed wake stays
@@ -509,8 +758,12 @@ only its own runs. The console's Workflow section calls it.
   that turn arms before the second stop stay armed, so the session can still
   wake once more. If `harness::stop` fails, the observers stay and the session
   can still wake; nothing retries the stop or the disposal for a refired,
-  timed-out or settled submitted node; only `workflow::stop` gets a second pass
-  when the run finalizes. A node stopped from outside while it holds armed wakes
+  timed-out, skipped or settled submitted node; only `workflow::stop` gets a
+  second pass when the run finalizes. A skipped node's session that wakes
+  that way runs once more, and its output is ignored. The node's new state is
+  written before its stop, so a worker that exits between the two leaves that
+  session unstopped: it runs its current turn out and keeps its wakes, and its
+  output is ignored. A node stopped from outside while it holds armed wakes
   settles only when its wakes retire or at its `timeout_ms`, unless it had
   submitted. A submitted one settles at once from its turn's status: done if the
   turn had completed, cancelled if the stop cancelled a running turn.
@@ -564,6 +817,12 @@ only its own runs. The console's Workflow section calls it.
 - **Node usage covers the current attempt.** A refired node's `usage` in
   `node_details` covers its newest `@r<n>` session tree only; the run's
   `usage` counts every attempt.
+- **A run budget errs toward stopping early.** A generation a harness restart
+  interrupts keeps its reservation, and parallel nodes reserve their worst
+  case at once (see [Run budget](#run-budget)). A sub-agent that alone hits
+  the budget fails; its node fails at its own next generation, or at its
+  `timeout_ms` refire when it stays parked. A message sent into a node session
+  after the sweep collected its run fails with `harness.budget_unavailable`.
 - **Stopping an idle caller.** Stopping an idle caller cancels the running
   nodes, but consumers of `on_error: continue` nodes still fire. Use
   `workflow::stop` to end the run.
@@ -633,7 +892,10 @@ The worker ships its console UI into any running console (the injectable-UI
 protocol): a Workflow section in the chat's Context panel, which lists the
 chat's runs with `workflow::list` and follows each with `workflow::status`, and
 the chat cards for `workflow::start`, `workflow::status`, `workflow::stop` and
-`workflow::node-result`. It also renders the `<workflow_input>` block a node
+`workflow::node-result`. A running run's row has a Pause button (Resume while it
+is paused, marked `paused`), and each running or pending node row of it a Skip
+button; they call `workflow::pause`, `workflow::resume` and `workflow::skip`,
+and a refused call shows on the run's row and is announced to a screen reader. A run of one node gets no buttons. It also renders the `<workflow_input>` block a node
 session opens with as a card (readable rows, the JSON one click away) through
 the console's message-block slot; a console without that slot shows the raw
 tag. It is built from `ui/` (`build.rs` runs `pnpm install
@@ -649,7 +911,8 @@ to hot-swap the assets in open consoles.
 ### Single-writer-per-run (the correctness model)
 
 Every path that reads, mutates, and writes a run record — `workflow::tick`,
-`reconcile`, the pending-timeout sweep, and `workflow::stop` — holds the
+`reconcile`, the pending-timeout sweep, `workflow::stop`, `workflow::pause`,
+`workflow::resume` and `workflow::skip` — holds the
 per-run `WorkflowLocks` guard before touching state.  This serialises writes
 within one process and closes the read-modify-write race.
 

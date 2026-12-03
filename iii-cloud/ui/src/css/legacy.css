@@ -91,25 +91,6 @@
   font-weight: 600;
   letter-spacing: 0.08em;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-facts {
-  display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  gap: 8px 12px;
-  align-items: start;
-  margin: 0;
-  font-size: 13px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-fact {
-  display: contents;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-fact dt {
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-fact dd {
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-psmall {
   display: block;
   font-size: 12px;

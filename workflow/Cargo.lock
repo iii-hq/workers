@@ -388,6 +388,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "fp"
+version = "0.4.3"
+dependencies = [
+ "aho-corasick",
+ "anyhow",
+ "clap",
+ "iii-config-client",
+ "iii-sdk",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "fraction"
 version = "0.15.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2477,11 +2494,12 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "workflow"
-version = "0.3.10"
+version = "0.3.12"
 dependencies = [
  "anyhow",
  "async-trait",
  "clap",
+ "fp",
  "globset",
  "iii-config-client",
  "iii-console-ui",

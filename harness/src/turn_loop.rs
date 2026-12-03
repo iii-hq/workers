@@ -482,6 +482,7 @@ impl SkillCorrectionStore for SessionClient {
             &update.content,
             None,
             None,
+            false,
             None,
             Some(&json!({ "skill_update": true })),
         )
@@ -1476,6 +1477,12 @@ async fn generate_step(
     {
         crate::budget::ReserveOutcome::Unlimited => None,
         crate::budget::ReserveOutcome::Reserved(reservation) => Some(reservation),
+        crate::budget::ReserveOutcome::Cancelled => {
+            record.abort = true;
+            return finalize_cancelled(deps, &session, &mut record, "cancelled")
+                .await
+                .map(PreparedStep::Finished);
+        }
         crate::budget::ReserveOutcome::Rejected(rejection) => {
             let failure = match &rejection {
                 crate::budget::BudgetRejection::Exceeded(_) => BUDGET_EXCEEDED_FAILURE,
@@ -1509,7 +1516,12 @@ async fn generate_step(
     // deltas into it, then write the final message.
     let assistant_id = ids::assistant_entry_id(&record.turn_id, payload.step);
     let provider = record.options.provider.clone().unwrap_or_default();
-    let empty = empty_assistant(&provider, &record.options.model);
+    // Marked streaming until the final write records the real stop reason,
+    // so a reader never takes the placeholder `end` for a finished reply.
+    let empty = AssistantMessage {
+        streaming: true,
+        ..empty_assistant(&provider, &record.options.model)
+    };
     // A redelivered step regenerating over a reply that was already billed
     // keeps that generation's usage first, so metrics still see the spend.
     let superseded = superseded_generation(&entries, &record.turn_id, payload.step);
@@ -1537,6 +1549,9 @@ async fn generate_step(
                     &[],
                     Some(&crate::types::event::Usage::default()),
                     None,
+                    // The idempotent append below keeps this entry, so the
+                    // clear reopens its stream.
+                    true,
                     None,
                     Some(&assistant_origin),
                 )
@@ -1864,7 +1879,8 @@ async fn generate_step(
             &assistant_id,
             &outcome.message.content,
             outcome.message.usage.as_ref(),
-            None,
+            Some(outcome.message.stop_reason),
+            false,
             Some(AgentMessage::now_ms()),
             Some(&assistant_origin),
         )
@@ -2159,13 +2175,32 @@ async fn finish_step(
         crate::description::has_reply_text(&outcome.message.content),
         submit_call.is_some(),
     );
+    let text_contract = matches!(strategy, crate::contract::OutputStrategy::Text);
+    // A description-only step with no text, while a reply is kept, ends the
+    // turn on that reply: asking the model again drew repeats and filler that
+    // replaced the answer. Only a text contract can end on plain text.
+    let ends_on_kept = !keeps_reply
+        && record.kept_reply.is_some()
+        && !dispatch_calls.is_empty()
+        && submit_call.is_none()
+        && text_contract
+        // At the cap the turn keeps its max_turns signal: the kept text may
+        // only announce work.
+        && record.turn_count < record.options.max_turns;
     if keeps_reply {
-        record.kept_reply = Some(ContentBlock::join_text(&outcome.message.content));
+        let text = ContentBlock::join_text(&outcome.message.content);
+        record.kept_reply = Some(match record.kept_reply.take() {
+            // A second text+description step must not swap the answer for filler.
+            Some(kept) if text_contract => crate::description::after_kept(kept, &text),
+            _ => text,
+        });
     } else if crate::description::did_other_work(
         dispatch_calls.iter().map(|call| call.function_id.as_str()),
     ) {
         record.kept_reply = None;
     }
+    let ends_on_kept = ends_on_kept && record.kept_reply.is_some();
+    let go_on = keeps_reply;
 
     if !dispatch_calls.is_empty() {
         crate::session_status::write_phase(deps, &record, "running tools").await;
@@ -2243,6 +2278,10 @@ async fn finish_step(
                     &call.arguments,
                     outcome.message.stop_reason,
                 );
+                // A description that never ran failed too: the model must read why.
+                if call.function_id == crate::description::SET_DESCRIPTION_ID {
+                    record.description_failed_step = Some(record.step);
+                }
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 append_function_result(
                     &session,
@@ -2424,7 +2463,10 @@ async fn finish_step(
                     call_args,
                 ))
                 .await;
-                if keeps_reply {
+                if data.is_error || data.details["ok"] == false {
+                    record.description_failed_step = Some(record.step);
+                }
+                if go_on {
                     data = crate::description::with_go_on(data);
                 }
                 let mut annotations = serde_json::Map::new();
@@ -2894,7 +2936,16 @@ async fn finish_step(
             .await;
         }
         // At the step cap the next step would end on the max_turns notice: end on the kept reply.
-        if keeps_reply && record.turn_count >= record.options.max_turns {
+        let at_cap = go_on && record.turn_count >= record.options.max_turns;
+        let steering = ends_on_kept
+            && (has_user_after_watermark(&session, &record).await?
+                || has_queued(deps, &record).await?);
+        // A failed description write is retried by the model, or its error
+        // must reach it: the step goes on instead of ending on the kept reply.
+        let failed = record
+            .description_failed_step
+            .is_some_and(|failed_at| failed_at + 1 >= record.step);
+        if at_cap || (ends_on_kept && !steering && !failed) {
             return Box::pin(finalize_with_contract(
                 deps,
                 &session,
@@ -3268,10 +3319,12 @@ async fn finalize_with_contract(
     message: &AssistantMessage,
 ) -> Result<TurnStepResult, HarnessError> {
     let mut text = ContentBlock::join_text(&message.content);
-    if let Some(kept) = record.kept_reply.take()
-        && text.trim().is_empty()
-    {
-        text = kept;
+    if let Some(kept) = record.kept_reply.take() {
+        if matches!(strategy, crate::contract::OutputStrategy::Text) {
+            text = crate::description::after_kept(kept, &text);
+        } else if text.trim().is_empty() || text.trim() == kept.trim() {
+            text = kept;
+        }
     }
     match strategy {
         crate::contract::OutputStrategy::Text => {
@@ -3699,6 +3752,20 @@ fn failure_presentation(public_message: &str, failure: FailureInfo<'_>) -> Failu
             "The provider rejected this request.",
             &["Review the selected model and provider settings, then try again."],
         ),
+        // Another provider's plan (Antigravity's, say) has no accounts to move to.
+        crate::accounts::USAGE_LIMIT_CODE
+            if failure
+                .provider
+                .is_some_and(|provider| provider != crate::accounts::PROVIDER) =>
+        {
+            (
+                "The provider's plan reached its usage limit.",
+                &[
+                    "Wait until the limit resets, then retry the turn.",
+                    "Or choose a model from another provider.",
+                ],
+            )
+        }
         crate::accounts::USAGE_LIMIT_CODE => (
             "This Claude Code account reached its usage limit.",
             &[
@@ -5871,6 +5938,7 @@ impl StreamSink for SessionStreamSink {
                 &message.content,
                 message.usage.as_ref(),
                 None,
+                true,
                 None,
                 Some(&origin),
             )
@@ -7286,6 +7354,27 @@ mod tests {
         assert_eq!(super::failure_class(failure), "llm.rate_limited");
         assert_eq!(
             super::failure_presentation("Limited.", failure).summary,
+            "This Claude Code account reached its usage limit."
+        );
+        // Another provider's limit keeps the code and offers no account.
+        let other = super::llm_failure_info(Some(&error), None, Some("antigravity"), None);
+        assert_eq!(other.code, "llm.usage_limit");
+        let presentation = super::failure_presentation("Limited.", other);
+        assert_eq!(
+            presentation.summary,
+            "The provider's plan reached its usage limit."
+        );
+        assert!(
+            presentation
+                .next_actions
+                .iter()
+                .all(|action| !action.contains("account")),
+            "{:?}",
+            presentation.next_actions
+        );
+        let claude = super::llm_failure_info(Some(&error), None, Some("claude-code"), None);
+        assert_eq!(
+            super::failure_presentation("Limited.", claude).summary,
             "This Claude Code account reached its usage limit."
         );
 

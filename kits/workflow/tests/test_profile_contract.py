@@ -132,9 +132,15 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll({line.strip() for line in self.profile.splitlines()},
                           ["Orchestrator session: <own>"])
 
+    def test_every_start_is_titled_for_its_wake(self):
+        self.assertHasAll(self.profile, ['- passes `"title"`: what the run does',
+                                         'top-level keys: `idempotency_key`, `title`,',
+                                         '"title":"KAN-12 Summarize the API"',
+                                         '"action":"Workflow finished: <the title it was started with>"'])
+
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.23", "harness: ^1.10.0", "kanban: ^0.2.7"])
+                          ["version: 0.1.25", "harness: ^1.11.4", 'iii-directory: ">=1.3.14"', "kanban: ^0.2.7"])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
         self.assertHasAll(self.readme, [f"`{function}`" for function in NEW_FUNCTIONS])
@@ -702,7 +708,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_changelog_describes_0123(self):
         changelog = (KIT / "CHANGELOG.md").read_text()
-        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.1.23\n\n- **Run settings in the composer.**"))
+        self.assertIn("\n## 0.1.23\n\n- **Run settings in the composer.**", changelog)
         self.assertNotRegex(changelog.split("\n## 0.1.22", 1)[0], r"\b(MOT|KAN)-\d")
 
     def test_composer_args_sit_between_the_defaults_and_the_typed_line(self):
@@ -751,6 +757,28 @@ class ProfileContractTests(unittest.TestCase):
                                         "The Start card lists each pick it applied under `My calls`",
                                         "a pick made while the brief's card is open waits for the next goal",
                                         "a resume keeps the run ticket's args"])
+
+    def test_the_planner_may_only_read(self):
+        head = self.planner.split("\n---\n", 1)[0]
+        self.assertIn("\nfunctions_policy:\n  allow:\n", head)
+        block = head.split("\nfunctions_policy:\n  allow:\n", 1)[1]
+        allow = [line[len("    - "):] for line in block.splitlines() if line.startswith("    - ")]
+        self.assertEqual(len(allow), len(block.splitlines()), "the allow-list is the last frontmatter key")
+        self.assertHasAll(allow, ["kanban::ticket::get", "workflow-result::submit", "coder::read-file"])
+        reads = {"kanban::ticket::get", "workflow-result::submit", "directory::skills::get",
+                 "directory::search_functions", "engine::functions::info", "browser::dynamic-fetch",
+                 "shell::fs::grep", "shell::fs::ls", "shell::fs::stat", "coder::read-file", "coder::search",
+                 "coder::tree", "coder::list-folder", "coder::info"}
+        self.assertEqual([f for f in allow if f not in reads], [], "a planner allow entry that is not a read")
+        body = self.planner.split("\n---\n", 1)[1]
+        self.assertNotIn("shell::", body.split("## Mode: explore", 1)[1].split("## Mode: plan", 1)[0])
+        self.assertIn("A refused call is never a reason to answer `blocked`", body)
+
+    def test_changelog_describes_0124(self):
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertIn("\n## 0.1.24\n\n- **The planner is read-only in fact.**", changelog)
+        self.assertNotRegex(changelog.split("\n## 0.1.23", 1)[0], r"\b(MOT|KAN)-\d")
+
 
 if __name__ == "__main__":
     unittest.main()

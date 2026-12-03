@@ -161,7 +161,6 @@ The cloud table above also lists `BUILD_FAILED`, `RELEASE_FAILED`,
 | `RUN_TIMEOUT` | agent | The whole run passed `run_timeout_s` (900 s by default), or one build, release or start command did not end in time; the message says which, and the stage is the one that was running. A timeout in `install` or `compose_up` is `RUN_TIMEOUT_SETUP`, not this. Read the end of `log_tail` for the command that was still working: a watch mode, a prompt, a server that never exits. Fix the command. Raise `run_timeout_s` only when the work is real and slow. |
 | `RUN_TIMEOUT_SETUP` | none | The time ran out in `install` or `compose_up`: a first install or image pull on this machine is slow. Nothing to fix; run again. |
 | `RUN_CANCELLED` | none | The person stopped the local run. Ask ONE `harness::ask` "Run it again?" and start no other run until they say yes. |
-| `RUN_REPLACED` | none | An older record only: a newer run replaced this one. Not a failure of the app: read the newer run. |
 | `WORKER_RESTARTED` | none | iii-cloud restarted while the run was going, and the run was finished as failed. Run again. |
 | `RUN_PANIC` | none | The run crashed inside iii-cloud. Run again, and report it if it repeats. |
 
@@ -169,7 +168,7 @@ The cloud table above also lists `BUILD_FAILED`, `RELEASE_FAILED`,
 
 Besides problems, a call can fail with a code:
 
-- `RUN_BUSY`: "A local run (run <id>) is going since HH:MM. Wait for it, or stop it on the page." You cannot stop it: commit your fix, then wait on `iii-cloud::on-change` kind `run` with that id and `terminal`, with an expiry.
+- `RUN_BUSY`: "A local run of <env> is going since HH:MM: stop it, or wait for it to end." You cannot stop it: commit your fix, then wait on `iii-cloud::on-change` kind `run` with the id its `fix` names and `terminal`, with an expiry.
 - `RUN_WAITS_FOR_VALUES`: the local run did not start: a value it needs is missing (the message names it). The page asks the person for it and checks again once it is saved. Do not ask for it and do not start the run again; check without `run`.
 - `DATABASE_FROM_CLOUD`: `iii-cloud::secret` answers this for a database URL. iii cloud creates the database: follow `DATABASE_NOT_MANAGED`. Pass `external: true` only when the person chose a database outside iii cloud.
 - `BOUND_BY_CLOUD`: `iii-cloud::secret` answers this for `STATE_URL`, `QUEUE_URL` or a `STORAGE_<ALIAS>_*` of a `state`, `queue` or `storage` worker in the compose file. iii cloud sets it at each deploy: never ask for it. The local run leaves it empty.

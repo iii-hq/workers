@@ -1321,7 +1321,10 @@ mod tests {
         a_turn("gone", "user", named("gone-abc123"));
         for bank in [Some("gone-abc123"), None] {
             let refused = forbidden(turn("gone", save(&deps, note(bank, "A note."))).await);
-            assert!(refused.contains("no memory bank"), "{refused}");
+            assert!(
+                refused.contains("no memory bank") && refused.ends_with("writes only to its own"),
+                "{refused}"
+            );
             assert!(!refused.contains("pass `bank`"), "{refused}");
         }
         assert!(store.is_deleted("gone-abc123"));

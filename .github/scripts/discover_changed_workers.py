@@ -140,6 +140,10 @@ SHARED_TEST_SUPPORT = {
     "iii-permissions.yaml": ("fp",),
     "approval-gate/Cargo.toml": ("fp",),
     "approval-gate/src/": ("fp",),
+    # workflow's orchestration tests run function nodes through fp's transforms,
+    # and workflow/Cargo.lock locks fp's dependencies.
+    "fp/Cargo.toml": ("workflow",),
+    "fp/src/": ("workflow",),
 }
 
 # Shared JS packages (packages/<dir>/) whose code ends up INSIDE a worker's

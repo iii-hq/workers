@@ -188,10 +188,14 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // Each success increments revision (echoed on the event). With
 // expected_revision set, a mismatch writes nothing, fires nothing, and
 // returns { updated: false, revision: current }. details only for
-// function_result / custom roles. Message entries only; entry timestamp
+// function_result / custom roles. usage and stop_reason only for
+// assistant; stop_reason (the final write of a streamed reply) also clears
+// the message's `streaming` flag, and streaming: true (the other writes of a
+// stream) sets it again. A `streaming` message whose turn is no longer
+// running was abandoned mid-stream. Message entries only; entry timestamp
 // never changes (it stays the append time). timestamp, when set, replaces
 // message.timestamp (the final write of a streamed reply stamps its end).
-{ session_id, entry_id, content: ContentBlock[], details?, usage?, timestamp?, expected_revision?, origin? }
+{ session_id, entry_id, content: ContentBlock[], details?, usage?, stop_reason?, streaming?, timestamp?, expected_revision?, origin? }
   -> { updated: boolean, revision }
 
 // session::messages — the active path, oldest first (the parent chain IS

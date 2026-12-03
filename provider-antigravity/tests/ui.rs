@@ -266,3 +266,90 @@ fn the_agy_path_field_has_the_id_the_ade_focuses_for_a_settings_search_hit_or_a_
     // pathToDomId(['agy_bin']) in the ADE's Configuration page.
     assert_eq!(fields[0]["props"]["id"], "configuration-field-agy_bin");
 }
+
+#[test]
+fn the_quota_section_shows_each_model_groups_limits_on_both_surfaces_once_agy_was_read() {
+    let mut ready = signed_out();
+    ready["signed_in"] = json!(true);
+    ready["models"] = json!({ "count": 7, "listed_at": 1, "error": null });
+    let mut read = ready.clone();
+    read["quota"] = json!({
+        "read_at_ms": 1_796_240_000_000_i64,
+        "bin": "/home/u/.local/bin/agy",
+        "groups": [
+            { "name": "Gemini Models", "buckets": [
+                { "id": "gemini-weekly", "window": "week", "remaining_fraction": 0.42, "resets_at_ms": 1_796_820_053_000_i64 },
+                { "id": "gemini-5h", "window": "five_hour", "remaining_fraction": 0, "resets_at_ms": 1_796_251_253_000_i64 },
+            ] },
+            { "name": "Claude and GPT models", "buckets": [
+                { "id": "3p-5h", "window": "five_hour", "remaining_fraction": 1, "resets_at_ms": null },
+            ] },
+        ],
+        "error": null,
+    });
+    let failure = json!({ "read_at_ms": 1, "bin": "/home/u/.local/bin/agy", "groups": [], "error": "agy usage --json timed out after 15s" });
+    let mut failed = ready.clone();
+    failed["quota"] = failure.clone();
+    let mut signed_out_failed = signed_out();
+    signed_out_failed["quota"] = failure;
+    let rendered = render(json!([
+        { "slot": "card", "status": ready },
+        { "slot": "card", "status": read },
+        { "slot": "form", "form": { "value": { "agy_bin": "" } }, "status": read },
+        { "slot": "card", "status": failed },
+        { "slot": "card", "status": signed_out_failed },
+    ]));
+    let [unread, card, form, failed, signed_out_failed] =
+        [0, 1, 2, 3, 4].map(|index| &rendered["renders"][index]);
+    let has_quota = |render: &Value| {
+        render["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|node| node["props"]["title"] == "Quota")
+    };
+
+    assert!(!has_quota(unread), "nothing until the first reading");
+    for render in [card, form] {
+        assert!(has_quota(render));
+        let bars: Vec<(Value, Value)> = of_type(render, "ShadcnProgress")
+            .iter()
+            .map(|bar| {
+                (
+                    bar["props"]["value"].clone(),
+                    bar["props"]["aria-label"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            bars,
+            [
+                (json!(0), json!("Gemini Models, 5 hours: 0% left")),
+                (json!(42), json!("Gemini Models, This week: 42% left")),
+                (
+                    json!(100),
+                    json!("Claude and GPT models, 5 hours: 100% left")
+                ),
+            ]
+        );
+        assert!(text_matches(render, r"From agy usage, read .+\."));
+        assert!(text_matches(
+            render,
+            r"Gemini Models 5 hours 0% left · resets .+ This week 42% left · resets .+ Claude and GPT models"
+        ));
+        assert!(
+            text_matches(render, r"Claude and GPT models 5 hours 100% left( |$)"),
+            "an idle window has no reset"
+        );
+    }
+    assert!(has_quota(failed));
+    assert!(text_matches(
+        failed,
+        "Could not read the quota: agy usage --json timed out after 15s"
+    ));
+    assert!(of_type(failed, "ShadcnProgress").is_empty());
+    assert!(
+        !has_quota(signed_out_failed),
+        "the checklist already says to sign in"
+    );
+}

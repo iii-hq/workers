@@ -4,11 +4,37 @@ import type { SystemMessage } from '@/types/chat'
 import {
   activityFromObserverRecord,
   isConditionWait,
+  observerDisplayName,
   parseNotification,
   registrationFromCall,
 } from './model'
 
 describe('observer activity model', () => {
+  it('names an observer by its action, then a known wake, then its label', () => {
+    expect(
+      observerDisplayName({
+        action: '  Workflow finished: Fix login  ',
+        label: 'workflow r_1',
+        functionId: 'workflow::on-run-completed',
+      }),
+    ).toBe('Workflow finished: Fix login')
+    expect(
+      observerDisplayName({
+        label: 'workflow r_1',
+        functionId: 'workflow::on-run-completed',
+      }),
+    ).toBe('Workflow finished')
+    expect(
+      observerDisplayName({
+        label: 'job 7',
+        functionId: 'shell::on-job-finished',
+      }),
+    ).toBe('job 7')
+    expect(observerDisplayName({ functionId: 'state::on-changed' })).toBe(
+      'state::on-changed',
+    )
+  })
+
   it('normalizes nested lifecycle and explicit delivery', () => {
     const registration = registrationFromCall({
       id: 'call-1',
