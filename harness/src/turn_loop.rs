@@ -2179,13 +2179,14 @@ async fn finish_step(
     // Reply text beside descriptions that all say no work remains is the
     // final reply: the turn ends on it with no extra model step, so the
     // answer is never asked for twice. Anything else goes on as a call step.
-    // A lone description after a kept reply answers for that reply.
+    // A kept reply never ends the turn by itself: its step said work remains,
+    // so it may only announce the work.
     let has_reply_text = crate::description::has_reply_text(&outcome.message.content);
     let ends_on_reply = crate::description::ends_on_reply(
         dispatch_calls
             .iter()
             .map(|call| (call.function_id.as_str(), &call.arguments)),
-        has_reply_text || record.kept_reply.is_some(),
+        has_reply_text,
         submit_call.is_some(),
     )
         // Under submit_result the result comes from that call: reply text
