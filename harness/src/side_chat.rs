@@ -414,6 +414,7 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.account = None;
     record.validation_retries = 0;
     record.transient_resumes = 0;
+    record.transient_resumes_total = 0;
     record.ask_step = None;
     record.ask_seen_step = None;
     record.created_at = now;

@@ -240,8 +240,9 @@ pub struct TurnOptions {
     /// best-effort result (harness.md § Output contract).
     #[serde(default = "default_max_validation_retries")]
     pub max_validation_retries: u32,
-    /// Retryable generation failures that may resume from the preserved
-    /// transcript before this turn fails.
+    /// Retryable failures in a row that may resume from the preserved
+    /// transcript before this turn fails; a successful generation resets the
+    /// count.
     #[serde(default = "default_max_transient_resumes")]
     pub max_transient_resumes: u32,
 }
@@ -408,8 +409,8 @@ pub struct TurnFailure {
     pub code: String,
     /// The failure is temporary, so a later send into the session may succeed: a
     /// provider outage, rate limit or cut stream that outlasted the turn's
-    /// `max_transient_resumes` recovery generations, or a turn the harness could
-    /// not schedule.
+    /// `max_transient_resumes` consecutive recovery generations, or a turn the
+    /// harness could not schedule.
     pub retryable: bool,
     /// What the code alone does not say: for `llm.usage_limit`, the limit's
     /// window and reset and the account that hit it; for
@@ -585,8 +586,15 @@ pub struct TurnRecord {
     pub native_names: crate::policy::NativeNames,
     #[serde(default)]
     pub validation_retries: u32,
+    /// Transient resumes spent on retryable failures in a row: a generation
+    /// that succeeds ends the streak, so `max_transient_resumes` bounds each
+    /// streak rather than the whole turn.
     #[serde(default)]
     pub transient_resumes: u32,
+    /// Every transient resume this turn spent, across streaks. It numbers the
+    /// recovery and nudge transcript entries, which the store dedupes by id.
+    #[serde(default)]
+    pub transient_resumes_total: u32,
     /// The step whose `harness::ask` was accepted (its card is shown). Read
     /// back to end the turn on the question, also when the step is
     /// redelivered after a crash.
@@ -790,6 +798,7 @@ pub(crate) mod tests {
             native_names: Default::default(),
             validation_retries: 0,
             transient_resumes: 0,
+            transient_resumes_total: 0,
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,

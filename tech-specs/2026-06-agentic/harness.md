@@ -925,6 +925,9 @@ short `reason`, and emits [`harness::turn_completed`](#trigger-types-emitted)
 (`status: "failed"`) — resolving the parent's pending call with `is_error: true` when the turn is a
 sub-agent (see [Sub-agents](#sub-agents-harnessspawn)). When the router reports a retryable failure, the harness may start another
 generation in the same turn (`max_transient_resumes`, default 3, subject to `max_turns`).
+The budget counts failures in a row: a successful generation resets it. Each resume waits
+2 s, 8 s, then 30 s (capped) before it calls the provider again, without holding a queue slot;
+a Stop ends the wait.
 The next generation uses the conversation and completed function results. If the interrupted
 generation produced partial output, the harness preserves it and prompts the model to resume.
 The router handles transport retries before forwarding its first frame. If recovery is

@@ -2068,7 +2068,7 @@ async fn finish_step(
             record.turn_count,
             record.options.max_turns,
         ) {
-            let attempt = record.transient_resumes + 1;
+            let (attempt, entry) = spend_transient_resume(&mut record);
             let has_partial = outcome.message.has_content();
             let action = if has_partial {
                 "Resuming from partial output"
@@ -2098,7 +2098,7 @@ async fn finish_step(
                         "partial_result_available": record.result.is_some(),
                         "timestamp": AgentMessage::now_ms(),
                     }),
-                    &ids::transient_recovery_entry_id(&record.turn_id, attempt, "recovering"),
+                    &ids::transient_recovery_entry_id(&record.turn_id, entry, "recovering"),
                     Some(&origin(&record.turn_id)),
                 )
                 .await;
@@ -2108,13 +2108,21 @@ async fn finish_step(
                     &session,
                     &record.session_id,
                     &record.turn_id,
-                    attempt,
+                    entry,
                     &reason,
                 )
                 .await?;
             }
-            record.transient_resumes = attempt;
-            return advance(deps, &mut record).await;
+            // An overloaded provider asked again at once fails again: back off.
+            let delay = transient_resume_delay(attempt);
+            persist_next_step(deps, &mut record).await?;
+            crate::session_status::write_phase(
+                deps,
+                &record,
+                &format!("retrying in {} s", delay.as_secs()),
+            )
+            .await;
+            return Ok(enqueue_step_after(deps, &record, delay));
         }
         return Box::pin(finalize_failed(
             deps,
@@ -2126,8 +2134,7 @@ async fn finish_step(
         .await;
     }
 
-    if record.transient_resumes > 0 {
-        let attempt = record.transient_resumes;
+    if let Some((attempt, entry)) = end_transient_streak(&mut record) {
         let _ = session
             .append_custom(
                 &record.session_id,
@@ -2144,7 +2151,7 @@ async fn finish_step(
                     "partial_result_available": record.result.is_some(),
                     "timestamp": AgentMessage::now_ms(),
                 }),
-                &ids::transient_recovery_entry_id(&record.turn_id, attempt, "recovered"),
+                &ids::transient_recovery_entry_id(&record.turn_id, entry, "recovered"),
                 Some(&origin(&record.turn_id)),
             )
             .await;
@@ -3421,19 +3428,14 @@ pub(crate) async fn advance(
     deps: &Deps,
     record: &mut TurnRecord,
 ) -> Result<TurnStepResult, HarnessError> {
-    let cfg = deps.cfg().await;
-    let next = record.step + 1;
-    record.step = next;
-    record.status = TurnStatus::Running;
-    record.updated_at = AgentMessage::now_ms();
-    crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+    persist_next_step(deps, record).await?;
     // Stays up through the enqueue retries and the queue wait.
     crate::session_status::write_phase(deps, record, "queueing next step").await;
     enqueue_step(
         &deps.iii,
         &record.session_id,
         &record.turn_id,
-        next,
+        record.step,
         record.message_preview.as_deref(),
         record.depth,
     )
@@ -3441,9 +3443,17 @@ pub(crate) async fn advance(
     Ok(TurnStepResult {
         session_id: record.session_id.clone(),
         status: TurnStatus::Running,
-        next_step: Some(next),
+        next_step: Some(record.step),
         skipped: false,
     })
+}
+
+async fn persist_next_step(deps: &Deps, record: &mut TurnRecord) -> Result<(), HarnessError> {
+    let cfg = deps.cfg().await;
+    record.step += 1;
+    record.status = TurnStatus::Running;
+    record.updated_at = AgentMessage::now_ms();
+    crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
 }
 
 /// A completing turn is terminal unless its session still owns an armed wake
@@ -4123,7 +4133,7 @@ async fn retry_account_resolution(
     detail: &str,
 ) -> Result<TurnStepResult, HarnessError> {
     let cfg = deps.cfg().await;
-    let attempt = record.transient_resumes + 1;
+    let (attempt, entry) = spend_transient_resume(record);
     tracing::warn!(
         session_id = %record.session_id,
         turn_id = %record.turn_id,
@@ -4151,11 +4161,10 @@ async fn retry_account_resolution(
                 "partial_result_available": false,
                 "timestamp": AgentMessage::now_ms(),
             }),
-            &ids::transient_recovery_entry_id(&record.turn_id, attempt, "recovering"),
+            &ids::transient_recovery_entry_id(&record.turn_id, entry, "recovering"),
             Some(&origin(&record.turn_id)),
         )
         .await;
-    record.transient_resumes = attempt;
     record.updated_at = AgentMessage::now_ms();
     crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
     tokio::time::sleep(std::time::Duration::from_millis(
@@ -4187,6 +4196,91 @@ fn transient_resume_allowed(
     max_turns: u32,
 ) -> bool {
     retryable && resumes < max_resumes && turn_count < max_turns
+}
+
+/// Spend one transient resume. Returns its attempt in the current streak (the
+/// "(n/max)" users read) and its turn-wide number, which keys its transcript
+/// entries: attempts restart after a success, entry ids must not.
+pub(crate) fn spend_transient_resume(record: &mut TurnRecord) -> (u32, u32) {
+    // A record from before the turn-wide count has spent at least its streak.
+    let spent = record.transient_resumes_total.max(record.transient_resumes);
+    record.transient_resumes += 1;
+    record.transient_resumes_total = spent + 1;
+    (record.transient_resumes, record.transient_resumes_total)
+}
+
+/// A generation succeeded: end the streak, so a later failure gets the whole
+/// budget again. Returns the streak's last attempt and entry number, if any.
+fn end_transient_streak(record: &mut TurnRecord) -> Option<(u32, u32)> {
+    let attempt = std::mem::take(&mut record.transient_resumes);
+    // A record from before the turn-wide count keeps what its streak spent.
+    record.transient_resumes_total = record.transient_resumes_total.max(attempt);
+    (attempt > 0).then_some((attempt, record.transient_resumes_total))
+}
+
+/// The pause before a streak's `attempt`th resume calls the provider again:
+/// 2 s, 8 s, then 30 s. An overload outlasts an immediate retry, and the cap
+/// keeps a stalled turn responsive and far inside the orphan re-drive window.
+fn transient_resume_delay(attempt: u32) -> std::time::Duration {
+    const FIRST_MS: u64 = 2_000;
+    const MAX_MS: u64 = 30_000;
+    let factor = 4u64.saturating_pow(attempt.saturating_sub(1));
+    std::time::Duration::from_millis(FIRST_MS.saturating_mul(factor).min(MAX_MS))
+}
+
+/// Enqueue `record`'s persisted step after `delay` from a detached task, so the
+/// wait holds no turn-queue slot, session lock or in-flight mark. A stop during
+/// the wait finds the session idle and re-drives the step itself, which ends the
+/// turn cancelled; this enqueue then arrives stale and is dropped. A crash
+/// during the wait leaves a `Running` record for the orphan re-drive.
+fn enqueue_step_after(
+    deps: &Deps,
+    record: &TurnRecord,
+    delay: std::time::Duration,
+) -> TurnStepResult {
+    use iii_helpers::observability::opentelemetry::trace::FutureExt as _;
+    let deps = deps.clone();
+    let (session_id, turn_id, step, preview, depth) = (
+        record.session_id.clone(),
+        record.turn_id.clone(),
+        record.step,
+        record.message_preview.clone(),
+        record.depth,
+    );
+    let wait = async move {
+        pause_unless_stopped(&deps.cancels, &turn_id, delay).await;
+        // A failed enqueue is already followed up (`suspect_unenqueued`).
+        if let Err(error) = enqueue_step(
+            &deps.iii,
+            &session_id,
+            &turn_id,
+            step,
+            preview.as_deref(),
+            depth,
+        )
+        .await
+        {
+            tracing::warn!(%session_id, %turn_id, %error, "could not enqueue the resumed step");
+        }
+    };
+    tokio::spawn(wait.with_context(Context::current()));
+    TurnStepResult {
+        session_id: record.session_id.clone(),
+        status: TurnStatus::Running,
+        next_step: Some(record.step),
+        skipped: false,
+    }
+}
+
+/// Sleep `delay` unless the turn is stopped first. The cancel signal is
+/// level-triggered, so a stop fired before the wait cuts it too.
+async fn pause_unless_stopped(
+    cancels: &crate::locks::TurnCancels,
+    turn_id: &str,
+    delay: std::time::Duration,
+) {
+    let mut stop = cancels.watch(turn_id);
+    let _ = tokio::time::timeout(delay, stop.wait_for(|fired| *fired)).await;
 }
 
 pub(crate) async fn finalize_cancelled(
@@ -8019,6 +8113,126 @@ mod tests {
         assert!(!transient_resume_allowed(true, 0, 0, 1, 16));
         assert!(!transient_resume_allowed(true, 1, 1, 1, 16));
         assert!(!transient_resume_allowed(true, 0, 1, 16, 16));
+    }
+
+    /// Runs `failures` retryable generation failures in a row, then one
+    /// success unless the turn failed: whether each failure was resumed, and
+    /// the entry numbers spent.
+    fn streak(record: &mut crate::types::turn::TurnRecord, failures: u32) -> (bool, Vec<u32>) {
+        let mut entries = Vec::new();
+        for _ in 0..failures {
+            if !transient_resume_allowed(
+                true,
+                record.transient_resumes,
+                record.options.max_transient_resumes,
+                record.turn_count,
+                record.options.max_turns,
+            ) {
+                return (false, entries);
+            }
+            entries.push(super::spend_transient_resume(record).1);
+        }
+        let recovered = super::end_transient_streak(record);
+        assert_eq!(recovered.map(|(_, entry)| entry), entries.last().copied());
+        (true, entries)
+    }
+
+    #[test]
+    fn a_successful_generation_gives_a_later_failure_a_fresh_budget() {
+        let mut record = crate::types::turn::tests::record();
+        record.options.max_transient_resumes = 3;
+        assert_eq!(streak(&mut record, 3), (true, vec![1, 2, 3]));
+        assert_eq!(record.transient_resumes, 0);
+        // The fourth failure of the turn is the first of a new streak.
+        assert_eq!(streak(&mut record, 1), (true, vec![4]));
+        assert_eq!(super::spend_transient_resume(&mut record), (1, 5));
+    }
+
+    #[test]
+    fn consecutive_failures_past_the_budget_fail_the_turn() {
+        let mut record = crate::types::turn::tests::record();
+        record.options.max_transient_resumes = 3;
+        assert_eq!(streak(&mut record, 4), (false, vec![1, 2, 3]));
+        assert_eq!(
+            record.transient_resumes, 3,
+            "the failure reports the streak"
+        );
+    }
+
+    #[test]
+    fn recovery_entry_ids_never_repeat_within_a_turn() {
+        let mut record = crate::types::turn::tests::record();
+        record.options.max_transient_resumes = 3;
+        let mut ids = std::collections::HashSet::new();
+        for failures in [3, 1, 2, 3] {
+            let (_, entries) = streak(&mut record, failures);
+            for entry in entries {
+                for id in [
+                    crate::ids::transient_recovery_entry_id(&record.turn_id, entry, "recovering"),
+                    crate::ids::transient_resume_nudge_entry_id(&record.turn_id, entry),
+                ] {
+                    assert!(ids.insert(id.clone()), "{id} repeated");
+                }
+            }
+        }
+        assert_eq!(record.transient_resumes_total, 9);
+
+        // A record stored mid-streak before the turn-wide count existed.
+        let mut old = crate::types::turn::tests::record();
+        old.transient_resumes = 2;
+        let mut stored = serde_json::to_value(&old).unwrap();
+        stored
+            .as_object_mut()
+            .unwrap()
+            .remove("transient_resumes_total");
+        let mut old: crate::types::turn::TurnRecord = serde_json::from_value(stored).unwrap();
+        assert_eq!(old.transient_resumes_total, 0);
+        assert_eq!(super::spend_transient_resume(&mut old), (3, 3));
+        assert_eq!(super::end_transient_streak(&mut old), Some((3, 3)));
+        assert_eq!(super::spend_transient_resume(&mut old), (1, 4));
+
+        // One stored after it already recovered: the streak was never reset.
+        let mut stored = serde_json::to_value(&old).unwrap();
+        let fields = stored.as_object_mut().unwrap();
+        fields.insert("transient_resumes".into(), serde_json::json!(2));
+        fields.remove("transient_resumes_total");
+        let mut old: crate::types::turn::TurnRecord = serde_json::from_value(stored).unwrap();
+        assert_eq!(super::end_transient_streak(&mut old), Some((2, 2)));
+        assert_eq!(super::spend_transient_resume(&mut old), (1, 3));
+    }
+
+    #[test]
+    fn transient_resumes_back_off_up_to_thirty_seconds() {
+        let secs = (1..=5)
+            .map(|attempt| super::transient_resume_delay(attempt).as_secs())
+            .collect::<Vec<_>>();
+        assert_eq!(secs, [2, 8, 30, 30, 30]);
+        assert_eq!(super::transient_resume_delay(u32::MAX).as_secs(), 30);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_cuts_the_back_off_wait() {
+        let cancels = crate::locks::TurnCancels::new();
+        let delay = std::time::Duration::from_secs(30);
+        let start = tokio::time::Instant::now();
+        super::pause_unless_stopped(&cancels, "t_other", std::time::Duration::from_secs(2)).await;
+        assert_eq!(start.elapsed().as_secs(), 2, "an unstopped wait runs out");
+
+        // Fired before the wait (level-triggered) and during it.
+        cancels.fire("t_before");
+        let start = tokio::time::Instant::now();
+        super::pause_unless_stopped(&cancels, "t_before", delay).await;
+        assert!(start.elapsed() < delay);
+
+        let start = tokio::time::Instant::now();
+        let stopper = cancels.clone();
+        let stop = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            stopper.fire("t_during");
+        });
+        super::pause_unless_stopped(&cancels, "t_during", delay).await;
+        assert_eq!(start.elapsed().as_secs(), 1);
+        stop.await.unwrap();
     }
 
     #[test]

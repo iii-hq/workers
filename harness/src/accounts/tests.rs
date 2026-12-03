@@ -1474,7 +1474,17 @@ async fn retry_resumes_from_partial_output_with_the_nudge() {
     assert_eq!(appended.len(), 1);
     assert_eq!(
         appended[0]["entry_id"],
-        crate::ids::transient_resume_nudge_entry_id(&retried.turn_id, 1)
+        crate::ids::transient_resume_nudge_entry_id(&retried.turn_id, 0)
+    );
+    // The retried turn's first own resume writes a nudge of its own.
+    let mut record = crate::state::get_turn(&fake.deps.iii, S, TIMEOUT)
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, entry) = crate::turn_loop::spend_transient_resume(&mut record);
+    assert_ne!(
+        crate::ids::transient_resume_nudge_entry_id(&retried.turn_id, entry),
+        appended[0]["entry_id"]
     );
     let text = appended[0]["message"]["content"][0]["text"]
         .as_str()

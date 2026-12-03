@@ -63,9 +63,15 @@ Every turn, sub-agent spawn, and provider call is one correlated trace: the
 harness turn waterfall in the console. Failed descendants stamp the whole trace
 as failed and carry standard error attributes. The session transcript keeps the
 same recovery, partial-output, and blocked-reaction explanation after refresh.
-Automatic generation recovery requires partial output from the failed response.
-A startup failure with no output ends the turn with a durable failure notice;
-it does not consume the partial-response recovery budget.
+A retryable provider failure (an overload, a rate limit, a cut stream) is
+resumed from the transcript: from the partial output when the response streamed
+some, otherwise from the input it failed on. Each resume waits first, 2 s, then
+8 s, then 30 s for the rest of a run of failures, off the turn queue (the wait
+holds no step slot), and a Stop cuts the wait. The
+budget, `max_transient_resumes`, counts failures in a row: a generation that
+succeeds resets it, so a blip later in a long turn gets the whole budget again.
+A run of failures that outlasts it ends the turn with a durable, retryable
+failure notice.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/iii-hq/workers/main/harness/docs/images/console-traces.webp" alt="Harness turn waterfall in the iii console" width="100%">
@@ -229,7 +235,7 @@ default_max_turns: 16            # per-turn generate-step cap when a send omits 
 default_pending_timeout_ms: 1800000  # legacy parked-call (hold / pre-deploy child) wait guard
 max_depth: 3                     # sub-agent depth budget
 max_children: 8                  # sub-agent spawns-per-turn budget
-max_transient_resumes: 3         # recovery generations per turn after retryable provider failures; a turn that still fails reports failure.retryable: true on harness::status
+max_transient_resumes: 3         # recovery generations per run of consecutive retryable provider failures (a success resets it); a turn that still fails reports failure.retryable: true on harness::status
 max_result_bytes: 262144         # function-result byte cap at capture; oversized results become an elision marker (0 = off)
 prompt_cache_sections: true      # send the frozen profile prefix as its own cacheable section (+ digest) on router::chat
 co_author: true                  # tell agents to end git commit messages with "Co-authored-by: iii harness (<model>) <noreply@iii.dev>"

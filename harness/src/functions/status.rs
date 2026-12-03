@@ -35,7 +35,10 @@ pub struct StatusReport {
     pub max_turns: Option<u32>,
     pub validation_retries: Option<u32>,
     pub max_validation_retries: Option<u32>,
+    /// Transient resumes the turn spent in all. Verbose only.
     pub transient_resumes: Option<u32>,
+    /// The resumes allowed per run of consecutive retryable failures: a
+    /// successful generation starts a fresh run. Verbose only.
     pub max_transient_resumes: Option<u32>,
     pub partial_result_available: Option<bool>,
     pub depth: Option<u32>,
@@ -291,7 +294,9 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         max_turns: req.verbose.then_some(record.options.max_turns),
         validation_retries: req.verbose.then_some(record.validation_retries),
         max_validation_retries: req.verbose.then_some(record.options.max_validation_retries),
-        transient_resumes: req.verbose.then_some(record.transient_resumes),
+        transient_resumes: req
+            .verbose
+            .then_some(record.transient_resumes_total.max(record.transient_resumes)),
         max_transient_resumes: req.verbose.then_some(record.options.max_transient_resumes),
         partial_result_available: req.verbose.then_some(record.result.is_some()),
         depth: req.verbose.then_some(record.depth),
