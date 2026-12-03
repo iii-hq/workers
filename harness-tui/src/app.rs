@@ -336,10 +336,6 @@ pub struct App {
     pub permission_mode: Option<String>,
     /// A mode chosen before the session existed, applied once it does.
     pending_mode: Option<String>,
-    /// `pending_mode` bound to the conversation the next send creates: set
-    /// with `approval::set-mode` before that conversation's first message,
-    /// kept until a set-mode confirms it, and never applied to another.
-    mode_for: Option<(String, String)>,
     /// Permission-mode writes, numbered and serialized per session.
     mode_writes: ModeWrites,
     /// Messages held back from new conversations until their chosen mode
@@ -515,7 +511,6 @@ impl App {
             verbose: false,
             permission_mode: None,
             pending_mode: None,
-            mode_for: None,
             mode_writes: ModeWrites::default(),
             outbox: Outbox::default(),
             parked: HashMap::new(),
@@ -1016,6 +1011,13 @@ impl App {
         let current = self
             .permission_mode
             .clone()
+            .or_else(|| {
+                // A new conversation's chosen mode, not confirmed yet.
+                self.current
+                    .as_deref()
+                    .and_then(|id| self.mode_writes.chosen(id))
+                    .map(str::to_string)
+            })
             .or_else(|| self.pending_mode.clone())
             .unwrap_or_else(|| "manual".to_string());
         let at = PERMISSION_MODES
@@ -1040,13 +1042,8 @@ impl App {
     pub(crate) fn set_permission(&mut self, mode: &str) {
         match self.current.clone() {
             Some(session_id) => {
-                // The newest choice is what a new conversation's first
-                // message waits for.
-                if let Some((id, chosen)) = self.mode_for.as_mut()
-                    && *id == session_id
-                {
-                    *chosen = mode.to_string();
-                }
+                // A new conversation still waiting for its mode takes this
+                // choice as its own; no other session's choice changes.
                 match self.mode_writes.choose(&session_id, mode) {
                     Some(seq) => {
                         self.notify(format!("Permissions: switching to {mode}…"), Tone::Info);
@@ -1432,7 +1429,11 @@ impl App {
                 // show it before a list read does.
                 self.sessions.created(&id);
                 self.outbox.created(&id);
-                self.mode_for = self.pending_mode.take().map(|mode| (id.clone(), mode));
+                // The mode picked before it had an id is this
+                // conversation's own from now on, kept apart from any other.
+                if let Some(mode) = self.pending_mode.take() {
+                    self.mode_writes.pick(&id, &mode);
+                }
                 id
             }
         };
@@ -1561,13 +1562,10 @@ impl App {
         // under another mode. The write is reserved now, so a choice made
         // meanwhile waits for it; it starts once the skills resolved, with
         // the newest choice by then (see `on_prepared`).
-        let needs_mode = self.approval_gate
-            && self
-                .mode_for
-                .as_ref()
-                .is_some_and(|(id, _)| *id == session_id);
-        if needs_mode && !self.mode_writes.busy(&session_id) {
-            self.mode_writes.reserve(&session_id);
+        let needs_mode = self.approval_gate && self.mode_writes.needs_mode(&session_id);
+        if needs_mode {
+            let reserve = !self.mode_writes.busy(&session_id);
+            self.mode_writes.need(&session_id, reserve);
         }
         if gate || needs_mode {
             self.outbox.sending(&session_id, &message_id);
@@ -1648,18 +1646,17 @@ impl App {
             self.send_prepared(session_id, message_id, text, request);
             return;
         }
+        // The write takes THIS session's newest choice. Without one it is not
+        // made, and the message fails closed: never sent under another mode.
+        let mut error = None;
         if self.mode_writes.is_reserved(&session_id) {
-            let chosen = self
-                .mode_for
-                .as_ref()
-                .filter(|(id, _)| *id == session_id)
-                .map(|(_, mode)| mode.clone());
-            let start = match chosen {
-                Some(chosen) => Some(self.mode_writes.begin(&session_id, &chosen)),
-                None => self.mode_writes.cancel(&session_id),
-            };
-            if let Some((mode, seq)) = start {
-                self.issue_mode_write(session_id.clone(), mode, seq);
+            match self.mode_writes.begin(&session_id) {
+                Some((mode, seq)) => self.issue_mode_write(session_id.clone(), mode, seq),
+                None => {
+                    error = Some(
+                        "no permission mode was found for this conversation; pick one (Shift-Tab) and send again",
+                    );
+                }
             }
         }
         self.parked.insert(
@@ -1670,7 +1667,7 @@ impl App {
                 request,
             },
         );
-        self.release_parked(&session_id, None);
+        self.release_parked(&session_id, error);
     }
 
     /// The parked first message of the session goes out once no mode write
@@ -1684,6 +1681,7 @@ impl App {
             return;
         };
         if ready {
+            self.mode_writes.released(session_id);
             self.send_prepared(
                 session_id.to_string(),
                 parked.message_id,
@@ -2451,6 +2449,7 @@ impl App {
             Topic::SessionDeleted => {
                 self.sessions.remove(&session_id);
                 self.outbox.forget(&session_id);
+                self.mode_writes.forget(&session_id);
                 self.parked.remove(&session_id);
                 if is_current {
                     self.new_chat();
@@ -2513,18 +2512,8 @@ impl App {
     /// A numbered mode write for `session_id` was confirmed as `mode`. True
     /// when it is now the mode on the status line.
     fn mode_confirmed(&mut self, session_id: &str, seq: u64, mode: &str) -> bool {
-        // The newest choice for this new conversation is set: no send has to
-        // set a mode first any more. An older write confirmed while a newer
-        // choice still waits leaves that choice pending.
-        if self
-            .mode_for
-            .as_ref()
-            .is_some_and(|(id, _)| id == session_id)
-            && self.mode_writes.is_latest(session_id, seq)
-            && !self.mode_writes.has_queued(session_id)
-        {
-            self.mode_for = None;
-        }
+        // The session's chosen mode is dropped by `ModeWrites` itself, once
+        // its latest write is confirmed.
         if self.current.as_deref() != Some(session_id) {
             return false;
         }

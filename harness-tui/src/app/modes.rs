@@ -4,12 +4,13 @@
 //! its outcome arrives. Writes therefore reach the engine in the order they
 //! were chosen.
 //!
-//! The first message of a new conversation reserves a write when it is
-//! submitted, before its `/skill` tokens resolve; the write itself starts
-//! only then, with the newest choice at that moment, and the message goes
-//! out only once no write of the session is pending and the last one
-//! succeeded (`ready`). So the first turn always runs under the latest mode
-//! the person chose.
+//! A new conversation keeps its chosen-but-unconfirmed mode here, keyed by
+//! its own id, until its latest write is confirmed: nothing another
+//! conversation does touches it. Its first message needs that mode: it
+//! reserves a write when it is submitted, before its `/skill` tokens
+//! resolve; the write starts only then, with the session's newest choice,
+//! and the message goes out only once the session's latest write was
+//! confirmed (`ready`). When no write can be made, it fails closed.
 //!
 //! Every issued write is numbered from one counter, and the latest number
 //! per session decides which confirmation the status line shows.
@@ -30,6 +31,12 @@ pub(crate) struct ModeWrites {
     queued: HashMap<String, String>,
     /// Whether each session's last settled write succeeded.
     last_ok: HashMap<String, bool>,
+    /// New conversations' chosen modes not confirmed yet, by session.
+    chosen: HashMap<String, String>,
+    /// Sessions whose first message needs its chosen mode set first.
+    needed: HashSet<String>,
+    /// Sessions whose latest issued write was confirmed.
+    confirmed: HashSet<String>,
 }
 
 impl ModeWrites {
@@ -46,35 +53,59 @@ impl ModeWrites {
         self.queued.contains_key(session_id)
     }
 
+    /// The mode chosen for a new conversation that is not confirmed yet.
+    pub(crate) fn chosen(&self, session_id: &str) -> Option<&str> {
+        self.chosen.get(session_id).map(String::as_str)
+    }
+
+    /// Whether the session's next message must wait for its chosen mode.
+    pub(crate) fn needs_mode(&self, session_id: &str) -> bool {
+        self.chosen.contains_key(session_id) || self.needed.contains(session_id)
+    }
+
+    /// The mode picked before the conversation had an id is now its own.
+    pub(crate) fn pick(&mut self, session_id: &str, mode: &str) {
+        self.chosen.insert(session_id.to_string(), mode.to_string());
+    }
+
     /// Number a write going on the wire now and mark it in flight.
     fn issue(&mut self, session_id: &str) -> u64 {
         self.seq += 1;
         self.latest.insert(session_id.to_string(), self.seq);
         self.in_flight.insert(session_id.to_string());
+        self.confirmed.remove(session_id);
         self.seq
     }
 
-    /// The first message of the session was submitted: its write is pending
-    /// from now on, so a choice made meanwhile waits for it.
-    pub(crate) fn reserve(&mut self, session_id: &str) {
-        self.reserved.insert(session_id.to_string());
+    /// The session's first message waits for its chosen mode. With
+    /// `reserve`, its write is pending from now on (no write is on the wire
+    /// yet), so a choice made meanwhile waits for it.
+    pub(crate) fn need(&mut self, session_id: &str, reserve: bool) {
+        self.needed.insert(session_id.to_string());
+        if reserve {
+            self.reserved.insert(session_id.to_string());
+        }
     }
 
-    /// The reserved write starts now, with the newest choice made since the
-    /// reservation, else `chosen`. Returns the mode to write and its number.
-    pub(crate) fn begin(&mut self, session_id: &str, chosen: &str) -> (String, u64) {
+    /// The reserved write starts now, with the session's newest choice: the
+    /// one queued since the reservation, else its chosen mode. `None` when
+    /// the session has neither: nothing is written, and its first message
+    /// must not go out (`ready` says so).
+    pub(crate) fn begin(&mut self, session_id: &str) -> Option<(String, u64)> {
         self.reserved.remove(session_id);
         let mode = self
             .queued
             .remove(session_id)
-            .unwrap_or_else(|| chosen.to_string());
-        (mode, self.issue(session_id))
+            .or_else(|| self.chosen.get(session_id).cloned())?;
+        Some((mode, self.issue(session_id)))
     }
 
-    /// The reservation ends without a write (a skill did not load). A choice
-    /// made meanwhile is the person's own request: it goes out now, numbered.
+    /// The reservation ends without a write (a skill did not load), and
+    /// nothing waits for the mode now. A choice made meanwhile is the
+    /// person's own request: it goes out now, numbered.
     pub(crate) fn cancel(&mut self, session_id: &str) -> Option<(String, u64)> {
         self.reserved.remove(session_id);
+        self.needed.remove(session_id);
         if self.in_flight.contains(session_id) {
             return None;
         }
@@ -82,10 +113,14 @@ impl ModeWrites {
         Some((mode, self.issue(session_id)))
     }
 
-    /// An explicit choice of `mode`. `Some(number)`: issue it now. `None`:
-    /// a write is pending, so it waits behind that one; a later choice
-    /// replaces it.
+    /// An explicit choice of `mode` for the session. It becomes the chosen
+    /// mode of a conversation still waiting for one. `Some(number)`: issue it
+    /// now. `None`: a write is pending, so it waits behind that one; a later
+    /// choice replaces it.
     pub(crate) fn choose(&mut self, session_id: &str, mode: &str) -> Option<u64> {
+        if self.needs_mode(session_id) {
+            self.pick(session_id, mode);
+        }
         if self.busy(session_id) {
             self.queued.insert(session_id.to_string(), mode.to_string());
             return None;
@@ -93,8 +128,9 @@ impl ModeWrites {
         Some(self.issue(session_id))
     }
 
-    /// The session's write on the wire settled with `ok`. Returns the queued
-    /// choice now issued, with its number.
+    /// The session's write on the wire settled with `ok`. When it was the
+    /// session's latest choice and it succeeded, that choice is confirmed.
+    /// Returns the queued choice now issued, with its number.
     pub(crate) fn settle(&mut self, session_id: &str, ok: bool) -> Option<(String, u64)> {
         self.in_flight.remove(session_id);
         self.last_ok.insert(session_id.to_string(), ok);
@@ -102,23 +138,54 @@ impl ModeWrites {
             // A reserved write takes the queued choice when it begins.
             return None;
         }
-        let mode = self.queued.remove(session_id)?;
-        Some((mode, self.issue(session_id)))
+        match self.queued.remove(session_id) {
+            Some(mode) => Some((mode, self.issue(session_id))),
+            None => {
+                if ok {
+                    self.confirmed.insert(session_id.to_string());
+                    self.chosen.remove(session_id);
+                }
+                None
+            }
+        }
     }
 
     /// Whether a message waiting for the session's mode may go out: `None`
-    /// while a write is pending, else whether the last one succeeded.
+    /// while a write is pending. For a session whose first message needs its
+    /// chosen mode, only a confirmed latest write is success; "no write
+    /// happened" is not. Other sessions send unless the last write failed.
     pub(crate) fn ready(&self, session_id: &str) -> Option<bool> {
         if self.busy(session_id) || self.has_queued(session_id) {
             return None;
         }
+        if self.needed.contains(session_id) {
+            return Some(self.confirmed.contains(session_id));
+        }
         Some(self.last_ok.get(session_id).copied().unwrap_or(true))
+    }
+
+    /// The first message went out under the confirmed mode: later ones do
+    /// not wait any more.
+    pub(crate) fn released(&mut self, session_id: &str) {
+        self.needed.remove(session_id);
     }
 
     /// Whether `seq` is the session's latest issued write: only its
     /// confirmation may set the mode the status line shows.
     pub(crate) fn is_latest(&self, session_id: &str, seq: u64) -> bool {
         self.latest.get(session_id) == Some(&seq)
+    }
+
+    /// The session is gone.
+    pub(crate) fn forget(&mut self, session_id: &str) {
+        self.latest.remove(session_id);
+        self.in_flight.remove(session_id);
+        self.reserved.remove(session_id);
+        self.queued.remove(session_id);
+        self.last_ok.remove(session_id);
+        self.chosen.remove(session_id);
+        self.needed.remove(session_id);
+        self.confirmed.remove(session_id);
     }
 }
 
@@ -133,16 +200,73 @@ mod tests {
         }
     }
 
+    /// A new conversation with `mode` chosen submits its first message.
+    fn first_message(writes: &mut ModeWrites, session_id: &str, mode: &str) {
+        writes.pick(session_id, mode);
+        writes.need(session_id, true);
+    }
+
+    #[test]
+    fn a_first_send_waits_for_its_own_mode_while_another_conversation_picks_one() {
+        let mut writes = ModeWrites::default();
+        // A's first message resolves a skill, with `full` chosen for A.
+        first_message(&mut writes, "a", "full");
+        // The person starts conversation B and picks `manual` there.
+        writes.pick("b", "manual");
+        // A's skills resolved: A's write is A's choice.
+        let Some((mode, _)) = writes.begin("a") else {
+            panic!("A lost its chosen mode");
+        };
+        assert_eq!((mode.as_str(), writes.ready("a")), ("full", None));
+        writes.settle("a", true);
+        assert_eq!(
+            (writes.ready("a"), writes.chosen("a"), writes.chosen("b")),
+            (Some(true), None, Some("manual"))
+        );
+    }
+
+    #[test]
+    fn a_session_that_reserved_a_write_and_has_no_confirmed_write_never_sends() {
+        // No mode can be found for it: nothing is written, nothing sent.
+        let mut lost = ModeWrites::default();
+        lost.need("a", true);
+        assert_eq!(lost.begin("a"), None);
+        // Its write failed: nothing sent, and the mode stays retryable.
+        let mut failed = ModeWrites::default();
+        first_message(&mut failed, "a", "full");
+        failed.begin("a");
+        failed.settle("a", false);
+        assert_eq!(
+            (lost.ready("a"), failed.ready("a"), failed.chosen("a")),
+            (Some(false), Some(false), Some("full"))
+        );
+    }
+
+    #[test]
+    fn a_retry_after_a_confirmed_explicit_choice_sends_without_another_write() {
+        let mut writes = ModeWrites::default();
+        first_message(&mut writes, "s", "full");
+        writes.begin("s");
+        writes.settle("s", false);
+        // The person picks `auto` for this conversation, and it is set.
+        assert!(writes.choose("s", "auto").is_some());
+        writes.settle("s", true);
+        // The retried first message finds the mode already confirmed.
+        writes.need("s", true);
+        assert_eq!((writes.begin("s"), writes.ready("s")), (None, Some(true)));
+    }
+
     #[test]
     fn the_first_send_waits_for_a_choice_made_while_its_skills_load() {
         let mut writes = ModeWrites::default();
         let mut shown = None;
-        // Enter with `full` chosen: the first message resolves its skills.
-        writes.reserve("s");
+        first_message(&mut writes, "s", "full");
         assert_eq!(writes.choose("s", "manual"), None);
         assert_eq!(writes.ready("s"), None);
         // Skills resolved: the write takes the newest choice, not `full`.
-        let (mode, seq) = writes.begin("s", "full");
+        let Some((mode, seq)) = writes.begin("s") else {
+            panic!("no write began");
+        };
         assert_eq!((mode.as_str(), writes.ready("s")), ("manual", None));
         confirm(&writes, &mut shown, seq, &mode);
         assert_eq!(writes.settle("s", true), None);
@@ -157,8 +281,10 @@ mod tests {
     fn a_choice_made_while_the_first_write_is_on_the_wire_is_written_before_the_send() {
         let mut writes = ModeWrites::default();
         let mut shown = None;
-        writes.reserve("s");
-        let (full, first) = writes.begin("s", "full");
+        first_message(&mut writes, "s", "full");
+        let Some((full, first)) = writes.begin("s") else {
+            panic!("no write began");
+        };
         assert_eq!(writes.choose("s", "manual"), None);
         confirm(&writes, &mut shown, first, &full);
         let Some((manual, second)) = writes.settle("s", true) else {
@@ -177,28 +303,19 @@ mod tests {
     #[test]
     fn with_no_newer_choice_the_first_write_completes_before_the_send() {
         let mut writes = ModeWrites::default();
-        writes.reserve("s");
+        first_message(&mut writes, "s", "full");
         assert_eq!(writes.ready("s"), None);
-        let (mode, _) = writes.begin("s", "full");
-        assert_eq!((mode.as_str(), writes.ready("s")), ("full", None));
+        let mode = writes.begin("s").map(|(mode, _)| mode);
+        assert_eq!((mode.as_deref(), writes.ready("s")), (Some("full"), None));
         writes.settle("s", true);
         assert_eq!(writes.ready("s"), Some(true));
-    }
-
-    #[test]
-    fn a_failed_last_write_with_no_newer_choice_sends_nothing() {
-        let mut writes = ModeWrites::default();
-        writes.reserve("s");
-        writes.begin("s", "full");
-        writes.settle("s", false);
-        assert_eq!(writes.ready("s"), Some(false));
     }
 
     #[test]
     fn a_skill_failure_does_not_supersede_a_pending_explicit_choice() {
         let mut writes = ModeWrites::default();
         let mut shown = None;
-        writes.reserve("s");
+        first_message(&mut writes, "s", "auto");
         assert_eq!(writes.choose("s", "full"), None);
         // A skill did not load: no first-send write, but the choice stands.
         let Some((mode, seq)) = writes.cancel("s") else {
@@ -215,7 +332,7 @@ mod tests {
             panic!("an idle session issues a choice at once");
         };
         writes.settle("s", true);
-        writes.reserve("s");
+        writes.need("s", true);
         assert_eq!(writes.cancel("s"), None);
         assert!(writes.is_latest("s", explicit));
     }
