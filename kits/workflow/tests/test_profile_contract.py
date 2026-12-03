@@ -312,17 +312,16 @@ class ProfileContractTests(unittest.TestCase):
             "a node on one ends in `node_errors` with an error that names a usage limit, a failed sign-in (`authentication needs attention`, `auth_expired`, `provider <id> not configured`, `Sign in again`) or a refused or unknown model",
             "**A failed model's nodes run again, alone.**",
             "send the failed run's request again with three changes: the failed run's label + `-2`; `\"from_run\":\"<the failed run's id>\"`;",
-            "on each node that did not finish (a fanout node: one of its copies did not), each node after one (it reads one through `reads` or `fanout`, directly or through another node) and each node of a loop, where a pinned tier and a function node still pass none.",
-            "Every other node keeps the `model` it ran on: the worker reuses only a node that finished and is unchanged.",
-            # The worker never reuses a loop: its work node runs again, so it moves off a skipped model too.
-            "The worker never reuses a loop: a check with a `loop` runs again from its first pass, its work node too, even one that finished on a model now skipped (a batch run with a `loop` reuses none of its nodes).",
+            "on each node that did not finish (a fanout node: one of its copies did not) and each node after one (it reads one through `reads` or `fanout`, directly or through another node), where a pinned tier and a function node still pass none.",
+            # Only the design run and the review rerun: a batch run is all loop nodes, which the worker never reuses.
+            "Only the design run and the branch review run again this way (labels `plan-2` and `review-2`); a wave or a batch run never does: Steps D and E handle its failed nodes.",
+            "Every other node keeps the `model` it ran on: the worker reuses only a node that finished and is unchanged, so it runs none of them again.",
             "The pointer's `active` for it has the kind of the run it replaces",
             "its result holds every output node, the reused ones included.",
             "It is that run's one rerun",
             "start its rerun (A failed model's nodes run again, Models: label `plan-2`; its `baseline`, when `reused_nodes` does not list it, ran again",
             "start its rerun before you read the review (A failed model's nodes run again, Models: label `review-2`: the critic and `findings` are reused, and every refuter runs again; with `votes` other than `1`, every lens copy and the four count nodes after them)",
             "`output` and, in a rerun only, `from_run` (Models)"])
-        self.assertEqual(self.profile.count("so it runs none of them again"), 0)
         # Each rerun is one rule in Models, pointed to from Step A.7 and the review.
         self.assertEqual(self.profile.count("**A failed model's nodes run again, alone.**"), 1)
         self.assertEqual(self.profile.count("(A failed model's nodes run again, Models:"), 2)
@@ -947,9 +946,9 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_changelog_describes_0127(self):
         changelog = (KIT / "CHANGELOG.md").read_text()
-        self.assertIn("# Changelog\n\n## 0.1.27\n\n- **A rerun says what it runs again.**", changelog)
+        self.assertIn("# Changelog\n\n## 0.1.27\n\n- **Only a design run or a review runs again from the failed run.**", changelog)
         section = changelog.split("\n## 0.1.27\n", 1)[1].split("\n## 0.1.26\n", 1)[0]
-        self.assertHasAll(section, ["`from_run`", "never reuses a loop", "gives each node of a loop the model resolved after the skip",
+        self.assertHasAll(section, ["`from_run`", "never reuses a loop", "a wave or a batch run is never sent again this way",
                                     "**No invented notifications.**",
                                     "`[notification] workflow …`", "`authentication needs attention`",
                                     "The kit's worker floors do not change."])
