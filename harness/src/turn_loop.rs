@@ -7708,6 +7708,7 @@ mod tests {
             entry_id: "e".into(),
             origin: None,
             channel: None,
+            turn_opts: None,
             queued_at: 0,
         }
     }

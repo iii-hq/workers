@@ -54,6 +54,9 @@ pub struct RecoveryKicks {
     pub turns: Arc<Notify>,
     /// Function-registry (with schemas) and skill catalog refresh.
     pub catalog: Arc<Notify>,
+    /// The liveness check of turns other harnesses run; a started foreign
+    /// turn rings it too.
+    pub ext_turns: Arc<Notify>,
 }
 
 /// Process-wide engine change generation, bumped on every

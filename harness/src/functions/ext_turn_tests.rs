@@ -1,0 +1,654 @@
+//! Foreign turns over an isolated SDK transport, never a live engine. The
+//! mock follows `send_delivery_tests.rs`, with an owning worker `acp-fake`.
+use super::*;
+use crate::config::WorkerConfig;
+use crate::functions::send::handle;
+use futures_util::{SinkExt, StreamExt};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct Data {
+    state: BTreeMap<(String, String), Value>,
+    messages: BTreeMap<String, Vec<Value>>,
+    calls: Vec<(String, Value)>,
+    /// `session::get` answers null: the session does not exist.
+    gone: bool,
+    /// The stored `harness` `session::get` answers; unset, it is absent.
+    harness: Value,
+    /// The stored `harness` `session::ensure` answers; unset, `harness`.
+    ensured_harness: Value,
+    /// `acp-fake::harness::turn` answers an error.
+    fail_turn: bool,
+}
+impl Data {
+    fn get(&self, scope: &str, key: &str) -> Value {
+        self.state
+            .get(&(scope.into(), key.into()))
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+    fn rpc(&mut self, function: &str, p: &Value, action: &Value) -> Result<Value, String> {
+        self.calls.push((function.into(), p.clone()));
+        if action["type"] == "enqueue" {
+            return Ok(json!({"message_receipt_id":"inert"}));
+        }
+        let scope = p["scope"].as_str().unwrap_or_default();
+        let key = p["key"].as_str().unwrap_or_default();
+        let session = p["session_id"].as_str().unwrap_or_default();
+        match function {
+            "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
+            "state::set" => {
+                self.state
+                    .insert((scope.into(), key.into()), p["value"].clone());
+                Ok(json!({}))
+            }
+            "state::delete" => {
+                self.state.remove(&(scope.into(), key.into()));
+                Ok(json!({}))
+            }
+            "state::list" | "harness::state::list" => Ok(json!(
+                self.state
+                    .iter()
+                    .filter(|((s, _), _)| s == scope)
+                    .map(|(_, v)| v)
+                    .collect::<Vec<_>>()
+            )),
+            "harness::state::compare-and-set" => {
+                let old = self.get(scope, key);
+                let swapped = old == p["expected"];
+                if swapped {
+                    self.state
+                        .insert((scope.into(), key.into()), p["value"].clone());
+                }
+                Ok(json!({"swapped":swapped,"current":old}))
+            }
+            "session::get" if self.gone => Ok(Value::Null),
+            "session::get" => {
+                Ok(json!({"meta":{"session_id":session,"metadata":{},"harness":self.harness}}))
+            }
+            "session::ensure" => {
+                let harness = if self.ensured_harness.is_null() {
+                    &self.harness
+                } else {
+                    &self.ensured_harness
+                };
+                Ok(
+                    json!({"created":false,"meta":{"session_id":session,"metadata":{},"harness":harness}}),
+                )
+            }
+            "session::create" => Ok(json!({"session_id":"s-new"})),
+            "session::set-meta" | "session::set-status" => Ok(json!({})),
+            "session::append" => {
+                let id = p["entry_id"].as_str().ok_or("entry id missing")?;
+                let entries = self.messages.entry(session.into()).or_default();
+                if !entries.iter().any(|e| e["entry_id"] == id) {
+                    entries.push(json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]}));
+                }
+                Ok(json!({"entry_id":id}))
+            }
+            "acp-fake::harness::describe" => {
+                Ok(json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready"}))
+            }
+            "acp-fake::harness::turn" if self.fail_turn => Err("no agent here".into()),
+            "acp-fake::harness::turn" => Ok(json!({"accepted":true})),
+            "acp-fake::harness::cancel" => Ok(json!({"cancelling":true})),
+            "acp-fake::harness::answer" => Ok(json!({"delivered":true})),
+            "engine::workers::register" => Ok(json!({"success":true})),
+            "engine::functions::list" => Ok(json!({"functions":[]})),
+            "state::claim-namespace" => Ok(json!({"claimed":true})),
+            _ => Err(format!("unexpected isolated foreign-turn RPC {function}")),
+        }
+    }
+}
+struct Stack {
+    deps: Deps,
+    data: Arc<Mutex<Data>>,
+    server: tokio::task::JoinHandle<()>,
+}
+impl Drop for Stack {
+    fn drop(&mut self) {
+        self.deps.iii.shutdown();
+        self.server.abort();
+    }
+}
+impl Stack {
+    async fn new() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let data = Arc::new(Mutex::new(Data::default()));
+        let shared = data.clone();
+        let (ready, wait) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            socket.send(tokio_tungstenite::tungstenite::Message::Text(json!({"type":"workerregistered","worker_id":"ext-turn-offline","features":["observe.v1","observe.v2","local-dispatch.v1"]}).to_string().into())).await.unwrap();
+            let _ = ready.send(());
+            let mut revision = 0_u64;
+            while let Some(Ok(frame)) = socket.next().await {
+                let Ok(text) = frame.to_text() else { continue };
+                let Ok(request) = serde_json::from_str::<Value>(text) else {
+                    continue;
+                };
+                let reply = if request["type"] == "registerfunction" {
+                    revision += 1;
+                    json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":true,"observers":[]})
+                } else if request["type"] == "invokefunction" {
+                    let function = request["function_id"].as_str().unwrap();
+                    let result =
+                        shared
+                            .lock()
+                            .unwrap()
+                            .rpc(function, &request["data"], &request["action"]);
+                    let mut reply = json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function});
+                    match result {
+                        Ok(value) => reply["result"] = value,
+                        Err(error) => {
+                            reply["error"] = json!({"code":"offline_denied","message":error})
+                        }
+                    }
+                    reply
+                } else {
+                    continue;
+                };
+                if socket
+                    .send(tokio_tungstenite::tungstenite::Message::Text(
+                        reply.to_string().into(),
+                    ))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let iii = Arc::new(iii_sdk::register_worker(
+            &url,
+            iii_sdk::InitOptions::default(),
+        ));
+        wait.await.unwrap();
+        let deps = Deps::new(
+            iii.clone(),
+            Arc::new(tokio::sync::RwLock::new(Arc::new(WorkerConfig {
+                session_timeout_ms: 1000,
+                ..Default::default()
+            }))),
+            crate::discovery::new_cell(),
+            crate::skills::new_cell(),
+            crate::events::TurnEvents::register(&iii),
+            crate::hooks::HookRegistry::register(&iii),
+        );
+        Self { deps, data, server }
+    }
+    /// `acp-fake`'s functions in the registry snapshot routing reads.
+    async fn with_fake_worker(self) -> Self {
+        crate::discovery::apply_with_internal(
+            &self.deps.functions,
+            vec![],
+            Some(BTreeSet::from(
+                [
+                    "acp-fake::harness::describe",
+                    "acp-fake::harness::turn",
+                    "acp-fake::harness::cancel",
+                ]
+                .map(String::from),
+            )),
+        )
+        .await;
+        self
+    }
+    fn calls(&self, function: &str) -> Vec<Value> {
+        self.data
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|(f, _)| f == function)
+            .map(|(_, p)| p.clone())
+            .collect()
+    }
+    fn appended(&self, session: &str) -> Vec<Value> {
+        self.data
+            .lock()
+            .unwrap()
+            .messages
+            .get(session)
+            .cloned()
+            .unwrap_or_default()
+    }
+    async fn record(&self, session: &str) -> ExtTurnRecord {
+        get_record(&self.deps, session).await.unwrap().unwrap()
+    }
+}
+
+fn request(value: Value) -> SendRequest {
+    serde_json::from_value(value).unwrap()
+}
+
+fn foreign_session(stack: &Stack) {
+    stack.data.lock().unwrap().harness = json!("acp-fake");
+}
+
+// Prevents: a foreign send that never reaches the owning worker, or reaches
+// it without the inputs the person picked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_foreign_send_appends_records_and_calls_the_worker() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+
+    let response = handle(
+        &stack.deps,
+        request(json!({
+            "session_id": "s1", "message": "hello", "model": "m", "provider": "acp-fake",
+            "idempotency_key": "k1",
+            "options": { "thinking_level": "high", "metadata": { "fs_scope": { "root": "/work" } } }
+        })),
+    )
+    .await
+    .unwrap();
+
+    let record = stack.record("s1").await;
+    assert!(response.accepted);
+    assert_eq!(response.session_id, "s1");
+    assert_eq!(response.turn_id, record.turn_id);
+    assert_eq!(record.status, TurnStatus::Running);
+    assert_eq!(
+        (
+            record.namespace.as_str(),
+            record.name.as_str(),
+            record.worker.as_str()
+        ),
+        ("acp-fake", "Fake", "fake")
+    );
+    let appended = stack.appended("s1");
+    assert_eq!(appended.len(), 1);
+    assert_eq!(appended[0]["entry_id"], "e_idem_k1");
+    assert_eq!(
+        stack.calls("acp-fake::harness::turn"),
+        vec![json!({
+            "session_id": "s1", "turn_id": record.turn_id, "harness": "acp-fake",
+            "message": appended[0]["message"], "user_entry_id": "e_idem_k1",
+            "model": "m", "provider": "acp-fake", "thinking_level": "high", "cwd": "/work"
+        })]
+    );
+    assert_eq!(
+        stack.calls("session::set-status"),
+        vec![json!({"session_id":"s1","status":"working","reason":"waiting for Fake"})]
+    );
+}
+
+// Prevents: the hole where a send without `harness` to a foreign session
+// runs iii's loop there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_without_harness_to_a_foreign_session_runs_there() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 1);
+    let calls = stack.data.lock().unwrap().calls.clone();
+    assert!(
+        !calls.iter().any(|(f, _)| f.starts_with("router::")),
+        "{calls:?}"
+    );
+    assert!(
+        crate::state::get_turn(&stack.deps.iii, "s1", 1000)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_foreign_session_is_created_with_its_harness() {
+    let stack = Stack::new().await.with_fake_worker().await;
+
+    let response = handle(
+        &stack.deps,
+        request(json!({ "message": "hello", "harness": "acp-fake" })),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(response.session_id, "s-new");
+    assert_eq!(stack.calls("session::create")[0]["harness"], "acp-fake");
+    assert_eq!(
+        stack.calls("acp-fake::harness::turn")[0]["session_id"],
+        "s-new"
+    );
+    assert_eq!(stack.record("s-new").await.turn_id, response.turn_id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_idempotency_key_answers_the_first_response() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let send = || {
+        handle(
+            &stack.deps,
+            request(json!({ "session_id": "s1", "message": "hello", "idempotency_key": "k1" })),
+        )
+    };
+
+    let first = send().await.unwrap();
+    let again = send().await.unwrap();
+
+    assert_eq!(first.deduplicated, None);
+    assert_eq!(again.deduplicated, Some(true));
+    assert_eq!(again.turn_id, first.turn_id);
+    assert_eq!(stack.calls("session::append").len(), 1);
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 1);
+}
+
+// Prevents: a second writer in the transcript while the agent writes its
+// turn, and a queued message that runs on the previous send's model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_while_a_turn_runs_is_queued_not_appended() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let first = handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "first", "model": "m" })),
+    )
+    .await
+    .unwrap();
+
+    let queued = handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "second", "model": "m2" })),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(queued.queued, Some(true));
+    assert_eq!(queued.turn_id, first.turn_id);
+    assert_eq!(stack.calls("session::append").len(), 1);
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 1);
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].channel,
+        Some(crate::functions::send::DeliveryChannel::Direct)
+    );
+    assert_eq!(rows[0].entry_id, ids::queued_entry_id(&rows[0].id));
+    assert_eq!(
+        rows[0].turn_opts.as_ref().and_then(|o| o.model.as_deref()),
+        Some("m2")
+    );
+    assert_eq!(stack.record("s1").await.model.as_deref(), Some("m"));
+}
+
+// Prevents: a session stuck `working` when its worker never took the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_start_fails_the_turn_with_a_notice() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().fail_turn = true;
+
+    let response = handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+
+    let record = stack.record("s1").await;
+    assert_eq!(record.turn_id, response.turn_id);
+    assert_eq!(record.status, TurnStatus::Failed);
+    let reason = record.reason.clone().unwrap();
+    assert!(
+        reason.starts_with("Fake did not start the turn: ") && reason.contains("no agent here"),
+        "{reason}"
+    );
+    let last_status = stack.calls("session::set-status").pop().unwrap();
+    assert_eq!(last_status["status"], "error");
+    assert_eq!(last_status["reason"], reason.as_str());
+    let notice = stack
+        .appended("s1")
+        .into_iter()
+        .find(|e| e["entry_id"] == format!("e_{}_error", record.turn_id))
+        .expect("error notice");
+    assert_eq!(notice["custom"]["custom_type"], "error");
+    assert_eq!(notice["custom"]["data"]["code"], "harness_start_failed");
+    assert_eq!(notice["custom"]["data"]["message"], reason.as_str());
+    assert_eq!(notice["origin"]["turn_id"], record.turn_id.as_str());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compact_is_refused_on_a_foreign_harness() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+
+    let error = handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "/compact" })),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(
+        error.rejected_code().as_deref(),
+        Some("unsupported_by_harness")
+    );
+    let text = error.to_string();
+    assert!(text.contains("Fake does not support /compact."), "{text}");
+    assert!(text.contains("\"what\":\"compact\""), "{text}");
+    assert!(stack.calls("session::append").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stored_harness_that_differs_is_a_mismatch() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    {
+        // Another client ensured the session after the route was read.
+        let mut data = stack.data.lock().unwrap();
+        data.gone = true;
+        data.ensured_harness = json!("acp-other");
+    }
+
+    let error = handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello", "harness": "acp-fake" })),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    assert!(stack.calls("session::append").is_empty());
+    assert!(stack.calls("acp-fake::harness::turn").is_empty());
+}
+
+// Prevents: a durable answer that resurrects a deleted session in its worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn require_existing_session_refuses_a_new_foreign_session() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    stack.data.lock().unwrap().gone = true;
+
+    for session in [json!(null), json!("s-unknown")] {
+        let error = handle(
+            &stack.deps,
+            request(json!({
+                "session_id": session, "message": "hello", "harness": "acp-fake",
+                "options": { "require_existing_session": true }
+            })),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("require_existing_session"),
+            "{error}"
+        );
+    }
+    assert!(stack.calls("session::create").is_empty());
+    assert!(stack.calls("session::ensure").is_empty());
+    assert!(stack.calls("acp-fake::harness::turn").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
+    let stack = Stack::new().await;
+    foreign_session(&stack);
+    let finished = ExtTurnRecord {
+        session_id: "s1".into(),
+        turn_id: "t_old".into(),
+        harness: "acp-fake".into(),
+        namespace: "acp-fake".into(),
+        name: "Fake".into(),
+        worker: "fake".into(),
+        status: TurnStatus::Completed,
+        stopping: false,
+        started_at: 1,
+        last_report_at: None,
+        context: None,
+        model: None,
+        provider: None,
+        thinking_level: None,
+        cwd: None,
+        reason: None,
+        result_error: None,
+    };
+    assert!(
+        swap_record(&stack.deps, None, Some(&finished))
+            .await
+            .unwrap()
+    );
+
+    let error = handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(
+        error.rejected_code().as_deref(),
+        Some("harness_unavailable")
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("Fake is not available: the fake worker is not running."),
+        "{error}"
+    );
+    assert!(stack.calls("session::append").is_empty());
+}
+
+// Prevents: queued messages stranded behind a start that failed, and a
+// queued turn that runs on the previous send's model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_turn_starts_each_queued_message_until_one_runs() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let first = handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "first", "model": "m" })),
+    )
+    .await
+    .unwrap();
+    for (text, model) in [("second", "m2"), ("third", "m3")] {
+        handle(
+            &stack.deps,
+            request(json!({ "session_id": "s1", "message": text, "model": model })),
+        )
+        .await
+        .unwrap();
+    }
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap();
+    stack.data.lock().unwrap().fail_turn = true;
+
+    let end = TurnEnd {
+        status: TurnStatus::Completed,
+        reason: None,
+        result_error: None,
+        error_notice: None,
+        context: None,
+        harness_ended: false,
+    };
+    let _guard = stack.deps.locks.guard("s1").await;
+    assert!(
+        finalize_locked(&stack.deps, "s1", &first.turn_id, end.clone())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !finalize_locked(&stack.deps, "s1", &first.turn_id, end)
+            .await
+            .unwrap(),
+        "a turn ends once"
+    );
+
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 3);
+    for (call, row) in turns[1..].iter().zip(&rows) {
+        assert_eq!(call["user_entry_id"], row.entry_id.as_str());
+        assert_eq!(
+            call["model"].as_str(),
+            row.turn_opts.as_ref().unwrap().model.as_deref()
+        );
+    }
+    assert!(
+        crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let last = stack.record("s1").await;
+    assert_eq!(last.turn_id, turns[2]["turn_id"].as_str().unwrap());
+    assert_eq!(last.status, TurnStatus::Failed);
+    // Two sends in one millisecond queue in id order, so the last row is
+    // read from the queue, not assumed.
+    assert_eq!(last.model, rows[1].turn_opts.as_ref().unwrap().model);
+}
+
+#[test]
+fn the_foreign_context_meter_never_goes_below_zero() {
+    let record = ExtTurnRecord {
+        session_id: "s1".into(),
+        turn_id: "t".into(),
+        harness: "acp-fake".into(),
+        namespace: "acp-fake".into(),
+        name: "Fake".into(),
+        worker: "fake".into(),
+        status: TurnStatus::Running,
+        stopping: false,
+        started_at: 1,
+        last_report_at: Some(7),
+        context: Some(ReportedContext {
+            used: 300,
+            size: 200,
+        }),
+        model: None,
+        provider: None,
+        thinking_level: None,
+        cwd: None,
+        reason: None,
+        result_error: None,
+    };
+    let snapshot = foreign_snapshot(&record).unwrap();
+    assert_eq!(
+        (snapshot.total, snapshot.usable, snapshot.free),
+        (300, 200, 0)
+    );
+    assert_eq!(
+        (snapshot.model.as_str(), snapshot.provider.as_deref()),
+        ("acp-fake", Some("acp-fake"))
+    );
+    assert_eq!(snapshot.timestamp, 7);
+    assert!(
+        foreign_snapshot(&ExtTurnRecord {
+            context: None,
+            ..record
+        })
+        .is_none()
+    );
+}

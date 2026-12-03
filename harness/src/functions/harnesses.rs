@@ -678,22 +678,6 @@ pub fn session_harness(harness: Option<&str>, metadata: Option<&Map<String, Valu
         .to_string()
 }
 
-/// `harness::send` runs only this worker's own loop: a request naming
-/// another harness is refused before anything is written.
-pub fn check_send_harness(harness: Option<&str>) -> Result<(), HarnessError> {
-    match harness {
-        None => Ok(()),
-        Some(III) => Ok(()),
-        Some(other) => Err(HarnessError::rejected(
-            "unsupported_harness",
-            format!(
-                "harness::send runs only the iii harness; {other:?} cannot run a conversation on this engine yet"
-            ),
-            json!({ "harness": other, "supported": [III] }),
-        )),
-    }
-}
-
 /// A send that names `iii` for a session another harness runs is refused: a
 /// conversation keeps the harness it started in.
 pub fn check_session_harness(
@@ -865,11 +849,19 @@ pub async fn resolve_route(
     };
     let Some(target) = target else {
         let stored_harness = stored.as_ref().and_then(|s| s.harness.as_deref());
-        if stored_harness == Some(harness.as_str()) {
-            // Its worker is gone, or its entry was removed or disabled.
+        if let (Some(id), true) = (session_id, stored_harness == Some(harness.as_str())) {
+            // Its worker is gone, or its entry was removed or disabled; the
+            // session's last foreign turn still knows what it was called.
+            let message = match super::ext_turn::get_record(deps, id).await? {
+                Some(last) => format!(
+                    "{} is not available: the {} worker is not running.",
+                    last.name, last.worker
+                ),
+                None => format!("{harness} is not available: its worker is not running."),
+            };
             return Err(HarnessError::rejected(
                 "harness_unavailable",
-                format!("{harness} is not available: its worker is not running."),
+                message,
                 json!({ "harness": harness }),
             ));
         }
@@ -1116,21 +1108,6 @@ mod tests {
         assert_eq!(
             session_harness(None, json!({ "agent": "" }).as_object()),
             "iii"
-        );
-    }
-
-    #[test]
-    fn send_accepts_only_iii() {
-        assert!(check_send_harness(None).is_ok());
-        assert!(check_send_harness(Some("iii")).is_ok());
-        let error = check_send_harness(Some("codex")).unwrap_err();
-        assert_eq!(
-            error.rejected_code().as_deref(),
-            Some("unsupported_harness")
-        );
-        assert!(
-            error.to_string().contains("\"supported\":[\"iii\"]"),
-            "{error}"
         );
     }
 

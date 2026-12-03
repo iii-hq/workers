@@ -1,0 +1,648 @@
+//! A conversation that runs in another harness (tech-specs acp-client 6.3).
+//!
+//! The harness worker keeps a foreign turn's record, idempotency, queue,
+//! session status and turn events; the owning worker runs the agent and
+//! writes everything it says. One row per session in [`SCOPE`]: the last
+//! turn's row stays after it ends, so `harness::status` answers between
+//! turns. iii's `TurnRecord` and loop never see these rows, and the harness
+//! appends to the transcript only between turns, so two writers never append
+//! at once.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use iii_sdk::protocol::CallRequest;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::harnesses::{ForeignTarget, III, TURN_SUFFIX};
+use super::send::{DeliveryChannel, SendRequest, SendResponse};
+use crate::clients::session::StoredSession;
+use crate::context_snapshot::ContextSnapshotV1;
+use crate::deps::Deps;
+use crate::error::HarnessError;
+use crate::ids;
+use crate::state::QueuedMessage;
+use crate::types::message::AgentMessage;
+use crate::types::model::ThinkingLevel;
+use crate::types::turn::{IdemRecord, TurnStatus};
+
+pub const SCOPE: &str = "harness_ext_turn";
+
+/// How long `<namespace>::harness::turn` may take to accept a turn. The
+/// worker answers before it starts the agent, so this only catches a worker
+/// that is gone.
+pub const TURN_START_TIMEOUT_MS: u64 = 10_000;
+
+/// What a send named for its turn, passed to the owning worker as is. A
+/// queued message keeps its own, so it runs with what its send named.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnOpts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<ThinkingLevel>,
+    /// The session's working folder (`options.metadata.fs_scope.root`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+/// The context window as the owning worker last reported it, in tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportedContext {
+    pub used: u64,
+    pub size: u64,
+}
+
+/// A session's foreign turn. `name` and `worker` are the described ones, for
+/// messages a person reads; the turn inputs are reused by a queued message
+/// that carries none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtTurnRecord {
+    pub session_id: String,
+    pub turn_id: String,
+    pub harness: String,
+    pub namespace: String,
+    pub name: String,
+    pub worker: String,
+    pub status: TurnStatus,
+    #[serde(default)]
+    pub stopping: bool,
+    pub started_at: i64,
+    #[serde(default)]
+    pub last_report_at: Option<i64>,
+    #[serde(default)]
+    pub context: Option<ReportedContext>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub thinking_level: Option<ThinkingLevel>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub result_error: Option<String>,
+}
+
+impl ExtTurnRecord {
+    fn opts(&self) -> TurnOpts {
+        TurnOpts {
+            model: self.model.clone(),
+            provider: self.provider.clone(),
+            thinking_level: self.thinking_level,
+            cwd: self.cwd.clone(),
+        }
+    }
+
+    fn target(&self) -> ForeignTarget {
+        ForeignTarget {
+            harness: self.harness.clone(),
+            namespace: self.namespace.clone(),
+            name: self.name.clone(),
+            worker: self.worker.clone(),
+        }
+    }
+}
+
+/// How a foreign turn ends.
+#[derive(Debug, Clone)]
+pub struct TurnEnd {
+    pub status: TurnStatus,
+    pub reason: Option<String>,
+    pub result_error: Option<String>,
+    /// The code of the error notice the harness writes, for an end the
+    /// worker did not write a message for.
+    pub error_notice: Option<String>,
+    pub context: Option<ReportedContext>,
+    /// The harness ended the turn without a report from the worker (a failed
+    /// start, the Stop deadline, the liveness check).
+    pub harness_ended: bool,
+}
+
+/// Per-process state of foreign turns.
+#[derive(Clone, Default)]
+pub struct ExtTurns {
+    /// The Stop deadline of each session being stopped ([`stop_timer_id`]).
+    pub stop_timers: crate::timer::OneShots,
+    /// Since when (epoch ms) each namespace's turn function has been out of
+    /// the registry.
+    pub absent_since: Arc<Mutex<HashMap<String, i64>>>,
+}
+
+/// The [`ExtTurns::stop_timers`] id of a session's Stop deadline.
+pub(crate) fn stop_timer_id(session_id: &str) -> String {
+    format!("ext-stop:{session_id}")
+}
+
+pub async fn get_record(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Option<ExtTurnRecord>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let value = crate::state::state_get(&deps.iii, SCOPE, session_id, timeout).await?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(|e| HarnessError::State(format!("malformed {SCOPE} row {session_id}: {e}")))
+}
+
+pub async fn list_records(deps: &Deps) -> Result<Vec<ExtTurnRecord>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    crate::state::list_values(&deps.iii, SCOPE, timeout).await
+}
+
+/// Replace `before` with `after` only if the row still holds `before`
+/// (`None` before: only if there is no row; `None` after: delete). Every
+/// write of this scope goes through here: the public `state::set` and
+/// `state::delete` cannot reach a claimed scope.
+pub(crate) async fn swap_record(
+    deps: &Deps,
+    before: Option<&ExtTurnRecord>,
+    after: Option<&ExtTurnRecord>,
+) -> Result<bool, HarnessError> {
+    let Some(session_id) = after.or(before).map(|r| r.session_id.clone()) else {
+        return Ok(true);
+    };
+    let encode = |record: &ExtTurnRecord| {
+        serde_json::to_value(record)
+            .map_err(|e| HarnessError::State(format!("{SCOPE} serialize: {e}")))
+    };
+    let expected = before.map(encode).transpose()?;
+    let value = after.map(encode).transpose()?.unwrap_or(Value::Null);
+    let timeout = deps.cfg().await.session_timeout_ms;
+    Ok(
+        crate::state::cas_value(&deps.iii, SCOPE, &session_id, expected, value, timeout)
+            .await?
+            .is_none(),
+    )
+}
+
+/// `harness::send` for a harness another worker runs (6.3 steps 1 to 5).
+/// Of the send's options only `thinking_level`, `require_existing_session`
+/// and `metadata.fs_scope.root` apply; the rest belong to iii's loop.
+pub async fn send(
+    deps: &Deps,
+    req: SendRequest,
+    target: ForeignTarget,
+    stored: Option<StoredSession>,
+) -> Result<SendResponse, HarnessError> {
+    let options = req.options.clone().unwrap_or_default();
+    if options.require_existing_session && (req.session_id.is_none() || stored.is_none()) {
+        return Err(HarnessError::InvalidRequest(
+            "require_existing_session needs an existing session_id".into(),
+        ));
+    }
+    if let (Some(id), Some(stored)) = (req.session_id.as_deref(), stored.as_ref()) {
+        super::send::ensure_writable(&stored.metadata, id)?;
+    }
+    let cfg = deps.cfg().await;
+    // Taken before the idempotency read, so a retried send waits for the
+    // first one's answer instead of racing it.
+    let mut guard = match req.session_id.as_deref() {
+        Some(id) => Some(deps.locks.guard(id).await),
+        None => None,
+    };
+    if let Some(key) = &req.idempotency_key
+        && let Some(first) = crate::state::get_idem(&deps.iii, key, cfg.session_timeout_ms).await?
+    {
+        super::send::validate_idempotency_session(&first, req.session_id.as_deref())?;
+        let mut response = accepted(first.session_id, first.turn_id);
+        response.deduplicated = Some(true);
+        return Ok(response);
+    }
+    let message = super::send::normalize_message(req.message)?;
+    let opts = TurnOpts {
+        model: req.model,
+        provider: req.provider,
+        thinking_level: options.thinking_level,
+        cwd: options
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get(crate::types::turn::FS_SCOPE_KEY))
+            .and_then(|scope| scope.get(crate::types::turn::FS_SCOPE_ROOT_KEY))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    };
+    let init = req.session.unwrap_or_default();
+    let session = deps.session().await;
+    let topology = deps.topology.lock().await;
+    let session_id = match req.session_id {
+        Some(id) => {
+            super::delete_session_tree::ensure_live(deps, &id).await?;
+            // A send that requires an existing session never ensures it:
+            // that would bring a deleted one back.
+            if !options.require_existing_session {
+                let ensured = session
+                    .ensure(
+                        &id,
+                        &target.harness,
+                        init.title.as_deref(),
+                        init.metadata.as_ref(),
+                        init.kind.as_deref(),
+                    )
+                    .await?;
+                // session-manager applies `harness` only when it creates the
+                // session: one another client ensured first keeps its own.
+                super::harnesses::check_session_harness(
+                    Some(&target.harness),
+                    &id,
+                    ensured.stored_harness.as_deref().unwrap_or(III),
+                )?;
+            }
+            id
+        }
+        None => {
+            session
+                .create(
+                    &target.harness,
+                    init.title.as_deref(),
+                    init.metadata.as_ref(),
+                    init.kind.as_deref(),
+                )
+                .await?
+        }
+    };
+    drop(topology);
+    if guard.is_none() {
+        guard = Some(deps.locks.guard(&session_id).await);
+    }
+    let keyed_entry = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
+    let live = get_record(deps, &session_id)
+        .await?
+        .filter(|record| record.status == TurnStatus::Running);
+    let (response, entry_id) = match live {
+        Some(record) => {
+            let id = keyed_entry.clone().unwrap_or_else(ids::new_queued_id);
+            let entry_id = keyed_entry.unwrap_or_else(|| ids::queued_entry_id(&id));
+            let row = QueuedMessage {
+                id,
+                session_id: session_id.clone(),
+                message,
+                entry_id,
+                origin: None,
+                channel: Some(DeliveryChannel::Direct),
+                turn_opts: Some(opts),
+                queued_at: AgentMessage::now_ms(),
+            };
+            crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
+            deps.events
+                .emit_queued(&session_id, &row.entry_id, row.queued_at)
+                .await;
+            let mut response = accepted(session_id.clone(), record.turn_id);
+            response.queued = Some(true);
+            (response, row.entry_id)
+        }
+        None => {
+            let entry_id =
+                keyed_entry.unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
+            let turn_id =
+                start_turn_locked(deps, &target, &session_id, message, entry_id.clone(), opts)
+                    .await?;
+            (accepted(session_id.clone(), turn_id), entry_id)
+        }
+    };
+    if let Some(key) = &req.idempotency_key {
+        let first = IdemRecord {
+            session_id,
+            turn_id: response.turn_id.clone(),
+            entry_id,
+            ts: AgentMessage::now_ms(),
+        };
+        let _ = crate::state::put_idem(&deps.iii, key, &first, cfg.session_timeout_ms).await;
+    }
+    drop(guard);
+    Ok(response)
+}
+
+fn accepted(session_id: String, turn_id: String) -> SendResponse {
+    SendResponse {
+        session_id,
+        turn_id,
+        accepted: true,
+        merged: None,
+        queued: None,
+        deduplicated: None,
+        reasoning: None,
+        compaction: None,
+    }
+}
+
+/// Append `message` and start a turn with it in `target`'s worker; the
+/// caller holds the session lock. A turn the worker did not take is
+/// finalized as failed, and its id is still returned.
+pub(crate) async fn start_turn_locked(
+    deps: &Deps,
+    target: &ForeignTarget,
+    session_id: &str,
+    message: AgentMessage,
+    entry_id: String,
+    opts: TurnOpts,
+) -> Result<String, HarnessError> {
+    append_user(deps, session_id, &message, &entry_id).await?;
+    let (turn_id, failed) = launch(deps, target, session_id, &message, &entry_id, opts).await?;
+    if let Some(end) = failed {
+        finalize_locked(deps, session_id, &turn_id, end).await?;
+    }
+    Ok(turn_id)
+}
+
+async fn append_user(
+    deps: &Deps,
+    session_id: &str,
+    message: &AgentMessage,
+    entry_id: &str,
+) -> Result<(), HarnessError> {
+    let _topology = deps.topology.lock().await;
+    super::delete_session_tree::ensure_live(deps, session_id).await?;
+    deps.session()
+        .await
+        .append(session_id, message, Some(entry_id), None, None)
+        .await?;
+    Ok(())
+}
+
+/// Write the running record, mark the session working, announce the turn
+/// and hand it to the worker. A turn the worker did not take comes back
+/// with how it ends.
+async fn launch(
+    deps: &Deps,
+    target: &ForeignTarget,
+    session_id: &str,
+    message: &AgentMessage,
+    entry_id: &str,
+    opts: TurnOpts,
+) -> Result<(String, Option<TurnEnd>), HarnessError> {
+    let turn_id = ids::new_turn_id();
+    let previous = get_record(deps, session_id).await?;
+    let record = ExtTurnRecord {
+        session_id: session_id.to_string(),
+        turn_id: turn_id.clone(),
+        harness: target.harness.clone(),
+        namespace: target.namespace.clone(),
+        name: target.name.clone(),
+        worker: target.worker.clone(),
+        status: TurnStatus::Running,
+        stopping: false,
+        started_at: AgentMessage::now_ms(),
+        last_report_at: None,
+        context: None,
+        model: opts.model.clone(),
+        provider: opts.provider.clone(),
+        thinking_level: opts.thinking_level,
+        cwd: opts.cwd.clone(),
+        reason: None,
+        result_error: None,
+    };
+    if !swap_record(deps, previous.as_ref(), Some(&record)).await? {
+        return Err(HarnessError::State(format!(
+            "the turn record of session {session_id} changed while a turn started"
+        )));
+    }
+    let waiting = format!("waiting for {}", target.name);
+    if let Err(error) = deps
+        .session()
+        .await
+        .set_status(session_id, "working", Some(&waiting))
+        .await
+    {
+        tracing::warn!(session_id, %error, "could not mark the foreign session working");
+    }
+    let preview = super::send::message_preview(message);
+    deps.events
+        .emit_started(
+            session_id,
+            &turn_id,
+            None,
+            None,
+            preview.as_deref(),
+            0,
+            None,
+        )
+        .await;
+    deps.kicks.ext_turns.notify_one();
+    let mut payload = json!({
+        "session_id": session_id,
+        "turn_id": turn_id,
+        "harness": target.harness,
+        "message": message,
+        "user_entry_id": entry_id,
+    });
+    if let (Some(payload), Ok(Value::Object(opts))) =
+        (payload.as_object_mut(), serde_json::to_value(&opts))
+    {
+        payload.extend(opts);
+    }
+    let function_id = format!("{}{TURN_SUFFIX}", target.namespace);
+    let failed = call_turn(deps, &function_id, payload)
+        .await
+        .err()
+        .map(|error| {
+            let reason = format!("{} did not start the turn: {error}", target.name);
+            TurnEnd {
+                status: TurnStatus::Failed,
+                reason: Some(reason),
+                result_error: None,
+                error_notice: Some("harness_start_failed".into()),
+                context: None,
+                harness_ended: true,
+            }
+        });
+    Ok((turn_id, failed))
+}
+
+/// An error, a timeout or an answer without `accepted: true` means the
+/// worker did not take the turn.
+async fn call_turn(deps: &Deps, function_id: &str, payload: Value) -> Result<(), String> {
+    let call = deps.iii.call(CallRequest {
+        function_id: function_id.to_string(),
+        payload,
+        action: None,
+        timeout_ms: Some(TURN_START_TIMEOUT_MS),
+    });
+    match tokio::time::timeout(Duration::from_millis(TURN_START_TIMEOUT_MS), call).await {
+        Err(_) => Err(format!(
+            "it did not answer within {} s",
+            TURN_START_TIMEOUT_MS / 1000
+        )),
+        Ok(Err(error)) => Err(error.to_string()),
+        Ok(Ok(answer)) if answer.get("accepted") == Some(&Value::Bool(true)) => Ok(()),
+        Ok(Ok(answer)) => Err(format!("it answered {answer}")),
+    }
+}
+
+/// End `turn_id` once, then start the next queued message, one per turn.
+/// `false` when the turn is not the session's running one. The caller holds
+/// the session lock.
+pub(crate) async fn finalize_locked(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    end: TurnEnd,
+) -> Result<bool, HarnessError> {
+    let Some((finished, mut queued)) = settle(deps, session_id, turn_id, end).await? else {
+        return Ok(false);
+    };
+    let target = finished.target();
+    let timeout = deps.cfg().await.session_timeout_ms;
+    // A loop, not a recursion through `start_turn_locked`: a start that
+    // fails settles here and the next message goes on.
+    while !queued.is_empty() {
+        let row = queued.remove(0);
+        // Appended before the row goes, so a failed append keeps the message.
+        append_user(deps, session_id, &row.message, &row.entry_id).await?;
+        crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
+        let opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
+        let (next, failed) =
+            launch(deps, &target, session_id, &row.message, &row.entry_id, opts).await?;
+        let Some(end) = failed else { break };
+        queued = match settle(deps, session_id, &next, end).await? {
+            Some((_, rows)) => rows,
+            None => break,
+        };
+    }
+    Ok(true)
+}
+
+/// The end of one turn: its terminal record, the session status, the
+/// notices and `harness::on-turn-completed`. Answers the terminal record and
+/// the session's queued messages, oldest first; `None` when the turn is not
+/// the running one.
+async fn settle(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    end: TurnEnd,
+) -> Result<Option<(ExtTurnRecord, Vec<QueuedMessage>)>, HarnessError> {
+    let Some(live) = get_record(deps, session_id)
+        .await?
+        .filter(|r| r.turn_id == turn_id && r.status == TurnStatus::Running)
+    else {
+        return Ok(None);
+    };
+    let mut done = live.clone();
+    done.status = end.status;
+    done.reason = end.reason.clone();
+    done.result_error = end.result_error.clone();
+    if end.context.is_some() {
+        done.context = end.context;
+    }
+    if !swap_record(deps, Some(&live), Some(&done)).await? {
+        return Err(HarnessError::State(format!(
+            "the turn record of session {session_id} changed while turn {turn_id} ended"
+        )));
+    }
+    deps.ext_turns
+        .stop_timers
+        .cancel(&stop_timer_id(session_id));
+    let session = deps.session().await;
+    if let Some((status, reason)) =
+        crate::session_status::projection_for(end.status, end.reason.as_deref(), false)
+        && let Err(error) = session.set_status(session_id, status, reason).await
+    {
+        tracing::warn!(session_id, %error, "could not write the foreign session's status");
+    }
+    let origin = json!({ "turn_id": turn_id });
+    if end.status == TurnStatus::Cancelled {
+        // The shape iii's stop notice has; the ADE dedupes on its id.
+        let _ = session
+            .append_custom(
+                session_id,
+                "notice",
+                json!({ "reason": "stopped", "message": "stopped by user." }),
+                &format!("e_{turn_id}_stopped"),
+                Some(&origin),
+            )
+            .await;
+    }
+    if let Some(code) = &end.error_notice {
+        let text = end.reason.as_deref().unwrap_or_default();
+        let _ = session
+            .append_custom(
+                session_id,
+                "error",
+                json!({
+                    "status": "error",
+                    "summary": text,
+                    "reason": text,
+                    "message": text,
+                    "code": code,
+                    "retryable": false,
+                    "timestamp": AgentMessage::now_ms(),
+                }),
+                &format!("e_{turn_id}_error"),
+                Some(&origin),
+            )
+            .await;
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let queued = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
+    let open_asks = crate::ask_store::open_count(deps, session_id)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(session_id, %error, "could not count the session's open questions");
+            0
+        });
+    let status = match end.status {
+        TurnStatus::Completed => "completed",
+        TurnStatus::Cancelled => "cancelled",
+        _ => "failed",
+    };
+    deps.events
+        .emit_completed(
+            session_id,
+            turn_id,
+            status,
+            None,
+            end.result_error.as_deref(),
+            end.reason.as_deref(),
+            None,
+            None,
+            queued.is_empty(),
+            foreign_snapshot(&done).as_ref(),
+            open_asks,
+            None,
+        )
+        .await;
+    Ok(Some((done, queued)))
+}
+
+/// The context meter of a foreign turn: the three numbers the ADE reads
+/// (`total`, `usable`, `free`), the rest zero. `None` before any report.
+pub(crate) fn foreign_snapshot(rec: &ExtTurnRecord) -> Option<ContextSnapshotV1> {
+    let context = rec.context?;
+    Some(ContextSnapshotV1 {
+        session_id: rec.session_id.clone(),
+        turn_id: rec.turn_id.clone(),
+        step: 0,
+        model: rec.model.clone().unwrap_or_else(|| rec.harness.clone()),
+        provider: Some(rec.harness.clone()),
+        estimator: None,
+        usable: context.size,
+        effective_max_output_tokens: 0,
+        total: context.used,
+        free: context.size.saturating_sub(context.used),
+        categories: Default::default(),
+        compacted: false,
+        summarized_head_tokens: None,
+        usage: None,
+        session_cost_usd: None,
+        prompt_surface_digest: None,
+        prompt_sections_fallback: None,
+        prefix_divergences: Vec::new(),
+        autocompact: None,
+        timestamp: rec.last_report_at.unwrap_or(rec.started_at),
+    })
+}
+
+#[cfg(test)]
+#[path = "ext_turn_tests.rs"]
+mod tests;

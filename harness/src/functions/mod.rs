@@ -9,6 +9,7 @@ pub mod chat_settings;
 pub mod compact;
 pub mod context_policy;
 pub mod delete_session_tree;
+pub mod ext_turn;
 pub mod filesystem;
 pub mod folders;
 pub mod function_call;

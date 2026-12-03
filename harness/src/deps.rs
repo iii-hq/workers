@@ -69,6 +69,9 @@ pub struct Deps {
     /// Harness id to the namespace that runs it, from the last catalogue
     /// read; see [`crate::functions::harnesses::Routes`].
     pub routes: crate::functions::harnesses::Routes,
+    /// Timers and registry-absence marks of turns other harnesses run; see
+    /// [`crate::functions::ext_turn`].
+    pub ext_turns: crate::functions::ext_turn::ExtTurns,
 }
 
 impl Deps {
@@ -108,6 +111,7 @@ impl Deps {
             kicks: crate::engine_events::RecoveryKicks::default(),
             compactions: crate::compaction::Compactions::default(),
             routes: crate::functions::harnesses::Routes::default(),
+            ext_turns: crate::functions::ext_turn::ExtTurns::default(),
         }
     }
 
