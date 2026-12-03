@@ -1,0 +1,77 @@
+# acp-client
+
+Launches the Agent Client Protocol (ACP) agent CLIs you configure, such as OpenCode (`opencode acp`) or Antigravity (`agy acp`), and makes each one a Chat harness named `acp-<agent>`. A conversation started in that harness runs in the agent CLI, with the agent's own models, sign-in and tools, while the Chat keeps the transcript. The worker starts each agent once to learn its models and whether it is signed in, so the harness selector shows them without starting a process. It runs on the host, next to the CLIs and their sign-ins, and needs the [`harness`](https://github.com/iii-hq/workers/tree/main/harness) worker.
+
+## Install
+
+```bash
+iii call compose::add worker=acp-client
+```
+
+It needs the `configuration`, `state`, `session-manager` (1.4.0 or newer) and `harness` workers. The agent CLIs are not installed by the worker: install them and sign in to them on the same computer.
+
+## Quickstart
+
+OpenCode, installed and signed in (`opencode auth login`).
+
+```bash
+# 1. Add the agent.
+iii call configuration::set --json '{"id":"default-acp-client","value":{"agents":{"opencode":{"name":"OpenCode","command":"opencode","args":["acp"]}}}}'
+```
+
+Under Compose the configuration id is `<namespace>-acp-client`, the name Compose puts in `III_CONFIG_NAME` (`default-acp-client` in the default namespace); `iii call configuration::list` shows it.
+
+```bash
+# 2. The agent is now a harness.
+iii call harness::harnesses::list
+```
+
+```json
+{"harnesses": [{"id": "iii", …}, {"id": "acp-opencode", "name": "OpenCode", "worker": "acp-client", "state": "ready", …}]}
+```
+
+`state` is `ready`, `sign_in` (with a `detail` that says how to sign in), `install` (the command is not found) or `soon` (the first start has not ended, or it failed; `detail` says why).
+
+```bash
+# 3. After you sign in or update the CLI, start the agent again to refresh what it offers.
+iii call acp-client::agents::probe --json '{"agent":"opencode"}'
+```
+
+```json
+{"agent": "opencode", "harness": "acp-opencode", "name": "OpenCode", "state": "ready", "agent_name": "OpenCode", "agent_version": "…", …}
+```
+
+`acp-client::agents::list` shows every agent the same way, and the entries that were skipped and why.
+
+## Configuration
+
+The worker reads one configuration entry: the name in `III_CONFIG_NAME` (under Compose `<namespace>-acp-client`), or `acp-client` when the worker runs alone.
+
+```json
+{
+  "agents": {
+    "antigravity": { "name": "Antigravity", "command": "agy", "args": ["acp"], "env": {}, "mode": "auto" },
+    "opencode":    { "name": "OpenCode",    "command": "opencode", "args": ["acp"] }
+  },
+  "idle_timeout_s": 600,
+  "turn_idle_timeout_s": 900
+}
+```
+
+The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at most 64 characters, and `client` is reserved. Each entry is checked on its own: a bad entry is skipped and the others load.
+
+| Field | Meaning |
+|---|---|
+| `name` | The name the Chat shows, at most 48 characters. |
+| `command` | The agent CLI: a name found on the worker's `PATH`, or an absolute path. |
+| `args` | Its arguments, usually `["acp"]`. |
+| `env` | Extra environment variables for the CLI, in plain text. Not for secrets: the CLIs use their own sign-in. Of the worker's own environment the CLI gets only a short list, such as `HOME`, `PATH`, `XDG_*` and the locale. |
+| `mode` | One of the agent's own modes, such as Antigravity's `default`, `accept-edits`, `auto` or `plan`. Unset means the agent's default. A mode the agent does not offer fails the turn with the modes it does offer. |
+| `cwd` | The working folder of a conversation that has none. |
+| `disabled` | `true` keeps the entry but registers nothing. |
+| `idle_timeout_s` | Seconds an agent process stays up after a turn before it is stopped. Default 600. |
+| `turn_idle_timeout_s` | Seconds a turn may go without a word from the agent before it fails. Default 900. |
+
+**Warning:** an agent in `auto` mode runs commands on this computer as the worker's user, with no iii approval. The agent's own permission rules are the only check.
+
+Changing `command`, `args` or `env` starts the agent again to learn what it offers; a new `name`, `mode` or `cwd` does not.

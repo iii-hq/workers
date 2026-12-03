@@ -11,6 +11,10 @@ name = "acp_client"
 path = "src/lib.rs"
 
 [[bin]]
+name = "acp-client"
+path = "src/main.rs"
+
+[[bin]]
 name = "fake-acp-agent"
 path = "tests/fixtures/fake_acp_agent.rs"
 required-features = ["test-fixtures"]

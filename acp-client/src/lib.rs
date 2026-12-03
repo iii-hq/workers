@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod config;
+pub mod configuration;
 pub mod describe;
 pub mod functions;
 pub mod host;
