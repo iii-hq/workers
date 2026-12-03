@@ -354,6 +354,9 @@ pub struct App {
     settings_gen: u64,
     pub observer_count: usize,
     /// The queued message the composer is rewriting.
+    /// Queued messages whose removal the engine confirmed, by (session,
+    /// entry id): an edit of one that fails later is not reopened.
+    unqueued: HashSet<(String, String)>,
     /// Who owns the message field: the draft, a queued edit (and the draft
     /// it set aside), or an answer; and the retry key of a given-back draft.
     field: Field,
@@ -519,6 +522,34 @@ fn start_answer(field: &mut Field, composer: &mut Composer, text: &str) -> Mode 
     Mode::Insert
 }
 
+/// Where a rejected queued edit's text goes.
+#[derive(Debug, PartialEq, Eq)]
+enum RejectedEdit {
+    /// The message still exists: the edit opens again.
+    Reopen,
+    /// The field is not free for it: the text goes to history.
+    ToHistory,
+    /// The message was removed meanwhile: there is nothing to reopen.
+    Removed,
+}
+
+/// A queued edit was rejected. `removed`: the (session, entry) pairs whose
+/// removal the engine confirmed; `accepts`: the field takes text back.
+fn rejected_edit(
+    removed: &HashSet<(String, String)>,
+    session_id: &str,
+    entry_id: &str,
+    accepts: bool,
+) -> RejectedEdit {
+    if removed.contains(&(session_id.to_string(), entry_id.to_string())) {
+        RejectedEdit::Removed
+    } else if accepts {
+        RejectedEdit::Reopen
+    } else {
+        RejectedEdit::ToHistory
+    }
+}
+
 fn err(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
@@ -555,6 +586,7 @@ impl App {
             settings_gen: 0,
             observer_count: 0,
             field: Field::default(),
+            unqueued: HashSet::new(),
             approval_sel: 0,
             approval_card: None,
             approval_detail_scroll: 0,
@@ -3037,19 +3069,32 @@ impl App {
                 if is_current {
                     self.load_status();
                 }
-                match result {
-                    Ok(()) => self.notify("Queued message updated", Tone::Info),
+                let removed = rejected_edit(
+                    &self.unqueued,
+                    &session_id,
+                    &entry_id,
+                    self.field.accepts(&self.composer, is_current),
+                );
+                match (result, removed) {
+                    (Ok(()), _) => self.notify("Queued message updated", Tone::Info),
                     // Back into the field only when it holds an empty draft
                     // of this conversation; never over another edit, an
                     // answer, or another conversation's draft.
-                    Err(e) if self.field.accepts(&self.composer, is_current) => {
+                    (Err(e), RejectedEdit::Reopen) => {
                         self.begin_queued_edit(entry_id, &text);
                         self.notify(
                             format!("The queued message was not updated: {e}"),
                             Tone::Error,
                         );
                     }
-                    Err(e) => {
+                    (Err(_), RejectedEdit::Removed) => {
+                        self.remember(text);
+                        self.notify(
+                            "The queued message was removed, so your edit was not saved; it is in history (Up)",
+                            Tone::Warn,
+                        );
+                    }
+                    (Err(e), RejectedEdit::ToHistory) => {
                         self.remember(text);
                         self.notify(
                             format!(
@@ -3067,6 +3112,10 @@ impl App {
             } => {
                 if self.current.as_deref() == Some(session_id.as_str()) {
                     self.load_status();
+                }
+                if result.is_ok() {
+                    // A later answer to an edit of it must not reopen it.
+                    self.unqueued.insert((session_id.clone(), entry_id.clone()));
                 }
                 match result {
                     // An edit of the removed message has nothing left to
@@ -3341,6 +3390,26 @@ mod tests {
         assert_eq!(
             (mode, field.answering(), composer.text()),
             (Mode::Insert, true, "x".to_string())
+        );
+    }
+
+    #[test]
+    fn a_rejected_edit_of_a_removed_message_is_not_reopened() {
+        // The edit of e1 was saved, then e1 was removed; the edit fails.
+        let removed = HashSet::from([("s".to_string(), "e1".to_string())]);
+        assert_eq!(
+            (
+                rejected_edit(&removed, "s", "e1", true),
+                rejected_edit(&removed, "s", "e2", true),
+                rejected_edit(&removed, "other", "e1", true),
+                rejected_edit(&removed, "s", "e2", false),
+            ),
+            (
+                RejectedEdit::Removed,
+                RejectedEdit::Reopen,
+                RejectedEdit::Reopen,
+                RejectedEdit::ToHistory
+            )
         );
     }
 
