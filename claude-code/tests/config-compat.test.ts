@@ -75,6 +75,12 @@ describe('a configuration stored by an older release', () => {
     expect(RuntimeConfigSchema.parse(BEFORE_EXTERNAL_SESSIONS).external_sessions).toBe(false);
   });
 
+  it('gets host_bridge off when the stored value has no such key', () => {
+    expect(BEFORE_EXTERNAL_SESSIONS).not.toHaveProperty('host_bridge');
+    expect(missingRequired(runtimeJsonSchema() as Node, BEFORE_EXTERNAL_SESSIONS)).toEqual([]);
+    expect(RuntimeConfigSchema.parse(BEFORE_EXTERNAL_SESSIONS).host_bridge).toBe(false);
+  });
+
   it('still validates with only some settings stored, at every level', () => {
     expect(missingRequired(runtimeJsonSchema() as Node, { defaults: {}, terminal: {} })).toEqual(
       [],
@@ -107,6 +113,7 @@ describe('the published schema', () => {
       'defaults',
       'iii_context',
       'external_sessions',
+      'host_bridge',
       'terminal',
     ]) {
       expect(props).toContain(key);

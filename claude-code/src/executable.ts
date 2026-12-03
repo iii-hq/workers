@@ -9,8 +9,11 @@
 import { accessSync, constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
 
-export function resolveClaudeExecutable(configured: string): string {
+export function resolveClaudeExecutable(configured: string, hostBridge = false): string {
   if (configured) return configured;
+  // Bridged, every headless turn runs the host's `claude` through `ide`: this
+  // worker needs none of its own, and may have none.
+  if (hostBridge) return '';
   const path = process.env.PATH ?? '';
   for (const dir of path.split(delimiter)) {
     if (!dir) continue;

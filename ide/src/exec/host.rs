@@ -203,6 +203,36 @@ pub(crate) fn pump_stdin(child: &mut tokio::process::Child, stdin: &Option<Strin
     }
 }
 
+/// The streaming counterpart of [`pump_stdin`]: copy `source` into the child's
+/// stdin as it arrives, then close the pipe at its end so the child sees EOF.
+/// Returns the task, for the job to stop once the child is reaped; `None` when
+/// the child has no stdin pipe. A child that exited makes the write fail, which
+/// ends the copy.
+pub(crate) fn pump_stdin_stream<R>(
+    child: &mut tokio::process::Child,
+    mut source: R,
+) -> Option<tokio::task::JoinHandle<()>>
+where
+    R: tokio::io::AsyncRead + Send + Unpin + 'static,
+{
+    let mut sin = child.stdin.take()?;
+    Some(tokio::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        let mut chunk = [0u8; 8192];
+        loop {
+            match source.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if sin.write_all(&chunk[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = sin.shutdown().await;
+    }))
+}
+
 pub async fn run_to_completion(
     argv: &[String],
     cfg: &ShellConfig,

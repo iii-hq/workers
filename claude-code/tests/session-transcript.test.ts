@@ -1069,6 +1069,9 @@ describe('review: terminal status, settled entries, partial blocks, stop and err
         await after;
       },
       interrupt: async () => release(),
+      // The SDK's Query always has close(): a stop after the result ends the
+      // process with it, since an interrupt can no longer reach it.
+      close: () => release(),
     })) as never);
     const started = fake.registered.get('claude::run')?.({ prompt: 'x', session_id: 'late-stop' });
     await vi.waitFor(() => expect(resultSeen).toBe(true));

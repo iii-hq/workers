@@ -8,11 +8,15 @@ use crate::exec::error::ExecError;
 use crate::exec::host::{build_command, parse_argv};
 use crate::exec::policy::{ExecOverrides, build_overrides, scope_root_for_target};
 use crate::exec::sandbox::{SandboxExecResponse, is_engine_timeout};
+use crate::fs::ContentRef;
 use crate::functions::types::{ExecBgRequest, ExecBgResponse};
 use crate::jobs::{self, JobHandle, JobRecord, JobStatus};
 use crate::target::Target;
+use async_trait::async_trait;
+use iii_sdk::protocol::StreamChannelRef;
+use std::process::Stdio;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::Mutex;
 
 /// Grace for joining a host job's stdout/stderr drain tasks after the child has
@@ -57,6 +61,35 @@ pub async fn handle(
     iii: iii_sdk::IIIClient,
     req: ExecBgRequest,
 ) -> Result<ExecBgResponse, String> {
+    let pipes = EnginePipes(iii.clone());
+    handle_with(cfg, iii, req, &pipes).await
+}
+
+/// [`handle`], with the maker of a streamed job's pipes given by the caller.
+pub async fn handle_with(
+    cfg: Arc<ShellConfig>,
+    iii: iii_sdk::IIIClient,
+    req: ExecBgRequest,
+    pipes: &dyn StreamMaker,
+) -> Result<ExecBgResponse, String> {
+    // Stream mode's own refusals come first: nothing is parsed, opened or
+    // started for a call that cannot stream.
+    if req.stream {
+        if matches!(req.target, Target::Sandbox { .. }) {
+            return Err(
+                "S210: stream is host-only; the sandbox exec protocol forwards no live \
+                 stdin or stdout. Drop stream, or use target: host."
+                    .to_string(),
+            );
+        }
+        if req.stdin.is_some() {
+            return Err(
+                "invalid arguments: 'stdin' cannot be set with stream: true; write the \
+                 input to the returned stdin stream instead"
+                    .to_string(),
+            );
+        }
+    }
     // Field-level type errors (wrong-type `command`, non-string `args[i]`,
     // bad `target.kind`) come from the per-field deserializers in
     // `functions::types`; the SDK forwards them as the call's `Err` with
@@ -90,7 +123,29 @@ pub async fn handle(
     overrides.stdin = req.stdin;
 
     match req.target {
-        Target::Host => spawn_host_job(req.session_id, req.job_id, cfg, argv, overrides).await,
+        Target::Host => {
+            if !req.stream {
+                return spawn_host_job(req.session_id, req.job_id, cfg, argv, overrides).await;
+            }
+            // Opened last, after every refusal above: a refused call opens no pipe.
+            let stream = pipes.open().await?;
+            // `0` is the same as none: a watchdog that fires at once would
+            // kill every job before its caller could refresh it.
+            let keep_alive = req
+                .keep_alive_s
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs);
+            spawn_host_job_with(
+                req.session_id,
+                req.job_id,
+                cfg,
+                argv,
+                overrides,
+                Some(stream),
+                keep_alive,
+            )
+            .await
+        }
         Target::Sandbox { sandbox_id } => {
             // cwd/env/stdin are host-only — the sandbox::exec payload does not
             // forward them. Reject loudly (S210 in the message) rather than
@@ -124,6 +179,107 @@ pub async fn handle(
     }
 }
 
+/// Where a streamed job's stdout goes: the write end of a pipe.
+#[async_trait]
+pub trait StreamSink: Send + Sync {
+    /// Sends bytes of the child's stdout.
+    async fn write(&self, data: &[u8]) -> Result<(), String>;
+    /// Sends one text message.
+    async fn send_text(&self, text: &str) -> Result<(), String>;
+    /// Ends the stream.
+    async fn close(&self);
+}
+
+#[async_trait]
+impl StreamSink for iii_sdk::OutputStream {
+    async fn write(&self, data: &[u8]) -> Result<(), String> {
+        iii_sdk::OutputStream::write(self, data)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    async fn send_text(&self, text: &str) -> Result<(), String> {
+        iii_sdk::OutputStream::send_text(self, text)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    async fn close(&self) {
+        let _ = iii_sdk::OutputStream::close(self).await;
+    }
+}
+
+/// The two pipes of one streamed job: the ends the job uses, and the refs of
+/// the opposite ends, which the caller gets.
+pub struct StreamEnds {
+    /// What the caller writes: the child's stdin. Its end is the child's EOF.
+    pub stdin: Box<dyn AsyncRead + Send + Unpin>,
+    /// Where the child's stdout and the exit message go.
+    pub stdout: Arc<dyn StreamSink>,
+    /// The write end of the stdin pipe.
+    pub stdin_ref: ContentRef,
+    /// The read end of the stdout pipe.
+    pub stdout_ref: ContentRef,
+}
+
+/// Opens the pipes of a streamed job. Engine pipes in the worker; a test
+/// passes its own.
+#[async_trait]
+pub trait StreamMaker: Send + Sync {
+    async fn open(&self) -> Result<StreamEnds, String>;
+}
+
+/// Two engine pipes, one per direction.
+struct EnginePipes(iii_sdk::IIIClient);
+
+#[async_trait]
+impl StreamMaker for EnginePipes {
+    async fn open(&self) -> Result<StreamEnds, String> {
+        let pipe_error = |e: iii_sdk::errors::Error| format!("S216: create stream pipe: {e}");
+        let to_child = self.0.pipe().await.map_err(pipe_error)?;
+        let from_child = self.0.pipe().await.map_err(pipe_error)?;
+        let stdin_ref = end_ref(&to_child.output)?;
+        let stdout_ref = end_ref(&from_child.input)?;
+        // The job writes this end long after the handler returned.
+        from_child.output.keep_open();
+        Ok(StreamEnds {
+            stdin: Box::new(to_child.input),
+            stdout: Arc::new(from_child.output),
+            stdin_ref,
+            stdout_ref,
+        })
+    }
+}
+
+/// The ref of a pipe end the caller uses; an end serializes to it.
+fn end_ref<T: serde::Serialize>(end: &T) -> Result<ContentRef, String> {
+    serde_json::to_value(end)
+        .and_then(serde_json::from_value::<StreamChannelRef>)
+        .map(ContentRef::from)
+        .map_err(|e| format!("S216: create stream pipe: {e}"))
+}
+
+/// Send a streamed job's stdout to its pipe as it arrives, all of it:
+/// `max_output_bytes` bounds what a job record holds, and this never reaches
+/// one. A reader that left stops the sending, not the reading, so the child
+/// never blocks on a full pipe.
+async fn pump_to_stream<R: AsyncReadExt + Unpin>(
+    reader: &mut R,
+    sink: &dyn StreamSink,
+) -> KeptOutput {
+    let mut chunk = [0u8; 8192];
+    let mut reader_left = false;
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if !reader_left && sink.write(&chunk[..n]).await.is_err() {
+                    reader_left = true;
+                }
+            }
+        }
+    }
+    KeptOutput::default()
+}
+
 pub(crate) async fn spawn_host_job(
     owner_session_id: Option<String>,
     job_id: Option<String>,
@@ -131,8 +287,34 @@ pub(crate) async fn spawn_host_job(
     argv: Vec<String>,
     overrides: ExecOverrides,
 ) -> Result<ExecBgResponse, String> {
+    spawn_host_job_with(owner_session_id, job_id, cfg, argv, overrides, None, None).await
+}
+
+/// [`spawn_host_job`], with the pipes of the job when it is a streamed one, and
+/// how long it may go without a `shell::status` before it is killed.
+async fn spawn_host_job_with(
+    owner_session_id: Option<String>,
+    job_id: Option<String>,
+    cfg: Arc<ShellConfig>,
+    argv: Vec<String>,
+    overrides: ExecOverrides,
+    stream: Option<StreamEnds>,
+    keep_alive: Option<Duration>,
+) -> Result<ExecBgResponse, String> {
     let id = resolve_job_id(job_id)?;
     let mut cmd = build_command(&argv, &cfg, &overrides)?;
+    let (stream_stdin, stream_stdout, stream_refs) = match stream {
+        Some(ends) => {
+            // Without a `stdin` string, build_command leaves stdin at /dev/null.
+            cmd.stdin(Stdio::piped());
+            (
+                Some(ends.stdin),
+                Some(ends.stdout),
+                Some((ends.stdin_ref, ends.stdout_ref)),
+            )
+        }
+        None => (None, None, None),
+    };
     let record = JobRecord {
         id: id.clone(),
         argv: argv.clone(),
@@ -145,11 +327,15 @@ pub(crate) async fn spawn_host_job(
         stdout_truncated: false,
         stderr_truncated: false,
     };
+    let mut stdin_pump = None;
     // Reserve before spawning: a rejected duplicate must never execute the
     // command, even briefly. The registry lock covers check, spawn and insert.
     let (_, running_guard) = jobs::try_create(&id, cfg.max_concurrent_jobs, || {
         let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
         crate::exec::host::pump_stdin(&mut child, &overrides.stdin);
+        if let Some(source) = stream_stdin {
+            stdin_pump = crate::exec::host::pump_stdin_stream(&mut child, source);
+        }
         let host_pid = child.id();
         Ok(JobHandle {
             record,
@@ -177,6 +363,8 @@ pub(crate) async fn spawn_host_job(
     // code that signals the process — so a kill request can never land on a pid
     // that wait() already reaped and the OS reused.
     let kill_notify = jobs::register_kill_signal(&id);
+    // Its clock starts now, with the job, before the caller has its answer.
+    let keep_alive = keep_alive.map(|limit| jobs::register_keep_alive(&id, limit));
     tokio::spawn(async move {
         // Owns this job's contribution to the shell.jobs.running gauge: dropped
         // when this task ends (any path — completion, early return, or panic),
@@ -186,6 +374,7 @@ pub(crate) async fn spawn_host_job(
             Some(h) => h,
             None => {
                 jobs::unregister_kill_signal(&id_clone);
+                jobs::unregister_keep_alive(&id_clone);
                 return;
             }
         };
@@ -200,14 +389,20 @@ pub(crate) async fn spawn_host_job(
         // once the child fills one pipe's ~64 KiB buffer before closing
         // the other. Each drain publishes into the record as output arrives, so
         // shell::status shows a running job's output so far.
-        let stdout_task = stdout_pipe.map(|mut out| {
-            let job = handle.clone();
-            tokio::spawn(async move {
-                drain_to_record(&mut out, limit, &job, |r| {
-                    (&mut r.stdout, &mut r.stdout_truncated)
+        let stdout_task = stdout_pipe.map(|mut out| match stream_stdout.clone() {
+            // Stream mode: stdout goes to the caller's pipe whole, never to the record.
+            Some(sink) => {
+                tokio::spawn(async move { pump_to_stream(&mut out, sink.as_ref()).await })
+            }
+            None => {
+                let job = handle.clone();
+                tokio::spawn(async move {
+                    drain_to_record(&mut out, limit, &job, |r| {
+                        (&mut r.stdout, &mut r.stdout_truncated)
+                    })
+                    .await
                 })
-                .await
-            })
+            }
         });
         let stderr_task = stderr_pipe.map(|mut err| {
             let job = handle.clone();
@@ -241,6 +436,8 @@ pub(crate) async fn spawn_host_job(
             tokio::pin!(cap);
             let stopped = stayed_stopped(pid);
             tokio::pin!(stopped);
+            let unseen = caller_gone(keep_alive.clone());
+            tokio::pin!(unseen);
             loop {
                 tokio::select! {
                     r = ch.wait() => break r.ok(),
@@ -267,6 +464,13 @@ pub(crate) async fn spawn_host_job(
                         #[cfg(not(unix))]
                         ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
                     }
+                    limit = &mut unseen, if kill_reason.is_none() && !killed_by_request => {
+                        kill_reason = Some(format!(
+                            "streamed job had no shell::status for {}s (its keep_alive_s) and was killed",
+                            limit.as_secs()
+                        ));
+                        crate::exec::host::kill_process_group(pid);
+                    }
                 }
             }
         } else {
@@ -281,6 +485,23 @@ pub(crate) async fn spawn_host_job(
         // concurrency slot instead of wedging forever.
         let (stdout_kept, stderr_kept) =
             tokio::join!(join_drain(stdout_task), join_drain(stderr_task));
+
+        let exit_code = exit_status.and_then(|s| s.code());
+        // The child is reaped, so nothing reads its stdin any more: a caller that
+        // never closes its end would otherwise hold the pump forever.
+        if let Some(pump) = stdin_pump {
+            pump.abort();
+        }
+        // Sent after the stdout pump's last write, so the exit message is the last
+        // thing the reader gets. Detached: a reader that left, or reads slowly,
+        // must not hold up the job's own end.
+        if let Some(sink) = stream_stdout {
+            tokio::spawn(async move {
+                let message = serde_json::json!({ "exit_code": exit_code }).to_string();
+                let _ = sink.send_text(&message).await;
+                sink.close().await;
+            });
+        }
 
         // Single finalize critical section: status, exit_code, output and
         // finished_at_ms are published together, after the drains' last write. Only
@@ -300,7 +521,7 @@ pub(crate) async fn spawn_host_job(
                 }
             };
         }
-        h.record.exit_code = exit_status.and_then(|s| s.code());
+        h.record.exit_code = exit_code;
         let record = &mut h.record;
         publish_kept(
             (&mut record.stdout, &mut record.stdout_truncated),
@@ -325,12 +546,19 @@ pub(crate) async fn spawn_host_job(
         let finished = h.record.clone();
         drop(h);
         jobs::unregister_kill_signal(&id_clone);
+        jobs::unregister_keep_alive(&id_clone);
         // Announce AFTER the lock is released: a slow subscriber must never
         // hold up the job that woke it, or the next job's finalize.
         crate::job_events::fire(&finished).await;
     });
 
-    Ok(ExecBgResponse { job_id: id, argv })
+    let (stdin, stdout) = stream_refs.unzip();
+    Ok(ExecBgResponse {
+        job_id: id,
+        argv,
+        stdin,
+        stdout,
+    })
 }
 
 pub(crate) async fn spawn_sandbox_job(
@@ -487,7 +715,12 @@ pub(crate) async fn spawn_sandbox_job(
         crate::job_events::fire(&finished).await;
     });
 
-    Ok(ExecBgResponse { job_id: id, argv })
+    Ok(ExecBgResponse {
+        job_id: id,
+        argv,
+        stdin: None,
+        stdout: None,
+    })
 }
 
 /// Resolves with the stop signal once `pid` has stayed stopped for
@@ -540,6 +773,25 @@ async fn join_drain(task: Option<tokio::task::JoinHandle<KeptOutput>>) -> Option
             let _ = task.await;
             None
         }
+    }
+}
+
+/// Resolves, with the job's `keep_alive_s`, once no `shell::status` refreshed
+/// the job within it; never without a keep-alive clock, nor when the deadline
+/// does not fit the clock (a `keep_alive_s` near `u64::MAX`). The deadline is
+/// read again on each wake, since a status call moves it.
+async fn caller_gone(clock: Option<Arc<jobs::KeepAlive>>) -> Duration {
+    let Some(clock) = clock else {
+        return std::future::pending().await;
+    };
+    loop {
+        let Some(deadline) = clock.deadline() else {
+            return std::future::pending().await;
+        };
+        if Instant::now() >= deadline {
+            return clock.limit();
+        }
+        tokio::time::sleep_until(deadline.into()).await;
     }
 }
 

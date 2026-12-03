@@ -96,4 +96,9 @@ export type SessionRecord = {
   stop_reason?: string;
   /** The turn this record last started: what a restart settles it as. */
   turn_id?: string;
+  /**
+   * Whether the last turn ran through `host_bridge`, so its transcript is on
+   * the terminal host. Absent or false: it ran in this worker's environment.
+   */
+  bridged?: boolean;
 };

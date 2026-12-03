@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::process::Child;
 use tokio::sync::Mutex;
 
@@ -112,6 +112,63 @@ pub fn unregister_kill_signal(id: &str) {
     KILL_SIGNALS
         .lock()
         .expect("kill-signal map poisoned")
+        .remove(id);
+}
+
+/// How long a streamed job may go without a `shell::status`, and when it last
+/// had one. Its drain task kills the job once that is longer ago than `limit`.
+pub struct KeepAlive {
+    limit: Duration,
+    last_seen: std::sync::Mutex<Instant>,
+}
+
+impl KeepAlive {
+    /// When the job is killed unless a `shell::status` comes first; `None`
+    /// when that moment does not fit an [`Instant`], so the job is never
+    /// killed for being unseen.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.last_seen
+            .lock()
+            .expect("keep-alive clock poisoned")
+            .checked_add(self.limit)
+    }
+
+    pub fn limit(&self) -> Duration {
+        self.limit
+    }
+}
+
+/// The keep-alive clocks of live streamed jobs that asked for one, keyed by job
+/// id. Same lifetime as [`KILL_SIGNALS`]: registered after the job is created,
+/// removed when its drain task finalizes.
+static KEEP_ALIVES: Lazy<std::sync::Mutex<HashMap<String, Arc<KeepAlive>>>> =
+    Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Start a job's keep-alive clock, seen now, and return it for its drain task.
+pub fn register_keep_alive(id: &str, limit: Duration) -> Arc<KeepAlive> {
+    let clock = Arc::new(KeepAlive {
+        limit,
+        last_seen: std::sync::Mutex::new(Instant::now()),
+    });
+    KEEP_ALIVES
+        .lock()
+        .expect("keep-alive map poisoned")
+        .insert(id.to_string(), clock.clone());
+    clock
+}
+
+/// Mark a job seen now. A job without a keep-alive clock is left alone.
+pub fn refresh_keep_alive(id: &str) {
+    if let Some(clock) = KEEP_ALIVES.lock().expect("keep-alive map poisoned").get(id) {
+        *clock.last_seen.lock().expect("keep-alive clock poisoned") = Instant::now();
+    }
+}
+
+/// Remove a job's keep-alive clock, as its drain task finalizes.
+pub fn unregister_keep_alive(id: &str) {
+    KEEP_ALIVES
+        .lock()
+        .expect("keep-alive map poisoned")
         .remove(id);
 }
 

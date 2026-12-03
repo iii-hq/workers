@@ -16,12 +16,13 @@ import { registerWorker } from 'iii-sdk';
 import { type Config, loadConfig } from './config.js';
 import {
   type ConfigHolder,
-  fetchRuntime,
-  observeConfigChanges,
+  ReplyPermission,
+  observeReplyConfig,
   registerClaudeConfig,
 } from './configuration.js';
 import { registerAgentFeeds } from './agent-feed.js';
 import { registerAgents } from './agents.js';
+import { registerExternalReplies } from './external-replies.js';
 import { pluginSourceLine } from './iii-plugin/install.js';
 import { resolveClaudeExecutable } from './executable.js';
 import { ranSinceStart, register, startupScanDone } from './run.js';
@@ -47,10 +48,14 @@ const url =
   process.env.III_URL ??
   process.env.III_ENGINE_URL ??
   seed.engine_url;
+// With `host_bridge` on, this worker does not look for a `claude` of its own.
+const vmExecutable = (cfg: Config) =>
+  resolveClaudeExecutable(cfg.claude_executable, cfg.host_bridge);
+
 const bootConfig: Config = {
   ...seed,
   engine_url: url,
-  claude_executable: resolveClaudeExecutable(seed.claude_executable),
+  claude_executable: vmExecutable(seed),
 };
 
 // Child processes (headless turns and the hooks they run) find the engine
@@ -109,18 +114,16 @@ const reconcileTerminal = () => {
     });
 };
 
-const refresh = async () => {
-  const runtime = (await fetchRuntime(iii)) ?? undefined;
+const replyPermission = new ReplyPermission();
+await observeReplyConfig(iii, replyPermission, (runtime) => {
   const merged: Config = runtime
     ? { engine_url: bootConfig.engine_url, ...runtime }
     : { ...bootConfig };
-  merged.claude_executable = resolveClaudeExecutable(merged.claude_executable);
+  merged.claude_executable = vmExecutable(merged);
   holder.current = merged;
   // A new workspace or binary applies to the next session, without a restart.
   reconcileTerminal();
-};
-
-await observeConfigChanges(iii, refresh);
+});
 
 // The two event feeds: claude::on-agent-event (AgentEvent frames) and
 // claude::on-raw-event (verbatim Claude Code messages), each with its own
@@ -134,6 +137,7 @@ register(
   emit,
   emitRaw,
   (id) => agents.heldElsewhere(id),
+  () => prepared,
 );
 // A session this worker left `working` (a lost final status, or a restart
 // mid-run) is settled now: nothing of ours can be running yet.
@@ -150,17 +154,14 @@ void settleStaleTurns(iii, ranSinceStart);
 // sink's sessions), what a session runs, who pays for it, and
 // the console page that opens it.
 const tracker = registerActivity(iii, emit);
-const agents = registerAgents(
-  iii,
-  () => inventoryHost(prepared),
-  () => holder.current.external_sessions,
-  tracker,
-);
+const agents = registerAgents(iii, () => inventoryHost(prepared), tracker, replyPermission);
+registerExternalReplies(iii, replyPermission, agents.replyRow, () => prepared.env);
 registerTerminal(
   iii,
   () => prepared,
   () => holder.current.terminal,
   agents.resolveOpen,
+  agents.openVisibility,
 );
 registerAuth(iii, () => prepared);
 registerUi(iii);

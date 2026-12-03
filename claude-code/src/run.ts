@@ -11,6 +11,7 @@ import type { IIIClient } from 'iii-sdk';
 import { z } from 'zod';
 import type { Config } from './config.js';
 import type { Emit } from './agent-feed.js';
+import { hostSpawner } from './host-spawn.js';
 import { fetchIiiContext } from './iii-context.js';
 import { headlessPlugin } from './iii-plugin/headless.js';
 import { pluginLoaded } from './iii-plugin/install.js';
@@ -36,6 +37,8 @@ import {
 import { ChildTranscript, type TurnSink } from './session-writer.js';
 import { runTurnSpan } from './trace.js';
 import { markHeadless, recordTurn, type TurnSettle } from './turns.js';
+import { exec } from './terminal/host.js';
+import { type HostPrepared, hostRunner } from './terminal/workspace.js';
 import type { AgentMessage, FunctionResultMessage, SessionRecord } from './types.js';
 
 const ContentBlockSchema = z.object({ type: z.string() }).passthrough();
@@ -157,6 +160,7 @@ const SessionRecordSchema = z.object({
   updated_at_ms: z.number(),
   turn_id: z.string().optional(),
   stop_reason: z.string().optional(),
+  bridged: z.boolean().optional(),
 });
 const RUN_RESPONSE_FORMAT = jsonSchema(
   z.object({
@@ -248,6 +252,97 @@ export function extractPrompt(payload: RunPayload): string {
     .join('\n');
 }
 
+/** What the Agent SDK is told to run on a bridged turn: `ide` resolves the real `claude`. */
+const HOST_BRIDGE_EXECUTABLE = 'claude-host-bridge';
+
+/** The cached prepared terminal host, as the worker holds it. */
+export type GetHost = () => HostPrepared;
+
+const UNPREPARED: HostPrepared = {
+  home: '',
+  executable: '',
+  env: {},
+  bridge: '',
+  detail: 'the terminal host has not been prepared yet',
+};
+
+/**
+ * Whether Claude Code's transcript of `claudeSessionId` is on the terminal
+ * host: a file `<id>.jsonl` in one of the project folders of its config
+ * directory. The id goes in as an argument, never as shell text.
+ */
+async function transcriptOnHost(iii: IIIClient, claudeSessionId: string): Promise<boolean> {
+  const script =
+    'd="$CLAUDE_CONFIG_DIR"; [ -n "$d" ] || d="$HOME/.claude"; for f in "$d"/projects/*/"$1".jsonl; do [ -f "$f" ] && exit 0; done; exit 1';
+  try {
+    const found = await exec(iii, 'sh', {
+      args: ['-c', script, 'sh', claudeSessionId],
+      timeoutMs: 15_000,
+    });
+    return found.exit_code === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether `ide`, which runs a bridged turn's `claude`, is on the bus: its
+ * `shell::exec_bg` is registered. Throws an error naming `ide` when not.
+ */
+async function checkIde(iii: IIIClient): Promise<void> {
+  const missing = (why: string) =>
+    new Error(
+      `host_bridge: the ide worker is not running on this engine, so the turn cannot start on the terminal host (${why})`,
+    );
+  const info = await iii
+    .call<unknown, unknown>({
+      function_id: 'engine::functions::info',
+      payload: { function_id: 'shell::exec_bg' },
+      timeoutMs: 5_000,
+    })
+    .catch((err: unknown) => {
+      throw missing(`shell::exec_bg: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  if (typeof info !== 'object' || info === null) throw missing('shell::exec_bg is not registered');
+}
+
+/**
+ * What a bridged turn must have on the terminal host before it starts: `ide`,
+ * the host's `claude`, the folder it runs in, and the transcript it resumes.
+ * Throws, saying which is missing; checked before `working` is saved.
+ */
+async function checkBridgedTurn(
+  iii: IIIClient,
+  host: HostPrepared,
+  cwd: string,
+  resume: string | undefined,
+  resumeWasBridged: boolean,
+): Promise<void> {
+  await checkIde(iii);
+  if (!host.executable) {
+    throw new Error(`host_bridge: claude is not available on the terminal host: ${host.detail}`);
+  }
+  if (cwd) {
+    const real = await hostRunner(iii)('pwd', ['-P'], cwd).catch((err) => ({
+      stdout: '',
+      stderr: String(err),
+      exit_code: 1,
+    }));
+    if (real.exit_code !== 0 || !real.stdout.trim()) {
+      throw new Error(
+        `host_bridge: the folder ${cwd} is not a directory on the terminal host: ${real.stderr.trim()}`,
+      );
+    }
+  }
+  // A turn that ran in this worker keeps its transcript in this worker's
+  // home; it is on the host only when this worker is a host process.
+  if (resume && !resumeWasBridged && !(await transcriptOnHost(iii, resume))) {
+    throw new Error(
+      `host_bridge: the transcript of conversation ${resume} is not on the terminal host (it ran in this worker's own environment), so it cannot be resumed there; start a new session, or turn host_bridge off to resume it`,
+    );
+  }
+}
+
 function gatedCanUseTool(iii: IIIClient, session_id: string) {
   return async (toolName: string, input: Record<string, unknown>): Promise<PermissionResult> => {
     try {
@@ -275,6 +370,24 @@ function callerOptions(payload: RunPayload, cfg: Config): Partial<Options> {
   return opts;
 }
 
+/**
+ * The Claude session id a turn runs under, known before it starts: the
+ * caller's `sessionId` or `resume`, else the stored one it resumes. A fork, or
+ * a new session, gets a fresh id passed as `sessionId` (`generated`). With
+ * `continue` and nothing to resume, the CLI picks the conversation: no id.
+ */
+export function headlessId(
+  caller: Partial<Options>,
+  stored: string | undefined,
+): { id?: string; generated?: string } {
+  if (caller.sessionId) return { id: caller.sessionId };
+  const resume = caller.resume ?? stored;
+  if (resume && !caller.forkSession) return { id: resume };
+  if (!resume && caller.continue) return {};
+  const generated = randomUUID();
+  return { id: generated, generated };
+}
+
 export async function executeRun(
   iii: IIIClient,
   cfg: Config,
@@ -283,6 +396,8 @@ export async function executeRun(
   payload: RunPayload,
   /** Why this turn may not resume its conversation; never rejects. */
   refusal?: Promise<string | undefined>,
+  /** The cached prepared terminal host a bridged turn runs on. */
+  getHost?: GetHost,
 ): Promise<Record<string, unknown>> {
   const session_id = payload.session_id ?? randomUUID();
   const turn_id = payload.turn_id ?? randomUUID();
@@ -386,6 +501,7 @@ export async function executeRun(
           prompt,
           handle,
           writer,
+          getHost,
         ),
     ).catch(async (err) => {
       writer?.note('error', String(err));
@@ -452,6 +568,7 @@ async function runReserved(
   prompt: string,
   handle: LiveRun,
   sink?: TurnSink,
+  getHost?: GetHost,
 ): Promise<Record<string, unknown>> {
   const prior = await loadSession(iii, session_id);
   const d = cfg.defaults;
@@ -474,6 +591,16 @@ async function runReserved(
   if (payload.cwd) record.cwd = payload.cwd;
   if (payload.model) record.model = payload.model;
 
+  // Bridged: the turn's Claude process runs on the terminal host, so what it
+  // needs there is checked first, before anything is saved as `working`. A
+  // caller's own `options.resume` replaces the stored id and is its own call.
+  const host = cfg.host_bridge ? (getHost?.() ?? UNPREPARED) : undefined;
+  if (host) {
+    const callerResume = (payload.options as Partial<Options> | undefined)?.resume;
+    const stored = callerResume ? undefined : (prior?.claude_session_id ?? undefined);
+    await checkBridgedTurn(iii, host, record.cwd, stored, prior?.bridged === true);
+  }
+
   const userAppend = payload.append_system_prompt ?? d.append_system_prompt;
   // The iii context comes from the `iii-directory` worker, which owns it: this
   // worker keeps no copy of the prompt or of the skills index.
@@ -482,7 +609,7 @@ async function runReserved(
   // The published `iii` plugin, installed in the folder the turn runs in when
   // it is not (iii-plugin/headless.ts), and the turn's environment read now:
   // III_MCP_URL (the http worker's current address plus /mcp) and III_CLI.
-  const plugin = await headlessPlugin(iii, cfg, record.cwd, iiiContext);
+  const plugin = await headlessPlugin(iii, cfg, record.cwd, iiiContext, host);
   if (plugin.detail) console.warn(`claude-code: ${plugin.detail}`);
   const loaded = pluginLoaded(plugin.status);
   const withMcp = plugin.mcp.available;
@@ -492,6 +619,8 @@ async function runReserved(
     // The runtime text teaches the `iii` CLI as the only way in: with
     // mcp-server, default-mcp and the iii tools take its place.
     const runtime = iiiContext && withMcp ? '' : (context?.text ?? '');
+    const caller = callerOptions(payload, cfg);
+    const own = headlessId(caller, prior?.claude_session_id ?? undefined);
     const append = [runtime, plugin.mode, userAppend].filter(Boolean).join('\n\n');
     const options: Options = {
       env: plugin.env,
@@ -525,7 +654,18 @@ async function runReserved(
       // A child session renders its turn live: ask for the stream. Before the
       // caller's options, so a caller can still turn it off.
       ...(sink?.streaming ? { includePartialMessages: true } : {}),
-      ...callerOptions(payload, cfg),
+      ...caller,
+      // Never one the caller set: `own.generated` is only made when it did not.
+      ...(own.generated ? { sessionId: own.generated } : {}),
+      // After the caller's options: they are spread over the worker's own
+      // executable path and would replace this one too. The path only has to
+      // be non-empty and without a script suffix; the spawner never runs it.
+      ...(cfg.host_bridge
+        ? {
+            spawnClaudeCodeProcess: hostSpawner(iii, host?.executable),
+            pathToClaudeCodeExecutable: HOST_BRIDGE_EXECUTABLE,
+          }
+        : {}),
       ...(cfg.approval_gate ? { canUseTool: gatedCanUseTool(iii, session_id) } : {}),
     };
 
@@ -533,13 +673,28 @@ async function runReserved(
     // interrupted one (stop_reason `interrupted`, not an error). No await sits
     // between this check and the handle's promotion, so no stop slips between.
     const stoppedEarly = handle.stopped === true;
+    // Marked before the process starts: its first hook can arrive before the
+    // init message, and must not read as a terminal session.
+    if (own.id) markHeadless(own.id);
     const q = stoppedEarly ? null : query({ prompt, options });
+    /** The turn's result has arrived: the SDK closes the process's input with it. */
+    let outcomeSeen = false;
+    /** A stop ended the process after its result, while it was still running. */
+    let cutAfterOutcome = false;
     // promote the placeholder to the real interrupt now that the query exists.
     // Its answer is discarded on purpose: a caller of `claude::stop` learns
     // whether a run WAS live from the stop response, and the SDK's control
     // reply adds nothing a caller can act on.
     if (q) {
       handle.interrupt = async () => {
+        // After the result an interrupt cannot reach the process, whose input
+        // is closed, and its answer never comes; a background task can keep
+        // the process, and with it this run, alive for long. End it instead.
+        if (outcomeSeen) {
+          cutAfterOutcome = true;
+          q.close();
+          return;
+        }
         await q.interrupt();
       };
     }
@@ -548,6 +703,16 @@ async function runReserved(
     // during setup never leaves the record stuck in `working`
     record.status = 'working';
     record.turn_id = payload.turn_id;
+    // Where this turn's transcript is written: a later bridged turn resumes it
+    // only from the host.
+    if (host) record.bridged = true;
+    else if (record.bridged) record.bridged = false;
+    // The listing skips the host's own row for this conversation only once the
+    // record names it. A turn that sends no init message gets the stored id
+    // back at its end: its process may never have written this one.
+    const storedId = record.claude_session_id;
+    let initSeen = false;
+    if (own.id) record.claude_session_id = own.id;
     record.updated_at_ms = Date.now();
     await saveSession(iii, record);
 
@@ -570,10 +735,14 @@ async function runReserved(
         // The child transcript sees every event before the feeds or the record
         // do, so neither failing can lose what the turn produced.
         if (msg.type === 'stream_event') sink?.streamEvent((msg as { event?: unknown }).event);
-        if (msg.type === 'result') stoppedAtOutcome = handle.stopped === true;
+        if (msg.type === 'result') {
+          stoppedAtOutcome = handle.stopped === true;
+          outcomeSeen = true;
+        }
         await rawFeed(session_id, msg);
         if (msg.type === 'system' && msg.subtype === 'init') {
           markHeadless(msg.session_id);
+          initSeen = true;
           record.claude_session_id = msg.session_id;
           await saveSession(iii, record);
         } else if (msg.type === 'assistant') {
@@ -624,6 +793,7 @@ async function runReserved(
             });
           }
         } else if (msg.type === 'result') {
+          if (msg.session_id) initSeen = true;
           record.claude_session_id = msg.session_id ?? record.claude_session_id;
           record.turns += msg.num_turns ?? 1;
           record.total_cost_usd += msg.total_cost_usd ?? 0;
@@ -640,10 +810,14 @@ async function runReserved(
         }
       }
     } catch (err) {
-      stoppedAtOutcome = handle.stopped === true;
-      isError = true;
-      stopReason = 'error';
-      resultText = String(err);
+      // Ending the process after its result may end the stream with an error:
+      // the turn's outcome is the result it already gave.
+      if (!cutAfterOutcome) {
+        stoppedAtOutcome = handle.stopped === true;
+        isError = true;
+        stopReason = 'error';
+        resultText = String(err);
+      }
     }
     // A requested stop: the interrupted query answers with an error result (or
     // throws), which is how it was stopped, not a failure. A turn that finished
@@ -652,9 +826,15 @@ async function runReserved(
       isError = false;
       stopReason = 'interrupted';
       resultText = 'Stopped by claude::stop.';
+    } else if (cutAfterOutcome && !isError && stopReason === 'end') {
+      // The stop ended what the process still ran after a good result: the
+      // turn keeps its reply and says it was stopped. A failed one keeps its
+      // failure.
+      stopReason = 'interrupted';
     }
     // slot release is handled by executeRun's finally (covers setup throws too)
 
+    if (!initSeen) record.claude_session_id = storedId;
     record.status = isError ? 'error' : 'done';
     record.stop_reason = stopReason;
     record.updated_at_ms = Date.now();
@@ -696,6 +876,8 @@ export function register(
   emit: Emit,
   emitRaw: Emit,
   heldElsewhere: (claudeSessionId: string) => Promise<boolean> = async () => false,
+  /** The cached prepared terminal host (`index.ts`), read by bridged turns. */
+  getHost?: GetHost,
 ): void {
   // A turn resumes its conversation beside any process that has it open, and
   // both would write one transcript. `live` only knows the runs of this worker.
@@ -717,7 +899,7 @@ export function register(
     async (payload: unknown) => {
       const parsed = RunPayloadSchema.parse(payload ?? {});
       const refusal = refuse(parsed.session_id, parsed.options);
-      return executeRun(iii, getCfg(), emit, emitRaw, parsed, refusal);
+      return executeRun(iii, getCfg(), emit, emitRaw, parsed, refusal, getHost);
     },
     {
       description:
@@ -747,7 +929,7 @@ export function register(
       }
       const refusal = refuse(parsed.session_id, parsed.options);
       const run: RunPayload = { ...parsed, session_id, turn_id };
-      void executeRun(iii, getCfg(), emit, emitRaw, run, refusal).catch(async (err) => {
+      void executeRun(iii, getCfg(), emit, emitRaw, run, refusal, getHost).catch(async (err) => {
         console.error(`claude::start background run failed for ${session_id}: ${String(err)}`);
         // never leave the record stuck in `working`: a failure inside the
         // turn's own terminal save lands here, so mark it error best-effort
@@ -797,7 +979,7 @@ export function register(
       // shape a harness sub-agent uses, with no polling and no blocking call.
       // The transcript itself is persisted by executeRun, like any linked run.
       const refusal = refuse(parsed.session_id, parsed.options);
-      void executeRun(iii, getCfg(), emit, emitRaw, run, refusal)
+      void executeRun(iii, getCfg(), emit, emitRaw, run, refusal, getHost)
         .then(async (result) => {
           // Refused, as answered below: no task ran, so there is no outcome.
           if (result.busy === true) return;

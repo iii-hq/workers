@@ -255,3 +255,48 @@ describe('a terminal turn settles in claude_turns', () => {
     expect(settles()).toEqual([]);
   });
 });
+
+describe('a headless run of this worker', () => {
+  it('drops a marked session whole: no feed frame, no tracker entry, no terminal turn', async () => {
+    const fake = fakeIii();
+    const emitted: AgentEvent[] = [];
+    const subject = new ActivityTracker(async (_s, event) => {
+      emitted.push(event);
+    }, fake.iii);
+    const marked = '1c51db64-0000-4000-8000-000000000003';
+    // Marked before its init message, as a turn does before query starts.
+    markHeadless(marked);
+    for (const hook_event_name of [
+      'SessionStart',
+      'UserPromptSubmit',
+      'PreToolUse',
+      'PostToolUse',
+      'Stop',
+      'SessionEnd',
+    ]) {
+      expect(
+        await subject.handle({
+          hook_event_name,
+          session_id: marked,
+          prompt: 'go',
+          tool_name: 'Bash',
+          tool_use_id: 'toolu_9',
+          last_assistant_message: 'done',
+        }),
+      ).toEqual({ ok: true, event: hook_event_name });
+    }
+    expect(emitted).toEqual([]);
+    expect(subject.has(marked)).toBe(false);
+    expect(fake.calls.filter((c) => c.function_id === 'state::set')).toEqual([]);
+
+    // An unmarked session still becomes a terminal turn.
+    const terminal = '1c51db64-0000-4000-8000-000000000004';
+    await subject.handle({
+      hook_event_name: 'UserPromptSubmit',
+      session_id: terminal,
+      prompt: 'go',
+    });
+    expect(subject.has(terminal)).toBe(true);
+    expect(emitted).toHaveLength(1);
+  });
+});

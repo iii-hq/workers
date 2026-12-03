@@ -64,7 +64,13 @@ const ConfigSchema = z.object({
     .boolean()
     .default(false)
     .describe(
-      "claude::agents::list shows every Claude Code session on the terminal host, not only this worker's runs and the sessions whose hooks reached it, and its background ones may be opened and stopped",
+      'List all Claude Code sessions on the terminal host, allow callers to read assistant reply text from listed terminal sessions, and allow opening and stopping background sessions',
+    ),
+  host_bridge: z
+    .boolean()
+    .default(false)
+    .describe(
+      'Run each headless turn on the host’s own `claude`, started through the ide worker, instead of the Claude Code bundled with this worker',
     ),
   terminal: z
     .object({
@@ -72,7 +78,7 @@ const ConfigSchema = z.object({
         .string()
         .default('')
         .describe(
-          'Path to the claude binary on the TERMINAL host. Empty: resolve `claude` on PATH there, installing it first when auto_install is on. Unrelated to claude_executable, which is this worker’s own host.',
+          'Path to the claude binary on the TERMINAL host: the one terminal sessions run, and also the one bridged headless turns run when host_bridge is on. Empty: resolve `claude` on PATH there, installing it first when auto_install is on. Unrelated to claude_executable, which is this worker’s own host.',
         ),
       args: z
         .array(z.string())

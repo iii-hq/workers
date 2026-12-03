@@ -11,6 +11,8 @@ pub async fn handle(req: StatusRequest) -> Result<StatusResponse, ExecError> {
     let handle = jobs::get(&req.job_id)
         .await
         .ok_or_else(|| ExecError::new("S211", format!("no such job: {}", req.job_id)))?;
+    // A streamed job's caller is still there: its watchdog waits again.
+    jobs::refresh_keep_alive(&req.job_id);
     let h = handle.lock().await;
     Ok(StatusResponse {
         job: h.record.clone(),

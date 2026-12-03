@@ -5,6 +5,11 @@
  * read now: `III_MCP_URL` (the http worker's address plus `/mcp`) and
  * `III_CLI`. No plugin copy, no `--plugin-dir`: the turn loads the plugin
  * from the folder's local settings (`settingSources: ['local']`).
+ *
+ * With `host_bridge` on, the turn's Claude process runs on the terminal host
+ * instead, so all of it happens there: the folder is resolved and the plugin
+ * checked through `ide` with the host's `claude`, and the environment is the
+ * prepared host's, never this worker's own.
  */
 
 import { accessSync, constants } from 'node:fs';
@@ -19,6 +24,7 @@ import {
   resolveWorkerMcp,
 } from './install.js';
 import { localRun } from './local-run.js';
+import { type HostPrepared, hostRunner } from '../terminal/workspace.js';
 
 export type HeadlessPlugin = {
   /** The plugin check; null when the iii context is off (nothing touched). */
@@ -47,6 +53,16 @@ export function iiiCli(env: NodeJS.ProcessEnv = process.env): string {
   return '';
 }
 
+/**
+ * A bridged turn's environment: the prepared host's (its user, so the host's
+ * keychain login is found) and the MCP address, with the host's `iii` CLI.
+ * No `III_URL`: the host child inherits `ide`'s own address of the engine.
+ */
+function bridgedEnv(host: HostPrepared, mcpUrl: string): Record<string, string> {
+  const { III_URL: _workerUrl, ...env } = host.env;
+  return { ...env, ...mcpEnv(mcpUrl, host.bridge) };
+}
+
 function processEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (typeof v === 'string') env[k] = v;
@@ -58,22 +74,36 @@ export async function headlessPlugin(
   cfg: Config,
   cwd: string,
   withPlugin: boolean,
+  /** The cached prepared terminal host; read only with `host_bridge` on. */
+  host?: HostPrepared,
 ): Promise<HeadlessPlugin> {
   const mcp = await resolveWorkerMcp(iii);
-  const env = { ...processEnv(), ...mcpEnv(mcp.url, iiiCli()) };
-  if (!withPlugin) return { status: null, mcp, mode: '', env, detail: '' };
+  const bridged = cfg.host_bridge ? host : undefined;
+  const env = bridged
+    ? bridgedEnv(bridged, mcp.url)
+    : { ...processEnv(), ...mcpEnv(mcp.url, iiiCli()) };
+  const hostDetail = bridged ? bridged.detail : '';
+  if (!withPlugin) return { status: null, mcp, mode: '', env, detail: hostDetail };
 
-  const asked = cwd || process.cwd();
-  const real = await localRun('pwd', ['-P'], asked);
+  const run = bridged ? hostRunner(iii) : localRun;
+  // Bridged, an empty folder is `ide`'s default directory: `cwd` is left out.
+  const asked = bridged ? cwd : cwd || process.cwd();
+  const real = await run('pwd', ['-P'], asked).catch((err) => ({
+    stdout: '',
+    stderr: String(err),
+    exit_code: 1,
+  }));
   const folder = real.exit_code === 0 ? real.stdout.trim() : '';
+  const where = asked || "ide's default directory";
+  const claude = bridged ? bridged.executable : cfg.claude_executable || 'claude';
   const status: PluginStatus = folder
-    ? await ensurePlugin(localRun, cfg.claude_executable || 'claude', folder)
+    ? await ensurePlugin(run, claude, folder)
     : {
         state: 'failed',
         folder: asked,
-        detail: `the iii plugin is not loaded: ${asked} is not reachable (${real.stderr.trim()})`,
+        detail: `the iii plugin is not loaded: ${where} is not reachable (${real.stderr.trim()})`,
       };
-  const details = [mcp.detail, status.detail];
+  const details = [hostDetail, mcp.detail, status.detail];
   let mode = '';
   if (mcp.available) {
     const profile = await readDefaultMcp(iii);

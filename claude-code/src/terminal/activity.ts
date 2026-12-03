@@ -179,6 +179,9 @@ export class ActivityTracker {
   async handle(event: HookEvent): Promise<{ ok: true; event: string }> {
     const name = event.hook_event_name ?? 'unknown';
     const sessionId = event.session_id || 'claude-code';
+    // A headless run of this worker, marked before its process starts: its
+    // turn is executeRun's, never a terminal one.
+    if (isHeadless(sessionId)) return { ok: true, event: name };
     const state = this.state(sessionId);
     if (name === 'UserPromptSubmit') {
       state.turnId = randomUUID();

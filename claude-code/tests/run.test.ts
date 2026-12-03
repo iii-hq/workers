@@ -6,10 +6,19 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { loadConfig, type Config } from '../src/config.js';
 import { ON_AGENT_EVENT_FN, ON_RAW_EVENT_FN, registerAgentFeeds } from '../src/agent-feed.js';
 import { localRun } from '../src/iii-plugin/local-run.js';
-import { executeRun, RunPayloadSchema } from '../src/run.js';
+import { executeRun, RunPayloadSchema, register } from '../src/run.js';
+import type { HostPrepared } from '../src/terminal/workspace.js';
 import { fakeClaude } from './_helpers/fake-claude.js';
 import { type FakeIii, fakeIii } from './_helpers/fake-iii.js';
-import { fullTurn, scriptedQuery, type QueryCapture } from './_helpers/fake-query.js';
+import {
+  assistantMsg,
+  fullTurn,
+  initMsg,
+  resultMsg,
+  scriptedQuery,
+  toolResultMsg,
+  type QueryCapture,
+} from './_helpers/fake-query.js';
 
 const queryMock = vi.mocked(query);
 
@@ -36,6 +45,59 @@ function withMcpServer(fake: FakeIii): void {
   };
 }
 
+/** Where `ide` runs a command that names no folder. */
+const IDE_DEFAULT = '/ide/default';
+
+/** The cached prepared terminal host a bridged turn reads. */
+const HOST: HostPrepared = {
+  home: '/ide/default/claude-code',
+  executable: '/Users/op/.local/bin/claude',
+  env: { III_URL: 'ws://127.0.0.1:49134', COLORFGBG: '15;0', USER: 'op', LOGNAME: 'op' },
+  bridge: '/Users/op/.local/bin/iii',
+  detail: '',
+};
+
+type HostScript = {
+  /** Folders that do not exist on the host. */
+  missing?: string[];
+  /** Claude Code conversations whose transcript is on the host. */
+  transcripts?: string[];
+};
+
+/**
+ * The terminal host behind `ide`: `shell::exec` runs a fake Claude CLI there
+ * (`iii@iii` installed for the user), and the transcript probe (`sh -c ...
+ * <id>`) finds the conversations the script names.
+ */
+function onHost(fake: FakeIii, script: HostScript = {}) {
+  const claude = fakeClaude({ installs: [{ id: 'iii@iii', scope: 'user', enabled: true }] });
+  for (const folder of script.missing ?? []) claude.missing.add(folder);
+  const execs: Array<Record<string, unknown>> = [];
+  const realCall = fake.iii.call.bind(fake.iii);
+  (fake.iii as { call: unknown }).call = async (req: {
+    function_id: string;
+    payload: Record<string, unknown>;
+  }) => {
+    // `ide` is on the bus: a bridged turn checks for its `shell::exec_bg` first.
+    if (
+      req.function_id === 'engine::functions::info' &&
+      req.payload.function_id === 'shell::exec_bg'
+    )
+      return { function_id: 'shell::exec_bg' };
+    if (req.function_id !== 'shell::exec') return realCall(req as never);
+    const payload = req.payload;
+    execs.push(payload);
+    const args = (payload.args as string[] | undefined) ?? [];
+    if (payload.command === 'sh') {
+      const found = (script.transcripts ?? []).includes(args[args.length - 1] ?? '');
+      return { stdout: '', stderr: '', exit_code: found ? 0 : 1 };
+    }
+    const cwd = typeof payload.cwd === 'string' ? payload.cwd : IDE_DEFAULT;
+    return claude.run(String(payload.command), args, cwd);
+  };
+  return { claude, execs };
+}
+
 async function runTurn(
   payload: Record<string, unknown>,
   messages: Array<Record<string, unknown>> = fullTurn,
@@ -44,13 +106,22 @@ async function runTurn(
 ) {
   const fake = fakeIii();
   if (mcpServer) withMcpServer(fake);
+  if (cfgOverrides.host_bridge) onHost(fake);
   const cfg = { ...(await baseConfig()), ...cfgOverrides };
   const capture: QueryCapture = { interrupted: false };
   queryMock.mockImplementation(scriptedQuery(messages, capture) as never);
   const feeds = await observedFeeds(fake, String(payload.session_id ?? 's1'));
   const emit = feeds.agent.emit;
   const emitRaw = feeds.raw.emit;
-  const result = await executeRun(fake.iii, cfg, emit, emitRaw, RunPayloadSchema.parse(payload));
+  const result = await executeRun(
+    fake.iii,
+    cfg,
+    emit,
+    emitRaw,
+    RunPayloadSchema.parse(payload),
+    undefined,
+    () => HOST,
+  );
   return { fake, capture, result };
 }
 
@@ -650,6 +721,379 @@ describe('approval gate', () => {
   });
 });
 
+describe('bridged turn options', () => {
+  it('host bridge sentinel: the spawn hook and a suffix-free path a caller cannot replace', async () => {
+    const { capture } = await runTurn(
+      {
+        prompt: 'x',
+        session_id: 's1',
+        options: { pathToClaudeCodeExecutable: '/caller/bin/claude.js' },
+      },
+      fullTurn,
+      { host_bridge: true },
+    );
+    expect(capture.options?.spawnClaudeCodeProcess).toBeTypeOf('function');
+    const path = capture.options?.pathToClaudeCodeExecutable as string;
+    expect(path).toBe('claude-host-bridge');
+    expect(path).not.toMatch(/\.[A-Za-z]+$/);
+  });
+
+  it('host bridge off: no spawn hook, and the caller keeps its own path', async () => {
+    const { capture } = await runTurn({
+      prompt: 'x',
+      session_id: 's1',
+      options: { pathToClaudeCodeExecutable: '/caller/bin/claude.js' },
+    });
+    expect(capture.options).not.toHaveProperty('spawnClaudeCodeProcess');
+    expect(capture.options?.pathToClaudeCodeExecutable).toBe('/caller/bin/claude.js');
+  });
+});
+
+describe('bridged turn on the prepared host', () => {
+  const NO_CLAUDE = 'claude is not on the terminal host and auto_install is off';
+
+  /** A session whose last turn ended, as the record a later turn loads. */
+  function priorSession(fake: FakeIii, over: Record<string, unknown> = {}) {
+    fake.state.set('claude_sessions/s1', {
+      session_id: 's1',
+      claude_session_id: 'cs-prior',
+      cwd: '',
+      model: '',
+      status: 'done',
+      turns: 1,
+      total_cost_usd: 0,
+      usage: null,
+      updated_at_ms: 1,
+      ...over,
+    });
+  }
+
+  async function bridgedTurn(
+    setup: {
+      payload?: Record<string, unknown>;
+      host?: HostPrepared;
+      script?: HostScript;
+      prior?: Record<string, unknown>;
+      bridge?: boolean;
+      messages?: Array<Record<string, unknown>>;
+    } = {},
+  ) {
+    const fake = fakeIii();
+    const host = onHost(fake, setup.script);
+    if (setup.prior) priorSession(fake, setup.prior);
+    const cfg = { ...(await baseConfig()), host_bridge: setup.bridge ?? true };
+    const capture: QueryCapture = { interrupted: false };
+    queryMock.mockImplementation(scriptedQuery(setup.messages ?? fullTurn, capture) as never);
+    const emit = (await observedFeeds(fake)).agent.emit;
+    const outcome = executeRun(
+      fake.iii,
+      cfg,
+      emit,
+      emit,
+      RunPayloadSchema.parse({ prompt: 'x', session_id: 's1', ...setup.payload }),
+      undefined,
+      () => setup.host ?? HOST,
+    );
+    return { fake, host, capture, outcome };
+  }
+
+  const savedStatuses = (fake: FakeIii) =>
+    fake.calls
+      .filter((c) => c.function_id === 'state::set' && c.payload.scope === 'claude_sessions')
+      .map((c) => (c.payload.value as { status: string }).status);
+
+  it('bridged turn uses host executable: no claude in the worker, the host one is spawned', async () => {
+    const path = process.env.PATH;
+    process.env.PATH = '';
+    try {
+      const turn = await bridgedTurn({ payload: { cwd: '/repo' } });
+      expect(await turn.outcome).toMatchObject({ is_error: false, result: 'done' });
+      const spawn = turn.capture.options?.spawnClaudeCodeProcess as (o: unknown) => unknown;
+      spawn({
+        command: 'claude-host-bridge',
+        args: ['--output-format', 'stream-json'],
+        cwd: '/repo',
+        env: {},
+        signal: new AbortController().signal,
+      });
+      await vi.waitFor(() =>
+        expect(
+          turn.fake.calls.find((c) => c.function_id === 'shell::exec_bg')?.payload,
+        ).toMatchObject({ command: '/Users/op/.local/bin/claude', cwd: '/repo' }),
+      );
+      // The plugin check ran on the host too, with the same claude.
+      expect(vi.mocked(localRun)).not.toHaveBeenCalled();
+      expect(turn.host.claude.runs.some((r) => r.program === HOST.executable)).toBe(true);
+    } finally {
+      process.env.PATH = path;
+    }
+  });
+
+  it("no host claude errors before working: the cached host's detail, no query", async () => {
+    const turn = await bridgedTurn({
+      host: { ...HOST, executable: '', detail: NO_CLAUDE },
+      prior: {},
+    });
+    await expect(turn.outcome).rejects.toThrow(NO_CLAUDE);
+    expect(queryMock).not.toHaveBeenCalled();
+    expect(savedStatuses(turn.fake)).not.toContain('working');
+    expect(turn.fake.state.get('claude_sessions/s1')).toMatchObject({ status: 'done' });
+  });
+
+  it('bridge pre-flight: with ide not registered the turn errors naming ide, never working', async () => {
+    const fake = fakeIii();
+    onHost(fake);
+    fake.state.set('claude_sessions/s1', {
+      session_id: 's1',
+      claude_session_id: null,
+      cwd: '',
+      model: '',
+      status: 'done',
+      turns: 1,
+      total_cost_usd: 0,
+      usage: null,
+      updated_at_ms: 1,
+    });
+    const withIde = fake.iii.call.bind(fake.iii);
+    const asked: unknown[] = [];
+    (fake.iii as { call: unknown }).call = async (req: {
+      function_id: string;
+      payload: Record<string, unknown>;
+    }) => {
+      if (req.function_id === 'engine::functions::info') {
+        asked.push(req.payload);
+        throw new Error("Function 'shell::exec_bg' is not registered.");
+      }
+      return withIde(req as never);
+    };
+    const cfg = { ...(await baseConfig()), host_bridge: true };
+    const emit = (await observedFeeds(fake)).agent.emit;
+    await expect(
+      executeRun(
+        fake.iii,
+        cfg,
+        emit,
+        emit,
+        RunPayloadSchema.parse({ prompt: 'x', session_id: 's1' }),
+        undefined,
+        () => HOST,
+      ),
+    ).rejects.toThrow(/the ide worker is not running/);
+    expect(asked).toEqual([{ function_id: 'shell::exec_bg' }]);
+    expect(queryMock).not.toHaveBeenCalled();
+    expect(savedStatuses(fake)).not.toContain('working');
+    expect(fake.state.get('claude_sessions/s1')).toMatchObject({ status: 'done' });
+  });
+
+  it('bridged cwd missing: the turn ends with an error naming the folder', async () => {
+    const turn = await bridgedTurn({
+      payload: { cwd: '/not/on/host' },
+      script: { missing: ['/not/on/host'] },
+    });
+    await expect(turn.outcome).rejects.toThrow('/not/on/host');
+    expect(queryMock).not.toHaveBeenCalled();
+    expect(turn.host.execs[0]).toMatchObject({ command: 'pwd', args: ['-P'], cwd: '/not/on/host' });
+  });
+
+  it('cwd error leaves status: claude::status never shows working', async () => {
+    const fake = fakeIii();
+    onHost(fake, { missing: ['/not/on/host'] });
+    const cfg = { ...(await baseConfig()), host_bridge: true };
+    const feeds = registerAgentFeeds(fake.iii);
+    register(
+      fake.iii,
+      () => cfg,
+      feeds.agent.emit,
+      feeds.raw.emit,
+      undefined,
+      () => HOST,
+    );
+    await expect(
+      fake.registered.get('claude::run')?.({ prompt: 'x', session_id: 's1', cwd: '/not/on/host' }),
+    ).rejects.toThrow('/not/on/host');
+    const status = (await fake.registered.get('claude::status')?.({ session_id: 's1' })) as {
+      live: boolean;
+      record: { status: string } | null;
+    };
+    expect(status.live).toBe(false);
+    expect(status.record?.status).not.toBe('working');
+  });
+
+  it("bridged empty cwd: no cwd in the options or the spawn, ide's default directory", async () => {
+    const turn = await bridgedTurn();
+    expect(await turn.outcome).toMatchObject({ is_error: false });
+    expect(turn.capture.options).not.toHaveProperty('cwd');
+    const spawn = turn.capture.options?.spawnClaudeCodeProcess as (o: unknown) => unknown;
+    spawn({ command: 'x', args: [], env: {}, signal: new AbortController().signal });
+    await vi.waitFor(() =>
+      expect(turn.fake.calls.some((c) => c.function_id === 'shell::exec_bg')).toBe(true),
+    );
+    const job = turn.fake.calls.find((c) => c.function_id === 'shell::exec_bg');
+    expect(job?.payload).not.toHaveProperty('cwd');
+    expect(turn.host.execs.every((e) => e.cwd === undefined || e.cwd === IDE_DEFAULT)).toBe(true);
+  });
+
+  it('resume of vm session errors: its transcript is not on the host, nothing migrated', async () => {
+    const turn = await bridgedTurn({ prior: { claude_session_id: 'cs-vm' } });
+    await expect(turn.outcome).rejects.toThrow(/cs-vm is not on the terminal host/);
+    expect(queryMock).not.toHaveBeenCalled();
+    expect(savedStatuses(turn.fake)).not.toContain('working');
+    expect(turn.fake.state.get('claude_sessions/s1')).toMatchObject({
+      claude_session_id: 'cs-vm',
+      status: 'done',
+    });
+    // Only a lookup: nothing was written or copied on the host.
+    expect(turn.host.execs.filter((e) => e.command === 'sh')).toHaveLength(1);
+    expect(turn.fake.calls.some((c) => c.function_id.startsWith('shell::fs::'))).toBe(false);
+  });
+
+  it('resume with host transcript goes on, whether or not its earlier turn was bridged', async () => {
+    const bridged = await bridgedTurn({ prior: { claude_session_id: 'cs-host', bridged: true } });
+    expect(await bridged.outcome).toMatchObject({ is_error: false });
+    expect(bridged.capture.options?.resume).toBe('cs-host');
+
+    queryMock.mockReset();
+    const hostProcess = await bridgedTurn({
+      prior: { claude_session_id: 'cs-host' },
+      script: { transcripts: ['cs-host'] },
+    });
+    expect(await hostProcess.outcome).toMatchObject({ is_error: false });
+    expect(hostProcess.capture.options?.resume).toBe('cs-host');
+    expect(hostProcess.fake.state.get('claude_sessions/s1')).toMatchObject({ bridged: true });
+  });
+
+  it("caller resume not checked: a caller's options.resume replaces the stored id", async () => {
+    const turn = await bridgedTurn({
+      prior: { claude_session_id: 'cs-vm' },
+      payload: { options: { resume: 'cs-caller' } },
+    });
+    expect(await turn.outcome).toMatchObject({ is_error: false });
+    expect(turn.capture.options?.resume).toBe('cs-caller');
+    expect(turn.host.execs.filter((e) => e.command === 'sh')).toHaveLength(0);
+  });
+
+  it("bridge off adds no resume check: the CLI's own error for an unknown conversation", async () => {
+    const unknown = 'No conversation found with session ID: cs-host';
+    const turn = await bridgedTurn({
+      bridge: false,
+      prior: { claude_session_id: 'cs-host', bridged: true },
+      messages: [
+        { ...resultMsg, subtype: 'error_during_execution', is_error: true, result: unknown },
+      ],
+    });
+    expect(await turn.outcome).toMatchObject({ is_error: true, result: unknown });
+    expect(turn.capture.options?.resume).toBe('cs-host');
+    expect(turn.capture.options).not.toHaveProperty('spawnClaudeCodeProcess');
+    expect(turn.host.execs).toHaveLength(0);
+  });
+});
+
+describe('bridged turn under the approval gate', () => {
+  type Verdict = { behavior: string; message?: string };
+
+  /**
+   * A turn whose one Bash call asks the gate first, as the Agent SDK does: the
+   * tool result and the final text say what the gate let happen.
+   */
+  async function gatedBridgedTurn(policyReply: () => Promise<unknown>) {
+    const fake = fakeIii();
+    const cfg = { ...(await baseConfig()), approval_gate: true, host_bridge: true };
+    onHost(fake);
+    const policyCalls: Array<Record<string, unknown>> = [];
+    const originalCall = fake.iii.call.bind(fake.iii);
+    (fake.iii as { call: unknown }).call = async (req: Record<string, unknown>) => {
+      if (req.function_id === 'policy::check_permissions') {
+        policyCalls.push(req);
+        return policyReply();
+      }
+      return originalCall(req as never);
+    };
+    let options: Record<string, unknown> = {};
+    queryMock.mockImplementation(((args: { options: Record<string, unknown> }) => {
+      options = args.options;
+      const canUseTool = args.options.canUseTool as (
+        tool: string,
+        input: Record<string, unknown>,
+      ) => Promise<Verdict>;
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield initMsg;
+          yield assistantMsg;
+          const verdict = await canUseTool('Bash', { command: 'ls' });
+          const ran = verdict.behavior === 'allow';
+          yield {
+            type: 'user',
+            message: {
+              content: [
+                {
+                  type: 'tool_result',
+                  tool_use_id: 'toolu_1',
+                  content: ran ? 'README.md' : verdict.message,
+                  is_error: !ran,
+                },
+              ],
+            },
+          };
+          yield {
+            ...resultMsg,
+            result: ran ? 'the folder holds README.md' : 'I could not list it',
+          };
+        },
+        interrupt: async () => {},
+      };
+    }) as never);
+    const emit = (await observedFeeds(fake)).agent.emit;
+    const result = await executeRun(
+      fake.iii,
+      cfg,
+      emit,
+      emit,
+      RunPayloadSchema.parse({ prompt: 'list the folder', session_id: 's1' }),
+      undefined,
+      () => HOST,
+    );
+    return { result, options, policyCalls };
+  }
+
+  it('bridge approval allow: the tool call runs and the result holds its output', async () => {
+    const { result, options, policyCalls } = await gatedBridgedTurn(async () => ({
+      decision: 'allow',
+    }));
+    expect(options.spawnClaudeCodeProcess).toBeTypeOf('function');
+    expect(policyCalls).toHaveLength(1);
+    expect(policyCalls[0]).toMatchObject({
+      payload: { session_id: 's1', function_id: 'claude-code::Bash', args: { command: 'ls' } },
+      timeoutMs: 5_000,
+    });
+    expect(result).toMatchObject({
+      result: 'the folder holds README.md',
+      stop_reason: 'end',
+      is_error: false,
+    });
+  });
+
+  it('bridge approval deny: any other answer, or none in time, denies and the turn goes on', async () => {
+    const replies: Array<() => Promise<unknown>> = [
+      async () => ({ decision: 'deny' }),
+      async () => ({ decision: 'ask' }),
+      async () => ({}),
+      async () => {
+        throw new Error('policy::check_permissions timed out after 5000ms');
+      },
+    ];
+    for (const reply of replies) {
+      const { result, options, policyCalls } = await gatedBridgedTurn(reply);
+      expect(options.spawnClaudeCodeProcess).toBeTypeOf('function');
+      expect(policyCalls).toHaveLength(1);
+      expect(result).toMatchObject({
+        result: 'I could not list it',
+        stop_reason: 'end',
+        is_error: false,
+      });
+    }
+  });
+});
+
 describe('event feed delivery during a turn', () => {
   it('a refused feed call never fails the turn', async () => {
     const fake = fakeIii();
@@ -765,5 +1209,137 @@ describe('turn settle in claude_turns', () => {
   it('rejects an empty or oversized turn_id', () => {
     expect(() => RunPayloadSchema.parse({ prompt: 'x', turn_id: '' })).toThrow();
     expect(() => RunPayloadSchema.parse({ prompt: 'x', turn_id: 'x'.repeat(201) })).toThrow();
+  });
+});
+
+describe('bridged turn stop', () => {
+  const errorResult = {
+    ...resultMsg,
+    subtype: 'error_during_execution',
+    is_error: true,
+    result: '',
+    errors: ['the model call failed'],
+  };
+
+  /**
+   * A live bridged turn, driven like the Agent SDK drives one: after its
+   * result the process's input is closed, so an interrupt is never answered,
+   * and the process runs on until `close()` ends it.
+   */
+  async function liveBridgedTurn(script: {
+    result?: Record<string, unknown>;
+    closeThrows?: boolean;
+  }) {
+    const fake = fakeIii();
+    const cfg = { ...(await baseConfig()), host_bridge: true };
+    onHost(fake);
+    const feeds = registerAgentFeeds(fake.iii);
+    register(
+      fake.iii,
+      () => cfg,
+      feeds.agent.emit,
+      feeds.raw.emit,
+      undefined,
+      () => HOST,
+    );
+    const seen = { interrupts: 0, closes: 0, bridged: false };
+    let toolCallLive: () => void = () => {};
+    const duringToolCall = new Promise<void>((resolve) => {
+      toolCallLive = resolve;
+    });
+    let resultTaken: () => void = () => {};
+    const afterResult = new Promise<void>((resolve) => {
+      resultTaken = resolve;
+    });
+    let interrupted: () => void = () => {};
+    const interruptSent = new Promise<void>((resolve) => {
+      interrupted = resolve;
+    });
+    let closed: () => void = () => {};
+    const processEnded = new Promise<void>((resolve) => {
+      closed = resolve;
+    });
+    let inputOpen = true;
+    queryMock.mockImplementation(((args: { options: Record<string, unknown> }) => {
+      seen.bridged = typeof args.options.spawnClaudeCodeProcess === 'function';
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield initMsg;
+          yield assistantMsg;
+          if (script.result) {
+            yield toolResultMsg;
+            inputOpen = false;
+            yield script.result;
+            resultTaken();
+            await processEnded;
+            if (script.closeThrows) throw new Error('Claude Code process terminated by signal');
+            return;
+          }
+          toolCallLive();
+          await interruptSent;
+          yield { ...errorResult, errors: ['[Request interrupted by user for tool use]'] };
+        },
+        interrupt: () => {
+          seen.interrupts += 1;
+          if (!inputOpen) return new Promise<void>(() => {});
+          interrupted();
+          return Promise.resolve();
+        },
+        close: () => {
+          seen.closes += 1;
+          closed();
+        },
+      };
+    }) as never);
+    const run = fake.registered.get('claude::run')?.({
+      prompt: 'Run the shell command: sleep 120',
+      session_id: 'bridge-stop',
+    }) as Promise<Record<string, unknown>>;
+    const stop = () =>
+      Promise.race([
+        fake.registered.get('claude::stop')?.({ session_id: 'bridge-stop' }),
+        new Promise((resolve) => setTimeout(() => resolve('claude::stop never answered'), 1_000)),
+      ]);
+    return { fake, seen, run, stop, duringToolCall, afterResult };
+  }
+
+  it('bridge stop during a tool call: the turn ends as interrupted', async () => {
+    const turn = await liveBridgedTurn({});
+    await turn.duringToolCall;
+    expect(await turn.stop()).toEqual({ session_id: 'bridge-stop', stopped: true });
+    expect(await turn.run).toMatchObject({
+      stop_reason: 'interrupted',
+      is_error: false,
+      result: 'Stopped by claude::stop.',
+    });
+    expect(turn.seen).toEqual({ interrupts: 1, closes: 0, bridged: true });
+    expect(turn.fake.state.get('claude_turns/bridge-stop')).toMatchObject({ status: 'stopped' });
+  });
+
+  it('bridge stop after the result: ends the process a background command keeps alive', async () => {
+    for (const closeThrows of [false, true]) {
+      const turn = await liveBridgedTurn({ result: resultMsg, closeThrows });
+      await turn.afterResult;
+      expect(await turn.stop()).toEqual({ session_id: 'bridge-stop', stopped: true });
+      expect(await turn.run).toMatchObject({
+        stop_reason: 'interrupted',
+        is_error: false,
+        result: 'done',
+      });
+      expect(turn.seen).toEqual({ interrupts: 0, closes: 1, bridged: true });
+      expect(turn.fake.state.get('claude_turns/bridge-stop')).toMatchObject({ status: 'stopped' });
+    }
+  });
+
+  it('bridge stop after a failed result: the turn keeps its failure', async () => {
+    const turn = await liveBridgedTurn({ result: errorResult });
+    await turn.afterResult;
+    expect(await turn.stop()).toEqual({ session_id: 'bridge-stop', stopped: true });
+    expect(await turn.run).toMatchObject({
+      stop_reason: 'error_during_execution',
+      is_error: true,
+      result: 'the model call failed',
+    });
+    expect(turn.seen).toEqual({ interrupts: 0, closes: 1, bridged: true });
   });
 });
