@@ -2712,6 +2712,11 @@ impl App {
         if self.items_version == self.transcript.version && self.items_turn_active == turn_active {
             return;
         }
+        // Only a flip changes what the same entries draw; the line cache
+        // keys on the transcript version, so it must hear about it.
+        if self.items_turn_active != turn_active {
+            self.view_version += 1;
+        }
         self.items_version = self.transcript.version;
         self.items_turn_active = turn_active;
         self.items = build_items(self.transcript.entries(), turn_active);

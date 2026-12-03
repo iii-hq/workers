@@ -449,23 +449,27 @@ pub fn build_items(entries: &[Entry], turn_active: bool) -> Vec<Item> {
     }
 
     // A call still without a result when the conversation already went on
-    // (a later user or assistant message) never ran: its turn was stopped
-    // or failed first. Only the latest assistant entry's calls can still be
-    // running.
-    let is_message = |entry: &Entry| {
+    // never ran: its turn was stopped or failed first. For most entries a
+    // later user or assistant message means that; the latest assistant
+    // entry's calls can still be running, until a user message follows it
+    // (a new turn, even while that one is active).
+    let role_is = |entry: &Entry, roles: &[&str]| {
         entry
             .message
             .as_ref()
-            .is_some_and(|m| matches!(role(m), "user" | "assistant"))
+            .is_some_and(|m| roles.contains(&role(m)))
     };
-    let latest_assistant = entries
-        .iter()
-        .rposition(|e| e.message.as_ref().is_some_and(|m| role(m) == "assistant"));
+    let latest_assistant = entries.iter().rposition(|e| role_is(e, &["assistant"]));
     let mut moved_on = vec![false; entries.len()];
-    let mut later = false;
+    let (mut later_message, mut later_user) = (false, false);
     for (i, entry) in entries.iter().enumerate().rev() {
-        moved_on[i] = later && Some(i) != latest_assistant;
-        later |= is_message(entry);
+        moved_on[i] = if Some(i) == latest_assistant {
+            later_user
+        } else {
+            later_message
+        };
+        later_message |= role_is(entry, &["user", "assistant"]);
+        later_user |= role_is(entry, &["user"]);
     }
 
     let mut items = Vec::new();
@@ -1037,6 +1041,20 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_user_message_after_the_last_calls_means_they_did_not_run() {
+        let entries = vec![
+            entry("u1", json!({"role": "user", "content": "one"})),
+            call_entry("a1", "c1"),
+            entry("u2", json!({"role": "user", "content": "two"})),
+        ];
+        // The new turn runs, but `c1` belongs to the one before it.
+        assert_eq!(
+            call_statuses(&entries, true),
+            vec![(CallStatus::Error, NOT_RUN.to_string())]
+        );
     }
 
     #[test]
