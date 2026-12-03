@@ -38,7 +38,7 @@ pub fn fanned_uids(record: &WorkflowRunRecord, node_id: &str) -> Vec<String> {
 
 /// Node id → the loop node of the loop it belongs to (a loop node maps to itself).
 /// Nodes in no loop are absent.
-fn loop_groups(def: &WorkflowDef) -> BTreeMap<&str, &str> {
+pub(crate) fn loop_groups(def: &WorkflowDef) -> BTreeMap<&str, &str> {
     let mut groups = BTreeMap::new();
     for (id, node) in &def.nodes {
         if let Some(spec) = &node.loop_spec {
@@ -500,7 +500,7 @@ pub fn skip_unmet(
     skipped
 }
 
-fn skipped_checkpoint() -> NodeCheckpoint {
+pub(crate) fn skipped_checkpoint() -> NodeCheckpoint {
     NodeCheckpoint {
         state: NodeState::Skipped,
         ..Default::default()
@@ -1030,6 +1030,7 @@ mod tests {
             caller_session_id: None,
             caller_fs_root: None,
             title: None,
+            from_run: None,
             idem_key: None,
             usage: Default::default(),
             created_at: 0,

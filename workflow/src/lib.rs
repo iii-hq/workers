@@ -11,6 +11,7 @@ pub mod manifest;
 pub mod observed;
 pub mod queue;
 pub mod reconcile;
+pub mod reuse;
 pub mod state;
 pub mod telemetry;
 pub mod timeout;

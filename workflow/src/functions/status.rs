@@ -47,6 +47,13 @@ pub struct StatusResponse {
     /// The run's display title, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The run that `workflow::start`'s `from_run` named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_run: Option<String>,
+    /// Node uids settled `done` at start with their result in `from_run`: they did
+    /// not run in this run and add no usage. Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reused_nodes: Vec<String>,
     /// Per-node state keyed by node uid. Definition nodes that have not started
     /// are `pending`; an unexpanded fanout is listed once under its node id, and so
     /// is a skipped one. `skipped`: the node's `when` did not hold (or it passed on
@@ -114,6 +121,9 @@ pub struct PhaseCounts {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeDetail {
     pub state: NodeState,
+    /// Settled at start with its result in `from_run`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,7 +197,7 @@ fn node_def<'a>(def: Option<&'a WorkflowDef>, uid: &str) -> Option<&'a NodeDef> 
 /// is 0). A dependency missing from the definition counts as a source, and a cycle
 /// (refused at start) ends the walk. Pure; an explicit stack, since a valid chain
 /// can be as deep as the node cap.
-fn node_depths(def: &WorkflowDef) -> BTreeMap<&str, u32> {
+pub(crate) fn node_depths(def: &WorkflowDef) -> BTreeMap<&str, u32> {
     let mut memo: BTreeMap<&str, u32> = BTreeMap::new();
     let mut on_path: BTreeSet<&str> = BTreeSet::new();
     // (node, next dependency index, deepest dependency so far + 1)
@@ -306,6 +316,7 @@ fn node_detail(
         .map(|n| n.agent.model.clone());
     NodeDetail {
         state,
+        reused: cp.is_some_and(|cp| cp.reused),
         label: node.and_then(|n| n.label.clone()),
         phase: node.and_then(|n| n.phase.clone()),
         model: live.model.or(def_model),
@@ -368,6 +379,12 @@ pub(crate) fn build_status(
         .iter()
         .filter_map(|(uid, cp)| cp.result_ref.clone().map(|r| (uid.clone(), r)))
         .collect();
+    let reused_nodes = record
+        .nodes
+        .iter()
+        .filter(|(_, cp)| cp.reused)
+        .map(|(uid, _)| uid.clone())
+        .collect();
 
     StatusResponse {
         run_id: record.run_id,
@@ -375,6 +392,8 @@ pub(crate) fn build_status(
         // The flag stays stored when a paused run ends; a finished run is not held.
         paused: record.paused && !record.status.is_terminal(),
         title: record.title,
+        from_run: record.from_run,
+        reused_nodes,
         nodes,
         node_errors,
         node_results,
@@ -589,6 +608,8 @@ mod tests {
             status: RunStatus::Running,
             paused: false,
             title: Some("Writing tests".to_string()),
+            from_run: None,
+            reused_nodes: Vec::new(),
             nodes,
             node_errors: BTreeMap::new(),
             node_results: BTreeMap::new(),
@@ -679,6 +700,8 @@ mod tests {
             "phases",
             "node_details",
             "details_truncated",
+            "from_run",
+            "reused_nodes",
             "budget",
             "paused",
         ] {
@@ -1021,6 +1044,46 @@ mod tests {
         let partial = read(json!({"input_tokens": 3, "complete": false}));
         assert!(!attempt_usage(Some(&partial)).complete);
         assert!(!attempt_usage(None).complete);
+    }
+
+    #[test]
+    fn reused_nodes_are_marked_and_add_no_usage() {
+        let mut rec = record(json!({
+            "plan": {"state": "done", "result_ref": "r_1/plan", "finished_at": 1, "reused": true},
+            "read#0": {"state": "running", "session_id": "wf_r_1_read#0@r0", "pending_at": 7}
+        }));
+        rec.from_run = Some("r_0".into());
+        rec.usage = Usage {
+            input_tokens: Some(10),
+            complete: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            live_targets(&rec, Some(&def())),
+            [("read#0".to_string(), "wf_r_1_read#0@r0".to_string(), true)]
+        );
+        let reads = BTreeMap::from([(
+            "read#0".to_string(),
+            LiveNode {
+                usage: Some(json!({"input_tokens": 5, "complete": true})),
+                ..Default::default()
+            },
+        )]);
+        let resp = build_status(rec, Some(&def()), &reads, true, 9);
+        assert_eq!(resp.from_run.as_deref(), Some("r_0"));
+        assert_eq!(resp.reused_nodes, ["plan"]);
+        assert!(resp.node_details["plan"].reused);
+        assert!(!resp.node_details["read#0"].reused);
+        assert_eq!(
+            (resp.usage.input_tokens, resp.usage.complete),
+            (Some(15), true)
+        );
+        let out = serde_json::to_value(&resp).unwrap();
+        assert_eq!(out["reused_nodes"], json!(["plan"]));
+        assert!(
+            out["node_details"]["read#0"].get("reused").is_none(),
+            "{out}"
+        );
     }
 
     /// A definition of `(id, depends_on)` nodes.

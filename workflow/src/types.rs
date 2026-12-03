@@ -556,6 +556,9 @@ pub struct WorkflowRunRecord {
     /// the caller agent gave its `workflow::start` call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The earlier run this one reused finished nodes from (`workflow::start`'s `from_run`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_run: Option<String>,
     /// Scoped idempotency key that points at this run; the GC deletes it with the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idem_key: Option<String>,
@@ -595,6 +598,10 @@ pub struct NodeCheckpoint {
     /// attempt; the value is stored as the node's result.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub submitted: bool,
+    /// Settled Done at start with the result of the same node of `from_run`; it
+    /// never ran in this run and adds no usage.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reused: bool,
     /// First failed `harness::send` of this attempt; the send is retried until
     /// the node's timeout has passed since then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -742,6 +749,7 @@ mod tests {
                         session_id: Some("wf_run_abc123_plan".to_string()),
                         turn_id: Some("turn_xyz".to_string()),
                         result_ref: Some("run_abc123/plan".to_string()),
+                        reused: true,
                         ..Default::default()
                     },
                 );
@@ -755,6 +763,7 @@ mod tests {
             caller_session_id: None,
             caller_fs_root: Some("/home/u/proj".to_string()),
             title: None,
+            from_run: Some("r_src".to_string()),
             idem_key: None,
             usage: Default::default(),
             created_at: 1_700_000_000,
@@ -893,10 +902,12 @@ mod tests {
         assert_eq!(cp.retries, 1);
         assert_eq!((cp.transient_retries, cp.retry_at), (0, None));
         let out = serde_json::to_value(&cp).unwrap();
+        assert!(!cp.reused);
         for gone in [
             "pending_timeout_ms",
             "transient_retries",
             "retry_at",
+            "reused",
             "manual_skip",
         ] {
             assert!(out.get(gone).is_none(), "{out}");
