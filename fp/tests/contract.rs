@@ -88,6 +88,10 @@ fn transforms_cover_the_lodash_surface() {
         util::uniq_by(json!([{"id": 1, "n": 1}, {"id": 1, "n": 2}]), "/id").unwrap(),
         json!([{"id": 1, "n": 1}])
     );
+    assert_eq!(
+        util::difference_by(json!([[{"id": 1}, {"id": 2}], [{"id": 1}]]), "/id").unwrap(),
+        json!([{"id": 2}])
+    );
     assert_eq!(util::size(&json!("héllo")).unwrap(), json!(5));
     assert_eq!(util::compact(json!([0, null, ""])).unwrap(), json!([0, ""]));
     assert_eq!(util::nth(json!(["a", "b"]), -1).unwrap(), json!("b"));

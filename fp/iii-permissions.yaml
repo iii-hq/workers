@@ -34,6 +34,7 @@ rules:
   - fp::join
   - fp::uniq
   - fp::uniqBy
+  - fp::differenceBy
   - fp::size
   - fp::compact
   - fp::nth

@@ -638,7 +638,7 @@ rules:
   - coder::tree
   # Lists scaffoldable templates; a refresh only updates the IDE's own cache.
   - coder::list-templates
-  # fp: the twenty-three pure value transforms are side-effect-free reshapes (no
+  # fp: the pure value transforms are side-effect-free reshapes (no
   # I/O, no authority). fp::pipe stays at the needs_approval default ON
   # PURPOSE: its steps run with the fp worker's authority, so the pipe
   # call itself is the surface an approver reviews (the worker statically
@@ -656,6 +656,7 @@ rules:
   - fp::join
   - fp::uniq
   - fp::uniqBy
+  - fp::differenceBy
   - fp::size
   - fp::compact
   - fp::nth
