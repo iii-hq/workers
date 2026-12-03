@@ -507,12 +507,12 @@ export function nextAction(
     wait: false,
     primary: false,
     title: `Nothing new to deploy to ${name}`,
-    // A deploy of the agent's copy serves more than the folder's head (its fixes): say what serves, not the head.
+    // What serves is the live commit, on the branch it was deployed to (an assisted deploy: the agent's copy), never the
+    // person's checkout: that is named only when the live commit is that very one.
     detail: `${
-      // Only when the folder's not-live list is known (null: no record of what serves): then the live commit has the head.
-      p && Array.isArray(p.checkout.not_served) && !sameCommit(live.sha, p.checkout.head)
-        ? `${name} serves ${sha7(live.sha)}, which has ${branch} at ${sha7(p.checkout.head)}.`
-        : `${name} serves ${branch ?? 'your branch'}${p ? ` at ${sha7(p.checkout.head)}` : ''}, its newest commit.`
+      p && sameCommit(live.sha, p.checkout.head)
+        ? `${name} serves ${branch ?? 'your branch'} at ${sha7(p.checkout.head)}, its newest commit.`
+        : `${name} serves ${sha7(live.sha)} on ${opts.cloud?.find((d) => d.id === live.id)?.commit.branch ?? env?.branch ?? `${name}'s branch`}.`
     }${files ? ` ${stays(files)}: commit to deploy ${files === 1 ? 'it' : 'them'}.` : ' Commit a change to deploy it.'}${secrets ? ` ${secrets}` : ''}`,
   }
 }

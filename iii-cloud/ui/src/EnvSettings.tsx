@@ -135,7 +135,9 @@ function secretRows(s: Status, envId: string, values: Values | null, cloud: Clou
     })
   }
   for (const v of list) {
-    if (seen.has(v.name)) continue
+    // iii cloud's list is what it read of an earlier commit: a name it still wants that the compose file (the one the
+    // next deploy uses) no longer reads has nothing to set. Only the names iii cloud holds stay, as set.
+    if (seen.has(v.name) || (values && v.status !== 'set')) continue
     seen.add(v.name)
     rows.push({
       name: v.name,

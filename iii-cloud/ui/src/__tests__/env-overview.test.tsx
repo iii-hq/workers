@@ -11,7 +11,7 @@ import { boards, envPageStatus } from '../fixtures/overview'
 import { hubOf } from '../hub'
 import { appFile, withAppFile } from '../model'
 import { secretsNote } from '../parts'
-import type { Deploy, Status } from '../types'
+import type { CloudDeployment, Deploy, Status } from '../types'
 import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, text, usePage, where } from './util'
 
 usePage()
@@ -224,18 +224,19 @@ describe('the next-action card: one state for each combination of Env2', () => {
     expect(n.detail).toBe('dev serves feat/search-rank at 2be71d0, its newest commit. Commit a change to deploy it.')
   })
 
-  it("up to date with the agent's fixes live: it names what serves, not the folder's head as newest", () => {
-    const n = next(dev({}, clean), { live: { id: 'c7', sha: 'dd997f4'.padEnd(40, '0') } })
-    expect(n.state).toBe('current')
-    expect(n.detail).toBe('dev serves dd997f4, which has feat/search-rank at 2be71d0. Commit a change to deploy it.')
-  })
-
-  it("what serves is unknown (no record of it): it doesn't claim the live commit has the head", () => {
-    const n = next(dev({}, { not_served: null, changed_files: [] }), {
-      live: { id: 'c7', sha: 'dd997f4'.padEnd(40, '0') },
-    })
-    expect(n.state).toBe('current')
-    expect(n.detail).toBe('dev serves feat/search-rank at 2be71d0, its newest commit. Commit a change to deploy it.')
+  it("up to date with the agent's fixes live: it names what serves and its branch, not the folder's head or branch", () => {
+    const live = { id: 'c7', sha: 'dd997f4'.padEnd(40, '0') }
+    // With the folder's not-live list known, and without it (null): the same line.
+    for (const not_served of [[], null]) {
+      const n = next(dev({}, { not_served, changed_files: [] }), { live })
+      expect(n.state).toBe('current')
+      expect(n.detail).toBe('dev serves dd997f4 on dev. Commit a change to deploy it.')
+    }
+    // The live deployment's own branch wins over the environment's.
+    const cloud = [{ id: 'c7', number: 7, commit: { sha: live.sha, branch: 'iii-cloud/dev' } }] as CloudDeployment[]
+    expect(next(dev({}, clean), { live, cloud }).detail).toBe(
+      'dev serves dd997f4 on iii-cloud/dev. Commit a change to deploy it.',
+    )
   })
 
   it('not deployed yet where a pull request deploys: Open pull request #n, a link, with who merges it', () => {
