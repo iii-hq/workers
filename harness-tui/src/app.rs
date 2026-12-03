@@ -507,6 +507,19 @@ fn remove_held(
     session_id
 }
 
+/// Apply an approval event to the live list and, while a pending-list read
+/// runs, log it so the read's reply replays it over its snapshot.
+fn record_event(
+    list: &mut Vec<Approval>,
+    log: Option<&mut Vec<ApprovalEvent>>,
+    event: ApprovalEvent,
+) {
+    event.apply(list);
+    if let Some(log) = log {
+        log.push(event);
+    }
+}
+
 /// The key the person's draft goes out with when it is the text of a
 /// failed send to `current`, sent again unchanged. Only the draft
 /// submission takes it; generated text (answers) never reaches this. With
@@ -1067,8 +1080,12 @@ impl App {
     /// one shows; any failure reloads the pending list, which brings it back
     /// if the engine still holds it.
     pub(crate) fn decide(&mut self, approval: Approval, decision: Decision) {
-        self.approvals
-            .retain(|a| !is_approval(a, &approval.session_id, &approval.function_call_id));
+        // Logged like an event, so a pending-list read already in flight
+        // cannot bring it back when it answers.
+        self.record_approval_event(ApprovalEvent::Resolved {
+            session_id: approval.session_id.clone(),
+            function_call_id: approval.function_call_id.clone(),
+        });
         let resolve = json!({
             "session_id": approval.session_id,
             "function_call_id": approval.function_call_id,
@@ -1246,10 +1263,7 @@ impl App {
     }
 
     fn record_approval_event(&mut self, event: ApprovalEvent) {
-        event.apply(&mut self.approvals);
-        if let Some(log) = self.approval_log.as_mut() {
-            log.push(event);
-        }
+        record_event(&mut self.approvals, self.approval_log.as_mut(), event);
     }
 
     fn fetch_entries(&mut self, ids: Vec<String>) {
@@ -3371,6 +3385,28 @@ mod tests {
             function_id: "shell::exec".to_string(),
             arguments: Value::Null,
         }
+    }
+
+    #[test]
+    fn a_local_decision_is_replayed_over_a_pending_list_read() {
+        // A read of the pending list started while A was still pending.
+        let mut live = vec![approval("s", "c1")];
+        let mut log = Some(Vec::new());
+        let mut snapshot = live.clone();
+        // The person decides A before the read answers.
+        record_event(
+            &mut live,
+            log.as_mut(),
+            ApprovalEvent::Resolved {
+                session_id: "s".to_string(),
+                function_call_id: "c1".to_string(),
+            },
+        );
+        // The reply replays the log over its snapshot: A stays gone.
+        for event in log.iter().flatten() {
+            event.apply(&mut snapshot);
+        }
+        assert!(live.is_empty() && snapshot.is_empty());
     }
 
     #[test]
