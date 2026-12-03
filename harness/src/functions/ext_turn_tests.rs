@@ -652,3 +652,268 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         .is_none()
     );
 }
+
+fn report_req(value: Value) -> TurnReportRequest {
+    serde_json::from_value(value).unwrap()
+}
+
+async fn start(stack: &Stack, text: &str) -> String {
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": text })),
+    )
+    .await
+    .unwrap()
+    .turn_id
+}
+
+fn stale(live_turn_id: Option<&str>) -> TurnReportResponse {
+    TurnReportResponse {
+        ok: false,
+        stale: true,
+        live_turn_id: live_turn_id.map(str::to_string),
+    }
+}
+
+// Prevents: a turn that ends twice (two completed events, two queued starts)
+// when the worker retries a report the harness already took.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_completed_report_settles_the_turn_once() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    let completed = json!({
+        "session_id": "s1", "turn_id": turn, "kind": "completed",
+        "context": { "used": 10, "size": 100 }
+    });
+
+    let first = report(&stack.deps, report_req(completed.clone()))
+        .await
+        .unwrap();
+    let again = report(&stack.deps, report_req(completed)).await.unwrap();
+
+    assert_eq!(serde_json::to_value(&first).unwrap(), json!({ "ok": true }));
+    assert_eq!(again, stale(None));
+    assert_eq!(
+        serde_json::to_value(&again).unwrap(),
+        json!({ "ok": false, "stale": true })
+    );
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Completed);
+    assert_eq!(
+        record.context,
+        Some(ReportedContext {
+            used: 10,
+            size: 100
+        })
+    );
+    let statuses = stack.calls("session::set-status");
+    assert_eq!(statuses.len(), 2, "{statuses:?}");
+    assert_eq!(statuses[1], json!({ "session_id": "s1", "status": "done" }));
+}
+
+// Prevents: a report from a turn the person moved on from writing into the
+// turn that runs now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_for_a_finished_or_other_turn_is_stale() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+
+    let other = report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": "t_other", "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(other, stale(Some(&turn)));
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
+
+    report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+    let finished = report(
+        &stack.deps,
+        report_req(json!({
+            "session_id": "s1", "turn_id": turn, "kind": "progress",
+            "context": { "used": 1, "size": 2 }
+        })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(finished, stale(None));
+    assert_eq!(stack.record("s1").await.context, None);
+}
+
+// Prevents: a worker that forges the end of an iii turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_for_an_iii_session_is_refused() {
+    for harness in [Value::Null, json!("iii")] {
+        let stack = Stack::new().await;
+        stack.data.lock().unwrap().harness = harness;
+
+        let error = report(
+            &stack.deps,
+            report_req(json!({ "session_id": "s1", "turn_id": "t1", "kind": "completed" })),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            error.rejected_code().as_deref(),
+            Some("not_foreign_session")
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains(
+                "Session s1 runs in the iii harness; only a harness worker's own turns are reported here."
+            ),
+            "{text}"
+        );
+        assert!(text.contains("\"session_id\":\"s1\""), "{text}");
+        assert!(stack.calls("session::set-status").is_empty());
+    }
+}
+
+// Prevents: an agent that runs on after its conversation was deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_for_a_deleted_session_is_stale() {
+    let stack = Stack::new().await;
+    stack.data.lock().unwrap().gone = true;
+
+    let answer = report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": "t1", "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(answer, stale(None));
+    assert!(stack.calls("session::set-status").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn progress_keeps_the_context_and_changes_nothing_else() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    let before = stack.record("s1").await;
+
+    let answer = report(
+        &stack.deps,
+        report_req(json!({
+            "session_id": "s1", "turn_id": turn, "kind": "progress",
+            "context": { "used": 1200, "size": 200000 }
+        })),
+    )
+    .await
+    .unwrap();
+
+    assert!(answer.ok);
+    let record = stack.record("s1").await;
+    assert_eq!(
+        record.context,
+        Some(ReportedContext {
+            used: 1200,
+            size: 200000
+        })
+    );
+    assert!(record.last_report_at.is_some());
+    assert_eq!(
+        ExtTurnRecord {
+            context: None,
+            last_report_at: None,
+            ..record
+        },
+        before
+    );
+    assert_eq!(stack.calls("session::set-status").len(), 1);
+}
+
+// Prevents: two error rows for one failure, the worker's and the harness's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_report_writes_no_error_notice() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+
+    let answer = report(
+        &stack.deps,
+        report_req(json!({
+            "session_id": "s1", "turn_id": turn, "kind": "completed", "status": "failed",
+            "reason": "the agent exited", "error_kind": "agent_exited"
+        })),
+    )
+    .await
+    .unwrap();
+
+    assert!(answer.ok);
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Failed);
+    assert_eq!(record.reason.as_deref(), Some("the agent exited"));
+    assert_eq!(
+        stack.calls("session::set-status").pop().unwrap(),
+        json!({ "session_id": "s1", "status": "error", "reason": "the agent exited" })
+    );
+    let error_entry = format!("e_{turn}_error");
+    assert!(
+        !stack
+            .appended("s1")
+            .iter()
+            .any(|e| e["entry_id"] == error_entry.as_str())
+    );
+}
+
+// Prevents: a message sent mid-turn that never runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_message_starts_the_next_turn_after_the_report() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "first").await;
+    start(&stack, "second").await;
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+
+    report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(
+        turns[1]["message"],
+        serde_json::to_value(&rows[0].message).unwrap()
+    );
+    assert_eq!(turns[1]["user_entry_id"], rows[0].entry_id.as_str());
+    assert!(
+        crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let record = stack.record("s1").await;
+    assert_eq!(record.turn_id, turns[1]["turn_id"].as_str().unwrap());
+    assert_eq!(record.status, TurnStatus::Running);
+}
+
+#[test]
+fn the_report_request_tolerates_engine_keys() {
+    let req = report_req(json!({
+        "_caller_worker_id": "w1", "session_id": "s1", "turn_id": "t1",
+        "kind": "completed", "status": "failed", "error_kind": "out_of_tokens"
+    }));
+    assert_eq!(req.kind, ReportKind::Completed);
+    assert_eq!(req.error_kind, Some(ErrorKind::Other));
+    let progress = report_req(json!({
+        "session_id": "s1", "turn_id": "t1", "kind": "progress", "error_kind": "auth_required"
+    }));
+    assert_eq!(progress.error_kind, Some(ErrorKind::AuthRequired));
+}

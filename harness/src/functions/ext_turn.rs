@@ -52,7 +52,7 @@ pub struct TurnOpts {
 }
 
 /// The context window as the owning worker last reported it, in tokens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReportedContext {
     pub used: u64,
     pub size: u64,
@@ -477,6 +477,150 @@ async fn call_turn(deps: &Deps, function_id: &str, payload: Value) -> Result<(),
         Ok(Ok(answer)) if answer.get("accepted") == Some(&Value::Bool(true)) => Ok(()),
         Ok(Ok(answer)) => Err(format!("it answered {answer}")),
     }
+}
+
+pub const REPORT_ID: &str = "harness::turn::report";
+pub const REPORT_DESC: &str = "Internal: the owning harness worker reports a foreign turn's progress or \
+end. `progress` keeps the context window; `completed` ends the turn once and starts the session's next \
+queued message. A turn that is not the session's running one answers { ok: false, stale: true }: stop \
+the agent and write nothing more for that turn.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportKind {
+    Progress,
+    Completed,
+}
+
+/// How a `completed` report ends its turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportStatus {
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+/// Why a turn failed, as the worker classified it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    AuthRequired,
+    AgentExited,
+    AgentStalled,
+    WorkerRestarted,
+    /// A newer worker's kind still settles the turn.
+    #[serde(other)]
+    Other,
+}
+
+// No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct TurnReportRequest {
+    pub session_id: String,
+    pub turn_id: String,
+    pub kind: ReportKind,
+    /// For `completed`; absent means `completed`.
+    #[serde(default)]
+    pub status: Option<ReportStatus>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub result_error: Option<String>,
+    #[serde(default)]
+    pub error_kind: Option<ErrorKind>,
+    /// Tokens in the window, and the window.
+    #[serde(default)]
+    pub context: Option<ReportedContext>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct TurnReportResponse {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
+    /// The session's running turn, when a report names another one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_turn_id: Option<String>,
+}
+
+impl TurnReportResponse {
+    fn stale(live_turn_id: Option<String>) -> Self {
+        Self {
+            ok: false,
+            stale: true,
+            live_turn_id,
+        }
+    }
+}
+
+/// `harness::turn::report`. A stale answer tells the worker to stop the
+/// agent, so a session that is gone answers stale too; only a session that
+/// runs iii is refused.
+pub async fn report(
+    deps: &Deps,
+    req: TurnReportRequest,
+) -> Result<TurnReportResponse, HarnessError> {
+    let session_id = req.session_id.as_str();
+    let _guard = deps.locks.guard(session_id).await;
+    let Some(record) = get_record(deps, session_id).await? else {
+        let stored = deps.session().await.stored(session_id).await?;
+        if stored.is_some_and(|s| s.harness.as_deref().unwrap_or(III) == III) {
+            return Err(HarnessError::rejected(
+                "not_foreign_session",
+                format!(
+                    "Session {session_id} runs in the iii harness; only a harness worker's own turns are reported here."
+                ),
+                json!({ "session_id": session_id }),
+            ));
+        }
+        return Ok(TurnReportResponse::stale(None));
+    };
+    let live = (record.status == TurnStatus::Running).then(|| record.turn_id.clone());
+    if live.as_deref() != Some(req.turn_id.as_str()) {
+        return Ok(TurnReportResponse::stale(live));
+    }
+    match req.kind {
+        ReportKind::Progress => {
+            let mut next = record.clone();
+            next.last_report_at = Some(AgentMessage::now_ms());
+            if req.context.is_some() {
+                next.context = req.context;
+            }
+            if !swap_record(deps, Some(&record), Some(&next)).await? {
+                return Err(HarnessError::State(format!(
+                    "the turn record of session {session_id} changed during a progress report"
+                )));
+            }
+        }
+        ReportKind::Completed => {
+            let status = match req.status.unwrap_or(ReportStatus::Completed) {
+                ReportStatus::Completed => TurnStatus::Completed,
+                ReportStatus::Cancelled => TurnStatus::Cancelled,
+                ReportStatus::Failed => TurnStatus::Failed,
+            };
+            if let Some(kind) = req.error_kind {
+                tracing::info!(session_id, turn_id = %req.turn_id, ?kind, "foreign turn reported a failure");
+            }
+            // The worker wrote its own message for the end, so no notice here.
+            let end = TurnEnd {
+                status,
+                reason: req.reason,
+                result_error: req.result_error,
+                error_notice: None,
+                context: req.context,
+                harness_ended: false,
+            };
+            if !finalize_locked(deps, session_id, &req.turn_id, end).await? {
+                return Ok(TurnReportResponse::stale(None));
+            }
+        }
+    }
+    Ok(TurnReportResponse {
+        ok: true,
+        stale: false,
+        live_turn_id: None,
+    })
 }
 
 /// End `turn_id` once, then start the next queued message, one per turn.
