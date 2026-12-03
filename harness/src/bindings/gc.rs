@@ -235,7 +235,7 @@ async fn rearm(deps: &Deps, mut binding: crate::bindings::Binding, at_boot: bool
         return (false, false);
     }
     let Some(handle) = super::observe_binding(deps, &binding) else {
-        // A record without a source: nothing to observe.
+        // A record without a source, or one the harness fires itself: nothing to observe.
         return (false, false);
     };
     if at_boot {

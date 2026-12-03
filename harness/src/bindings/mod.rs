@@ -119,9 +119,10 @@ impl ObservingAgain {
 /// deadline as a backstop. The handle is kept in [`Deps::observer_handles`].
 /// When the engine disposes the observer while the harness is away, the
 /// binding is observed again from its record ([`gc::observe_again`]).
-/// `None` for a binding without a source.
+/// `None` for a binding without a source, or for a child report, which the
+/// harness fires itself (`crate::child_report`).
 pub fn observe_binding(deps: &Deps, binding: &Binding) -> Option<ObserverHandle> {
-    let source = binding.source.as_ref()?;
+    let source = observable_source(binding)?;
     let mut options = ObserverOptions::default()
         .id(binding.id.clone())
         .metadata(json!({ "__binding": binding.id }));
@@ -182,6 +183,14 @@ pub async fn dispose_observer(deps: &Deps, binding_id: &str) -> bool {
 /// The engine builtin that disposes an observer by id.
 pub const OBSERVERS_DISPOSE_ID: &str = "engine::observers::dispose";
 
+/// The source an engine observer watches for `binding`, if any.
+fn observable_source(binding: &Binding) -> Option<&SourceSpec> {
+    binding
+        .source
+        .as_ref()
+        .filter(|s| s.function_id != crate::child_report::SOURCE_ID)
+}
+
 /// What a binding observes: the source half of its observer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SourceSpec {
@@ -238,7 +247,10 @@ pub fn is_armed_wake(binding: &Binding, _now_ms: i64) -> bool {
     // terminal while the notice was still coming (live-caught by the
     // `subagent_validation_failure` e2e: the suite finalized in that window
     // and the notice was lost with the teardown).
-    binding.lifecycle.once && binding.target.function_id == crate::functions::SEND_ID
+    binding.lifecycle.once
+        && binding.target.function_id == crate::functions::SEND_ID
+        // A failures-only child report is a conditional notice: the parent waits on its own wake.
+        && crate::child_report::mode(binding) != Some(crate::child_report::Mode::Failures)
 }
 
 /// Whether `binding` parks the session's turn created at `turn_created_at`. An
@@ -748,6 +760,32 @@ mod tests {
         let b: Binding = serde_json::from_value(stored).unwrap();
         assert_eq!(b.observer_id.as_deref(), Some("sdk:sub_1"));
         assert!(b.source.is_none(), "the boot pass translates the source");
+    }
+
+    #[test]
+    fn a_failures_only_child_report_parks_no_turn() {
+        use crate::child_report::{Mode, tests::report_binding};
+        let all = report_binding("cr_a", "p", "c", Mode::All);
+        let failures = report_binding("cr_f", "p", "c", Mode::Failures);
+        assert!(is_armed_wake(&all, 0) && parks_turn(&all, 0, &[]));
+        assert!(!is_armed_wake(&failures, 0) && !parks_turn(&failures, 0, &[]));
+        assert!(!expiry::is_unfired_wake(&failures));
+        assert!(expiry::is_unfired_wake(&all));
+    }
+
+    #[test]
+    fn a_child_report_opens_no_engine_observer() {
+        use crate::child_report::{Mode, tests::report_binding};
+        assert!(observable_source(&report_binding("cr_a", "p", "c", Mode::All)).is_none());
+        let mut state = binding();
+        state.source = Some(SourceSpec {
+            function_id: STATE_ON_CHANGED_FN.into(),
+            namespace: None,
+            args: None,
+            filters: None,
+        });
+        assert!(observable_source(&state).is_some());
+        assert!(observable_source(&binding()).is_none(), "no source");
     }
 
     #[test]

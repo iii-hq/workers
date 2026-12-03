@@ -60,6 +60,12 @@ pub fn function_result_entry_id(turn_id: &str, function_call_id: &str) -> String
     format!("e_{turn_id}_{}", sanitize(function_call_id))
 }
 
+/// The report wake an in-turn spawn arms for its parent. The turn id makes it
+/// unique per spawn, because call ids are unique only per turn.
+pub fn child_report_binding_id(turn_id: &str, function_call_id: &str) -> String {
+    format!("cr_{turn_id}_{}", sanitize(function_call_id))
+}
+
 /// A compaction custom entry: `e_<turn_id>_<step>_compaction`.
 pub fn compaction_entry_id(turn_id: &str, step: u64) -> String {
     format!("e_{turn_id}_{step}_compaction")
@@ -178,6 +184,8 @@ mod tests {
     fn deterministic_ids_are_stable() {
         assert_eq!(assistant_entry_id("t_1", 3), "e_t_1_3_assistant");
         assert_eq!(function_result_entry_id("t_1", "fc_9"), "e_t_1_fc_9");
+        assert_eq!(child_report_binding_id("t_1", "fc_9"), "cr_t_1_fc_9");
+        assert_eq!(child_report_binding_id("t_1", "a/b"), "cr_t_1_a~2Fb");
         assert_eq!(compaction_entry_id("t_1", 4), "e_t_1_4_compaction");
         assert_eq!(notice_entry_id("t_1", 4, 0), "e_t_1_4_notice_0");
         assert_eq!(order_entry_id("t_1", 4), "e_t_1_4_order");

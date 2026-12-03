@@ -256,9 +256,7 @@ async fn retire_spent(deps: &Deps, store: &BindingStore, binding: &Binding) -> b
 /// A wake binding that never delivered — the only shape whose retirement
 /// strands a parked session, so the only one that warrants a notification.
 pub fn is_unfired_wake(binding: &Binding) -> bool {
-    binding.lifecycle.once
-        && binding.target.function_id == crate::functions::SEND_ID
-        && binding.fires == 0
+    super::is_armed_wake(binding, 0) && binding.fires == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
