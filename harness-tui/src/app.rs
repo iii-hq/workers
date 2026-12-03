@@ -472,25 +472,38 @@ async fn set_mode(engine: &Engine, session_id: &str, mode: &str) -> Result<Strin
 }
 
 /// A `session::list` reply issued at status epoch `epoch`, merged with the
-/// sessions held: one whose last status event is newer than the read keeps
-/// that status and reason, which the reply predates.
+/// sessions held. The reply predates any status event newer than the read:
+/// a session it lists keeps that newer status and reason, and a session it
+/// omits but that had such an event started after the read, so it stays
+/// (unless it was deleted). Other omitted sessions go, as the reply says.
 fn merge_sessions(
     mut fresh: Vec<SessionMeta>,
     held: &[SessionMeta],
     epochs: &HashMap<String, u64>,
     epoch: u64,
+    deleted: &HashSet<String>,
 ) -> Vec<SessionMeta> {
+    let newer_than_read = |id: &str| epochs.get(id).is_some_and(|last| *last > epoch);
     for meta in &mut fresh {
-        if epochs
-            .get(&meta.session_id)
-            .is_some_and(|last| *last > epoch)
+        if newer_than_read(&meta.session_id)
             && let Some(newer) = held.iter().find(|h| h.session_id == meta.session_id)
         {
             meta.status.clone_from(&newer.status);
             meta.status_reason.clone_from(&newer.status_reason);
         }
     }
-    fresh
+    // Newest first, as a status event already placed them.
+    let mut merged: Vec<SessionMeta> = held
+        .iter()
+        .filter(|h| {
+            newer_than_read(&h.session_id)
+                && !deleted.contains(&h.session_id)
+                && !fresh.iter().any(|f| f.session_id == h.session_id)
+        })
+        .cloned()
+        .collect();
+    merged.extend(fresh);
+    merged
 }
 
 fn err(error: anyhow::Error) -> String {
@@ -2409,8 +2422,13 @@ impl App {
                     .into_iter()
                     .filter(|s| !self.deleted.contains(&s.session_id))
                     .collect();
-                self.sessions =
-                    merge_sessions(sessions, &self.sessions, &self.status_epochs, epoch);
+                self.sessions = merge_sessions(
+                    sessions,
+                    &self.sessions,
+                    &self.status_epochs,
+                    epoch,
+                    &self.deleted,
+                );
                 self.sessions_loaded = true;
                 let count = self.sidebar_sessions().len();
                 self.sidebar_sel = self.sidebar_sel.min(count.saturating_sub(1));
@@ -2770,9 +2788,32 @@ mod tests {
             &held,
             &epochs,
             0,
+            &HashSet::new(),
         );
         let statuses: Vec<&str> = merged.iter().map(|s| s.status.as_str()).collect();
         assert_eq!(statuses, vec!["working", "idle"]);
+    }
+
+    #[test]
+    fn a_list_read_issued_before_a_new_session_started_keeps_it() {
+        // The read went out at epoch 0. `new` started working at epoch 1;
+        // `gone` was deleted after its event; `old` last changed before the
+        // read, so the reply that omits it wins.
+        let held = vec![
+            meta("new", "working"),
+            meta("gone", "working"),
+            meta("old", "idle"),
+            meta("a", "idle"),
+        ];
+        let epochs = HashMap::from([
+            ("new".to_string(), 1),
+            ("gone".to_string(), 2),
+            ("old".to_string(), 0),
+        ]);
+        let deleted = HashSet::from(["gone".to_string()]);
+        let merged = merge_sessions(vec![meta("a", "idle")], &held, &epochs, 0, &deleted);
+        let ids: Vec<&str> = merged.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(ids, vec!["new", "a"]);
     }
 
     #[test]
