@@ -114,7 +114,7 @@ describe('Manage', () => {
     expect(el.querySelector('section[aria-label="production deployment"]')).not.toBeNull()
     await click(btn('Refresh'))
     expect(h.calls.at(-1)).toEqual({ id: 'iii-cloud::status', payload: { refresh: true } })
-    await click(btn('Secrets and variables'))
+    await click(row('Secrets & variables'))
     expect(path()).toBe('Home / registry · production / Secrets and variables')
     expect(place()).toBe('Secrets & variables')
     // Overview in the sidebar goes back to it, and All projects goes to Start.

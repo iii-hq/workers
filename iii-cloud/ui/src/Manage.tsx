@@ -245,9 +245,7 @@ function EnvHome({
   const env = status.project?.environments.find((e) => e.id === envId)
   // A branch that deploys by pull request isn't checked on this machine: iii cloud's plan says what blocks it.
   const plan = usePlanBlock(host, status, envId, !!env && wayOf(status, env).way === 'pull_request')
-  const vars = useCloud<{ variables: { type?: string }[] }>(host, status, envId, '/variables').data
   // Only the person's own names: iii cloud's built-ins (IIICLOUD_*) are filled in by it, not set by them.
-  const ownVars = vars?.variables.filter((v) => v.type !== 'builtin').length ?? 0
   // The Deploy screen's count groups what a .env can fill on a first deploy: the card reads the same values.
   const c = status.check?.environment_id === envId ? status.check : null
   const first = !status.deploys.some((d) => d.environment_id === envId)
@@ -286,20 +284,7 @@ function EnvHome({
   useEffect(() => () => setRestarting(envId, []), [envId])
   const activity = (
     <Guard what="Activity">
-      <ActivityPanel
-        host={host}
-        status={status}
-        envId={envId}
-        go={go}
-        foot={
-          <>
-            <span className="iii-cloud-grow">{`The newest entries of ${env?.name ?? 'this environment'}: checks here and deployments.`}</span>
-            <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'secrets', env: envId })}>
-              {`Secrets and variables${ownVars ? ` · ${ownVars}` : ''}`}
-            </button>
-          </>
-        }
-      />
+      <ActivityPanel host={host} status={status} envId={envId} go={go} />
     </Guard>
   )
   return (

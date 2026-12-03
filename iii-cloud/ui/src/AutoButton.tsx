@@ -2,6 +2,7 @@
 // environment that is not production). It asks one thing first: how far to go. Production stays the person's.
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle } from '@iii-dev/console-ui'
+import { Bot } from 'lucide-react'
 import { useState } from 'react'
 import { useLaunch } from './asked'
 import { handOff } from './handoff'
@@ -32,6 +33,7 @@ export function AutoButton({ host, status }: { host: Host; status: Status }) {
   return (
     <>
       <Button variant="secondary" disabled={!host.chat?.compose || launching} onClick={() => setAsking(true)}>
+        <Bot aria-hidden />
         Do it for me
       </Button>
       <Dialog open={asking} onOpenChange={setAsking}>

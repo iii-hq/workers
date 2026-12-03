@@ -154,6 +154,7 @@ function ProjectItem({
   const envId = listed?.some((e) => e.id === place.env) ? place.env : null
   return (
     <DropdownMenuRadioItem
+      closeOnClick
       value={place.key}
       className="iii-cloud-selitem"
       disabled={!place.current && (off || reading)}
@@ -326,6 +327,7 @@ export function ProjectShell({
           </DropdownMenuLabel>
           {c.teams.map((t) => (
             <DropdownMenuRadioItem
+              closeOnClick
               key={t.id}
               value={t.id}
               className="iii-cloud-selitem"
@@ -405,6 +407,7 @@ export function ProjectShell({
           <DropdownMenuLabel>Environments</DropdownMenuLabel>
           {envs.map(({ e, line }) => (
             <DropdownMenuRadioItem
+              closeOnClick
               key={e.id}
               value={e.id}
               className="iii-cloud-selitem"
@@ -443,6 +446,7 @@ export function ProjectShell({
           <DropdownMenuLabel>{`${name} · ${team ? `team ${team}` : envName}`}</DropdownMenuLabel>
           {PLACES.map((pl) => (
             <DropdownMenuRadioItem
+              closeOnClick
               key={pl.at}
               value={pl.at}
               className="iii-cloud-selitem"

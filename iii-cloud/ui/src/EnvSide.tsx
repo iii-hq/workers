@@ -371,13 +371,11 @@ export function ActivityPanel({
   status,
   envId,
   go,
-  foot,
 }: {
   host: Host
   status: Status
   envId: string
   go: (r: Route) => void
-  foot?: ReactNode
 }) {
   const team = status.project?.team?.id
   const cp = status.project?.cloud_project?.id
@@ -440,7 +438,6 @@ export function ActivityPanel({
       ) : (
         <p className="iii-cloud-desc iii-cloud-panel-pad">{`Nothing here yet: ${env} has no checks or deployments.`}</p>
       )}
-      {foot ? <div className="iii-cloud-depfoot">{foot}</div> : null}
     </Panel>
   )
 }

@@ -95,6 +95,10 @@
   min-height: 48px;
   padding: 6px 10px 6px 8px;
 }
+/* A radio row's check sits 8 px from its right edge: its text stops before it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-selitem[role='menuitemradio'] {
+  padding-right: 32px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-selitem-name {
   font-size: 14px;
 }
