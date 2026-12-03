@@ -1,7 +1,7 @@
 # workflow worker
 
 A deterministic DAG orchestrator running over the iii harness. Accepts
-`workflow::start` / `workflow::tick` / `workflow::stop` / `workflow::pause` /
+`workflow::start` / `workflow::stop` / `workflow::pause` /
 `workflow::resume` / `workflow::skip` calls; persists run
 state in state; fans out nodes as child harness sessions with deterministic
 ids so duplicate deliveries are idempotent.
@@ -1031,6 +1031,10 @@ to wait for one run, use args, never filters.
 A `sweep_expression` change observes the new expression first, then disposes
 the old observer; if the cron worker refuses the new expression
 (`INVALID_CRON_EXPRESSION`), the old observer and schedule stay.
+
+These targets and the queued `workflow::tick` are registered with
+`metadata.internal`: hidden from `engine::functions::list` and
+`directory::search_functions`, still delivered by id.
 
 ## Console UI
 
