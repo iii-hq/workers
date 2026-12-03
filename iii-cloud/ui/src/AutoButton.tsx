@@ -2,12 +2,13 @@
 // environment that is not production). It asks one thing first: how far to go. Production stays the person's.
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle } from '@iii-dev/console-ui'
+import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { Bot } from 'lucide-react'
 import { useState } from 'react'
-import { useLaunch } from './asked'
+import { setLaunch, useLaunch } from './asked'
 import { handOff } from './handoff'
-import { recommendedMode } from './model'
-import type { AutoMode, Status } from './types'
+import { appFile, recommendedMode, workerError } from './model'
+import type { AutoMode, Check, Status } from './types'
 
 const CHOICES: Record<AutoMode, { label: string; what: string }> = {
   test: {
@@ -25,10 +26,28 @@ export function AutoButton({ host, status }: { host: Host; status: Status }) {
   const launching = useLaunch()?.kind === 'launching'
   const best = recommendedMode(status)
   const order: AutoMode[] = best === 'test' ? ['test', 'production'] : ['production', 'test']
-  const pick = (mode: AutoMode) => {
+  const pick = async (mode: AutoMode) => {
     setAsking(false)
+    let from = status
+    // The whole way starts from a check of the environment (the worker refuses it without one). A new environment has
+    // none yet (canvas Ov18): read iii cloud's plan for it here, the run is the agent's first step.
+    if (status.check?.environment_id !== status.project?.environment?.id) {
+      setLaunch({ kind: 'launching' })
+      try {
+        const check = await host.iii.call<Check>('iii-cloud::check', {
+          from_page: true,
+          manifest: appFile(status).path,
+        })
+        from = { ...status, check }
+        // The hand-off below sets its own launch, and refuses while one is going.
+        setLaunch(null)
+      } catch (e) {
+        setLaunch({ kind: 'refused', error: workerError(e, errorCode(e), errorMessage(e)) })
+        return
+      }
+    }
     // The click path: the chat opens in front with the message ready, so the person picks the model and sends it.
-    void handOff(host, status, 'auto', undefined, undefined, undefined, { mode })
+    void handOff(host, from, 'auto', undefined, undefined, undefined, { mode })
   }
   return (
     <>

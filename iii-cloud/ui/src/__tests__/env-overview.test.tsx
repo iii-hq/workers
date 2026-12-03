@@ -560,6 +560,34 @@ describe('the environment page', () => {
     expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
   })
 
+  it('Do it for me on a new environment reads its plan first: the whole way starts from a check (Ov18)', async () => {
+    const e = { ...ENV, name: 'test', production: false, manifest: null, url: null }
+    const s: Status = {
+      ...base,
+      check: null,
+      deploys: [],
+      project: { ...base.project!, environment: e, environments: [e] },
+    }
+    const first = { ...base.check!, id: 'ck-first', environment_id: ENV.id }
+    const h = await mount(s, ctx({ at: 'env', env: ENV.id }), {
+      ...cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }),
+      'iii-cloud::check': first,
+    })
+    await settle()
+    await click(btn('Do it for me'))
+    await click([...el.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Just test the deploy')))
+    await settle()
+    const ids = h.calls.map((c) => c.id)
+    const checked = h.calls.find((c) => c.id === 'iii-cloud::check')
+    expect(checked?.payload).toMatchObject({ from_page: true })
+    expect(checked?.payload?.run).toBeUndefined()
+    expect(ids.indexOf('iii-cloud::check')).toBeLessThan(ids.indexOf('iii-cloud::handoff'))
+    expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({
+      kind: 'auto',
+      check_id: 'ck-first',
+    })
+  })
+
   it('a refused check is not lost on the way: the Deploy place shows what it said', async () => {
     const h = await board(
       'env-page',

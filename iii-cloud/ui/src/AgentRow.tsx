@@ -166,10 +166,14 @@ export function LaunchNote({ check }: { check?: string | null }) {
   if (launch?.kind === 'refused') {
     return (
       <div className="iii-cloud-body">
-        <ErrorPanel error={launch.error} />
-        <Button size="sm" variant="secondary" onClick={clearRefusal}>
-          Dismiss
-        </Button>
+        <ErrorPanel
+          error={launch.error}
+          action={
+            <Button size="sm" variant="ghost" onClick={clearRefusal}>
+              Dismiss
+            </Button>
+          }
+        />
       </div>
     )
   }
