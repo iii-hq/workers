@@ -2278,7 +2278,11 @@ impl App {
                             .await
                             .map(|_| ())
                             .map_err(err);
-                        Reply::Unqueued { session_id, result }
+                        Reply::Unqueued {
+                            session_id,
+                            entry_id: value,
+                            result,
+                        }
                     });
                 }
             }
@@ -3025,11 +3029,22 @@ impl App {
                     }
                 }
             }
-            Reply::Unqueued { session_id, result } => {
+            Reply::Unqueued {
+                session_id,
+                entry_id,
+                result,
+            } => {
                 if self.current.as_deref() == Some(session_id.as_str()) {
                     self.load_status();
                 }
                 match result {
+                    // An edit of the removed message has nothing left to
+                    // save: it leaves the field (the draft comes back, or the
+                    // answer over it stays as it is).
+                    Ok(()) if self.field.remove_edit(&mut self.composer, &entry_id) => self.notify(
+                        "Message removed from the queue, and its edit with it",
+                        Tone::Info,
+                    ),
                     Ok(()) => self.notify("Message removed from the queue", Tone::Info),
                     Err(e) => self.notify(e, Tone::Error),
                 }

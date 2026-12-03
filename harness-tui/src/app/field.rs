@@ -336,6 +336,20 @@ mod tests {
     }
 
     #[test]
+    fn an_unqueued_message_takes_its_edit_out_of_the_field() {
+        let mut field = Field::default();
+        let mut composer = typed("my draft");
+        // An engine-queued message is being edited; :queue removes it.
+        edit(&mut field, &mut composer, "e_queued", "queued");
+        let removed = field.remove_edit(&mut composer, "e_queued");
+        let other = field.remove_edit(&mut composer, "e_other");
+        assert_eq!(
+            (removed, other, composer.text(), field.editing()),
+            (true, false, "my draft".to_string(), None)
+        );
+    }
+
+    #[test]
     fn leaving_pops_the_answer_then_cancels_the_edit() {
         let mut field = Field::default();
         let mut composer = typed("my draft");

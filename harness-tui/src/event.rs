@@ -89,6 +89,7 @@ pub enum Reply {
     /// `harness::unqueue` answered.
     Unqueued {
         session_id: String,
+        entry_id: String,
         result: Outcome<()>,
     },
     Status {
