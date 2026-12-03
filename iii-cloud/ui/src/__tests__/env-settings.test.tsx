@@ -8,7 +8,23 @@ import { valueItem } from '../fixtures/values'
 import { when } from '../model'
 import type { Status, Values } from '../types'
 import type { Call } from './host'
-import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, text, type, ui, usePage } from './util'
+import {
+  board,
+  btn,
+  byText,
+  click,
+  cloudAnswers,
+  ctx,
+  el,
+  flush,
+  mount,
+  place,
+  text,
+  type,
+  ui,
+  usePage,
+  where,
+} from './util'
 
 usePage()
 
@@ -32,7 +48,7 @@ const cells = (name: string) => {
 }
 const action = (name: string) => rowOf(name)?.querySelector('td:last-child button')
 const saveInAdd = () => [...el.querySelectorAll('.iii-cloud-set-add button')].find((b) => b.textContent === 'Save')
-const path = () => el.querySelector('[role=toolbar] nav')?.textContent
+const path = where
 const area = () => el.querySelector('[role=dialog] textarea') as HTMLTextAreaElement
 async function typeArea(value: string) {
   await act(async () => {
@@ -65,8 +81,8 @@ describe('the list', () => {
       'ASSET_BUCKET_KEY',
       'LEGACY_FLAG',
     ])
-    expect(path()).toBe('Home / registry · dev / Secrets and variables')
-    expect(el.querySelector('aside')).toBeNull()
+    expect(path()).toBe('Home / registry · dev / Secrets & variables')
+    expect(place()).toBe('Secrets & variables')
     // No override banners, next-deploy table, workers config, machines or compose-file dialog, and none is read.
     for (const gone of [
       'Use my app file',
@@ -123,7 +139,7 @@ describe('the list', () => {
   it('what the file reads is said under the title, with what is not set', async () => {
     await board('manage-settings')
     await settle()
-    expect(el.querySelector('.iii-cloud-set-head')?.textContent).toContain(
+    expect(el.querySelector('.iii-cloud-set .iii-cloud-ovhead')?.textContent).toContain(
       "api/worker-compose-prod.yaml reads 6 names in dev · 1 optional one isn't set",
     )
     expect(text()).toContain('This is the only place that lists every name.')

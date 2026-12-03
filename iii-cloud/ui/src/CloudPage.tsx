@@ -8,7 +8,7 @@ import { clearRefusal } from './asked'
 import { DeployArea } from './DeployFlow'
 import { useActions, useStatus } from './hub'
 import { ManageArea } from './Manage'
-import { isConnected, needsConnect, needsProject, whoLine } from './model'
+import { isConnected, needsConnect, needsProject, signInRequired, whoLine } from './model'
 import { ErrorPanel, Guard, Notice } from './parts'
 import { type AreaProps, defaultRoute, envState, type Route, routeFromContext } from './route'
 import { SetupArea } from './Setup'
@@ -82,10 +82,7 @@ export function CloudPage({
   useEffect(() => clearRefusal, [routeKey])
   // An env or deploy route for another of the project's environments: the person's own move selects it
   // (once per env); a route restored on mount, or one another pane moved the selection away from, goes home.
-  const env =
-    route && (route.at === 'env' || route.at === 'deploy' || route.at === 'secrets' || route.at === 'logs')
-      ? route.env
-      : null
+  const env = route && route.at !== 'start' && route.at !== 'setup' ? route.env : null
   const state = status && env ? envState(status, env) : null
   const want = state === 'switching' ? env : null
   const asked = useRef<string | null>(null)
@@ -96,9 +93,12 @@ export function CloudPage({
       return
     }
     if (!navigated.current) {
-      // The agent moved the selection: the person lands on the selected environment, and is told.
+      // The selection moved, not by this tab: the person lands on the selected environment, and is told who
+      // likely did it. An agent at work here, else another tab or window (the worker keeps one selection).
       const now = status?.project?.environment?.name
-      setStored(now ? { at: 'env', env: '', note: `Your agent selected ${now}.` } : { at: 'env', env: '' })
+      const agent = status?.agent && !['stopped', 'done'].includes(status.agent.state)
+      const note = agent ? `Your agent selected ${now}.` : `${now} was opened in another tab or window.`
+      setStored(now ? { at: 'env', env: '', note } : { at: 'env', env: '' })
       return
     }
     const p = status?.project
@@ -137,36 +137,9 @@ export function CloudPage({
         </div>
       </PageMain>
     )
-  } else {
-    const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
-    body = (
-      <PageBody side={panelSide} className="iii-cloud-pagebody">
-        {route.at === 'start' ? (
-          <StartArea {...props} route={route} />
-        ) : route.at === 'setup' ? (
-          <SetupArea {...props} route={route} />
-        ) : route.at === 'deploy' ? (
-          <DeployArea key={route.env} {...props} route={route} />
-        ) : (route.at === 'env' && !route.deploy) || route.at === 'logs' ? (
-          <ProjectShell host={host} status={status} route={route} go={go} narrow={narrow}>
-            <ManageArea {...props} route={route} />
-          </ProjectShell>
-        ) : (
-          <ManageArea {...props} route={route} />
-        )}
-      </PageBody>
-    )
   }
-
-  return (
-    <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
-      <PageHeader
-        icon={<Cloud />}
-        title="iii cloud"
-        // Home says who is signed in itself, with its own Sign out: not twice.
-        description={status && !(route?.at === 'start' && isConnected(status.connection)) ? whoLine(status) : undefined}
-        onClose={onRequestClose}
-      />
+  const notes = (
+    <>
       {status ? <LaunchNote check={status.check?.id} /> : null}
       {status ? <ChatDidntStart host={host} status={status} /> : null}
       {actionError ? (
@@ -174,6 +147,63 @@ export function CloudPage({
           <ErrorPanel error={actionError} />
         </div>
       ) : null}
+    </>
+  )
+  if (status && route && route.at !== 'start' && route.at !== 'setup') {
+    const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
+    // A project's places share its shell: the top bar, the sidebar, the environments' deployments.
+    return (
+      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
+        <ProjectShell
+          host={host}
+          status={status}
+          route={route}
+          go={go}
+          narrow={narrow}
+          side={panelSide}
+          onClose={onRequestClose}
+          notes={notes}
+        >
+          <Guard what="This part of the page">
+            {route.at === 'deploy' ? (
+              <DeployArea key={route.env} {...props} route={route} />
+            ) : (
+              <ManageArea {...props} route={route} />
+            )}
+          </Guard>
+        </ProjectShell>
+      </PageShell>
+    )
+  }
+  if (status && route) {
+    const props: Omit<AreaProps, 'route'> = { host, status, go, narrow, paneKey, workingDir }
+    body = (
+      <PageBody side={panelSide} className="iii-cloud-pagebody">
+        {route.at === 'start' ? (
+          <StartArea {...props} route={route} />
+        ) : route.at === 'setup' ? (
+          <SetupArea {...props} route={route} />
+        ) : null}
+      </PageBody>
+    )
+  }
+
+  // Add a project on a phone (canvas Ov19): its step bar is the top, the worker's own header gives way.
+  const stepBar = !!status && narrow && route?.at === 'setup' && !needsConnect(status) && !signInRequired(status)
+  return (
+    <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
+      {stepBar ? null : (
+        <PageHeader
+          icon={<Cloud />}
+          title="iii cloud"
+          // Home says who is signed in itself, with its own Sign out: not twice.
+          description={
+            status && !(route?.at === 'start' && isConnected(status.connection)) ? whoLine(status) : undefined
+          }
+          onClose={onRequestClose}
+        />
+      )}
+      {notes}
       <Guard what="This part of the page">{body}</Guard>
     </PageShell>
   )

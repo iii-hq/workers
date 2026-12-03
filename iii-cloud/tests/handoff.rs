@@ -104,27 +104,31 @@ async fn setup() -> (Harness, MockServer, Repo, std::path::PathBuf) {
     let ws = std::path::PathBuf::from(p.workspace.unwrap().path);
     let (plan, _) = iii_cloud::check::plan_part(&json!({"can_deploy": true, "plan": {}}));
     h.ctx.store.update(|s| {
-        s.put_check(Check {
-            id: "chk".into(),
-            environment_id: ENV.into(),
-            commit: "abc".into(),
-            base: String::new(),
-            checked_at: "t".into(),
-            duration_ms: 0,
-            plan,
-            here: HerePart {
-                problems: 0,
-                iii_version: None,
-                accepts_cloud_block: true,
+        s.put_check_for(
+            Check {
+                id: "chk".into(),
+                environment_id: ENV.into(),
+                commit: "abc".into(),
+                base: String::new(),
+                checked_at: "t".into(),
+                duration_ms: 0,
+                plan,
+                here: HerePart {
+                    problems: 0,
+                    iii_version: None,
+                    accepts_cloud_block: true,
+                },
+                problems: vec![],
+                run: None,
+                ready: false,
+                deployable: false,
+                report: String::new(),
+                manifest: None,
+                handoff_id: None,
+                commits: vec![],
             },
-            problems: vec![],
-            run: None,
-            ready: false,
-            report: String::new(),
-            manifest: None,
-            handoff_id: None,
-            commits: vec![],
-        })
+            true,
+        )
     });
     (h, server, repo, ws)
 }
@@ -275,6 +279,7 @@ fn seed_passed_run(h: &Harness, ws: &std::path::Path) {
                 problems: vec![],
                 run: Some(run),
                 ready: true,
+                deployable: true,
                 report: String::new(),
                 manifest: None,
                 handoff_id,
@@ -558,23 +563,35 @@ async fn when_the_agent_finishes_one_fast_check_runs_and_it_is_done() {
 }
 
 #[tokio::test]
+async fn stop_with_no_chat_yet_ends_the_hand_off_without_the_harness() {
+    let (h, _s, _r, _ws) = setup().await;
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    h.fake.on("harness::stop", |_| {
+        panic!("nothing runs: the harness is not asked")
+    });
+    let out = stop(
+        &h.ctx,
+        HandoffStopRequest {
+            id: created.id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!out.stopping);
+    let state = h.ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .find(|x| x.id == created.id)
+            .map(|x| x.agent.state)
+    });
+    assert_eq!(state, Some(AgentPhase::Stopped));
+}
+
+#[tokio::test]
 async fn stop_uses_the_harnesss_own_stop_and_marks_the_hand_off_stopped() {
     let (h, _s, _r, _ws) = setup().await;
     let w = world();
     let created = create(&h.ctx, ready_req()).await.unwrap();
-    // No session yet: nothing to stop.
-    assert_eq!(
-        stop(
-            &h.ctx,
-            HandoffStopRequest {
-                id: created.id.clone()
-            }
-        )
-        .await
-        .unwrap_err()
-        .code,
-        "INVALID_REQUEST"
-    );
     assert_eq!(
         stop(&h.ctx, HandoffStopRequest { id: "nope".into() })
             .await
@@ -715,7 +732,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             problem(Owner::None, "Info", "x"),
         ];
         let c = c.clone();
-        s.put_check(c);
+        s.put_check_for(c, true);
     });
     create(&h.ctx, ready_req()).await.unwrap();
     let brief = iii_cloud::status::status(&h.ctx, StatusRequest::default())
@@ -1438,7 +1455,7 @@ async fn the_brief_function_answers_the_brief_alone_by_short_or_full_id_with_the
             log_path: None,
             left_redacted: false,
         });
-        s.put_check(c);
+        s.put_check_for(c, true);
     });
     let failed = brief_for(&h.ctx, by(&created.id[..8])).await.unwrap();
     let f = failed.run_failure.unwrap();
@@ -1456,7 +1473,7 @@ async fn the_brief_function_answers_the_brief_alone_by_short_or_full_id_with_the
     h.ctx.store.update(|s| {
         let mut c = s.check.clone().unwrap();
         c.handoff_id = None;
-        s.put_check(c);
+        s.put_check_for(c, true);
     });
     let from_check = brief_for(&h.ctx, by(&created.id)).await.unwrap();
     assert_eq!(from_check.run_failure.unwrap().code, "WORKERS_NOT_READY");
@@ -1504,7 +1521,7 @@ fn set_problems(h: &Harness, problems: Vec<Problem>) {
     h.ctx.store.update(|s| {
         let mut c = s.check.clone().unwrap();
         c.problems = problems;
-        s.put_check(c);
+        s.put_check_for(c, true);
     });
 }
 
@@ -2883,7 +2900,7 @@ fn a_run_codes_owner_is_the_one_the_skills_table_gives_it() {
         let owner = match cells[2] {
             "agent" => RunOwner::Agent,
             "person" => RunOwner::Person,
-            "none" if code == "RUN_REPLACED" || code == "RUN_CANCELLED" => RunOwner::Replaced,
+            "none" if code == "RUN_CANCELLED" => RunOwner::Replaced,
             "none" => RunOwner::Interrupted,
             other => panic!("{code}: owner {other}"),
         };
@@ -3233,7 +3250,7 @@ fn person_check(h: &Harness, problems: Vec<Problem>, run: Option<Run>, ready: bo
     check.problems = problems;
     check.run = run;
     check.ready = ready;
-    h.ctx.store.update(|s| s.put_check(check.clone()));
+    h.ctx.store.update(|s| s.put_check_for(check.clone(), true));
     check
 }
 
@@ -3329,7 +3346,7 @@ async fn a_run_still_going_when_the_check_returned_is_judged_when_it_ends() {
     h.ctx.store.update(|s| {
         let mut c = s.find_check("person-check").cloned().unwrap();
         c.run = Some(failed_run("person-check", "abc"));
-        s.put_check(c);
+        s.put_check_for(c, true);
     });
     for _ in 0..40 {
         if !continues(&h).is_empty() {
@@ -3367,7 +3384,7 @@ async fn a_pending_person_check_is_dropped_when_the_agent_wakes_by_itself() {
     h.ctx.store.update(|s| {
         let mut c = s.find_check("person-check").cloned().unwrap();
         c.run = Some(failed_run("person-check", "abc"));
-        s.put_check(c);
+        s.put_check_for(c, true);
     });
     *w.status.lock().unwrap() = "idle".into();
     tokio::time::sleep(Duration::from_millis(700)).await;
@@ -3695,12 +3712,12 @@ async fn the_pages_own_text_is_never_delivered_beside_an_open_ask_or_a_continue(
     assert!(new[0].contains("RELEASE_FAILED") && !new[0].contains("PAGE TEXT"));
 }
 
-/// The hand-off's own run was replaced by a newer one (the person's): there is nothing to fix and
-/// nothing to send, and the page is told so by `owner`.
+/// The person stopped the hand-off's own run: there is nothing to fix and nothing to send, and the
+/// page is told so by `owner`.
 #[tokio::test]
-async fn a_run_the_persons_newer_run_replaced_sends_the_agent_nothing_from_any_place() {
+async fn a_run_the_person_stopped_sends_the_agent_nothing_from_any_place() {
     use iii_cloud::handoff::RunOwner;
-    let (h, _w, _created, _keep) = idle_with_run(run_with("RUN_REPLACED", |_| {})).await;
+    let (h, _w, _created, _keep) = idle_with_run(run_with("RUN_CANCELLED", |_| {})).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert!(continues(&h).is_empty(), "{:?}", continues(&h));
     // The owner the page sees.
@@ -3981,12 +3998,12 @@ async fn a_run_that_failed_for_the_persons_missing_value_is_not_sent_to_the_agen
     .await;
     assert!(told.is_empty(), "{told:?}");
     // Other checks of the person's that leave the agent nothing: a ready one, only the person's
-    // values open, and a run a newer run replaced.
+    // values open, and a run the person stopped.
     let mut replaced = failed_run("person-check", "abc");
     replaced.error = Some(RunError {
         stage: StageName::Workers,
-        code: "RUN_REPLACED".into(),
-        message: "A newer commit of this workspace started a run, so this one stopped.".into(),
+        code: "RUN_CANCELLED".into(),
+        message: "You stopped the local run.".into(),
         owner: None,
         withheld: false,
     });
@@ -4075,6 +4092,41 @@ async fn failed_deploy(h: &Harness) {
         ..dep
     };
     h.ctx.store.update(|s| s.put_deploy(dep));
+}
+
+#[tokio::test]
+async fn a_retry_of_the_same_commit_going_live_ends_the_fix_hand_off() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    failed_deploy(&h).await;
+    let created = create(&h.ctx, fix_req()).await.unwrap();
+    accept_sends(&h);
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    let live = |id: &str, number: u64, sha: &str| {
+        iii_cloud::watch::to_deploy("http://x", (None, None, "production"), &json!({"id": id, "number": number, "environment_id": ENV, "type": "push", "status": "ready", "commit": {"sha": sha, "branch": "main"}, "stages": [], "error": null, "created_at": "2026-11-25T11:00:00Z"}), None, false).unwrap()
+    };
+    // A rollback (another commit) going live is not it: the code may still need the fix.
+    h.ctx
+        .store
+        .update(|s| s.put_deploy(live("55555555-5555-4555-8555-555555555555", 9, "older")));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!sent(&h).iter().any(|m| m.contains("same commit")));
+    // The same commit, retried, is live: the failure was not in the code.
+    h.ctx
+        .store
+        .update(|s| s.put_deploy(live("66666666-6666-4666-8666-666666666666", 10, "abc")));
+    let a = until(&h, "stopped", |a| a.state == AgentPhase::Stopped).await;
+    assert_eq!(
+        a.note.as_deref(),
+        Some("#10 of the same commit went live: nothing to fix.")
+    );
+    let told: Vec<_> = sent(&h)
+        .into_iter()
+        .filter(|m| m.contains("same commit"))
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with(&created.marker) && told[0].contains("open no pull request"));
 }
 
 #[tokio::test]

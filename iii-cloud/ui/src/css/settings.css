@@ -2,11 +2,9 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-set {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 24px;
   width: 100%;
-  max-width: 900px;
   min-width: 0;
-  margin: 0 auto;
 }
 /* The kind menu shows on row hover, keyboard focus or an open menu; always on a touch screen. */
 [data-iii-ui='iii-cloud'] .iii-cloud-kind button {
@@ -21,14 +19,6 @@
   [data-iii-ui='iii-cloud'] .iii-cloud-kind button {
     opacity: 1;
   }
-}
-/* The title and what the file reads on the left, Paste a .env and Add on the right. */
-[data-iii-ui='iii-cloud'] .iii-cloud-set-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-set-body {
   display: flex;

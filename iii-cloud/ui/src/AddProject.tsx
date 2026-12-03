@@ -1,11 +1,12 @@
-// What the confirmation (Setup's) reads of iii cloud: the projects of every team the person is in, and the
-// refusals of a folder (`AGENT_COPY`, `REPOSITORY_MISMATCH`), shown in place.
+// What the Add a project flow reads: the projects of every team the person is in, the folders of this machine
+// (`iii-cloud::folders`), and the refusals of a folder (`AGENT_COPY`, `REPOSITORY_MISMATCH`), shown in place.
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
-import { useCallback, useEffect, useState } from 'react'
+import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useCloud } from './api'
-import { plainMessage } from './model'
+import { plainMessage, workerError } from './model'
 import { Notice } from './parts'
 import type { Status, WorkerError } from './types'
 
@@ -133,4 +134,57 @@ export function Refusal({ error, onPath }: { error: WorkerError; onPath: (dir: s
       }
     />
   )
+}
+
+/** One folder `iii-cloud::folders` lists: `repository` is "owner/repo" only when its origin is on GitHub. */
+export type FolderEntry = {
+  name: string
+  path: string
+  git: boolean
+  repository: string | null
+  branch: string | null
+  /** A linked worktree (its `.git` is a file), like the agent's copies: never listed as a project folder. */
+  worktree?: boolean
+}
+
+/** The answer of `iii-cloud::folders`: the folder read (absolute), its parent (null at home) and its folders. */
+export type Folders = { path: string; parent: string | null; folders: FolderEntry[] }
+
+/**
+ * The folders under `path` (absolute or `~/…`; none: the worker's default), read again when the path changes
+ * and on `refetch`. An answer to an older request is dropped.
+ */
+export function useFolders(host: Host, path: string | null) {
+  const [state, setState] = useState<{ key: string | null; data: Folders | null; error: WorkerError | null }>({
+    key: null,
+    data: null,
+    error: null,
+  })
+  const [tick, setTick] = useState(0)
+  const seq = useRef(0)
+  const key = path === null ? null : `${path}#${tick}`
+  useEffect(() => {
+    const mine = ++seq.current
+    if (key === null) return
+    host.iii
+      .call<Folders>('iii-cloud::folders', path ? { path } : {}, { timeoutMs: 30_000 })
+      .then(
+        // A worker too old to answer lists nothing.
+        (data) => ({
+          data: { ...data, path: data?.path ?? '', parent: data?.parent ?? null, folders: data?.folders ?? [] },
+          error: null,
+        }),
+        (err) => ({ data: null, error: workerError(err, errorCode(err), errorMessage(err)) }),
+      )
+      .then((r) => {
+        if (mine === seq.current) setState({ key, ...r })
+      })
+  }, [host, key])
+  const fresh = state.key === key
+  return {
+    data: fresh ? state.data : null,
+    error: fresh ? state.error : null,
+    loading: key !== null && !fresh,
+    refetch: () => setTick((t) => t + 1),
+  }
 }

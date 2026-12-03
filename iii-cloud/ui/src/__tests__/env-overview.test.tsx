@@ -12,14 +12,14 @@ import { hubOf } from '../hub'
 import { appFile, withAppFile } from '../model'
 import { secretsNote } from '../parts'
 import type { Deploy, Status } from '../types'
-import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, text, usePage } from './util'
+import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, text, usePage, where } from './util'
 
 usePage()
 
 const settle = async () => {
   for (let i = 0; i < 5; i++) await flush()
 }
-const path = () => el.querySelector('[role=toolbar] nav')?.textContent
+const path = where
 const card = () => el.querySelector('section[aria-label=Next]')
 /** The clock 30 min on: what went live in the fixtures is past its first 10 minutes, so Live now is the strip again. */
 const later = () => {
@@ -40,6 +40,8 @@ const dev = (over: Partial<Status> = {}, folder: Partial<Folder> = {}): Status =
   project: { ...envPageStatus.project!, checkout: { ...envPageStatus.project!.checkout, ...folder } },
 })
 const clean = { not_served: [], changed_files: [] }
+/** Up to date: dev serves the folder's head. */
+const atHead = { id: LIVE.id, sha: NEW_SHA }
 const next = (s: Status, over: Parameters<typeof nextAction>[2] = {}): Next =>
   nextAction(s, DEV.id, { live, now: Date.now(), ...over })
 const deploy = (n: number, over: Partial<Deploy> = {}): Deploy => ({
@@ -119,17 +121,17 @@ describe('the next-action card: one state for each combination of Env2', () => {
       primary: true,
       action: { label: 'Deploy to dev', kind: 'check' },
     })
-    expect(n.title).toBe("1 commit on feat/search-rank isn't on dev")
-    expect(n.detail).toBe('2be71d0 Search: tweak weights · nothing uncommitted in your folder')
+    expect(n.title).toBe("1 commit on feat/search-rank isn't on dev · 2be71d0 Search: tweak weights")
+    expect(n.detail).toBe('Nothing uncommitted in your folder. The check runs it here first, the way iii cloud will.')
   })
 
   it('uncommitted changes are not a deploy: they are said to stay in the folder', () => {
     expect(next(dev({}, { ...clean, changed_files: ['a.ts', 'b.ts'] })).state).toBe('current')
     expect(next(dev({}, { changed_files: ['a.ts', 'b.ts'] })).detail).toBe(
-      '2be71d0 Search: tweak weights · 2 uncommitted changes stay in your folder',
+      '2 uncommitted changes stay in your folder. The check runs it here first, the way iii cloud will.',
     )
     expect(next(dev({}, { changed_files: ['a.ts'] })).detail).toBe(
-      '2be71d0 Search: tweak weights · 1 uncommitted change stays in your folder',
+      '1 uncommitted change stays in your folder. The check runs it here first, the way iii cloud will.',
     )
   })
 
@@ -169,16 +171,15 @@ describe('the next-action card: one state for each combination of Env2', () => {
     expect(n.detail).toContain('It waits for you.')
   })
 
-  it('a deployment is running: Watch deployment #7, to that deployment on the Deploy place', () => {
+  it('a deployment is running: nothing to do, and Follow goes to that deployment (canvas Ov2)', () => {
     const n = next(dev({ deploys: [running7, ...devDeploys] }))
     expect(n).toMatchObject({
       state: 'running',
       wait: false,
-      action: { label: 'Watch deployment #7', kind: 'go', to: { at: 'deploy', env: DEV.id, deploy: 'dep-7' } },
+      action: { label: 'Follow', kind: 'go', to: { at: 'deploy', env: DEV.id, deploy: 'dep-7' } },
     })
-    expect(n.title).toBe('Deployment #7 is deploying')
-    expect(n.detail).toContain('Workers: 2 of 3 ready')
-    expect(n.detail).toContain("dev serves #6 until it's live.")
+    expect(n.title).toMatch(new RegExp(`^Deploying ${running7.commit.sha.slice(0, 7)} to dev`))
+    expect(n.detail).toContain("Nothing to do: you can leave this screen, the console tells you when it's live.")
   })
 
   it('a deployment iii cloud holds for approval needs you: Review it, on the Deploy place', () => {
@@ -201,26 +202,40 @@ describe('the next-action card: one state for each combination of Env2', () => {
   })
 
   it('secret-like files are not counted and never advised, but said by number; templates and certificates count', () => {
-    const n = (files: string[]) => next(dev({}, { not_served: [], changed_files: files }), {})
+    const n = (files: string[]) => next(dev({}, { not_served: [], changed_files: files }), { live: atHead })
     expect(n(['.env', 'api/id_rsa', 'a.ts']).detail).toBe(
-      'feat/search-rank at 2be71d0, 1 uncommitted change stays in your folder. 2 look like secrets and stay on this machine.',
+      'dev serves feat/search-rank at 2be71d0, its newest commit. 1 uncommitted change stays in your folder: commit to deploy it. 2 look like secrets and stay on this machine.',
     )
     expect(n(['.env', 'certs/app.key']).detail).toBe(
-      'feat/search-rank at 2be71d0. 2 look like secrets and stay on this machine.',
+      'dev serves feat/search-rank at 2be71d0, its newest commit. Commit a change to deploy it. 2 look like secrets and stay on this machine.',
     )
     expect(n(['.env.example', 'certs/rds-ca.pem', '.env.local', 'deploy.key', '.envrc']).detail).toBe(
-      'feat/search-rank at 2be71d0, 3 uncommitted changes stay in your folder. 2 look like secrets and stay on this machine.',
+      'dev serves feat/search-rank at 2be71d0, its newest commit. 3 uncommitted changes stay in your folder: commit to deploy them. 2 look like secrets and stay on this machine.',
     )
     expect(secretsNote(['a.ts'])).toBeNull()
     expect(secretsNote(['.env.production'])).toBe('1 looks like a secret and stays on this machine.')
   })
 
-  it('up to date: no action', () => {
-    const n = next(dev({}, clean))
+  it('up to date: no action, and it says a commit is what deploys', () => {
+    const n = next(dev({}, clean), { live: atHead })
     expect(n).toMatchObject({ state: 'current', wait: false })
     expect(n.action).toBeUndefined()
-    expect(n.title).toBe('dev serves every commit of feat/search-rank')
-    expect(n.detail).toBe('feat/search-rank at 2be71d0, nothing uncommitted.')
+    expect(n.title).toBe('Nothing new to deploy to dev')
+    expect(n.detail).toBe('dev serves feat/search-rank at 2be71d0, its newest commit. Commit a change to deploy it.')
+  })
+
+  it("up to date with the agent's fixes live: it names what serves, not the folder's head as newest", () => {
+    const n = next(dev({}, clean), { live: { id: 'c7', sha: 'dd997f4'.padEnd(40, '0') } })
+    expect(n.state).toBe('current')
+    expect(n.detail).toBe('dev serves dd997f4, which has feat/search-rank at 2be71d0. Commit a change to deploy it.')
+  })
+
+  it("what serves is unknown (no record of it): it doesn't claim the live commit has the head", () => {
+    const n = next(dev({}, { not_served: null, changed_files: [] }), {
+      live: { id: 'c7', sha: 'dd997f4'.padEnd(40, '0') },
+    })
+    expect(n.state).toBe('current')
+    expect(n.detail).toBe('dev serves feat/search-rank at 2be71d0, its newest commit. Commit a change to deploy it.')
   })
 
   it('not deployed yet where a pull request deploys: Open pull request #n, a link, with who merges it', () => {
@@ -243,10 +258,36 @@ describe('the next-action card: one state for each combination of Env2', () => {
     expect(nextAction(role('Admin'), ENV.id, { live: null }).detail).toContain("You're allowed to merge it.")
   })
 
-  it('nothing live and nothing to deploy: says so, and the check is one click away', () => {
+  it('a new environment before its first check (Ov18): the check first, run here or by the agent', () => {
     const n = next(dev({ deploys: [] }, clean), { live: null })
+    expect(n).toMatchObject({
+      state: 'empty',
+      first: true,
+      wait: true,
+      primary: true,
+      action: { label: 'Check now', kind: 'check' },
+    })
+    expect(n.title).toBe('Check registry before its first deploy')
+    expect(n.detail).toBe(
+      'The check reads api/worker-compose-prod.yaml, the values it needs and the build, the way iii cloud runs it. About 2 minutes.',
+    )
+  })
+
+  it('a check of the environment ends the first-check state: a failed one shows the failed-check card, not "check before its first deploy"', () => {
+    const n = next(dev({ deploys: [], check: needsYou }, clean), { live: null })
+    expect(n.first).toBeUndefined()
+    expect(n.title).not.toContain('before its first deploy')
+  })
+
+  it('production with nothing live and nothing to deploy keeps its words: a pull request deploys it', () => {
+    const s = dev({ deploys: [] }, clean)
+    const prod = {
+      ...s,
+      project: { ...s.project!, environments: s.project!.environments.map((e) => ({ ...e, production: true })) },
+    }
+    const n = nextAction(prod, DEV.id, { live: null })
     expect(n).toMatchObject({ state: 'empty', action: { label: 'Open the check', kind: 'go' } })
-    expect(n.title).toBe('Nothing is live on dev yet')
+    expect(n.first).toBeUndefined()
   })
 })
 
@@ -388,11 +429,17 @@ describe('the next-action card: when two states apply, the first of the order wi
   })
 
   it('a failed deployment while the folder has moved on (newer commits): deploy again', () => {
-    const newer = [{ sha: 'f'.repeat(40), message: 'Fix the migration' }]
-    expect(next(dev({ deploys: [failed7, ...devDeploys] }, { ...clean, not_served: newer })).state).toBe('deploy')
-    // The only commit the folder has beyond the environment is the one that failed: it is still the failure.
-    const same = [{ sha: failed7.commit.sha, message: 'Add slow-query stats' }]
-    expect(next(dev({ deploys: [failed7, ...devDeploys] }, { ...clean, not_served: same })).state).toBe('failed')
+    const newer = { sha: 'f'.repeat(40), message: 'Fix the migration' }
+    const same = { sha: failed7.commit.sha, message: 'Add slow-query stats' }
+    const state = (not_served: { sha: string; message: string }[]) =>
+      next(dev({ deploys: [failed7, ...devDeploys] }, { ...clean, not_served })).state
+    // The failed commit is in the list under a newer one: the folder moved past it.
+    expect(state([newer, same])).toBe('deploy')
+    // It is the newest of the list: still the failure.
+    expect(state([same])).toBe('failed')
+    expect(state([same, newer])).toBe('failed')
+    // Not in the list at all (a fix branch, a teammate's push): the failure keeps its card.
+    expect(state([newer])).toBe('failed')
   })
 
   it('a pull request beats the folder when nothing is live, and never when something is', () => {
@@ -419,29 +466,32 @@ describe('the environment page', () => {
     await board('env-page')
     await settle()
     expect(card()?.textContent).toContain("1 commit on feat/search-rank isn't on dev")
-    const liveNow = el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
-    expect(liveNow).toContain('Serving9c04e7f Search: rank by starsdeployment #6, since')
-    expect(liveNow).toContain('Health 11 of 11 workers upno restart since')
-    // A healthy environment says it with no dot; the commit in the card is mono; "Next" is the label, not a note.
-    expect(el.querySelector('section[aria-label="Live now"] [data-dot]')).toBeNull()
+    // What serves is iii cloud's deployment card (canvas Ov1); how the workers are is the Workers card under it.
+    expect(el.querySelector('section[aria-label="Live now"]')).toBeNull()
+    const liveNow = el.querySelector('section[aria-label="dev deployment"]')?.textContent ?? ''
+    expect(liveNow).toContain('Deployment#6 · 9c04e7f')
+    expect(liveNow).toContain('9c04e7fSearch: rank by stars')
+    // The commit in the card is mono; "Next" is the label, not a note.
     expect(card()?.querySelector('.iii-cloud-mono')?.textContent).toBe('2be71d0')
     expect(card()?.querySelector('.iii-cloud-next-label')?.textContent).toBe('Next')
-    // Something serves: its machines and its logs join the strip; how dev deploys moves beside the card.
-    expect(liveNow).toContain('Machines3 groups · 1x, 0.25x · 4 replicasroom for 3 groups, up to 4x')
-    expect(liveNow).toContain('Logs, last 7 days6 errors · 227 warnings · Read them')
-    // It opens the page's own Logs, warnings and errors (logs.test.tsx); only the Logs page links to the console.
-    expect(byText('button', 'Read them')).toBeTruthy()
+    // Something serves: its logs' counts are the card's foot (the machines are each group's, in Workers); how dev
+    // deploys moves beside the Next card.
+    expect(liveNow).toContain('Logs6 errors · 227 warnings, last 7 days')
+    // Logs opens the page's own Logs, warnings and errors (logs.test.tsx); only the Logs page links to the console.
+    expect(byText('button', 'Logs')).toBeTruthy()
     expect(liveNow).not.toContain('Deploys from')
-    expect(card()?.querySelector('.iii-cloud-next-aside')?.textContent).toBe(
-      "Deploys from this machine, after the check.A push to dev's branch deploys without it.",
+    expect(card()?.querySelector('.iii-cloud-next-aside')).toBeNull()
+    // Under the card: the workers, then what iii cloud made beside the other environments; the secrets under the list.
+    const side = (name: string) => el.querySelector(`[aria-label="${name}"]`)?.textContent ?? ''
+    expect(side('Workers')).toContain('11 of 11 up')
+    expect(side('Workers')).toContain('appRunning')
+    expect(side('Data')).toContain('Postgres primaryShared · used by databaseReady')
+    expect(side('Data')).toContain('State defaultused by stateReady')
+    expect(side('Other environments')).toContain('production')
+    // Activity closes the overview (canvas Ov1), the secrets under it with their count.
+    expect(el.querySelector('[aria-label="Activity"] .iii-cloud-depfoot')?.textContent).toBe(
+      'The newest entries of dev: checks here and deployments.Secrets & variables · 22',
     )
-    // Beside the list: the workers, what iii cloud made, the address; the secrets under the list, with their count.
-    const side = (name: string) => el.querySelector(`.iii-cloud-envside [aria-label="${name}"]`)?.textContent ?? ''
-    expect(side('Workers')).toContain('All ready, none restarting.')
-    expect(side('Data')).toContain('Postgres primaryshared tier · used by database')
-    expect(side('Data')).toContain('State defaultused by state')
-    expect(el.querySelector('.iii-cloud-envside [aria-label="Activity"]')).toBeNull()
-    expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toBe('Secrets and variables · 22')
     expect(text()).not.toContain("iii cloud's console")
     // Every link to the console is a page it has: never `/<team>/<project>` and never `/variables`.
     const hrefs = [...el.querySelectorAll('a')]
@@ -464,41 +514,120 @@ describe('the environment page', () => {
       { name: 'MINE', type: 'variable' },
     ])
     await settle()
-    expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toContain('Secrets and variables · 1')
+    expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toContain('Secrets & variables · 1')
     await vars([{ name: 'IIICLOUD_GIT_BRANCH', type: 'builtin' }])
     await settle()
-    expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toMatch(/Secrets and variables$/)
+    expect(el.querySelector('.iii-cloud-depfoot')?.textContent).toMatch(/Secrets & variables$/)
   })
 
-  it('an environment that deploys from a pull request says when: Deploys from', async () => {
+  it('an environment that deploys from a pull request and has nothing live says so on the Ov18 card', async () => {
     await mount(base, ctx({ at: 'env', env: ENV.id }), cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }))
     await settle()
-    const liveNow = el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
-    expect(liveNow).toContain('Deploys fromA pull request into mainit deploys when it is merged')
-    expect(liveNow).toContain('Nothing is live yet')
+    expect(el.querySelector('section[aria-label="Live now"]')).toBeNull()
+    expect(el.querySelector('[aria-label="Deployment"]')?.textContent).toContain(
+      'Not deployed yetIt deploys when a pull request into main is merged.',
+    )
   })
 
-  it('an assisted environment says where its deploy goes: its own branch when it must not push the shared one', async () => {
-    const as = (name: string, branch: string): Status => {
-      const e = { ...ENV, name, production: false, branch, manifest: null, url: null }
-      return {
-        ...base,
-        // The brief says nothing: the page decides from production.
-        handoff_brief: null,
-        project: { ...base.project!, default_branch: 'main', environment: e, environments: [e] },
-      }
+  it('nothing live, but other environments: the Ov18 card, no Visit, and the other environments listed', async () => {
+    const e = { ...ENV, name: 'test', production: false, manifest: null, url: 'https://iii-test.iii.cloud' }
+    const other = { ...ENV, id: 'e-prod', name: 'production', production: true }
+    const s: Status = {
+      ...base,
+      check: { ...needsYou, environment_id: ENV.id },
+      deploys: [],
+      project: { ...base.project!, environment: e, environments: [e, other] },
     }
-    const liveNow = async (s: Status) => {
-      await mount(s, ctx({ at: 'env', env: ENV.id }), cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }))
-      await settle()
-      return el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
+    await mount(s, ctx({ at: 'env', env: ENV.id }), cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }))
+    await settle()
+    expect(card()?.textContent).not.toContain('before its first deploy')
+    expect(el.querySelector('section[aria-label=Deployment]')?.textContent).toContain('Not deployed yet')
+    expect(byText('a', 'Visit')).toBeUndefined()
+    expect(byText('a', 'Open in iii cloud')).toBeTruthy()
+    expect(el.querySelector('section[aria-label="Other environments"]')?.textContent).toContain('production')
+  })
+
+  it("a new environment before its first check (Ov18): the board's four cards, no Other environments", async () => {
+    const e = { ...ENV, name: 'test', production: false, manifest: null, url: null }
+    const s: Status = {
+      ...base,
+      check: null,
+      deploys: [],
+      project: { ...base.project!, environment: e, environments: [e] },
     }
-    expect(await liveNow(as('test', 'main'))).toContain(
-      'Deploys fromA checked deploythe first one moves test from main to its own branch, iii-cloud/test',
+    const h = await mount(
+      s,
+      ctx({ at: 'env', env: ENV.id }),
+      cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }),
     )
-    expect(await liveNow(as('test', 'iii-cloud/test'))).toContain(
-      "Deploys fromThis machine, after the checka push to test's branch deploys without it",
+    await settle()
+    expect(card()?.textContent).toContain('before its first deploy')
+    expect(btn('Do it for me')).toBeTruthy()
+    expect(btn('Check now')).toBeTruthy()
+    expect(el.querySelector('section[aria-label=Deployment]')?.textContent).toContain(
+      'Not deployed yetThe first deployment starts after the check passes. test deploys from',
     )
+    expect(el.querySelector('section[aria-label="No workers yet"]')?.textContent).toContain(
+      'They show here once test runs.',
+    )
+    expect(el.querySelector('section[aria-label="Other environments"]')).toBeNull()
+    expect(el.querySelector('.iii-cloud-ovhead-line')?.textContent).toContain('Not deployed yet')
+    await click(btn('Check now'))
+    expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
+  })
+
+  it('Do it for me on a new environment reads its plan first: the whole way starts from a check (Ov18)', async () => {
+    const e = { ...ENV, name: 'test', production: false, manifest: null, url: null }
+    const s: Status = {
+      ...base,
+      check: null,
+      deploys: [],
+      project: { ...base.project!, environment: e, environments: [e] },
+    }
+    const first = { ...base.check!, id: 'ck-first', environment_id: ENV.id }
+    const h = await mount(s, ctx({ at: 'env', env: ENV.id }), {
+      ...cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }),
+      'iii-cloud::check': first,
+    })
+    await settle()
+    // The compose file picked when the environment was added is the one checked, then dropped.
+    hubOf(h.host).setPickedManifest(ENV.id, 'api/worker-compose.staging.yaml')
+    await click(btn('Do it for me'))
+    await click([...el.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Just test the deploy')))
+    await settle()
+    const ids = h.calls.map((c) => c.id)
+    const checked = h.calls.find((c) => c.id === 'iii-cloud::check')
+    expect(checked?.payload).toMatchObject({
+      from_page: true,
+      run: false,
+      manifest: 'api/worker-compose.staging.yaml',
+    })
+    expect(hubOf(h.host).pickedManifest(ENV.id)).toBeNull()
+    expect(ids.indexOf('iii-cloud::check')).toBeLessThan(ids.indexOf('iii-cloud::handoff'))
+    expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({
+      kind: 'auto',
+      check_id: 'ck-first',
+    })
+  })
+
+  it('Do it for me whose plan read is refused hands nothing off and says why', async () => {
+    const e = { ...ENV, name: 'test', production: false, manifest: null, url: null }
+    const s: Status = {
+      ...base,
+      check: null,
+      deploys: [],
+      project: { ...base.project!, environment: e, environments: [e] },
+    }
+    const h = await mount(s, ctx({ at: 'env', env: ENV.id }), {
+      ...cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }),
+      'iii-cloud::check': () => Promise.reject(Object.assign(new Error('x'), { code: 'NO_COMMITS' })),
+    })
+    await settle()
+    await click(btn('Do it for me'))
+    await click([...el.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Just test the deploy')))
+    await settle()
+    expect(h.calls.some((c) => c.id === 'iii-cloud::handoff')).toBe(false)
+    expect(text()).toContain('Commit something first')
   })
 
   it('a refused check is not lost on the way: the Deploy place shows what it said', async () => {
@@ -511,7 +640,7 @@ describe('the environment page', () => {
     await click(btn('Deploy to dev'))
     await settle()
     expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Check')
     expect(text()).toContain('Commit something first')
   })
 
@@ -531,13 +660,13 @@ describe('the environment page', () => {
     await settle()
     await click(btn('Deploy to dev'))
     expect(h.calls.find((c) => c.id === 'iii-cloud::check')?.payload).toMatchObject({ run: true, from_page: true })
-    expect(path()).toBe('Home / registry · dev / Deploy')
+    expect(path()).toBe('Home / registry · dev / Check')
   })
 
   it.each([
-    ['Open the check', { check: needsYou }, 'Home / registry · dev / Deploy'],
-    ['Review and deploy', { check: passed }, 'Home / registry · dev / Deploy'],
-    ['Watch deployment #7', { deploys: [running7, ...devDeploys] }, 'Home / registry · dev / Deploy'],
+    ['Open the check', { check: needsYou }, 'Home / registry · dev / Check'],
+    ['Review and deploy', { check: passed }, 'Home / registry · dev / Check'],
+    ['Follow', { deploys: [running7, ...devDeploys] }, 'Home / registry · dev / Check'],
   ] as [
     string,
     Partial<Status>,
@@ -626,7 +755,7 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
     await settle()
     expect(card()?.getAttribute('data-state')).toBe('blocked')
     expect(card()?.querySelector('.iii-cloud-next-title')?.textContent).toBe("main can't deploy to production")
-    expect(card()?.querySelector('.iii-cloud-desc')?.textContent).toBe(
+    expect(card()?.querySelector('.iii-cloud-next-text .iii-cloud-desc')?.textContent).toBe(
       'iii cloud checked main at a9f74ad with api/worker-compose-prod.yaml: 2 problems block a deploy. They are in the repository, so they are fixed in your folder and merged into main.',
     )
     const issues = [...el.querySelectorAll('.iii-cloud-planissue')].map((r) => r.textContent)
@@ -634,13 +763,12 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
       'api/worker-compose-prod.lockManifest not found.fix in the repo',
       "api/worker-compose-prod.yaml:21Container http: the worker directory api/workers/http doesn't exist.fix in the repo",
     ])
-    // Check again reads the plan again; the agent's way is the check, run here.
-    const before = reads(h).filter((p) => p.endsWith('/plan')).length
-    await click(btn('Check again'))
-    await settle()
-    expect(reads(h).filter((p) => p.endsWith('/plan')).length).toBe(before + 1)
+    // Check again is the Also card's (canvas Ov4), never the first card's header; the agent's way is the check, run here.
+    expect(btn('Check again')).toBeNull()
     await click(btn('Ask your agent to fix them'))
-    expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
+    // No automatic fix: nothing asks the agent but the check's own hand-off, never a bare check.
+    expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(false)
+    expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({ kind: 'ready' })
   })
 
   it('Check again says it reads until iii cloud answers, then when it read: the same answer still shows it ran', async () => {
@@ -657,7 +785,13 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
               release = () => ok(plain(p))
             })
           : plain(p)
-    await board('env-blocked', {}, { 'iii-cloud::api': answer })
+    const b = boards['env-blocked']
+    const status = {
+      ...b.status,
+      secrets: [request('SESSION_SECRET', 'ask', 'waiting', '')],
+      check: check(false, false),
+    }
+    await mount(status as Status, ctx({ at: 'env', env: ENV.id }), { 'iii-cloud::api': answer })
     await settle()
     const checked = /Checked \d\d:\d\d/
     expect(text()).toMatch(checked)
@@ -679,21 +813,38 @@ describe('production on a branch iii cloud can’t deploy (canvas Env6)', () => 
   })
 
   it('nothing serves it: no health, machines or logs are read; Activity says what happened to it, and to it only', async () => {
-    const h = await board('env-blocked')
+    // iii cloud filters by environment (`?environment=`); the page asks and shows what it gets.
+    const { boards } = await import('../fixtures')
+    const cloud = boards['env-blocked'].cloud ?? {}
+    const key = Object.keys(cloud).find((k) => k.endsWith('/activity')) ?? ''
+    const all = cloud[key] as { entries: { environment_id: string }[]; next_cursor: null }
+    const h = await board(
+      'env-blocked',
+      {},
+      cloudAnswers({
+        ...cloud,
+        [`${key}?environment=${ENV.id}`]: { ...all, entries: all.entries.filter((e) => e.environment_id === ENV.id) },
+      }),
+    )
     await settle()
+    expect(
+      reads(h).some((p) => p.endsWith('/activity')) &&
+        h.calls.some((c) => (c.payload?.query as { environment?: string } | undefined)?.environment === ENV.id),
+    ).toBe(true)
     expect(reads(h).filter((p) => /\/(health|machines|logs)/.test(p))).toEqual([])
-    const live = el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
-    expect(live).toContain('Deploys fromA pull request into main')
-    const rows = [...el.querySelectorAll('.iii-cloud-envside [aria-label="Activity"] li')].map(
-      (r) => r.querySelector('.iii-cloud-text')?.textContent,
+    expect(el.querySelector('[aria-label="Deployment"]')?.textContent).toContain(
+      'It deploys when a pull request into main is merged.',
+    )
+    // iii cloud's own log, who · what (canvas Ov5); this machine's check of production would lead it.
+    const rows = [...el.querySelectorAll('[aria-label="Activity"] li')].map(
+      (r) => r.querySelector('.iii-cloud-acttext')?.textContent,
     )
     expect(rows).toEqual([
-      '#19 expired after 24 hours',
-      '#19 needs your action',
-      'Dana started #19 of a9f74ad',
-      'You changed settings of production',
+      // One entry per deployment, in its state now: #19's expiry stands for its start and its wait.
+      'iii cloud · Deployment #19 expired after 24 hours.',
+      'You · Changed settings of production.',
     ])
-    expect(el.querySelector('.iii-cloud-envside [aria-label="Workers"]')).toBeNull()
+    expect(el.querySelector('[aria-label="Workers"]')).toBeNull()
   })
 
   it('a branch deployed from this machine is checked here: its plan is never read', async () => {
@@ -719,5 +870,89 @@ describe('the plan blocks the branch while something else comes first', () => {
     expect(also?.getAttribute('data-state')).toBe('blocked')
     expect(also?.querySelectorAll('.iii-cloud-planissue')).toHaveLength(2)
     expect([...(also?.querySelectorAll('button') ?? [])].map((x) => x.textContent)).toEqual(['Check again'])
+  })
+})
+
+describe('Activity (canvas Ov5)', () => {
+  const entry = (id: string, min: number, type: string, summary: string, actor: object) => ({
+    id,
+    at: new Date(Date.now() - min * 60_000).toISOString(),
+    type,
+    summary,
+    environment_id: ENV.id,
+    actor,
+  })
+  const open = async (answer: (p: Record<string, unknown>) => unknown) => {
+    const { boards } = await import('../fixtures')
+    const b = boards['env-blocked']
+    const plain = cloudAnswers(b.cloud ?? {})['iii-cloud::api']
+    const h = await mount(b.status, ctx({ at: 'env', env: ENV.id }), {
+      'iii-cloud::api': (p: Record<string, unknown>) => (String(p.path).endsWith('/activity') ? answer(p) : plain(p)),
+    })
+    await settle()
+    return { h, b }
+  }
+  const panel = () => el.querySelector('[aria-label="Activity"]')
+
+  it('asks iii cloud for this environment; names who by kind, keeps "deployment" and mono shas, one row per deployment', async () => {
+    const asked: unknown[] = []
+    await open((p) => {
+      asked.push(p.query)
+      return {
+        status: 200,
+        body: {
+          next_cursor: null,
+          entries: [
+            entry('a1', 1, 'deployment.create', 'Started deployment #30 of a2b244d.', {
+              id: null,
+              name: 'ci',
+              type: 'api_key',
+            }),
+            entry('a2', 5, 'deployment.ready', 'Deployment #29 is live.', {
+              id: null,
+              name: 'iii cloud',
+              type: 'system',
+            }),
+            entry('a3', 9, 'deployment.create', 'Started deployment #29 of ddf21c1.', {
+              id: null,
+              name: 'iii cloud',
+              type: 'system',
+            }),
+            entry('a4', 12, 'deployment.rollback', 'Rolled back to #28.', { id: 'u9', name: 'Dana', type: 'user' }),
+          ],
+        },
+      }
+    })
+    expect(asked[0]).toEqual({ environment: ENV.id })
+    const rows = [...(panel()?.querySelectorAll('li') ?? [])]
+    expect(rows.map((r) => r.querySelector('.iii-cloud-acttext')?.textContent)).toEqual([
+      'An API key · Started deployment #30 of a2b244d.',
+      'iii cloud · Deployment #29 is live.',
+      'Dana · Rolled back to #28.',
+    ])
+    expect(rows[0].querySelector('.iii-cloud-mono')?.textContent).toBe('a2b244d')
+    expect(rows[1].querySelector('.iii-cloud-acticon')?.getAttribute('data-mark')).toBe('ok')
+  })
+
+  it('loading is three skeleton rows; empty says what comes; a failed read says so, with a retry', async () => {
+    await open(() => new Promise(() => undefined))
+    expect(panel()?.querySelectorAll('li')).toHaveLength(3)
+    expect(btn('All deployments')).toBeNull()
+    await open(() => ({ status: 200, body: { entries: [], next_cursor: null } }))
+    expect(panel()?.textContent).toContain('Nothing here yet: production has no checks or deployments')
+    expect(panel()?.textContent).toContain('The first check of production shows here, then each deployment.')
+    expect(btn('All deployments')).toBeNull()
+    let down = true
+    await open(() =>
+      down
+        ? { status: 503, body: { code: 'UNAVAILABLE', message: 'down' } }
+        : { status: 200, body: { entries: [], next_cursor: null } },
+    )
+    expect(panel()?.textContent).toContain("iii cloud didn't answer")
+    expect(panel()?.textContent).not.toContain('Nothing here yet')
+    down = false
+    await click(btn('Try again'))
+    await settle()
+    expect(panel()?.textContent).toContain('Nothing here yet')
   })
 })

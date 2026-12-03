@@ -434,27 +434,31 @@ fn seed_check(h: &Harness, console_port: u16) {
         "overrides": [{"setting": "web", "console": {"serve": "web", "port": console_port, "access": "team"}, "file": {"serve": "web", "port": 3000, "access": "public"}}]
     }}));
     h.ctx.store.update(|s| {
-        s.put_check(Check {
-            id: format!("chk-{console_port}"),
-            environment_id: ENV.into(),
-            commit: "abc".into(),
-            base: String::new(),
-            checked_at: "t".into(),
-            duration_ms: 0,
-            plan,
-            here: HerePart {
-                problems: 0,
-                iii_version: None,
-                accepts_cloud_block: true,
+        s.put_check_for(
+            Check {
+                id: format!("chk-{console_port}"),
+                environment_id: ENV.into(),
+                commit: "abc".into(),
+                base: String::new(),
+                checked_at: "t".into(),
+                duration_ms: 0,
+                plan,
+                here: HerePart {
+                    problems: 0,
+                    iii_version: None,
+                    accepts_cloud_block: true,
+                },
+                problems: vec![],
+                run: None,
+                ready: false,
+                deployable: false,
+                report: String::new(),
+                manifest: None,
+                handoff_id: None,
+                commits: vec![],
             },
-            problems: vec![],
-            run: None,
-            ready: false,
-            report: String::new(),
-            manifest: None,
-            handoff_id: None,
-            commits: vec![],
-        })
+            true,
+        )
     });
 }
 

@@ -9,7 +9,7 @@ import { DEV } from '../fixtures/deploys'
 import { boards } from '../fixtures/index'
 import { plain } from '../loglines'
 import type { CloudCommit } from '../types'
-import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, type, usePage } from './util'
+import { board, btn, byText, click, cloudAnswers, ctx, el, flush, mount, type, usePage, where } from './util'
 
 usePage()
 
@@ -17,7 +17,7 @@ const settle = async () => {
   for (let i = 0; i < 5; i++) await flush()
 }
 const card = () => el.querySelector('section[aria-label=Next]')?.textContent ?? ''
-const path = () => el.querySelector('[role=toolbar] nav')?.textContent
+const path = where
 const dialog = () => el.querySelector('[role=dialog]')
 const inDialog = (t: string) => [...(dialog()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === t)
 const writes = (h: { calls: { id: string }[] }) => h.calls.filter((c) => c.id === 'iii-cloud::api::write')
@@ -57,8 +57,8 @@ describe('Env7: #20 failed at Build while dev still serves #17', () => {
     expect(card()).toContain('iii cloud stopped it after 10 min: pulling the base image rust:1.91 timed out.')
     expect(card()).toContain('took 1 to 3 min in all.')
     const buttons = [...el.querySelectorAll('.iii-cloud-next-actions button')].map((b) => b.textContent)
-    expect(buttons).toEqual(["Read #20's logs", 'Fix with your agent', 'Retry #20'])
-    expect(btn('Fix with your agent')?.getAttribute('data-variant')).toBe('primary')
+    expect(buttons).toEqual(['Ask your agent to fix it', "Read #20's logs", 'Retry #20'])
+    expect(btn('Ask your agent to fix it')?.getAttribute('data-variant')).toBe('primary')
     expect(btn('Retry #20')?.getAttribute('data-variant')).toBe('ghost')
     // The list is not Retry's: no row of Deployments offers it.
     expect([...el.querySelectorAll('li.iii-cloud-dep button')].map((b) => b.textContent).join()).not.toContain('Retry')
@@ -76,7 +76,7 @@ describe('Env7: #20 failed at Build while dev still serves #17', () => {
     await settle()
     expect(btn('Open the check')).not.toBeNull()
     await click(btn('Open the check'))
-    expect(path()).toContain('Deploy')
+    expect(path()).toContain('Check')
   })
 
   it('lists the commits not live yet: five lines, how many more since when, and the comparison', async () => {
@@ -110,13 +110,13 @@ describe('Env7: #20 failed at Build while dev still serves #17', () => {
   it('Ask your agent hands the failure over, then goes to the Deploy place', async () => {
     const h = await board('env-failed')
     await settle()
-    await click(btn('Fix with your agent'))
+    await click(btn('Ask your agent to fix it'))
     await settle()
     expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({
       kind: 'deploy_fix',
       deployment_id: 'dep-20',
     })
-    expect(path()).toContain('Deploy')
+    expect(path()).toContain('Deployment #20')
   })
 
   it('Read #20’s logs opens Logs, filtered by the deployment', async () => {
@@ -130,10 +130,10 @@ describe('Env7: #20 failed at Build while dev still serves #17', () => {
     ).toBe(true)
   })
 
-  it('the Workers panel sends a restart to the console: a link, never a button', async () => {
+  it('the Workers panel sends a new size or a restart to the console: a link, never a button', async () => {
     await board('env-failed')
     await settle()
-    const link = byText('a', 'Restart in iii cloud')
+    const link = byText('a', 'Adjust size in iii cloud')
     expect(link?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev')
     expect(btn('Restart')).toBeNull()
   })
@@ -190,7 +190,7 @@ describe('Env8: retry #20', () => {
     expect(w[0]).toMatchObject({ payload: { method: 'POST', path: apiPath('/deployments/dep-20/retry', DEV.id) } })
     expect(h.calls.find((c) => c.id === 'iii-cloud::watch')?.payload).toEqual({ deployment_id: 'dep-21' })
     expect(dialog()).toBeNull()
-    expect(path()).toContain('Deploy')
+    expect(path()).toContain('Check')
   })
 
   it('a refusal stays in the dialog and goes nowhere', async () => {

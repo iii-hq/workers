@@ -4,10 +4,10 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use iii_cloud::run::start;
 use iii_cloud::types::*;
 use serde_json::json;
 use support::repo::*;
+use support::start;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -36,12 +36,12 @@ async fn with_check(server: &MockServer, compose: &str) -> (support::Harness, st
             workspace: Some(Workspace { mode: WorkspaceMode::Checkout, path: ws.to_string_lossy().into(), branch: "main".into(), from_head: None, source: None, source_sha: None }),
             fell_back_from: None,
         });
-        s.put_check(Check {
+        s.put_check_for(Check {
             id: "chk".into(), environment_id: ENV.into(), commit: head, base: String::new(), checked_at: "t".into(), duration_ms: 0,
             plan: serde_json::from_value(json!({"status": "clean", "fingerprint": null, "digest": null, "blocking": 0, "warnings": 0, "at_least": false,
                 "confirmations": {"resources": [], "overrides": []}, "web_candidates": null, "error": null})).unwrap(),
-            here: HerePart { problems: 0, iii_version: None, accepts_cloud_block: true }, problems: vec![], run: None, ready: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![],
-        });
+            here: HerePart { problems: 0, iii_version: None, accepts_cloud_block: true }, problems: vec![], run: None, ready: false, deployable: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![],
+        }, true);
     });
     (h, ws)
 }
@@ -783,17 +783,17 @@ async fn a_new_commit_while_a_run_goes_is_refused_and_stopping_it_frees_the_slot
     let err = start(&h.ctx, "chk2".into()).await.unwrap_err();
     assert_eq!(err.code, "RUN_BUSY");
     assert!(
-        err.message
-            .starts_with(&format!("A local run (run {}) is going since ", first.id))
-            && err
-                .message
-                .ends_with("Wait for it, or stop it on the page."),
+        // The environment by name, never the run's id.
+        err.message.starts_with("A local run")
+            && err.message.contains(" is going since ")
+            && !err.message.contains(&first.id)
+            && err.message.ends_with("stop it, or wait for it to end."),
         "{}",
         err.message
     );
     assert_eq!(run_of(&h, "chk").unwrap().status, RunStatus::Running);
     // Stopped on purpose: the run ends as stopped, and the next one takes the slot.
-    let stopped = iii_cloud::run::cancel(&h.ctx).await.unwrap();
+    let stopped = support::cancel(&h.ctx).await.unwrap();
     assert_eq!(stopped.id, first.id);
     let error = stopped.error.unwrap();
     assert_eq!(
@@ -804,10 +804,7 @@ async fn a_new_commit_while_a_run_goes_is_refused_and_stopping_it_frees_the_slot
             "You stopped the local run."
         )
     );
-    assert_eq!(
-        iii_cloud::run::cancel(&h.ctx).await.unwrap_err().code,
-        "NO_RUN"
-    );
+    assert_eq!(support::cancel(&h.ctx).await.unwrap_err().code, "NO_RUN");
     let events = h.fake.events.lock().unwrap().clone();
     assert!(
         events.iter().any(|e| e.kind == EventKind::Run
@@ -972,7 +969,7 @@ async fn the_run_after_a_stop_is_of_the_commit_the_workspace_has_when_it_takes_t
     tokio::time::sleep(Duration::from_millis(300)).await;
     let (hh, sel) = (h.ctx.clone(), selected_of(&h, &ws));
     let ctx = h.ctx.clone();
-    let stopping = tokio::spawn(async move { iii_cloud::run::cancel(&ctx).await });
+    let stopping = tokio::spawn(async move { support::cancel(&ctx).await });
     tokio::time::sleep(Duration::from_millis(100)).await;
     let replacing = tokio::spawn(async move {
         let until = Instant::now() + Duration::from_secs(20);
@@ -1026,7 +1023,7 @@ async fn a_stopped_run_leaves_no_process_of_its_stage_behind() {
     };
     assert!(alive(child) && alive(grandchild));
     // The stop returns once the run's teardown is over.
-    iii_cloud::run::cancel(&h.ctx).await.unwrap();
+    support::cancel(&h.ctx).await.unwrap();
     assert_eq!(
         run_of(&h, "chk").unwrap().error.unwrap().code,
         "RUN_CANCELLED"
@@ -1049,7 +1046,7 @@ async fn a_slow_teardown_does_not_hold_the_call_past_its_deadline() {
     // Let compose start and set its trap.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let ctx = h.ctx.clone();
-    tokio::spawn(async move { iii_cloud::run::cancel(&ctx).await });
+    tokio::spawn(async move { support::cancel(&ctx).await });
     tokio::time::sleep(Duration::from_millis(100)).await;
     let begun = Instant::now();
     let until = begun + Duration::from_millis(300);
@@ -1209,7 +1206,7 @@ async fn recover_kills_the_stage_the_run_itself_recorded() {
     .unwrap();
     assert_eq!(saved["stage_group"], child);
     assert!(saved["stage_start"].is_string(), "{saved}");
-    iii_cloud::run::recover(&h.ctx).await;
+    support::recover(&h.ctx).await;
     // SIGKILL takes a moment to land.
     let until = Instant::now() + Duration::from_secs(3);
     while (alive(child) || alive(grandchild)) && Instant::now() < until {

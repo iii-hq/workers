@@ -1,13 +1,31 @@
 import type { Host } from '@iii-dev/console-ui'
-import { Button, Panel, Skeleton } from '@iii-dev/console-ui'
-import { RotateCcw, TriangleAlert } from 'lucide-react'
-import { type CSSProperties, type ReactNode, useEffect } from 'react'
+import { Button, PanelHeader } from '@iii-dev/console-ui'
+import {
+  ArrowUp,
+  Ban,
+  Bot,
+  Check,
+  CircleCheck,
+  CirclePause,
+  CircleX,
+  GitCommitHorizontal,
+  GitMerge,
+  GitPullRequest,
+  Info,
+  type LucideIcon,
+  Play,
+  Plus,
+  RotateCcw,
+  TriangleAlert,
+} from 'lucide-react'
+import { type ReactNode, useEffect } from 'react'
+import { AutoButton } from './AutoButton'
 import { useCloud } from './api'
 import { clock } from './asked'
 import { retryPayload } from './CheckStage'
 import { sameCommit } from './commits'
-import { useMembers } from './EnvDeploys'
-import { type Again, LogsCell, MachinesCell } from './EnvSide'
+import type { Again } from './EnvSide'
+import { FixButton } from './FailureCard'
 import { needsYou } from './findings'
 import { useMachinesStream } from './follow'
 import { handOff } from './handoff'
@@ -21,20 +39,18 @@ import {
   cap,
   chatDidntStart,
   cloudStageLabel,
+  composeFile,
   DOING,
   deployOrigin,
-  deployRows,
   failedStage,
   failureWords,
   isFailedDeploy,
   LIST_SHOWN,
-  liveOf,
   minutesLabel,
   needsAction,
   plural,
+  projectName,
   roleOf,
-  SIZE_MEMORY,
-  sendLabel,
   servingDeploy,
   sha7,
   sourceLabel,
@@ -44,15 +60,12 @@ import {
   WATCH_MS,
   waitsFor,
   watchOf,
-  wayOf,
   wentLiveOf,
   when,
   workingOnIds,
 } from './model'
 import {
   Dot,
-  ErrorPanel,
-  Mono,
   monoShas,
   NewTabHint,
   SectionCard as Section,
@@ -61,7 +74,7 @@ import {
   uncommittedCount,
   useNow,
 } from './parts'
-import type { EnvTabProps, Route } from './route'
+import type { Route } from './route'
 import { barScale, StageBar } from './StageBar'
 import type {
   CloudCommit,
@@ -76,7 +89,6 @@ import type {
   PlanIssue,
   Status,
   Values,
-  WorkerError,
 } from './types'
 
 // The deployment types, the one-source functions and the Feeds context live in the foundation; re-exported
@@ -153,6 +165,8 @@ export type Next = {
   deployId?: string
   /** `promote`: what the environment would take from the other, for the button and the list under it. */
   promote?: Promote
+  /** `empty`, a new environment before its first check (canvas Ov18): "Do it for me" stands beside "Check now". */
+  first?: boolean
   /** `elsewhere`: the one who pushed (their initial leads the card) and the deployment whose stages it draws. */
   elsewhere?: { initial: string | null; deployId: string }
 }
@@ -262,15 +276,16 @@ export function nextAction(
         elsewhere: { initial: o.by ? o.by.charAt(0).toLowerCase() : null, deployId: running.id },
       }
     }
-    const stage = deployRows(running).find((r) => r.tone === 'live')
+    // Its progress is the deployment card's strip (canvas Ov2): here, only that nothing is asked of the person.
+    const said = running.commit.message?.split('\n')[0]
     return {
       state: 'running',
       wait: false,
       primary: false,
-      title: `Deployment #${running.number} is deploying`,
-      detail: `${stage ? `${stage.label}${stage.detail ? `: ${stage.detail}` : ''} · ` : ''}${minutesLabel(now - Date.parse(running.created_at))} so far.${serves ? ` ${serves} until it's live.` : ''}`,
+      title: `Deploying ${sha7(running.commit.sha)} to ${name}${said ? ` · ${said}` : ''}`,
+      detail: `${o.checked ? 'Checked here and passed. ' : ''}Nothing to do: you can leave this screen, the console tells you when it's live.`,
       action: {
-        label: `Watch deployment #${running.number}`,
+        label: 'Follow',
         kind: 'go',
         to: { at: 'deploy', env: envId, deploy: running.id },
       },
@@ -354,7 +369,13 @@ export function nextAction(
 
   const newest = mine[0]
   const failed = newest && isFailedDeploy(newest) ? newest : null
-  if (c?.ready && !(live && sameCommit(live.sha, c.commit)) && !(failed && sameCommit(failed.commit.sha, c.commit))) {
+  // A stale check is refused by Deploy: the next state applies instead.
+  if (
+    c?.ready &&
+    !s.check_stale &&
+    !(live && sameCommit(live.sha, c.commit)) &&
+    !(failed && sameCommit(failed.commit.sha, c.commit))
+  ) {
     const commits = c.commits?.length ?? 0
     const made = c.plan.confirmations.resources.length
     const facts = [commits ? plural(commits, 'commit') : null, made ? `${plural(made, 'new resource')}` : null]
@@ -362,7 +383,7 @@ export function nextAction(
       state: 'passed',
       wait: true,
       primary: true,
-      title: `${sha7(c.commit)} passed the check at ${clock(c.checked_at)}`,
+      title: `${sha7(c.commit)} passed the check at ${when(c.checked_at)}`,
       detail: `${facts.filter(Boolean).join(', ')}${facts.some(Boolean) ? '. ' : ''}It waits for you.`,
       action: { label: 'Review and deploy', kind: 'go', to: { at: 'deploy', env: envId } },
     }
@@ -372,7 +393,9 @@ export function nextAction(
   // Secret-like files stay on this machine: counted apart, by number only.
   const secrets = secretsNote(p?.checkout.changed_files ?? [])
   const notServed = p?.checkout.not_served ?? []
-  const folderMoved = notServed.length > 0 && !(failed && sameCommit(notServed[0].sha, failed.commit.sha))
+  // The folder moved past the failure only when the failed commit is in the list and is not its newest entry; a commit
+  // that isn't there (the agent's fix branch, a teammate's push) is still the newest failure.
+  const folderMoved = !!failed && notServed.findIndex((x) => sameCommit(x.sha, failed.commit.sha)) > 0
   if (failed && !folderMoved) {
     const past = wentLiveOf(mine, 5)
     const [lo, hi] = [Math.min(...past.map((p) => p.total)), Math.max(...past.map((p) => p.total))]
@@ -448,12 +471,24 @@ export function nextAction(
       state: 'deploy',
       wait: true,
       primary: true,
-      title: `${plural(notServed.length, 'commit')} on ${branch ?? 'your branch'} ${notServed.length === 1 ? "isn't" : "aren't"} on ${name}`,
-      detail: `${sha7(top.sha)} ${top.message.split('\n')[0]}${rest ? ` · ${rest}` : ''}${away ? `. Deploying ${branch ?? 'the branch'} brings back deployment #${away.number}, which the rollback replaced.` : ''}`,
+      title: `${plural(notServed.length, 'commit')} on ${branch ?? 'your branch'} ${notServed.length === 1 ? "isn't" : "aren't"} on ${name} · ${sha7(top.sha)} ${top.message.split('\n')[0]}`,
+      detail: `${rest ? `${cap(rest)}. ` : ''}The check runs it here first, the way iii cloud will.${away ? ` Deploying ${branch ?? 'the branch'} brings back deployment #${away.number}, which the rollback replaced.` : ''}`,
       action: { label: `Deploy to ${name}`, kind: 'check' },
     }
   }
 
+  if (!live && !c && env && !env.production && !mine.length && !opts.cloud?.length) {
+    // Nothing deployed, nothing checked (a branch with commits to deploy was the case above): the first check is next.
+    return {
+      state: 'empty',
+      first: true,
+      wait: true,
+      primary: true,
+      title: `Check ${projectName(s)} before its first deploy`,
+      detail: `The check reads ${composeFile(p?.environment?.id === envId ? p.environment.manifest : null)}, the values it needs and the build, the way iii cloud runs it. About 2 minutes.`,
+      action: { label: 'Check now', kind: 'check' },
+    }
+  }
   if (!live) {
     return {
       state: 'empty',
@@ -470,8 +505,14 @@ export function nextAction(
     state: 'current',
     wait: false,
     primary: false,
-    title: `${name} serves every commit of ${branch ?? 'your branch'}`,
-    detail: `${branch ?? 'Your branch'}${p ? ` at ${sha7(p.checkout.head)}` : ''}${files ? `, ${stays(files)}` : secrets ? '' : ', nothing uncommitted'}.${secrets ? ` ${secrets}` : ''}`,
+    title: `Nothing new to deploy to ${name}`,
+    // A deploy of the agent's copy serves more than the folder's head (its fixes): say what serves, not the head.
+    detail: `${
+      // Only when the folder's not-live list is known (null: no record of what serves): then the live commit has the head.
+      p && Array.isArray(p.checkout.not_served) && !sameCommit(live.sha, p.checkout.head)
+        ? `${name} serves ${sha7(live.sha)}, which has ${branch} at ${sha7(p.checkout.head)}.`
+        : `${name} serves ${branch ?? 'your branch'}${p ? ` at ${sha7(p.checkout.head)}` : ''}, its newest commit.`
+    }${files ? ` ${stays(files)}: commit to deploy ${files === 1 ? 'it' : 'them'}.` : ' Commit a change to deploy it.'}${secrets ? ` ${secrets}` : ''}`,
   }
 }
 
@@ -488,6 +529,23 @@ export function useBars(status: Status, envId: string) {
   }
 }
 
+/** Each state's round icon, and the mark on it: a failed deployment's red, a held one's amber. */
+const NEXT_ICON: Record<NextState, [LucideIcon, ('alert' | 'warn')?]> = {
+  held: [CirclePause, 'warn'],
+  running: [GitCommitHorizontal],
+  you: [Info],
+  agent: [Bot],
+  passed: [CircleCheck],
+  failed: [CircleX, 'alert'],
+  blocked: [Ban],
+  'pull-request': [GitPullRequest],
+  deploy: [GitCommitHorizontal],
+  promote: [GitMerge],
+  elsewhere: [ArrowUp],
+  empty: [Plus],
+  current: [Check],
+}
+
 /** The next-action card: the title, one sentence, and one action or none. */
 export function NextCard({
   host,
@@ -495,7 +553,6 @@ export function NextCard({
   envId,
   next,
   go,
-  aside,
   buttons,
   children,
   again,
@@ -506,8 +563,6 @@ export function NextCard({
   envId: string
   next: Next
   go: (r: Route) => void
-  /** Beside the text, before the action: how the environment gets a deploy, when the strip has no room for it. */
-  aside?: ReactNode
   /** Replaces the card's one action: a state with several (a failed deploy) or a write of its own (promote). */
   buttons?: ReactNode
   /** Below the text, the card's full width: what blocks a deploy. */
@@ -528,6 +583,11 @@ export function NextCard({
   const press = () => {
     if (act?.kind === 'go') return go(act.to)
     if (act?.kind !== 'check') return
+    // "Ask your agent to fix it": with no automatic fix, nothing asks it but this hand-off of the check's problems.
+    if (next.state === 'blocked' && !status.auto_fix) {
+      void handOff(host, status, 'ready').then((ok) => ok && go({ at: 'deploy', env: envId }))
+      return
+    }
     // The check runs on; the Deploy place shows it from the hub's `checking` count.
     // The compose file picked when the project was put on iii cloud, until a newer check answers it.
     void call('check', 'iii-cloud::check', retryPayload(host, status))
@@ -535,6 +595,8 @@ export function NextCard({
   }
   const variant = next.primary ? 'primary' : 'secondary'
   const stage = going ? going.stages.find((x) => x.status === 'in_progress' || x.status === 'running') : undefined
+  const [Icon, mark] = next.first ? ([Play] as const) : NEXT_ICON[next.state]
+  // Canvas Ov4: the header, then one row (a round icon, the title and its line, the buttons at the right).
   return (
     <section
       className="iii-cloud-next"
@@ -542,51 +604,68 @@ export function NextCard({
       data-state={next.state}
       data-wait={next.wait ? '' : undefined}
       data-failed={next.state === 'failed' ? '' : undefined}
+      data-first={next.first ? '' : undefined}
     >
-      {next.elsewhere?.initial ? (
-        <span className="iii-cloud-avatar" aria-hidden>
-          {next.elsewhere.initial}
-        </span>
-      ) : null}
-      <div className="iii-cloud-next-text">
-        {next.state === 'elsewhere' ? null : <span className="iii-cloud-next-label">{label}</span>}
-        <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
-        <p className="iii-cloud-desc">{monoShas(next.detail)}</p>
+      <PanelHeader className="iii-cloud-panel-head iii-cloud-next-head">
+        <span className="iii-cloud-next-label">{label}</span>
+        {again && !again.checking && (again.error || again.at) ? (
+          <span className="iii-cloud-desc" role="status">
+            {again.error
+              ? `Couldn't check again: ${again.error.message || again.error.code}`
+              : `Checked ${clock(again.at ?? '')}`}
+          </span>
+        ) : null}
+        {again ? (
+          <Button variant="secondary" size="sm" disabled={again.checking} onClick={again.refetch}>
+            {again.checking ? 'Checking…' : 'Check again'}
+          </Button>
+        ) : null}
+      </PanelHeader>
+      <div className="iii-cloud-next-row">
+        {next.elsewhere?.initial ? (
+          <span className="iii-cloud-avatar" aria-hidden>
+            {next.elsewhere.initial}
+          </span>
+        ) : (
+          <span className="iii-cloud-next-icon" data-mark={mark} aria-hidden>
+            <Icon />
+          </span>
+        )}
+        <div className="iii-cloud-next-text">
+          <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
+          <p className="iii-cloud-desc">{monoShas(next.detail)}</p>
+        </div>
+        {blocked ? (
+          <p className="iii-cloud-desc iii-cloud-next-aside" role="status">
+            {LOCKED_WHY}
+          </p>
+        ) : null}
+        {buttons ? (
+          <div className="iii-cloud-next-actions">{buttons}</div>
+        ) : act?.kind === 'link' ? (
+          <Button variant={variant} asChild>
+            <a href={act.href} target="_blank" rel="noreferrer">
+              {act.label}
+              <NewTabHint />
+            </a>
+          </Button>
+        ) : act ? (
+          next.first ? (
+            <div className="iii-cloud-next-actions">
+              <AutoButton host={host} status={status} />
+              <Button variant={variant} disabled={blocked} onClick={press}>
+                {act.label}
+              </Button>
+            </div>
+          ) : (
+            <Button variant={variant} disabled={blocked} onClick={press}>
+              {act.label}
+            </Button>
+          )
+        ) : null}
       </div>
-      {aside ? <p className="iii-cloud-desc iii-cloud-next-aside">{aside}</p> : null}
-      {blocked ? (
-        <p className="iii-cloud-desc iii-cloud-next-aside" role="status">
-          {LOCKED_WHY}
-        </p>
-      ) : null}
-      {again && !again.checking && (again.error || again.at) ? (
-        <p className="iii-cloud-desc iii-cloud-next-aside" role="status">
-          {again.error
-            ? `Couldn't check again: ${again.error.message || again.error.code}`
-            : `Checked ${clock(again.at ?? '')}`}
-        </p>
-      ) : null}
-      {again ? (
-        <Button variant="secondary" disabled={again.checking} onClick={again.refetch}>
-          {again.checking ? 'Checking…' : 'Check again'}
-        </Button>
-      ) : null}
-      {buttons ? (
-        <div className="iii-cloud-next-actions">{buttons}</div>
-      ) : act?.kind === 'link' ? (
-        <Button variant={variant} asChild>
-          <a href={act.href} target="_blank" rel="noreferrer">
-            {act.label}
-            <NewTabHint />
-          </a>
-        </Button>
-      ) : act ? (
-        <Button variant={variant} disabled={blocked} onClick={press}>
-          {act.label}
-        </Button>
-      ) : null}
       {going ? (
-        <div className="iii-cloud-next-bar" data-indent={next.elsewhere?.initial ? '' : undefined}>
+        <div className="iii-cloud-next-bar">
           <StageBar parts={parts} scaleMs={bars.scaleMs} size="card" label={`Stages of deployment #${going.number}`} />
           <span className="iii-cloud-mono iii-cloud-next-so">
             {took(bars.now - Date.parse(going.created_at))} so far
@@ -636,7 +715,7 @@ export function servingOf(s: Status, envId: string, cloud: CloudDeployment[] | n
 }
 
 /** "deployment #6, since 14:34", and for a rollback "#7, your rollback to #5, since 14:41". */
-function servingLine(
+export function servingLine(
   s: Status,
   serving: NonNullable<ReturnType<typeof servingOf>>,
   feed: DeploymentList | null,
@@ -657,199 +736,14 @@ function servingLine(
   return `#${serving.number}, ${whose} rollback${back ? ` to #${back}` : ''}, ${since}`
 }
 
-/** How the environment gets a deploy, in two sentences (the strip's cell, or beside the Next card). */
-export function deploysFrom(status: Status, env: { name: string; production: boolean; branch: string }) {
-  const way = wayOf(status, env)
-  // The board's words for an assisted deploy that is already on its branch; the other ways keep theirs.
-  const board = way.way === 'assisted' && !way.own
-  const value = way.way === 'assisted' ? 'a checked deploy' : 'a pull request'
-  const detail =
-    way.way === 'pull_request'
-      ? `when one into ${status.pr?.base ?? env.branch} is merged`
-      : way.own
-        ? `the first one moves ${env.name} from ${env.branch} to its own branch, ${way.own}`
-        : `to ${env.branch}; a push to it from anywhere else deploys without the check`
-  return {
-    value,
-    detail,
-    cell: board
-      ? { value: 'This machine, after the check', detail: `a push to ${env.name}'s branch deploys without it` }
-      : way.way === 'pull_request'
-        ? { value: `A pull request into ${status.pr?.base ?? env.branch}`, detail: 'it deploys when it is merged' }
-        : { value: cap(value), detail },
-    aside: board
-      ? ['Deploys from this machine, after the check.', `A push to ${env.name}'s branch deploys without it.`]
-      : [`Deploys from ${value},`, `${detail}.`],
-  }
-}
-
 /** The environment's reads that the strip and the side share, made once: health, machines, the logs' histogram. */
-export function useEnvReads(host: Host, status: Status, envId: string, serving: boolean) {
+export function useEnvReads(host: Host, status: Status, envId: string, serving: boolean, logs = serving) {
   const health = useCloud<Health>(host, status, envId, serving ? '/health' : null)
   const machines = useCloud<Machines>(host, status, envId, serving ? '/machines' : null)
-  const histogram = useCloud<LogHistogram>(host, status, envId, serving ? '/logs/histogram' : null)
+  const histogram = useCloud<LogHistogram>(host, status, envId, logs ? '/logs/histogram' : null)
   return { health, machines: machines.data, histogram: histogram.data }
 }
 export type EnvReads = ReturnType<typeof useEnvReads>
-
-/**
- * Live now: one card of cells. Something serves: what, its health, its machines and its logs. Nothing does: how many
- * deploys there were, how the environment gets one, and its compose file.
- */
-export function LiveNow({
-  host,
-  status,
-  envId,
-  feed,
-  narrow,
-  reads,
-  go,
-}: Pick<EnvTabProps, 'host' | 'status' | 'envId'> & {
-  go: (r: Route) => void
-  feed: { data: DeploymentList | null; error: WorkerError | null }
-  /** A phone: one compact card (chip, address, what serves, how many workers are up). */
-  narrow?: boolean
-  reads: EnvReads
-}) {
-  const p = status.project
-  const env = p?.environments.find((e) => e.id === envId)
-  const serving = servingOf(status, envId, feed.data?.deployments)
-  const health = reads.health
-  const members = useMembers(host, status, feed.data)
-  if (!env) return null
-  // The worker names the compose file of the selected environment only.
-  const manifest = p?.environment?.id === env.id ? p.environment.manifest : null
-  const h = health.data ? healthOf(health.data, env.name) : null
-  const from = deploysFrom(status, env)
-  // The two sentences of the "Deploys from" cell; a phone's card says them in one line.
-  const words = { value: from.value, detail: from.detail }
-  if (narrow) {
-    const live = liveOf(feed.data?.deployments, feed.data?.next_cursor)
-    const url = p?.environment?.id === envId ? p.environment.url : null
-    return (
-      <Panel className="iii-cloud-panel iii-cloud-livecard" role="region" aria-label="Live now">
-        <span className="iii-cloud-row">
-          {live ? <StatePill state={live} /> : null}
-          {url ? (
-            <a className="iii-cloud-mono iii-cloud-url iii-cloud-link" href={url} target="_blank" rel="noreferrer">
-              {url.replace(/^https?:\/\//, '')}
-              <NewTabHint />
-            </a>
-          ) : null}
-        </span>
-        {feed.error ? (
-          <ErrorPanel error={feed.error} />
-        ) : !feed.data && !serving ? (
-          <Skeleton className="iii-cloud-skeleton-row" />
-        ) : serving ? (
-          <>
-            <span className="iii-cloud-text">
-              <Mono>{sha7(serving.sha)}</Mono> {serving.message?.split('\n')[0] ?? ''}
-            </span>
-            <span className="iii-cloud-desc">
-              deployment #{serving.number}, since {when(serving.since)}
-              {h ? ` · ${h.text}` : ''}
-            </span>
-          </>
-        ) : (
-          <span className="iii-cloud-text">Nothing is live yet</span>
-        )}
-        <span className="iii-cloud-desc">{`Deploys from ${words.value}, ${words.detail}`}</span>
-        {serving ? (
-          <button
-            type="button"
-            className="iii-cloud-linkbtn"
-            onClick={() => go({ at: 'logs', env: envId, level: 'warn' })}
-          >
-            Read the logs
-          </button>
-        ) : null}
-      </Panel>
-    )
-  }
-  // iii cloud's list when it is read (the worker's records keep the latest of the project only).
-  const mine: { created_at: string }[] =
-    feed.data?.deployments ?? status.deploys.filter((d) => d.environment_id === envId)
-  const oldest = mine[mine.length - 1]
-  const cells = serving
-    ? 2 + (reads.machines?.groups.length ? 1 : 0) + (reads.histogram?.buckets.length ? 1 : 0)
-    : 2 + (manifest ? 1 : 0)
-  return (
-    <Panel
-      className="iii-cloud-panel iii-cloud-live"
-      role="region"
-      aria-label="Live now"
-      style={{ '--iii-cloud-cells': cells } as CSSProperties}
-    >
-      <div className="iii-cloud-cell">
-        <span className="iii-cloud-cell-label">Serving</span>
-        {feed.error ? (
-          <ErrorPanel error={feed.error} />
-        ) : !feed.data && !serving ? (
-          <Skeleton className="iii-cloud-skeleton-row" />
-        ) : serving ? (
-          <>
-            <span className="iii-cloud-cell-value">
-              <Mono>{sha7(serving.sha)}</Mono> {serving.message?.split('\n')[0] ?? ''}
-            </span>
-            <span className="iii-cloud-desc">{servingLine(status, serving, feed.data, members)}</span>
-          </>
-        ) : (
-          <>
-            <span className="iii-cloud-cell-value">Nothing is live yet</span>
-            {oldest ? (
-              <span className="iii-cloud-desc">{`${plural(mine.length, 'deploy')}${feed.data?.next_cursor ? ' or more' : ''} since ${when(oldest.created_at)}; none is live`}</span>
-            ) : null}
-          </>
-        )}
-      </div>
-      {serving ? (
-        <>
-          <div className="iii-cloud-cell">
-            <span className="iii-cloud-cell-label">Health</span>
-            {health.error ? (
-              <span className="iii-cloud-cell-value">iii cloud did not answer</span>
-            ) : h && health.data ? (
-              <>
-                <span className="iii-cloud-cell-value">
-                  {h.tone === 'ok' ? null : <Dot tone={h.tone} />} {h.text}
-                </span>
-                <span className="iii-cloud-desc">
-                  {health.data.events
-                    ? (() => {
-                        const last = watchOf(health.data, serving.since).last
-                        return last ? `last restart ${clock(last)}` : `no restart since ${clock(serving.since)}`
-                      })()
-                    : `checked ${clock(health.data.checked_at)}`}
-                </span>
-              </>
-            ) : (
-              <Skeleton className="iii-cloud-skeleton-row" />
-            )}
-          </div>
-          <MachinesCell machines={reads.machines} />
-          <LogsCell envId={envId} histogram={reads.histogram} go={go} />
-        </>
-      ) : (
-        <>
-          <div className="iii-cloud-cell">
-            <span className="iii-cloud-cell-label">Deploys from</span>
-            <span className="iii-cloud-cell-value">{from.cell.value}</span>
-            <span className="iii-cloud-desc">{from.cell.detail}</span>
-          </div>
-          {manifest ? (
-            <div className="iii-cloud-cell">
-              <span className="iii-cloud-cell-label">Compose file</span>
-              <span className="iii-cloud-cell-value">
-                <Mono>{manifest}</Mono>
-              </span>
-            </div>
-          ) : null}
-        </>
-      )}
-    </Panel>
-  )
-}
 
 // ---- the watch: the first 10 minutes of what went live ----
 
@@ -878,6 +772,17 @@ export function useWatch(host: Host, status: Status, envId: string, serving: Ser
   return { open, now, until, serving, health: health.data, machines: live.machines ?? read.data, seen }
 }
 export type Watch = ReturnType<typeof useWatch>
+
+/**
+ * A worker that keeps restarting outside the watch window: only iii cloud's own word for it (a crash loop in its
+ * health) counts, as the 10-minute window's "twice since it went live" does not apply any more.
+ */
+export function crashLoopOf(health: Health | null | undefined, since: string): Watch['seen'] {
+  if (!health) return null
+  const seen = watchOf(health, since)
+  const looping = (health.workers ?? []).filter((w) => w.crashloop).map((w) => w.worker)
+  return { ...seen, names: seen.names.filter((n) => looping.includes(n)) }
+}
 
 const listOf = (names: string[]) => (names.length > 2 ? `${names.length} workers` : names.join(' and '))
 
@@ -909,12 +814,7 @@ export function WatchWarn({
   const why = seen.why(first) ?? `${plural(seen.count(first), 'restart')} since #${serving.number} went live.`
   const title = `${listOf(names)} ${one ? 'keeps' : 'keep'} restarting since #${serving.number} went live`
   const detail = `${why} Calls to ${listOf(names)} fail while ${one ? 'it restarts' : 'they restart'}${others ? `; the other ${plural(others, 'worker')} ${others === 1 ? 'is' : 'are'} fine` : ''}.`
-  const fix = () => {
-    const sentence = `${title} on ${status.project?.environments.find((e) => e.id === envId)?.name ?? 'the environment'}. ${why} Find the cause and fix it.`
-    void handOff(host, status, 'deploy_fix', servingDeploy(status, envId) ?? undefined, undefined, sentence).then(
-      (ok) => ok && go({ at: 'deploy', env: envId }),
-    )
-  }
+  const sentence = `${title} on ${status.project?.environments.find((e) => e.id === envId)?.name ?? 'the environment'}. ${why} Find the cause and fix it.`
   return (
     <section className="iii-cloud-warncard" aria-label="Next">
       <span className="iii-cloud-warncard-icon" aria-hidden>
@@ -924,9 +824,17 @@ export function WatchWarn({
         <h3 className="iii-cloud-warncard-title">{title}</h3>
         <p className="iii-cloud-desc iii-cloud-warncard-detail">{detail}</p>
       </div>
-      <Button variant="secondary" disabled={locked || !host.chat?.compose} onClick={fix}>
-        {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
-      </Button>
+      <FixButton
+        host={host}
+        status={status}
+        deploy={servingDeploy(status, envId) ?? undefined}
+        text={sentence}
+        variant="secondary"
+        disabled={locked}
+        to={{ at: 'deploy', env: envId }}
+        go={go}
+        note={false}
+      />
       {locked ? (
         <p className="iii-cloud-desc iii-cloud-warncard-detail" role="status">
           {LOCKED_WHY}
@@ -942,108 +850,47 @@ export function WatchWarn({
   )
 }
 
-/** "Watching #6 for its first 10 minutes": the timeline with a mark at each restart, and the workers by group. */
-export function WatchPanel({ watch }: { watch: Watch }) {
-  const { serving, seen, now, until, machines, health } = watch
+/**
+ * "Watching #6 for its first 10 minutes" as one strip in the deployment card: the window as a thin bar with a mark at
+ * each restart, and only the workers that restarted (the Workers panel lists the rest).
+ */
+export function WatchStrip({ watch }: { watch: Watch }) {
+  const { serving, seen, now, until } = watch
   if (!serving || !seen) return null
   const since = Date.parse(serving.since)
   const at = (t: number) => `${Math.max(0, Math.min(100, ((t - since) / WATCH_MS) * 100)).toFixed(1)}%`
-  const marks = seen.marks.map((m) => ({ ...m, left: at(Date.parse(m.at)) }))
-  const nowAt = at(now)
+  const title = `Watching #${serving.number} for its first 10 minutes`
   const left = Math.max(1, Math.ceil((until - now) / 60_000))
-  const tile = (w: string) => {
-    const state = health?.workers?.find((x) => x.worker === w)
-    const n = seen.count(w)
-    return { name: w, restarts: n, bad: seen.names.includes(w) || state?.ready === false }
-  }
-  // The machines say what runs where; before they answer, the health's own groups stand in.
-  const groups = machines
-    ? machines.groups
-        .filter((g) => g.current_workers?.length)
-        .map((g) => ({
-          name: g.name,
-          machines: g.replicas.current,
-          size: g.effective_size ?? g.size,
-          workers: g.current_workers ?? [],
-        }))
-    : [...new Set((health?.workers ?? []).map((w) => w.group ?? ''))].map((g) => ({
-        name: g,
-        machines: null as number | null,
-        size: null as string | null,
-        workers: (health?.workers ?? []).filter((w) => (w.group ?? '') === g).map((w) => w.worker),
-      }))
+  // Quiet, in the deployment's tile: a hairline bar with a mark at each restart, one faint line, who restarted.
   return (
-    <Section
-      title={`Watching #${serving.number} for its first 10 minutes`}
-      flush
-      note={`${seen.marks.length ? plural(seen.marks.length, 'restart') : 'No restarts'} so far · ${left} min left`}
-    >
-      <div className="iii-cloud-watch-line">
-        <div className="iii-cloud-watch-track">
-          {marks.map((m) => (
-            <span key={m.at} className="iii-cloud-watch-time" style={{ left: m.left }}>
-              {clock(m.at)}
-            </span>
-          ))}
-          <span className="iii-cloud-watch-rail" />
-          <span className="iii-cloud-watch-done" style={{ width: nowAt }} />
-          <span className="iii-cloud-watch-live" />
-          {marks.map((m) => (
-            <span
-              key={m.at}
-              className="iii-cloud-watch-mark"
-              style={{ left: m.left }}
-              title={`${m.worker} restarted`}
-            />
-          ))}
-          <span className="iii-cloud-watch-now" style={{ left: nowAt }} />
-          <span className="iii-cloud-watch-time iii-cloud-watch-low" style={{ left: 0, transform: 'none' }}>
-            {clock(serving.since)} live
-          </span>
-          {/* "now" sits on the row above the rail, so it never meets "live" or the end time; at an edge it stays inside. */}
+    <section className="iii-cloud-watch" aria-label={title}>
+      <span
+        className="iii-cloud-watch-bar"
+        title={`${clock(serving.since)} live, ${clock(new Date(until).toISOString())} the end`}
+      >
+        <span className="iii-cloud-watch-done" style={{ width: at(now) }} />
+        {seen.marks.map((m) => (
           <span
-            className="iii-cloud-watch-time iii-cloud-watch-low"
-            data-now=""
-            style={{
-              left: nowAt,
-              ...(parseFloat(nowAt) < 8
-                ? { transform: 'none' }
-                : parseFloat(nowAt) > 92
-                  ? { transform: 'translateX(-100%)' }
-                  : {}),
-            }}
-          >
-            now {clock(new Date(now).toISOString())}
-          </span>
-          <span
-            className="iii-cloud-watch-time iii-cloud-watch-low"
-            style={{ right: 0, left: 'auto', transform: 'none' }}
-          >
-            {clock(new Date(until).toISOString())}
-          </span>
-        </div>
-      </div>
-      <div className="iii-cloud-watch-groups">
-        {groups.map((g) => (
-          <div key={g.name} className="iii-cloud-watch-group">
-            <span className="iii-cloud-desc">
-              <span className="iii-cloud-watch-gname">{g.name}</span>
-              {g.machines != null
-                ? ` · ${plural(g.machines, 'machine')}${g.size && g.workers.some((w) => seen.names.includes(w)) ? `, ${SIZE_MEMORY[g.size] ?? g.size}` : ''}`
-                : ''}
-            </span>
-            <div className="iii-cloud-watch-tiles">
-              {g.workers.map(tile).map((t) => (
-                <span key={t.name} className="iii-cloud-watch-tile" data-bad={t.bad || undefined}>
-                  <Dot tone={t.bad ? 'warn' : 'ok'} />
-                  <span className="iii-cloud-mono">{t.name}</span>
-                  {t.restarts ? <span className="iii-cloud-watch-n">{plural(t.restarts, 'restart')}</span> : null}
-                </span>
-              ))}
-            </div>
-          </div>
+            key={m.at}
+            className="iii-cloud-watch-mark"
+            style={{ left: at(Date.parse(m.at)) }}
+            title={`${m.worker} restarted at ${clock(m.at)}`}
+          />
         ))}
-      </div>
-    </Section>
+      </span>
+      <span className="iii-cloud-desc">
+        {`Watching its first 10 minutes · ${seen.marks.length ? plural(seen.marks.length, 'restart') : 'no restarts'} · ${left} min left`}
+      </span>
+      {seen.names.length ? (
+        <ul className="iii-cloud-wchips">
+          {seen.names.map((n) => (
+            <li key={n} className="iii-cloud-wchip">
+              <Dot tone="warn" />
+              {`${n} · ${plural(seen.count(n), 'restart')}`}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
   )
 }
