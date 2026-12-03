@@ -4,7 +4,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react'
 import { type ReactNode, useId, useState } from 'react'
 import { useActions } from './hub'
 import { envName, envPageUrl, plainMessage } from './model'
-import { ErrorPanel, Mono, NewTabHint, Notice, useDraft } from './parts'
+import { ErrorPanel, NewTabHint, Notice, useDraft } from './parts'
 import type { SecretRequest, Status } from './types'
 
 /** Where the value goes, in the person's words ("Goes to…" until it is saved, "It went to…" after). */
@@ -121,8 +121,8 @@ export function SecretEntry({
   }
   return (
     <div className="iii-cloud-secret">
-      <label className="iii-cloud-lbl" htmlFor={id}>
-        <Mono>{name}</Mono>
+      <label className="iii-cloud-sr" htmlFor={id}>
+        {name}
       </label>
       <button
         type="button"

@@ -1,4 +1,4 @@
-// The secrets and variables the compose file reads, in a dialog (the check's and the deploy's): one row per name, where its value comes from,
+// The secrets and variables the compose file reads, in a dialog (the check's and the secrets place's): the names that need a value, then the optional ones, where each value comes from,
 // one Save through `iii-cloud::values::save`. Typed and pasted values live in this component's state only: never
 // in pane state, the route, storage or a log. A row's value clears once it is saved, and all of them on unmount.
 
@@ -11,6 +11,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogTitle,
+  IconButton,
   Input,
   SegmentedControl,
   Select,
@@ -18,13 +19,13 @@ import {
   Skeleton,
 } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { CircleAlert } from 'lucide-react'
-import { Fragment, type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { ChevronDown, ChevronUp, CircleAlert, ClipboardPaste, X } from 'lucide-react'
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { preselected } from './findings'
 import { useActions } from './hub'
-import { ago, envPageUrl, plainMessage, plural, valueMessage, workerError } from './model'
-import { Dot, ErrorPanel, Mono, NewTabHint, Notice, Spinner, StepHeader, StepLink, useDraft } from './parts'
-import type { SaveItem, Status, ValueItem, Values, ValuesSaved, ValuesSkipped, WorkerError } from './types'
+import { envPageUrl, plainMessage, plural, valueMessage, workerError } from './model'
+import { Dot, ErrorPanel, Mono, NewTabHint, Notice, Spinner, useDraft } from './parts'
+import type { SaveItem, Status, ValueItem, Values, ValuesSaved, WorkerError } from './types'
 
 /**
  * The lines of a .env file, as iii cloud's console reads them (`env-import.tsx`): `NAME=value`, `export NAME=value`,
@@ -96,7 +97,6 @@ export const runFiles = (env: string) => [
   '.env.local',
   '.env',
 ]
-export const notSet = (i: ValueItem) => (i.in_cloud !== 'set' && i.need !== 'has_default') || unsetHere(i)
 
 export type ValuesRead = { data: Values | null; error: WorkerError | null; loading: boolean; refetch: () => void }
 type Ask = { manifest?: string | null; from?: 'workspace' | 'checkout' }
@@ -155,7 +155,6 @@ export function useValues(host: Host, status: Status, ask: Ask | null): ValuesRe
   }
 }
 
-type Mode = 'step' | 'dialog'
 type Kind = 'secret' | 'variable'
 /** Where a row's value comes from: `env_file:<file>`, `copy:<environment id>` or one of the plain ones. */
 type Source = string
@@ -173,92 +172,45 @@ export type ValuesEditorProps = {
   manifest?: string | null
   /** `checkout`: the compose file of the person's folder (Deploy step 1); default the agent's copy. */
   from?: 'workspace' | 'checkout'
-  mode: Mode
   narrow: boolean
   /** After a save where every value was written. */
   onSaved?: (results: ValuesSaved['results']) => void
-  /** step: "Check" and "Check without saving"; dialog: "Cancel". */
-  onSkip?: () => void
-  /** What follows a save, said on its button in a dialog ("and check again"). */
+  /** "Cancel" and the close button. */
+  onClose?: () => void
+  /** What follows a save, said on its button ("and check again"). */
   after?: string
   /** Buttons off (a check is running). */
   disabled?: boolean
   /** A read the caller already holds. */
   read?: ValuesRead
-  /** The dialog's description when `only` is given (the check's default says the local run needs them). */
-  describe?: string
   /** Only these names (the check's "values the local run needs"); every name the file reads when none of them is listed. */
   only?: string[]
   /** Told when a row or the pasted text holds something typed that is not saved (the dialog asks before it closes). */
   onDraft?: (has: boolean) => void
-  /** step: the line under the step's title (its header holds the forward action: Save N values and check, or Check). */
-  lead?: ReactNode
+  /** Open on the Paste a .env step. */
+  paste?: boolean
 }
-
-/** How the compose file points a database URL at the Postgres iii cloud makes (the `database` worker's binding). */
-const DATABASE_REF = '$' + '{DATABASE_PRIMARY_URL}'
 
 /** A name that wraps only after its underscores (`HARNESS_E2E_` / `OIDC_AUDIENCE`), never inside a word. */
 const breakable = (name: string) => name.split(/(?<=_)/).flatMap((part, n) => (n ? [<wbr key={n} />, part] : [part]))
 
-/** "required", "optional" or "default: development", an outlined tag. */
-function Need({ item: i }: { item: ValueItem }) {
-  return (
-    <span className="iii-cloud-val-need">
-      {i.need === 'has_default' ? (
-        <>
-          default: <Mono>{i.default ?? ''}</Mono>
-        </>
-      ) : (
-        i.need
-      )}
-    </span>
-  )
-}
+/** What stops a deploy or the run here: a required name, one the agent asked for, one the run here lacks. */
+const must = (i: ValueItem) => i.need === 'required' || !!i.asked || unsetHere(i)
 
-/** Where the name stands in iii cloud, or what just happened to it. */
-function State({ item: i, saved }: { item: ValueItem; saved: boolean }) {
-  if (i.skipped && !saved)
-    return (
-      <Chip tone="neutral" className="iii-cloud-val-state">
-        Skipped
-      </Chip>
-    )
-  const [tone, dot, label]: ['success' | 'warning' | 'danger', 'ok' | 'warn' | 'alert', string] = saved
-    ? ['success', 'ok', 'Saved · just now']
-    : missingHere(i)
-      ? ['warning', 'warn', 'Set in iii cloud · missing on this machine']
-      : unsetHere(i)
-        ? ['warning', 'warn', i.asked ? 'Asked by your agent' : 'Not set']
-        : i.in_cloud === 'set'
-          ? ['success', 'ok', `Set in iii cloud${i.updated_at ? ` · ${ago(i.updated_at)}` : ''}`]
-          : i.in_cloud === 'unknown'
-            ? ['danger', 'alert', "iii cloud's value could not be read"]
-            : ['warning', 'warn', i.asked ? 'Asked by your agent' : 'Not set']
-  return (
-    <Chip tone={tone} className="iii-cloud-val-state">
-      <Dot tone={dot} />
-      {label}
-    </Chip>
-  )
-}
-
-/** The row's choice before the person makes one: Keep a set name (unless the local run lacks it), else the first preselected source. */
+/** The row's choice before the person makes one: Keep a set name, else the first preselected source. */
 function initial(i: ValueItem): Pick {
-  if (i.skipped) return { source: 'skip' }
   if (missingHere(i)) return { source: 'none' }
   if (i.in_cloud === 'set' && !unsetHere(i)) return { source: 'keep' }
-  if (i.database || i.invalid_name) return { source: 'none' }
+  if (i.invalid_name) return { source: 'none' }
   const s = preselected(i)[0]
   if (s?.source === 'env_file') return { source: `env_file:${s.file}` }
   if (s?.source === 'env_url') return { source: 'env_url' }
   return { source: 'typed', value: '' }
 }
 
-/** `skip`: "Skip this value for now" on a row the cloud or the local run needs. */
-function options(i: ValueItem, skip: boolean): { value: string; label: string }[] {
-  // iii cloud already has it: the only choice from here is to skip it on this machine.
-  if (missingHere(i)) return skip ? [{ value: 'skip', label: 'Skip this value for now' }] : []
+function options(i: ValueItem): { value: string; label: string }[] {
+  // iii cloud already has it: only this machine can fix it.
+  if (missingHere(i)) return []
   const out: { value: string; label: string }[] = []
   if (i.in_cloud === 'set') out.push({ value: 'keep', label: 'Keep' })
   out.push({ value: 'typed', label: i.in_cloud === 'set' ? 'Replace' : 'Type a value' })
@@ -270,38 +222,12 @@ function options(i: ValueItem, skip: boolean): { value: string; label: string }[
   }
   // The worker accepts it for any name; a name with a default keeps its default.
   if (i.need !== 'has_default') out.push({ value: 'leave_empty', label: 'Leave empty' })
-  if (skip && (notSet(i) || i.skipped)) out.push({ value: 'skip', label: 'Skip this value for now' })
   return out
 }
 
 const fileOf = (p: Pick) => (p.source.startsWith('env_file:') ? p.source.slice('env_file:'.length) : undefined)
 
-/** "7 from .env.test · 6 typed · 1 address · 3 copied · 1 left empty". */
-function summary(items: SaveItem[]): string {
-  const files = new Map<string, number>()
-  let typed = 0
-  let url = 0
-  let copied = 0
-  let empty = 0
-  for (const x of items) {
-    if (x.from === 'env_file') files.set(x.file, (files.get(x.file) ?? 0) + 1)
-    else if (x.from === 'copy') copied++
-    else if (x.from === 'typed') typed++
-    else if (x.from === 'env_url') url++
-    else empty++
-  }
-  return [
-    ...[...files].map(([f, n]) => `${n} from ${f}`),
-    typed ? `${typed} typed` : null,
-    url ? plural(url, 'address', 'addresses') : null,
-    copied ? `${copied} copied` : null,
-    empty ? `${empty} left empty` : null,
-  ]
-    .filter(Boolean)
-    .join(' · ')
-}
-
-/** The names a compose file reads, each with where its value comes from, and one Save for all of them. */
+/** The names a compose file reads that need a value, then the optional ones, and one Save for the values chosen. */
 export function ValuesEditor(props: ValuesEditorProps) {
   const own = useValues(props.host, props.status, props.read ? null : { manifest: props.manifest, from: props.from })
   const read = props.read ?? own
@@ -310,31 +236,27 @@ export function ValuesEditor(props: ValuesEditorProps) {
 }
 
 function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
-  const { host, status, mode, narrow, read } = props
+  const { host, status, narrow, read } = props
   const v = read.data
   const { busy, error, call } = useActions(host)
   const [picks, setPicks] = useState<Record<string, Pick>>({})
   const [kinds, setKinds] = useState<Record<string, Kind>>({})
-  const [outside, setOutside] = useState<Record<string, boolean>>({})
   const [rows, setRows] = useState<Record<string, RowState>>({})
-  const [filter, setFilter] = useState<'unset' | 'all' | null>(null)
-  const [showAll, setShowAll] = useState(false)
-  const [paste, setPaste] = useState<string | null>(null)
-  // What the last Apply filled, and the pasted names the file doesn't read (names only; the text is gone).
-  const [report, setReport] = useState<{ filled: number; other: string[]; unread: string[] } | null>(null)
+  const [paste, setPaste] = useState<string | null>(props.paste ? '' : null)
+  // Optional: folded until it holds a chosen value (or the person opens it); every optional name behind "Show them".
+  const [fold, setFold] = useState<boolean | null>(null)
+  const [every, setEvery] = useState(false)
   const pasteId = useId()
 
   const env = v?.environment ?? status.project?.environment?.name ?? 'this environment'
-  const every = v?.items ?? []
-  const some = props.only ? every.filter((i) => props.only?.includes(i.name)) : []
-  // With `only` given, names that left the read leave nothing to set: never the full list.
-  const items = props.only ? some : every
+  const all = v?.items ?? []
+  const some = props.only ? all.filter((i) => props.only?.includes(i.name)) : []
+  // With `only` given, names that left the read leave nothing to set: never the full list. The database is iii cloud's.
+  const items = (props.only ? some : all).filter((i) => !i.database || i.asked)
   const readOnly = !!v && v.save !== 'ok'
-  const unset = items.filter(notSet).length
   const saved = (i: ValueItem) => rows[i.name]?.s === 'saved'
-  const pickOf = (i: ValueItem): Pick =>
-    picks[i.name] ?? (saved(i) ? { source: 'keep' } : outside[i.name] ? { source: 'typed', value: '' } : initial(i))
-  const kindOf = (i: ValueItem): Kind => kinds[i.name] ?? (outside[i.name] ? 'secret' : i.type)
+  const pickOf = (i: ValueItem): Pick => picks[i.name] ?? (saved(i) ? { source: 'keep' } : initial(i))
+  const kindOf = (i: ValueItem): Kind => kinds[i.name] ?? i.type
   const toSave = (i: ValueItem): SaveItem | null => {
     // iii cloud already has it: nothing about it is ever sent to `values::save` from here.
     if (missingHere(i)) return null
@@ -348,69 +270,23 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
     return null
   }
   // A name the file no longer reads is never saved: only the listed rows count.
-  const chosen = readOnly ? [] : items.map(toSave).filter((x): x is SaveItem => x !== null)
+  const chosen = readOnly ? [] : items.flatMap((i) => toSave(i) ?? [])
   const n = chosen.length
-  // Skipped for now (`values::skip`) on Save, after the values; a recorded skip is not sent again.
-  const canSkip = !readOnly
-  const skips = canSkip ? items.filter((i) => !i.skipped && pickOf(i).source === 'skip').map((i) => i.name) : []
-  const k = skips.length
-  // "Skip the rest": every "Not set" row still without a choice (and with a picker).
-  const rest = canSkip
-    ? items.filter(
-        // Only what the deploy can go without: a required name never (as in the card), unless it is the local run's.
-        (i) =>
-          notSet(i) &&
-          (i.need !== 'required' || missingHere(i)) &&
-          !i.database &&
-          !i.invalid_name &&
-          !i.skipped &&
-          !toSave(i) &&
-          pickOf(i).source !== 'skip',
-      )
-    : []
-  const skipHere = async (name: string) => {
-    if (!v) return
-    const out = await call<ValuesSkipped>('skip', 'iii-cloud::values::skip', {
-      environment_id: v.environment_id,
-      names: [name],
-      skip: true,
-    })
-    if (out !== null) read.refetch()
-  }
+
+  // A value the agent filled in test mode is not a real one until the person saves their own.
+  const filled = (i: ValueItem) => !!i.filled_by_agent && !saved(i)
+  const needed = items.filter((i) => filled(i) || (must(i) && (i.in_cloud !== 'set' || unsetHere(i) || saved(i))))
+  const others = items.filter((i) => !needed.includes(i) && (i.in_cloud !== 'set' || picks[i.name] || rows[i.name]))
+  const touched = (i: ValueItem) => !!toSave(i) || !!rows[i.name]
+  const nNeeded = needed.filter((i) => !!toSave(i)).length
+  const nOptional = n - nNeeded
+  const open = fold ?? others.some(touched)
+  const listed = every ? others : others.filter(touched)
+
   const set = (name: string, p: Pick) => setPicks((x) => ({ ...x, [name]: p }))
 
   const save = async () => {
-    if (!v || (!n && !k)) return
-    // The values first, then the skips; the step goes on only when both went through.
-    const results = n ? await saveValues(v) : []
-    if (results === null) return
-    let ok = !n || (results.length > 0 && results.every((x) => x.ok))
-    if (ok && k) {
-      const out = await call<ValuesSkipped>('skip', 'iii-cloud::values::skip', {
-        environment_id: v.environment_id,
-        names: skips,
-        skip: true,
-      })
-      if (out === null) ok = false
-      else setPicks((p) => Object.fromEntries(Object.entries(p).filter(([name]) => !skips.includes(name))))
-    }
-    read.refetch()
-    if (ok) props.onSaved?.(results)
-  }
-  const undo = async (name: string) => {
-    if (!v) return
-    const out = await call<ValuesSkipped>('skip', 'iii-cloud::values::skip', {
-      environment_id: v.environment_id,
-      names: [name],
-      skip: false,
-    })
-    if (out === null) return
-    setPicks((p) => Object.fromEntries(Object.entries(p).filter(([x]) => x !== name)))
-    read.refetch()
-  }
-
-  /** The chosen values, through `values::save`: each row says how it went; null when the whole call was refused. */
-  const saveValues = async (v: Values): Promise<ValuesSaved['results'] | null> => {
+    if (!v || !n) return
     const names = chosen.map((x) => x.name)
     const files = new Map(chosen.flatMap((x) => (x.from === 'env_file' ? [[x.name, x.file] as const] : [])))
     setRows((r) => ({ ...r, ...Object.fromEntries(names.map((name) => [name, { s: 'saving' as const }])) }))
@@ -422,7 +298,7 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
     if (out === null) {
       // The whole call was refused (the error says why): every choice stays for the next Save.
       setRows((r) => Object.fromEntries(Object.entries(r).filter(([name]) => !names.includes(name))))
-      return null
+      return
     }
     const results = out.results ?? []
     const ok = new Set(results.filter((x) => x.ok).map((x) => x.name))
@@ -433,36 +309,23 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
       return next
     })
     setPicks((p) => Object.fromEntries(Object.entries(p).filter(([name]) => !ok.has(name))))
-    setReport(null)
-    return results
+    read.refetch()
+    if (results.length > 0 && results.every((x) => x.ok)) props.onSaved?.(results)
   }
 
+  // What the pasted text gives: the names the file reads (kept), the ones it does not (left out), unclosed quotes.
+  const found = paste === null ? [] : parseEnv(paste)
+  const listedNames = new Map(items.map((i) => [i.name, i]))
+  const kept = found.filter((e) => !e.unread && listedNames.has(e.name))
+  const unread = found.filter((e) => e.unread && isVariableName(e.name)).map((e) => e.name)
+  const left = found.filter((e) => !listedNames.has(e.name) && isVariableName(e.name)).map((e) => e.name)
   const apply = () => {
-    if (paste === null) return
-    const listed = new Map(items.map((i) => [i.name, i]))
-    const other: string[] = []
-    const unread: string[] = []
-    const next: Record<string, Pick> = {}
-    for (const e of parseEnv(paste)) {
-      const i = listed.get(e.name)
-      if (!i) {
-        if (isVariableName(e.name)) other.push(e.name)
-      } else if (e.unread) unread.push(e.name)
-      else if (!i.database || outside[i.name])
-        next[i.name] = { source: 'typed', value: e.value, multi: /\n/.test(e.value) }
-    }
-    setPicks((p) => ({ ...p, ...next }))
+    setPicks((p) => ({
+      ...p,
+      ...Object.fromEntries(kept.map((e) => [e.name, { source: 'typed', value: e.value, multi: /\n/.test(e.value) }])),
+    }))
     setPaste(null)
-    setReport({ filled: Object.keys(next).length, other, unread })
   }
-
-  // Read-only lists every name (nothing to choose); else what isn't set comes first.
-  const shown = readOnly ? 'all' : (filter ?? (unset ? 'unset' : 'all'))
-  const allSet = !!v && unset === 0
-  const listed = allSet && !showAll ? [] : shown === 'unset' ? items.filter((i) => notSet(i) || rows[i.name]) : items
-  const first = (i: ValueItem) => i.containers[0] ?? ''
-  const groups = new Set(listed.map(first)).size > 1
-  const order = groups ? [...new Set(listed.map(first))] : ['']
 
   const drafted = paste !== null ? !!paste.trim() : Object.values(picks).some((p) => p.source === 'typed' && !!p.value)
   useDraft(drafted)
@@ -471,305 +334,217 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
     onDraft?.(drafted)
     return () => onDraft?.(false)
   }, [drafted, onDraft])
-  const saving = busy === 'save' || busy === 'skip'
+  const saving = busy === 'save'
   const off = !!props.disabled || saving
-  // "Save 12 values", "Save 3 · skip 7", "Skip 7".
-  const what = n && k ? `Save ${n} · skip ${k}` : n ? `Save ${plural(n, 'value')}` : k ? `Skip ${k}` : 'Save'
-  const label = (more?: string) => (saving ? 'Saving…' : [what, more].filter(Boolean).join(' '))
-  const primary = (more?: string) => (
-    <Button variant="primary" disabled={off || (!n && !k)} onClick={() => void save()}>
-      {saving ? <Spinner /> : null}
-      {label(more)}
-    </Button>
-  )
-  const check = (
-    <Button variant={n ? 'secondary' : 'primary'} disabled={off} onClick={props.onSkip}>
-      {n ? 'Check without saving' : 'Check'}
-    </Button>
-  )
-  // The step's actions are in its header (P1); a dialog's in the footer, the primary last.
-  const acts =
-    mode === 'step' ? null : mode === 'dialog' ? (
-      <>
-        <Button variant="secondary" onClick={props.onSkip}>
-          {readOnly ? 'Close' : 'Cancel'}
-        </Button>
-        {readOnly ? null : primary(props.after)}
-      </>
-    ) : n ? (
-      primary()
-    ) : null
-  const sum =
-    n || k
-      ? `${[n ? summary(chosen) : null, k ? `${k} skipped` : null].filter(Boolean).join(' · ')}${report ? ' · the pasted text is gone' : ''}`
-      : readOnly
-        ? v?.save === 'role'
-          ? 'Ask an Owner or Admin, or continue to the check.'
-          : "Continue still works: the check lists what's missing."
-        : allSet
-          ? 'Nothing to save. The check reads these.'
-          : v
-            ? 'Nothing chosen yet'
-            : null
+  const count = [nNeeded ? `${nNeeded} needed` : null, nOptional ? `${nOptional} optional` : null]
+    .filter(Boolean)
+    .join(' and ')
+  const sum = readOnly
+    ? v?.save === 'role'
+      ? 'Ask an Owner or Admin.'
+      : null
+    : `${n ? `${count} ${n === 1 ? 'value' : 'values'}` : 'Nothing chosen yet'} · nothing is written until you save`
 
   const row = (i: ValueItem) => (
     <ValueRow
       key={i.name}
       item={i}
       env={env}
-      readOnly={readOnly || allSet}
       pick={pickOf(i)}
       kind={kindOf(i)}
       state={rows[i.name]}
-      outside={!!outside[i.name]}
-      also={groups ? i.containers.slice(1) : []}
       onPick={(p) => set(i.name, p)}
       onKind={(k) => setKinds((x) => ({ ...x, [i.name]: k }))}
-      onOutside={() => setOutside((x) => ({ ...x, [i.name]: true }))}
-      skip={canSkip}
-      onUndo={readOnly ? null : () => void undo(i.name)}
-      onSkipHere={readOnly ? null : () => void skipHere(i.name)}
     />
   )
-  const list = listed.length ? (
-    <div className="iii-cloud-val-list">
-      {order.map((c) => {
-        const of = listed.filter((i) => !groups || first(i) === c)
-        return (
-          <section key={c || 'all'} className="iii-cloud-val-group" aria-label={c || undefined}>
-            {groups ? (
-              <h3 className="iii-cloud-val-ghead">
-                {c || 'Asked by your agent'} <span className="iii-cloud-faint">· {of.length}</span>
-              </h3>
-            ) : null}
-            <ul className="iii-cloud-val-rows">{of.map(row)}</ul>
-          </section>
-        )
-      })}
+  const group = (title: string, count: number, note: string, end?: ReactNode) => (
+    <div className="iii-cloud-val-ghead">
+      <h3>{title}</h3>
+      <span className="iii-cloud-count">{count}</span>
+      <span className="iii-cloud-val-gnote">{note}</span>
+      {end}
     </div>
-  ) : null
+  )
+  const chips = (names: string[], dot?: boolean) => (
+    <span className="iii-cloud-val-chips">
+      {names.map((name) => (
+        <Chip key={name} tone="neutral">
+          {dot ? <Dot tone="ok" /> : null}
+          <Mono>{name}</Mono>
+        </Chip>
+      ))}
+    </span>
+  )
 
   return (
-    <div
-      className="iii-cloud-val"
-      data-mode={mode}
-      data-narrow={narrow ? '' : undefined}
-      data-allset={allSet ? '' : undefined}
-    >
-      {mode === 'step' ? (
-        <StepHeader
-          title="Give the secrets and variables your app reads"
-          sub={props.lead}
-          back={
-            n || k ? (
-              <StepLink disabled={off} onClick={() => props.onSkip?.()}>
-                Check without saving
-              </StepLink>
-            ) : null
-          }
-          forward={n || k ? primary('and check') : check}
-        />
-      ) : null}
-      {mode === 'dialog' ? (
-        <div className="iii-cloud-val-dhead">
-          <DialogTitle>Secrets and variables for {env}</DialogTitle>
+    <div className="iii-cloud-val" data-narrow={narrow ? '' : undefined}>
+      <div className="iii-cloud-val-dhead">
+        <div className="iii-cloud-val-dtext">
+          <DialogTitle>
+            {paste !== null ? 'Paste a .env' : narrow ? `Values for ${env}` : `Secrets and variables for ${env}`}
+          </DialogTitle>
           {v ? (
             <DialogDescription>
-              {some.length ? (
-                (props.describe ??
-                `The local run needs ${some.length === 1 ? 'this name' : `these ${some.length} names`} on this machine.`)
-              ) : props.only ? (
+              {paste !== null ? (
+                'Paste the lines; the page keeps the names your compose file reads.'
+              ) : needed.length ? (
+                narrow ? (
+                  `The check needs ${needed.length} of ${all.length}`
+                ) : (
+                  <>
+                    The check needs {needed.length} of the {all.length} names <Mono>{v.manifest}</Mono> reads. The other{' '}
+                    {others.length} are optional.
+                  </>
+                )
+              ) : props.only && !some.length ? (
                 'Nothing left to set here.'
               ) : (
                 <>
-                  <Mono>{v.manifest}</Mono> reads {plural(items.length, 'name')};{' '}
-                  {unset ? `${unset} ${unset === 1 ? "isn't" : "aren't"} set.` : 'all are set.'}
+                  <Mono>{v.manifest}</Mono> reads {plural(all.length, 'name')}; none needs a value.
                 </>
               )}
             </DialogDescription>
           ) : null}
         </div>
-      ) : null}
-      {read.error ? (
-        <Notice
-          variant="warn"
-          headline="Couldn't read the names your compose file reads"
-          detail={plainMessage(read.error)}
-          action={
-            <Button size="sm" variant="secondary" onClick={read.refetch}>
-              Retry
-            </Button>
-          }
-        />
-      ) : !v ? (
-        read.loading ? (
-          <Skeleton className="iii-cloud-val-skel" />
-        ) : null
-      ) : (
-        <>
-          {readOnly ? <ReadOnly host={host} status={status} values={v} /> : null}
-          {allSet ? (
-            <>
-              <p className="iii-cloud-val-lead">
-                {items.length ? (
-                  <>
-                    All {plural(items.length, 'value')} <Mono>{v.manifest}</Mono> reads are set in {env}.
-                  </>
-                ) : props.only ? (
-                  'Nothing left to set here.'
-                ) : (
-                  <>
-                    <Mono>{v.manifest}</Mono> reads no names.
-                  </>
-                )}
-              </p>
-              {items.length ? (
-                <div className="iii-cloud-val-all">
-                  <button
-                    type="button"
-                    className="iii-cloud-val-fold"
-                    aria-expanded={showAll}
-                    onClick={() => setShowAll(!showAll)}
-                  >
-                    Show all {items.length}
-                  </button>
-                  {list}
-                </div>
-              ) : null}
-            </>
-          ) : readOnly ? null : (
-            <div className="iii-cloud-val-bar">
-              {mode === 'dialog' ? null : (
-                <span className="iii-cloud-val-count">
-                  <Mono>{v.manifest}</Mono> reads {plural(items.length, 'name')}
-                  {v.cloud === 'unreadable'
-                    ? " · couldn't read iii cloud"
-                    : unset
-                      ? ` · ${unset} not set in ${env}`
-                      : ''}
-                </span>
-              )}
-              {unset ? (
-                <SegmentedControl
-                  variant="radio"
-                  aria-label="Which names"
-                  className="iii-cloud-val-filter"
-                  itemClassName="iii-cloud-val-filter-item"
-                  value={shown}
-                  onChange={setFilter}
-                  options={[
-                    {
-                      value: 'unset',
-                      label: (
-                        <>
-                          Not set <span className="iii-cloud-seg-n">{unset}</span>
-                        </>
-                      ),
-                      icon: false,
-                    },
-                    {
-                      value: 'all',
-                      label: (
-                        <>
-                          All <span className="iii-cloud-seg-n">{items.length}</span>
-                        </>
-                      ),
-                      icon: false,
-                    },
-                  ]}
-                />
-              ) : null}
-              {rest.length ? (
-                <button
-                  type="button"
-                  className="iii-cloud-val-link iii-cloud-val-rest"
-                  onClick={() =>
-                    setPicks((p) => ({ ...p, ...Object.fromEntries(rest.map((i) => [i.name, { source: 'skip' }])) }))
-                  }
-                >
-                  Skip the rest
-                </button>
-              ) : null}
-              {paste !== null ? null : (
-                <Button size="sm" variant="secondary" className="iii-cloud-val-paste-btn" onClick={() => setPaste('')}>
-                  Paste a .env
-                </Button>
-              )}
-            </div>
-          )}
-          {paste !== null ? (
-            <div className="iii-cloud-val-paste">
-              <label className="iii-cloud-lbl" htmlFor={pasteId}>
-                The lines of a .env file
-              </label>
-              <ShadcnTextarea
-                id={pasteId}
-                className="iii-cloud-val-area"
-                value={paste}
-                rows={5}
-                spellCheck={false}
-                autoComplete="off"
-                onChange={(e) => setPaste(e.target.value)}
-              />
-              <span className="iii-cloud-row">
-                <Button size="sm" variant="primary" disabled={!paste.trim()} onClick={apply}>
-                  Apply
-                </Button>
-                <Button size="sm" variant="secondary" onClick={() => setPaste(null)}>
-                  Cancel
-                </Button>
-                <span className="iii-cloud-psmall">
-                  Fills the names <Mono>{v.manifest}</Mono> reads. Nothing is saved before you Save.
-                </span>
-              </span>
-            </div>
-          ) : null}
-          {report ? (
-            <Notice
-              variant={report.unread.length ? 'warn' : 'success'}
-              headline={
-                <>
-                  Filled {report.filled} of {items.length}.
-                  {report.other.length ? (
-                    <>
-                      {' '}
-                      Not read by <Mono>{v.manifest}</Mono>:{' '}
-                      {report.other.map((name, i) => (
-                        <Fragment key={name}>
-                          {i ? ', ' : null}
-                          <Mono>{name}</Mono>
-                        </Fragment>
-                      ))}
-                      .
-                    </>
-                  ) : null}
-                  {report.unread.length ? (
-                    <>
-                      {' '}
-                      Multi-line value not read (its closing quote is missing):{' '}
-                      {report.unread.map((name, i) => (
-                        <Fragment key={name}>
-                          {i ? ', ' : null}
-                          <Mono>{name}</Mono>
-                        </Fragment>
-                      ))}
-                      .
-                    </>
-                  ) : null}
-                </>
-              }
+        {v && !readOnly && paste === null ? (
+          <Button size="sm" variant="secondary" className="iii-cloud-val-paste-btn" onClick={() => setPaste('')}>
+            <ClipboardPaste aria-hidden />
+            {narrow ? 'Paste .env' : 'Paste a .env'}
+          </Button>
+        ) : null}
+        <IconButton label="Close" variant="ghost" onClick={props.onClose}>
+          <X />
+        </IconButton>
+      </div>
+      <div className="iii-cloud-val-body">
+        {read.error ? (
+          <Notice
+            variant="warn"
+            headline="Couldn't read the names your compose file reads"
+            detail={plainMessage(read.error)}
+            action={
+              <Button size="sm" variant="secondary" onClick={read.refetch}>
+                Retry
+              </Button>
+            }
+          />
+        ) : !v ? (
+          read.loading ? (
+            <Skeleton className="iii-cloud-val-skel" />
+          ) : null
+        ) : paste !== null ? (
+          <div className="iii-cloud-val-paste">
+            <ShadcnTextarea
+              id={pasteId}
+              aria-label="The lines of a .env file"
+              className="iii-cloud-val-area"
+              value={paste}
+              rows={8}
+              spellCheck={false}
+              autoComplete="off"
+              onChange={(e) => setPaste(e.target.value)}
             />
-          ) : null}
-          {allSet ? null : list}
-        </>
-      )}
+            {kept.length ? (
+              <div className="iii-cloud-val-kept">
+                <b>{plural(kept.length, 'name')} your compose file reads</b>
+                {chips(
+                  kept.map((e) => e.name),
+                  true,
+                )}
+              </div>
+            ) : found.length ? (
+              <p className="iii-cloud-val-note">None of these names is read by the compose file.</p>
+            ) : null}
+            {left.length ? (
+              <div className="iii-cloud-val-kept">
+                <b>{left.length} it doesn't read: left out</b>
+                {chips(left)}
+              </div>
+            ) : null}
+            {unread.length ? (
+              <Notice
+                variant="warn"
+                headline={`Multi-line value not read: ${unread.join(', ')}`}
+                detail="A quote opens and never closes, so the value is not used. Close the quote, then paste again."
+              />
+            ) : null}
+            <span className="iii-cloud-val-note">
+              Each goes in as a secret; change any to a variable in the list. Nothing is written until you save.
+            </span>
+          </div>
+        ) : readOnly ? (
+          <ReadOnly host={host} status={status} values={v} />
+        ) : (
+          <>
+            {needed.length ? (
+              <section aria-label="Needed">
+                {group('Needed', needed.length, narrow ? 'the check waits' : 'the check waits for these')}
+                <ul className="iii-cloud-val-rows">{needed.map(row)}</ul>
+              </section>
+            ) : null}
+            {others.length ? (
+              <section aria-label="Optional">
+                {group(
+                  'Optional',
+                  others.length,
+                  narrow ? 'empty is fine' : `left empty, ${env} deploys without them`,
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="iii-cloud-val-fold"
+                    aria-expanded={open}
+                    onClick={() => setFold(!open)}
+                  >
+                    {open ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
+                    {open ? 'Hide' : 'Show'}
+                  </Button>,
+                )}
+                {open ? (
+                  <>
+                    <ul className="iii-cloud-val-rows">{listed.map(row)}</ul>
+                    {!every && others.length > listed.length ? (
+                      <p className="iii-cloud-val-more">
+                        {others.length - listed.length} more stay empty ·{' '}
+                        <button type="button" className="iii-cloud-val-link" onClick={() => setEvery(true)}>
+                          Show them
+                        </button>
+                      </p>
+                    ) : null}
+                  </>
+                ) : null}
+              </section>
+            ) : null}
+            {!needed.length && !others.length ? <p className="iii-cloud-val-lead">Nothing left to set here.</p> : null}
+          </>
+        )}
+      </div>
       {error ? <ErrorPanel error={error} /> : null}
-      {acts || sum ? (
-        <div className="iii-cloud-val-foot">
-          <span className="iii-cloud-val-sum">{sum}</span>
-          {acts ? <span className="iii-cloud-val-acts">{acts}</span> : null}
-        </div>
-      ) : null}
+      <div className="iii-cloud-val-foot">
+        {paste !== null ? (
+          <>
+            <span className="iii-cloud-val-sum" />
+            <Button variant="secondary" onClick={() => setPaste(null)}>
+              Back
+            </Button>
+            <Button variant="primary" disabled={!kept.length} onClick={apply}>
+              {kept.length ? `Use these ${kept.length}` : 'Use these'}
+            </Button>
+          </>
+        ) : (
+          <>
+            <span className="iii-cloud-val-sum">{sum}</span>
+            <Button variant="secondary" className="iii-cloud-val-cancel" onClick={props.onClose}>
+              {readOnly ? 'Close' : 'Cancel'}
+            </Button>
+            {readOnly ? null : (
+              <Button variant="primary" disabled={off || !n} onClick={() => void save()}>
+                {saving ? <Spinner /> : null}
+                {saving ? 'Saving…' : n ? `Save ${n}${props.after ? ` ${props.after}` : ''}` : 'Save'}
+              </Button>
+            )}
+          </>
+        )}
+      </div>
     </div>
   )
 }
@@ -805,7 +580,6 @@ export function ReadOnly({ host, status, values }: { host: Host; status: Status;
     />
   )
 }
-
 /** The Secret/Variable switch; a kind the source fixes is a faint word. */
 function KindOf({
   item: i,
@@ -820,7 +594,6 @@ function KindOf({
   saved: boolean
   onKind: (k: Kind) => void
 }) {
-  if (p.source === 'skip') return null
   if (p.source === 'env_url' || p.source === 'leave_empty') return <span className="iii-cloud-val-fixed">variable</span>
   if (p.source.startsWith('copy:')) {
     const from = i.suggestions.find((s) => s.source === 'copy' && `copy:${s.environment_id}` === p.source)
@@ -842,47 +615,28 @@ function KindOf({
   )
 }
 
-/** One name: what it is and its state, where its value comes from, the field for it, and its kind. */
+/** One name: who reads it and its kind, where its value comes from and the field for it. */
 function ValueRow({
   item: i,
   env,
-  readOnly,
   pick: p,
   kind,
   state,
-  outside,
-  also,
   onPick,
   onKind,
-  onOutside,
-  skip,
-  onUndo,
-  onSkipHere,
 }: {
   item: ValueItem
   env: string
-  readOnly: boolean
   pick: Pick
   kind: Kind
   state: RowState | undefined
-  outside: boolean
-  also: string[]
   onPick: (p: Pick) => void
   onKind: (k: Kind) => void
-  onOutside: () => void
-  /** "Skip for now" in the picker. */
-  skip: boolean
-  /** Undo a recorded skip (null: read-only). */
-  onUndo: (() => void) | null
-  /** "Skip it here" on a name set in iii cloud and missing on this machine (null: read-only). */
-  onSkipHere: (() => void) | null
 }) {
   const url = i.suggestions.find((s) => s.source === 'env_url')
   const file = fileOf(p)
   // A secret's multi-line value is shown only while the person asks (never by default).
   const [show, setShow] = useState(false)
-  const value = i.in_cloud === 'set' && i.type === 'variable' && i.value != null ? i.value : null
-  const shownValue = value === '' ? 'Left empty' : value
   let field: ReactNode = null
   if (p.source === 'typed') {
     const label = `Value of ${i.name}`
@@ -900,7 +654,7 @@ function ValueRow({
           // A secret stays masked until the person shows it (a text area has no password type).
           data-masked={secret && !show ? '' : undefined}
           value={p.value ?? ''}
-          rows={3}
+          rows={4}
           wrap="off"
           spellCheck={false}
           autoComplete="off"
@@ -926,98 +680,70 @@ function ValueRow({
           value={p.value ?? ''}
           onChange={(v) => onPick({ ...p, value: v })}
         />
-        {secret ? toggle : null}
+        {toggle}
       </span>
     )
   } else if (file) {
-    field = <span className="iii-cloud-val-note">read from {file} when you save</span>
+    field = <span className="iii-cloud-val-fake">Read from {file} when you save</span>
   } else if (p.source === 'env_url' && url?.source === 'env_url') {
     field = (
-      <span className="iii-cloud-val-url">
+      <span className="iii-cloud-val-fake">
         <Mono>{url.url}</Mono>
       </span>
     )
   } else if (p.source.startsWith('copy:')) {
     const from = i.suggestions.find((s) => s.source === 'copy' && `copy:${s.environment_id}` === p.source)
     field = (
-      <span className="iii-cloud-val-note">
+      <span className="iii-cloud-val-fake">
         {from?.source === 'copy' ? from.environment : 'the other environment'}'s value, copied inside iii cloud
       </span>
     )
-  } else if (p.source === 'skip') {
-    field = <span className="iii-cloud-val-note">{i.skipped ? 'skipped for now' : 'skipped when you save'}</span>
   } else if (p.source === 'leave_empty') {
-    field = <span className="iii-cloud-val-note">saved as an empty variable</span>
+    field = <span className="iii-cloud-val-fake">Saved as an empty variable</span>
   } else if (p.source === 'keep') {
-    field =
-      shownValue !== null ? (
-        <span className="iii-cloud-val-url">{value === '' ? shownValue : <Mono>{shownValue}</Mono>}</span>
-      ) : (
-        <button type="button" className="iii-cloud-val-link" onClick={() => onPick({ source: 'typed', value: '' })}>
-          Replace
-        </button>
-      )
+    field = <span className="iii-cloud-val-fake">Kept as it is</span>
   }
   const notes = [
     i.asked ? `Your agent: “${i.asked.description}”` : null,
-    also.length ? `Also read by ${also.join(', ')}.` : null,
     // A copy stays in iii cloud: the local run's .env gets only what is typed or read from a file.
     p.source.startsWith('copy:') && i.need === 'required' ? 'iii cloud only; the local run needs it typed.' : null,
-    // P3: what the local run has for it (saving a typed or file value writes the run's .env).
+    // What the local run has for it (saving a typed or file value writes the run's .env).
     unsetHere(i) && state?.s !== 'saved' ? 'needed for the local run' : null,
     i.here === 'from_file' && i.here_file ? `the local run takes it from ${i.here_file}` : null,
-    state?.s === 'saved' && state.note ? valueMessage(state.note, { env, name: i.name }) : null,
+    i.in_cloud === 'unknown' ? "iii cloud's value could not be read" : null,
+    p.multi && p.source === 'typed' ? 'Multi-line: a key or JSON keeps its line breaks.' : null,
+    state?.s === 'saved' ? (state.note ? valueMessage(state.note, { env, name: i.name }) : 'Saved · just now') : null,
   ].filter((x): x is string => !!x)
+  const fixedHere = missingHere(i) || !!i.invalid_name
   return (
-    <li className="iii-cloud-val-row" data-state={state?.s} data-name={i.name} data-ro={readOnly ? '' : undefined}>
+    <li className="iii-cloud-val-row" data-state={state?.s} data-name={i.name}>
       <span className="iii-cloud-val-name">
         <span className="iii-cloud-val-key">
           <Mono>{breakable(i.name)}</Mono>
         </span>
-        <span className="iii-cloud-val-tags">
-          <Need item={i} />
-          <State item={i} saved={state?.s === 'saved'} />
-          {i.filled_by_agent && state?.s !== 'saved' ? (
-            <Chip tone="warning" className="iii-cloud-val-filled">
-              {i.filled_by_agent === 'generate'
-                ? 'Generated by your agent'
-                : 'Placeholder from your agent: replace it before real use'}
-            </Chip>
-          ) : null}
-          {i.skipped && onUndo && state?.s !== 'saved' ? (
-            <button type="button" className="iii-cloud-val-link" onClick={onUndo}>
-              Undo
-            </button>
-          ) : null}
+        <span className="iii-cloud-val-reads">
+          {i.containers.length ? `${i.containers.join(', ')} reads it` : 'Asked by your agent'}
         </span>
       </span>
-      {readOnly ? (
-        shownValue !== null ? (
-          <span className="iii-cloud-val-wide iii-cloud-val-url">
-            {value === '' ? shownValue : <Mono>{shownValue}</Mono>}
-          </span>
-        ) : null
-      ) : missingHere(i) && !i.skipped ? (
-        // iii cloud has it: no Replace, no typing, no empty value, no source. What fixes it is on this machine.
+      {i.filled_by_agent && state?.s !== 'saved' ? (
+        <Chip tone="warning" className="iii-cloud-val-filled">
+          {i.filled_by_agent === 'generate'
+            ? 'Generated by your agent'
+            : 'Placeholder from your agent: replace it before real use'}
+        </Chip>
+      ) : null}
+      <span className="iii-cloud-val-kindcell">
+        {fixedHere ? null : <KindOf item={i} pick={p} kind={kind} saved={state?.s === 'saved'} onKind={onKind} />}
+      </span>
+      {missingHere(i) ? (
+        // iii cloud has it: no Replace, no typing, no source. What fixes it is on this machine.
         <span className="iii-cloud-val-wide iii-cloud-val-note">
-          Add it to an env file of your folder (the run reads {runFiles(env).join(', ')}), or skip it here to run it
-          with an empty value.{' '}
-          {onSkipHere ? (
-            <button type="button" className="iii-cloud-val-link" onClick={onSkipHere}>
-              Skip it here
-            </button>
-          ) : null}
+          Set in iii cloud, missing on this machine. Add it to an env file of your folder (the run reads{' '}
+          {runFiles(env).join(', ')}), or skip it for now on the check.
         </span>
       ) : i.invalid_name ? (
         // iii cloud can't store this name: nothing to pick, nothing to type; why, said faint.
         <span className="iii-cloud-val-wide iii-cloud-val-note">{i.invalid_name}</span>
-      ) : i.database && !outside ? (
-        <span className="iii-cloud-val-wide iii-cloud-val-db">
-          iii cloud makes this database. Your agent points <Mono>{i.name}</Mono> at <Mono>{DATABASE_REF}</Mono>.{' '}
-          <button type="button" className="iii-cloud-val-link" onClick={onOutside}>
-            It's outside iii cloud
-          </button>
-        </span>
       ) : (
         <>
           <span className="iii-cloud-val-pick">
@@ -1025,14 +751,11 @@ function ValueRow({
               className="iii-cloud-val-select"
               aria-label={`Where ${i.name} comes from`}
               value={p.source}
-              options={options(i, skip)}
+              options={options(i)}
               onChange={(source: string) => onPick(source === 'typed' ? { source, value: '' } : { source })}
             />
           </span>
           <span className="iii-cloud-val-field">{field}</span>
-          <span className="iii-cloud-val-kindcell">
-            <KindOf item={i} pick={p} kind={kind} saved={state?.s === 'saved'} onKind={onKind} />
-          </span>
         </>
       )}
       {notes.length || state?.s === 'saving' || state?.s === 'error' ? (
@@ -1066,12 +789,8 @@ function ValueRow({
   )
 }
 
-/** The editor in a dialog (Deploy step 1, the check): "Secrets and variables for test", the file's names, Save or Cancel. */
-export function ValuesDialog({
-  onClose,
-  onSaved,
-  ...p
-}: Omit<ValuesEditorProps, 'mode' | 'onSkip'> & { onClose: () => void }) {
+/** The editor in a dialog (the check's, the secrets place's): "Secrets and variables for test", the names, Save or Cancel. On a phone it fills the screen. */
+export function ValuesDialog({ onClose, onSaved, ...p }: Omit<ValuesEditorProps, 'onClose'> & { onClose: () => void }) {
   // Esc, a click outside and Cancel ask first while a row holds a typed value.
   const [draft, setDraft] = useState(false)
   const [ask, setAsk] = useState(false)
@@ -1082,9 +801,8 @@ export function ValuesDialog({
         <DialogContent showCloseButton={false} className="iii-cloud-vdialog" data-narrow={p.narrow ? '' : undefined}>
           <ValuesEditor
             {...p}
-            mode="dialog"
             onDraft={setDraft}
-            onSkip={close}
+            onClose={close}
             onSaved={(results) => {
               onClose()
               onSaved?.(results)

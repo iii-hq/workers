@@ -21,7 +21,7 @@ import type { Route } from '../route'
 import type { ChangeEvent, Deploy, Status, WorkerError } from '../types'
 import { copyFlash } from './hooks-mock'
 import { fakeHost } from './host'
-import { btn, click, cloudAnswers, el, flush, lastCall, root, text, type, usePage } from './util'
+import { btn, byText, click, cloudAnswers, el, flush, lastCall, root, text, type, usePage } from './util'
 
 usePage()
 
@@ -1354,17 +1354,17 @@ describe('the check follows the canvas', () => {
       expect(openProblems(s, true).length).toBeGreaterThan(openProblems(s).length)
     })
 
-    it('a required name can be left empty from the editor, and the dialog speaks for this screen', async () => {
+    it('a required name can be left empty from the editor, and the dialog says what the check needs', async () => {
       const items = names('REQ', 1, { need: 'required', default: null })
       await stage(quiet, { 'iii-cloud::values': answer(items) })
       await click(btn('Set values'))
       const dialog = el.querySelector('[role=dialog]')
       expect([...(dialog?.querySelectorAll('option') ?? [])].map((o) => o.textContent)).toContain('Leave empty')
-      expect(dialog?.textContent).toContain('iii cloud does not deploy without the required ones')
+      expect(dialog?.textContent).toContain('The check needs 1 of the 1 names')
       expect(dialog?.textContent).not.toContain('The local run needs')
     })
 
-    it('a name set in iii cloud and missing here is never written to iii cloud: no Replace, no typing, no Leave empty, only Skip it here', async () => {
+    it('a name set in iii cloud and missing here is never written to iii cloud: no Replace, no typing, no Leave empty; the card skips it', async () => {
       const items = [
         valueItem('STRIPE_KEY', { need: 'optional', in_cloud: 'set', here: 'unset', updated_at: null }),
         valueItem('OTHER_OPT', { need: 'optional', suggestions: [] }),
@@ -1377,11 +1377,13 @@ describe('the check follows the canvas', () => {
       await click(btn('Set values'))
       const dialog = el.querySelector('[role=dialog]')
       const row = dialog?.querySelector('[data-name="STRIPE_KEY"]')
-      expect(row?.textContent).toContain('Set in iii cloud · missing on this machine')
+      expect(row?.textContent).toContain('Set in iii cloud, missing on this machine')
       expect(row?.textContent).toContain('Add it to an env file of your folder (the run reads .env.')
       expect(row?.textContent).not.toMatch(/Replace|Leave empty|Type a value/)
       expect(row?.querySelector('input, textarea')).toBeNull()
       // Even choosing Leave empty for the other name and saving sends nothing about the local one.
+      await click(byText('[role=dialog] button', 'Show'))
+      await click(byText('[role=dialog] button', 'Show them'))
       const other = dialog?.querySelector('[data-name="OTHER_OPT"] select') as HTMLSelectElement
       await act(async () => {
         other.value = 'leave_empty'
@@ -1391,7 +1393,9 @@ describe('the check follows the canvas', () => {
       await flush()
       const saves = h.calls.filter((c) => c.id === 'iii-cloud::values::save')
       for (const c of saves) expect(JSON.stringify(c.payload)).not.toContain('STRIPE_KEY')
-      await click(btn('Skip it here'))
+      // Skipping it is the card's: "Run without them here".
+      expect(btn('Skip it here')).toBeNull()
+      await click(btn('Run without them here'))
       expect(h.calls.find((c) => c.id === 'iii-cloud::values::skip')?.payload).toMatchObject({
         names: ['STRIPE_KEY'],
         skip: true,
@@ -1557,7 +1561,7 @@ describe('the check follows the canvas', () => {
       await click(btn('Set values'))
       await click(
         [...el.querySelectorAll('[role=dialog] button')].find((b) =>
-          /^Save \d+ values? and check again/.test(b.textContent ?? ''),
+          /^Save \d+ and check again/.test(b.textContent ?? ''),
         ),
       )
       await flush()
