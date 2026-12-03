@@ -2304,7 +2304,21 @@ impl App {
     /// comes back as it was.
     fn drop_ask(&mut self) {
         self.ask = None;
-        self.field.end_answer(&mut self.composer);
+        self.abandon_answer();
+    }
+
+    /// An answer being typed loses its question: it pops, and its
+    /// unfinished text is kept in history instead of vanishing.
+    fn abandon_answer(&mut self) {
+        if let Some(text) = self.field.abandon_answer(&mut self.composer)
+            && !text.trim().is_empty()
+        {
+            self.remember(text);
+            self.notify(
+                "The question went away; your unfinished answer is in history (Up)",
+                Tone::Info,
+            );
+        }
     }
 
     fn refresh_ask(&mut self) {
@@ -2318,8 +2332,9 @@ impl App {
                     return;
                 }
                 if self.ask.as_ref().is_none_or(|a| a.call_id != call_id) {
-                    // A new question: an answer typed for the old one ends.
-                    self.field.end_answer(&mut self.composer);
+                    // A new question: an answer typed for the old one ends,
+                    // its text kept in history.
+                    self.abandon_answer();
                     self.ask = Some(AskState::new(call_id, questions));
                     self.focus = Focus::Composer;
                 }

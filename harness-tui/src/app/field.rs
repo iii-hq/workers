@@ -200,6 +200,15 @@ impl Field {
         self.answering() && self.pop(composer).is_some()
     }
 
+    /// The answer's question went away (answered elsewhere, dismissed, a
+    /// new question, the turn moved on): the answer pops like `end_answer`,
+    /// and its unfinished text is returned so it is not lost.
+    pub(crate) fn abandon_answer(&mut self, composer: &mut Composer) -> Option<String> {
+        let text = self.answering().then(|| composer.text())?;
+        self.pop(composer);
+        Some(text)
+    }
+
     /// Leaving the conversation: an answer on top pops (its unfinished text
     /// is returned), then an edit on top ends (returned, to cancel it). The
     /// draft stays as it is.
@@ -346,6 +355,20 @@ mod tests {
         assert_eq!(
             (removed, other, composer.text(), field.editing()),
             (true, false, "my draft".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn an_answer_whose_question_went_away_keeps_its_text() {
+        let mut field = Field::default();
+        let mut composer = typed("my draft");
+        field.begin_answer(&mut composer, "");
+        composer.insert_str("half an answer");
+        let kept = field.abandon_answer(&mut composer);
+        let again = field.abandon_answer(&mut composer);
+        assert_eq!(
+            (kept.as_deref(), again, composer.text()),
+            (Some("half an answer"), None, "my draft".to_string())
         );
     }
 
