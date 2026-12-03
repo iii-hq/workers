@@ -43,6 +43,7 @@ struct BudgetState {
 
 /// One ledger a turn charges: where it is stored and the limits it was
 /// frozen with.
+#[derive(PartialEq)]
 struct Target<'a> {
     scope: &'static str,
     key: &'a str,
@@ -239,7 +240,14 @@ pub async fn prepare_root(
     let ledger_target = ledger.map(run_target).transpose()?;
 
     if let Some(previous) = previous {
-        if ledger.is_some() && ledger != previous.options.budget_ledger.as_ref() {
+        // In stored units: $0.2500001 and $0.25 are the same cap.
+        let stored = previous
+            .options
+            .budget_ledger
+            .as_ref()
+            .map(run_target)
+            .transpose()?;
+        if ledger_target.is_some() && ledger_target != stored {
             return Err(HarnessError::InvalidRequest(
                 "a session's budget ledger is fixed by its first send and cannot be added or changed"
                     .into(),
@@ -432,10 +440,7 @@ async fn reserve_on(
 
 /// Release a reservation when generation never reached the provider.
 pub async fn release(deps: &Deps, reservation: &BudgetReservation) -> Result<(), HarnessError> {
-    for (scope, key) in &reservation.held {
-        update(deps, scope, key, |state| state.release(reservation)).await?;
-    }
-    Ok(())
+    settle(deps, reservation, |state| state.release(reservation)).await
 }
 
 /// Replace a worst-case reservation with actual provider usage. Missing or
@@ -457,13 +462,33 @@ pub async fn reconcile(
         .and_then(|cost| observed_cost_microusd(cost).ok())
         .unwrap_or(reservation.reserved_cost_microusd);
 
+    settle(deps, reservation, |state| {
+        state.reconcile(reservation, actual_tokens, actual_cost_microusd)
+    })
+    .await
+}
+
+/// Apply `change` once to every ledger the reservation holds: one that fails
+/// must not strand the hold on the others. The error names the ledgers left
+/// unsettled; the settled ones are not touched again.
+async fn settle(
+    deps: &Deps,
+    reservation: &BudgetReservation,
+    change: impl Fn(&mut BudgetState),
+) -> Result<(), HarnessError> {
+    let mut failed = Vec::new();
     for (scope, key) in &reservation.held {
-        update(deps, scope, key, |state| {
-            state.reconcile(reservation, actual_tokens, actual_cost_microusd)
-        })
-        .await?;
+        if let Err(error) = update(deps, scope, key, &change).await {
+            failed.push(format!("{scope}/{key}: {error}"));
+        }
     }
-    Ok(())
+    if failed.is_empty() {
+        return Ok(());
+    }
+    Err(HarnessError::State(format!(
+        "budget ledgers left unsettled: {}",
+        failed.join("; ")
+    )))
 }
 
 /// A run ledger's totals, or `None` when it does not exist.

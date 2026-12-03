@@ -558,3 +558,36 @@ fn page_written_rules_compile_allow_reads_and_hold_writes() {
         );
     }
 }
+
+/// A workflow run's budget ledger (MOT-6023) is the workflow worker's: agents
+/// read other state, but neither the ledger functions nor its state scope.
+#[test]
+fn agents_cannot_read_a_run_budget_ledger() {
+    let permissions = repository_permissions();
+    let check = |id: &str, scope: &str| {
+        permissions.check(
+            id,
+            &json!({ "scope": scope, "key": "wf:r1" }),
+            PermissionMode::Manual,
+        )
+    };
+    for id in ["state::get", "state::list"] {
+        assert!(
+            matches!(
+                check(id, "harness_budget_ledger"),
+                Decision::Deny { .. }
+            ),
+            "{id} on the ledger scope should be denied"
+        );
+        assert!(
+            matches!(check(id, "kanban"), Decision::Allow { .. }),
+            "{id} on another scope should stay allowed"
+        );
+    }
+    for id in ["harness::budget::get", "harness::budget::delete"] {
+        assert!(
+            matches!(check(id, ""), Decision::Deny { .. }),
+            "{id} should be denied"
+        );
+    }
+}

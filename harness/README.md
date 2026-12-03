@@ -614,8 +614,10 @@ closed with data retained. See [recovery, safety boundaries and tests](architect
 
 `options.max_total_tokens` and `options.max_cost_usd` on `harness::send` cap
 one root session and the sub-agents it spawns. A workflow run spans many root
-sessions, so the workflow worker joins every node session to one shared
-**run ledger** instead:
+sessions, so the harness lets the workflow worker join each node session to
+one shared **run ledger** instead. This is the harness side only: the
+workflow worker's side ships separately (iii-hq/workers#2043), and until it
+does a workflow run joins no ledger. The request shape:
 
 ```json
 "options": { "budget_ledger": { "id": "wf:r_abc", "max_total_tokens": 200000, "max_cost_usd": 1.5 } }
@@ -631,7 +633,10 @@ sessions, so the workflow worker joins every node session to one shared
 - The first send that names an id creates the ledger with its limits; a later
   send naming the same id with other limits is refused. A session's ledger is
   fixed by its first send: later sends omit it (or repeat it) and inherit it,
-  and a sub-agent charges its parent's. A side chat does not.
+  and a sub-agent charges its parent's. A side chat does not. A send naming a
+  ledger is refused before its message lands if the session's live turn
+  charges another ledger or none, and a spawn that re-tasks a session keeps
+  that session's ledger.
 - Each generation reserves its worst case on the session's own budget (if
   any) and on the run ledger; both must have room. A refused generation fails
   the turn as any budget does: `harness::status` reports `status: "failed"`,
@@ -645,7 +650,8 @@ remaining }, cost_usd: { … } }` (USD; `total` and `remaining` are null for a
 dimension without a cap), or `null` when the ledger does not exist. Any worker
 may read it. `harness::budget::delete { id }` returns `{ deleted }`; only the
 workflow worker may call it, since deleting a ledger resets its meter.
-`iii-permissions.yaml` denies both to agents.
+`iii-permissions.yaml` denies both to agents, and denies `state::get` and
+`state::list` on the ledger's state scope (`harness_budget_ledger`).
 
 Risks: every generation reserves its context plus the model's maximum output,
 so parallel sessions can fill a ledger with reservations while `used` is

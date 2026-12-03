@@ -876,6 +876,11 @@ async fn start_with_delivery_lock(
                     .options
                     .as_ref()
                     .is_some_and(|options| options.skills.is_some()),
+                budget_ledger: req
+                    .options
+                    .as_ref()
+                    .and_then(|options| options.budget_ledger.as_ref())
+                    .map(|ledger| ledger.id.as_str()),
             },
         )
         .await,
@@ -985,6 +990,7 @@ pub async fn inject(
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            budget_ledger: None,
         },
     )
     .await
@@ -1173,6 +1179,7 @@ async fn try_enqueue(
     if existing.status != TurnStatus::Running {
         return Ok(None);
     }
+    refuse_other_ledger(&existing, d.budget_ledger)?;
     validate_active_skill_request(true, d.skills_explicit)?;
 
     let id = d
@@ -1231,6 +1238,28 @@ async fn try_enqueue(
         _ => seed_or_merge_queued(deps, cfg, session_id, options, &d).await?,
     };
     Ok(Some((outcome, entry_id)))
+}
+
+/// A send that names a run ledger must not land on a turn charging another
+/// one, or on a live turn charging none: its work would run outside the
+/// run's cap. A finished turn without one is seeded over with the send's.
+fn refuse_other_ledger(turn: &TurnRecord, requested: Option<&str>) -> Result<(), HarnessError> {
+    let Some(id) = requested else {
+        return Ok(());
+    };
+    let stored = turn.options.budget_ledger.as_ref().map(|l| l.id.as_str());
+    if stored == Some(id) || (stored.is_none() && turn.status.is_terminal()) {
+        return Ok(());
+    }
+    Err(HarnessError::InvalidRequest(format!(
+        "options.budget_ledger {id} cannot join session {}: its turn charges {}; a session's \
+         budget ledger is fixed by its first send",
+        turn.session_id,
+        stored.map_or_else(
+            || "no budget ledger".into(),
+            |s| format!("budget ledger {s}")
+        )
+    )))
 }
 
 fn filesystem_root_refresh_needed(current: &TurnOptions, incoming: &TurnOptions) -> bool {
@@ -1338,6 +1367,9 @@ pub(crate) struct Delivery<'a> {
     pub lineage: &'a TurnLineage,
     pub caller_holds_session_lock: bool,
     pub skills_explicit: bool,
+    /// The run ledger id the send named (`options.budget_ledger`): checked
+    /// against the session's turn before the message lands.
+    pub budget_ledger: Option<&'a str>,
 }
 
 async fn delivery_guard(
@@ -1422,7 +1454,9 @@ pub(crate) async fn deliver(
         ..d
     };
     record_recall_delivery(deps, session_id, &d).await?;
-    if d.skills_explicit {
+    // Both checks read the turn under the lock its seed or merge takes, so
+    // the message never lands on a turn they did not see.
+    if d.skills_explicit || d.budget_ledger.is_some() {
         return with_delivery_guard(
             &deps.locks,
             session_id,
@@ -1433,12 +1467,17 @@ pub(crate) async fn deliver(
                 let mut options = options;
                 let previous =
                     crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+                if let Some(previous) = previous.as_ref() {
+                    refuse_other_ledger(previous, d.budget_ledger)?;
+                }
                 let session = deps.session().await;
-                let appended =
-                    append_explicit_after_terminal_rebase(&mut options, previous.as_ref(), || {
-                        session.append(session_id, d.message, d.entry_id, None, d.origin)
-                    })
-                    .await?;
+                let append = || session.append(session_id, d.message, d.entry_id, None, d.origin);
+                let appended = if d.skills_explicit {
+                    append_explicit_after_terminal_rebase(&mut options, previous.as_ref(), append)
+                        .await?
+                } else {
+                    append().await?
+                };
                 let outcome = seed_or_merge(deps, cfg, session_id, options, &d).await?;
                 Ok((outcome, appended))
             },
@@ -2232,6 +2271,11 @@ pub(crate) async fn seed_new(
         // path seeds the next one.
         if options.response_language.is_none() {
             options.response_language = prior.options.response_language.clone();
+        }
+        // So does a run ledger: a parentless spawn that re-tasks the session
+        // names none, and an in-turn one keeps the target's, not its parent's.
+        if prior.options.budget_ledger.is_some() {
+            options.budget_ledger = prior.options.budget_ledger.clone();
         }
     }
     let lineage = lineage.for_seed(prior);

@@ -1522,6 +1522,16 @@ async fn a_cost_only_ledger_needs_pricing_and_caps_spend_by_itself() {
     // No budget of its own: only the run ledger prices the generation.
     let a = ledger_turn(&stack, "a", None, &ledger).await;
     assert!(a.options.budget_root_session_id.is_none());
+    // A repeat join compares caps in stored micro-USD: $0.2500001 is $0.25.
+    let same_cap = crate::types::turn::BudgetLedger {
+        max_cost_usd: Some(0.250_000_1),
+        ..ledger.clone()
+    };
+    let mut repeat = crate::types::turn::tests::record().options;
+    crate::budget::prepare_root(&stack.deps, "a", &mut repeat, Some(&a), Some(&same_cap))
+        .await
+        .unwrap();
+    assert_eq!(repeat.budget_ledger, Some(ledger.clone()));
     let ReserveOutcome::Reserved(first) = reserve(&stack.deps, &a, 1_000, 100).await.unwrap()
     else {
         panic!("$0.2 fits in $0.25");
@@ -1556,5 +1566,161 @@ async fn a_cost_only_ledger_needs_pricing_and_caps_spend_by_itself() {
     assert_eq!(
         read["tokens"],
         json!({"total": null, "used": 550, "reserved": 550, "remaining": null})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_session_settlement_still_settles_the_run_ledger() {
+    use crate::budget::{ReserveOutcome, reconcile, release, reserve};
+    let stack = Stack::new().await;
+    let turn = ledger_turn(&stack, "own", Some(1_000), &tokens_ledger("wf:r1", 100)).await;
+    let mut holds = Vec::new();
+    for _ in 0..2 {
+        let ReserveOutcome::Reserved(hold) = reserve(&stack.deps, &turn, 10, 5).await.unwrap()
+        else {
+            panic!("both ledgers have room");
+        };
+        holds.push(hold);
+    }
+    // The session's own ledger is held first; its failed write must not
+    // strand the run ledger's holds.
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .state
+        .remove(&("harness_budget".to_string(), "own".to_string()));
+    let usage = crate::types::event::Usage {
+        input: Some(20),
+        output: Some(5),
+        ..Default::default()
+    };
+    for error in [
+        reconcile(&stack.deps, &holds[0], Some(&usage))
+            .await
+            .unwrap_err(),
+        release(&stack.deps, &holds[1]).await.unwrap_err(),
+    ] {
+        let error = error.to_string();
+        assert!(
+            error.contains("left unsettled: harness_budget/own:") && !error.contains(LEDGER_SCOPE),
+            "{error}"
+        );
+    }
+    let tokens = crate::budget::report(&stack.deps, "wf:r1")
+        .await
+        .unwrap()
+        .unwrap()
+        .tokens;
+    assert_eq!((tokens.used, tokens.reserved), (25, 0));
+}
+
+/// The workflow worker's own delivery of a node message naming `id`.
+async fn deliver_on_ledger(
+    stack: &Stack,
+    session: &str,
+    id: &str,
+) -> Result<StartOutcome, HarnessError> {
+    let cfg = stack.deps.cfg().await;
+    let mut options = crate::types::turn::tests::record().options;
+    options.budget_ledger = Some(tokens_ledger(id, 100));
+    let message = normalize_message(MessageInput::Text("run the node".into()))?;
+    deliver(
+        &stack.deps,
+        &cfg,
+        session,
+        options,
+        Delivery {
+            channel: DeliveryChannel::Direct,
+            continuation_entry_id: None,
+            message: &message,
+            entry_id: None,
+            origin: None,
+            lineage: &TurnLineage::default(),
+            caller_holds_session_lock: false,
+            skills_explicit: false,
+            budget_ledger: Some(id),
+        },
+    )
+    .await
+    .map(|(outcome, _)| outcome)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ledger_send_never_merges_into_or_queues_onto_another_ledgers_turn() {
+    let stack = Stack::new().await;
+    // An agent seeded the node's session first with a plain send: the run's
+    // message would merge into (or queue onto) that unmetered turn.
+    for status in [TurnStatus::AwaitingFunctions, TurnStatus::Running] {
+        stack.reset("node", status).await;
+        let error = deliver_on_ledger(&stack, "node", "wf:r1")
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.starts_with(
+                "harness/invalid_request: options.budget_ledger wf:r1 cannot join session node: \
+                 its turn charges no budget ledger"
+            ),
+            "{status:?}: {error}"
+        );
+    }
+    {
+        let data = stack.data.lock().unwrap();
+        assert!(!data.messages.contains_key("node"));
+        assert!(
+            !data
+                .state
+                .keys()
+                .any(|(scope, _)| scope == crate::state::QUEUE_SCOPE)
+        );
+    }
+
+    // A live turn on the same ledger takes the message; on another it does not.
+    let mut node = ledger_turn(&stack, "node-b", None, &tokens_ledger("wf:r1", 100)).await;
+    node.turn_id = "t-node-b".into();
+    crate::state::put_turn(&stack.deps.iii, &node, 1000)
+        .await
+        .unwrap();
+    let error = deliver_on_ledger(&stack, "node-b", "wf:r2")
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("its turn charges budget ledger wf:r1"),
+        "{error}"
+    );
+    let merged = deliver_on_ledger(&stack, "node-b", "wf:r1").await.unwrap();
+    assert!(merged.merged && !merged.queued);
+    assert_eq!(merged.turn_id, "t-node-b");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_parentless_spawn_that_retasks_a_session_keeps_its_run_ledger() {
+    let stack = Stack::new().await;
+    let mut node = ledger_turn(&stack, "node", None, &tokens_ledger("wf:r1", 100)).await;
+    node.turn_id = "t-node".into();
+    node.status = TurnStatus::Completed;
+    crate::state::put_turn(&stack.deps.iii, &node, 1000)
+        .await
+        .unwrap();
+    let request: crate::functions::spawn::SpawnRequest = serde_json::from_value(
+        json!({"session_id": "node", "task": "check it again", "model": "m"}),
+    )
+    .unwrap();
+    let child = crate::subagent::spawn_child(&stack.deps, &request, None)
+        .await
+        .unwrap();
+    assert!(child.reused);
+    let seeded = crate::state::get_turn(&stack.deps.iii, "node", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(seeded.turn_id, "t-node");
+    assert_eq!(
+        seeded.options.budget_ledger,
+        Some(tokens_ledger("wf:r1", 100))
     );
 }

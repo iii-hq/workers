@@ -850,6 +850,7 @@ async fn seed_child(
                 &child_session_id,
             ),
             skills_explicit: requested_skills.is_some(),
+            budget_ledger: None,
         },
     )
     .await?;
