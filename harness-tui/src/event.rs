@@ -36,16 +36,6 @@ pub struct ModeWrite {
     pub result: Outcome<String>,
 }
 
-/// What became of the mode write a new conversation's first send makes.
-#[derive(Debug)]
-pub enum Preflight {
-    /// Never issued: a `/skill` token did not load first. `previous` is the
-    /// session's latest write number before this one was numbered.
-    NotIssued { seq: u64, previous: Option<u64> },
-    /// Issued, and answered.
-    Written(ModeWrite),
-}
-
 /// The answer to a call the app started in the background.
 #[derive(Debug)]
 pub enum Reply {
@@ -65,15 +55,23 @@ pub enum Reply {
         ids: Vec<String>,
         result: Outcome<Vec<Entry>>,
     },
+    /// The first phase of a send answered: its `/skill` tokens resolved and
+    /// folded into `request`. The app sends it; with `needs_mode`, only once
+    /// the conversation's latest chosen mode is confirmed.
+    Prepared {
+        session_id: String,
+        message_id: String,
+        text: String,
+        request: Value,
+        needs_mode: bool,
+        result: Outcome<()>,
+    },
     /// `harness::send` answered. `text` is what was sent, so a failure can
     /// give it back.
     Sent {
         session_id: String,
         message_id: String,
         text: String,
-        /// The mode write made before the send, for a new conversation that
-        /// had a mode chosen; it stands whatever the send did.
-        mode_write: Option<Preflight>,
         result: Outcome<()>,
     },
     /// An explicit `approval::set-mode` write answered.

@@ -6,7 +6,7 @@ mod modes;
 mod outbox;
 mod sessions;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,7 @@ use self::outbox::{HELD_PREFIX, Held, Outbox};
 use self::sessions::SessionBook;
 use crate::composer::Composer;
 use crate::engine::{Engine, SLOW_CALL_TIMEOUT_MS, Subscription, session_filter};
-use crate::event::{AppEvent, ModeWrite, Preflight, Reply, Topic};
+use crate::event::{AppEvent, ModeWrite, Reply, Topic};
 use crate::model::{
     AgentInfo, Approval, AskLookup, AskQuestion, ContextReport, Entry, Item, ModelInfo,
     ProviderInfo, QueuedMessage, SessionList, SessionMeta, SkillInfo, StatusReport, TailPage, Tone,
@@ -314,6 +314,14 @@ impl AskState {
     }
 }
 
+/// A message ready for `harness::send`, waiting for its conversation's
+/// chosen mode.
+struct Parked {
+    message_id: String,
+    text: String,
+    request: Value,
+}
+
 pub struct App {
     pub engine: Engine,
     tx: UnboundedSender<AppEvent>,
@@ -337,6 +345,9 @@ pub struct App {
     /// Messages held back from new conversations until their chosen mode
     /// is set.
     outbox: Outbox,
+    /// Per session, the first message whose skills resolved, waiting for
+    /// the latest chosen mode to be confirmed before `harness::send`.
+    parked: HashMap<String, Parked>,
     /// Bumped by every `harness::status` read; older answers drop.
     status_gen: u64,
     /// Bumped by every settings read and every confirmed mode write: a
@@ -507,6 +518,7 @@ impl App {
             mode_for: None,
             mode_writes: ModeWrites::default(),
             outbox: Outbox::default(),
+            parked: HashMap::new(),
             status_gen: 0,
             settings_gen: 0,
             observer_count: 0,
@@ -1027,16 +1039,25 @@ impl App {
     /// it; without a session, the mode waits for the first message.
     pub(crate) fn set_permission(&mut self, mode: &str) {
         match self.current.clone() {
-            Some(session_id) => match self.mode_writes.choose(&session_id, mode) {
-                Some(seq) => {
-                    self.notify(format!("Permissions: switching to {mode}…"), Tone::Info);
-                    self.issue_mode_write(session_id, mode.to_string(), seq);
+            Some(session_id) => {
+                // The newest choice is what a new conversation's first
+                // message waits for.
+                if let Some((id, chosen)) = self.mode_for.as_mut()
+                    && *id == session_id
+                {
+                    *chosen = mode.to_string();
                 }
-                None => self.notify(
-                    format!("Permissions: {mode} pending, after the change in progress"),
-                    Tone::Info,
-                ),
-            },
+                match self.mode_writes.choose(&session_id, mode) {
+                    Some(seq) => {
+                        self.notify(format!("Permissions: switching to {mode}…"), Tone::Info);
+                        self.issue_mode_write(session_id, mode.to_string(), seq);
+                    }
+                    None => self.notify(
+                        format!("Permissions: {mode} pending, after the change in progress"),
+                        Tone::Info,
+                    ),
+                }
+            }
             None => {
                 self.permission_mode = Some(mode.to_string());
                 self.pending_mode = Some(mode.to_string());
@@ -1061,10 +1082,10 @@ impl App {
         });
     }
 
-    /// The session's write in flight settled: the choice that waited for it,
-    /// if any, goes out now.
-    fn mode_write_settled(&mut self, session_id: &str) {
-        if let Some((mode, seq)) = self.mode_writes.settle(session_id) {
+    /// The session's write on the wire settled: the choice that waited for
+    /// it, if any, goes out now.
+    fn mode_write_settled(&mut self, session_id: &str, ok: bool) {
+        if let Some((mode, seq)) = self.mode_writes.settle(session_id, ok) {
             self.issue_mode_write(session_id.to_string(), mode, seq);
         }
     }
@@ -1535,47 +1556,38 @@ impl App {
                 skill_ids.push(id.to_string());
             }
         }
-        // A mode chosen for this new conversation is set before its first
-        // message, so no call of that turn runs under the default mode. A
-        // write already on the wire is a newer, explicit choice: the first
-        // send's mode must not land after it, so it is not sent then.
-        let mode = match &self.mode_for {
-            Some((id, mode))
-                if *id == session_id
-                    && self.approval_gate
-                    && !self.mode_writes.busy(&session_id) =>
-            {
-                Some(mode.clone())
-            }
-            _ => None,
-        };
-        // In flight from now on: a choice made meanwhile waits behind it,
-        // and so does any message submitted meanwhile.
-        let preflight = mode.map(|mode| {
-            let (seq, previous) = self.mode_writes.issue(&session_id);
-            (seq, previous, mode)
-        });
-        if gate || preflight.is_some() {
+        // A mode chosen for this new conversation is confirmed on the engine
+        // before its first message goes out, so no call of that turn runs
+        // under another mode. The write is reserved now, so a choice made
+        // meanwhile waits for it; it starts once the skills resolved, with
+        // the newest choice by then (see `on_prepared`).
+        let needs_mode = self.approval_gate
+            && self
+                .mode_for
+                .as_ref()
+                .is_some_and(|(id, _)| *id == session_id);
+        if needs_mode && !self.mode_writes.busy(&session_id) {
+            self.mode_writes.reserve(&session_id);
+        }
+        if gate || needs_mode {
             self.outbox.sending(&session_id, &message_id);
         }
 
         let engine = self.engine.clone();
         self.spawn(async move {
-            // Skills first: one that does not load stops the send before
-            // anything changed, the mode included. A skill the person named
-            // but that did not load would make it a different message.
+            // A skill the person named but that did not load would make it a
+            // different message: nothing is written or sent then.
             let mut skill_blocks = Vec::new();
             for id in skill_ids {
                 let skill = match engine.call("directory::skills::get", json!({ "id": id })).await {
                     Ok(skill) => skill,
                     Err(e) => {
-                        return Reply::Sent {
+                        return Reply::Prepared {
                             session_id,
                             message_id,
                             text,
-                            mode_write: preflight.map(|(seq, previous, _)| {
-                                Preflight::NotIssued { seq, previous }
-                            }),
+                            request,
+                            needs_mode,
                             result: Err(format!(
                                 "/skill:{id} did not load, so nothing was sent: {}",
                                 err(e)
@@ -1591,28 +1603,110 @@ impl App {
                     ),
                 }));
             }
-            let mode_write = match preflight {
-                Some((seq, _, mode)) => {
-                    let result = set_mode(&engine, &session_id, &mode).await;
-                    if let Err(e) = &result {
-                        let error = format!("could not set permissions: {e}; message not sent");
-                        return Reply::Sent {
-                            session_id,
-                            message_id,
-                            text,
-                            mode_write: Some(Preflight::Written(ModeWrite { seq, result })),
-                            result: Err(error),
-                        };
-                    }
-                    Some(Preflight::Written(ModeWrite { seq, result }))
-                }
-                None => None,
-            };
             if !skill_blocks.is_empty() {
                 let mut content = vec![json!({ "type": "text", "text": text })];
                 content.extend(skill_blocks);
                 request["message"] = json!({ "role": "user", "content": content, "timestamp": now_ms() });
             }
+            Reply::Prepared {
+                session_id,
+                message_id,
+                text,
+                request,
+                needs_mode,
+                result: Ok(()),
+            }
+        });
+    }
+
+    /// A send's skills resolved. Without a chosen mode to set it goes out
+    /// now. Otherwise the reserved write starts, with the newest choice for
+    /// the session, and the message waits (parked) until no write of the
+    /// session is pending and the last one succeeded.
+    fn on_prepared(
+        &mut self,
+        session_id: String,
+        message_id: String,
+        text: String,
+        request: Value,
+        needs_mode: bool,
+        result: Result<(), String>,
+    ) {
+        if let Err(e) = result {
+            // No write for this message; a choice made meanwhile still goes.
+            if needs_mode
+                && self.mode_writes.is_reserved(&session_id)
+                && let Some((mode, seq)) = self.mode_writes.cancel(&session_id)
+            {
+                self.issue_mode_write(session_id.clone(), mode, seq);
+            }
+            self.outbox.sent(&session_id, &message_id, false);
+            self.send_failed(&session_id, &message_id, text, false, e);
+            return;
+        }
+        if !needs_mode {
+            self.send_prepared(session_id, message_id, text, request);
+            return;
+        }
+        if self.mode_writes.is_reserved(&session_id) {
+            let chosen = self
+                .mode_for
+                .as_ref()
+                .filter(|(id, _)| *id == session_id)
+                .map(|(_, mode)| mode.clone());
+            let start = match chosen {
+                Some(chosen) => Some(self.mode_writes.begin(&session_id, &chosen)),
+                None => self.mode_writes.cancel(&session_id),
+            };
+            if let Some((mode, seq)) = start {
+                self.issue_mode_write(session_id.clone(), mode, seq);
+            }
+        }
+        self.parked.insert(
+            session_id.clone(),
+            Parked {
+                message_id,
+                text,
+                request,
+            },
+        );
+        self.release_parked(&session_id, None);
+    }
+
+    /// The parked first message of the session goes out once no mode write
+    /// of it is pending and the last one succeeded. When the last one failed
+    /// and no newer choice waits, it goes nowhere: never under another mode.
+    fn release_parked(&mut self, session_id: &str, error: Option<&str>) {
+        let Some(ready) = self.mode_writes.ready(session_id) else {
+            return;
+        };
+        let Some(parked) = self.parked.remove(session_id) else {
+            return;
+        };
+        if ready {
+            self.send_prepared(
+                session_id.to_string(),
+                parked.message_id,
+                parked.text,
+                parked.request,
+            );
+            return;
+        }
+        self.outbox.sent(session_id, &parked.message_id, false);
+        let why = error.unwrap_or("the last change failed");
+        self.send_failed(
+            session_id,
+            &parked.message_id,
+            parked.text,
+            true,
+            format!("could not set permissions: {why}; message not sent"),
+        );
+    }
+
+    /// Phase two of a send: `harness::send`.
+    fn send_prepared(&self, session_id: String, message_id: String, text: String, request: Value) {
+        let engine = self.engine.clone();
+        self.spawn(async move {
             let result = engine
                 .call("harness::send", request)
                 .await
@@ -1622,7 +1716,6 @@ impl App {
                 session_id,
                 message_id,
                 text,
-                mode_write,
                 result,
             }
         });
@@ -2358,6 +2451,7 @@ impl App {
             Topic::SessionDeleted => {
                 self.sessions.remove(&session_id);
                 self.outbox.forget(&session_id);
+                self.parked.remove(&session_id);
                 if is_current {
                     self.new_chat();
                     self.notify("The conversation was deleted", Tone::Warn);
@@ -2419,12 +2513,15 @@ impl App {
     /// A numbered mode write for `session_id` was confirmed as `mode`. True
     /// when it is now the mode on the status line.
     fn mode_confirmed(&mut self, session_id: &str, seq: u64, mode: &str) -> bool {
-        // A confirmed write supersedes the initial mode still waiting for
-        // this session: the next send must not set that one again.
+        // The newest choice for this new conversation is set: no send has to
+        // set a mode first any more. An older write confirmed while a newer
+        // choice still waits leaves that choice pending.
         if self
             .mode_for
             .as_ref()
             .is_some_and(|(id, _)| id == session_id)
+            && self.mode_writes.is_latest(session_id, seq)
+            && !self.mode_writes.has_queued(session_id)
         {
             self.mode_for = None;
         }
@@ -2631,33 +2728,20 @@ impl App {
                     }
                 }
             }
+            Reply::Prepared {
+                session_id,
+                message_id,
+                text,
+                request,
+                needs_mode,
+                result,
+            } => self.on_prepared(session_id, message_id, text, request, needs_mode, result),
             Reply::Sent {
                 session_id,
                 message_id,
                 text,
-                mode_write,
                 result,
             } => {
-                // The write ran before the send: it stands whatever the send
-                // did. A failed or unissued one keeps the chosen mode pending
-                // for the retry; the send's error says why.
-                let mut mode_failed = false;
-                if let Some(preflight) = mode_write {
-                    match preflight {
-                        Preflight::NotIssued { seq, previous } => {
-                            self.mode_writes.not_issued(&session_id, seq, previous);
-                        }
-                        Preflight::Written(ModeWrite {
-                            seq,
-                            result: Ok(mode),
-                        }) => {
-                            self.mode_confirmed(&session_id, seq, &mode);
-                        }
-                        Preflight::Written(_) => mode_failed = true,
-                    }
-                    // A newer choice that waited for this write goes out now.
-                    self.mode_write_settled(&session_id);
-                }
                 self.outbox.sent(&session_id, &message_id, result.is_ok());
                 match result {
                     Ok(()) => {
@@ -2666,10 +2750,11 @@ impl App {
                         // the held ones follow, one at a time, in order.
                         self.drain(&session_id);
                     }
-                    Err(e) => self.send_failed(&session_id, &message_id, text, mode_failed, e),
+                    Err(e) => self.send_failed(&session_id, &message_id, text, false, e),
                 }
             }
             Reply::ModeSet { session_id, write } => {
+                let ok = write.result.is_ok();
                 let failed = match write.result {
                     Ok(mode) => {
                         if self.mode_confirmed(&session_id, write.seq, &mode) {
@@ -2684,27 +2769,38 @@ impl App {
                         Some(e)
                     }
                 };
-                self.mode_write_settled(&session_id);
-                match failed {
-                    // The chosen mode is set: held messages may go out.
-                    None => {
-                        self.outbox.resume(&session_id);
-                        self.drain(&session_id);
+                self.mode_write_settled(&session_id, ok);
+                if self.parked.contains_key(&session_id) {
+                    // The parked first message goes out, or fails, once no
+                    // write of its session is pending.
+                    self.release_parked(&session_id, failed.as_deref());
+                    if let Some(e) = failed
+                        && self.parked.contains_key(&session_id)
+                    {
+                        self.notify(format!("Permissions unchanged: {e}"), Tone::Error);
                     }
-                    Some(e) => {
-                        let held = self.outbox.held(&session_id).len();
-                        if held > 0 && !self.mode_writes.busy(&session_id) {
-                            // No newer choice waits: send nothing under the
-                            // default mode; the messages stay, editable.
-                            self.outbox.stall(&session_id);
-                            self.notify(
-                                format!(
-                                    "The permission mode could not be set; {held} held message(s) not sent (↑ edits, Enter on an empty field sends them): {e}"
-                                ),
-                                Tone::Error,
-                            );
-                        } else {
-                            self.notify(format!("Permissions unchanged: {e}"), Tone::Error);
+                } else {
+                    match failed {
+                        // The chosen mode is set: held messages may go out.
+                        None => {
+                            self.outbox.resume(&session_id);
+                            self.drain(&session_id);
+                        }
+                        Some(e) => {
+                            let held = self.outbox.held(&session_id).len();
+                            if held > 0 && !self.mode_writes.busy(&session_id) {
+                                // No newer choice waits: send nothing under
+                                // the default mode; the messages stay, editable.
+                                self.outbox.stall(&session_id);
+                                self.notify(
+                                    format!(
+                                        "The permission mode could not be set; {held} held message(s) not sent (↑ edits, Enter on an empty field sends them): {e}"
+                                    ),
+                                    Tone::Error,
+                                );
+                            } else {
+                                self.notify(format!("Permissions unchanged: {e}"), Tone::Error);
+                            }
                         }
                     }
                 }
