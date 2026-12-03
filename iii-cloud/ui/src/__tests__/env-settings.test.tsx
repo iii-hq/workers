@@ -81,7 +81,7 @@ describe('the list', () => {
       'ASSET_BUCKET_KEY',
       'LEGACY_FLAG',
     ])
-    expect(path()).toBe('Home / registry · dev / Secrets and variables')
+    expect(path()).toBe('Home / registry · dev / Secrets & variables')
     expect(place()).toBe('Secrets & variables')
     // No override banners, next-deploy table, workers config, machines or compose-file dialog, and none is read.
     for (const gone of [
@@ -139,7 +139,7 @@ describe('the list', () => {
   it('what the file reads is said under the title, with what is not set', async () => {
     await board('manage-settings')
     await settle()
-    expect(el.querySelector('.iii-cloud-set-head')?.textContent).toContain(
+    expect(el.querySelector('.iii-cloud-set .iii-cloud-ovhead')?.textContent).toContain(
       "api/worker-compose-prod.yaml reads 6 names in dev · 1 optional one isn't set",
     )
     expect(text()).toContain('This is the only place that lists every name.')

@@ -8,8 +8,6 @@ import { DeploymentRecord, Deployments, useMembers } from './EnvDeploys'
 import {
   blockedNext,
   crashLoopOf,
-  deploysFrom,
-  LiveNow,
   liveOf,
   NextCard,
   nextAction,
@@ -29,6 +27,7 @@ import {
   deletionsUrl,
   deployState,
   envPageUrl,
+  isFailedDeploy,
   plural,
   rollbackTarget,
   servingId,
@@ -265,10 +264,10 @@ function EnvHome({
   // The first 10 minutes of what went live are watched: the panel stands in for Live now, and a worker that keeps
   // restarting takes the Next card's place with the two ways out.
   const watch = useWatch(host, status, envId, live)
-  // A new environment before its first check (canvas Ov18): the cards say what comes, none shows an empty reading.
-  const fresh = !!next.first && !!env
+  // Nothing live (canvas Ov18): the cards say what comes, none shows an empty reading.
+  const fresh = !live && !!env && !!(cloud || feed.error)
   // While the watch is open it reads the health and the machines itself, every 15 s: the side uses those.
-  const reads = useEnvReads(host, status, envId, !!live && !watch.open)
+  const reads = useEnvReads(host, status, envId, !!live && !watch.open, !!live)
   const health = watch.open ? watch.health : reads.health.data
   const machines = watch.open ? watch.machines : reads.machines
   const lines = useEnvLines()
@@ -295,7 +294,7 @@ function EnvHome({
           <>
             <span className="iii-cloud-grow">{`The newest entries of ${env?.name ?? 'this environment'}: checks here and deployments.`}</span>
             <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'secrets', env: envId })}>
-              {`Secrets and variables${ownVars ? ` · ${ownVars}` : ''}`}
+              {`Secrets & variables${ownVars ? ` · ${ownVars}` : ''}`}
             </button>
           </>
         }
@@ -304,7 +303,13 @@ function EnvHome({
   )
   return (
     <>
-      <OverviewHead status={status} envId={envId} live={liveOf(cloud?.deployments, cloud?.next_cursor)} first={fresh} />
+      <OverviewHead
+        status={status}
+        envId={envId}
+        live={liveOf(cloud?.deployments, cloud?.next_cursor)}
+        first={fresh}
+        serving={!!live}
+      />
       <Guard what="The environment's status">
         {restarting ? (
           <WatchWarn
@@ -323,16 +328,6 @@ function EnvHome({
             envId={envId}
             next={next}
             go={go}
-            aside={
-              live && env && !next.deployId && !next.promote
-                ? deploysFrom(status, env).aside.map((l) => (
-                    <span key={l} className="iii-cloud-line">
-                      {l}
-                    </span>
-                  ))
-                : undefined
-            }
-            again={next.state === 'blocked' ? plan.again : undefined}
             buttons={
               failed ? (
                 <FailedActions host={host} status={status} deploy={failed} go={go} onRetry={setRetrying} />
@@ -396,24 +391,28 @@ function EnvHome({
             histogram={reads.histogram}
             watch={watch.open ? <WatchStrip watch={watch} /> : null}
           />
-        ) : (
-          <LiveNow host={host} status={status} envId={envId} feed={feed} narrow={narrow} reads={reads} go={go} />
-        )}
+        ) : !live && env ? (
+          <Skeleton className="iii-cloud-skeleton" />
+        ) : null}
       </Guard>
       {live ? (
         <Guard what="The workers">
           <WorkersPanel
             health={health}
             machines={machines}
+            narrow={narrow}
             restartUrl={env ? envPageUrl(status, '', env.name) : null}
           />
         </Guard>
       ) : null}
       {fresh ? (
-        <div className="iii-cloud-ovcols">
-          <NoWorkersCard envName={env?.name ?? 'it'} />
-          {activity}
-        </div>
+        <>
+          <div className="iii-cloud-ovcols">
+            <NoWorkersCard envName={env?.name ?? 'it'} />
+            {activity}
+          </div>
+          <OtherEnvironments status={status} envId={envId} lines={lines} go={go} />
+        </>
       ) : (
         <>
           <div className="iii-cloud-ovcols">
@@ -488,7 +487,15 @@ function DeploymentsPlace({
   const cloud = feed.data
   return (
     <>
-      <Deployments host={host} status={status} envId={envId} cloud={cloud} go={go} onRollback={setRollingBack} />
+      <Deployments
+        host={host}
+        status={status}
+        envId={envId}
+        cloud={cloud}
+        failed={!!feed.error}
+        go={go}
+        onRollback={setRollingBack}
+      />
       {rollingBack ? (
         <RollbackDialog
           host={host}
@@ -552,7 +559,7 @@ function EnvPage(props: ManageProps) {
   return (
     <>
       {/* The overview's head and the Deployments title row are their own titles (the top bar says where it is). */}
-      {(home || route.at === 'deployments') && inShell ? null : (
+      {(home || route.at === 'deployments' || route.at === 'secrets') && inShell ? null : (
         <PathBar
           path={pathOf(route, status)}
           status={status}
@@ -563,11 +570,11 @@ function EnvPage(props: ManageProps) {
           end={inShell ? undefined : <Fresh host={host} status={status} narrow={narrow} />}
         >
           {/* The overview says its state and address under the bar (the head; a phone's Live now card). */}
-          {chip && !home ? <StateChip live={chip} /> : null}
+          {chip && !home && !(record && isFailedDeploy(record)) ? <StateChip live={chip} /> : null}
         </PathBar>
       )}
       <div
-        className={`iii-cloud-body iii-cloud-mng iii-cloud-scroll${(route.at === 'env' && !route.deploy) || route.at === 'deployments' ? ' iii-cloud-place' : ''}`}
+        className="iii-cloud-body iii-cloud-mng iii-cloud-scroll iii-cloud-place"
         data-page={route.at === 'env' ? (route.deploy ? 'record' : 'env') : route.at}
       >
         {body}

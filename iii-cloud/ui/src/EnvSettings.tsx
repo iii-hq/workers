@@ -39,7 +39,7 @@ import { ConfigHistory } from './ConfigHistory'
 import { preselected, valuesPlan } from './findings'
 import { useActions } from './hub'
 import { plainMessage, plural, servingDeploy, valueMessage, when } from './model'
-import { ErrorPanel, Mono, Notice, useDraft } from './parts'
+import { ErrorPanel, Mono, Notice, PlaceTitle, useDraft } from './parts'
 import type { EnvTabProps } from './route'
 import { SecretEntry } from './SecretEntry'
 import type { SaveItem, SecretRequest, Status, ValueItem, Values, ValuesSaved, WorkerError } from './types'
@@ -358,24 +358,25 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
       />
     )
 
+  const tail = `${missing ? ` · ${missing} not set` : ''}${optional ? ` · ${optional} optional ${optional === 1 ? "one isn't" : "ones aren't"} set` : ''}`
   return (
     <div className="iii-cloud-set">
-      <div className="iii-cloud-set-head">
-        <div className="iii-cloud-rec-title">
-          <h2 className="iii-cloud-h">Secrets and variables</h2>
-          <p className="iii-cloud-desc">
-            {v ? (
-              <>
-                <Mono>{v.manifest}</Mono>{' '}
-                {v.items.length ? `reads ${plural(v.items.length, 'name')}` : 'reads no names'} in {c.envName}
-              </>
-            ) : (
-              `${plural(rows.length, 'name')} in ${c.envName}`
-            )}
-            {missing ? ` · ${missing} not set` : ''}
-            {optional ? ` · ${optional} optional ${optional === 1 ? "one isn't" : "ones aren't"} set` : ''}
-          </p>
-        </div>
+      <PlaceTitle
+        title="Secrets & variables"
+        line={
+          v ? (
+            <>
+              <Mono>{v.manifest}</Mono> {v.items.length ? `reads ${plural(v.items.length, 'name')}` : 'reads no names'}{' '}
+              in {c.envName}
+              {tail}
+            </>
+          ) : loading ? (
+            ''
+          ) : (
+            `${plural(rows.length, 'name')} in ${c.envName}${tail}`
+          )
+        }
+      >
         <span className="iii-cloud-row">
           <Button size="sm" variant="secondary" disabled={!v || readOnly} onClick={() => setPasting(true)}>
             Paste a .env
@@ -390,7 +391,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
             Add
           </Button>
         </span>
-      </div>
+      </PlaceTitle>
       {v && readOnly ? <ReadOnly host={host} status={status} values={v} /> : null}
       {offered.length ? (
         <Notice

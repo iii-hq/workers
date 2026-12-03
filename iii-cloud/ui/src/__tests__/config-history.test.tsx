@@ -141,7 +141,7 @@ describe('a failed read', () => {
       },
     )
     expect(text()).toContain("Couldn't read the configuration history from iii cloud")
-    expect(text()).toContain('Secrets and variables')
+    expect(text()).toContain('Secrets & variables')
   })
 })
 

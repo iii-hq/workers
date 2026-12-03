@@ -57,9 +57,11 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
     expect(el.querySelector('section[aria-label="Live now"]')).toBeNull()
     // While the window is open the machines and the health are read once; the machines stream and its snapshots follow (follow.test.tsx).
     expect(reads(h).filter((p) => /\/(machines|health)$/.test(p)).length).toBe(2)
+    // The log counts beside Logs are read in the window too: they do not vanish for its 10 minutes.
+    expect(reads(h).filter((p) => /logs\/histogram$/.test(p)).length).toBe(1)
 
     // The deployments are their own place (canvas Ov6): there, then back to the overview.
-    await click(btn('All deployments'))
+    await click(btn('View deployments'))
     await settle()
     expect(rows().map((r) => r.querySelector('.iii-cloud-mono')?.textContent)).toEqual(['#6', '#5', '#3', '#2'])
     expect(rowOf(6)?.textContent).toContain('3 min 14 s')
@@ -71,9 +73,11 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
     expect(rowOf(2)?.querySelector('[data-state=failed]')).not.toBeNull()
     expect(rowOf(6)?.querySelector('.iii-cloud-sbar')?.hasAttribute('data-past')).toBe(false)
     expect(rowOf(5)?.querySelector('.iii-cloud-sbar')?.hasAttribute('data-past')).toBe(true)
-    // "Roll back" on the previous deploy that went live, and only there.
+    // "Roll back" on the previous deploy that went live, and only there; every other record has Open.
     expect([...el.querySelectorAll('li.iii-cloud-dep button')].map((b) => b.getAttribute('aria-label'))).toEqual([
+      'Open deployment #6',
       'Roll back to #5',
+      'Open deployment #3',
       'Open deployment #2',
     ])
     await click(row('Overview'))
@@ -184,17 +188,15 @@ describe('board 4: a deployment that did not start here', () => {
     expect(el.querySelector('section[aria-label="Workers"]')?.textContent).toContain('11 of 11 up')
 
     expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-label')?.textContent).toBe('Next')
-    // How dev deploys is said beside the card now that the strip has the machines and the logs.
+    // No board draws how dev deploys beside the card (Ov1-Ov4).
     expect(live).not.toContain('Deploys from')
-    expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-aside')?.textContent).toBe(
-      "Deploys from this machine, after the check.A push to dev's branch deploys without it.",
-    )
+    expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-aside')).toBeNull()
     // Going: no way back is drawn; the window of #7 is long over, so nothing is watched: the machines are read once.
     expect(btn('Roll back to #5')).toBeNull()
     expect(el.querySelector('section[aria-label^="Watching"]')).toBeNull()
     expect(reads(h).filter((p) => /machines/.test(p))).toHaveLength(1)
 
-    await click(btn('All deployments'))
+    await click(btn('View deployments'))
     await settle()
     expect(rows().map((r) => r.querySelector('.iii-cloud-mono')?.textContent)).toEqual(['#8', '#7', '#6', '#5'])
     expect(rowOf(8)?.textContent).toContain('Deploying')

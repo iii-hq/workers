@@ -157,11 +157,12 @@ describe('the environment page on a phone (Phone-Env)', () => {
     expect(card?.textContent).toMatch(/Deployment#\d+ · \w{7}/)
     expect(el.querySelector('[aria-label="Workers"]')).not.toBeNull()
     // Activity follows (the deployments are their own place); the secrets are under it.
-    expect(el.querySelector('[aria-label="Activity"] .iii-cloud-depfoot')?.textContent).toContain(
-      'Secrets and variables',
-    )
-    // How the environment gets a deploy is beside Next, under its text on a phone.
-    expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-aside')?.textContent).toMatch(/^Deploys from /)
+    expect(el.querySelector('[aria-label="Activity"] .iii-cloud-depfoot')?.textContent).toContain('Secrets & variables')
+    // Workers is one row on a phone (Ov3): its groups open under it.
+    expect(el.querySelector('[aria-label="Workers"] .iii-cloud-workrow-head')?.textContent).toContain('up')
+    expect(el.querySelector('[aria-label="Workers"] .iii-cloud-wgroups')).toBeNull()
+    // Nothing draws how the environment deploys beside Next (Ov1-Ov4).
+    expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-aside')).toBeNull()
   })
 })
 
@@ -281,14 +282,21 @@ describe('the top bar and the places (canvas Ov1, Ov6, Ov7)', () => {
   })
 
   it('one going on: a strip over the deployment that serves; View deployments opens the place (canvas Ov2)', async () => {
-    await board('next-elsewhere')
+    await board('manage-overview-deploying')
     await settle()
     const strip = el.querySelector('.iii-cloud-depgoing')?.textContent ?? ''
-    expect(strip).toContain('#8 In progress')
-    expect(strip).toMatch(/so far · started by bruno at \d{1,2}:\d{2}/)
-    expect(strip).toContain('dev keeps serving #7 until #8 is live')
+    expect(strip).toContain('#6 In progress')
+    expect(strip).toMatch(/so far · started by you at \d{1,2}:\d{2}/)
+    expect(strip).toContain('dev keeps serving #')
     await click(btn('View deployments'))
-    expect(place()).toBe('Deployments#8')
+    expect(place()).toBe('Deployments#6')
+  })
+
+  it("a push from elsewhere draws its progress once: in the Next card, not also in the deployment card's strip", async () => {
+    await board('next-elsewhere')
+    await settle()
+    expect(el.querySelector('section[aria-label=Next] .iii-cloud-sbar')).not.toBeNull()
+    expect(el.querySelector('.iii-cloud-depgoing')).toBeNull()
   })
 })
 

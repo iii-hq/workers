@@ -173,7 +173,13 @@
 /* Centred in the pane, as the board (the body's own rule only caps the width). */
 [data-iii-ui='iii-cloud'] .iii-cloud-failure {
   gap: 14px;
-  margin-inline: auto;
+}
+/* A deployment's record (canvas Ov6): its title row leads with the back link on the title's line, in the place's width. */
+[data-iii-ui='iii-cloud'] .iii-cloud-placehead:has(> .iii-cloud-backlink) {
+  padding: 24px 24px 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-placehead > .iii-cloud-backlink {
+  align-self: center;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-failure .iii-cloud-h {
   line-height: 1.4;

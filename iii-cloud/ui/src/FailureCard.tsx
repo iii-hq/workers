@@ -226,6 +226,7 @@ export function FailedActions({
       deploy={deploy}
       go={go}
       note={false}
+      label="Ask your agent to fix it"
       variant={isSet ? 'secondary' : 'primary'}
     />
   )
@@ -239,6 +240,7 @@ export function FailedActions({
   }
   return (
     <>
+      {agent}
       {fix ? (
         <Button variant="secondary" onClick={() => go?.({ at: 'deploy', env: deploy.environment_id })}>
           Open the check
@@ -247,7 +249,6 @@ export function FailedActions({
       <Button variant="secondary" onClick={() => go?.({ at: 'logs', env: deploy.environment_id, deploy: deploy.id })}>
         {`Read #${deploy.number}'s logs`}
       </Button>
-      {agent}
       {retry('ghost')}
     </>
   )
@@ -520,7 +521,7 @@ export function FailureCard({
                 {missing ? `Set ${missing} in ${env}, then deploy #${deploy.number} again.` : diag.nextStep}
               </p>
               {missing || bar ? null : (
-                <p className="iii-cloud-desc">Your agent can do this: use Fix with your agent.</p>
+                <p className="iii-cloud-desc">Your agent can do this: use Ask your agent to fix it.</p>
               )}
             </div>
           </div>

@@ -3,28 +3,34 @@
 // through `iii-cloud::api`; a read that fails or answers nothing hides its part.
 
 import type { Host } from '@iii-dev/console-ui'
-import { Panel, PanelHeader, Skeleton } from '@iii-dev/console-ui'
+import { EmptyState, Panel, PanelHeader, Skeleton } from '@iii-dev/console-ui'
 import {
   ArrowRight,
   Box,
+  ChevronDown,
   CircleCheck,
+  CirclePause,
   CircleX,
+  Clock,
   Database,
+  ExternalLink,
   HardDrive,
   Layers,
   ListOrdered,
   LoaderCircle,
   type LucideIcon,
+  Plus,
   Rocket,
   RotateCw,
   SlidersHorizontal,
+  Undo2,
 } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useCloud } from './api'
-import { ago, plural, sha7, type Tone } from './model'
-import { Dot, Mono, NewTabHint, SectionCard, StatePill } from './parts'
+import { ago, cap, deployOrigin, plural, sha7, type Tone } from './model'
+import { Dot, Mono, monoShas, NewTabHint, SectionCard, StatePill } from './parts'
 import type { Route } from './route'
-import type { Activity, CloudPlan, Health, LogHistogram, Machines, PlanIssue, Resources, Status } from './types'
+import type { Activity, CloudPlan, Health, Machines, PlanIssue, Resources, Status } from './types'
 
 /** The plan of a branch that deploys by pull request: its blocking issues, or null when it can deploy (or isn't read). */
 export function usePlanBlock(host: Host, status: Status, envId: string, read: boolean) {
@@ -98,94 +104,6 @@ export function PlanIssues({ issues }: { issues: PlanIssue[] }) {
   )
 }
 
-// ---- the Live now strip's two new cells ----
-
-/** "1 group · 1x · 1 replica", and the room the plan leaves. */
-export function MachinesCell({ machines }: { machines: Machines | null }) {
-  if (!machines?.groups.length) return null
-  const g = machines.groups
-  const sizes = [...new Set(g.map((x) => x.effective_size ?? x.size))]
-  const replicas = g.reduce((n, x) => n + x.replicas.current, 0)
-  const l = machines.limits
-  return (
-    <div className="iii-cloud-cell">
-      <span className="iii-cloud-cell-label">Machines</span>
-      <span className="iii-cloud-cell-value">
-        {`${plural(g.length, 'group')} · ${sizes.join(', ')} · ${plural(replicas, 'replica')}`}
-      </span>
-      {l ? (
-        <span className="iii-cloud-desc">{`room for ${plural(l.groups, 'group')}, up to ${l.sizes[l.sizes.length - 1]}`}</span>
-      ) : null}
-    </div>
-  )
-}
-
-/** Errors and warnings of the last 7 days: one bar per bucket, the errors at its top, and the way to read them. */
-export function LogsCell({
-  envId,
-  histogram,
-  go,
-}: {
-  envId: string
-  histogram: LogHistogram | null
-  go: (r: Route) => void
-}) {
-  if (!histogram?.buckets.length) return null
-  const b = histogram.buckets
-  const errors = b.reduce((n, x) => n + x.error, 0)
-  const warns = b.reduce((n, x) => n + x.warn, 0)
-  const top = Math.max(1, ...b.map((x) => x.error + x.warn))
-  const days = Math.round((b.length * histogram.step_seconds) / 86_400)
-  const hours = Math.round(histogram.step_seconds / 3600)
-  return (
-    <div className="iii-cloud-cell">
-      <span className="iii-cloud-cell-label">{`Logs, last ${plural(days, 'day')}`}</span>
-      <span
-        className="iii-cloud-spark"
-        role="img"
-        aria-label={`Warnings and errors per ${plural(hours, 'hour')}, last ${plural(days, 'day')}: ${plural(warns, 'warning')} and ${plural(errors, 'error')}`}
-      >
-        {b.map((x) => {
-          const h = x.error + x.warn
-          return (
-            <span
-              key={x.start}
-              className="iii-cloud-spark-bar"
-              data-empty={h ? undefined : ''}
-              style={h ? { height: `${Math.max(3, Math.round((h / top) * 22))}px` } : undefined}
-            >
-              {x.error ? (
-                <span
-                  className="iii-cloud-spark-err"
-                  style={{ height: `${Math.max(2, Math.round((x.error / h) * 100))}%` }}
-                />
-              ) : null}
-            </span>
-          )
-        })}
-      </span>
-      <span className="iii-cloud-desc">
-        {errors || warns ? (
-          <>
-            {errors ? <span className="iii-cloud-alert-text">{plural(errors, 'error')}</span> : 'no errors'}
-            {` · ${plural(warns, 'warning')}`}
-            {' · '}
-            <button
-              type="button"
-              className="iii-cloud-linkbtn"
-              onClick={() => go({ at: 'logs', env: envId, level: 'warn' })}
-            >
-              Read them
-            </button>
-          </>
-        ) : (
-          'no errors or warnings'
-        )}
-      </span>
-    </div>
-  )
-}
-
 // ---- beside the deployments ----
 
 /** A group's workers shown before "Show more": a group of dozens stays a few lines tall. */
@@ -196,12 +114,16 @@ export function WorkersPanel({
   health,
   machines,
   restartUrl,
+  narrow,
 }: {
   health: Health | null
   machines: Machines | null
   /** The environment in the console: a restart or a new size is made there, never from this page. */
   restartUrl?: string | null
+  /** A phone (canvas Ov3): the card is one tappable row; its groups open under it. */
+  narrow?: boolean
 }) {
+  const [folded, setFolded] = useState(true)
   // The groups whose every worker shows; the others show the first CHIPS, those in trouble first.
   const [opened, setOpened] = useState<string[]>([])
   if (!health?.workers?.length) return null
@@ -211,6 +133,89 @@ export function WorkersPanel({
   const trouble = up < ws.length || ws.some(restarts)
   // One card per machine group, as iii cloud's console shows them: its state, its machines and its workers.
   const groups = [...new Set(ws.map((w) => w.group ?? ''))].sort()
+  const groupsOf = (
+    <div className="iii-cloud-wgroups">
+      {groups.map((g) => {
+        const mine = ws.filter((w) => (w.group ?? '') === g)
+        const m = machines?.groups.find((x) => x.name === g)
+        const down = mine.filter((w) => !w.ready).length
+        const all = opened.includes(g)
+        const hidden = Math.max(0, mine.length - CHIPS)
+        const shown = [...mine.filter((w) => !w.ready || restarts(w)), ...mine.filter((w) => w.ready && !restarts(w))]
+        const state: { label: string; tone: Tone } = down
+          ? { label: `${down} not ready`, tone: 'alert' }
+          : mine.some(restarts)
+            ? { label: 'Restarting', tone: 'warn' }
+            : { label: 'Running', tone: 'ok' }
+        return (
+          <section key={g} className="iii-cloud-wgroup" aria-label={g ? `Group ${g}` : 'No group'}>
+            <span className="iii-cloud-wgroup-head">
+              <span className="iii-cloud-strong">{g || 'No group'}</span>
+              <StatePill state={state} />
+            </span>
+            {m ? (
+              <span className="iii-cloud-desc">{`${plural(m.replicas.current, 'machine')} · ${m.effective_size ?? m.size}`}</span>
+            ) : null}
+            <ul className="iii-cloud-wchips">
+              {(all ? shown : shown.slice(0, CHIPS)).map((w) => (
+                <li key={w.worker} className="iii-cloud-wchip">
+                  {!w.ready ? <Dot tone="alert" /> : restarts(w) ? <Dot tone="warn" /> : null}
+                  {w.restarts ? `${w.worker} (${w.restarts})` : w.worker}
+                </li>
+              ))}
+              {hidden ? (
+                <li>
+                  <button
+                    type="button"
+                    className="iii-cloud-linkbtn iii-cloud-wmore"
+                    aria-expanded={all}
+                    onClick={() => setOpened(all ? opened.filter((x) => x !== g) : [...opened, g])}
+                  >
+                    {all ? 'Show less' : `Show ${hidden} more`}
+                  </button>
+                </li>
+              ) : null}
+            </ul>
+          </section>
+        )
+      })}
+    </div>
+  )
+  if (narrow) {
+    return (
+      <Panel className="iii-cloud-panel iii-cloud-workrow" role="region" aria-label="Workers">
+        <button
+          type="button"
+          className="iii-cloud-workrow-head"
+          aria-expanded={!folded}
+          onClick={() => setFolded(!folded)}
+        >
+          <span className="iii-cloud-twolines">
+            <span className="iii-cloud-strong">Workers</span>
+            <span className="iii-cloud-desc">{`${up} of ${ws.length} up`}</span>
+          </span>
+          {folded ? <ArrowRight aria-hidden /> : <ChevronDown aria-hidden />}
+        </button>
+        {folded ? null : (
+          <>
+            {groupsOf}
+            {restartUrl ? (
+              <a
+                className="iii-cloud-linkbtn iii-cloud-headlink iii-cloud-workrow-link"
+                href={restartUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {trouble ? 'Restart in iii cloud' : 'Adjust size in iii cloud'}
+                <ExternalLink aria-hidden />
+                <NewTabHint />
+              </a>
+            ) : null}
+          </>
+        )}
+      </Panel>
+    )
+  }
   return (
     <Panel className="iii-cloud-panel" role="region" aria-label="Workers">
       <PanelHeader className="iii-cloud-panel-head">
@@ -225,52 +230,7 @@ export function WorkersPanel({
           </a>
         ) : null}
       </PanelHeader>
-      <div className="iii-cloud-wgroups">
-        {groups.map((g) => {
-          const mine = ws.filter((w) => (w.group ?? '') === g)
-          const m = machines?.groups.find((x) => x.name === g)
-          const down = mine.filter((w) => !w.ready).length
-          const all = opened.includes(g)
-          const hidden = Math.max(0, mine.length - CHIPS)
-          const shown = [...mine.filter((w) => !w.ready || restarts(w)), ...mine.filter((w) => w.ready && !restarts(w))]
-          const state: { label: string; tone: Tone } = down
-            ? { label: `${down} not ready`, tone: 'alert' }
-            : mine.some(restarts)
-              ? { label: 'Restarting', tone: 'warn' }
-              : { label: 'Running', tone: 'ok' }
-          return (
-            <section key={g} className="iii-cloud-wgroup" aria-label={g ? `Group ${g}` : 'No group'}>
-              <span className="iii-cloud-wgroup-head">
-                <span className="iii-cloud-strong">{g || 'No group'}</span>
-                <StatePill state={state} />
-              </span>
-              {m ? (
-                <span className="iii-cloud-desc">{`${plural(m.replicas.current, 'machine')} · ${m.effective_size ?? m.size}`}</span>
-              ) : null}
-              <ul className="iii-cloud-wchips">
-                {(all ? shown : shown.slice(0, CHIPS)).map((w) => (
-                  <li key={w.worker} className="iii-cloud-wchip">
-                    {!w.ready ? <Dot tone="alert" /> : restarts(w) ? <Dot tone="warn" /> : null}
-                    {w.restarts ? `${w.worker} (${w.restarts})` : w.worker}
-                  </li>
-                ))}
-                {hidden ? (
-                  <li>
-                    <button
-                      type="button"
-                      className="iii-cloud-linkbtn iii-cloud-wmore"
-                      aria-expanded={all}
-                      onClick={() => setOpened(all ? opened.filter((x) => x !== g) : [...opened, g])}
-                    >
-                      {all ? 'Show less' : `Show ${hidden} more`}
-                    </button>
-                  </li>
-                ) : null}
-              </ul>
-            </section>
-          )
-        })}
-      </div>
+      {groupsOf}
     </Panel>
   )
 }
@@ -319,24 +279,22 @@ export function DataPanel({ host, status, envId }: { host: Host; status: Status;
 
 const SHOWN = 6
 
-const ACT_ICON: Record<string, LucideIcon> = {
-  check: CircleCheck,
-  failed: CircleX,
-  running: LoaderCircle,
-  settings: SlidersHorizontal,
-  restart: RotateCw,
-  deployment: Rocket,
+type Mark = 'ok' | 'warn' | 'alert'
+/** An entry's round icon and the mark on it (canvas Ov5): the kind says what happened, the mark how it went. */
+const ACT_KIND: [RegExp, LucideIcon, Mark?][] = [
+  [/fail|crashloop/, CircleX, 'alert'],
+  [/need_action/, CirclePause, 'warn'],
+  [/rollback/, Undo2],
+  [/expire/, Clock],
+  [/restart/, RotateCw, 'warn'],
+  [/environment\.create/, Plus],
+  [/environment\.update|settings|domain/, SlidersHorizontal],
+  [/ready/, Rocket, 'ok'],
+]
+const actKind = (type: string): [LucideIcon, Mark?] => {
+  const k = ACT_KIND.find(([re]) => re.test(type))
+  return k ? [k[1], k[2]] : [Rocket]
 }
-const actIcon = (type: string) =>
-  ACT_ICON[
-    /fail|expire|crashloop/.test(type)
-      ? 'failed'
-      : /restart/.test(type)
-        ? 'restart'
-        : /environment\.update|settings|domain/.test(type)
-          ? 'settings'
-          : 'deployment'
-  ]
 
 /** This machine's check of the environment, as an Activity row: what it found, and how it ran. */
 function checkRow(c: NonNullable<Status['check']>) {
@@ -358,13 +316,18 @@ function checkRow(c: NonNullable<Status['check']>) {
     ]
       .filter(Boolean)
       .join(' · '),
-    icon: running ? ACT_ICON.running : c.ready ? ACT_ICON.check : ACT_ICON.failed,
+    icon: (running ? [LoaderCircle] : c.ready ? [CircleCheck, 'ok'] : [CircleX, 'alert']) as [LucideIcon, Mark?],
   }
 }
 
+/** Who did it, as the activity API says its kind: a person by name, an API key, else iii cloud itself. */
+const actorOf = (a: Activity['entries'][number]['actor'], me: string | undefined) =>
+  a.type === 'user' ? (a.id && a.id === me ? 'You' : a.name) : a.type === 'api_key' ? 'An API key' : 'iii cloud'
+
 /**
- * What happened to the environment, newest first (canvas Ov1): this machine's check, then iii cloud's own log (who
- * started a deploy, what went live, waited, failed or expired, a change of settings). "All deployments" opens the place.
+ * What happened to the environment, newest first (canvas Ov1, Ov5): this machine's check, then iii cloud's own log
+ * for this environment, one entry per deployment, in the state it is now. "All deployments" opens the place.
+ * ponytail: iii cloud's entries don't say a push from GitHub apart from any other system action, so both read "iii cloud".
  */
 export function ActivityPanel({
   host,
@@ -381,65 +344,114 @@ export function ActivityPanel({
 }) {
   const team = status.project?.team?.id
   const cp = status.project?.cloud_project?.id
-  const a = useCloud<Activity>(host, status, null, team && cp ? `/teams/${team}/projects/${cp}/activity` : null)
-  // "#19 started" adds nothing to who started it: the start of a deployment is left out.
-  const mine = a.data?.entries.filter((e) => e.environment_id === envId && e.type !== 'deployment.start') ?? []
+  const a = useCloud<Activity>(
+    host,
+    status,
+    null,
+    team && cp ? `/teams/${team}/projects/${cp}/activity?environment=${envId}` : null,
+  )
   const me = status.connection.user?.id
   const c = status.check?.environment_id === envId ? status.check : null
   const env = status.project?.environments.find((e) => e.id === envId)?.name ?? 'this environment'
+  // Newest first: the first entry of a deployment is its state now; the rest of its life is left out.
+  const seen = new Set<string>()
+  const mine = (a.data?.entries ?? []).filter((e) => {
+    const n = e.type.startsWith('deployment.') ? e.summary.match(/#(\d+)/)?.[1] : undefined
+    if (!n || seen.has(n)) return !n
+    seen.add(n)
+    return true
+  })
   const rows = [
     ...(c ? [checkRow(c)] : []),
     ...mine.map((e) => {
-      const said = e.summary.replace(/\.$/, '').replace(/\b[Dd]eployment #/g, '#')
-      const who = e.actor.type !== 'user' ? 'iii cloud' : e.actor.id && e.actor.id === me ? 'You' : e.actor.name
+      const n = e.type.startsWith('deployment.') ? Number(e.summary.match(/#(\d+)/)?.[1]) : 0
+      const local = n ? status.deploys.find((d) => d.environment_id === envId && d.number === n) : undefined
+      const who = actorOf(e.actor, me)
       return {
         id: e.id,
         at: e.at,
         who,
-        what: `${said.charAt(0).toUpperCase()}${said.slice(1)}.`,
-        sub: '',
-        icon: actIcon(e.type),
+        what: e.summary,
+        sub: local ? cap(deployOrigin(status, local).line) : '',
+        icon: actKind(e.type),
       }
     }),
   ]
     .sort((x, y) => Date.parse(y.at) - Date.parse(x.at))
     .slice(0, SHOWN)
+  const asking = a.loading && !a.data
   return (
     <Panel className="iii-cloud-panel" role="region" aria-label="Activity">
       <PanelHeader className="iii-cloud-panel-head">
         <span>Activity</span>
-        <button
-          type="button"
-          className="iii-cloud-linkbtn iii-cloud-headlink"
-          onClick={() => go({ at: 'deployments', env: envId })}
-        >
-          All deployments
-          <ArrowRight aria-hidden />
-        </button>
+        {rows.length ? (
+          <button
+            type="button"
+            className="iii-cloud-linkbtn iii-cloud-headlink"
+            onClick={() => go({ at: 'deployments', env: envId })}
+          >
+            All deployments
+            <ArrowRight aria-hidden />
+          </button>
+        ) : null}
       </PanelHeader>
       {rows.length ? (
         <ol className="iii-cloud-activity">
-          {rows.map((r) => (
-            <li key={r.id} className="iii-cloud-actrow">
-              <span className="iii-cloud-acticon" aria-hidden>
-                <r.icon />
-              </span>
-              <span className="iii-cloud-twolines">
-                <span className="iii-cloud-acttext">
-                  <span className="iii-cloud-strong">{r.who}</span>
-                  {` · ${r.what}`}
+          {rows.map((r) => {
+            const [Icon, mark] = r.icon
+            return (
+              <li key={r.id} className="iii-cloud-actrow">
+                <span className="iii-cloud-acticon" data-mark={mark} aria-hidden>
+                  <Icon />
                 </span>
-                {r.sub ? <span className="iii-cloud-desc">{r.sub}</span> : null}
+                <span className="iii-cloud-twolines">
+                  <span className="iii-cloud-acttext">
+                    <span className="iii-cloud-strong">{r.who}</span>
+                    {' · '}
+                    {monoShas(r.what)}
+                  </span>
+                  {r.sub ? <span className="iii-cloud-desc">{r.sub}</span> : null}
+                </span>
+                <span className="iii-cloud-desc iii-cloud-actwhen">{ago(r.at)}</span>
+              </li>
+            )
+          })}
+        </ol>
+      ) : asking ? (
+        <ol className="iii-cloud-activity" aria-busy="true" aria-label="Reading the activity">
+          {[0, 1, 2].map((n) => (
+            <li key={n} className="iii-cloud-actrow">
+              <Skeleton className="iii-cloud-actskel-icon" />
+              <span className="iii-cloud-twolines">
+                <Skeleton className="iii-cloud-actskel-line" />
+                <Skeleton className="iii-cloud-actskel-line" data-short="" />
               </span>
-              <span className="iii-cloud-desc iii-cloud-actwhen">{ago(r.at)}</span>
             </li>
           ))}
         </ol>
-      ) : a.loading ? (
-        <Skeleton className="iii-cloud-skeleton-row" />
+      ) : a.error ? (
+        <EmptyState
+          compact
+          title="iii cloud didn't answer"
+          description={`${env}'s activity can't be listed right now.`}
+          action={{ label: 'Try again', onClick: a.refetch }}
+        />
       ) : (
-        <p className="iii-cloud-desc iii-cloud-panel-pad">{`Nothing here yet: ${env} has no checks or deployments.`}</p>
+        <EmptyState
+          compact
+          icon={Clock}
+          title={`Nothing here yet: ${env} has no checks or deployments`}
+          description={`The first check of ${env} shows here, then each deployment.`}
+        />
       )}
+      {rows.length && a.error ? (
+        <p className="iii-cloud-desc iii-cloud-panel-pad" role="status">
+          {"iii cloud didn't answer: its deployments aren't listed. "}
+          <button type="button" className="iii-cloud-linkbtn" onClick={a.refetch}>
+            Try again
+          </button>
+        </p>
+      ) : null}
       {foot ? <div className="iii-cloud-depfoot">{foot}</div> : null}
     </Panel>
   )

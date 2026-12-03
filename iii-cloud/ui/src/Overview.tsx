@@ -35,12 +35,15 @@ export function OverviewHead({
   envId,
   live,
   first,
+  serving = true,
 }: {
   status: Status
   envId: string
   live: Live | null
   /** Nothing deployed and nothing checked (canvas Ov18): the line says where it deploys from. */
   first?: boolean
+  /** Something is live: only then is there a site to visit. */
+  serving?: boolean
 }) {
   const p = status.project
   const env = p?.environments.find((e) => e.id === envId)
@@ -82,7 +85,7 @@ export function OverviewHead({
           <NewTabHint />
         </a>
       ) : null}
-      {url ? (
+      {url && serving ? (
         <a className="iii-cloud-ovlink" data-primary="" href={url} target="_blank" rel="noreferrer">
           Visit
           <ExternalLink aria-hidden />
@@ -139,7 +142,18 @@ export function DeploymentCard({
   if (!serving) return null
   // One going on: a strip under the header says where it is and when it should be live (canvas Ov2).
   // One held for an action is the Next card's: it waits, it does not go.
-  const going = status.deploys.find((d) => d.environment_id === envId && d.outcome === 'running' && !needsAction(d))
+  const running = status.deploys.find((d) => d.environment_id === envId && d.outcome === 'running' && !needsAction(d))
+  // A push from elsewhere shows its progress in the Next card (Ov4): the strip would draw it twice.
+  const going =
+    running &&
+    deployOrigin(
+      status,
+      running,
+      feed?.deployments.find((d) => d.id === running.id),
+      members,
+    ).from !== 'push'
+      ? running
+      : undefined
   let goingLine = ''
   if (going) {
     const parts = bars.parts(going)
@@ -347,12 +361,16 @@ export function DeploymentCard({
 }
 
 /** The Deployment card of an environment that has nothing deployed (canvas Ov18). */
-export function NotDeployedCard({ env }: { env: { name: string; branch: string } }) {
+export function NotDeployedCard({ env }: { env: { name: string; branch: string; production?: boolean } }) {
   return (
     <SectionCard title="Deployment" flush>
       <div className="iii-cloud-notdeployed">
         <span>Not deployed yet</span>
-        <span className="iii-cloud-desc">{`The first deployment starts after the check passes. ${env.name} deploys from ${env.branch}.`}</span>
+        <span className="iii-cloud-desc">
+          {env.production
+            ? `It deploys when a pull request into ${env.branch} is merged.`
+            : `The first deployment starts after the check passes. ${env.name} deploys from ${env.branch}.`}
+        </span>
       </div>
     </SectionCard>
   )

@@ -1,5 +1,5 @@
 import type { Host } from '@iii-dev/console-ui'
-import { Button, Panel, PanelHeader, Skeleton } from '@iii-dev/console-ui'
+import { Button, PanelHeader } from '@iii-dev/console-ui'
 import {
   ArrowUp,
   Ban,
@@ -18,14 +18,13 @@ import {
   RotateCcw,
   TriangleAlert,
 } from 'lucide-react'
-import { type CSSProperties, type ReactNode, useEffect } from 'react'
+import { type ReactNode, useEffect } from 'react'
 import { AutoButton } from './AutoButton'
 import { useCloud } from './api'
 import { clock } from './asked'
 import { retryPayload } from './CheckStage'
 import { sameCommit } from './commits'
-import { useMembers } from './EnvDeploys'
-import { type Again, LogsCell, MachinesCell } from './EnvSide'
+import type { Again } from './EnvSide'
 import { FixButton } from './FailureCard'
 import { needsYou } from './findings'
 import { useMachinesStream } from './follow'
@@ -47,7 +46,6 @@ import {
   failureWords,
   isFailedDeploy,
   LIST_SHOWN,
-  liveOf,
   minutesLabel,
   needsAction,
   plural,
@@ -62,15 +60,12 @@ import {
   WATCH_MS,
   waitsFor,
   watchOf,
-  wayOf,
   wentLiveOf,
   when,
   workingOnIds,
 } from './model'
 import {
   Dot,
-  ErrorPanel,
-  Mono,
   monoShas,
   NewTabHint,
   SectionCard as Section,
@@ -79,7 +74,7 @@ import {
   uncommittedCount,
   useNow,
 } from './parts'
-import type { EnvTabProps, Route } from './route'
+import type { Route } from './route'
 import { barScale, StageBar } from './StageBar'
 import type {
   CloudCommit,
@@ -94,7 +89,6 @@ import type {
   PlanIssue,
   Status,
   Values,
-  WorkerError,
 } from './types'
 
 // The deployment types, the one-source functions and the Feeds context live in the foundation; re-exported
@@ -477,13 +471,13 @@ export function nextAction(
       state: 'deploy',
       wait: true,
       primary: true,
-      title: `${plural(notServed.length, 'commit')} on ${branch ?? 'your branch'} ${notServed.length === 1 ? "isn't" : "aren't"} on ${name}`,
-      detail: `${sha7(top.sha)} ${top.message.split('\n')[0]}${rest ? ` · ${rest}` : ''}${away ? `. Deploying ${branch ?? 'the branch'} brings back deployment #${away.number}, which the rollback replaced.` : ''}`,
+      title: `${plural(notServed.length, 'commit')} on ${branch ?? 'your branch'} ${notServed.length === 1 ? "isn't" : "aren't"} on ${name} · ${sha7(top.sha)} ${top.message.split('\n')[0]}`,
+      detail: `${rest ? `${cap(rest)}. ` : ''}The check runs it here first, the way iii cloud will.${away ? ` Deploying ${branch ?? 'the branch'} brings back deployment #${away.number}, which the rollback replaced.` : ''}`,
       action: { label: `Deploy to ${name}`, kind: 'check' },
     }
   }
 
-  if (!live && env && !env.production && !mine.length && !opts.cloud?.length) {
+  if (!live && !c && env && !env.production && !mine.length && !opts.cloud?.length) {
     // Nothing deployed, nothing checked (a branch with commits to deploy was the case above): the first check is next.
     return {
       state: 'empty',
@@ -553,7 +547,6 @@ export function NextCard({
   envId,
   next,
   go,
-  aside,
   buttons,
   children,
   again,
@@ -564,8 +557,6 @@ export function NextCard({
   envId: string
   next: Next
   go: (r: Route) => void
-  /** Beside the text, before the action: how the environment gets a deploy, when the strip has no room for it. */
-  aside?: ReactNode
   /** Replaces the card's one action: a state with several (a failed deploy) or a write of its own (promote). */
   buttons?: ReactNode
   /** Below the text, the card's full width: what blocks a deploy. */
@@ -638,7 +629,6 @@ export function NextCard({
           <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
           <p className="iii-cloud-desc">{monoShas(next.detail)}</p>
         </div>
-        {aside ? <p className="iii-cloud-desc iii-cloud-next-aside">{aside}</p> : null}
         {blocked ? (
           <p className="iii-cloud-desc iii-cloud-next-aside" role="status">
             {LOCKED_WHY}
@@ -740,199 +730,14 @@ export function servingLine(
   return `#${serving.number}, ${whose} rollback${back ? ` to #${back}` : ''}, ${since}`
 }
 
-/** How the environment gets a deploy, in two sentences (the strip's cell, or beside the Next card). */
-export function deploysFrom(status: Status, env: { name: string; production: boolean; branch: string }) {
-  const way = wayOf(status, env)
-  // The board's words for an assisted deploy that is already on its branch; the other ways keep theirs.
-  const board = way.way === 'assisted' && !way.own
-  const value = way.way === 'assisted' ? 'a checked deploy' : 'a pull request'
-  const detail =
-    way.way === 'pull_request'
-      ? `when one into ${status.pr?.base ?? env.branch} is merged`
-      : way.own
-        ? `the first one moves ${env.name} from ${env.branch} to its own branch, ${way.own}`
-        : `to ${env.branch}; a push to it from anywhere else deploys without the check`
-  return {
-    value,
-    detail,
-    cell: board
-      ? { value: 'This machine, after the check', detail: `a push to ${env.name}'s branch deploys without it` }
-      : way.way === 'pull_request'
-        ? { value: `A pull request into ${status.pr?.base ?? env.branch}`, detail: 'it deploys when it is merged' }
-        : { value: cap(value), detail },
-    aside: board
-      ? ['Deploys from this machine, after the check.', `A push to ${env.name}'s branch deploys without it.`]
-      : [`Deploys from ${value},`, `${detail}.`],
-  }
-}
-
 /** The environment's reads that the strip and the side share, made once: health, machines, the logs' histogram. */
-export function useEnvReads(host: Host, status: Status, envId: string, serving: boolean) {
+export function useEnvReads(host: Host, status: Status, envId: string, serving: boolean, logs = serving) {
   const health = useCloud<Health>(host, status, envId, serving ? '/health' : null)
   const machines = useCloud<Machines>(host, status, envId, serving ? '/machines' : null)
-  const histogram = useCloud<LogHistogram>(host, status, envId, serving ? '/logs/histogram' : null)
+  const histogram = useCloud<LogHistogram>(host, status, envId, logs ? '/logs/histogram' : null)
   return { health, machines: machines.data, histogram: histogram.data }
 }
 export type EnvReads = ReturnType<typeof useEnvReads>
-
-/**
- * Live now: one card of cells. Something serves: what, its health, its machines and its logs. Nothing does: how many
- * deploys there were, how the environment gets one, and its compose file.
- */
-export function LiveNow({
-  host,
-  status,
-  envId,
-  feed,
-  narrow,
-  reads,
-  go,
-}: Pick<EnvTabProps, 'host' | 'status' | 'envId'> & {
-  go: (r: Route) => void
-  feed: { data: DeploymentList | null; error: WorkerError | null }
-  /** A phone: one compact card (chip, address, what serves, how many workers are up). */
-  narrow?: boolean
-  reads: EnvReads
-}) {
-  const p = status.project
-  const env = p?.environments.find((e) => e.id === envId)
-  const serving = servingOf(status, envId, feed.data?.deployments)
-  const health = reads.health
-  const members = useMembers(host, status, feed.data)
-  if (!env) return null
-  // The worker names the compose file of the selected environment only.
-  const manifest = p?.environment?.id === env.id ? p.environment.manifest : null
-  const h = health.data ? healthOf(health.data, env.name) : null
-  const from = deploysFrom(status, env)
-  // The two sentences of the "Deploys from" cell; a phone's card says them in one line.
-  const words = { value: from.value, detail: from.detail }
-  if (narrow) {
-    const live = liveOf(feed.data?.deployments, feed.data?.next_cursor)
-    const url = p?.environment?.id === envId ? p.environment.url : null
-    return (
-      <Panel className="iii-cloud-panel iii-cloud-livecard" role="region" aria-label="Live now">
-        <span className="iii-cloud-row">
-          {live ? <StatePill state={live} /> : null}
-          {url ? (
-            <a className="iii-cloud-mono iii-cloud-url iii-cloud-link" href={url} target="_blank" rel="noreferrer">
-              {url.replace(/^https?:\/\//, '')}
-              <NewTabHint />
-            </a>
-          ) : null}
-        </span>
-        {feed.error ? (
-          <ErrorPanel error={feed.error} />
-        ) : !feed.data && !serving ? (
-          <Skeleton className="iii-cloud-skeleton-row" />
-        ) : serving ? (
-          <>
-            <span className="iii-cloud-text">
-              <Mono>{sha7(serving.sha)}</Mono> {serving.message?.split('\n')[0] ?? ''}
-            </span>
-            <span className="iii-cloud-desc">
-              deployment #{serving.number}, since {when(serving.since)}
-              {h ? ` · ${h.text}` : ''}
-            </span>
-          </>
-        ) : (
-          <span className="iii-cloud-text">Nothing is live yet</span>
-        )}
-        <span className="iii-cloud-desc">{`Deploys from ${words.value}, ${words.detail}`}</span>
-        {serving ? (
-          <button
-            type="button"
-            className="iii-cloud-linkbtn"
-            onClick={() => go({ at: 'logs', env: envId, level: 'warn' })}
-          >
-            Read the logs
-          </button>
-        ) : null}
-      </Panel>
-    )
-  }
-  // iii cloud's list when it is read (the worker's records keep the latest of the project only).
-  const mine: { created_at: string }[] =
-    feed.data?.deployments ?? status.deploys.filter((d) => d.environment_id === envId)
-  const oldest = mine[mine.length - 1]
-  const cells = serving
-    ? 2 + (reads.machines?.groups.length ? 1 : 0) + (reads.histogram?.buckets.length ? 1 : 0)
-    : 2 + (manifest ? 1 : 0)
-  return (
-    <Panel
-      className="iii-cloud-panel iii-cloud-live"
-      role="region"
-      aria-label="Live now"
-      style={{ '--iii-cloud-cells': cells } as CSSProperties}
-    >
-      <div className="iii-cloud-cell">
-        <span className="iii-cloud-cell-label">Serving</span>
-        {feed.error ? (
-          <ErrorPanel error={feed.error} />
-        ) : !feed.data && !serving ? (
-          <Skeleton className="iii-cloud-skeleton-row" />
-        ) : serving ? (
-          <>
-            <span className="iii-cloud-cell-value">
-              <Mono>{sha7(serving.sha)}</Mono> {serving.message?.split('\n')[0] ?? ''}
-            </span>
-            <span className="iii-cloud-desc">{servingLine(status, serving, feed.data, members)}</span>
-          </>
-        ) : (
-          <>
-            <span className="iii-cloud-cell-value">Nothing is live yet</span>
-            {oldest ? (
-              <span className="iii-cloud-desc">{`${plural(mine.length, 'deploy')}${feed.data?.next_cursor ? ' or more' : ''} since ${when(oldest.created_at)}; none is live`}</span>
-            ) : null}
-          </>
-        )}
-      </div>
-      {serving ? (
-        <>
-          <div className="iii-cloud-cell">
-            <span className="iii-cloud-cell-label">Health</span>
-            {health.error ? (
-              <span className="iii-cloud-cell-value">iii cloud did not answer</span>
-            ) : h && health.data ? (
-              <>
-                <span className="iii-cloud-cell-value">
-                  {h.tone === 'ok' ? null : <Dot tone={h.tone} />} {h.text}
-                </span>
-                <span className="iii-cloud-desc">
-                  {health.data.events
-                    ? (() => {
-                        const last = watchOf(health.data, serving.since).last
-                        return last ? `last restart ${clock(last)}` : `no restart since ${clock(serving.since)}`
-                      })()
-                    : `checked ${clock(health.data.checked_at)}`}
-                </span>
-              </>
-            ) : (
-              <Skeleton className="iii-cloud-skeleton-row" />
-            )}
-          </div>
-          <MachinesCell machines={reads.machines} />
-          <LogsCell envId={envId} histogram={reads.histogram} go={go} />
-        </>
-      ) : (
-        <>
-          <div className="iii-cloud-cell">
-            <span className="iii-cloud-cell-label">Deploys from</span>
-            <span className="iii-cloud-cell-value">{from.cell.value}</span>
-            <span className="iii-cloud-desc">{from.cell.detail}</span>
-          </div>
-          {manifest ? (
-            <div className="iii-cloud-cell">
-              <span className="iii-cloud-cell-label">Compose file</span>
-              <span className="iii-cloud-cell-value">
-                <Mono>{manifest}</Mono>
-              </span>
-            </div>
-          ) : null}
-        </>
-      )}
-    </Panel>
-  )
-}
 
 // ---- the watch: the first 10 minutes of what went live ----
 

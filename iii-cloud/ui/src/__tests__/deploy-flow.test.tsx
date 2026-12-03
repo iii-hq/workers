@@ -595,7 +595,7 @@ describe('the deployment', () => {
       a.textContent?.startsWith('Full log in iii cloud'),
     )
     expect(log?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev/deployments/6')
-    expect(btn('Fix with your agent')).toBeTruthy()
+    expect(btn('Ask your agent to fix it')).toBeTruthy()
   })
 
   it("what serves is iii cloud's list: unread, no line says either way; the worker's latest records never decide it", async () => {
@@ -619,13 +619,13 @@ describe('the deployment', () => {
     expect(failureTitle(d)).toBe('The build of rbac-auth failed')
   })
 
-  it('Fix with your agent hands the failure to the agent, and the screen stays on the failed deployment', async () => {
+  it('Ask your agent to fix it hands the failure to the agent, and the screen stays on the failed deployment', async () => {
     const h = await board(
       'deploy-follow-failed',
       {},
       { 'iii-cloud::handoff': { id: 'ho-5', marker: '[iii-cloud handoff ho-5]', delivered: false } },
     )
-    await click(btn('Fix with your agent'))
+    await click(btn('Ask your agent to fix it'))
     await flush()
     const handoff = h.calls.find((c) => c.id === 'iii-cloud::handoff')
     expect(handoff?.payload).toMatchObject({ kind: 'deploy_fix', deployment_id: 'dep-6' })
@@ -729,7 +729,7 @@ describe('the deployment', () => {
     expect(region('Your agent')?.textContent).toContain('Reading the log')
     expect(text()).toContain('Next: its fix is checked, then you confirm the deploy.')
     expect(region('Problems')).toBeNull()
-    expect(btn('Fix with your agent')).toBeNull()
+    expect(btn('Ask your agent to fix it')).toBeNull()
     expect(btn('Stop')).toBeTruthy()
   })
 
@@ -776,7 +776,7 @@ describe('the deployment', () => {
     } as Status
     await mount(st, ctx({ at: 'deploy', env: DEV.id, deploy: 'dep-6' }))
     expect(text()).toContain('Its fix fffffff was checked at')
-    expect(btn('Fix with your agent')).not.toBeNull()
+    expect(btn('Ask your agent to fix it')).not.toBeNull()
     await click(btn('See the check'))
     expect(path()).toBe('Home / registry · dev / Check')
   })
@@ -1244,11 +1244,11 @@ describe('the review: Change, held deployments, who is serving, what a refusal s
 })
 
 describe('a narrow pane', () => {
-  it('the failed deployment: one column, Fix with your agent in the bar at the bottom', async () => {
+  it('the failed deployment: one column, Ask your agent to fix it in the bar at the bottom', async () => {
     const { ui } = await import('./util')
     ui.narrow = true
     await board('deploy-follow-failed')
-    expect(el.querySelector('.iii-cloud-recbar')?.textContent).toContain('Fix with your agent')
+    expect(el.querySelector('.iii-cloud-recbar')?.textContent).toContain('Ask your agent to fix it')
     expect(el.querySelector('.iii-cloud-rec-head button')).toBeNull()
   })
 })
