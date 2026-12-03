@@ -522,6 +522,20 @@ fn start_answer(field: &mut Field, composer: &mut Composer, text: &str) -> Mode 
     Mode::Insert
 }
 
+/// A queue removal the engine confirmed: the row leaves the cached queue
+/// first, so Up cannot reopen it before the status refresh answers; then an
+/// edit of it leaves the field (the draft comes back, or an answer over it
+/// stays as it is). True when an edit was dropped.
+fn forget_unqueued(
+    queued: &mut Vec<QueuedMessage>,
+    field: &mut Field,
+    composer: &mut Composer,
+    entry_id: &str,
+) -> bool {
+    queued.retain(|q| q.entry_id != entry_id);
+    field.remove_edit(composer, entry_id)
+}
+
 /// Where a rejected queued edit's text goes.
 #[derive(Debug, PartialEq, Eq)]
 enum RejectedEdit {
@@ -3110,22 +3124,33 @@ impl App {
                 entry_id,
                 result,
             } => {
-                if self.current.as_deref() == Some(session_id.as_str()) {
+                let is_current = self.current.as_deref() == Some(session_id.as_str());
+                if is_current {
+                    // The status refresh still runs; until it answers, the
+                    // cached queue is corrected below.
                     self.load_status();
                 }
-                if result.is_ok() {
-                    // A later answer to an edit of it must not reopen it.
-                    self.unqueued.insert((session_id.clone(), entry_id.clone()));
-                }
                 match result {
-                    // An edit of the removed message has nothing left to
-                    // save: it leaves the field (the draft comes back, or the
-                    // answer over it stays as it is).
-                    Ok(()) if self.field.remove_edit(&mut self.composer, &entry_id) => self.notify(
-                        "Message removed from the queue, and its edit with it",
-                        Tone::Info,
-                    ),
-                    Ok(()) => self.notify("Message removed from the queue", Tone::Info),
+                    Ok(()) => {
+                        // A later answer to an edit of it must not reopen it.
+                        self.unqueued.insert((session_id.clone(), entry_id.clone()));
+                        // The cached queue is the current session's only.
+                        let mut other = Vec::new();
+                        let queued = if is_current {
+                            &mut self.queued
+                        } else {
+                            &mut other
+                        };
+                        if forget_unqueued(queued, &mut self.field, &mut self.composer, &entry_id) {
+                            self.notify(
+                                "Message removed from the queue, and its edit with it",
+                                Tone::Info,
+                            );
+                        } else {
+                            self.notify("Message removed from the queue", Tone::Info);
+                        }
+                    }
+                    // The row stays: the message is still queued.
                     Err(e) => self.notify(e, Tone::Error),
                 }
             }
@@ -3410,6 +3435,36 @@ mod tests {
                 RejectedEdit::Reopen,
                 RejectedEdit::ToHistory
             )
+        );
+    }
+
+    #[test]
+    fn an_unqueued_row_leaves_the_cache_before_the_draft_comes_back() {
+        let row = |id: &str, text: &str| QueuedMessage {
+            entry_id: id.to_string(),
+            message: Value::String(text.to_string()),
+            channel: None,
+        };
+        let mut queued = vec![row("e1", "one"), row("e2", "two")];
+        let mut field = Field::default();
+        let mut composer = Composer::default();
+        composer.set("");
+        field.begin_edit(
+            &mut composer,
+            "e2".to_string(),
+            Some("s".to_string()),
+            "two",
+        );
+        let dropped = forget_unqueued(&mut queued, &mut field, &mut composer, "e2");
+        // What Up on the empty draft would open next: never the removed row.
+        let next = queued
+            .iter()
+            .rev()
+            .find(|q| q.is_direct())
+            .map(|q| q.entry_id.clone());
+        assert_eq!(
+            (dropped, composer.text(), next.as_deref()),
+            (true, String::new(), Some("e1"))
         );
     }
 
