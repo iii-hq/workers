@@ -74,6 +74,7 @@ import {
   opensToPublic,
   plainDetail,
   plainMessage,
+  planHeld,
   plural,
   postgresNote,
   problemTitle,
@@ -194,8 +195,8 @@ export function fixedDeploy(s: Status, envId: string): Deploy | undefined {
   const named = s.handoff_brief?.kind === 'deploy_fix' ? s.handoff_brief.deploy?.id : undefined
   return named
     ? // Only a failed one: "keeps restarting" hands off the deployment that serves, which is no failure to fix.
-      s.deploys.find((d) => d.id === named && isFailedDeploy(d))
-    : s.deploys.find((d) => d.environment_id === envId && isFailedDeploy(d))
+      s.deploys.find((d) => d.id === named && (isFailedDeploy(d) || planHeld(d)))
+    : s.deploys.find((d) => d.environment_id === envId && (isFailedDeploy(d) || planHeld(d)))
 }
 /** The agent is on the check's fixes (a ready or deploy-fix hand-off); stalled stays here. */
 const fixing = (s: Status) => agentOn(s) && (s.agent?.kind ?? s.handoff_brief?.kind ?? 'ready') !== 'pull_request'
@@ -227,7 +228,8 @@ export function deployLockReason(
           : 'Your agent is fixing a failed deployment. Its fix goes through the check first.'
   }
   const other = s.deploys.find(
-    (d) => d.environment_id === envId && d.id !== o.exceptId && d.outcome === 'running' && !heldElsewhere(d),
+    (d) =>
+      d.environment_id === envId && d.id !== o.exceptId && d.outcome === 'running' && !heldElsewhere(d) && !planHeld(d),
   )
   if (other && needsAction(other)) return `Deployment #${other.number} waits for you: confirm or cancel it first.`
   return other ? `Deployment #${other.number} is still going.` : null
@@ -1482,7 +1484,7 @@ export function CheckStage(props: CheckStageProps) {
   const deployable = ready || (!!c && deployableCheck(c) && !running && !ofFailed && !staleSource)
   // A hand-off exists (`engaged`); the agent works only while `starting` or `working`, else it waits for something.
   // A deploy-fix agent stays engaged on its fix's passed check: its bar (working, asks, Stop) is still the truth.
-  const engaged = fixing(s) && (!ready || !!failedDeploy)
+  const engaged = fixing(s) && (!ready || !!failedDeploy || (s.agent?.kind ?? s.handoff_brief?.kind) === 'deploy_fix')
   // Its question stays on screen on a ready check too.
   const asks = fixing(s) && agentAsks(s)
   const working = engaged && agentWorking(s)
@@ -1709,7 +1711,6 @@ export function CheckStage(props: CheckStageProps) {
             {err.owner === 'agent' && err.withheld ? ` Your part comes first: ${yours}.` : ''}
             {asked && settling && !agentWorking(s) && !agentAsks(s) ? ' Checking whether your agent took it…' : ''}
             {asked && agentWorking(s) ? ' Your agent is on it.' : ''}
-            {asked && launch?.kind === 'sent' && launch.check === c?.id ? " Sent to your agent's chat." : ''}
             {asked && launch?.kind === 'told' && launch.check === c?.id ? ' Tell it in the chat.' : ''}
             {asked && (agentAsks(s) || (launch?.kind === 'asks' && launch.check === c?.id))
               ? " Answer your agent's question in the chat first, then press this again."
@@ -1735,7 +1736,23 @@ export function CheckStage(props: CheckStageProps) {
       const url = envPageUrl(s, `deployments/${x.number}`)
       return url ? [{ label: 'Open it in iii cloud', href: url }] : []
     }
-    if (d && heldElsewhere(d)) {
+    if (d && planHeld(d)) {
+      // iii cloud's plan blocks it: it never starts, nobody can confirm it, and it locks nothing. A deploy of this
+      // check (or the agent's fix) replaces it.
+      stops.push({
+        key: 'held',
+        variant: 'info',
+        headline: `Deployment #${d.number} can't start: iii cloud's plan blocks ${sha7(d.commit.sha)}`,
+        detail: `Deploying ${sha7(c.commit)} replaces it.`,
+        acts: [
+          {
+            label: `Cancel deployment #${d.number}`,
+            onClick: () => go({ at: 'deploy', env: envId, deploy: d.id, cancel: true }),
+          },
+          ...openInCloud(d),
+        ],
+      })
+    } else if (d && heldElsewhere(d)) {
       // Waiting for confirmation in iii cloud, started elsewhere: nothing here can confirm it, and deploying replaces it.
       stops.push({
         key: 'held',
@@ -2027,13 +2044,14 @@ export function CheckStage(props: CheckStageProps) {
   let barNote: ReactNode = "Only you can confirm this; your agent can't."
   if (askPr) {
     // Production deploys through a pull request: the main action opens it (then it merges and deploys).
-    primary = prAgent ? (
-      <PageAction onClick={() => void openAgentChat(host, s)}>Open chat</PageAction>
-    ) : (
-      <PageAction disabled={launching || !host.chat?.compose} onClick={() => void handOff(host, s, 'pull_request')}>
-        {sendLabel(s, 'pull_request', 'Ask your agent to open the pull request')}
-      </PageAction>
-    )
+    primary =
+      prAgent || agentOn(s) ? (
+        <PageAction onClick={() => void openAgentChat(host, s)}>Open chat</PageAction>
+      ) : (
+        <PageAction disabled={launching || !host.chat?.compose} onClick={() => void handOff(host, s, 'pull_request')}>
+          {sendLabel(s, 'pull_request', 'Ask your agent to open the pull request')}
+        </PageAction>
+      )
     barNote = 'Merging it here deploys; only you can confirm that.'
   } else if (deployable) {
     // The same lock reason as every other control that sends `iii-cloud::deploy` (`deployLock`), plus this action's own.

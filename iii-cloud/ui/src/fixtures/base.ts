@@ -503,3 +503,41 @@ export const cardRecords = {
   waiting,
   signedOut,
 }
+
+/** registry · production, 03/12 (status-1346.json): deployment #31 never started; iii cloud's plan blocks it, and holds it. */
+export const planHeld31: Deploy = {
+  ...DEPLOY_BASE,
+  id: 'ac41aaa5-e1c0-424b-bed4-bc62fd5b848f',
+  number: 31,
+  status: 'needs_action',
+  outcome: 'running',
+  finished_at: null,
+  check_id: null,
+  approved_by_worker: false,
+  checked_ready: false,
+  from_console: false,
+  pr: null,
+  commit: {
+    sha: '49a3c5c143e50b284305d1db259a7f276ddb6c0a',
+    message: 'feat: a private binary worker publishes (#177)',
+  },
+  error: {
+    code: 'INVALID_COMPOSE_FILE',
+    stage: 'validation',
+    worker: 'http',
+    action: null,
+    hint: 'The plan has 2 blocking issues: INVALID_COMPOSE_FILE. Resolve them on the plan, or push a fix and re-scan.',
+  },
+  stages: [{ name: 'validation', status: 'failed', detail: null, started_at: T(60), finished_at: T(60) }],
+  console_url: 'https://cloud.iii.dev/iii/registry/production/deployments/31',
+}
+
+/** The deploy-fix agent that Fix pressed on it: a chat exists, `draft` was never cleared, nothing "working on". */
+export const deployFixer: AgentRun = {
+  ...agent('working'),
+  kind: 'deploy_fix',
+  draft: true,
+  working_on: [],
+  current: null,
+  note: null,
+}

@@ -753,6 +753,11 @@ export function configDir(p: Problem | null | undefined): string | null {
 export const signInRequired = (s: Status) => !!s.check?.problems.some((p) => p.code === 'SIGN_IN_REQUIRED')
 
 export const needsAction = (d: Deploy) => d.status === 'needs_action'
+/**
+ * iii cloud holds it because its plan has blocking issues (an error of the validation stage): it never starts and can
+ * never be confirmed; a fixed commit replaces it. It waits for no one's confirmation and locks nothing.
+ */
+export const planHeld = (d: Deploy) => needsAction(d) && d.error?.stage === 'validation'
 
 /** What an environment serves: its newest ready deploy among the ones the worker knows (the selected env by default). */
 export function servingDeploy(s: Status, envId = s.project?.environment?.id): Deploy | null {

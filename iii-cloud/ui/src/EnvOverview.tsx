@@ -49,6 +49,7 @@ import {
   LIST_SHOWN,
   minutesLabel,
   needsAction,
+  planHeld,
   plural,
   projectName,
   roleOf,
@@ -248,8 +249,8 @@ export function nextAction(
       state: 'held',
       wait: true,
       primary: true,
-      title: `Deployment #${held.number} needs your action`,
-      detail: `iii cloud holds it until you approve what it would change.${serves ? ` ${serves} until then.` : ''}`,
+      title: planHeld(held) ? `Deployment #${held.number} can't start` : `Deployment #${held.number} needs your action`,
+      detail: `${planHeld(held) ? "iii cloud's plan blocks it: a fixed commit replaces it." : 'iii cloud holds it until you approve what it would change.'}${serves ? ` ${serves} until then.` : ''}`,
       action: { label: 'Review it', kind: 'go', to: { at: 'deploy', env: envId, deploy: held.id } },
     }
   }

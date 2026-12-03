@@ -135,31 +135,27 @@ export function LaunchNote({ check }: { check?: string | null }) {
     raw.check !== (check ?? undefined)
       ? null
       : raw
-  if (launch?.kind === 'sent') {
-    return (
-      <div className="iii-cloud-body">
-        <span className="iii-cloud-psmall">Sent to your agent's chat</span>
-      </div>
-    )
-  }
+  // "Sent" and "waiting" are the agent window's to say (and the screen reader's announcement): no note of their own.
+  // Only what leaves the person with something to do is a notice.
   if (launch?.kind === 'asks') {
     return (
       <div className="iii-cloud-body">
-        <span className="iii-cloud-psmall">Answer your agent's question in the chat first, then press this again.</span>
+        <Notice
+          variant="info"
+          headline="Your agent has a question"
+          detail="Answer it in the chat first, then press this again."
+        />
       </div>
     )
   }
   if (launch?.kind === 'told') {
     return (
       <div className="iii-cloud-body">
-        <span className="iii-cloud-psmall">Tell it in the chat.</span>
-      </div>
-    )
-  }
-  if (launch?.kind === 'waiting') {
-    return (
-      <div className="iii-cloud-body">
-        <span className="iii-cloud-psmall">Sent to your agent. Waiting for it to pick this up.</span>
+        <Notice
+          variant="info"
+          headline="Tell it in the chat"
+          detail="Your agent's chat is open, but nothing could be put into it."
+        />
       </div>
     )
   }

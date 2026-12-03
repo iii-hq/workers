@@ -1242,6 +1242,8 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             h.agent.state = AgentPhase::Working;
             h.agent.note = None;
             h.agent.session_id = Some(session);
+            // The chat exists and runs: nothing waits in it unsent.
+            h.agent.draft = false;
             Some(h.agent.clone())
         });
         if let Some(agent) = revived {
@@ -1252,7 +1254,10 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     let mut agent = handoff.agent.clone();
     if agent.session_id.is_none() {
         match find_session(ctx, &handoff, local).await {
-            Some(session) => agent.session_id = Some(session),
+            Some(session) => {
+                agent.session_id = Some(session);
+                agent.draft = false;
+            }
             None => {
                 // Never `starting` forever: no chat after 90 s means the message did not land
                 // (30 min when it waits in a chat for the person to send it).
