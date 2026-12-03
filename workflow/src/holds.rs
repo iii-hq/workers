@@ -65,7 +65,8 @@ pub async fn fetch(iii: &IIIClient, timeout_ms: u64) -> Option<Holds> {
     .await
 }
 
-/// Follows `next_cursor` for at most [`MAX_PAGES`] pages.
+/// Follows `next_cursor` for at most [`MAX_PAGES`] pages; past the cap, the
+/// newest holds are not seen.
 async fn read_pages<F, Fut, E>(call: F) -> Option<Holds>
 where
     F: Fn(Value) -> Fut,
@@ -168,5 +169,18 @@ mod tests {
         assert_eq!(read_pages(missing).await, None);
         let odd = |_| async { Ok::<_, String>(json!({"items": []})) };
         assert_eq!(read_pages(odd).await, None);
+
+        // A cursor that never ends stops at the page cap with what was read.
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let endless = |_| {
+            let n = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async move {
+                Ok::<_, String>(json!({
+                    "pending": [row(&format!("s{n}"), "c", 1, None)], "next_cursor": "more"
+                }))
+            }
+        };
+        assert_eq!(read_pages(endless).await.unwrap().len(), MAX_PAGES);
+        assert_eq!(calls.into_inner(), MAX_PAGES);
     }
 }

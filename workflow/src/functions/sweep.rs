@@ -152,20 +152,16 @@ async fn sweep_one_run(
     let mut settled = Vec::new();
     let node_uids: Vec<String> = record.nodes.keys().cloned().collect();
     for uid in node_uids {
-        if let Some(c) = record.nodes.get_mut(&uid) {
-            let held_from = holds
-                .and_then(|h| h.get(c.session_id.as_deref()?))
-                .and_then(|calls| calls.iter().map(|p| p.pending_at).min());
-            crate::timeout::track_hold(c, held_from, now);
-        }
-        let cp = record.nodes.get(&uid).cloned().unwrap();
         let (timeout_ms, max_retries) = crate::timeout::node_limits(
             &def,
             &uid,
             cfg.default_pending_timeout_ms,
             cfg.max_node_retries,
         );
-        match crate::timeout::timeout_action(&cp, timeout_ms, max_retries, now) {
+        let c = record.nodes.get_mut(&uid).unwrap();
+        let action = crate::timeout::sweep_action(c, holds, timeout_ms, max_retries, now);
+        let cp = c.clone();
+        match action {
             crate::timeout::TimeoutAction::StillWaiting => {}
             crate::timeout::TimeoutAction::Refire { attempt } => {
                 // State only: the next tick fires the new attempt through `decide`

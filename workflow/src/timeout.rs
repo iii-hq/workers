@@ -78,6 +78,22 @@ pub fn track_hold(cp: &mut NodeCheckpoint, held_from: Option<i64>, now: i64) {
     }
 }
 
+/// One sweep pass over a node: track the hold the pass's `approval::list-pending`
+/// read shows on its session (`holds` `None`: the read failed), then decide. Pure.
+pub fn sweep_action(
+    cp: &mut NodeCheckpoint,
+    holds: Option<&crate::holds::Holds>,
+    timeout_ms: u64,
+    max_retries: u32,
+    now: i64,
+) -> TimeoutAction {
+    let held_from = holds
+        .and_then(|h| h.get(cp.session_id.as_deref()?))
+        .and_then(|calls| calls.iter().map(|p| p.pending_at).min());
+    track_hold(cp, held_from, now);
+    timeout_action(cp, timeout_ms, max_retries, now)
+}
+
 /// Sweep refire: the node goes back to Pending with the next attempt and keeps
 /// the old session id, so the next tick fires it through `decide` in a new
 /// `@r<attempt>` session and stops the old one.

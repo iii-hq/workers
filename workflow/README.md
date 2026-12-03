@@ -390,7 +390,7 @@ without repeating calls that already returned, and to deliver its result.
   failure fails the node, and so does any failure of a node without
   `read_only`.
 - The continue runs in what is left of `timeout_ms`, which still counts from
-  the attempt's send, and needs at least 5 minutes of it when sent: it reloads
+  the attempt's send (less time in approval holds), and needs at least 5 minutes of it when sent: it reloads
   the whole transcript, so a continue the timeout stops at once would be paid
   for nothing. With less than 7 minutes left at the failure (the wait, one
   default sweep period and those 5 minutes), the node fails at once instead.
@@ -689,11 +689,16 @@ only its own runs. The console's Workflow section calls it.
   or a direct sub-agent of it, has a held call is not timed out, refired,
   failed or settled while the hold lasts; when the hold ends, the node gets the
   time it had left when the hold started, plus up to one sweep period, since
-  the end is seen at the next pass. Holds do not expire, so a hold nobody
-  resolves keeps the node running until `workflow::stop`. A deeper sub-agent's
-  hold is not seen and its node times out as before. approval-gate is
-  optional: when the call is missing or fails, timeouts work as without it, and
-  a hold it already tracked ends at that pass.
+  the end is seen at the next pass. The transient-retry window counts the same
+  way. Holds do not expire, so a hold nobody resolves keeps the node running
+  until `workflow::stop`. A sub-agent's hold counts only when approval-gate
+  recorded the sub-agent session's `parent_session_id` (it reads it from
+  session-manager when the call is held); a deeper sub-agent's hold, or one
+  recorded without it, is not seen and its node times out as before. A hold
+  that starts during a pass is seen at the next one, and a pass reads at most
+  10,000 holds, the oldest first. approval-gate is optional: when the call is
+  missing or fails, timeouts work as without it, and a hold it already tracked
+  ends at that pass.
 - **`retries` defaults to 1.** A node that times out is refired once unless it
   sets `retries: 0`, and a refire repeats the node's side effects.
 - **A transient retry waits 1 to 2 minutes.** The continue goes out with the

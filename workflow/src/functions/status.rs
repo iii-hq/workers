@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::{
     error::WorkflowError,
-    holds::{self, PendingCall},
+    holds::{self, Holds, PendingCall},
     ids::split_iteration,
     state,
     types::{NodeDef, NodeState, RunStatus, Usage, WorkflowDef, WorkflowRunRecord},
@@ -526,6 +526,20 @@ async fn fetch_live(deps: &Deps, targets: Vec<LiveTarget>) -> BTreeMap<String, L
     live
 }
 
+/// Copies the held calls of each running `(uid, session_id)` into its live entry;
+/// `holds` `None` (a failed read) adds nothing. Pure.
+fn add_holds(
+    live: &mut BTreeMap<String, LiveNode>,
+    running: Vec<(String, String)>,
+    holds: Option<&Holds>,
+) {
+    for (uid, sid) in running {
+        if let Some(calls) = holds.and_then(|h| h.get(&sid)) {
+            live.entry(uid).or_default().pending_calls = calls.clone();
+        }
+    }
+}
+
 /// Adds the usage of ended attempts' sessions to the run's total, read as
 /// `node_details` reads it; a failed read leaves the total incomplete.
 pub(crate) async fn record_usage(
@@ -573,11 +587,7 @@ pub async fn handle(
             }
         };
         let (mut live, holds) = tokio::join!(fetch_live(deps, targets), holds);
-        for (uid, sid) in running {
-            if let Some(calls) = holds.as_ref().and_then(|h| h.get(&sid)) {
-                live.entry(uid).or_default().pending_calls = calls.clone();
-            }
-        }
+        add_holds(&mut live, running, holds.as_ref());
         live
     } else {
         BTreeMap::new()
@@ -946,6 +956,35 @@ mod tests {
             assert!(details[uid].get("waiting_approval").is_none(), "{uid}");
             assert!(details[uid].get("pending_calls").is_none(), "{uid}");
         }
+    }
+
+    #[test]
+    fn add_holds_copies_a_running_sessions_calls_into_its_live_entry() {
+        let holds = holds::index(&[json!({
+            "session_id": "sub", "function_call_id": "c1", "function_id": "shell::run",
+            "pending_at": 7, "session_metadata": {"parent_session_id": "wf_r_1_plan@r0"}
+        })]);
+        let running = || {
+            vec![
+                ("plan".to_string(), "wf_r_1_plan@r0".to_string()),
+                ("read#1".to_string(), "wf_r_1_read#1@r0".to_string()),
+            ]
+        };
+        let read = LiveNode {
+            model: Some("m".into()),
+            ..Default::default()
+        };
+        let mut live = BTreeMap::from([("plan".to_string(), read.clone())]);
+        add_holds(&mut live, running(), Some(&holds));
+        // The harness read stays; a node with no hold gets no entry.
+        assert_eq!(live["plan"].model.as_deref(), Some("m"));
+        assert_eq!(live["plan"].pending_calls, holds["sub"]);
+        assert!(!live.contains_key("read#1"));
+
+        // A failed read adds nothing.
+        let mut live = BTreeMap::from([("plan".to_string(), read.clone())]);
+        add_holds(&mut live, running(), None);
+        assert_eq!(live, BTreeMap::from([("plan".to_string(), read)]));
     }
 
     #[test]

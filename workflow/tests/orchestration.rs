@@ -785,19 +785,14 @@ fn sweep_refires_then_fails_after_budget() {
 // Test 7a: sweep_does_not_refire_a_held_node
 // ---------------------------------------------------------------------------
 
-/// One sweep pass over `cp`, as `sweep_one_run` does it: the hold of its session
-/// from the pass's `approval::list-pending` read (`None`: the read failed), then
-/// the timeout decision.
+/// One sweep pass over `cp` (1 s timeout, one retry) through the per-node step
+/// `sweep_one_run` takes. `holds` `None`: the pass's read failed.
 fn sweep_pass(
     cp: &mut NodeCheckpoint,
     holds: Option<&workflow::holds::Holds>,
     now: i64,
 ) -> workflow::timeout::TimeoutAction {
-    let held_from = holds
-        .and_then(|h| h.get(cp.session_id.as_deref()?))
-        .and_then(|calls| calls.iter().map(|p| p.pending_at).min());
-    workflow::timeout::track_hold(cp, held_from, now);
-    workflow::timeout::timeout_action(cp, 1_000, 1, now)
+    workflow::timeout::sweep_action(cp, holds, 1_000, 1, now)
 }
 
 #[test]
