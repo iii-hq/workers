@@ -13,9 +13,9 @@ use ratatui::widgets::{
 };
 use serde_json::Value;
 
-use crate::app::{App, AskState, Focus, Mode, Popup, Suggest, SuggestKind, View};
+use crate::app::{App, ApprovalKey, AskState, Focus, Mode, Popup, Suggest, SuggestKind, View};
 use crate::markdown;
-use crate::model::{CallStatus, CallView, Item, Tone};
+use crate::model::{Approval, CallStatus, CallView, Item, Tone};
 use crate::present::{self, DiffKind, Kind};
 use crate::text::{self, ago, now_ms, one_line, strip_ansi, truncate, wrap, wrap_hard, wrap_plain};
 use crate::theme;
@@ -26,7 +26,8 @@ const COLLAPSED_DIFF_LINES: usize = 5;
 const COLLAPSED_OUTPUT_LINES: usize = 3;
 const MAX_DETAIL_LINES: usize = 80;
 const SIDEBAR_MIN_WIDTH: u16 = 90;
-const APPROVAL_HEIGHT: u16 = 7;
+/// Argument lines the approval card shows before pointing at :approvals.
+const APPROVAL_ARGUMENT_LINES: usize = 4;
 
 /// The transcript laid out for one width, rebuilt only when the entries,
 /// the selection/expansion state or the width change.
@@ -364,10 +365,16 @@ fn draw_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             lines.len().clamp(1, 8) as u16 + 2
         }
     };
-    let approval_height = if app.current_approvals().is_empty() {
+    // The card grows with the arguments it shows, plus its two borders.
+    let approval_lines = app
+        .current_approvals()
+        .first()
+        .map(|approval| approval_lines(app, approval, main.width.saturating_sub(2) as usize))
+        .unwrap_or_default();
+    let approval_height = if approval_lines.is_empty() {
         0
     } else {
-        APPROVAL_HEIGHT
+        u16::try_from(approval_lines.len() + 2).unwrap_or(u16::MAX)
     };
     let queue_height = app.queued.len().min(3) as u16;
     let [transcript, approval, queue, bottom] = Layout::vertical([
@@ -380,7 +387,7 @@ fn draw_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 
     draw_transcript(frame, transcript, app);
     if approval_height > 0 {
-        draw_approval(frame, approval, app);
+        draw_approval(frame, approval, app, approval_lines);
     }
     if queue_height > 0 {
         draw_queue(frame, queue, app);
@@ -1040,21 +1047,11 @@ fn draw_transcript(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 
 // ------------------------------------------------------------ approval
 
-fn draw_approval(frame: &mut Frame<'_>, area: Rect, app: &App) {
+fn draw_approval(frame: &mut Frame<'_>, area: Rect, app: &App, lines: Vec<Line<'static>>) {
     let pending = app.current_approvals();
     let Some(approval) = pending.first() else {
         return;
     };
-    let call = CallView {
-        key: approval.function_call_id.clone(),
-        entry_id: String::new(),
-        function_id: approval.function_id.clone(),
-        description: None,
-        arguments: approval.arguments.clone(),
-        elided: false,
-        result: None,
-    };
-    let (verb, target) = present::title(&call, &app.cwd);
     let warn = Style::new().fg(theme::WARN);
     let mut block = Block::default()
         .borders(Borders::ALL)
@@ -1073,12 +1070,27 @@ fn draw_approval(frame: &mut Frame<'_>, area: Rect, app: &App) {
             .right_aligned(),
         );
     }
-    let inner = block.inner(area);
-    let width = inner.width as usize;
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The approval card's lines at `width`: a one-line summary, the exact
+/// arguments (the summary can hide what the call would really do), and
+/// the three choices.
+fn approval_lines(app: &App, approval: &Approval, width: usize) -> Vec<Line<'static>> {
+    let call = CallView {
+        key: approval.function_call_id.clone(),
+        entry_id: String::new(),
+        function_id: approval.function_id.clone(),
+        description: None,
+        arguments: approval.arguments.clone(),
+        elided: false,
+        result: None,
+    };
+    let (verb, target) = present::title(&call, &app.cwd);
     let preview = if call.function_id == "shell::exec" {
         format!("$ {target}")
     } else if target.is_empty() {
-        one_line(&approval.arguments.to_string())
+        verb
     } else {
         format!("{verb}({target})")
     };
@@ -1087,14 +1099,30 @@ fn draw_approval(frame: &mut Frame<'_>, area: Rect, app: &App) {
     } else {
         format!("from {} ", app.session_title(&approval.session_id))
     };
-    let mut lines = vec![
-        headline(
-            vec![Span::raw(" "), Span::styled(preview, theme::bold())],
-            vec![Span::styled(origin, theme::faint())],
-            width,
-        ),
-        Line::default(),
-    ];
+    let mut lines = vec![headline(
+        vec![Span::raw(" "), Span::styled(preview, theme::bold())],
+        vec![Span::styled(origin, theme::faint())],
+        width,
+    )];
+    if !approval.arguments.is_null() {
+        let compact = serde_json::to_string(&approval.arguments).unwrap_or_default();
+        let arguments = wrap_hard(&compact, width, theme::muted(), &[Span::raw("   ")]);
+        let total = arguments.len();
+        lines.extend(arguments.into_iter().take(APPROVAL_ARGUMENT_LINES));
+        if total > APPROVAL_ARGUMENT_LINES {
+            lines.push(Line::from(vec![
+                Span::raw("   "),
+                Span::styled(
+                    format!(
+                        "… {} more lines (:approvals shows all)",
+                        total - APPROVAL_ARGUMENT_LINES
+                    ),
+                    theme::faint(),
+                ),
+            ]));
+        }
+    }
+    lines.push(Line::default());
     let options = [
         ("Yes".to_string(), "y"),
         (
@@ -1119,7 +1147,7 @@ fn draw_approval(frame: &mut Frame<'_>, area: Rect, app: &App) {
             Span::styled(format!("   {key}"), theme::faint()),
         ]));
     }
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    lines
 }
 
 fn draw_queue(frame: &mut Frame<'_>, area: Rect, app: &App) {
@@ -1458,6 +1486,78 @@ fn help_lines(sections: &[HelpSection]) -> Vec<Line<'static>> {
     lines
 }
 
+/// Every pending approval; the selected one with all its arguments. The
+/// lines are wrapped here, so the selected block's rows are known and the
+/// list scrolls to keep it on screen.
+fn draw_approvals(frame: &mut Frame<'_>, screen: Rect, app: &App, key: Option<&ApprovalKey>) {
+    let width = 90.min(screen.width.saturating_sub(2));
+    let inner_width = width.saturating_sub(2) as usize;
+    let selected = key.and_then(|k| app.approval_index(k));
+    let mut lines = Vec::new();
+    let mut range = None;
+    for (i, approval) in app.approvals.iter().enumerate() {
+        let is_selected = selected == Some(i);
+        let start = lines.len();
+        let style = if is_selected {
+            theme::accent().add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        lines.push(headline(
+            vec![
+                Span::styled(if is_selected { "› " } else { "  " }, theme::accent()),
+                Span::styled(approval.function_id.clone(), style),
+            ],
+            vec![Span::styled(
+                truncate(&app.session_title(&approval.session_id), 40),
+                theme::muted(),
+            )],
+            inner_width,
+        ));
+        if is_selected {
+            let pretty = serde_json::to_string_pretty(&approval.arguments).unwrap_or_default();
+            lines.extend(wrap_hard(
+                &pretty,
+                inner_width,
+                theme::muted(),
+                &[Span::raw("    ")],
+            ));
+            range = Some((start, lines.len()));
+        }
+    }
+    let hint = if key.is_some() && selected.is_none() {
+        "the selected request was answered · j/k chooses · Esc closes"
+    } else {
+        "y/Enter approves · n denies · j/k chooses · Esc closes"
+    };
+    // Borders and the hint line around the list.
+    let height = u16::try_from(lines.len() + 3).unwrap_or(u16::MAX);
+    let area = centered(screen, width, height);
+    frame.render_widget(Clear, area);
+    let block = popup_block("Pending approvals");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [list, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+    let view = list.height as usize;
+    // The smallest scroll that shows the selected block, or its start when
+    // it is taller than the list.
+    let scroll = range.map_or(0, |(start, end)| {
+        if end - start > view {
+            start
+        } else {
+            end.saturating_sub(view)
+        }
+    });
+    frame.render_widget(
+        Paragraph::new(lines).scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
+        list,
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(format!(" {hint}"), theme::faint())),
+        footer,
+    );
+}
+
 fn draw_popup(frame: &mut Frame<'_>, app: &App) {
     let Some(popup) = &app.popup else {
         return;
@@ -1522,50 +1622,7 @@ fn draw_popup(frame: &mut Frame<'_>, app: &App) {
                 &mut state,
             );
         }
-        Popup::Approvals { sel } => {
-            let area = centered(screen, 90, 20);
-            frame.render_widget(Clear, area);
-            let width = area.width.saturating_sub(4) as usize;
-            let mut lines = Vec::new();
-            for (i, approval) in app.approvals.iter().enumerate() {
-                let style = if i == *sel {
-                    theme::accent().add_modifier(Modifier::BOLD)
-                } else {
-                    Style::new()
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(if i == *sel { "› " } else { "  " }, theme::accent()),
-                    Span::styled(approval.function_id.clone(), style),
-                    Span::styled(
-                        format!(
-                            "  {}",
-                            truncate(&app.session_title(&approval.session_id), 40)
-                        ),
-                        theme::muted(),
-                    ),
-                ]));
-                if i == *sel {
-                    let pretty =
-                        serde_json::to_string_pretty(&approval.arguments).unwrap_or_default();
-                    lines.extend(
-                        wrap_hard(&pretty, width, theme::muted(), &[Span::raw("    ")])
-                            .into_iter()
-                            .take(10),
-                    );
-                }
-            }
-            lines.push(Line::default());
-            lines.push(Line::from(Span::styled(
-                "y/Enter approves · n denies · j/k chooses · Esc closes",
-                theme::faint(),
-            )));
-            frame.render_widget(
-                Paragraph::new(lines)
-                    .block(popup_block("Pending approvals"))
-                    .wrap(Wrap { trim: false }),
-                area,
-            );
-        }
+        Popup::Approvals { key } => draw_approvals(frame, screen, app, key.as_ref()),
         Popup::Confirm { message, .. } => {
             let area = centered(screen, 70, 6);
             frame.render_widget(Clear, area);

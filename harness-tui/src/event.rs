@@ -82,7 +82,14 @@ pub enum Reply {
         query: String,
         result: Outcome<Vec<String>>,
     },
-    Approvals(Outcome<Vec<Approval>>),
+    /// An `approval::list-pending` snapshot; only the latest generation
+    /// applies.
+    Approvals {
+        generation: u64,
+        result: Outcome<Vec<Approval>>,
+    },
+    /// An approval decision answered; `Ok` carries the notice to show.
+    Decided(Outcome<String>),
     Traces {
         generation: u64,
         result: Outcome<Vec<TraceSummary>>,

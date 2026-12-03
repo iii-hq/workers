@@ -181,11 +181,64 @@ pub enum ConfirmAction {
     FullMode,
 }
 
+/// An approval's identity: its session and function call.
+pub type ApprovalKey = (String, String);
+
+pub fn approval_key(approval: &Approval) -> ApprovalKey {
+    (
+        approval.session_id.clone(),
+        approval.function_call_id.clone(),
+    )
+}
+
+fn is_approval(approval: &Approval, session_id: &str, function_call_id: &str) -> bool {
+    approval.session_id == session_id && approval.function_call_id == function_call_id
+}
+
+/// What the person decided on a held call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decision {
+    Allow,
+    AllowForSession,
+    Deny,
+}
+
+/// A live approval event, kept while an `approval::list-pending` read is in
+/// flight and replayed over its snapshot, which may predate it.
+enum ApprovalEvent {
+    Created(Approval),
+    Resolved {
+        session_id: String,
+        function_call_id: String,
+    },
+}
+
+impl ApprovalEvent {
+    fn apply(&self, list: &mut Vec<Approval>) {
+        match self {
+            Self::Created(approval) => {
+                if !list
+                    .iter()
+                    .any(|a| is_approval(a, &approval.session_id, &approval.function_call_id))
+                {
+                    list.push(approval.clone());
+                }
+            }
+            Self::Resolved {
+                session_id,
+                function_call_id,
+            } => list.retain(|a| !is_approval(a, session_id, function_call_id)),
+        }
+    }
+}
+
 pub enum Popup {
     Help,
     Picker(Picker),
+    /// The selection is bound to an approval's identity, not to a row: a
+    /// list that changes under it never moves a decision onto another call.
     Approvals {
-        sel: usize,
+        key: Option<ApprovalKey>,
     },
     Confirm {
         message: String,
@@ -315,6 +368,10 @@ pub struct App {
     /// answer to a question.
     ask_draft: Option<String>,
     pub approvals: Vec<Approval>,
+    /// Bumped by every `approval::list-pending` read; older answers drop.
+    approvals_gen: u64,
+    /// Live approval events seen while that read is in flight.
+    approval_log: Option<Vec<ApprovalEvent>>,
     pub tree: Vec<TreeNode>,
     pub traces: TracesState,
 
@@ -424,6 +481,8 @@ impl App {
             dismissed_asks: HashSet::new(),
             ask_draft: None,
             approvals: Vec::new(),
+            approvals_gen: 0,
+            approval_log: None,
             tree: Vec::new(),
             traces: TracesState::default(),
             notice: None,
@@ -751,49 +810,69 @@ impl App {
             .collect()
     }
 
+    pub fn approval_index(&self, key: &ApprovalKey) -> Option<usize> {
+        self.approvals
+            .iter()
+            .position(|a| is_approval(a, &key.0, &key.1))
+    }
+
     /// Answer the approval card: 0 allows once, 1 allows the function for
     /// the rest of the session, 2 denies it.
     pub(crate) fn resolve_approval(&mut self, choice: usize) {
-        let pending = self.current_approvals();
-        let Some(approval) = pending.first().map(|a| (*a).clone()) else {
+        let Some(approval) = self.current_approvals().first().map(|a| (*a).clone()) else {
             return;
         };
-        self.approvals.retain(|a| {
-            !(a.session_id == approval.session_id
-                && a.function_call_id == approval.function_call_id)
-        });
         self.approval_sel = 0;
+        let decision = match choice {
+            0 => Decision::Allow,
+            1 => Decision::AllowForSession,
+            _ => Decision::Deny,
+        };
+        self.decide(approval, decision);
+        if decision == Decision::Deny {
+            self.focus = Focus::Composer;
+            self.enter_insert();
+        }
+    }
+
+    /// Send a decision. The approval leaves the screen at once so the next
+    /// one shows; any failure reloads the pending list, which brings it back
+    /// if the engine still holds it.
+    pub(crate) fn decide(&mut self, approval: Approval, decision: Decision) {
+        self.approvals
+            .retain(|a| !is_approval(a, &approval.session_id, &approval.function_call_id));
         let resolve = json!({
             "session_id": approval.session_id,
             "function_call_id": approval.function_call_id,
-            "decision": if choice == 2 { "deny" } else { "allow" },
+            "decision": if decision == Decision::Deny { "deny" } else { "allow" },
         });
-        let always = (choice == 1).then(
+        let always = (decision == Decision::AllowForSession).then(
             || json!({ "session_id": approval.session_id, "function_id": approval.function_id }),
         );
-        let function_id = approval.function_id.clone();
+        let function_id = approval.function_id;
         let engine = self.engine.clone();
         self.spawn(async move {
             if let Some(payload) = always
                 && let Err(e) = engine.call("approval::approve-always", payload).await
             {
-                return Reply::Done(Err(err(e)));
+                return Reply::Decided(Err(err(e)));
             }
-            let result = engine
-                .call("approval::resolve", resolve)
-                .await
-                .map(|_| match choice {
-                    0 => format!("Allowed {function_id}"),
-                    1 => format!("Allowed {function_id} for this session"),
-                    _ => "Denied: tell the agent what to do instead".to_string(),
-                })
-                .map_err(err);
-            Reply::Done(result)
+            let result = match engine.call("approval::resolve", resolve).await {
+                Ok(_) => Ok(match decision {
+                    Decision::Allow => format!("Allowed {function_id}"),
+                    Decision::AllowForSession => format!("Allowed {function_id} for this session"),
+                    Decision::Deny => {
+                        format!("Denied {function_id}: tell the agent what to do instead")
+                    }
+                }),
+                // The rule is stored; only this call is still undecided.
+                Err(e) if decision == Decision::AllowForSession => {
+                    Err(format!("Saved the allow rule, but {}", err(e)))
+                }
+                Err(e) => Err(err(e)),
+            };
+            Reply::Decided(result)
         });
-        if choice == 2 {
-            self.focus = Focus::Composer;
-            self.enter_insert();
-        }
     }
 
     /// Shift-Tab: the next approval-gate mode for this conversation.
@@ -894,10 +973,16 @@ impl App {
         )));
     }
 
-    fn load_approvals(&self) {
+    /// Read the pending approvals. Events that arrive meanwhile are logged
+    /// and replayed over the snapshot, so a call created or resolved while
+    /// the read runs is neither lost nor brought back.
+    fn load_approvals(&mut self) {
         if !self.approval_gate {
             return;
         }
+        self.approvals_gen += 1;
+        self.approval_log = Some(Vec::new());
+        let generation = self.approvals_gen;
         let engine = self.engine.clone();
         self.spawn(async move {
             let result = engine
@@ -905,8 +990,15 @@ impl App {
                 .await
                 .map(|v| list_of(&v, &["pending"]))
                 .map_err(err);
-            Reply::Approvals(result)
+            Reply::Approvals { generation, result }
         });
+    }
+
+    fn record_approval_event(&mut self, event: ApprovalEvent) {
+        event.apply(&mut self.approvals);
+        if let Some(log) = self.approval_log.as_mut() {
+            log.push(event);
+        }
     }
 
     fn fetch_entries(&mut self, ids: Vec<String>) {
@@ -1535,7 +1627,9 @@ impl App {
         if self.approvals.is_empty() {
             self.notify("No pending approvals", Tone::Info);
         } else {
-            self.popup = Some(Popup::Approvals { sel: 0 });
+            self.popup = Some(Popup::Approvals {
+                key: self.approvals.first().map(approval_key),
+            });
         }
     }
 
@@ -2013,27 +2107,27 @@ impl App {
             }
             Topic::ApprovalCreated => {
                 if let Ok(approval) = serde_json::from_value::<Approval>(event.clone()) {
-                    let known = self.approvals.iter().any(|a| {
-                        a.session_id == approval.session_id
-                            && a.function_call_id == approval.function_call_id
-                    });
-                    if !known {
-                        self.approvals.push(approval);
-                        if self.popup.is_none() {
-                            self.popup = Some(Popup::Approvals {
-                                sel: self.approvals.len() - 1,
-                            });
-                        }
+                    let known = self
+                        .approvals
+                        .iter()
+                        .any(|a| is_approval(a, &approval.session_id, &approval.function_call_id));
+                    let key = approval_key(&approval);
+                    self.record_approval_event(ApprovalEvent::Created(approval));
+                    if !known && self.popup.is_none() {
+                        self.popup = Some(Popup::Approvals { key: Some(key) });
                     }
                 }
             }
             Topic::ApprovalResolved => {
-                let call_id = event
+                let function_call_id = event
                     .get("function_call_id")
                     .and_then(Value::as_str)
-                    .unwrap_or("");
-                self.approvals
-                    .retain(|a| !(a.session_id == session_id && a.function_call_id == call_id));
+                    .unwrap_or("")
+                    .to_string();
+                self.record_approval_event(ApprovalEvent::Resolved {
+                    session_id,
+                    function_call_id,
+                });
             }
         }
     }
@@ -2233,7 +2327,27 @@ impl App {
                 self.load_approvals();
                 self.load_settings();
             }
-            Reply::Approvals(Ok(approvals)) => self.approvals = approvals,
+            Reply::Approvals { generation, result } => {
+                if generation != self.approvals_gen {
+                    return;
+                }
+                let log = self.approval_log.take().unwrap_or_default();
+                match result {
+                    Ok(mut list) => {
+                        for event in &log {
+                            event.apply(&mut list);
+                        }
+                        self.approvals = list;
+                    }
+                    // The live list already holds the logged events.
+                    Err(e) => self.notify(e, Tone::Error),
+                }
+            }
+            Reply::Decided(Ok(message)) => self.notify(message, Tone::Info),
+            Reply::Decided(Err(e)) => {
+                self.notify(e, Tone::Error);
+                self.load_approvals();
+            }
             Reply::Tree { root, result } => {
                 if self.current.as_deref() != Some(root.as_str()) {
                     return;
@@ -2320,8 +2434,7 @@ impl App {
             Reply::Sessions(Err(e))
             | Reply::Models(Err(e))
             | Reply::Providers(Err(e))
-            | Reply::Agents(Err(e))
-            | Reply::Approvals(Err(e)) => self.notify(e, Tone::Error),
+            | Reply::Agents(Err(e)) => self.notify(e, Tone::Error),
             Reply::Skills(Err(_)) | Reply::Functions(Err(_)) => {}
         }
     }
@@ -2338,5 +2451,38 @@ impl App {
             self.sel_item = (!self.items.is_empty()).then(|| sel.min(self.items.len() - 1));
         }
         self.refresh_ask();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approval(session_id: &str, function_call_id: &str) -> Approval {
+        Approval {
+            session_id: session_id.to_string(),
+            function_call_id: function_call_id.to_string(),
+            function_id: "shell::exec".to_string(),
+            arguments: Value::Null,
+        }
+    }
+
+    #[test]
+    fn events_logged_during_a_read_are_replayed_over_its_snapshot() {
+        // The snapshot was taken before `a` was resolved and `b` created.
+        let mut snapshot = vec![approval("s", "a")];
+        let log = [
+            ApprovalEvent::Created(approval("s", "b")),
+            ApprovalEvent::Resolved {
+                session_id: "s".to_string(),
+                function_call_id: "a".to_string(),
+            },
+            ApprovalEvent::Created(approval("s", "b")),
+        ];
+        for event in &log {
+            event.apply(&mut snapshot);
+        }
+        let keys: Vec<ApprovalKey> = snapshot.iter().map(approval_key).collect();
+        assert_eq!(keys, vec![("s".to_string(), "b".to_string())]);
     }
 }

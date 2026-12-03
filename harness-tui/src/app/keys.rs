@@ -9,7 +9,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent
 use serde_json::json;
 
 use super::{
-    App, ConfirmAction, EFFORTS, Focus, Mode, PERMISSION_MODES, Popup, Purpose, View, alt, ctrl,
+    App, ConfirmAction, Decision, EFFORTS, Focus, Mode, PERMISSION_MODES, Popup, Purpose, View,
+    alt, approval_key, ctrl,
 };
 use crate::composer::Composer;
 use crate::model::{Item, Tone};
@@ -1396,43 +1397,49 @@ impl App {
                 }
                 self.popup = Some(Popup::Picker(picker));
             }
-            Popup::Approvals { mut sel } => {
-                let decision = match key.code {
-                    KeyCode::Char('y') | KeyCode::Char('a') | KeyCode::Enter => Some("allow"),
-                    KeyCode::Char('n') | KeyCode::Char('d') => Some("deny"),
+            Popup::Approvals { key: mut selected } => {
+                let index = selected.as_ref().and_then(|k| self.approval_index(k));
+                let last = self.approvals.len().saturating_sub(1);
+                let mut decision = None;
+                match key.code {
+                    KeyCode::Char('y' | 'a') | KeyCode::Enter => decision = Some(Decision::Allow),
+                    KeyCode::Char('n' | 'd') => decision = Some(Decision::Deny),
                     KeyCode::Up | KeyCode::Char('k') => {
-                        sel = sel.saturating_sub(1);
-                        None
+                        let to = index.map_or(0, |i| i.saturating_sub(1));
+                        selected = self.approvals.get(to).map(approval_key);
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
-                        sel = (sel + 1).min(self.approvals.len().saturating_sub(1));
-                        None
+                        let to = index.map_or(0, |i| (i + 1).min(last));
+                        selected = self.approvals.get(to).map(approval_key);
                     }
                     KeyCode::Esc | KeyCode::Char('q') => return,
-                    _ => None,
-                };
-                if let (Some(decision), Some(approval)) =
-                    (decision, self.approvals.get(sel).cloned())
-                {
-                    self.approvals.remove(sel);
-                    self.act(
-                        "approval::resolve",
-                        json!({
-                            "session_id": approval.session_id,
-                            "function_call_id": approval.function_call_id,
-                            "decision": decision,
-                        }),
-                        if decision == "allow" {
-                            "Call approved"
-                        } else {
-                            "Call denied"
-                        },
-                        None,
-                    );
+                    _ => {}
+                }
+                if let Some(decision) = decision {
+                    match index.and_then(|i| self.approvals.get(i).cloned()) {
+                        Some(approval) => {
+                            self.decide(approval, decision);
+                            // The next request takes the decided one's row.
+                            let to = index
+                                .unwrap_or(0)
+                                .min(self.approvals.len().saturating_sub(1));
+                            selected = self.approvals.get(to).map(approval_key);
+                        }
+                        None => {
+                            // The request on screen was answered elsewhere:
+                            // this press must not decide another one.
+                            selected = self.approvals.first().map(approval_key);
+                            if selected.is_some() {
+                                self.notify(
+                                    "That request is no longer pending; the first one is selected, press again to decide",
+                                    Tone::Warn,
+                                );
+                            }
+                        }
+                    }
                 }
                 if !self.approvals.is_empty() {
-                    let sel = sel.min(self.approvals.len() - 1);
-                    self.popup = Some(Popup::Approvals { sel });
+                    self.popup = Some(Popup::Approvals { key: selected });
                 }
             }
             Popup::Confirm { message, action } => match key.code {
